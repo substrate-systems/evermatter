@@ -279,6 +279,11 @@ def annotate(
 _MARKS = ("[Not in force before ", "[Not confirmed in force: ")
 
 
+def may_not_hold(text: str) -> bool:
+    """Whether a unit's served text says in front that the unit does not hold yet, or may not hold any more."""
+    return text.startswith(_MARKS)
+
+
 def _stated(item: LaneItem, row: str) -> Any:
     """A date row of the unit: as admission carries it, or as a packet lane holds it without publishing it."""
     return item.provenance.get(row) or item.provenance.get(f"unit_{row}")
@@ -370,7 +375,7 @@ def _marked(item: LaneItem, today: date, successors: Sequence[tuple[LaneItem, bo
     So the mark gives the change's days and claims nothing about the unit.
     """
     # A second annotation adds no second mark. A text that starts with a bracket of its own still gets one.
-    if item.level != "unit" or not item.text or item.text.startswith(_MARKS):
+    if item.level != "unit" or not item.text or may_not_hold(item.text):
         return item
     if starts_later(item, today):
         mark = f"{_MARKS[0]}{_stated(item, 'as_of')}]"

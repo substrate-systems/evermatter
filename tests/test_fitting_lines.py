@@ -10,6 +10,7 @@ import asyncio
 import io
 import json
 from collections.abc import Collection, Mapping
+from datetime import UTC, date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,7 @@ from evermatter import (
     positions,
     readiness,
     recall_space,
+    record_currency,
     request_budget,
     semantic_index,
     semantic_language_registry,
@@ -317,6 +319,43 @@ def test_a_rule_that_the_rules_block_did_not_show_is_marked_as_in_force(vault: P
     [item] = packet["fitting_lines"]["items"]
     assert item["rule_in_force"] is True
     assert fitting_lines.item_line(item).startswith("- decision, rule in force (")
+
+
+@pytest.mark.parametrize("state", ["starts-later", "its-change-ran-out"])
+def test_a_rule_that_does_not_hold_or_may_not_hold_is_not_marked_as_in_force(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, state: str,
+) -> None:
+    """Its words say so in front, and the mark beside them said the opposite."""
+    later, ended = ((date.today() + timedelta(days=days)).isoformat() for days in (9, -2))
+    rule = "We order clay from Harbour Ceramics only"
+    body = {
+        "starts-later": f"## Decision\n- id: rule\n- as_of: {later}\n\n{rule}\n",
+        "its-change-ran-out": f"- [decision] {rule} ^rule\n\n## Decision\n- id: pause\n- as_of: 2026-01-01\n- until: {ended}\n"
+                              "- relations: supersedes: [[#rule]]\n\nNo orders at all.\n",
+    }[state]
+    _library(vault, monkeypatch, {"clay-orders": f"Orders.\n\n{body}"}, {"Harbour Ceramics": 0.9})
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
+
+    [item] = _activate(vault, turn=TURN, max_chars=8000)["fitting_lines"]["items"]
+
+    assert item["text"].startswith("[Not in force before" if state == "starts-later" else "[Not confirmed in force")
+    assert item["text"].endswith(rule)
+    assert "rule_in_force" not in item and "rule in force" not in fitting_lines.item_line(item).partition("[Not")[0]
+
+
+@pytest.mark.parametrize("days", [-1, 1], ids=["behind-the-server", "ahead-of-the-server"])
+def test_a_line_ends_on_the_owners_day(vault: Path, monkeypatch: pytest.MonkeyPatch, days: int) -> None:
+    """Where the owner's day is another than the server's, one reply read its lines on two days."""
+    owners = date.today() + timedelta(days=days)
+    last = min(owners, date.today()).isoformat()
+    _library(vault, monkeypatch, {
+        "clay-orders": f"Orders.\n\n## Finding\n- id: offer\n- until: {last}\n\nHarbour Ceramics sells clay at half price.\n",
+    }, {"half price": 0.9})
+    monkeypatch.setattr(record_currency, "owner_day", lambda _root: record_currency.Day(owners, UTC))
+
+    packet = _activate(vault, turn=TURN, max_chars=8000)
+
+    assert bool(_texts(packet)) is (days < 0), "the line holds to the end of its last day where the owner is"
 
 
 def test_a_category_that_is_also_a_position_is_not_marked_as_a_rule(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:

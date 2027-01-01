@@ -180,7 +180,7 @@ def compile_block(
         ):
             if run:
                 block, served, counted = _compile(
-                    root, caller, reach=reach, message=message, shown=shown, today=today or date.today(),
+                    root, caller, reach=reach, message=message, shown=shown, today=today or working_set_currency.owner_day(root),
                     discovery_gap=discovery_gap, timings=timings,
                 )
     except working_set_currency.CurrencyUnavailable:
@@ -311,6 +311,7 @@ def _served(
 
     admission = session_units.admit(
         root, caller, opened, lambda page: not positions.framed_elsewhere(page, types), units=takes, keep_unproven=True,
+        today=today,
     )
     current = {
         context_refs.stored(item.ref): (item, review_due)
@@ -331,7 +332,9 @@ def _served(
                 break
             if place in placed or per_page[line.path] >= most:
                 continue
-            entry = _entry(item, review_due, rule=line.ref in rules, approval=verdicts.lacking(item))
+            # A rule whose words say that it does not hold yet, or may not hold any more, is no rule in force.
+            rule = line.ref in rules and not working_set_currency.may_not_hold(item.text)
+            entry = _entry(item, review_due, rule=rule, approval=verdicts.lacking(item))
             if chars([*placed.values(), entry]) <= limit:
                 placed[place] = entry
                 per_page[line.path] += 1

@@ -388,8 +388,9 @@ class Reach:
         if self.stopped is None:
             self.stopped = reason
 
-    def gap(self) -> str | None:
-        if self.stopped is not None:
+    def gap(self, *, links: bool = True) -> str | None:
+        """Why the pages found may be short. Without `links`, for a block that reads no linked page."""
+        if self.stopped is not None and (links or self.stopped != _LINKS_LOADING):
             return self.stopped
         budget = self.budget
         cut = budget is not None and any(

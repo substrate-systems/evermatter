@@ -10229,7 +10229,7 @@ def _op_activate_context_body(
 
             return fitting_lines.compile_block(
                 vault_root, caller, reach=[*(item["path"] for item in slice_block["items"]), *reach.leads],
-                message=reach.message, shown=shown, discovery_gap=reach.gap(), timings=timings,
+                message=reach.message, shown=shown, discovery_gap=reach.gap(links=False), timings=timings,
             )
 
         try:

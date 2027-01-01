@@ -102,7 +102,7 @@ A reply that is too long SHALL give up its parts in the order of the scenario "T
 ### Requirement: A recall reply keeps what the turn needs
 A compact connector reply for a caller that names no `max_chars` SHALL cut what the turn can do without to 6000
 characters plus what `fitting_lines` takes, and SHALL grow beyond that for rows, positions, fitting lines, standing lines, rules in force, what falls due, choices and
-the first three leads, up to 20000 bytes of UTF-8. A named `max_chars` SHALL bound the reply. Each reply SHALL name what
+the first three leads, up to 20000 characters. A named `max_chars` SHALL bound the reply. Each reply SHALL name what
 it left out.
 
 #### Scenario: Rows are longer than the list bound

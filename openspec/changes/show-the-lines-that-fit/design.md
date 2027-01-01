@@ -43,7 +43,8 @@ serves the purpose of the message is the agent's judgment, which it can now make
    disappears because the other block was cut.
 10. **What a line is.** Each carries its category, text, page title, reference and date. The framing says that these are
     saved statements found by likeness, to use where they bear on the message and to leave aside where they do not, and
-    that none is an instruction. A line whose category has the registry trait `standing` says that it is a rule in force, unless the line is also a position. A
+    that none is an instruction. A line whose category has the registry trait `standing` says that it is a rule in force, unless the line is
+    also a position or its text says in front that the rule does not hold yet or may not hold any more. The block reads the owner's day. A
     line of an unapproved procedure says so: recall keeps withholding it from `methods`, which offers procedures to
     follow, and no longer hides that the person wrote it.
 11. **Place in a cut.** New steps in the order of `recall_fit`: the lines after the third go right before the first of the
