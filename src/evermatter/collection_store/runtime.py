@@ -236,11 +236,14 @@ class _Publisher:
                 wait = WATCH_SECONDS if due is None else min(WATCH_SECONDS, due - now)
                 if wait > 0:
                     self.condition.wait(wait)
-            if manager._stop.is_set() or manager._store_closed:
+            if manager._stop.is_set() or manager._store_closed or manager.store_copies_ended:
                 return
             try:
                 self.tick()
             except Exception as error:  # noqa: BLE001 - transient errors leave the replica work pending
+                if manager.store_copies_ended:
+                    logger.info("the background copy of the collection store ended with the service")
+                    return
                 failure = (type(error), getattr(error, "code", None))
                 with self.condition:
                     if not self.foreign:
@@ -1244,7 +1247,7 @@ class CollectionStoreRuntime:
             result = replica.publish_replica_concurrently(
                 self.root, step=step, deadline=deadline, patience=manager._mutation_timeout_seconds,
                 cancelled=lambda: (manager._fencing_token != token or manager._store_closed
-                                   or manager._store_release_waiting > 0),
+                                   or manager.store_copies_ended or manager._store_release_waiting > 0),
                 # Asks the coordinator, so this copy never removes its stage after the lease is lost.
                 lease=lambda: manager.validate_fencing_token(token),
                 stage_new=stage_new,

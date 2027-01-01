@@ -376,6 +376,8 @@ def test_a_withheld_or_deleted_page_cannot_leave_in_a_rest_search(rest_service):
     deleted = service.post_rest("manage_memory_file", {"operation": "delete", "path": path, "confirm": True})
     assert deleted.status_code == 200 and deleted.json()["success"], deleted.text
     service.until(lambda: path not in ask().text, 120)
+    # The worker answers without the page at once. The engine waits until the rows that the delete left are derived.
+    service.until(lambda: pages.in_time(service, ask)[1] != "derivation_behind", 120)
     gone, way = pages.in_time(service, ask)
     assert way == "served" and gone.json()["data"]["hits"] == []
 

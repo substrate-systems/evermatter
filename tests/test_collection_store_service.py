@@ -7378,6 +7378,45 @@ def test_a_clean_service_stop_hands_the_writer_lease_back_with_the_unmoved_head(
     assert handed_back.collection_store_head.commit_seq == int(committed)
 
 
+def test_a_beginning_service_stop_ends_the_running_copy_and_starts_no_other(service, monkeypatch):
+    """Defect: the copy heard only the end of the stop. While another worker held the stop open, the copy went on,
+    a new one could start, and the supervisor's kill left it half written in the vault."""
+    from evermatter import server_runtime
+
+    monkeypatch.setenv("EVERMATTER_DISABLE_WARMUP", "1")
+    monkeypatch.setattr(runtime, "PUBLISH_INTERVAL_SECONDS", 0.1)
+    monkeypatch.setattr(runtime, "WATCH_SECONDS", 0.1)
+    root, copies = service.root, HeldCopies(monkeypatch)
+    collections = replica.replica_path(root).parent
+    activation = server_runtime.LocalRuntimeActivation(root, fallback_seconds=60.0)
+    stop_workers, seen = activation._stop_background_workers, []
+
+    def a_worker_holds_the_stop_open():
+        if not seen:
+            _until(lambda: copies.stopped == 1 and copies.held() == 0, seconds=5)
+            _until(lambda: not list(collections.glob(f"{replica.WORKSPACE_PREFIX}*/*")), seconds=5)
+            assert append(root, CID, "Saved while the service stops")["outcome"] == "committed"
+            time.sleep(1.0)
+            seen.append((copies.started, copies.held()))
+            copies.release()
+        return stop_workers()
+
+    monkeypatch.setattr(activation, "_stop_background_workers", a_worker_holds_the_stop_open)
+
+    async def serve_then_stop():
+        async with activation.lifespan()(SimpleNamespace()):
+            assert append(root, CID, "Saved before the stop")["outcome"] == "committed"
+            await asyncio.to_thread(_until, lambda: copies.held() == 1)
+
+    asyncio.run(serve_then_stop())
+
+    assert seen == [(1, 0)]
+    meta = store_meta(root)
+    published = json.loads(meta[schema.META_PUBLISHED_REPLICA_HEAD])
+    assert str(published["commit_seq"]) == meta[schema.META_COMMIT_SEQ], "the orderly end still publishes the last save"
+    assert not list(collections.glob(f"{replica.WORKSPACE_PREFIX}*"))
+
+
 @pytest.mark.parametrize("alias_kind", [
     "symlink", pytest.param("junction", marks=pytest.mark.skipif(
         os.name != "nt", reason="requires native Windows junctions")),

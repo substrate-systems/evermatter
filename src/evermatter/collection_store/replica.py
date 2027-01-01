@@ -59,6 +59,8 @@ KEPT_WORKSPACE_AGE_SECONDS = 60 * 60
 #: Each kept workspace can hold a copy of the store. Publication allocates no new one while this many
 #: stay, so repeated interruptions cannot fill the disk; it resumes once the owner deletes them.
 KEPT_WORKSPACE_CAP = 2
+#: The bytes of a stage's first page: a copy has SQLite's default page size.
+_FIRST_PAGE = 4096
 #: The error code of a publication that kept workspaces hold.
 HELD_CODE = "COLLECTION_STORE_PUBLICATION_HELD"
 
@@ -160,17 +162,29 @@ def recorded_hold(vault_root):
     return None if row is None else _recorded_hold(row[0])
 
 
-def _empty_stage(workspace_leaf, name, *, regular, size, links):
-    """Whether ``name``, the only entry of the workspace ``workspace_leaf``, is a stage that holds no bytes.
+def _empty_stage(workspace_leaf, name, *, regular, links, start):
+    """Whether ``name``, the only entry of the workspace ``workspace_leaf``, is a stage that holds no store.
 
-    SQLite's rollback of a stage whose copy failed before its commit truncates the stage to zero
-    bytes, so its content can never prove it. Removing it loses nothing, as removing an empty
-    folder does. Only the stage that the workspace's own token names qualifies: a regular file
-    with one link and, being the only entry, no SQLite companion.
+    A copy is one transaction, and SQLite writes a new file's first page at its commit, never before. So a
+    copy that a killed process left in the middle starts with a blank page: no SQLite opens it, and its
+    content can never prove it. A rollback truncates the stage to zero bytes. Removing either loses
+    nothing, as removing an empty folder does. Only the stage that the workspace's own token names
+    qualifies: a regular file with one link and, being the only entry, no SQLite companion.
+    ``start()`` reads the file's first page (``_FIRST_PAGE`` bytes, or all of a shorter file).
     """
     token = workspace_leaf.removeprefix(WORKSPACE_PREFIX)
     return (_TOKEN.fullmatch(token) is not None and name == f"{snapshot._PREFIX}{token}.sqlite"
-            and regular and size == 0 and links == 1)
+            and regular and links == 1 and not any(start()))
+
+
+def _first_page(descriptor):
+    os.lseek(descriptor, 0, os.SEEK_SET)
+    return os.read(descriptor, _FIRST_PAGE)
+
+
+def _first_page_at(path):
+    with open(path, "rb", opener=lambda name, flags: os.open(name, flags | getattr(os, "O_NOFOLLOW", 0))) as file:
+        return file.read(_FIRST_PAGE)
 
 
 def keeps_entry(parent, leaf):
@@ -192,12 +206,12 @@ def keeps_entry(parent, leaf):
             # A directory entry's own stat withholds the link count (zero) on Windows; `lstat` reads it, as the
             # vault census does (`semantic_contract._file_entry`).
             info = os.lstat(entries[0].path)
+        return not _empty_stage(leaf, entries[0].name, regular=stat.S_ISREG(info.st_mode),
+                                links=info.st_nlink, start=lambda: _first_page_at(entries[0].path))
     except FileNotFoundError:
         return False
     except OSError:
         return True
-    return not _empty_stage(leaf, entries[0].name, regular=stat.S_ISREG(info.st_mode),
-                            size=info.st_size, links=info.st_nlink)
 
 
 def standing_hold(vault_root, conn):
@@ -993,15 +1007,16 @@ class _Publisher:
             leaf, other = next(names, None), next(names, None)
         if leaf is None or other is not None:
             return None
-        found = self.filesystem.file(workspace, leaf, access="identity")
+        found = self.filesystem.file(workspace, leaf)
         if found.error is not None:
             return None
         # Closed before any unlink: Windows finishes a deletion only when the last handle closes.
         with found.require() as file:
+            # The version comes first, so a write after it makes the unlink's proof fail.
             identity, version = file.identity, file.version()
-        if not _empty_stage(workspace_leaf, leaf, regular=identity.kind == "file", size=version.size,
-                            links=identity.link_count):
-            return None
+            if not _empty_stage(workspace_leaf, leaf, regular=identity.kind == "file", links=identity.link_count,
+                                start=lambda: _first_page(file.descriptor)):
+                return None
         return leaf, identity, version
 
     def retire_proven_stage(self, workspace, intent):
@@ -1582,7 +1597,7 @@ class _Publisher:
     def keeps_entries(self, leaf):
         """Whether the prefixed directory ``leaf`` keeps a name that the next attempt cannot retire.
 
-        An unreadable one counts as keeping. A lone stage that holds no bytes (``_empty_stage``)
+        An unreadable one counts as keeping. A lone stage that holds no store (``_empty_stage``)
         does not: the next attempt retires it, as it does an empty folder.
         """
         result = self.filesystem.parent((self.relative / leaf).as_posix(), access="read")
@@ -1602,7 +1617,7 @@ class _Publisher:
 
         An empty directory holds no bytes, so nothing keeps it for the owner; a copy that died before
         it staged anything would otherwise count toward the cap. Nor does a lone empty stage whose
-        removal the filesystem refused: it holds no bytes either, and ``standing_hold`` and doctor
+        removal the filesystem refused: it holds no store either, and ``standing_hold`` and doctor
         apply the same test (``keeps_entries``).
         """
         return [leaf for leaf in self.workspace_directories()

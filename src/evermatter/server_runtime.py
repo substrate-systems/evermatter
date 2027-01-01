@@ -1198,6 +1198,12 @@ class LocalRuntimeActivation:
             thread = self._thread
         if timer is not None:
             timer.cancel()
+        from . import writer_lease
+
+        try:
+            await anyio.to_thread.run_sync(writer_lease.end_store_copies)
+        except Exception:  # noqa: BLE001 - the copy then runs on until the lease goes back; shutdown goes on
+            log.warning("the store's background copy was not told to end", exc_info=True)
         shutdown_error = None
         try:
             await anyio.to_thread.run_sync(self._stop_background_workers)
@@ -1236,7 +1242,7 @@ class LocalRuntimeActivation:
             )
             if not drained:
                 shutdown_error = RuntimeError("graph rebuilds are still running during shutdown")
-        from . import managed_stop, service_standby, writer_lease
+        from . import managed_stop, service_standby
 
         if not self._deferred and shutdown_error is None:
             # Only after every worker that writes has stopped, so the final flush cannot move the head.

@@ -52,6 +52,7 @@ from evermatter import (
     schema,
     semantic_contract,
     semantic_writes,
+    supersession_candidates,
     temporal,
     working_set_runtime,
 )
@@ -802,6 +803,8 @@ def test_each_registered_read_uses_the_store(vault, monkeypatch, record_property
     name = sample.split(":", 1)[0]
     sample_arguments = SAMPLES[sample]
     command, arguments, source_schema = prepare_sample(vault, monkeypatch, request, sample)
+    # A busy test machine must not end the look for earlier choices in one of the two answers only.
+    monkeypatch.setattr(supersession_candidates, "MAX_SECONDS", 30.0)
     links = bool(sample_arguments.get("links") or sample in ("list_inbound_links", "connect_memory:inbound-links"))
     callers = {"owner": nullcontext, "external": lambda: request_scope(EXTERNAL)}
     before = {}

@@ -188,6 +188,33 @@ def test_a_failed_pull_request_waits_until_auto_merge_is_enabled_on_it_again():
     assert [pull.number for pull in queue.plan([enabled_again], NOW).members] == [1]
 
 
+def test_a_labelled_fix_goes_first_and_alone_while_main_is_not_proven_green():
+    """Catches a repair of main that waits behind older pull requests, each of which fails without it."""
+    fix = _pull(9, labels=(queue.FIX_LABEL,), enabled_minutes_ago=5)
+    retests = _failed_batch((1, 2), "c" * 40)
+    older = _pull(3, enabled_minutes_ago=90)
+
+    first = queue.plan([*retests, older, fix], NOW, main="c" * 40, green=False)
+    assert (first.kind, [pull.number for pull in first.members]) == ("batch", [9])
+
+    failed = replace(fix, queue=_status("failure", f"{queue.FAILED}: the queue run failed twice"))
+    after = queue.plan([*retests, older, failed], NOW, main="c" * 40, green=False)
+    assert 9 not in [pull.number for pull in after.members], "a fix that failed does not hold the queue"
+
+
+@pytest.mark.parametrize("green", (True, False))
+def test_the_queue_asks_whether_main_is_proven_green_before_a_label_counts(monkeypatch, green):
+    asked = []
+    monkeypatch.setattr(queue, "open_pulls", lambda: ("m" * 40, [_pull(1, labels=(queue.FIX_LABEL,))]))
+    monkeypatch.setattr(queue, "main_state", lambda *args: (False, None))
+    monkeypatch.setattr(queue, "released", lambda sha: green)
+    monkeypatch.setattr(queue, "plan", lambda *args, **told: asked.append(told["green"]) or queue.Plan(wait="a test"))
+
+    queue.advance()
+
+    assert asked == [green]
+
+
 def test_a_red_main_batches_only_pull_requests_that_plausibly_fix_it():
     """Catches an ordinary pull request starting a run on a red main, where it can only fail."""
     red = frozenset({("tests.test_x", "test_y")})
