@@ -364,6 +364,7 @@ _BEGAN: ContextVar[float | None] = ContextVar("evermatter_read_door_began", defa
 #: Whether the service itself asks, only to compare the two readers: ``again``, or ``anew`` when the read repeats a recall
 #: that was compared. Empty for a caller's own read.
 _AGAIN: ContextVar[bytes] = ContextVar("evermatter_read_door_again", default=b"")
+_UNSEEN: ContextVar[bool] = ContextVar("evermatter_read_unseen", default=False)
 VOCABULARY_REPLAY: ContextVar[tuple[str | None, bool] | None] = ContextVar("evermatter_vocabulary_replay", default=None)
 #: The shadowed reads' marks by the copy's id, with the time at which each read ended. The door asks for its copy's
 #: once the worker's reply is whole, and never later than ``SETTLE_SECONDS`` after it. They are kept that long however
@@ -431,17 +432,20 @@ COLD_REFERENTS = "python_cold_referents"
 BEHIND = "python_behind"
 
 
-def mark_into(marks: list[str] | None, *, again: bytes = b"") -> None:
+def mark_into(marks: list[str] | None, *, again: bytes = b"", unseen: bool = False) -> None:
     """Collect in ``marks`` what the read that this context now begins leaves to record, for a worker that compares its own
-    replies (``cell_read_compare``). None ends that. A read that nobody but the comparison asks for says so with ``again``."""
+    replies (``cell_read_compare``). None ends that. A read that nobody but the comparison asks for says so with ``again``,
+    and one whose reply leaves this process for nobody with ``unseen``: it then writes no receipt either."""
     _LEFT.set(marks)
     _AGAIN.set(again)
+    _UNSEEN.set(unseen)
     _BEGAN.set(None if marks is None else time.time())
 
 
 def left_to_record(kind: str, **intent: Any) -> bool:
     """Mark what this read leaves to record, when a shadow asked. The writers of those rows call it. True for a read
-    that nobody but the shadow asked for: a row that counts the use of a page then leaves it out. Its receipt stays."""
+    that nobody but the shadow asked for: a row that counts the use of a page then leaves it out. Its receipt stays, unless
+    nobody sees its reply (``unseen``)."""
     marks = _LEFT.get()
     if marks is not None:
         marks.extend(log_marks({"kind": kind, **intent}))
@@ -548,6 +552,11 @@ def note_fit(basis: str | None, reply: dict[str, Any], cut: bool) -> None:
 
 def asked_again() -> bool:
     return bool(_AGAIN.get())
+
+
+def unseen() -> bool:
+    """Whether this read's reply stays in this process, where a comparison reads it. Such a read discloses nothing."""
+    return _UNSEEN.get()
 
 
 def asked_anew() -> bool:

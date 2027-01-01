@@ -784,6 +784,8 @@ def emit_boundary_receipt(
     """Synchronously append evidence. Report whether the disclosure receipt committed.
 
     ``write`` takes the place of ``receipts.append_event``: a read that never leaves only notes what its receipts say.
+    Of a read whose reply nobody sees (``read_door.unseen``) nothing is written, and the caller checks as it does where no
+    receipt was due.
     """
     owners = _DISCLOSURE_BOUNDARY_OWNERS.get()
     if collector.sink or not owners or not owners[-1]:
@@ -797,7 +799,14 @@ def emit_boundary_receipt(
         if on_disclosure_commit is not None:
             on_disclosure_commit()
 
+    unseen = write is None and read_door.unseen()
+
     def append(**event):
+        if unseen:
+            read_door.left_to_record("receipt", event=event["event_type"], payload=event["payload"])
+            if event["event_type"] != "disclosure" and "on_commit" in event:
+                event["on_commit"]()  # A reread of this read notes its credentials once, as the written audit does.
+            return
         with ExitStack() as commit:
             # Credential audits keep the receipt deadline. Only page disclosure
             # runs the page's source proof and chooses its cutoff.
@@ -850,7 +859,7 @@ def emit_boundary_receipt(
                 payload={"outcomes": _bounded_outcomes(collector.outcomes)},
                 **({"on_commit": committed_disclosure} if on_disclosure_commit is not None else {}),
             )
-            return True
+            return not unseen
     except (receipts.ReceiptError, OSError, sqlite3.Error) as exc:
         if committed:
             # The sidecar already recorded this disclosure. Cleanup cannot refuse its page.
