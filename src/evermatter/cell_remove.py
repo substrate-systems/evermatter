@@ -49,6 +49,7 @@ from .cell_remove_request import (
 )
 from .cell_remove_set import Index, PlanRefused, opened
 from .state_families import Fate, Tree
+from .vault_store import readonly
 
 #: The form of the plan's digest. A later release that counts something else gets another number.
 _VERSION = 1
@@ -577,7 +578,9 @@ def main(argv: list[str]) -> int:
     try:
         if args.phase in cell_remove_backup.PHASES:
             return say(cell_remove_backup.run(args.phase, args.request_dir), 0)
-        status = say(_run(args), 0)
+        # The volume is mounted read-only, where an ordinary open of the store fails.
+        with readonly.clone_reads():
+            status = say(_run(args), 0)
     except Stopped as stopped:
         return say({"code": stopped.code.value}, 1)
     except cell_remove_backup.BackupStopped as stopped:
