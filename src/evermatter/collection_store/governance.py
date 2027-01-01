@@ -1660,7 +1660,7 @@ class ReleaseCache:
         if self.shared is not None:
             self.shared.keep_events(cid, self.history)
         elif self.pending is None:
-            self._share_events(cid)
+            self._share_events(cid, self.observed[2])
         return through
 
     def prove_histories(self, *, pause):
@@ -1680,10 +1680,13 @@ class ReleaseCache:
                 except (chain.StoreChainError, typed_storage.TypedStorageError):
                     continue
 
-    def _share_events(self, cid):
-        """Hand the store thread's proof of ``cid``'s committed events to the readers beside it."""
+    def _share_events(self, cid, schema_version):
+        """Hand the store thread's proof of ``cid``'s committed events to the readers beside it.
+
+        ``schema_version`` is the one that the pass began with: a change of the schema since then voids the proof.
+        """
         if self.kept is not None and (proof := self.history.collections.get(cid)) is not None:
-            self.kept.keep_events(cid, proof, (*self.history.store, self._stamp()[2]))
+            self.kept.keep_events(cid, proof, (*self.history.store, schema_version))
 
     def _forget_events(self):
         self.history.clear()
@@ -1957,7 +1960,7 @@ class ReleaseCache:
             self.kept.drop_events()
         if committed and recorded:
             for cid in self.pending:
-                self._share_events(cid)
+                self._share_events(cid, self.prepared_stamp[2])
         self.history_before = None
         self.history_sweep_next, self.history_sweep_staged = None, False
         self.history_queue_next = {}

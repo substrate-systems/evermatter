@@ -4850,6 +4850,7 @@ class StoreServer:
             logger.warning("the collection store could not be served; retrying", exc_info=True)
             return
         self._stack, self.session, self.runtime = stack, session, self.manager._collection_store
+        self._proofs_rest = 0.0  # a new writer handle holds no proof
         from . import served_import
 
         try:
@@ -5575,6 +5576,7 @@ class StoreServer:
         from .preview import preview_store
 
         if self.runtime is None or self._idle_released():
+            self._proofs_rest = 0.0  # the next writer handle holds no proof
             return IMPORT_IDLE_SECONDS
         now = time.monotonic()
         if now < self._proofs_rest:

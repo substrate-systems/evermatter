@@ -202,3 +202,25 @@ def test_a_history_that_fails_its_check_is_left_to_the_request_that_reads_it(ser
         patched.setattr(history, "verify", refused)
         _ahead(server, pause=lambda: False)
     assert not _kept(service).proved(CID)
+
+
+def test_a_schema_change_during_the_pass_voids_its_proof(service, monkeypatch):
+    root = service.root
+    _until(lambda: runtime._server(root)._proofs_rest > 0)
+    server, real = _forget(service), history.verify
+
+    def verify(conn, cid, **kwargs):
+        through = real(conn, cid, **kwargs)
+        _alter(root, "CREATE TABLE beside (x INTEGER)")
+        return through
+
+    with monkeypatch.context() as patched:
+        patched.setattr(history, "verify", verify)
+        _ahead(server, pause=lambda: False)
+    kept = _kept(service)
+    assert kept.proved(CID)
+    with closing(connection.open_reader(connection.store_path(root))) as reader:
+        reader.execute("BEGIN")
+        proofs = history.PrefixProofs()
+        governance.KeptView(kept, reader, kept._clock).adopt_events(CID, proofs)
+        assert not proofs.collections
