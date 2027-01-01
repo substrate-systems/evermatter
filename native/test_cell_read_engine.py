@@ -240,6 +240,13 @@ class Cell:
         self.until(holds, seconds)
         return found
 
+    def reckoned(self, command="read_memory"):
+        """What the cell says of a command now. A question gets the last reckoning, and asks for one every five seconds."""
+        time.sleep(6)
+        self.said()
+        time.sleep(2)
+        return self.compared(command)
+
     def rows(self, what="*"):
         with closing(sqlite3.connect(self.stored()[0])) as store:
             return store.execute(f"SELECT {what} FROM reads ORDER BY id").fetchall()
@@ -429,9 +436,8 @@ def test_a_cell_compares_both_programs_on_the_owner_s_reads(tmp_path, built_engi
     with cell.serving("on", pages="shadow", records="shadow"):
         cell.read(token=TOKEN[::-1], login=None)
         cell.check_refusals()
-        time.sleep(6)
         for command in ("read_memory", "record_memory"):
-            said = cell.compared(command)
+            said = cell.reckoned(command)
             assert (said["compared"], said["not_compared"]) == (0, {}), said
         cell.read()
         assert cell.implementation() == "python"
@@ -480,10 +486,9 @@ def test_a_change_between_the_two_reads_is_no_difference(meddled, change):
         home.joinpath("hold").unlink()
         # The engine hands back a read whose page was closed, so there is no second reply to ask about again.
         cell.until(lambda: any(retry is not None or change != "a save" for (retry,) in cell.rows("retry_of")[before:]), 60)
-        time.sleep(6)
+        said = cell.reckoned()
         if change != "a save":
             assert (None, "same", None) not in cell.rows("reason, verdict, retry_of")[before:], "the engine showed a closed page"
-        said = cell.compared()
         assert said["different"] == 0 and "governance" not in said["blocks_a_switch"], said
         closed = result_of(cell.request("read_page", {"page": PAGE}))["structuredContent"]
         assert ("High water" in str(closed)) == (change == "a save"), closed
