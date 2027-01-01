@@ -126,7 +126,6 @@ import re
 import stat
 import sys
 import threading
-import unicodedata
 import weakref
 from collections import deque
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
@@ -141,6 +140,7 @@ import yaml
 from . import (
     access,
     audit_pages,
+    bounded_yaml,
     call_spans,
     capabilities,
     context_refs,
@@ -164,6 +164,7 @@ from . import (
     source_coverage,
     source_taxonomy,
     temporal,
+    unicode_forms,
 )
 from . import entity_evidence as entity_evidence_module
 from . import entity_recurrence as entity_recurrence_module
@@ -211,6 +212,8 @@ CUSTODY_SOURCE = "custody_source"
 SOURCE_CORRECTION_UNANSWERED = "source_correction_unanswered"
 #: An outside edit whose folder or term a governed write would have spelled another way.
 OUTSIDE_NAME_ADVICE = "outside_name_advice"
+#: An unknown voice that recurs across recordings (`voice_print_review`); only the owner's prints raise it.
+RECURRING_UNKNOWN_VOICE = "recurring_unknown_voice"
 
 # These category names select implemented audit checks, not vault vocabulary.
 ALL_CATEGORIES: tuple[str, ...] = (
@@ -268,6 +271,7 @@ ALL_CATEGORIES: tuple[str, ...] = (
     # A folder split blocks a whole-vault export, and nothing else tells the owner it is there.
     "path_variants",
     OUTSIDE_NAME_ADVICE,
+    RECURRING_UNKNOWN_VOICE,
     # Two pages that claim to be the owner's own leave every agent without one to read.
     "owner_identity",
     # A skill that is broken or hidden still lists in the catalogue, so only the owner's audit says it is not served as written.
@@ -440,6 +444,13 @@ class AuditReport:
     #: collection id and claims signal, for the recompute to persist. Never
     #: serialized.
     backfill_cursors: dict | None = None
+    #: Internal: the checks that the budget stopped, and those that it left no time to start.
+    interrupted: frozenset[str] = frozenset()
+    skipped: frozenset[str] = frozenset()
+
+    @property
+    def unfinished(self) -> frozenset[str]:
+        return self.interrupted | self.skipped
 
     def as_dict(self) -> dict:
         value = {
@@ -656,15 +667,18 @@ def audit(
     status_basis: lifecycle_statuses.Basis | None = None,
     source_context: bool = True,
     budget: request_budget.RequestBudget | None = None,
-    collect_counts: bool = False,
+    collect_counts: bool | None = None,
     enrich_sensing: bool = True,
+    share_time: bool = True,
 ) -> AuditReport:
     """Scan the KB and return a structured findings report.
 
     `categories` filters which checks to run (default: all). Read-only.
     `today` is dependency-injectable for tests (used by unprocessed-source aging).
     `source_context=False` builds no reader context on an unprocessed-source finding.
-    `collect_counts` exposes check coverage even when running without a request budget.
+    `collect_counts` exposes the coverage of every check. The default does so under a budget; True does it
+    without one too, and False only names the checks that a budget cut.
+    `share_time=False` lets one check use all the time of the budget, also while others wait.
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     selected = set(categories) if categories else set(ALL_CATEGORIES)
@@ -685,8 +699,9 @@ def audit(
     release = _AUDIT_RELEASE_DEFAULT
     # An explicit entity-recurrence sweep reads only the pages that changed since the last one.
     from_store = selected == {"entity_recurrence"}
-    find_unreadable = collect_counts
-    collect_counts = collect_counts or budget is not None
+    find_unreadable = bool(collect_counts)
+    if collect_counts is None:
+        collect_counts = budget is not None
     corpus_complete = True
     unreadable: list[str] = []
     pages = []
@@ -750,7 +765,7 @@ def audit(
         if "coverage" in metadata:
             previous_metadata["coverage"] = dict(metadata["coverage"])
         # A check may use half of the time left while others wait, so a slow one ends as unfinished and they still run.
-        allowance = request_budget.current() if budget is not None and pending else None
+        allowance = request_budget.current() if budget is not None and share_time and pending else None
         reserve = allowance.remaining() / 2 if allowance else 0.0
         try:
             with (
@@ -863,6 +878,7 @@ def audit(
     with stage('frontmatter_compliance') as run:
         if run:
             findings.extend(_check_frontmatter_compliance(pages, vault_root, status_basis=status_basis))
+            findings.extend(_check_redundant_life_date_facets(vault_root))
     with stage('entity_type_unregistered') as run:
         if run:
             findings.extend(_check_unregistered_entity_types(vault_root, pages))
@@ -1032,6 +1048,13 @@ def audit(
     with stage(OUTSIDE_NAME_ADVICE) as run:
         if run:
             findings.extend(_check_outside_name_advice(vault_root))
+    with stage(RECURRING_UNKNOWN_VOICE) as run:
+        if run:
+            try:
+                findings.extend(recurring_voice_findings(vault_root))
+            except Exception:  # noqa: BLE001 — an unreadable print store or undecidable release rules stop no other finding
+                log.warning("recurring voices could not be read; they are unknown", exc_info=True)
+                metadata.setdefault("coverage", {})[RECURRING_UNKNOWN_VOICE] = "unknown"
     with stage('owner_identity') as run:
         if run:
             owner_findings, owner_coverage = _check_owner_identity(vault_root)
@@ -1188,6 +1211,8 @@ def audit(
         metadata=metadata or None,
         role_state=role_state,
         backfill_cursors=backfill_cursors,
+        interrupted=frozenset(name for name, status in check_statuses.items() if status == "interrupted"),
+        skipped=frozenset(name for name, status in check_statuses.items() if status == "skipped"),
     )
 
 
@@ -1775,6 +1800,40 @@ def _check_outside_name_advice(vault_root: Path) -> list[AuditFinding]:
     return sorted(findings, key=lambda finding: (finding.path, finding.detail))
 
 
+@call_spans.timed("audit.recurring_unknown_voice")
+def recurring_voice_findings(vault_root: Path) -> list[AuditFinding]:
+    """One item per unknown voice heard in at least `recurring_after` recordings that the caller can see.
+
+    The caller's walk filter decides which recordings count, so a recording it cannot see is absent and the item
+    is not raised for a caller who sees too few. `signal_version` is the count of recordings, so an item the owner
+    put off returns when the voice is heard in one more.
+    """
+    from . import voice_print_review
+    from .governance import egress
+
+    findings = []
+    for voice in voice_print_review.recurring(vault_root, keep=egress.release_walk_filter(vault_root)):
+        first, *others = voice.recordings
+        findings.append(AuditFinding(
+            category=RECURRING_UNKNOWN_VOICE,
+            severity="info",
+            path=first.path,
+            detail=f"An unknown voice speaks in {len(voice.recordings)} recordings; no voice profile names it.",
+            proposed_fix=(
+                f"Show the owner the quoted lines. To name the voice, the owner uses {voice_print_review.KEEP_ACTION}. "
+                "Otherwise relay the owner's answer with voice_prints.answer: not_now, ignore or forget."
+            ),
+            paths=[recording.path for recording in others],
+            meta={
+                "review_partition": f"voice:{voice.voice_id}",
+                "signal_version": len(voice.recordings),
+                "voice": voice.voice_id,
+                "recordings": [{"path": recording.path, "lines": list(recording.lines)} for recording in voice.recordings],
+            },
+        ))
+    return findings
+
+
 @call_spans.timed("audit.owner_identity")
 def _check_owner_identity(vault_root: Path) -> tuple[list[AuditFinding], str]:
     """Report the pages that disturb the owner's identity, and the coverage of the read.
@@ -1872,7 +1931,8 @@ def _check_duplicated_sidecars(
             detail = f"{damage.depth} nested copies; {damage.duplicate_chars:,} duplicate chars"
             severity = "error" if damage.recovery_only else "warn"
             proposed_fix = (
-                "maintain_memory(mode='fix') keeps the longest extraction and drops the nesting"
+                f"{capabilities.active_call_text('maintain_memory', {'mode': 'fix'})} keeps the longest extraction "
+                "and drops the nesting"
             )
         if damage.recovery_only:
             detail += "; extraction survives ONLY in a nested copy"
@@ -3208,7 +3268,7 @@ def _unreadable_inputs(vault_root: Path) -> list[str]:
             continue
         try:
             # The reader of the registries: it takes the store's bytes where the store owns the file.
-            yaml.safe_load(vault_module.read_bytes_without_pinning(path, vault_root).decode("utf-8"))
+            bounded_yaml.safe_load(vault_module.read_bytes_without_pinning(path, vault_root).decode("utf-8"))
         except FileNotFoundError:
             continue
         except (OSError, vault_module.PathGuardError, UnicodeDecodeError, yaml.YAMLError):
@@ -5310,7 +5370,7 @@ def _relevance_golden_queries(path: Path) -> set[str]:
     if not path.exists():
         return set()
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or []
+        raw = bounded_yaml.safe_load(path.read_text(encoding="utf-8")) or []
     except yaml.YAMLError:
         return set()
     return {e["query"].strip().lower() for e in raw if isinstance(e, dict) and e.get("query")}
@@ -5481,8 +5541,9 @@ def _check_relation_debt(
                     "its semantic neighbours are not visible as durable graph edges."
                 ),
                 proposed_fix=(
-                    "Review `connect_memory(operation='suggest-relations')` or "
-                    "`suggest-links`; accept only meaningful edges, writing note-level "
+                    f"Review `{capabilities.active_call_text('connect_memory', {'operation': 'suggest-relations'})}` or "
+                    f"`{capabilities.active_call_text('connect_memory', {'operation': 'suggest-links'})}`; "
+                    "accept only meaningful edges, writing note-level "
                     "relations under `## Relations`. Nothing is auto-written."
                 ),
                 meta={
@@ -7101,14 +7162,14 @@ def _record_observation_support(
         ):
             return {"support": "link"}
     matched = {
-        unicodedata.normalize("NFKC", str(term)).strip().casefold()
+        unicode_forms.normalize("NFKC", str(term)).strip().casefold()
         for term in matched_terms
     }
     key_terms = sorted(
         {
             term
             for name in manifest.schema.natural_key
-            if (term := unicodedata.normalize("NFKC", str(values.get(name) or ""))
+            if (term := unicode_forms.normalize("NFKC", str(values.get(name) or ""))
                 .strip()
                 .casefold())
             and term in matched
@@ -8118,6 +8179,27 @@ def _check_question_aging(
 
 
 # ---------------- check: note_cohesion ----------------
+
+
+def _check_redundant_life_date_facets(vault_root: Path) -> list[AuditFinding]:
+    from . import page_fields
+
+    fields = page_fields.life_date_fields(vault_root).values()
+    types = entity_types_module.load_entity_types(vault_root)
+    findings = []
+    for type_id, facets in types.facets.items():
+        for facet in facets:
+            # A facet of several values is no life date, and with `life_span: false` the facet is what allows one.
+            if facet.name not in fields or facet.cardinality == "multi" or not types.has_life_span(type_id):
+                continue
+            findings.append(AuditFinding(
+                category="frontmatter_compliance",
+                severity="warn",
+                path=entity_types_module.extension_registry_path(vault_root).relative_to(vault_root).as_posix(),
+                detail=f"The {facet.name!r} facet on {type_id!r} is no longer needed to define the field.",
+                proposed_fix=f"Remove {facet.name!r} from the facets for {type_id!r}.",
+            ))
+    return findings
 
 
 def entity_facet_claims(body: str, document: Any) -> list[semantic_units.ClaimTarget]:

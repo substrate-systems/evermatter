@@ -12,7 +12,6 @@ import os
 import re
 import sqlite3
 import stat
-import unicodedata
 import uuid
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import closing
@@ -29,6 +28,7 @@ from . import (
     record_governance,
     relation_registry,
     state_paths,
+    unicode_forms,
     vault,
     writer_lease,
 )
@@ -1213,6 +1213,12 @@ class ResolvedSource:
     canonical_ref: str | None
 
 
+#: An item keeps its identity when its key fields are corrected, so the former key still derives that identity.
+KEY_MOVED_ON = ("the item that first had this natural key was corrected to another one, so this row would replace it; "
+                "if the row is that same item, leave it out or update the item by this item_key; "
+                "if it is a new item, append it alone with a new UUID as its item_key")
+
+
 def _bulk_reject(index: int, code: str, message: str, **extra: Any) -> dict[str, Any]:
     return {"index": index, "outcome": "rejected", "code": code, "message": message, **extra}
 
@@ -1644,6 +1650,12 @@ def bulk_upsert_records(
                 )
                 continue
             existing = by_key.get(key, [])
+            # A log line loses the spaces at the edges of a value when it is read.
+            sent = {name: value.strip() if is_log and isinstance(value, str) else value for name, value in values.items()}
+            if derived is not None and any(_natural_key_moved(manifest, sent, record.values) for record in existing):
+                outcomes.append(_bulk_reject(index, "RECORD_NATURAL_KEY_CONFLICT", KEY_MOVED_ON,
+                                             **{k: v for k, v in base.items() if k != "index"}))
+                continue
             if len(existing) > 1 or (existing and existing[0].ambiguous):
                 outcomes.append(
                     _bulk_reject(
@@ -3760,6 +3772,7 @@ def _preflight_collection_create(
 ) -> collections.CollectionManifest:
     _require_creatable_target(root, path)
     manifest = collections.parse_manifest_bytes(root, path, manifest_text.encode("utf-8"))
+    collections.require_writable_paths(manifest)
     require_valid_manifest(root, manifest)
     _require_creatable_source(root, path, manifest, commit=commit)
     if scaffold and manifest.storage.strategy == "markdown-log":
@@ -5752,7 +5765,7 @@ def _held_directory_is_outside_source(manifest: collections.CollectionManifest) 
 
 def _portable_key(path: str) -> str:
     return "/".join(
-        unicodedata.normalize("NFKC", part).casefold() for part in path.strip("/").split("/")
+        unicode_forms.normalize("NFKC", part).casefold() for part in path.strip("/").split("/")
     )
 
 
@@ -5850,10 +5863,14 @@ def _validate_held_reference(held: object) -> str | None:
 
 
 def _held_not_found() -> collections.CollectionError:
+    from . import capabilities
+
+    listed = ("inspect_memory lists it in records.inspect" if capabilities.has_doors()
+              else f"{capabilities.active_call_text('record_memory', {'action': 'inspect', 'collection': '<collection>'})} lists it")
     return collections.CollectionError(
         "HELD_NOT_FOUND", "held candidate does not exist",
         {"argument": "held",
-         "remediation": "Pass the full held id, as inspect_memory lists it in records.inspect under coverage.held_refs[].held_id."},
+         "remediation": f"Pass the full held id, as {listed} under coverage.held_refs[].held_id."},
     )
 
 
@@ -6393,9 +6410,9 @@ def _new_item_path(
 def _casefold_alias(path: Path) -> bool:
     if not path.parent.is_dir():
         return False
-    wanted = unicodedata.normalize("NFC", path.name).casefold()
+    wanted = unicode_forms.normalize("NFC", path.name).casefold()
     return any(
-        unicodedata.normalize("NFC", child.name).casefold() == wanted
+        unicode_forms.normalize("NFC", child.name).casefold() == wanted
         for child in path.parent.iterdir()
     )
 
@@ -6428,7 +6445,7 @@ def _assert_portable_absent(root: Path, target: Path) -> None:
             ) from error
         if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
             raise collections.CollectionError("INVALID_COLLECTION_PATH", "target parent is unsafe")
-        wanted = unicodedata.normalize("NFC", component).casefold()
+        wanted = unicode_forms.normalize("NFC", component).casefold()
         aliases: list[str] = []
         try:
             with os.scandir(current) as entries:
@@ -6437,7 +6454,7 @@ def _assert_portable_absent(root: Path, target: Path) -> None:
                         raise collections.CollectionError(
                             "INVALID_COLLECTION_PATH", "target parent exceeds the entry limit"
                         )
-                    if unicodedata.normalize("NFC", child.name).casefold() == wanted:
+                    if unicode_forms.normalize("NFC", child.name).casefold() == wanted:
                         aliases.append(child.name)
         except OSError as error:
             raise collections.CollectionError(
@@ -6672,7 +6689,7 @@ def _semantic_body(
 
 def _normalize_json(value: Any) -> Any:
     if isinstance(value, str):
-        return unicodedata.normalize("NFC", value)
+        return unicode_forms.normalize("NFC", value)
     if isinstance(value, Mapping):
         return {str(key): _normalize_json(item) for key, item in sorted(value.items())}
     if isinstance(value, list):

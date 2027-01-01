@@ -43,7 +43,7 @@ from typing import Any
 
 import numpy as np
 
-from . import access, face_store, media_models, media_types
+from . import access, face_store, media_models, media_types, read_engine_client
 
 log = logging.getLogger(__name__)
 
@@ -501,7 +501,7 @@ def erase(vault_root: Path) -> tuple[Counts | None, list[str]]:
 
 
 def release(vault_root: Path) -> None:
-    """Close this process's face store connections and drop its centroids, which are face data too.
+    """Close the face store connections of this process and of its read engine, and drop its centroids: face data too.
 
     Off and delete call it, so a process keeps no face data in memory and no store file open after them.
     """
@@ -514,6 +514,8 @@ def _release(vault_root: Path) -> None:
     for key in [key for key in _CACHE if key[0] == people_key]:
         del _CACHE[key]
     _close_held(vault_root)
+    # The engine keeps the files of a search by person open. The next lease renewal grants it the store again.
+    read_engine_client.close_store()
 
 
 def _exclusions(writing: Writing, page: str) -> list[tuple[int, float | None, tuple[float, ...]]]:

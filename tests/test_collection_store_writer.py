@@ -186,11 +186,17 @@ def test_append_replay_conflict_and_closed_receipts(store, profile):
         else mutation_terminal.valid_planning_receipt
     )
     assert valid(receipt) and mutation_terminal.valid_collection_receipt(receipt)
-    first = store.append_record(CID, item={"title": "One"}, item_key=KEY, why="observe")
+    when = {"effective_at": "2025-03-01"} if profile == "records" else {}
+    first = store.append_record(CID, item={"title": "One"}, item_key=KEY, why="observe", **when)
     assert valid(first) and mutation_terminal.valid_collection_receipt(first)
     replay = store.append_record(CID, item={"title": "One"}, item_key=KEY, why="repeat")
     assert replay["outcome"] == "replayed" and valid(replay)
     assert replay["audit_correlation"] == first["audit_correlation"]
+    if profile == "records":
+        changed = store.append_record(CID, item={"title": "One"}, item_key=KEY, why="observe", effective_at="2025-03-02")
+        assert changed["input_omitted"] == ["effective_at"]
+        assert "2025-03-02" in " ".join(changed["warnings"])
+        assert store.connection.execute("SELECT effective_at FROM version_effective").fetchone()[0] == "2025-03-01"
     with pytest.raises(collections.CollectionError, match="RECORD_ID_CONFLICT"):
         store.append_record(CID, item={"title": "Different"}, item_key=KEY, why="conflict")
     with pytest.raises(collections.CollectionError, match="RECORD_NATURAL_KEY_CONFLICT") as error:

@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
@@ -35,7 +36,10 @@ def _worker(tmp_path, monkeypatch, serve):
     async def record_sleep(delay):
         sleeps.append(delay)
 
-    monkeypatch.setattr(cloud_restore_permission.asyncio, "sleep", record_sleep)
+    # Only this module's sleep: a server loop that an earlier test left behind would spin on a shared one.
+    monkeypatch.setattr(
+        cloud_restore_permission, "asyncio", SimpleNamespace(**{**vars(asyncio), "sleep": record_sleep}),
+    )
 
     def verify(signed, **identity):
         assert signed == "committed receipt"

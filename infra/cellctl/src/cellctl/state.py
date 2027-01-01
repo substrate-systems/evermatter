@@ -76,12 +76,14 @@ class MediaStorage:
     A figure is None when the cell could not read it: unknown, never 0. `captured_at` is the cell's reading time, as
     the cell wrote it into its record. `media_observed_at` is the time of the owner census behind the media figure,
     which offload recorded and which can be much older than the reading; None where that figure is. For a record the
-    Job could not read, both figures are None and `captured_at` is the hold start."""
+    Job could not read, both figures are None and `captured_at` is the hold start. `media_count_failed` is the cell's
+    word that a count of its media failed; a None figure alone can be a store that was never counted."""
 
     vault_bytes: int | None
     media_used_bytes: int | None
     captured_at: datetime
     media_observed_at: datetime | None
+    media_count_failed: bool = False
 
 
 IDENTITY_CONFLICT = "IDENTITY_CONFLICT"

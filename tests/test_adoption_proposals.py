@@ -416,7 +416,7 @@ def test_apply_proposal_compilation_routes_through_remember(tmp_path: Path) -> N
                 "payload": {
                     "sources": imported,
                     "title": "Combined summary",
-                    "note_type": "insight",
+                    "note_type": "note",
                     "content": _semantic_content(
                         "Combined summary", "The imported notes describe related behavior."
                     ),
@@ -435,6 +435,7 @@ def test_apply_proposal_compilation_routes_through_remember(tmp_path: Path) -> N
     assert result["applied"] is True
     assert result["result_path"]
     note_page = get_page.get_page(vault, path=result["result_path"])
+    assert note_page.frontmatter["type"] == "insight"
     assert "sources:" in note_page.content
     for src in imported:
         # note.note() renders sources as extension-stripped wikilinks.

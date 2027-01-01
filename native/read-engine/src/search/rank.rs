@@ -26,7 +26,7 @@ pub struct Config {
     rrf_k: i64,
     compiled_boost: f64,
     source_penalty: f64,
-    superseded_penalty: f64,
+    pub(super) superseded_penalty: f64,
     candidate_multiplier: usize,
     candidate_floor: usize,
     pub graph_seed_cap: usize,
@@ -74,7 +74,11 @@ fn marker(pattern: &str, text: &str) -> Result<bool, Reason> {
     if let Some((_, found)) = compiled.iter().find(|(source, _)| source == pattern) {
         return Ok(found.is_match(text));
     }
-    let found = RegexBuilder::new(&fold::python_pattern(pattern)).case_insensitive(true).build().map_err(|_| Reason::RegistrySkew)?;
+    // Case-insensitivity belongs to the marker's letters. A combining mark such as
+    // U+0345 can fold to a letter, but it does not thereby become a Python word edge's letter.
+    let pattern_without_cased_edges =
+        fold::python_pattern(pattern).replace(r"[^\p{L}\p{N}_]", r"(?-i:[^\p{L}\p{N}_])");
+    let found = RegexBuilder::new(&pattern_without_cased_edges).case_insensitive(true).build().map_err(|_| Reason::RegistrySkew)?;
     let matched = found.is_match(text);
     // Two patterns per release: another worker's release replaces them.
     if compiled.len() >= 4 {
@@ -103,7 +107,7 @@ impl Policy {
     }
 
     /// `lifecycle_statuses.Basis.classify` against the superseded class.
-    fn superseded(&self, facts: &Facts) -> Result<bool, Reason> {
+    pub(super) fn superseded(&self, facts: &Facts) -> Result<bool, Reason> {
         match facts.status.as_deref() {
             Some(status) => Ok(self.superseded.contains(&registry_token(status)?)),
             None => Ok(false),
@@ -168,14 +172,28 @@ pub fn vote(weight: f64, at: usize, config: &Config) -> f64 {
     weight * (1.0 / (config.rrf_k + at as i64 + 1) as f64)
 }
 
-/// `reciprocal_rank_fusion_weighted` over the lanes that hold a page.
-pub fn fuse(lanes: &[&[String]], weights: &[f64], config: &Config) -> Scored {
+/// What a unit without a vector gets for the lane by meaning, from its place by words, from 0: a missing measurement is
+/// no zero (`borrowed` in `find._find_semantic_units`).
+pub fn borrowed(weight: f64, at: usize, config: &Config) -> f64 {
+    weight / (config.rrf_k + at as i64 + 1) as f64
+}
+
+/// The places, from 0, that pages which the first lane cannot hold yet take there (`find_candidates._word_ranks`).
+pub type StandIns = HashMap<String, usize>;
+
+/// `reciprocal_rank_fusion_weighted` over the lanes that hold a page. No page of `stand_ins` is in the first lane.
+pub fn fuse(lanes: &[&[String]], weights: &[f64], stand_ins: &StandIns, config: &Config) -> Scored {
     let mut fused: HashMap<&str, f64> = HashMap::new();
-    for (lane, weight) in lanes.iter().zip(weights) {
+    for (index, (lane, weight)) in lanes.iter().zip(weights).enumerate() {
         let mut seen = HashSet::new();
         for (at, path) in lane.iter().enumerate() {
             if seen.insert(path.as_str()) {
                 *fused.entry(path).or_insert(0.0) += vote(*weight, at, config);
+            }
+        }
+        if index == 0 {
+            for (path, at) in stand_ins {
+                *fused.entry(path).or_insert(0.0) += vote(*weight, *at, config);
             }
         }
     }
@@ -346,12 +364,27 @@ pub mod tests {
         paths.iter().map(|path| (*path).to_owned()).collect()
     }
 
+    /// A page that waits for its vector would otherwise stand below every page that has one.
+    #[test]
+    fn a_place_from_the_words_votes_in_the_first_lane_and_changes_no_other_page() {
+        let (near, words) = (lane(&["a", "b", "c"]), lane(&["waits", "c"]));
+        let score = |stand_ins: &StandIns, path: &str| {
+            let fused = fuse(&[&near, &words], &[2.0, 1.0], stand_ins, &config());
+            fused.into_iter().find(|(held, _)| held == path).map(|(_, score)| score)
+        };
+        let stand_ins = StandIns::from([("waits".to_owned(), 0)]);
+        assert_eq!(score(&stand_ins, "waits"), Some(2.0 / 61.0 + 1.0 / 61.0));
+        for path in ["a", "b", "c"] {
+            assert_eq!(score(&stand_ins, path), score(&StandIns::new(), path));
+        }
+    }
+
     /// A bound that stops too early leaves a boosted page below the pages it beats.
     #[test]
     fn a_bounded_pass_gives_the_order_of_a_whole_one() {
         let paths: Vec<String> = (0..60).map(|at| format!("p{at:02}")).collect();
         let empty = Vec::new();
-        let fused = fuse(&[&empty, &paths, &empty, &empty, &empty, &empty], &[1.0; LANES.len()], &config());
+        let fused = fuse(&[&empty, &paths, &empty, &empty, &empty, &empty], &[1.0; LANES.len()], &StandIns::new(), &config());
         let facts = |path: &str| {
             let at: usize = path[1..].parse().unwrap();
             Ok(Rc::new(Facts {
@@ -372,7 +405,7 @@ pub mod tests {
     #[test]
     fn lanes_vote_by_rank_and_ties_go_by_path() {
         let (text, literal, empty) = (lane(&["b", "a", "c"]), lane(&["c", "a"]), Vec::new());
-        let fused = fuse(&[&empty, &text, &literal, &empty, &empty, &empty], &[1.0; LANES.len()], &config());
+        let fused = fuse(&[&empty, &text, &literal, &empty, &empty, &empty], &[1.0; LANES.len()], &StandIns::new(), &config());
         let order: Vec<&str> = fused.iter().map(|(path, _)| path.as_str()).collect();
         assert_eq!(order, ["c", "a", "b"]);
         assert_eq!(fused[1].1, 1.0 / 62.0 + 1.0 / 62.0);
@@ -389,5 +422,16 @@ pub mod tests {
         assert!(day("2026-02-29").is_err());
         assert_eq!(day("2028-02-29").unwrap().as_deref(), Some("2028-02-29"));
         assert!(day("31 January").is_err());
+    }
+    #[test]
+    fn caseless_markers_keep_python_word_edges() {
+        let pattern = r"\b(silm|velqen)\b";
+        for (text, matched) in [
+            ("\u{345}silm", true), ("silm\u{345}", true), ("ſilm", true),
+            ("sılm", true), ("²silm", false), ("silmⅣ", false),
+            ("silm\u{203f}", true), ("silm_", false),
+        ] {
+            assert_eq!(marker(pattern, text), Ok(matched), "{text:?}");
+        }
     }
 }

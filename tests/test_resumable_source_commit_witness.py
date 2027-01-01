@@ -83,12 +83,12 @@ _WORKER = dedent(
         original_pool.PreparedOriginal.publish = stop_after_pool_publish
     if cut in ("store-after", "store-rollback"):
         commit_real = store_write.commit
-        def interrupt_store_receipt(writer, change):
+        def interrupt_store_receipt(writer, change, **options):
             if not any(source_imports.is_receipt_path(root, put.rel) for put in change.puts):
-                return commit_real(writer, change)
+                return commit_real(writer, change, **options)
             if cut == "store-rollback":
                 raise OSError("injected store failure before the Source transaction")
-            commit_real(writer, change)
+            commit_real(writer, change, **options)
             os._exit(75)
         store_write.commit = interrupt_store_receipt
     if cut == "after":

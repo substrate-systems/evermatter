@@ -33,7 +33,7 @@ guarded Planning transition. An outcome under a propose-after-outcome posture ma
 Raw Records items do not appear in search.
 
 1. Call `query_records()` to list the admitted collections.
-2. Inspect one compatible collection with `inspect_memory(operation="records.inspect", arguments={"collection": <manifest_path>})`,
+2. Inspect one compatible collection with `describe_collection(kind="records", collection="<manifest_path>")`,
    using the `manifest_path` that the list returned.
 3. Run a bounded `query_records(collection=<manifest_path>, filters=..., limit=...)` for the requested identity or
    declared fields.
@@ -73,16 +73,9 @@ holds only the rows you may read and cannot show whether others exist: never tel
 or offer a readable row as the one they asked about, and when an entry they ask for does not appear, say it is not
 available to you.
 
-**A calculation that is asked for again.** Where SQL is on, save it once as a view on the collection it is about:
-`manage_memory(operation="records.save_view", arguments={"collection": ..., "name": "cost_per_kg", "sql": "SELECT
-... FROM \"ref:<collection id>\"", "description": ...})`, naming every table by its `ref:` alias. Later, read it
-with `query_records(collection=..., options={"view": "cost_per_kg"})`, or as the table `"cost_per_kg@<title>"` in
-another statement, rather than computing it again: every session then reads the same formula over the current rows.
-When recall serves a collection's rows, it lists each saved view with the call that runs it, and the unit of each
-value: run that call for the figure, and read each value in its unit.
-A view you save unasked carries `"automatic": true`. Under `silent` it is saved; otherwise it is refused with the
-view to propose, and after the user confirms you send the save without `automatic`. Where SQL is off, a save is
-refused with `QUERY_UNAVAILABLE`: answer the calculation with the JSON grammar each time instead.
+**A calculation that is asked for again.** Keep it as an overview of the collection with `change_collection(collection=...,
+overview=..., why=...)`, and read it with `query_records(collection=..., options={"view": "<name>"})`. Send it only when the
+person asks for it or agrees.
 
 An empty ordinary search does not establish that no matching Record exists. If inspection or a query refuses,
 report that unavailable boundary, not absence. The server checks the row version and the collection state, and a
@@ -95,7 +88,7 @@ one.
 1. Call `query_plan_items()` to list the admitted collections.
 2. Copy the chosen `manifest_path` into `collection`. If collection titles repeat, use their separate manifest
    paths.
-3. Inspect that collection with `inspect_memory(operation="plans.inspect", arguments={"collection": ...})`, and
+3. Inspect that collection with `describe_collection(kind="plan", collection=...)`, and
    run a bounded `query_plan_items(collection=..., filters=..., limit=...)` for the requested items.
 4. For recall, return the matching items. For an authorized change, identify exactly one item, then pass that
    row's `id` as `plan_item` to `edit_plan_item`. The `id` is a returned identity and version, not a filename or
@@ -118,25 +111,72 @@ completion or a horizon change from elapsed time: a stated outcome is evidence, 
 
 **Dates the agenda reads.** `recall_context` carries the owner's agenda: what is dated today, what is waiting on
 someone, what is overdue, what comes in the next seven days, and up to three agreed follow-ups with no date. A vault that keeps its plans and records in files
-has no agenda: read them with `query_plan_items` and `query_records`. The agenda reads three kinds of date field:
+has no agenda: read them with `query_plan_items` and `query_records`. The agenda reads these:
 
 - A plan's `window_start` and `window_end` (a single day sets both) and its deadline. A deadline goes in the plan's
-  `due` field when the plan declares one, otherwise in `window_end` alone. A write that sets either window field on a plan without them adds both to the plan and
-  says so in its reply (`added_fields`); it needs no confirmed `revise`, at any `proactive_capture` setting. A manifest
-  whose `fields` are written in flow style cannot be edited in place, so the write is refused naming `window_start`
-  and `window_end`: add them with `plans.revise`.
+  `due` field when the plan declares one, otherwise in `window_end` alone.
+- The day until which the person put an item off, in `deferred_until`, or in the field that the plan's `follow_up`
+  names for it. No conversation raises the item before that day.
 - A Records collection that declares `dated` in its manifest (`starts`, `ends`, `due`, `state`, `closed_states`). A
   booked event that occupies a day or period goes there when a collection fits, and otherwise is a plan item with a
   window.
 - A plan item whose `status` the registry marks `awaits` (shipped: `waiting`). Anything awaited from someone else is
   a plan item in `waiting`, and it shows whatever its date.
 
+A write that sets `window_start`, `window_end` or `deferred_until` on a plan without it adds it to the plan and says so
+in its reply (`added_fields`). It needs no confirmed `revise`, at any `proactive_capture` setting. Either window field
+brings both. `deferred_until` brings `deferral_note`, an empty `owner` field and the `follow_up` that names them, unless
+the plan names its own field for the day. A manifest whose `fields` are written in flow style cannot be edited in
+place, so the write is refused, naming the fields: add them with `change_collection`.
+
+**A thing that ends.** A voucher, a ticket, an offer or a trial ends on a day, and the person has to act
+before it. Save a plan item for it, so that every app warns in time.
+
+- **The item comes first**, before any picture or note of the thing: the item is the part that warns.
+- **Its date is the day to act by**, written as a deadline: in the plan's `due` field when the plan declares one,
+  otherwise in `window_end` alone, never with a start. When nothing has to be booked or asked first, that is the last
+  day. Otherwise it is earlier: a voucher that ends on 30 November and must be booked two weeks ahead is dated
+  16 November. A ticket for one day is dated on that day, with no earlier day made up.
+- **A day that you chose.** When it has to be booked and nothing says how early, date the item at least two weeks before
+  the end, or today when that day has passed. Say in your answer and in the item's text that you chose the day.
+- **Its title** names the thing in the person's words, its true last day, and, for a gift, that it is a gift and who
+  gave it. A later question finds the item by its title, not by its text.
+- **Its text** says how long before the end the person has to act, and where that comes from: the thing itself, the
+  person, or you.
+- **A connected calendar** gets an entry on the item's date as well, never in place of the item. Do not name the calendar as
+  the thing that warns. When no calendar is connected, do not ask for one.
+
+When a part of the save fails, say so in the same conversation. If the picture is not kept, say it in your answer and in the
+item's text, and say that the person has to send the picture again; the item still warns. If the item is refused,
+correct it and send it again. If it still fails, say that nothing warns yet, and name the last day.
+
+Write what the person says about it, in the turn where they say it. Read the item first when you change its text,
+because an update replaces the whole text: send the old text with the new line.
+
+- Used: a status of the `done` class. Not wanted: a status of the `dropped` class (shipped: `completed` or `cancelled`).
+- An extension was asked for: a status that the registry marks `awaits` (shipped: `waiting`).
+- An extension was given: one update puts the new last day in the title, moves the date, and opens the status again when
+  it was `waiting`. The new date is as many days before the new last day as the text names; when it names none, as many
+  as the old date was before the old last day. A booking due on 16 November for a voucher that ended on 30 November moves
+  to 17 January when the voucher now ends on 31 January. The text keeps the old text and the old last day.
+- Put off to a day: write that day to `deferred_until`, and leave the item's own date as it is. Never write a start date
+  for it. "Not now" with no day writes nothing.
+- The day to act by has passed and the person keeps the item: move its date to the last day.
+
+Never settle such an item from its date. When its last day has passed and the person said nothing, it keeps its status
+and stays in the agenda.
+
+**Items to raise.** The agenda marks up to three dated plan items with `raise`: the two whose days are nearest, and one
+that changes each day. Its `raise_rule` says how to raise them. Name the marked items once in a conversation with the
+person, together in one line, whatever the first topic is. Never do so in a crisis turn, or in an autonomous or
+agent-only session. When the agenda also lists agreed follow-ups, name three items at most, the marked ones first.
+
 **Who follows up a row.** A plan or Records collection may declare `follow_up` in its manifest, beside `dated`.
 `owner` names the `string` or `enum` field that says who acts on a row. `deferred_until` names a
 `date` or `datetime` field that says until when the row is put off. `deferral_note` names a `string` field that
 says why, and needs `deferred_until`. For example: `follow_up: {owner: assignee, deferred_until: snooze_until}`.
-A derived collection declares none, and no collection type supplies one. Add it with `plans.revise` or
-`records.revise`; the revise rewrites no row. A create or revise that names a missing field, a `link` field or a
+A derived collection declares none, and no collection type supplies one. Except for a put-off in a plan ("Dates the
+agenda reads" above), add it with `change_collection`; the revise rewrites no row. A create or revise that names a missing field, a `link` field or a
 field of the wrong type is refused, naming what to change.
 
 **Agreed follow-ups.** The agenda part `agreed_undated` holds the owner's agreed plan items that have no date from
@@ -164,14 +204,13 @@ not even a far-off placeholder date, and say that the item may come up in a late
 person decides:
 
 - Done or dropped: set a status of the `done` or `dropped` class (shipped: `completed` or `cancelled`).
-- Put off to a date or a period: write the date, or the period's first day, to the plan's `deferred_until` field, and
-  the person's words to its `deferral_note` field when the plan declares one. "Next month" is the first of that month.
-- Put off, in a plan with no `deferred_until`: write the plan's start field alone. That is `dated.starts` when the
-  plan declares it, else `window_start` when the plan declares no `dated.ends`. Set no end, even for a single day:
-  with an end, the item would sit in `ended_open` after that day.
-- No start field, or the product refuses the write: tell the person, and write nothing.
+- Put off to a date or a period: write the date, or the period's first day, to `deferred_until`, and the person's words
+  to `deferral_note`, or to the fields that the plan's `follow_up` names for them. "Next month" is the first of that
+  month. Set no start or end for it.
+- The product refuses the write: change what the refusal names, or tell the person that the item is not put off.
 
-Never invent a date. A date or period comes from the person.
+Never invent a date. A date or period comes from the person, with one exception: the day to act by that you choose for a
+thing that has to be booked and does not say how early ("A thing that ends" above).
 
 Update the item or row in the turn where the person says they did, dropped or moved it. When the agenda lists
 overdue or ended items, ask once per conversation whether they happened. The date prompts the question and the
@@ -183,30 +222,12 @@ guards, and never replay an obsolete intent blindly.
 
 **Structure.** A plan or Records collection's UUID is its durable identity, not its filename.
 
-- Read: `plans.inspect`, `plans.validate`, `plans.history` on `inspect_memory`. For Records, `records.describe`,
-  `records.validate`, `records.inspect`, `records.history`.
-- Write plans: `manage_memory` with `plans.create`, `plans.revise` or `plans.rebaseline`.
-- Write Records: `records.create`, `records.revise`, `records.rebaseline`, `records.retract`, `records.discard`,
-  `records.bulk_upsert` and `records.import`.
-- Connected sources: `records.refresh_source` saves a source's new items into its collection, and
-  `records.deliver_list` hands a list to a destination and returns its link. `read_instructions` on each names
-  the providers this service offers.
-- `plans.rebaseline` and `records.rebaseline` take the exact inspect-reported codes as `acknowledged_gap_codes`.
+- Read: `describe_collection` and `show_history`, with `kind="plan"` or `kind="record"` where the tool takes it.
+- Write plans: `create_plan` starts one, and `change_collection(kind="plan", ...)` changes how it is set up.
+- Write Records: `add_record` with `new_collection` starts a collection, `change_collection` changes how it is set up,
+  `add_records` adds several rows and `remove_record` takes a wrong row out.
 - Renaming, retyping or removing a field, a merge, a deletion and a migration of a collection are confirmed
   `revise` or `rebaseline` calls.
-
-**Authoring a Planning manifest.** `records.describe` carries a known-good example under
-`examples.planning_work`. A Planning manifest declares `semantic_profile: planning` and eight core
-`item_schema.fields`: a required `title` plus `kind`, `status`, `lifecycle`, `priority`, `commitment`,
-`horizon`, and `health`, each `type: string`. The vault's planning-values registry governs the values of
-all but `title` and `lifecycle`, a fixed `active`/`archived` set. A `commitment` value may carry the attribute
-`agreed`, `true` or `false`, which marks work agreed with someone; no other value takes it. The shipped `committed`
-is agreed, and `considering` and `uncommitted` are not. Planning validation still checks the literal `committed`,
-so an item whose commitment is a vault value marked `agreed: true` can hold only the status `waiting`,
-`cancelled` or a status the vault adds. `scaffold: true`, the create and validate
-default, supplies any of the eight a draft omits and lists them in a warning; it rebuilds the frontmatter, so
-comments in it are not kept. Validate it with `plans.validate`, create it with `plans.create`, never the
-`records.*` route.
 
 **Linking a page to its collection.** When a page's subject has its entries in a Records or Planning collection,
 name the collection under `## Relations`: `- recorded_in [[<manifest_path>]]`. Copy `manifest_path` from
@@ -219,12 +240,9 @@ tables to keep under the vault's capture setting: follow it. To keep one, send t
 calls that the draft's `next` names: its `create` and `start`, or the call of a collection that already holds these
 rows.
 
-**Migrating a Markdown table into Records.** A page that holds a table of past entries, such as a ledger,
-imports as rows without retyping a cell. `read_instructions(topic="records.import")` gives the full contract.
-
 1. Save the page's text with `save_evidence`. The Evidence is your copy of the page, not the page: nothing in
    the product turns a note page into a source, so the copy can drift from the page. A note page, pasted text and
-   a URL are not sources, and `records.import` refuses them.
+   a URL are not sources.
 2. Preview with the request below. The `columns` count shows each mapped column's parsed, missing, unparsed and
    rejected cells and malformed rows, which add up to the rows read. `would_reject` names the row, column and
    original text of each refused cell. `unparsed_cells` lists the dates that were left missing. `check_sum` gives
@@ -276,10 +294,10 @@ graph sidecars, schema blocks or supersession internals, unless that detail chan
 | `record` | "a dated measurement," "a completed session," "a transaction," "the current mileage" | `query_records` or `add_record` for observed state in a configured Record collection |
 | `review` | "review stale knowledge," "what needs attention," "what sources are unprocessed" | `list_review_items` and `decide_review_item`; explicit dismiss, snooze or reopen through `decide_review_item` |
 | `relations` | "review suggested relations," "pay down relation debt," "accept/reject suggested links" | `list_review_items(queue='relation_suggestions')` for the batched read. Accept one reviewed candidate with `decide_review_item(review_item=..., decision="accept", why=...)`. An item that offers options also needs one as `relation=<option key>`; [vocabulary](vocabulary.md) covers a relation the item lacks. Reject with `decision="dismiss"` |
-| `connect` | "connect these ideas," "suggest relations," "show the surrounding context" | `inspect_memory(operation="connections.context")` for bounded graph, provenance, evidence and history; `connections.suggest_links`, `connections.suggest_relations` |
-| `adopt` | "what does this existing vault contain," "import/adopt this vault safely" | `inspect_memory(operation="imports.scan")` first; then the explicit write operations ([vault care](vault-care.md)) |
-| `maintain` | "check vault health," "fix safe drift," "make Planning/Records files readable" | `inspect_memory(operation="maintenance.audit")`, or a preview of one collection with `maintenance.structured_files`. A structured-file apply needs its exact preview plan. `maintenance.fix`, `backfill_ids` and `reconcile` writes run as maintenance jobs that start from a preview's `plan_id` and a `why` ([vault care](vault-care.md)) |
-| `schema` | "what structure or relation vocabulary recurs," "validate this graph lens" | `schema.*` operations on `inspect_memory` and `manage_memory`; `schema.infer` before you save, and keep governance optional ([vocabulary](vocabulary.md)) |
+| `connect` | "connect these ideas," "suggest relations" | `find_linked_pages` for the pages around it, then `add_observation` or `edit_note` |
+| `adopt` | "import my notes folder" | [Importing](importing.md) |
+| `maintain` | "check vault health," "fix safe drift" | none in this plugin ([vault care](vault-care.md)) |
+| `schema` | "add a new type or relation" | none in this plugin ([vocabulary](vocabulary.md)) |
 
 Records routing is semantic: use it for durable observed events, current state and recurring structured work
 without waiting for a magic verb. When exactly one compatible existing collection accepts a sufficiently
@@ -314,20 +332,19 @@ to collections that already exist, and no saved views or rollups. You author no 
   existing collection (a batch of a recipe run), add `"references": {<field>: <that collection's title>}` to
   `new_collection`, and give the parent row's key as the field's value. When several fields together identify the
   parent row, such as a fruit and a batch, name the field of your row that holds each:
-  `"references": {"batch": {"collection": <title>, "key": {"fruit": "fruit", "batch": "batch"}}}`. When
+  `"references": {"batch": {"collection": <title>, "key": {"fruit": "fruit", "batch": "batch"}}}`.
+  When
   one of those fields is in `natural_key`, put them all there. A title alone is refused for such a parent, nothing is saved, and the refusal
   proposes a `key`: check that each field it fills in holds the same thing before you send it.
-- `advisory`: propose the named collection in the user's own terms. After one inline confirmation, create it with
-  `manage_memory(operation="records.create", arguments={...})` (no `automatic`), then call `add_record`.
+- `advisory`: propose the named collection in the user's own terms. After one inline confirmation, call
+  `add_record` with `new_collection`.
 - `off`: initiate nothing. A creation the user asks for is served as before.
 
 A title that already names a collection makes `add_record` a plain append, so look at the inventory first: a
 mistyped title would start a new collection. With `new_collection`, the server refuses with
 `AUTOMATIC_CREATION_REFUSED` and creates nothing when the vault is not in `silent` capture, the schema is outside
 the bounds, or the vault already created its daily share of automatic collections. The refusal names the failed
-bound and carries the create call with the manifest it would have made. Propose that collection, and make that
-call after the user confirms. `records.create` with `automatic=true` is the same bounded create for a manifest you
-wrote yourself. Any other creation is a confirmed `restructure_execution`, and so is every schema change other than
+bound. Tell the person, and do what the refusal says after they agree. Any other creation is a confirmed `restructure_execution`, and so is every schema change other than
 adding fields, and every merge, deletion and migration of a collection. A Planning collection never takes
 `automatic`. The inventory shows `created_automatically` for each collection, so the owner can review what you
 created.
@@ -352,7 +369,7 @@ merge them.
 A refused Record write is held rather than lost. The response names the failing field and returns a `held`
 reference. Fix the named field and resume with `add_record(..., held=<reference>)` or
 `edit_record(..., held=<reference>)`, or discard it with
-`manage_memory(operation="records.discard", arguments={"collection": ..., "held": <reference>, "why": ...})`. Do not
+`remove_record(collection=..., held="<reference>", why=...)`. Do not
 loop, and do not preserve diagnostic breadcrumbs as Evidence. A resumed call's `item` or `changes` override the held
 values, and a null removes a field. Pass `hold=false` to refuse instead of holding.
 
@@ -394,8 +411,8 @@ folded form, so `failure`/`failures` and `regression`/`regressions` meet. Functi
 never count.
 
 An automatic create refuses `claims`, because a declaration is the owner's choice. After one, when pages feed the
-collection, propose its `match` to the owner, and write it with `records.revise` after they confirm it once. Do the
-same for any collection that pages feed and that declares none. Until then `records.inspect` reads its coverage as
+collection, propose its `match` to the owner, and write it with `change_collection` after they confirm it once. Do the
+same for any collection that pages feed and that declares none. Until then `describe_collection` reads its coverage as
 `unknown` with the reason `no_declaration` and null counts: no page is compared with it, so never call it complete.
 The reason `incomplete` means that the next recompute ends it, and needs no action.
 
@@ -413,7 +430,7 @@ serve it until that resolver is warm. A write resolves it as it runs. Routing ne
 routes to the collection, its `records_routing` carries `method` (a `title` and a `read_ref`) and, where the
 advisory asks you to act, tells you to follow it. When a turn routes to the collection, the page is served as a
 method to read. A method the caller cannot read, or that names no page, is left out, and
-`inspect_memory(operation="records.inspect")` reports one finding for it.
+`describe_collection` reports one finding for it.
 
 A Records collection whose rows name a page through a `link` field can say how those rows add up for that page:
 
@@ -467,10 +484,8 @@ and the UUID remains the durable identity. A manifest may declare `item_filename
 compatible Records presentation recipe), so the file tree and page read naturally. Prefer stable descriptive fields
 such as title for filenames. Keep status, priority, horizon and other mutable state in frontmatter, so ordinary
 updates do not cause renames. Treat every managed body block as derived: never edit it as data or read values back
-from it. A guarded item update can refresh one block. For an existing UUID-named collection, preview every
-rename, body change, collision and inbound-link blocker with
-`inspect_memory(operation="maintenance.structured_files", arguments={"collection": ...})`. Apply only with the
-returned `plan_id`, `source_snapshot` and reason. Query a declared Records child table with
+from it. A guarded item update can refresh one block. This
+plugin does not rename the files of an existing collection. Query a declared Records child table with
 `query_records(..., options={"expand_child": <child>})`, and use `options={"expand_children": true}` only when the
 collection has one unambiguous child container.
 
@@ -484,8 +499,7 @@ Examples:
   `save_source(files=[...])`, classified on both axes. Do not reach for `save_evidence` because the file handle was
   convenient. The lane is what the artifact is for. A Source can be promoted to Evidence later when it turns out to
   be proof, while the reverse is refused.
-- "Keep this receipt for the warranty case" -> `save_evidence` (with `upload={path}` for a file on disk when
-  the client has no file handle), not a general note.
+- "Keep this receipt for the warranty case" -> `save_evidence` (with `files` for a file attached to the chat), not a general note.
 - "I completed a dated training session" -> resolve exactly one compatible collection before `add_record(...)`.
   Keep the session as an observed Record, not a compiled conclusion. If none fits, `add_record` with
   `new_collection` creates a minimal collection under the served capture disposition, as above.
@@ -507,15 +521,15 @@ Examples:
 
 ## Parameter notes
 
-- `add_plan_item` only adds an item. `edit_plan_item` changes one. `plans.create`, `plans.revise` and
-  `plans.rebaseline` change structure.
+- `add_plan_item` only adds an item. `edit_plan_item` changes one. `create_plan` and
+  `change_collection` change structure.
 - `query_records`, `add_record` and `edit_record`: `record` is the row id that `query_records` returned. It is
   required for `edit_record`. On `add_record`, identity derives from the collection's declared natural key. The
   server binds the collection state itself.
 - `options={"delivery": ...}` on `add_record` is a receipt-gated artifact-delivery envelope for append only. Its
   field mappings are vault-schema-neutral, and they never set item values or create or loosen a collection.
-- `held` resumes a held candidate on append or update, or names the one to remove through `records.discard`.
-- `records.retract` takes one store-backed summary or log row out of current state. Name the row by the `item_id`
+- `held` resumes a held candidate on append or update, or names the one to remove through `remove_record`.
+- `remove_record` takes one store-backed summary or log row out of current state. Name the row by the `item_id`
   that `query_records` returned, and give a `why`. The row keeps its history. Appending the same natural key later
   brings the same row back. A per-row-view or file-canonical collection refuses it.
 - `effective_at` on `add_record` or `edit_record` says when the values took effect: a date such as 2026-03-07, or

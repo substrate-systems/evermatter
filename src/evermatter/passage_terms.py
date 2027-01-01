@@ -30,6 +30,9 @@ ROWS = "chunk_lexical_rows"
 #: The sidecar generation at which every chunk row had its terms and name, no other row had
 #: either, and `ROWS` counted the chunk rows.
 COVERAGE = "chunk_lexical_through"
+#: The sidecar generation at which a rebuild began that has not reached `COVERAGE` yet. Every row that the rebuild
+#: wrote matches its chunk unless the chunk's path was written since, so the next backfill can go on from it.
+REBUILD = "chunk_lexical_rebuild_from"
 #: The terms table and coverage marker of the release before names. These tables have their
 #: own names, so that release's rebuild never touches them and never trusts them.
 _LEGACY = "chunk_terms"
@@ -165,7 +168,7 @@ def suspend(conn: sqlite3.Connection) -> None:
         conn.execute(f"DROP TRIGGER IF EXISTS temp.{name}")
     for table in _present(conn):
         _empty(conn, table)
-    conn.execute("DELETE FROM meta WHERE key IN (?, ?)", (COVERAGE, _LEGACY_COVERAGE))
+    conn.execute("DELETE FROM meta WHERE key IN (?, ?, ?)", (COVERAGE, REBUILD, _LEGACY_COVERAGE))
 
 
 def covered(conn: sqlite3.Connection, generation: int) -> bool:
@@ -183,9 +186,14 @@ def backfill(conn: sqlite3.Connection, log: sidecar_store.PathChangeLog) -> bool
     written since the covered generation are derived again, so a writer without the
     triggers leaves no stale terms, even under a reused rowid. When the log does not reach
     back that far, the tables are rebuilt in batches that each commit on their own, then
-    caught up from the generation at which the rebuild began. False means writes outran
-    the log during the rebuild, and coverage stays unrecorded.
+    caught up from the generation at which the rebuild began. A rebuild that ended early
+    goes on from its last batch, by the same rule. False means writes outran the log during
+    the rebuild, and coverage stays unrecorded. A scope that is told to stop
+    (`foreground_priority.cancellable`) ends the backfill between two of its commits.
     """
+    from . import foreground_priority
+
+    foreground_priority.check_stopped()
     conn.execute("BEGIN IMMEDIATE")
     try:
         for table in (TABLE, NAMES):
@@ -200,11 +208,14 @@ def backfill(conn: sqlite3.Connection, log: sidecar_store.PathChangeLog) -> bool
             _empty(conn, _LEGACY)
         conn.execute("DELETE FROM meta WHERE key = ?", (_LEGACY_COVERAGE,))
         since, generation = _meta_int(conn, COVERAGE), _meta_int(conn, "generation") or 0
+        if since is None:
+            since = _meta_int(conn, REBUILD)
         changed = _changed_since(conn, log, since, generation)
         if changed is None or len(changed) > BACKFILL_ROWS:
             for table in (TABLE, NAMES):
                 _empty(conn, table)
             conn.execute("DELETE FROM meta WHERE key = ?", (COVERAGE,))
+            _set_meta(conn, REBUILD, generation)
             since = generation
         conn.commit()
     except BaseException:
@@ -217,6 +228,7 @@ def backfill(conn: sqlite3.Connection, log: sidecar_store.PathChangeLog) -> bool
     )
     after = 0
     while True:
+        foreground_priority.check_stopped()
         conn.execute("BEGIN IMMEDIATE")
         try:
             rows = conn.execute(missing, (after, BACKFILL_ROWS)).fetchall()
@@ -228,6 +240,7 @@ def backfill(conn: sqlite3.Connection, log: sidecar_store.PathChangeLog) -> bool
         if len(rows) < BACKFILL_ROWS:
             break
         after = rows[-1][0]
+    foreground_priority.check_stopped()
     conn.execute("BEGIN IMMEDIATE")
     try:
         generation = _meta_int(conn, "generation") or 0
@@ -245,15 +258,9 @@ def backfill(conn: sqlite3.Connection, log: sidecar_store.PathChangeLog) -> bool
         conn.execute(f"DELETE FROM {NAMES} WHERE chunk_rowid NOT IN (SELECT rowid FROM chunks)")
         whole = conn.execute(missing, (0, 1)).fetchone() is None
         if whole:
-            for key, value in (
-                (ROWS, conn.execute("SELECT count(*) FROM chunks").fetchone()[0]),
-                (COVERAGE, generation),
-            ):
-                conn.execute(
-                    "INSERT INTO meta (key, value) VALUES (?, ?) "
-                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                    (key, value),
-                )
+            _set_meta(conn, ROWS, conn.execute("SELECT count(*) FROM chunks").fetchone()[0])
+            _set_meta(conn, COVERAGE, generation)
+            conn.execute("DELETE FROM meta WHERE key = ?", (REBUILD,))
         conn.commit()
     except BaseException:
         conn.rollback()
@@ -272,6 +279,13 @@ def _write(conn: sqlite3.Connection, rows: list[tuple[int, str, int, str]]) -> N
     conn.executemany(
         f"INSERT INTO {NAMES} VALUES (?, ?, ?)",
         ((rowid, path, chunk) for rowid, path, chunk, _text in rows),
+    )
+
+
+def _set_meta(conn: sqlite3.Connection, key: str, value: int) -> None:
+    conn.execute(
+        "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (key, value),
     )
 
 

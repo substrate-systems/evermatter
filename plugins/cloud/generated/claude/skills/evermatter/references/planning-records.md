@@ -118,25 +118,72 @@ completion or a horizon change from elapsed time: a stated outcome is evidence, 
 
 **Dates the agenda reads.** `recall_context` carries the owner's agenda: what is dated today, what is waiting on
 someone, what is overdue, what comes in the next seven days, and up to three agreed follow-ups with no date. A vault that keeps its plans and records in files
-has no agenda: read them with `query_plan_items` and `query_records`. The agenda reads three kinds of date field:
+has no agenda: read them with `query_plan_items` and `query_records`. The agenda reads these:
 
 - A plan's `window_start` and `window_end` (a single day sets both) and its deadline. A deadline goes in the plan's
-  `due` field when the plan declares one, otherwise in `window_end` alone. A write that sets either window field on a plan without them adds both to the plan and
-  says so in its reply (`added_fields`); it needs no confirmed `revise`, at any `proactive_capture` setting. A manifest
-  whose `fields` are written in flow style cannot be edited in place, so the write is refused naming `window_start`
-  and `window_end`: add them with `plans.revise`.
+  `due` field when the plan declares one, otherwise in `window_end` alone.
+- The day until which the person put an item off, in `deferred_until`, or in the field that the plan's `follow_up`
+  names for it. No conversation raises the item before that day.
 - A Records collection that declares `dated` in its manifest (`starts`, `ends`, `due`, `state`, `closed_states`). A
   booked event that occupies a day or period goes there when a collection fits, and otherwise is a plan item with a
   window.
 - A plan item whose `status` the registry marks `awaits` (shipped: `waiting`). Anything awaited from someone else is
   a plan item in `waiting`, and it shows whatever its date.
 
+A write that sets `window_start`, `window_end` or `deferred_until` on a plan without it adds it to the plan and says so
+in its reply (`added_fields`). It needs no confirmed `revise`, at any `proactive_capture` setting. Either window field
+brings both. `deferred_until` brings `deferral_note`, an empty `owner` field and the `follow_up` that names them, unless
+the plan names its own field for the day. A manifest whose `fields` are written in flow style cannot be edited in
+place, so the write is refused, naming the fields: add them with `plans.revise`.
+
+**A thing that ends.** A voucher, a ticket, an offer or a trial ends on a day, and the person has to act
+before it. Save a plan item for it, so that every app warns in time.
+
+- **The item comes first**, before any picture or note of the thing: the item is the part that warns.
+- **Its date is the day to act by**, written as a deadline: in the plan's `due` field when the plan declares one,
+  otherwise in `window_end` alone, never with a start. When nothing has to be booked or asked first, that is the last
+  day. Otherwise it is earlier: a voucher that ends on 30 November and must be booked two weeks ahead is dated
+  16 November. A ticket for one day is dated on that day, with no earlier day made up.
+- **A day that you chose.** When it has to be booked and nothing says how early, date the item at least two weeks before
+  the end, or today when that day has passed. Say in your answer and in the item's text that you chose the day.
+- **Its title** names the thing in the person's words, its true last day, and, for a gift, that it is a gift and who
+  gave it. A later question finds the item by its title, not by its text.
+- **Its text** says how long before the end the person has to act, and where that comes from: the thing itself, the
+  person, or you.
+- **A connected calendar** gets an entry on the item's date as well, never in place of the item. Do not name the calendar as
+  the thing that warns. When no calendar is connected, do not ask for one.
+
+When a part of the save fails, say so in the same conversation. If the picture is not kept, say it in your answer and in the
+item's text, and say that the person has to send the picture again; the item still warns. If the item is refused,
+correct it and send it again. If it still fails, say that nothing warns yet, and name the last day.
+
+Write what the person says about it, in the turn where they say it. Read the item first when you change its text,
+because an update replaces the whole text: send the old text with the new line.
+
+- Used: a status of the `done` class. Not wanted: a status of the `dropped` class (shipped: `completed` or `cancelled`).
+- An extension was asked for: a status that the registry marks `awaits` (shipped: `waiting`).
+- An extension was given: one update puts the new last day in the title, moves the date, and opens the status again when
+  it was `waiting`. The new date is as many days before the new last day as the text names; when it names none, as many
+  as the old date was before the old last day. A booking due on 16 November for a voucher that ended on 30 November moves
+  to 17 January when the voucher now ends on 31 January. The text keeps the old text and the old last day.
+- Put off to a day: write that day to `deferred_until`, and leave the item's own date as it is. Never write a start date
+  for it. "Not now" with no day writes nothing.
+- The day to act by has passed and the person keeps the item: move its date to the last day.
+
+Never settle such an item from its date. When its last day has passed and the person said nothing, it keeps its status
+and stays in the agenda.
+
+**Items to raise.** The agenda marks up to three dated plan items with `raise`: the two whose days are nearest, and one
+that changes each day. Its `raise_rule` says how to raise them. Name the marked items once in a conversation with the
+person, together in one line, whatever the first topic is. Never do so in a crisis turn, or in an autonomous or
+agent-only session. When the agenda also lists agreed follow-ups, name three items at most, the marked ones first.
+
 **Who follows up a row.** A plan or Records collection may declare `follow_up` in its manifest, beside `dated`.
 `owner` names the `string` or `enum` field that says who acts on a row. `deferred_until` names a
 `date` or `datetime` field that says until when the row is put off. `deferral_note` names a `string` field that
 says why, and needs `deferred_until`. For example: `follow_up: {owner: assignee, deferred_until: snooze_until}`.
-A derived collection declares none, and no collection type supplies one. Add it with `plans.revise` or
-`records.revise`; the revise rewrites no row. A create or revise that names a missing field, a `link` field or a
+A derived collection declares none, and no collection type supplies one. Except for a put-off in a plan ("Dates the
+agenda reads" above), add it with `plans.revise` or `records.revise`; the revise rewrites no row. A create or revise that names a missing field, a `link` field or a
 field of the wrong type is refused, naming what to change.
 
 **Agreed follow-ups.** The agenda part `agreed_undated` holds the owner's agreed plan items that have no date from
@@ -164,14 +211,13 @@ not even a far-off placeholder date, and say that the item may come up in a late
 person decides:
 
 - Done or dropped: set a status of the `done` or `dropped` class (shipped: `completed` or `cancelled`).
-- Put off to a date or a period: write the date, or the period's first day, to the plan's `deferred_until` field, and
-  the person's words to its `deferral_note` field when the plan declares one. "Next month" is the first of that month.
-- Put off, in a plan with no `deferred_until`: write the plan's start field alone. That is `dated.starts` when the
-  plan declares it, else `window_start` when the plan declares no `dated.ends`. Set no end, even for a single day:
-  with an end, the item would sit in `ended_open` after that day.
-- No start field, or the product refuses the write: tell the person, and write nothing.
+- Put off to a date or a period: write the date, or the period's first day, to `deferred_until`, and the person's words
+  to `deferral_note`, or to the fields that the plan's `follow_up` names for them. "Next month" is the first of that
+  month. Set no start or end for it.
+- The product refuses the write: change what the refusal names, or tell the person that the item is not put off.
 
-Never invent a date. A date or period comes from the person.
+Never invent a date. A date or period comes from the person, with one exception: the day to act by that you choose for a
+thing that has to be booked and does not say how early ("A thing that ends" above).
 
 Update the item or row in the turn where the person says they did, dropped or moved it. When the agenda lists
 overdue or ended items, ask once per conversation whether they happened. The date prompts the question and the
@@ -320,7 +366,8 @@ to collections that already exist, and no saved views or rollups. You author no 
   existing collection (a batch of a recipe run), add `"references": {<field>: <that collection's title>}` to
   `new_collection`, and give the parent row's key as the field's value. When several fields together identify the
   parent row, such as a fruit and a batch, name the field of your row that holds each:
-  `"references": {"batch": {"collection": <title>, "key": {"fruit": "fruit", "batch": "batch"}}}`. When
+  `"references": {"batch": {"collection": <title>, "key": {"fruit": "fruit", "batch": "batch"}}}`.
+  `records.describe` with that `collection` returns this value as `link`, with the places for you to fill. When
   one of those fields is in `natural_key`, put them all there. A title alone is refused for such a parent, nothing is saved, and the refusal
   proposes a `key`: check that each field it fills in holds the same thing before you send it.
 - `advisory`: propose the named collection in the user's own terms. After one inline confirmation, create it with

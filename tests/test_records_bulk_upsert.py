@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -290,6 +292,56 @@ def test_an_update_replaces_values_and_keeps_the_body_unless_one_is_supplied(
     assert _outcomes(third) == ["updated"]
     record = record_formats.load_adapter(vault_root, manifest).read().records[0]
     assert "New body." in record.body and "Original body." not in record.body
+
+
+@pytest.mark.parametrize("vault_root", ["files", "store"], indirect=True)
+def test_a_row_under_the_former_key_of_a_corrected_item_never_replaces_it(vault_root: Path) -> None:
+    """Defect: an item keeps its identity when its key is corrected, so a new item under the former key overwrote it."""
+    from evermatter.collection_store.preview import bound_writer
+
+    key = _bulk(vault_root, _rows(1))["rows"][0]["item_key"]
+    writer = bound_writer(vault_root)
+    if writer is not None:
+        version = writer.current_guards(LEDGER_COLLECTION_PATH, key)[1]
+        update, append = writer.update_record, writer.append_record
+    else:
+        version = record_formats.load_adapter(vault_root, _manifest(vault_root)).read().records[0].source.hash
+        update, append = partial(records.update_record, vault_root), partial(records.append_record, vault_root)
+    update(LEDGER_COLLECTION_PATH, item_key=key, changes={"slug": "entry-corrected"}, why="correct the slug",
+           expected_container_hash=_hash(vault_root), expected_item_version=version)
+    before = _state(vault_root)
+
+    refused = _bulk(vault_root, _rows(1))
+
+    assert not refused["committed"] and refused["rows"][0]["code"] == "RECORD_NATURAL_KEY_CONFLICT"
+    assert "new UUID" in refused["rows"][0]["message"]
+    assert _state(vault_root) == before
+    # The step that the refusal names keeps both items, and the corrected item still takes its own rows.
+    append(LEDGER_COLLECTION_PATH, item=_rows(1)[0]["item"], item_key="11111111-1111-4111-8111-111111111111",
+           expected_container_hash=_hash(vault_root), why="a new item under the former slug")
+    corrected = _rows(1)
+    corrected[0]["item"]["slug"] = "entry-corrected"
+    for rows, holder in ((corrected, key), (_rows(1), "11111111-1111-4111-8111-111111111111")):
+        again = _bulk(vault_root, rows)
+        assert again["rows"][0]["code"] == "RECORD_NATURAL_KEY_CONFLICT" and again["rows"][0]["item_keys"] == [holder]
+
+
+def test_a_resend_to_a_log_file_with_a_space_at_the_edge_of_its_key_still_updates(tmp_path: Path) -> None:
+    """The log drops that space when it is read, so the stored key differs though nobody corrected it."""
+    from test_collection_store_writer import log_manifest_text, manifest_path
+
+    _evidence(tmp_path)
+    path = tmp_path / manifest_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(log_manifest_text(), encoding="utf-8")
+    (path.parent / "Log.md").write_text("# Work\n\n## Entries\n", encoding="utf-8")
+    (tmp_path / "Knowledge Base/log.md").write_text("# Log\n", encoding="utf-8")
+    for value, outcome in (("one", "inserted"), ("two", "updated")):
+        saved = records.bulk_upsert_records(
+            tmp_path, manifest_path(), source=EVIDENCE, why="save a loaf",
+            rows=[{"item": {"title": "Loaf ", "details": [{"field": "flour", "value": value}]}}],
+            expected_container_hash=hashlib.sha256((path.parent / "Log.md").read_bytes()).hexdigest())
+        assert saved["rows"][0]["outcome"] == outcome, saved["rows"]
 
 
 @pytest.mark.parametrize("vault_root", ["files", "store"], indirect=True)

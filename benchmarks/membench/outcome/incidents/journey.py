@@ -58,11 +58,17 @@ of an answer:
   its status is called.
 - ``plan_state``: the whole test vault's Planning rows by exact fixture title. Each value gives the status class,
   offset in days of a single-day window, and whether the row awaits another person.
+- ``plan_rows``: ``[{where?, equals | min | max}]``; the ``record_rows`` comparison over every plan item of the vault,
+  archived ones included, read through the live server. ``record_rows`` opens the store beside it, which a store
+  with items the session wrote refuses. Use it where the assistant words the title itself.
 - ``served_agenda``: every open title by part in the actor's first recall on turn one, before later tool use.
 - ``plan_history``: the first history result on the named turn shows a revision from the named class for a stored item.
 - ``page_count``: ``[{folder | type, text_contains?, class?, equals | min | max}]``; the content pages the entry
   selects number within the bounds. ``class`` is a lifecycle class as the arm's status registry gives it
   (``arm_side.py pages``), so "a live page holds X" is ``class: live`` with ``min: 1``.
+
+Any string of a case may name a day counted from the day the unit plays: ``{day:+18}`` (``15 January 2027``) or
+``{iso:+18}`` (``2027-01-15``), in a turn, a check, a key or the text of a drawn file.
 
 A session may give ``files``, names from the case file's ``library``, as a single case does. Each is laid into the work
 directory as the session starts and removed when it ends, so a later session has the file only from memory.
@@ -99,6 +105,7 @@ JOURNEY_CHECKS = (
     "judge",
     "original_bytes",
     "plan_state",
+    "plan_rows",
     "served_agenda",
     "plan_history",
     "record_rows",
@@ -119,6 +126,7 @@ JOURNEY_CASE_KEYS = frozenset(
         "store",
         "store_mode",
         "seed_dir",
+        "seed_plans",
         "env",
         "client",
         # True when a release cut plays the journey (``acceptance.py``).
@@ -679,7 +687,9 @@ def validate_state_checks(
                 f"{where}: `original_bytes` entries are {{fixture, page | folder?, handed_back?: true}}, with a fixture "
                 "that this session or an earlier one hands over, an earlier one with handed_back"
             )
-    for entry in entries("record_rows"):
+    if any(set(entry) & {"collection", "profile"} for entry in entries("plan_rows")):
+        refuse(f"{where}: `plan_rows` reads every plan, so an entry names no collection or profile")
+    for entry in (*entries("record_rows"), *entries("plan_rows")):
         conditions = entry.get("where", [])
         if not isinstance(conditions, list):
             refuse(f"{where}: `record_rows` takes `where` as a list of conditions")

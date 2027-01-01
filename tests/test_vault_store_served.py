@@ -46,6 +46,9 @@ from test_vault_store_write_path import bm25_paths, store_rows
 from evermatter import (
     commands,
     deferred_index,
+    dreamer,
+    dreamer_policy,
+    dreamer_store,
     epistemic_graph,
     extract,
     extraction_parts,
@@ -2206,6 +2209,61 @@ def test_a_record_committed_after_a_saves_observation_logs_it(stored, monkeypatc
 
 
 @pytest.mark.parametrize("arm", ["the store worker", "the leaf"])
+def test_a_replaced_page_owes_its_collection_no_record(stored, monkeypatch, arm):
+    """Defect: a replacement sent the observation delta of the new page alone, so the collection
+    still owed a record for the page that was replaced."""
+    worker_writes(monkeypatch, enabled=arm == "the store worker")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
+    with store_thread(stored):
+        work = claimed_work(stored)
+        old = call(stored, "remember", **{**QUOKKA, "status": "active"})["path"]
+        before = owner_coverage(stored, work)
+        paths = call(stored, "replace_memory", old_path=old, title="Quokka census, second count",
+                     content=QUOKKA["content"], note_type="insight")["paths"]
+        after = owner_coverage(stored, work)
+
+    [new] = [path for path in paths if path != old]
+    assert before == {"complete": True, "unreflected": [], "pending": [page_ref(stored, old)]}
+    assert after == {"complete": True, "unreflected": [], "pending": [page_ref(stored, new)]}
+
+
+def test_a_due_item_stands_where_its_page_stands_after_a_move_and_after_the_bin(stored, monkeypatch):
+    """Defect: a move and a recovery sent no due-state delta. The item of a moved page kept the path that the page had
+    left, and a page that came back from the bin had none, until the next rebuild."""
+    from test_collection_store_s1_gate import _until
+
+    from evermatter import due_state
+
+    worker_writes(monkeypatch)
+    monkeypatch.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
+    forecast = "\n\n## Prediction\n\n- id: p1\n- check_by: 2026-08-01\n\nThe quokka population doubles.\n"
+
+    def due():
+        return set(due_state.load(stored)["categories"].get("prediction_window", {}))
+
+    with store_thread(stored):
+        # A draft waits for its author, so nothing on it is due.
+        # A page that leads to no other page cannot move, so this one leads to the page of the river.
+        call(stored, "remember", title="River bank", status="active", summary="Where the census is taken.",
+             content="## Observations\n\n- [finding] The bank is sandy.\n")
+        seen = "\n\nThe count is from the [[River bank]].\n"
+        page = call(stored, "remember", **{**QUOKKA, "status": "active", "content": QUOKKA["content"] + seen + forecast})["path"]
+        with request_scope(owner_principal(surface="mcp")):
+            runtime._SERVERS[stored.resolve()].call(lambda: due_state.reconcile(stored))
+        _until(lambda: due_state.load(stored) is not None and due() == {page})
+        counted = due_state.emission_ledger(stored)["writes"]
+        moved = page.removesuffix(".md") + " by the water.md"
+        call(stored, "manage_memory_file", operation="move", old_path=page, new_path=moved)
+        _until(lambda: due() == {moved})
+        assert due_state.emission_ledger(stored)["writes"] == counted, "a move is no governed write"
+        binned = call(stored, "manage_memory_file", operation="delete", path=moved, confirm=True, response_detail="full")
+        _until(lambda: due() == set())
+        call(stored, "manage_memory_file", operation="recover",
+             trash_path=binned["diagnostics"]["leaf_result"]["trash_path"])
+        _until(lambda: due() == {moved})
+
+
+@pytest.mark.parametrize("arm", ["the store worker", "the leaf"])
 def test_a_retracted_record_leaves_the_due_state_with_its_own_commit(stored, monkeypatch, arm):
     """Defect: a retraction sent no due-state delta, so an item that was due only because of the retracted row stayed
     listed until the next rebuild."""
@@ -3787,6 +3845,8 @@ def test_a_read_does_not_wait_for_rows_that_a_cut_slice_derives_only_after_the_q
     The test holds the queue's lock, with a request queued and a slice just cut, so the state that a read meets
     between two turns holds still while the read looks at it. A tick that starts at that instant makes the thread
     busy and the read answer at once, so each look is repeated until it shows what its state calls for."""
+    from test_collection_store_s1_gate import _until
+
     server = runtime._server(stored.resolve())
     derived(stored)
 
@@ -3798,24 +3858,30 @@ def test_a_read_does_not_wait_for_rows_that_a_cut_slice_derives_only_after_the_q
 
     with monkeypatch.context() as nothing_derives:
         nothing_derives.setattr(derivation, "drain", lambda *_arguments, **_keywords: derivation.Drained())
+        # Not the drain alone: it is what forgets the owed work, so a turn that owes it would find it again at once
+        # and the thread would look busy without end.
+        nothing_derives.setattr(server, "_derive_owed", lambda: None)
         commit_backlog(stored, monkeypatch, 1)  # one acknowledged save that nothing derives while the test looks
         queued = object()
-        with server._condition:
-            server._requests.append(queued)
-            try:
-                for _look in range(5):
-                    server._slice_cut = False
-                    uncut_wait, uncut_held_back = read_once()
-                    if uncut_wait >= derivation.READ_WAIT_SECONDS * 0.9:
-                        break
-                for _look in range(5):
-                    server._slice_cut, server._slice_ended = True, time.monotonic()
-                    cut_wait, cut_held_back = read_once()
-                    if cut_wait < derivation.READ_WAIT_SECONDS / 2:
-                        break
-            finally:
-                server._requests.remove(queued)
-                server._slice_cut = False
+
+        def look(cut, shows):
+            # Each look takes the lock anew: a tick that waits for a held lock would keep every look busy.
+            for _look in range(5):
+                _until(lambda: not server._maintenance_running)
+                with server._condition:
+                    server._requests.append(queued)
+                    server._slice_cut, server._slice_ended = cut, time.monotonic()
+                    try:
+                        waited, held_back = read_once()
+                    finally:
+                        server._requests.remove(queued)
+                        server._slice_cut = False
+                if shows(waited):
+                    break
+            return waited, held_back
+
+        uncut_wait, uncut_held_back = look(False, lambda waited: waited >= derivation.READ_WAIT_SECONDS * 0.9)
+        cut_wait, cut_held_back = look(True, lambda waited: waited < derivation.READ_WAIT_SECONDS / 2)
     derivation.owe(stored.resolve())
     derived(stored)
 
@@ -4659,6 +4725,93 @@ def test_a_served_start_runs_no_whole_vault_graph_rebuild_over_file_modes_graph_
     assert [r.getMessage() for r in caplog.records if "graph rebuild" in r.getMessage()] == []
     assert deferred_index.graph_full_rebuild_pending(stored) is None
     assert epistemic_graph.EpistemicGraphIndex(stored).available()
+
+
+@contextmanager
+def upkeep_on(monkeypatch):
+    """Switch the upkeep worker on, with waits short enough for a test."""
+    monkeypatch.setenv("EVERMATTER_DREAMER", "on")
+    monkeypatch.setattr(dreamer_policy, "IDLE_SECONDS", 0.1)
+    monkeypatch.setattr(dreamer_policy, "POLL_SECONDS", 0.1)
+    monkeypatch.setattr(dreamer_policy, "MIN_SLEEP_SECONDS", 0.1)
+    monkeypatch.setattr(dreamer_policy, "settle_seconds", lambda _last_pass: 0.1)
+    dreamer.reset_for_tests()
+    dreamer_store.clear_reader_memo()
+    try:
+        yield
+    finally:
+        dreamer.reset_for_tests()
+        dreamer_store.clear_reader_memo()
+
+
+def recorded_by_upkeep(root, rel, seconds=60):
+    """Wait until the worker has processed the bytes that the store holds at ``rel`` now."""
+    want = f"sha256:{sha(read.owned_bytes(root, rel))}"
+    deadline = time.monotonic() + seconds
+    while True:
+        side = dreamer_store.open_readonly(root)
+        if side is not None:
+            with closing(side):
+                if dreamer_store.DreamerStore.seen_get(side, rel) == want:
+                    return
+        assert time.monotonic() < deadline, dreamer.status()
+        time.sleep(0.1)
+
+
+def test_a_served_start_processes_upkeep_over_a_graph_receipt_that_file_mode_left(
+    stored, service, monkeypatch
+):
+    """Upkeep read its changes from the registry of file events, which store mode never fills, and
+    waited for a graph receipt of file mode that store mode never drains: it processed no page."""
+    monkeypatch.setenv("EVERMATTER_DISABLE_WARMUP", "1")
+    deferred_index.add_graph(stored, [ALPHA])
+    later = f"{NOTES}/Later.md"
+    activation = server_runtime.LocalRuntimeActivation(stored, fallback_seconds=600.0)
+
+    async def serve():
+        async with activation.lifespan()(SimpleNamespace()):
+            activation.start()
+            await asyncio.to_thread(activation._thread.join, 120)
+            await asyncio.to_thread(recorded_by_upkeep, stored, ALPHA)
+            commit(stored, puts=(write.PagePut(later, b"# Later\n\nA later page.\n"),))
+            await asyncio.to_thread(recorded_by_upkeep, stored, later)
+            return call(stored, "review_memory", mode="upkeep")
+
+    with upkeep_on(monkeypatch):
+        answer = asyncio.run(serve())
+
+    assert answer["status"] == "available"
+    assert deferred_index.graph_queue_pending(stored), "the receipt still stands"
+
+
+def test_a_promoted_standby_processes_a_commit_in_upkeep(stored, monkeypatch):
+    """A standby seeds the registry of file events while it warms. After the promotion that registry
+    looks live and nothing feeds it, so a worker that trusted it saw no commit."""
+    monkeypatch.setenv("EVERMATTER_DISABLE_WARMUP", "1")
+    service_standby.reset_for_tests()
+    readiness.reset()
+    service_standby.enter_standby()
+    activation = server_runtime.LocalRuntimeActivation(stored, deferred=True, fallback_seconds=600.0)
+    service_standby.register_activation(activation)
+    promoted_page = f"{NOTES}/Promoted.md"
+
+    async def serve():
+        async with activation.lifespan()(SimpleNamespace()):
+            await asyncio.to_thread(service_standby.warm, stored)
+            assert freshness.is_live(stored, "vault") and not dreamer.hosting()
+            assert (await asyncio.to_thread(service_standby.promote, stored, migrated=False))["ok"]
+            activation.start()
+            await asyncio.to_thread(activation._thread.join, 120)
+            await asyncio.to_thread(recorded_by_upkeep, stored, ALPHA)
+            commit(stored, puts=(write.PagePut(promoted_page, b"# Promoted\n\nA new page.\n"),))
+            await asyncio.to_thread(recorded_by_upkeep, stored, promoted_page)
+
+    try:
+        with upkeep_on(monkeypatch), store_thread(stored):
+            asyncio.run(serve())
+    finally:
+        service_standby.reset_for_tests()
+        readiness.reset()
 
 
 def test_store_mode_restart_admits_retrieval_without_a_file_catalogue(stored, monkeypatch):
@@ -5838,8 +5991,8 @@ def test_a_source_bound_arrival_save_with_a_withheld_reply_answers_saved_and_rea
     """Defect, as for the Evidence ticket above: a save-bound ticket's `capture_source` committed on
     the store thread and its reply came back `{request_id, withheld, committed: true}`. The reply
     carries no `files` row, so an empty lookup read the committed save as `failed` and the person
-    heard "Not saved". The commit is the outcome: the send answers saved, and the status reads the
-    receipt from the save's own replay record, never from a lookup that could name another page."""
+    heard "Not saved". The commit is the outcome: the send answers saved, and both it and the status
+    read the page from the save's own replay record, never from a lookup that could name another page."""
     from exomem.governance import principal
 
     from evermatter import schema as schema_module
@@ -5866,14 +6019,18 @@ def test_a_source_bound_arrival_save_with_a_withheld_reply_answers_saved_and_rea
             status = upload_handoff.read_status(root, reply["diagnostics"]["status"])
 
     assert arrived.status_code == 201, arrived.text
-    # The saved answer names the status and, with the receipt pending, no page; the committed save spent its
-    # hold, so it carries no file handle to redeem.
-    assert arrived.json() == {
-        "outcome": "Saved Withheld reply recording.",
-        "diagnostics": {"status": reply["diagnostics"]["status"], "receipt": "pending"},
-    }, arrived.json()
     assert status["state"] == "saved", status
     assert status["receipt"]["hash"] == hashlib.sha256(LABEL).hexdigest(), status
+    # The saved answer names the page of the save's own replay record, as the status does. The committed save
+    # spent its hold, so the answer carries no file handle to redeem.
+    answer = arrived.json()
+    (step,) = answer.pop("next")  # the step for a kept picture, which links that same page
+    assert step["step"] == "meaning" and f"[[{status['receipt']['path']}]]" in step["text"], step
+    assert answer == {
+        "outcome": "Saved Withheld reply recording.",
+        "diagnostics": {
+            "status": reply["diagnostics"]["status"], "page": status["receipt"]["path"] + ".md", "ref": status["receipt"]["ref"]},
+    }, answer
 
 
 @pytest.mark.parametrize(
@@ -6645,3 +6802,270 @@ def test_a_save_that_outlasts_its_caller_settles_its_receipt_with_the_save_outco
     assert outcome["path"] == page
     assert outcome["after_hash"] and outcome["unit_ref"].startswith("evermatter://")
     assert "_WorkerTerminal" not in json.dumps(outcome)
+
+
+@pytest.fixture
+def queued_fern(stored, monkeypatch):
+    """A served store that holds one fern page, whose saves queue behind a busy boundary until `resume` is set."""
+    from test_write_intake import _Hold
+    from test_write_intake_page_identity import _FIRST_ID, _PAGE, _TITLE, _note
+
+    from evermatter import write_intake
+
+    worker_writes(monkeypatch)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.setenv("EVERMATTER_BUSY_INTAKE_AFTER_SECONDS", "0.3")
+
+    def draft(title, identity):
+        return _note(title, identity).replace("type: insight\n", "type: insight\nstatus: draft\n").encode()
+
+    @contextmanager
+    def busy():
+        with monkeypatch.context() as held:
+            held.setattr(get_manager(), "_mutation_timeout_seconds", 0.15)
+            with _Hold(get_manager(), stored):
+                yield
+
+    claim = write_intake._claim_head
+    resume = threading.Event()
+    monkeypatch.setattr(write_intake, "_claim_head", lambda root: claim(root) if resume.is_set() else 0.05)
+    with store_thread(stored):
+        commit(stored, puts=(write.PagePut(_PAGE, draft(_TITLE, _FIRST_ID)),))
+        write_intake.start(stored)
+        try:
+            assert semantic_contract.publish_store_corpus(stored)  # as a start does
+            yield SimpleNamespace(root=stored, draft=draft, busy=busy, resume=resume)
+        finally:
+            resume.set()
+            write_intake.stop(stored)
+
+
+@pytest.mark.parametrize("saved_since", [False, True], ids=["", "after-another-save"])
+@pytest.mark.parametrize("by_title", [False, True], ids=["path", "title"])
+def test_a_queued_edit_whose_name_moved_is_refused_in_store_mode(queued_fern, by_title, saved_since):
+    from test_write_intake_page_identity import (
+        _EDIT,
+        _FIRST_ID,
+        _MOVED,
+        _PAGE,
+        _SECOND_ID,
+        _TITLE,
+        _terminal,
+    )
+
+    from evermatter.write_intake_bound_target import MOVED_CODE
+
+    root, draft = queued_fern.root, queued_fern.draft
+    if saved_since:
+        call(root, "remember", **QUOKKA)
+    with queued_fern.busy():
+        arguments = {**_EDIT, "path": _TITLE if by_title else _PAGE}
+        queued = call(root, "edit_memory", **arguments, idempotency_key="queued-fern")["queued_write"]
+    replacement, moved = draft(_TITLE, _SECOND_ID), draft("Fern watering", _FIRST_ID)
+    commit(root, puts=(write.PagePut(_PAGE, replacement), write.PagePut(_MOVED, moved)))
+    queued_fern.resume.set()
+    row = _terminal(root, queued["ref"])
+    assert (row["state"], row["error"]["code"]) == ("failed", MOVED_CODE), row
+    with read.snapshot(root) as view:
+        assert (view.page(_PAGE).body, view.page(_MOVED).body) == (replacement, moved)
+
+
+@pytest.mark.parametrize("by_title", [False, True], ids=["path", "title"])
+def test_a_queued_supersede_whose_name_moved_is_refused_in_store_mode(queued_fern, by_title):
+    from test_write_intake_page_identity import (
+        _FIRST_ID,
+        _MOVED,
+        _PAGE,
+        _SECOND_ID,
+        _SUPERSEDE,
+        _TITLE,
+        _terminal,
+    )
+
+    from evermatter.write_intake_bound_target import MOVED_CODE
+
+    root, draft = queued_fern.root, queued_fern.draft
+    with queued_fern.busy():
+        arguments = {**_SUPERSEDE, "old_path": _TITLE if by_title else _PAGE}
+        queued = call(root, "replace_memory", **arguments, idempotency_key="queued-supersede")["queued_write"]
+    other, older = draft(_TITLE, _SECOND_ID), draft("Fern watering", _FIRST_ID)
+    commit(root, puts=(write.PagePut(_PAGE, other), write.PagePut(_MOVED, older)))
+    queued_fern.resume.set()
+    row = _terminal(root, queued["ref"])
+    assert (row["state"], row["error"]["code"]) == ("failed", MOVED_CODE), row
+    with read.snapshot(root) as view:
+        assert (view.page(_PAGE).body, view.page(_MOVED).body) == (other, older)
+
+
+def test_a_queued_supersede_by_title_never_replaces_a_second_page_in_store_mode(queued_fern):
+    from test_write_intake_page_identity import (
+        _MOVED,
+        _PAGE,
+        _SECOND_ID,
+        _SUPERSEDE,
+        _TITLE,
+        _terminal,
+    )
+
+    root, draft = queued_fern.root, queued_fern.draft
+    second = draft(_TITLE, _SECOND_ID)
+    with queued_fern.busy():
+        queued = call(root, "replace_memory", **_SUPERSEDE, idempotency_key="queued-supersede")["queued_write"]
+    commit(root, puts=(write.PagePut(_MOVED, second),))
+    queued_fern.resume.set()
+    row = _terminal(root, queued["ref"])
+    assert (row["state"], row["error"]["code"]) == ("failed", "AMBIGUOUS_REFERENCE"), row
+    with read.snapshot(root) as view:
+        assert view.page(_MOVED).body == second
+        assert b"status: superseded" not in view.page(_PAGE).body
+
+
+def test_saves_that_queue_together_are_all_bound_in_store_mode(queued_fern, monkeypatch):
+    from test_write_intake_page_identity import _EDIT, _FIRST_ID, bound_pages, send_together
+
+    from evermatter import memory_refs, write_intake_bound_target
+
+    root = queued_fern.root
+    monkeypatch.setattr(write_intake_bound_target, "_BIND_SECONDS", 30.0)
+    monkeypatch.setattr(write_intake_bound_target, "_READ_SECONDS", 30.0)
+    with queued_fern.busy():
+        send_together(12, lambda number: call(
+            root, "edit_memory", **{**_EDIT, "why": f"Mark rule {number}"}, idempotency_key=f"queued-fern-{number}"))
+    assert bound_pages(root) == [{"path": memory_refs.memory_ref(_FIRST_ID)}] * 12
+
+
+def test_an_edit_behind_a_queued_page_of_the_same_title_is_refused_as_ambiguous_in_store_mode(queued_fern):
+    from test_write_intake_page_identity import _EDIT, _TAG, _TITLE, _terminal
+
+    root = queued_fern.root
+    with queued_fern.busy():
+        ahead = call(root, "remember", **{**QUOKKA, "title": _TITLE, "slug": "fern-care-new"}, idempotency_key="ahead")
+        edited = call(root, "edit_memory", **_EDIT, idempotency_key="queued-fern")
+    queued_fern.resume.set()
+    row = _terminal(root, ahead["queued_write"]["ref"])
+    assert row["state"] == "applied", row
+    row = _terminal(root, edited["queued_write"]["ref"])
+    rows = store_rows(root, "SELECT path, body FROM store_pages WHERE path LIKE '%/Insights/%'")
+    tagged = [path for path, body in rows if _TAG.encode() in bytes(body)]
+    assert (row["state"], row["error"]["code"], tagged) == ("failed", "AMBIGUOUS_REFERENCE", []), row
+
+
+def test_an_edit_queued_behind_a_replace_lands_on_the_successor_in_store_mode(queued_fern):
+    from test_write_intake_page_identity import _EDIT, _PAGE, _TAG, _TITLE, _terminal
+
+    root = queued_fern.root
+    with queued_fern.busy():
+        replaced = call(
+            root, "replace_memory", old_path=_TITLE, title=_TITLE, idempotency_key="queued-replace",
+            content="# Fern care\n\n## Observations\n\n- [operating constraint] Keep the soil moist.\n",
+        )["queued_write"]
+        edited = call(root, "edit_memory", **_EDIT, idempotency_key="queued-fern")["queued_write"]
+    queued_fern.resume.set()
+    row = _terminal(root, replaced["ref"])
+    assert row["state"] == "applied", row
+    row = _terminal(root, edited["ref"])
+    assert row["state"] == "applied", row
+    rows = store_rows(root, "SELECT path, body FROM store_pages WHERE path LIKE '%/Insights/%'")
+    tagged = [path for path, body in rows if _TAG.encode() in bytes(body)]
+    assert len(tagged) == 1 and tagged[0] != _PAGE, tagged
+
+
+#: A page of a live type and status, so its save takes the full review of a new page.
+REVIEWED_CENSUS = {
+    "title": "Quokka recount", "status": "active", "note_type": "insight",
+    "content": "# Quokka recount\n\n## Claim\n\nThe quokka population grew.\n",
+    "relation_disposition": "reviewed_none", "relation_review_reason": "a finding that stands alone",
+}
+
+
+@contextmanager
+def unknown_commit_of_the_new_page(monkeypatch, before=lambda: None):
+    """The commit of the next page saves its rows and then says that nobody can tell, as after a failed sync whose
+    rows the next start can find. It yields the refusals that leave the full review of the page."""
+    from evermatter import relation_review
+
+    commit, review, left = write.commit, relation_review.commit_prepared_creation_draft, []
+
+    def unknown(writer, change, **options):
+        before()
+        commit(writer, change, **{**options, "committed": None})
+        raise writer_lease.CommitUnconfirmed()
+
+    def reviewed(*args, **options):
+        try:
+            return review(*args, **options)
+        except Exception as error:
+            left.append(type(error).__name__)
+            raise
+
+    with monkeypatch.context() as patched:
+        patched.setattr(write, "commit", unknown)
+        patched.setattr(relation_review, "commit_prepared_creation_draft", reviewed)
+        yield left
+
+
+def recounts(root):
+    return [path for path, in store_rows(root, "SELECT path FROM store_pages WHERE path LIKE ?", "%Quokka recount%")]
+
+
+def test_a_resend_of_a_new_page_with_an_unknown_commit_names_the_possible_second_copy(stored, monkeypatch):
+    """Defect: the review of a new page turned the unknown outcome of its commit into an ordinary refusal. That freed
+    the save's claim, so the same call sent again made a second page and said nothing of the first."""
+    from evermatter.write_intake_settle import second_copy
+
+    worker_writes(monkeypatch)
+
+    def save():
+        return call(stored, "remember", **REVIEWED_CENSUS, idempotency_key="one-recount")
+
+    with store_thread(stored):
+        with unknown_commit_of_the_new_page(monkeypatch) as left, pytest.raises(OpError) as refused:
+            save()
+        first = recounts(stored)
+        again = save()
+    assert left == ["CommitUnconfirmed"]
+    assert (refused.value.code, refused.value.details["committed"]) == ("MUTATION_OUTCOME_UNKNOWN", None)
+    assert len(first) == 1, "the page is there although nobody could tell"
+    # A person who sends it again accepts the risk of a second copy, and the reply has to name that risk.
+    assert second_copy(REVIEWED_CENSUS["title"]) in again["user_summary"], again
+
+
+def test_a_queued_new_page_with_an_unknown_commit_is_never_called_unsaved(stored, monkeypatch):
+    """Defect: the queue stored the same outcome as a refusal that wrote nothing, for a page that can be there."""
+    from test_collection_store_s1_gate import _until
+
+    from evermatter import request_budget, write_intake
+
+    worker_writes(monkeypatch)
+    monkeypatch.setenv("EVERMATTER_SYNCHRONOUS_SAVE_ANSWER", "1")
+    monkeypatch.setenv("EVERMATTER_SAVE_ANSWER_BUDGET_MS", "300")
+    monkeypatch.setenv("EVERMATTER_SAVE_ANSWER_CEILING_MS", "1000")
+    release = threading.Event()
+
+    def held():
+        assert release.wait(30)
+
+    with store_thread(stored), unknown_commit_of_the_new_page(monkeypatch, held) as left:
+        write_intake.start(stored)
+        try:
+            token = request_budget.set_current(
+                request_budget.RequestBudget(seconds=request_budget.DELIVERY_RESERVE_SECONDS + 4.0))
+            try:
+                receipt = call(stored, "remember", **REVIEWED_CENSUS, idempotency_key="queued-recount")
+            finally:
+                request_budget.reset_current(token)
+            release.set()
+            ref = receipt["queued_write"]["ref"]
+
+            def settled():
+                return write_intake.read(stored, ref=ref)["queued_write"]
+
+            _until(lambda: settled()["state"] in ("applied", "failed"), seconds=60)
+            queued = settled()
+        finally:
+            release.set()
+            write_intake.stop(stored)
+    assert left[:1] == ["CommitUnconfirmed"]
+    assert len(recounts(stored)) == 1
+    assert '"committed": false' not in json.dumps(queued), queued
+    assert queued["state"] == "applied" or "UNKNOWN" in json.dumps(queued), queued

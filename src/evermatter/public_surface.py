@@ -18,13 +18,14 @@ import functools
 import inspect
 import json
 import typing
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from difflib import get_close_matches
 from pathlib import Path
 from typing import Any
 
-from . import operation_entries, wire_refusal
+from . import capabilities, file_routes, operation_entries, wire_refusal
+from .capabilities import FULL_LIST, OPENAI_LIST
 from .operation_entries import Effect, Rendering
 from .public_tools import TOOLS, Context, Refusal, WireTool
 from .write_intake_settle import SETTLE_CALL, dismissal_help
@@ -68,12 +69,14 @@ _AREAS: dict[str, str] = {  # nosemgrep: ep-word-dict -- the closed area names o
     "read_media": "media", "review_memory": "review", "review_item_context": "review",
     "connect_memory": "connections", "adopt_vault": "imports", "adoption_studio": "imports",
     "maintain_memory": "maintenance", "triage_memory": "review", "schema_memory": "schema", "govern_memory": "governance",
-    "record_memory": "records", "plan_memory": "plans", "approve_procedure": "procedures", "manage_faces": "faces", "manage_packs": "pack",
+    "record_memory": "records", "plan_memory": "plans", "approve_procedure": "procedures", "manage_faces": "faces",
+    "manage_voice_prints": "voice_prints", "manage_packs": "pack",
     "observe_memory": "observations", "bootstrap": "instructions",
     "inspect_captured_sources": "sources",
     "transfer_artifact": "uploads",
     "inspect_name_drift": "maintenance",
     "inspect_source_url": "sources",
+    "search_public_transcripts": "videos", "read_public_page": "web",
     "inspect_capture_erasure_policy": "sources",
     "reserve_source_capture": "sources", "settle_source_capture": "sources", "erase_captured_source": "sources",
     "read_guarded_note": "notes", "create_guarded_note": "notes", "supersede_guarded_note": "notes",
@@ -142,9 +145,12 @@ def _action_name(command: str, rendering: str, kind: str) -> str:
     return named if named is not None else kind.replace("-", "_")
 
 
-def _door_ops(renderings: Iterable[tuple[str, Rendering]]) -> dict[str, dict[str, DoorOp]]:
+def _door_ops(
+    renderings: Iterable[tuple[str, Rendering]], tools: Mapping[str, WireTool],
+) -> dict[str, dict[str, DoorOp]]:
+    """Every operation that no typed tool claims, by door and name."""
     doors: dict[str, dict[str, DoorOp]] = {name: {} for name in DOORS.values()}
-    claimed = {pair for tool in TOOLS.values() for pair in tool.claims}
+    claimed = {claim[:2] for tool in tools.values() for claim in tool.claims}
     for command, rendering in renderings:
         for kind in rendering.kinds:
             if (command, kind) in claimed or (command, kind) in _DROPPED:
@@ -172,16 +178,46 @@ def _params(command: str) -> frozenset[str]:
 
 _CONTEXT = Context(_params)
 
+#: What an app that calls a tool its list does not have should do next.
+REFRESH_THE_LIST = "This app holds an old list of tools: refresh the Evermatter connection in it, or start a new chat."
+
+
+@dataclass(frozen=True)
+class ListHelp:
+    """What `read_instructions` says about the tools of a list whose texts are its own, by tool name."""
+
+    guides: Mapping[str, str]
+    contracts: Mapping[str, Callable[[], dict[str, Any]]]
+    #: The description and the field texts of each tool that keeps its command's own arguments.
+    passthrough: Mapping[str, tuple[str, Mapping[str, str | None]]]
+
 
 class PublicSurface:
-    """Every public tool that the converted commands and the typed table can serve."""
+    """Every public tool that the converted commands and one typed table can serve.
 
-    def __init__(self, operations: Mapping[str, operation_entries.CommandOperations]) -> None:
-        self.tools: Mapping[str, WireTool] = TOOLS
+    A table with `left_out` has no doors. It names every operation that it leaves out, under the place where a person
+    can do that operation, and the check at the start holds the two together.
+    """
+
+    def __init__(
+        self, operations: Mapping[str, operation_entries.CommandOperations], tools: Mapping[str, WireTool] = TOOLS,
+        left_out: Mapping[str, Sequence[str]] | None = None, own_help: ListHelp | None = None,
+    ) -> None:
+        self.tools: Mapping[str, WireTool] = tools
+        #: Operation name -> where a person can do it, for a list without doors. None for a list with doors.
+        self.left_out = None if left_out is None else {name: place for place, names in left_out.items() for name in names}
+        self.own_help = own_help
+        self._schemas: dict[str, str] = {}
         self._renderings: dict[str, tuple[Rendering, ...]] = {
             command: ops.renderings_with_entries() for command, ops in operations.items()
         }
-        self.doors = _door_ops((c, r) for c, rs in self._renderings.items() for r in rs)
+        unclaimed = _door_ops(((c, r) for c, rs in self._renderings.items() for r in rs), tools)
+        self.doors = unclaimed if left_out is None else {name: {} for name in DOORS.values()}
+        if self.left_out is not None:
+            names = {name for ops in unclaimed.values() for name in ops}
+            if names != set(self.left_out):
+                raise RuntimeError(f"operations with no home and no reason: {sorted(names - set(self.left_out))}; "
+                                   f"reasons for no operation: {sorted(set(self.left_out) - names)}")
         self._by_internal: dict[tuple[str, str, str], DoorOp] = {
             (op.command, op.rendering, op.kind): op for ops in self.doors.values() for op in ops.values()
         }
@@ -190,14 +226,27 @@ class PublicSurface:
     def _check(self) -> None:
         """Every typed claim and every drop names a real entry, and no entry has two homes."""
         known = {(c, kind) for c, rs in self._renderings.items() for r in rs for kind in r.kinds}
-        seen: dict[tuple[str, str], str] = {}
+        # A claim with a third part takes one mode of an operation, which is one variant; every mode needs its home.
+        variants: dict[tuple[str, str], dict[int, frozenset[Any]]] = {}
+        for command, renderings in self._renderings.items():
+            for variant in (variant for rendering in renderings for variant in rendering.variants):
+                variants.setdefault((command, variant.kind), {})[id(variant)] = frozenset(
+                    getattr(constraint, "value", None) for constraint in variant.constraints)
+        seen: dict[tuple[str, str], dict[int, str]] = {}
         for tool in self.tools.values():
-            for pair in tool.claims:
-                if pair not in known:
-                    raise RuntimeError(f"{tool.name} claims {pair}, which no grouped command carries")
-                if pair in seen:
-                    raise RuntimeError(f"{pair} is claimed by {seen[pair]} and {tool.name}")
-                seen[pair] = tool.name
+            for claim in tool.claims:
+                pair, mode = claim[:2], claim[2:]
+                taken = [key for key, values in variants.get(pair, {}).items() if not mode or mode[0] in values]
+                if pair not in known or not taken:
+                    raise RuntimeError(f"{tool.name} claims {claim}, which no grouped command carries")
+                homes = seen.setdefault(pair, {})
+                for key in taken:
+                    if key in homes:
+                        raise RuntimeError(f"{claim} is claimed by {homes[key]} and {tool.name}")
+                    homes[key] = tool.name
+        for pair, homes in seen.items():
+            if len(homes) != len(variants[pair]):
+                raise RuntimeError(f"{pair} has a mode that no tool claims")
         missing = sorted(_DROPPED - known)
         if missing:
             raise RuntimeError(f"dropped entries that no grouped command carries: {missing}")
@@ -217,6 +266,20 @@ class PublicSurface:
     @staticmethod
     def _served(tool: WireTool, available: set[str]) -> bool:
         return all(route.command in available for route in tool.routes)
+
+    def operation_fields(self, operation: str) -> frozenset[str]:
+        """The names of the arguments that an operation of the write door takes, as a caller of the door spells them. The other
+        door can have a preview by the same name, which takes fewer."""
+        op = self.doors[DOORS["write"]][operation]
+        rendering = next(each for each in self._renderings[op.command] if each.name == op.rendering)
+        fields = {field for entry in rendering.variants if entry.kind == op.kind for field in entry.fields}
+        return frozenset({*rendering.wire_fields(dict.fromkeys(fields)), "detail"})
+
+    def schema(self, name: str) -> dict[str, Any]:
+        """The published input schema of one typed tool of this list."""
+        if name not in self._schemas:
+            self._schemas[name] = json.dumps(_tool_schema(self.tools[name]))
+        return json.loads(self._schemas[name])
 
     def door_operations(self, door: str, commands: Iterable[object], *, listed: bool = False) -> tuple[DoorOp, ...]:
         """The operations a door serves for these commands; `listed` keeps the ones an agent's listing names.
@@ -268,15 +331,18 @@ class PublicSurface:
                     command_name, leaf = tool.translate(wire, _CONTEXT)
                 except Refusal as refusal:
                     selected = _selected_call(tool, wire, commands, translate=False)
-                    raise OpError(refusal.code, f"{name}: {refusal.message}",
-                                  details={"candidates": list(refusal.candidates)} if refusal.candidates else None,
-                                  ) from None
+                    refused = OpError(refusal.code, f"{name}: {refusal.message}",
+                                      details={"candidates": list(refusal.candidates)} if refusal.candidates else None)
+                    refused.missing_fields = refusal.missing
+                    raise refused from None
                 command = resolve_command(command_name, commands)
                 if command is None:
                     raise OpError("INVALID_OPERATION", f"{name} is not available on this server.")
                 selected = (command, leaf)
-                leaf = self._checked(name, command, leaf, strict=strict)
-                return command, {**leaf, **carried}
+                # The operation's rules ask for the fields that `completed` adds later, so blanks hold their places here.
+                later = _added_later(tool, command_name, leaf)
+                leaf = self._checked(name, command, {**dict.fromkeys(later, ""), **leaf}, strict=strict)
+                return command, {**{key: value for key, value in leaf.items() if key not in later}, **carried}
             except OpError as error:
                 if selected is not None and tool.effect == "write":
                     _carry_save(error, *selected, carried)
@@ -284,6 +350,8 @@ class PublicSurface:
         door = next((effect for effect, label in DOORS.items() if label == name), None)
         if door is None:
             raise OpError("INVALID_OPERATION", f"{name} is not a tool of this server.")
+        if self.left_out is not None:
+            raise self.door_refusal(name, body)
         moved = body.get("operation")
         if isinstance(moved, str) and moved in _SETTINGS_MOVED:
             self._refuse_moved_settings(name, moved, body.get("arguments"), commands)
@@ -306,6 +374,56 @@ class PublicSurface:
             else:
                 error.wire_arguments = wire
             raise
+
+    def completes(self, name: str) -> bool:
+        """Whether the server writes some of the leaf fields of this tool's calls itself."""
+        return name in self.tools and self.tools[name].complete is not None
+
+    def completed(
+        self, name: str, arguments: Mapping[str, Any], command: Any, leaf: dict[str, Any], vault_root: Path,
+    ) -> dict[str, Any]:
+        """The leaf call of `resolve` with the fields that the server writes itself, where the tool has any.
+
+        It reads the memory, so the caller runs it inside the request's authorization, for the first run of a call and
+        again for a kept one: the memory may have changed in between.
+        """
+        if not self.completes(name):
+            return leaf
+        tool = self.tools[name]
+        wire = tool.model.model_validate(dict(arguments)).model_dump(exclude_none=True)
+        try:
+            return tool.complete(vault_root, wire, leaf)
+        except Exception as error:
+            if tool.effect == "write":
+                _carry_save(error, command, leaf, {})
+            raise
+
+    def tool_for(self, operation: str, door: str | None = None) -> str | None:
+        """The typed tool of this list that carries an operation of the other list's doors, or None."""
+        if operation in _SETTINGS_MOVED:
+            return "memory_settings"
+        doors = public_surface(FULL_LIST).doors
+        wanted = {(op.command, op.kind) for label in DOORS.values() if door in (None, label)
+                  if (op := doors[label].get(operation)) is not None}
+        return next((tool.name for tool in self.tools.values()
+                     for claim in tool.claims if claim[:2] in wanted), None)
+
+    def without_a_tool(self, operation: object) -> str:
+        """Where a person can do an operation that this list leaves out, in words."""
+        place = (self.left_out or {}).get(operation) if isinstance(operation, str) else None
+        return f"This app has no tool for it. {place or 'Use the tools that this app lists.'}"
+
+    def door_refusal(self, door: str, body: Mapping[str, Any]) -> Exception:
+        """The refusal of a door call from an app whose list has no doors. The call runs nothing."""
+        from .cli_ops import OpError
+
+        operation = body.get("operation")
+        tool = self.tool_for(operation, door) or self.tool_for(operation) if isinstance(operation, str) else None
+        way = f"Use {tool} for it." if tool is not None else self.without_a_tool(operation)
+        refusal = OpError("INVALID_OPERATION", f"Nothing ran. {way} {REFRESH_THE_LIST}",
+                          details={"candidates": [tool]} if tool is not None else None)
+        refusal.writes = door == DOORS["write"]
+        return refusal
 
     def _refuse_moved_settings(
         self, door: str, operation: str, arguments: Any, commands: Sequence[Any]
@@ -452,7 +570,8 @@ class PublicSurface:
                 wire["detail"] = tool_fields["response_detail"]
             return op.door, wire
         selector = (operation_entries.OPERATIONS.get(command) or _ops_of(command))
-        raise ValueError(f"no public tool carries {command} {arguments.get(getattr(selector, 'selector', None))!r}")
+        refusal = ValueError if self.left_out is None else operation_entries.LeftOutOperation
+        raise refusal(f"no public tool carries {command} {arguments.get(getattr(selector, 'selector', None))!r}")
 
     def carries(self, command: str) -> bool:
         """Whether some public tool stands for this grouped command."""
@@ -521,6 +640,46 @@ class PublicSurface:
         return None
 
 
+def spelled(command: Any, arguments: Mapping[str, Any]) -> tuple[str | None, dict[str, Any]]:
+    """The public tool and its arguments that carry this call of the command's leaf, or None where no tool does.
+
+    An argument at the leaf's default is left out, because a caller of the tool would not have sent it. The one that
+    selects the operation stays, because the tool is found by it.
+
+    A tool has no words for some values, such as the version of the page that the caller read or the draft that somebody
+    reviewed. It does not carry a call that has one of these, because who follows its words would leave out what was to be
+    checked. A page id in ``note`` says the version too.
+
+    The dispatcher writes the defaults of an edit into its operation, which no tool says. So both calls are compared as the
+    dispatcher makes them.
+    """
+    defaults = {name: field.default for name, field in inspect.signature(command.leaf).parameters.items()}
+    defaults.pop(getattr(_ops_of(command.name), "selector", None), None)
+    given = {name: value for name, value in arguments.items() if name not in defaults or value != defaults[name]}
+    surface = public_surface()
+    try:
+        name, wire = surface.spell(command.name, given)
+        # A tool reads its words without validation: the call has passed its own, and may hold files that are open by now.
+        tool = surface.tools.get(name)
+        said = surface.unspell(name, wire) if tool is None else tool.translate(dict(wire), _CONTEXT)
+        back = {} if said is None else said[1]
+        if command.name == "edit_memory":
+            from .edit_operations import normalize_edit_surface_arguments
+
+            given, back = normalize_edit_surface_arguments(given), normalize_edit_surface_arguments(back)
+    except Exception:  # noqa: BLE001 - words that a tool cannot read again carry no call
+        return None, {}
+    return (name, wire) if _comes_back(given, back) else (None, {})
+
+
+def _comes_back(given: Mapping[str, Any], back: Mapping[str, Any]) -> bool:
+    """Whether the call ``back``, read from the words of a tool, has every value of the ``given`` one."""
+    return all(
+        value is None or (_comes_back(value, back[name]) if isinstance(value, Mapping) and isinstance(back.get(name), Mapping)
+                          else back.get(name) == value)
+        for name, value in given.items())
+
+
 def _ops_of(command: str):
     return operation_entries.register_operations(command)
 
@@ -556,7 +715,7 @@ def _selected_call(
     """The grouped command and leaf fields that a refused typed call selects, or None when its route is unclear.
 
     A call the wire model refused is first read by the tool's own translation, which is pure: it names the route
-    the call selects or raises, and a raise falls back to the route the call's implied wire values select.
+    the call selects or raises, and a raise falls back to the tool's reading of a refused call.
     """
     from .command_surface import resolve_command
 
@@ -568,24 +727,34 @@ def _selected_call(
         else:
             command = resolve_command(command_name, commands)
             return None if command is None else (command, leaf)
-    route = tool.selected_route(call)
-    command = None if route is None else resolve_command(route.command, commands)
-    return None if command is None else (command, tool.leaf_spelling(route, call))
+    selected = tool.refused_call(call)
+    command = None if selected is None else resolve_command(selected[0], commands)
+    return None if command is None else (command, selected[1])
+
+
+def _added_later(tool: WireTool, command: str, leaf: Mapping[str, Any]) -> frozenset[str]:
+    """The leaf fields of a translated call that the tool's `complete` step adds."""
+    if tool.complete is None:
+        return frozenset()
+    return next((route.derived for route in tool.routes
+                 if route.command == command and all(leaf.get(key) == value for key, value in route.when.items())), frozenset())
 
 
 def _carry_save(error: Exception, command: Any, leaf: dict[str, Any], carried: Mapping[str, Any]) -> None:
     """Carry a refused covered save's grouped command, so its refusal is authorized and then kept.
 
     `RenderedRefusalMiddleware` answers it after authorization and hands it to the write-intake seam's exit
-    writer (`write_intake_kept.keep_exit`). A call that is no covered save keeps today's early refusal.
+    writer (`write_intake_kept.keep_exit`). A call that is no covered save keeps today's early refusal, and so does
+    a preview, which saves nothing.
     """
-    from .commands import save_custody
+    from .commands import invocation_previews_write, save_custody
 
     try:
-        custody = save_custody(command, leaf)
+        previews = leaf.get("validate_only") is True or invocation_previews_write(command, leaf)
+        saves = not previews and save_custody(command, leaf) is not None
     except Exception:  # noqa: BLE001 - an unreadable refused call keeps today's early refusal
-        custody = None
-    if custody is None:
+        saves = False
+    if not saves:
         return
     operations = operation_entries.register_operations(command.name)
     selector = operations.selector if operations is not None else None
@@ -659,7 +828,7 @@ def _door_call(
 
 _IMPORT_GUIDE = (
     "Send a folder to a personal server as one archive, in three steps, from a client that can run a shell command or has a networked sandbox. "
-    "A client with neither cannot: tell the person to stage the folder with the skill's import steps. Evermatter Cloud refuses lane `import`; its folders go through the skill's Cloud import steps. "
+    "A client with neither cannot: tell the person to stage the folder with the skill's import steps. Evermatter Cloud refuses lane `import`; its folders go through the skill's Cloud import steps or the person's Home page. "
     "1. From the folder's parent, pack the folder as one tar or zip archive, and take its SHA-256, "
     "exact size in bytes and file name. "
     "2. Call upload_files with lane `import`, that expected_sha256, `size_bytes` and `filename`, then send the archive "
@@ -679,7 +848,10 @@ _FILE_GUIDE = (
     "skill's upload block, giving it the reply's `send.url` and `send.ticket` and the file's path. The block sends the file, "
     "in parts when it is large, and the file is saved on arrival with the call's arguments. It prints the server's answer: "
     "repeat that answer's `outcome` to the person. A skill that expects a command in the reply is out of date: the plugin needs an update. "
-    "If your client blocks the shell before the block runs, answer only: 'I couldn't save the file because this client blocked the upload.' "
+    "With no shell or no such skill, read_instructions topic `upload-block` says what keeps the file instead. "
+    "If your client blocks the shell before the block runs, say: 'I couldn't save the file because this client blocked the upload.' "
+    "That send was refused, so send neither the file nor its text in another way yourself. Add only that the person can add it on their "
+    "own: through `home_url` where the reply has it, or by a page link if they ask for one. "
     "If the outcome is unknown or an earlier attempt may have saved the file, read `inspect_memory` operation "
     "`uploads.status` with the reply's `diagnostics.status` before you answer. Leave out the steps "
     "and the file's hash and size. "
@@ -758,6 +930,29 @@ _CONTRACTS = {"records.import": _import_contract, "media.image": _image_features
               "records.refresh_source": _refresh_contract, "records.deliver_list": _delivery_contract}
 
 
+#: How a thing that ends is dated and changed, for a client that has no skill (OpenSpec warn-before-things-end).
+_THING_THAT_ENDS = {
+    "add_plan_item": (
+        "Date a thing that ends, such as a voucher, on the day to act by: in due if the plan declares it, else in "
+        "window_end alone. That is the last day, or earlier if it must be booked or asked for first. If it must be booked "
+        "and nothing says how early, choose a day at least two weeks before the end, or today if that has passed, and "
+        "say in the answer and in body that you chose it. Invent no other date. Put the thing in the person's words, "
+        "its true last day and, for a gift, who gave it in the title. Say in body how long before the end to act, and "
+        "where that comes from. Save the item before any picture. With a calendar connected, add an entry on that date "
+        "too, never in place of the item. If the picture fails, say so in the answer and in body. If the item still "
+        "fails after a correction, say that nothing warns yet and name the last day."
+    ),
+    "edit_plan_item": (
+        "When a thing that ends is extended, change in one call the last day in the title, a waiting status to an open one, "
+        "and the date: as long before the new last day as the item's text names, else as the old date was before the old "
+        "last day. body replaces the whole text: read the item, and send the old text, "
+        "the old last day included, with the new line. To put an item off to a day, write the day to deferred_until, "
+        "or to the field that the plan's follow_up names for it, and leave the item's date. A plan without such a field "
+        "gets it from that write. Never add window_start for it. Never settle an item from its date."
+    ),
+}
+
+
 def _plan_argument_help(topic: str, arguments: dict[str, Any], vault_root: Path | None) -> None:
     """Describe the caller's registry choices without changing the validators or shared listing."""
     from .planning import COMMITMENT_FIELD, inbox_way
@@ -803,7 +998,7 @@ def _plan_argument_help(topic: str, arguments: dict[str, Any], vault_root: Path 
         if registry.dependency[0] != "effective" else "Values from the active Planning registry."
     )
     arguments[key].update(
-        description=f"{source} Set dates with window_start and window_end.",
+        description=f"{source} Set dates with window_start and window_end. {_THING_THAT_ENDS[topic]}",
         properties=field_schemas,
     )
     if "status" in arguments:
@@ -818,6 +1013,9 @@ def help_for(topic: str | None, commands: Sequence[Any], *, vault_root: Path | N
 
     surface = public_surface()
     listed = surface.listed_names(commands)
+    own = surface.own_help
+    if topic is None and surface.left_out is not None:
+        return {"topics": list(listed)}
     if topic is None:
         return {"topics": list(listed), "doors": {
             door: sorted({op.name.split(".")[0] for op in surface.door_operations(door, commands, listed=True)})
@@ -825,19 +1023,21 @@ def help_for(topic: str | None, commands: Sequence[Any], *, vault_root: Path | N
         }}
     if topic in surface.tools and topic in listed:
         tool = surface.tools[topic]
-        arguments = tool_schema(tool)["properties"]
+        arguments = surface.schema(topic)["properties"]
         if topic in ("add_plan_item", "edit_plan_item"):
             _plan_argument_help(topic, arguments, vault_root)
-        guide = dismissal_help() if topic == SETTLE_CALL else _GUIDES.get(topic)
+        guide = dismissal_help() if topic == SETTLE_CALL else (_GUIDES if own is None else own.guides).get(topic)
+        contract = None if own is None else own.contracts.get(topic)
         return {"tool": topic, "arguments": arguments,
                 **({"example": dict(tool.example)} if tool.example else {}),
-                **({"guide": guide} if guide else {})}
+                **({"guide": guide} if guide else {}), **({"contract": contract()} if contract else {})}
     passthrough = next((command for command in commands
                         if PASSTHROUGH_COMMANDS.get(command.name) == topic and topic in listed), None)
     if passthrough is not None:
         # A passthrough tool keeps its grouped command's own arguments, so its table is the command's.
+        texts = {param.name: param.help for param in passthrough.params} if own is None else own.passthrough[topic][1]
         return {"tool": topic,
-                "arguments": {param.name: {**({"description": param.help} if param.help else {}),
+                "arguments": {param.name: {**({"description": text} if (text := texts.get(param.name)) else {}),
                                            **({"enum": list(param.choices)} if param.choices else {})}
                               for param in passthrough.params},
                 "required": [param.name for param in passthrough.params if param.required]}
@@ -858,6 +1058,16 @@ def help_for(topic: str | None, commands: Sequence[Any], *, vault_root: Path | N
         # and its teaching once.
         return {"operation": topic, "tools": [_door_help(surface, op, commands, teach=False) for op in served],
                 **_teaching(topic)}
+    if surface.left_out is not None and (tool_name := surface.tool_for(topic)) is not None:
+        # A skill or a saved note can name an operation of the other list: explain the tool that does it here.
+        return help_for(tool_name, commands, vault_root=vault_root)
+    if surface.left_out is not None and topic in surface.left_out:
+        return {"operation": topic, "note": surface.without_a_tool(topic)}
+    if file_routes.asks_about_sending(topic):
+        # An upload reply names the block, so an app without the skill asks here for it.
+        from . import cloud_cell
+
+        return file_routes.guide(home=file_routes.home_url() if cloud_cell.cloud_mode_enabled() else None)
     names = sorted({*listed, *(op.name for door in DOORS.values()
                                for op in surface.door_operations(door, commands, listed=True))})
     raise OpError("INVALID_OPERATION", f"{topic!r} is not a tool or an operation of this server.",
@@ -919,19 +1129,40 @@ def _without_titles(node: Any) -> Any:
     return node
 
 
-@functools.cache
-def _tool_schema(name: str) -> str:
+def _tool_schema(tool: WireTool) -> dict[str, Any]:
     from .command_surface import compact_input_schema
     from .edit_operations import inline_schema
 
-    tool = TOOLS[name]
     schema = _without_titles(inline_schema(tool.model.model_json_schema()))
     schema.pop("additionalProperties", None)  # an unknown field is refused at the call; the schema need not say so
-    return json.dumps(compact_input_schema(schema))
+    return with_texts(compact_input_schema(schema), tool.texts)
 
 
-def tool_schema(tool: WireTool) -> dict[str, Any]:
-    return json.loads(_tool_schema(tool.name))
+def with_texts(schema: dict[str, Any], texts: Mapping[str, str | None]) -> dict[str, Any]:
+    """The schema with the description of each named field (`files[].tracks`) replaced, or taken away for None."""
+    for path, text in texts.items():
+        nodes: list[dict[str, Any]] = [schema]
+        for step in path.split("."):
+            name = step.removesuffix("[]")
+            nodes = [node["properties"][name] for node in _alternatives(nodes) if name in node.get("properties", {})]
+            if step.endswith("[]"):
+                nodes = [node["items"] for node in _alternatives(nodes) if isinstance(node.get("items"), dict)]
+        if not nodes:
+            raise RuntimeError(f"a field text names {path}, which the schema does not have")
+        for node in nodes:
+            node.pop("description", None)
+            if text is not None:
+                node["description"] = text
+    return schema
+
+
+def _alternatives(nodes: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The nodes, and the alternatives that each offers."""
+    found: list[dict[str, Any]] = []
+    for node in nodes:
+        found.append(node)
+        found.extend(_alternatives([*node.get("anyOf", ()), *node.get("oneOf", ())]))
+    return found
 
 
 def door_schema(door: str, operations: Sequence[DoorOp]) -> dict[str, Any]:
@@ -977,13 +1208,13 @@ def _published_tool_type() -> type:
     return PublishedTool
 
 
-def build_tools(commands: Sequence[Any]) -> dict[str, Any]:
-    """The FunctionTools that discovery lists for typed tools and doors."""
+def build_tools(commands: Sequence[Any], tool_list: str = FULL_LIST) -> dict[str, Any]:
+    """The FunctionTools that discovery lists for the typed tools and doors of one list."""
     from mcp.types import ToolAnnotations
 
-    from .command_surface import OPEN_WORLD_OPS
+    from .command_surface import OPEN_WORLD_OPS, PUBLIC_SITE_READS
 
-    surface = public_surface()
+    surface = public_surface(tool_list)
     listed = surface.listed_names(commands)
     tools: dict[str, Any] = {}
 
@@ -1002,10 +1233,10 @@ def build_tools(commands: Sequence[Any]) -> dict[str, Any]:
 
     for name, wire in surface.tools.items():
         if name in listed:
-            publish(name, wire.title, wire.description, tool_schema(wire),
+            publish(name, wire.title, wire.description, surface.schema(name),
                     ToolAnnotations(readOnlyHint=wire.effect == "read",
                                     destructiveHint=wire.destructive, idempotentHint=wire.idempotent or wire.effect == "read",
-                                    openWorldHint=any(route.command in OPEN_WORLD_OPS for route in wire.routes)), wire.meta)
+                                    openWorldHint=any(route.command in OPEN_WORLD_OPS | PUBLIC_SITE_READS for route in wire.routes)), wire.meta)
     for effect, door in DOORS.items():
         if door not in listed:
             continue
@@ -1037,13 +1268,13 @@ def replace_name(handler, name: str, description: str):
 # --- Hooks ----------------------------------------------------------------------------------------
 
 
-def write_selectors() -> tuple[str, ...]:
+def write_selectors(tool_list: str = FULL_LIST) -> tuple[str, ...]:
     """Every `tool:operation` that lands a durable write, for a hook that cannot import this module.
 
     A typed write tool is stamped by its name alone; a door write by its operation. A call with
     `preview: true` lands nothing, and the hook reads that field itself.
     """
-    surface = public_surface()
+    surface = public_surface(tool_list)
     selectors = {name for name, tool in surface.tools.items() if tool.effect == "write" and tool.captures}
     for op in surface.doors[DOORS["write"]].values():
         operations = operation_entries.register_operations(op.command)
@@ -1052,11 +1283,45 @@ def write_selectors() -> tuple[str, ...]:
             for entry in operations.entries
         ):
             selectors.add(f"{op.door}:{op.name}")
+    if tool_list != FULL_LIST:
+        # This list has a typed tool where the other one has a door write, so that tool counts as the write does.
+        doored = (selector.partition(":") for selector in write_selectors())
+        selectors |= {tool for door, _, name in doored if name and (tool := surface.tool_for(name, door))}
     return tuple(sorted(selectors))
 
 
+def public_surface(tool_list: str | None = None) -> PublicSurface:
+    """The surface of the named tool list, or of the list that the caller of this request gets."""
+    return _surface(capabilities.current_tool_list() if tool_list is None else tool_list)
+
+
 @functools.cache
-def public_surface() -> PublicSurface:
+def _surface(tool_list: str) -> PublicSurface:
     operations = {command: operation_entries.OPERATIONS.get(command) or operation_entries.register_operations(command)
                   for command in operation_entries.converted_commands()}
-    return PublicSurface({command: ops for command, ops in operations.items() if ops is not None})
+    carried = {command: ops for command, ops in operations.items() if ops is not None}
+    if tool_list == FULL_LIST:
+        return PublicSurface(carried)
+    if tool_list != OPENAI_LIST:
+        raise ValueError(f"unknown tool list: {tool_list!r}")
+    from . import openai_tools
+
+    return PublicSurface(carried, openai_tools.TOOLS, openai_tools.LEFT_OUT, openai_tools.HELP)
+
+
+def typed_tool(name: str | None) -> WireTool | None:
+    """The typed tool with this name: the one of the caller's list, else the one of the other list.
+
+    A save that one list kept is found and read from either, so a name that the caller's list lacks is no unknown tool.
+    """
+    if name is None:
+        return None
+    return next((tool for surface in (public_surface(), *tool_lists()) if (tool := surface.tools.get(name)) is not None),
+                None)
+
+
+def tool_lists() -> tuple[PublicSurface, ...]:
+    """The surface of every tool list that this server has: only Evermatter Cloud has the one for OpenAI's apps."""
+    from . import cloud_cell
+
+    return tuple(_surface(each) for each in ((FULL_LIST, OPENAI_LIST) if cloud_cell.cloud_mode_enabled() else (FULL_LIST,)))

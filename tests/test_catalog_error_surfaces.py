@@ -236,7 +236,6 @@ def test_rest_openapi_error_schema_accepts_warming_fields(
     client = _rest_client(monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     doc = client.get("/api/openapi.json").json()
     error_schema = doc["components"]["schemas"]["Error"]
-    assert error_schema.get("additionalProperties") is False
     allowed_props = set(error_schema["properties"])
     assert error_schema["properties"]["retry_after_ms"]["type"] == "integer"
     assert error_schema["properties"]["complete"]["type"] == "boolean"

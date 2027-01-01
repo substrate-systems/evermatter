@@ -12,7 +12,7 @@ from cryptography.fernet import Fernet, InvalidToken
 
 from ..collection_store import native_identity, query_freshness, row_ages
 from ..collection_store.native_projections import NativeProjectionPlan
-from ..issued_cursor import issued_cursor
+from ..governance import scrubber
 from ..structured_collections import _MAX_ITEM_KEY_BYTES
 from . import ir, typed_sql
 from .runtime import _MAX_DECODE_BYTES, MAX_RESULT_BYTES, QueryError, wire_bytes
@@ -26,6 +26,7 @@ from .typed_rows import (
 )
 
 _MAX_TOKEN_BYTES = 4096
+_MINT_ATTEMPTS = 4
 _TOKEN_KEYS = frozenset({"v", "query", "principal", "schema", "authorization", "visible", "lineage", "as_of", "boundary"})
 
 
@@ -43,22 +44,33 @@ class CursorCodec:
     def __init__(self, key):
         self._cipher = Fernet(key)
 
+    def _encrypt(self, plain: bytes) -> str:
+        for _ in range(_MINT_ATTEMPTS):
+            token = scrubber.in_segments(self._cipher.encrypt(plain).decode("ascii"))
+            if len(token) > _MAX_TOKEN_BYTES:
+                raise QueryError("QUERY_RESULT_TOO_LARGE")
+            # Random text can still hold the shape of a credential by chance.
+            if scrubber.scrub_text(token) == (token, False):
+                return token
+        raise QueryError("QUERY_BUSY", "could not issue a continuation")
+
+    def _decrypt(self, token: str):
+        if not isinstance(token, str) or not 0 < len(token) <= _MAX_TOKEN_BYTES:
+            raise ValueError
+        # Older continuations were issued without separators.
+        return json.loads(self._cipher.decrypt(scrubber.out_of_segments(token).encode("ascii")))
+
     def mint(self, binding, *, as_of, boundary, pad_boundary=False):
         payload = {"v": 1, **binding, "as_of": as_of, "boundary": boundary}
         plain = _json(payload).encode()
         if pad_boundary:
             # An ordered key's length is part of its natural key; JSON ignores the trailing spaces.
             plain += b" " * (_MAX_ITEM_KEY_BYTES - len(boundary.encode()))
-        token = self._cipher.encrypt(plain).decode("ascii")
-        if len(token) > _MAX_TOKEN_BYTES:
-            raise QueryError("QUERY_RESULT_TOO_LARGE")
-        return issued_cursor(token)
+        return self._encrypt(plain)
 
     def open(self, token):
         try:
-            if not isinstance(token, str) or not 0 < len(token) <= _MAX_TOKEN_BYTES:
-                raise ValueError
-            payload = json.loads(self._cipher.decrypt(token.encode("ascii")))
+            payload = self._decrypt(token)
             if (not isinstance(payload, dict) or set(payload) != _TOKEN_KEYS or type(payload["v"]) is not int or payload["v"] != 1
                     or not isinstance(payload["boundary"], str) or not 0 < len(payload["boundary"]) <= _MAX_ITEM_KEY_BYTES
                     or any(not isinstance(payload[name], str) or len(payload[name]) != 64
@@ -71,17 +83,12 @@ class CursorCodec:
 
     def seal(self, payload: dict) -> str:
         """Encrypt a continuation that is no row page, such as the SQL mode's relation listing."""
-        token = self._cipher.encrypt(_json({"v": 1, **payload}).encode()).decode("ascii")
-        if len(token) > _MAX_TOKEN_BYTES:
-            raise QueryError("QUERY_RESULT_TOO_LARGE")
-        return issued_cursor(token)
+        return self._encrypt(_json({"v": 1, **payload}).encode())
 
     def unseal(self, token) -> dict:
         """The payload ``seal`` encrypted; a token this store's key did not issue is QUERY_CURSOR_INVALID."""
         try:
-            if not isinstance(token, str) or not 0 < len(token) <= _MAX_TOKEN_BYTES:
-                raise ValueError
-            payload = json.loads(self._cipher.decrypt(token.encode("ascii")))
+            payload = self._decrypt(token)
             if not isinstance(payload, dict) or payload.get("v") != 1:
                 raise ValueError
             return payload

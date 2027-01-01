@@ -143,6 +143,25 @@ def test_a_percentage_view_is_saved_and_selected_by_title_alias_and_name(bakery)
     assert (by_name["rows"], by_name["columns"]) == (expected, by_title["columns"])
 
 
+def test_a_total_inside_a_view_is_checked_and_keeps_its_name(bakery):
+    """The view's body runs in the worker too: a total over text there must stop the statement that reads the view."""
+    save(bakery, "used", f'SELECT sum(flour) FROM "ref:{BATCHES}"')
+    used = call(bakery, action="query", collection="Batches", view="used")
+    assert (used["rows"], [column["name"] for column in used["columns"]]) == ([[1500]], ["sum(flour)"])
+    assert select(bakery, 'SELECT "sum(flour)" / 2 FROM "used@Batches"')["rows"] == [[750]]
+    save(bakery, "sites", f'SELECT sum(site) AS s FROM "ref:{BATCHES}"')
+    save(bakery, "flour_and_sites", f'SELECT sum(flour) AS f, sum(site) AS s FROM "ref:{BATCHES}"')
+    # One such total in a view refuses each statement that reads the view, also one that reads another column.
+    for ask in {
+        "sites": lambda: call(bakery, action="query", collection="Batches", view="sites"),
+        "sites@Batches": lambda: select(bakery, 'SELECT s FROM "sites@Batches"'),
+        "flour_and_sites@Batches": lambda: select(bakery, 'SELECT f FROM "flour_and_sites@Batches"'),
+    }.values():
+        error = refused(ask)
+        assert error["code"] == "QUERY_SQL_INVALID" and "text that is not a number" in error["expected"]
+        assert "saved view" in error["expected"] and "site)" not in json.dumps(error)
+
+
 def test_a_view_run_by_name_pages_like_any_other_query(bakery):
     """A view over a growing collection must read a page at a time, and a page over moved rows must not skip one."""
     save(bakery, "yield", YIELD)

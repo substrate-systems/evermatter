@@ -244,6 +244,7 @@ def test_the_line_to_paste_holds_the_path_as_the_shell_reads_it(system, name, li
     assert folder_settings.asking_line(place) == (line and line.format("/synthetic"))
     said = []
     remote_setup_wizard._print_asking_line(said.append, "First.", place / ".env")
+    assert "a server that is started there takes every line of that file too" in said[0], said
     assert len(said) == (2 if line else 1) and ("in PowerShell" in said[0]) is (system == "nt" and line is not None), said
 
 
@@ -585,6 +586,37 @@ def test_a_managed_process_loads_fastmcp_under_the_same_rule(module, first, star
                    module=f"evermatter.{module}", SYNTHETIC_TOKEN="exported")
     assert result.home == str(tmp_path / "chosen"), result.err[-3000:]
     assert result.message_path == "/exported/"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="managed services require systemd")
+@pytest.mark.parametrize("home, place", [("", "environment"), ("", "folder"), ("{}/chosen", "environment"),
+                                         ("{}/a$b", "environment"), ("{}/chosen", "service.env"), ("{}/a$b", "service.env")])
+def test_a_server_and_a_command_name_the_same_session_store(home, place, start, folder, tmp_path):
+    """Whether the store's setting is empty, set or holds a dollar sign; an empty one leaves the default store."""
+    from evermatter import env_compat
+
+    home = home.format(tmp_path)
+    service_env = tmp_path / "service.env"
+    service_env.write_text(f'FASTMCP_HOME="{home}"\n' if place == "service.env" else "", encoding="utf-8")
+    exported = {"FASTMCP_HOME": home} if place == "environment" else {}
+    if place == "folder":
+        _env_file(folder, "FASTMCP_HOME=")
+    owner = {"EVERMATTER_SERVICE_ENV": str(service_env), "EVERMATTER_BASE_URL": "https://memory.example",
+             "EVERMATTER_JWT_SIGNING_KEY": "synthetic", "EVERMATTER_GITHUB_USER_ID": "7",
+             "EVERMATTER_GITHUB_USERNAME": "example-owner", "EVERMATTER_LOCAL_PORT": "1"}
+    served = exported | env_compat.service_file_settings(service_env.read_text(encoding="utf-8"))
+    asked = {"EVERMATTER_FOLDER_ENV": str(folder)}
+    ran = {
+        "worker": start("worker", "--socket", str(tmp_path / "run" / "s"), "--host", "127.0.0.1", "--port", "1",
+                        module="evermatter.service_manager", **served),
+        "http": start("--transport", "http", **served),
+        "stdio": start("--transport", "stdio", **served, **asked),
+        "revoke": start("auth", "revoke", "--", "synthetic", **owner, **exported),
+        "agenda": start("agenda", **owner, **exported),
+    }
+    assert ran["revoke"].code == 1, ran["revoke"].err  # it looked, and the store holds no such session
+    expected = home or str(tmp_path / "home" / ".local" / "share" / "fastmcp")
+    assert {name: result.home for name, result in ran.items()} == dict.fromkeys(ran, expected)
 
 
 _REMOTE = ("setup", "--remote", "--yes", "--tunnel", "ngrok", "--base-url", "https://memory.example", "--github-client-id",

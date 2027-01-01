@@ -157,11 +157,11 @@ def test_managed_recovery_defers_the_stop_repair_until_the_backend_is_enabled(
     claimed_while_disabled = False
     claim_work = managed_stop.claim_work
 
-    def observe_claim():
+    def observe_claim(**options):
         nonlocal claimed_while_disabled
         if lexstore.backend() == "python":
             claimed_while_disabled = True
-        return claim_work()
+        return claim_work(**options)
 
     def recovery_ticks():
         monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
@@ -181,6 +181,87 @@ def test_managed_recovery_defers_the_stop_repair_until_the_backend_is_enabled(
 
     assert _wait_for_flight_end(tmp_path)
     assert lexstore.search_bm25(tmp_path, "aftermanagedstop", k=3, scope="kb", repair=False)
+
+
+@pytest.mark.parametrize("release_changed", [False, True], ids=["reuse", "reparse"])
+def test_a_managed_stop_discards_a_running_full_build_and_keeps_repair_owed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, live_catalogue, release_changed: bool,
+) -> None:
+    from evermatter import managed_stop
+
+    store, _, _ = live_catalogue
+    before = store.path.stat().st_ino
+    runtime = tmp_path.with_name(f"{tmp_path.name}-managed")
+    runtime.mkdir(mode=0o700)
+    worker = managed_stop.register_worker(
+        runtime / managed_stop.WORKER_SOCKET_NAME, repair_key=managed_stop._lexical_repair_key(tmp_path),
+    )
+    monkeypatch.setattr(managed_stop, "_worker_reservation", managed_stop.WorkerReservation(
+        runtime, worker, managed_stop.boot_identity(), managed_stop.control_group(worker.pid),
+    ))
+    building = threading.Event()
+    pages_after_stop = []
+    if release_changed:
+        monkeypatch.setattr(lexstore, "__version__", "99.0.0")
+        owner, method = store, "_insert_page"
+    else:
+        owner, method = freshness, "custody_digests"
+    process_page = getattr(owner, method)
+
+    def page(*args, **kwargs):
+        stop = managed_stop.work_stop()
+        if stop is not None:
+            if not building.is_set():
+                building.set()
+                assert stop.wait(10)
+            elif stop.is_set():
+                pages_after_stop.append(True)
+        return process_page(*args, **kwargs)
+
+    monkeypatch.setattr(owner, method, page)
+    lexstore.request_repair(tmp_path)
+    assert lexstore.retry_pending_repair(tmp_path)
+    assert building.wait(10)
+    descriptor = managed_stop.StopDrain(runtime, worker, seconds=10).wait()
+    try:
+        assert not pages_after_stop, "the running rebuild checked another page after the stop"
+        assert store.path.stat().st_ino == before, "the running rebuild replaced the serving catalogue"
+        assert not list(store.path.parent.glob("*rebuild*"))
+        record = managed_stop.lexical_repair_record(runtime, tmp_path.resolve())
+        assert managed_stop.read_record(record)["lag_only"] is False
+    finally:
+        managed_stop.WorkPermit(descriptor).close()
+
+    assert lexstore.restore_managed_stop_repair(tmp_path.resolve())
+    assert lexstore.retry_pending_repair(tmp_path)
+    assert _wait_for_flight_end(tmp_path)
+    assert store.path.stat().st_ino != before
+    assert lexstore.search_bm25(tmp_path, "beforechange", k=3, scope="kb", repair=False)
+
+
+def test_managed_reconcile_gives_up_the_walk_before_it_sets_up_a_legacy_catalogue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, live_catalogue,
+) -> None:
+    from evermatter import managed_stop
+
+    store, _, _ = live_catalogue
+    with closing(store._connect()) as conn, conn:
+        conn.execute("UPDATE meta SET value = 'old' WHERE key = 'schema_version'")
+    stop = threading.Event()
+    monkeypatch.setattr(managed_stop, "claim_work", lambda **_: managed_stop.WorkPermit(stop=stop))
+    repairs = []
+    monkeypatch.setattr(lexstore, "_schedule_repair", lambda root: repairs.append(root))
+    walk = store._walk_entries
+
+    def stop_during_walk(cancel=None):
+        stop.set()
+        return walk(cancel)
+
+    monkeypatch.setattr(store, "_walk_entries", stop_during_walk)
+    assert store.refresh() == lexstore.REFRESH_SCHEDULED
+    assert repairs == [tmp_path]
+    with closing(store._connect()) as conn:
+        assert conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone() == ("old",)
 
 
 @pytest.mark.parametrize("legacy_request", [False, True], ids=["explicit-reconcile", "legacy-request"])

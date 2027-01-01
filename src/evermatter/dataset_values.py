@@ -25,7 +25,6 @@ import json
 import logging
 import math
 import sqlite3
-import unicodedata
 from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -45,6 +44,7 @@ from . import (
     reserved_paths,
     source_inspection,
     state_paths,
+    unicode_forms,
 )
 from .kbdir import managed_join, managed_split
 
@@ -167,7 +167,7 @@ class _Needles:
 
 def _compact(text: str) -> str:
     """`text` NFKC-casefolded with everything but letters and digits removed."""
-    return "".join(ch for ch in unicodedata.normalize("NFKC", text).casefold() if ch.isalnum())
+    return "".join(ch for ch in unicode_forms.normalize("NFKC", text).casefold() if ch.isalnum())
 
 
 def _needles(query: str) -> _Needles | None:
@@ -887,7 +887,8 @@ def _window(lines: list[str], shown: list[int]) -> str:
 
 
 def _hit(
-    vault_root: Path, card: Card, match: _Match, needles: _Needles, type_basis: note_types.Basis
+    vault_root: Path, card: Card, match: _Match, needles: _Needles, type_basis: note_types.Basis, query: str,
+    whole_links: bool,
 ) -> Hit | None:
     from .find_types import Hit
 
@@ -913,7 +914,9 @@ def _hit(
         scope=page.scope_under(type_basis),
         title=page.title,
         updated=page.updated,
-        excerpt=find_results.collapse("\n".join(lines[shown[0] :]))[: find_results.EXCERPT_MAX_LEN],
+        excerpt=find_results.collapsed_excerpt(
+            "\n".join(lines[shown[0] :]), query.lower().strip(), whole_links=whole_links
+        ),
         outside_kb=managed_split(card.original) is None,
         # No `matched_part`, offset or length: they would point a page read into a rendering
         # that no tool serves. The passage ends in the call that does read the rows.
@@ -1023,11 +1026,13 @@ def _search(
     compact_only.sort(key=lambda entry: updated(entry[0]), reverse=True)
     ordered = (word + compact_only)[: max(0, min(limit, MAX_VALUE_HITS))]
     type_basis = note_types.Basis(vault_root)
+    # Who reads is a fact of the request, not of a hit.
+    whole_links = find_results.whole_links_for_caller(vault_root)
     hits = []
     for original, match in ordered:
         if request_budget.cut_at_deadline(LANE):
             break
-        if (hit := _hit(vault_root, cards[original], match, needles, type_basis)) is not None:
+        if (hit := _hit(vault_root, cards[original], match, needles, type_basis, query, whole_links)) is not None:
             hits.append(hit)
     if _cut_at_deadline():
         return Lane(hits)

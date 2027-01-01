@@ -12,7 +12,8 @@
 # `question` carries the `question` trait that the `open_question`
 # kind carries, so a question reader finds a unit filed under either. `teach` is one line, at most
 # 160 characters, that a profile block serves as the category's meaning; `description` stands in
-# without one.
+# without one. `contrast` is one line that tells the category from a close one; the save tools'
+# `category` text serves it after the key. Only a shipped entry carries it.
 schema_version: 1
 registry: categories
 entries:
@@ -23,7 +24,9 @@ entries:
   fact:
     description: A verified statement taken to be true.
     aliases: [facts]
-    attributes: {heading_labels: [current_state, status, summary]}
+    attributes:
+      heading_labels: [current_state, status, summary]
+      contrast: "a line that states a fact and draws a limit from it lists fact then constraint"
   finding:
     description: Something learned from investigation or observation.
     aliases: [findings]
@@ -33,7 +36,9 @@ entries:
   constraint:
     description: A limit or boundary that must be respected.
     aliases: [constraints]
-    attributes: {traits: [standing]}
+    attributes:
+      traits: [standing]
+      contrast: "a line that states a fact and draws a limit from it lists fact then constraint"
   requirement:
     description: Something that must be satisfied.
     aliases: [requirements]
@@ -65,7 +70,9 @@ entries:
   goal:
     description: An outcome the person is working toward.
     aliases: [goals]
-    attributes: {teach: "an outcome the person wants to reach; a plan or design should name the goal it serves"}
+    attributes:
+      teach: "an outcome the person wants to reach; a plan or design should name the goal it serves"
+      contrast: "has an end; a lasting direction is not a goal"
   code:
     description: A code snippet or code-level detail.
   design:

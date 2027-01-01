@@ -4,7 +4,7 @@
 
 ### Requirement: The refusal of a link without its whole key proposes one
 
-The refusal of a declaration that leaves key fields of its target without a source SHALL propose a `key` to send instead. It SHALL keep a sent source that fits its place alone, leave room for the declaring field, fill another place only with a field of the same name and type, call that a guess, and leave the rest open. It SHALL say so when the declaring collection's natural key holds only some of the mapped fields. The server SHALL NOT store a mapping that the author did not send.
+The refusal of a top-level text field's declaration that leaves key fields of its target without a source SHALL propose a `key` to send. It SHALL keep a sent source that fits its place alone, leave room for the declaring field, fill another place only with a field of the same name and type, call that a guess, and leave the rest open. It SHALL say so when the declaring collection's natural key holds only some of the mapped fields. The server SHALL NOT store a mapping that the author did not send.
 
 #### Scenario: A revise declares a link by title alone to a parent with two key fields
 

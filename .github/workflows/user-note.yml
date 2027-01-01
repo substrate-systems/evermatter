@@ -22,7 +22,7 @@ jobs:
       # Run the base revision's checker, so a pull request cannot weaken the checker that judges
       # it. A change to this workflow file shows in review.
       - name: Check out trusted base revision
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
@@ -30,7 +30,7 @@ jobs:
       # The pull request's merge result is data: the checker reads its user-notes files and never runs it.
       # The full history, without file contents, shows which note names have already shipped.
       - name: Check out the pull request's merge result
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           path: pull-request
           fetch-depth: 0

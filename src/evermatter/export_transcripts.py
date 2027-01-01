@@ -15,7 +15,6 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import mimetypes
-import unicodedata
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,6 +22,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO, NamedTuple
 
 import ijson
 
+from . import link_values, unicode_forms
 from .media_types import media_type_for
 
 if TYPE_CHECKING:
@@ -135,7 +135,7 @@ _MIME = mimetypes.MimeTypes()
 
 def _clean_stem(stem: str) -> str:
     """Letters of any script, digits, and a few joining marks; everything else, such as a path separator or a control, becomes a dash."""
-    kept = "".join(char if char.isalnum() or char in " ._-()" else "-" for char in unicodedata.normalize("NFC", stem))
+    kept = "".join(char if char.isalnum() or char in " ._-()" else "-" for char in unicode_forms.normalize("NFC", stem))
     return " ".join(kept.split()).lstrip(".-_ ").rstrip(".-_ ")
 
 
@@ -162,7 +162,7 @@ def part_names(parts: list[tuple[str, str]]) -> list[str]:
         if not dot or not stem.strip(". "):  # no extension, or only a leading dot: the whole name is the stem
             stem, extension = base, ""
         # A name is untrusted and may be megabytes long: cut it before any work per character, well past what a name keeps.
-        extension = "".join(char for char in unicodedata.normalize("NFC", extension[:_MAX_SCANNED_CHARS]) if char.isascii() and char.isalnum())
+        extension = "".join(char for char in unicode_forms.normalize("NFC", extension[:_MAX_SCANNED_CHARS]) if char.isascii() and char.isalnum())
         extension = extension[:_MAX_EXTENSION_CHARS]
         if not extension:
             extension = (_MIME.guess_extension(media_type.split(";")[0].strip().lower()) or "").lstrip(".")
@@ -201,15 +201,6 @@ def stamp(moment: dt.datetime) -> str:
     return moment.replace(microsecond=0, tzinfo=None).isoformat() + "Z"
 
 
-def _from_epoch(value: object) -> dt.datetime | None:
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        return None
-    try:
-        return dt.datetime.fromtimestamp(value, dt.UTC)
-    except (OverflowError, OSError, ValueError):
-        return None
-
-
 def _from_iso(value: object) -> dt.datetime | None:
     """The moment in UTC, or None when it is not a time or has no UTC time (an offset can push a date past the last year)."""
     if not isinstance(value, str):
@@ -223,7 +214,7 @@ def _from_iso(value: object) -> dt.datetime | None:
 
 def _moment(value: object) -> dt.datetime | None:
     """A time as ChatGPT writes it: epoch seconds, or an ISO 8601 string in the sharded exports; anything else has no time."""
-    return _from_iso(value) if isinstance(value, str) else _from_epoch(value)
+    return _from_iso(value) if isinstance(value, str) else link_values.moment(value)
 
 
 def _shown_time(moment: dt.datetime | None) -> str:

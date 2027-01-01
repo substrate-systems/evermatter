@@ -26,6 +26,7 @@ from . import (
     media_types,
     originals,
     private_state,
+    request_budget,
     reserved_paths,
     state_paths,
 )
@@ -289,7 +290,8 @@ def _preview_record(relative: str, digest: str, receipt_id: str) -> dict:
 
 
 def _draw_pdf(held: reserved_paths.GenericFileCopy, deadline: float) -> tuple[bytes | None, str | None]:
-    from .image_view import MAX_ORIGINAL_BYTES
+    from . import artifact_recovery
+    from .image_view import _DECODE, MAX_ORIGINAL_BYTES
     from .media_preview_child import PdfFailure
 
     if not held.size:
@@ -301,9 +303,20 @@ def _draw_pdf(held: reserved_paths.GenericFileCopy, deadline: float) -> tuple[by
     # Reserve room for a worker receipt in the same record budget as image previews.
     record = _preview_record(held.relative_path, held.sha256, "0" * 32)
     inline_bytes = MAX_RECORD_BYTES - len(json.dumps(record))
+    # Closing the staged original checks the bytes and release authority again.
+    if held.deadline is not None:
+        deadline = min(deadline, held.deadline)
+    deadline -= request_budget.DELIVERY_RESERVE_SECONDS
+    # One drawing at a time bounds the memory, as it does for a picture.
+    if not _DECODE.acquire(timeout=max(0, deadline - time.monotonic())):
+        raise artifact_recovery.RecoveryBusy
+    # The wait can leave less than a whole drawing's time. A drawing that then runs out of it can succeed on a retry.
+    late = deadline - time.monotonic() < DECODE_SECONDS
     try:
         return _decode(held.held.stream, "pdf", Path(held.relative_path).suffix, inline_bytes, deadline), None
     except subprocess.CalledProcessError as error:
+        if late and error.returncode == -signal.SIGALRM:
+            raise artifact_recovery.RecoveryBusy from error
         return None, {
             PdfFailure.NO_RENDERER: "This server cannot draw PDFs.",
             PdfFailure.ENCRYPTED: "The PDF is encrypted.",
@@ -312,12 +325,18 @@ def _draw_pdf(held: reserved_paths.GenericFileCopy, deadline: float) -> tuple[by
             PdfFailure.TOO_LARGE: "The PDF is too large to render within the preview limits.",
             -signal.SIGALRM: "The PDF took too long to render.",
         }.get(error.returncode, "The PDF renderer stopped before producing a preview.")
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as error:
+        if late:
+            raise artifact_recovery.RecoveryBusy from error
         return None, "The PDF took too long to render."
     except OSError:
         return None, "This server cannot draw PDFs right now."
-    except ValueError:
+    except ValueError as error:
+        if time.monotonic() >= deadline:
+            raise artifact_recovery.RecoveryBusy from error
         return None, "The PDF could not be rendered within the preview limits."
+    finally:
+        _DECODE.release()
 
 
 def _sync_record(path: Path, *, existing: bool) -> None:

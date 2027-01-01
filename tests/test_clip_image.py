@@ -93,3 +93,36 @@ def test_an_encoder_in_another_space_cannot_write_into_the_sidecar(vault):
         other.upsert("Knowledge Base/Evidence/b.png", _unit(1), 1.0)
     paths, _, _ = clip_index.ClipIndex(vault).all_vectors()
     assert paths == ["Knowledge Base/Evidence/a.png"]
+
+
+def test_rgb_input_reaches_resize_without_full_resolution_copies(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    Image = pytest.importorskip("PIL.Image")
+    encoder = clip_image.OnnxClipImageEncoder.__new__(clip_image.OnnxClipImageEncoder)
+    encoder._size = encoder._crop = 8
+    encoder._resample = Image.Resampling.BICUBIC
+    encoder._mean = np.zeros((3, 1, 1), dtype=np.float32)
+    encoder._std = np.ones((3, 1, 1), dtype=np.float32)
+    encoder._input_name, encoder._output_name = "pixels", "vector"
+
+    def infer(_outputs, inputs):
+        np.testing.assert_array_equal(inputs["pixels"], np.ones((1, 3, 8, 8), dtype=np.float32))
+        return [_unit(3)[None]]
+
+    encoder._session = SimpleNamespace(run=infer)
+    monkeypatch.setattr(embeddings, "get_clip_model", lambda: encoder)
+    path = tmp_path / "rgb.png"
+    with Image.new("RGB", (20, 12), "white") as image:
+        image.save(path)
+    original_convert = Image.Image.convert
+    copies = []
+
+    def convert(image, mode=None, *args, **kwargs):
+        if image.mode == mode == "RGB":
+            copies.append(image.size)
+        return original_convert(image, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Image.Image, "convert", convert)
+    np.testing.assert_array_equal(embeddings.embed_image(path), _unit(3))
+    assert copies == []

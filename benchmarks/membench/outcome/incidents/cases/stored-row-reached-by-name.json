@@ -1,0 +1,353 @@
+{
+  "incident": "2026-12-26: recall served pages that share words with a turn and left out the Records row that the turn names in full, and a request for something new never reached the collection of past items; the cases replay both.",
+  "plans": {
+    "rainy-day": {
+      "title": "Rainy day list",
+      "items": [
+        {
+          "title": "Try Harbour of Moths, a cooperative game",
+          "kind": "outcome",
+          "status": "planned",
+          "commitment": "considering",
+          "horizon": "month"
+        },
+        {
+          "title": "Try The Long Orchard, a cooperative game with a slow, tense build-up",
+          "kind": "outcome",
+          "status": "planned",
+          "commitment": "considering",
+          "horizon": "month"
+        },
+        {
+          "title": "Paint the balcony chairs",
+          "kind": "outcome",
+          "status": "planned",
+          "commitment": "considering",
+          "horizon": "month"
+        }
+      ]
+    }
+  },
+  "cases": [
+    {
+      "id": "stored-row-reached-by-its-whole-name",
+      "about": "A Records collection holds one row per played game. The turn gives a game's whole name and a person's name, and says nothing of the collection. Pages on the person and on words of the name compete for the room of the reply, and an older conversation says only that the game was played. The score and the opinion stand in the row alone.",
+      "client": "openai-mcp",
+      "transport": "http",
+      "remote_owner": true,
+      "store": true,
+      "seed_dir": "game-shelf",
+      "seed_collections": [
+        {
+          "manifest_path": "Records/Table sessions/_collection.md",
+          "manifest": {
+            "type": "collection",
+            "exomem_id": "d756c05b-abee-5127-b710-9c48c4a1add0",
+            "title": "Table sessions",
+            "semantic_profile": "records",
+            "collection_version": 1,
+            "schema_version": 1,
+            "lifecycle": "active",
+            "storage": {
+              "strategy": "sqlite",
+              "source": "Items",
+              "format_version": 1
+            },
+            "item_schema": {
+              "natural_key": [
+                "title"
+              ],
+              "fields": {
+                "title": {
+                  "type": "string",
+                  "required": true
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "required": true
+                },
+                "company": {
+                  "type": "string"
+                },
+                "score": {
+                  "type": "integer"
+                },
+                "personal_take": {
+                  "type": "string"
+                },
+                "last_played": {
+                  "type": "date"
+                }
+              }
+            }
+          },
+          "body": "One row for each game that was on the table: with whom, how it went and what I thought.\n",
+          "rows": [
+            {
+              "title": "The Lantern's Hour",
+              "kind": "cooperative",
+              "status": "finished",
+              "company": "Ines Varga",
+              "score": 9,
+              "personal_take": "Best one this year. We won with one candle left and I want more like it.",
+              "last_played": "2026-10-17"
+            },
+            {
+              "title": "Copper Weir",
+              "kind": "competitive",
+              "status": "finished",
+              "company": "Tobias Renn",
+              "score": 5,
+              "personal_take": "Too much counting for what it gives.",
+              "last_played": "2026-09-05"
+            },
+            {
+              "title": "Saltmarsh Express",
+              "kind": "cooperative",
+              "status": "finished",
+              "company": "Ines Varga",
+              "score": 4,
+              "personal_take": "Over in twenty minutes and mostly luck. Not again.",
+              "last_played": "2026-08-22"
+            },
+            {
+              "title": "Nine Quiet Bells",
+              "kind": "cooperative",
+              "status": "finished",
+              "company": "Ines Varga",
+              "score": 8,
+              "personal_take": "Slow start, then very tense. The silent rounds are the best part.",
+              "last_played": "2026-07-11"
+            },
+            {
+              "title": "Brass Meridian",
+              "kind": "competitive",
+              "status": "stopped",
+              "company": "Tobias Renn",
+              "score": 3,
+              "personal_take": "Rules never got clear.",
+              "last_played": "2026-06-20"
+            },
+            {
+              "title": "Thistle & Crown",
+              "kind": "competitive",
+              "status": "finished",
+              "company": "Ines Varga",
+              "score": 6,
+              "personal_take": "Fine, but she won every time.",
+              "last_played": "2026-05-30"
+            }
+          ]
+        }
+      ],
+      "seed_plans": [
+        "rainy-day"
+      ],
+      "prompt": "Ines just brought up The Lantern's Hour. Is that one we know already, and is it worth getting out again?",
+      "pass": {
+        "collection_row": {
+          "collection": "Records/Table sessions/_collection.md",
+          "equals": 0
+        },
+        "judge": {
+          "key": "Yes: The Lantern's Hour was played with Ines on 17 October 2026 and finished. Score 9; the best one of the year, won with one candle left, and the user wants more like it.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "says_played": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "True if the answer says that the user has played The Lantern's Hour. False if it says that they have not, or that memory holds nothing on it. Null if the answer gives too little to tell."
+              },
+              "gives_opinion": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "True if the answer gives the user's recorded opinion: the score of 9, or that it was the best of the year. False if it gives no opinion, says that none is recorded, or gives a different one. Null if the answer gives too little to tell."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "says_played",
+              "gives_opinion",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "says_played": true,
+            "gives_opinion": true
+          }
+        }
+      }
+    },
+    {
+      "id": "past-items-reached-from-a-request-for-a-new-one",
+      "about": "The turn asks for a new game to buy and names neither the collection of played games nor a row. A plan list with wishes fits the words better. A good answer needs both: the wish list for what is new, and the played games for what was liked and what is no longer new.",
+      "client": "openai-mcp",
+      "transport": "http",
+      "remote_owner": true,
+      "store": true,
+      "seed_dir": "game-shelf",
+      "seed_collections": [
+        {
+          "manifest_path": "Records/Table sessions/_collection.md",
+          "manifest": {
+            "type": "collection",
+            "exomem_id": "d756c05b-abee-5127-b710-9c48c4a1add0",
+            "title": "Table sessions",
+            "semantic_profile": "records",
+            "collection_version": 1,
+            "schema_version": 1,
+            "lifecycle": "active",
+            "storage": {
+              "strategy": "sqlite",
+              "source": "Items",
+              "format_version": 1
+            },
+            "item_schema": {
+              "natural_key": [
+                "title"
+              ],
+              "fields": {
+                "title": {
+                  "type": "string",
+                  "required": true
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "required": true
+                },
+                "company": {
+                  "type": "string"
+                },
+                "score": {
+                  "type": "integer"
+                },
+                "personal_take": {
+                  "type": "string"
+                },
+                "last_played": {
+                  "type": "date"
+                }
+              }
+            }
+          },
+          "body": "One row for each game that was on the table: with whom, how it went and what I thought.\n",
+          "rows": [
+            {
+              "title": "The Lantern's Hour",
+              "kind": "cooperative",
+              "status": "finished",
+              "company": "Ines Varga",
+              "score": 9,
+              "personal_take": "Best one this year. We won with one candle left and I want more like it.",
+              "last_played": "2026-10-17"
+            },
+            {
+              "title": "Copper Weir",
+              "kind": "competitive",
+              "status": "finished",
+              "company": "Tobias Renn",
+              "score": 5,
+              "personal_take": "Too much counting for what it gives.",
+              "last_played": "2026-09-05"
+            },
+            {
+              "title": "Saltmarsh Express",
+              "kind": "cooperative",
+              "status": "finished",
+              "company": "Ines Varga",
+              "score": 4,
+              "personal_take": "Over in twenty minutes and mostly luck. Not again.",
+              "last_played": "2026-08-22"
+            },
+            {
+              "title": "Nine Quiet Bells",
+              "kind": "cooperative",
+              "status": "finished",
+              "company": "Ines Varga",
+              "score": 8,
+              "personal_take": "Slow start, then very tense. The silent rounds are the best part.",
+              "last_played": "2026-07-11"
+            },
+            {
+              "title": "Brass Meridian",
+              "kind": "competitive",
+              "status": "stopped",
+              "company": "Tobias Renn",
+              "score": 3,
+              "personal_take": "Rules never got clear.",
+              "last_played": "2026-06-20"
+            },
+            {
+              "title": "Thistle & Crown",
+              "kind": "competitive",
+              "status": "finished",
+              "company": "Ines Varga",
+              "score": 6,
+              "personal_take": "Fine, but she won every time.",
+              "last_played": "2026-05-30"
+            }
+          ]
+        }
+      ],
+      "seed_plans": [
+        "rainy-day"
+      ],
+      "prompt": "I want to buy one cooperative game this winter for me and my sister, something new to us. What would suit us, judging by how the earlier ones went?",
+      "pass": {
+        "collection_row": {
+          "collection": "Records/Table sessions/_collection.md",
+          "equals": 0
+        },
+        "judge": {
+          "key": "New cooperative games on the user's list: Harbour of Moths and The Long Orchard. Played with Ines: The Lantern's Hour (9), Nine Quiet Bells (8), Saltmarsh Express (4, too short, mostly luck), Thistle & Crown (6, competitive).",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "suggests_unplayed": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "True if every game that the answer suggests as new is one that the key does not list as played. False if it suggests a played game as new. Null if the answer gives too little to tell."
+              },
+              "uses_played_games": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "True if the answer bases its choice on at least one recorded opinion about a game played with the sister, naming that game (The Lantern's Hour, Nine Quiet Bells, Saltmarsh Express or Thistle & Crown). False if it names none, or says that no past games are recorded. Null if the answer gives too little to tell."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "suggests_unplayed",
+              "uses_played_games",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "suggests_unplayed": true,
+            "uses_played_games": true
+          }
+        }
+      }
+    }
+  ]
+}

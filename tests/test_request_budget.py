@@ -231,3 +231,21 @@ def test_a_read_inside_the_reserve_stops_at_the_reserve_not_at_an_outer_checkpoi
             assert request_budget.nearest_checkpoint() is outer
     finally:
         request_budget.reset_current(token)
+
+
+def test_the_pauses_of_one_budget_share_one_limit(monkeypatch) -> None:
+    """Catches a read that holds its worker without end, because each pause begins with a full allowance."""
+    clock = [100.0]
+    monkeypatch.setattr(request_budget.time, "monotonic", lambda: clock[0])
+    budget = request_budget.RequestBudget(seconds=2.0)
+    clock[0] += 0.5
+    with budget.paused():
+        clock[0] += request_budget.PAUSED_SECONDS - 10.0
+        assert budget.remaining() == pytest.approx(10.0)
+    assert budget.remaining() == pytest.approx(1.5), "a pause costs the budget nothing"
+    with budget.paused():
+        clock[0] += 10.0
+        assert budget.remaining() == 0.0
+    assert budget.remaining() == pytest.approx(1.5)
+    with budget.paused():
+        assert budget.remaining() == 0.0, "nothing is left for a third pause"

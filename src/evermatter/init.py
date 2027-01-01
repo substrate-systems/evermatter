@@ -91,6 +91,7 @@ _SHIPPED_SCHEMA_GLOBS = (
     "_Schema/examples/**/*.md",
     "_Schema/references/*.md",
     "_Schema/workflow-skills/*/SKILL.md",
+    "_Schema/workflow-skills/*/LICENSE.txt",
     # The registry of those skills. Product-owned for the same reason they are,
     # and it has to travel with them: a reader resolving a skill path relative to
     # this file would otherwise look in the directory the skills just left. It
@@ -590,10 +591,21 @@ def init_vault(
         from .collection_store import capability
         from .vault_store import default_migration
 
-        if capability.vault_store_default_enabled() and default_migration.new_vault_admitted():
-            migration = default_migration.migrate_new_vault(
-                vault_root, why="initializing this vault in store mode"
-            )
+        if capability.vault_store_default_enabled():
+            if (refusal := default_migration.new_vault_refusal(vault_root)) is not None:
+                report["store_mode"] = False
+                report["store_mode_reason"] = refusal
+                return report
+            try:
+                migration = default_migration.migrate_new_vault(
+                    vault_root, why="initializing this vault in store mode"
+                )
+            except Exception as error:  # noqa: BLE001 - the vault exists and works on files; the report says why
+                from .vault_store import mode
+
+                report["store_mode"] = mode.store_mode_active(vault_root)
+                report["store_mode_reason"] = " ".join(filter(None, (str(error), getattr(error, "remediation", None))))
+                return report
             report["store_mode"] = True
             # No downtime figure: the upgrade estimate prices a stop and restart, and init migrates a vault
             # that nothing serves yet, before this report returns.

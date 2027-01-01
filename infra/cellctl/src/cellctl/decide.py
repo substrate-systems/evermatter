@@ -382,6 +382,22 @@ def usage_updates(used: int | None, total: int | None, observed_at: datetime | N
     return {"used_bytes": used, "filesystem_bytes": total, "usage_observed_at": observed_at}
 
 
+def media_allowance(allowance_bytes: object) -> int | None:
+    """The policy's media allowance, or None when it sets none or one that Substrate's column cannot hold."""
+    return allowance_bytes if type(allowance_bytes) is int and 0 <= allowance_bytes <= MAX_FIGURE else None
+
+
+def media_count_failed(report: MediaStorage | None, now: datetime, max_age: timedelta) -> bool | None:
+    """Whether a backup report shows that the cell's media count failed: False when it gives a count, and None when it
+    proves neither. A store that was never counted, an older cell image, and a record that is missing or older than
+    `max_age` each leave the figure unknown in Home, but refuse nothing that cellctl knows of."""
+    if report is None or abs(now - report.captured_at) > max_age:
+        return None
+    if report.media_used_bytes is not None:
+        return False
+    return True if report.media_count_failed else None
+
+
 def media_usage_updates(
     *,
     served: bool,
@@ -408,7 +424,7 @@ def media_usage_updates(
                 "media_usage_observed_at": None}
     if backup_at is None:
         return {}
-    allowance = allowance_bytes if type(allowance_bytes) is int and 0 <= allowance_bytes <= MAX_FIGURE else None
+    allowance = media_allowance(allowance_bytes)
     if report is None or abs(now - report.captured_at) > max_age:
         return {"vault_used_bytes": None, "media_used_bytes": None, "media_allowance_bytes": allowance,
                 "media_usage_observed_at": backup_at}

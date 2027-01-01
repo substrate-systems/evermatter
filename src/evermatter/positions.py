@@ -307,15 +307,16 @@ def ranked(
 ) -> list[tuple[working_set.LaneItem, str | None]]:
     """Units that share more content words with the turn first; on a tie the newest first.
 
-    With `with_title` a unit is read with its page title, because a position is about its page's subject. The date is
-    the unit's own, else its page's. On one date the later line on the page comes first, since a later line revises
+    With `with_title` a unit is read with its page title, because a position is about its page's subject. The tags and
+    the `(context)` after its sentence are served with it and do not rank it. The date is the unit's own, else its page's. On one date the later line on the page comes first, since a later line revises
     an earlier one.
     """
     wanted = set(working_set_runtime.content_stems(query))
 
     def key(entry: tuple[working_set.LaneItem, str | None]) -> tuple:
         item = entry[0]
-        text = f"{item.title}\n{item.text}" if with_title else item.text
+        said = item.sentence or item.text
+        text = f"{item.title}\n{said}" if with_title else said
         shared = len(wanted & set(working_set_runtime.content_stems(text)))
         return (-shared, newest_first(item.updated or page_dates.get(item.path, "")), -order[item.ref])
 

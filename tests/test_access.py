@@ -633,6 +633,14 @@ def test_a_first_file_with_a_fault_closes_what_it_can_and_says_so(vault: Path, t
     assert not any(name in warning for name in ("Private", "Other", "Inbox", "Diary"))
 
 
+def test_a_deep_value_beside_the_entries_leaves_their_folders_closed(vault: Path) -> None:
+    """Catches a refusal of the whole file, which would open the folder that an entry beside the value closes."""
+    _write_cfg(vault, "excluded:\n  - Notes/Secret\nzz: " + "[" * 100 + "]" * 100 + "\n")
+
+    assert access.access_tier(vault, "Knowledge Base/Notes/Secret/page.md") == access.TIER_EXCLUDED
+    assert access.access_tier(vault, "Knowledge Base/Notes/open.md") == access.TIER_READ_WRITE
+
+
 def _restart() -> None:
     access._CACHE.clear()  # what a new process starts with
     access._UNOPENED.clear()

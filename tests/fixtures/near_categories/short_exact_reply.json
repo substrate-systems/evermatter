@@ -1,0 +1,49 @@
+{
+  "about": "An exact search for a category no statement carries names the categories in use near it.",
+  "vault": {
+    "aims": [
+      "aim",
+      12,
+      null
+    ],
+    "shop-goals": [
+      "shop_goal",
+      3,
+      null
+    ],
+    "rules": [
+      "rule",
+      4,
+      null
+    ]
+  },
+  "request": {
+    "query": "",
+    "categories": [
+      "goal"
+    ]
+  },
+  "reply": {
+    "user_summary": "Found no matches. Categories in use near goal: shop_goal (3), aim (12), rule (4).",
+    "total": 0,
+    "total_exact": true,
+    "near_categories": [
+      {
+        "category": "shop_goal",
+        "count": 3,
+        "why": "spelled like goal"
+      },
+      {
+        "category": "aim",
+        "count": 12,
+        "why": "often used"
+      },
+      {
+        "category": "rule",
+        "count": 4,
+        "why": "often used"
+      }
+    ],
+    "hit_count": 0
+  }
+}

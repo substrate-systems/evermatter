@@ -116,3 +116,9 @@ entries:
   self:
     label: Self
     attributes: {field: self, role: identity}
+  birth-date:
+    label: Birth date
+    attributes: {field: birth_date, role: life-date, bound: start}
+  death-date:
+    label: Death date
+    attributes: {field: death_date, role: life-date, bound: end}

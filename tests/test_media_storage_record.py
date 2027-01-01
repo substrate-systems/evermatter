@@ -69,9 +69,9 @@ class TestBackupJobReport:
         line = media_storage_record.read(vault)
 
         # An unknown figure stays unknown, and the census keeps its own time.
-        assert backup_source.parse_media_storage(line) == (None, 5_000, READ_AT, CENSUS_AT)
+        assert backup_source.parse_media_storage(line) == (None, 5_000, READ_AT, CENSUS_AT, False)
         assert backup_source.parse_media_storage(_unknown_line()) == (
-            None, None, datetime.fromisoformat(HOLD_START), None)
+            None, None, datetime.fromisoformat(HOLD_START), None, False)
 
     def test_the_backup_jobs_command_copies_the_cells_record_to_line_three(self, vault: Path, tmp_path: Path) -> None:
         """Catches a Job that names no command the cell image has, or reports the hold start as the reading time."""
@@ -80,7 +80,20 @@ class TestBackupJobReport:
         message = _termination_message(vault, tmp_path)
 
         assert message.split("\n")[:2] == ["0123 1 2", f"3 4096 {HOLD_START}"]
-        assert _backup_source().parse_media_storage(message.split("\n")[2]) == (9_000, 5_000, READ_AT, CENSUS_AT)
+        assert _backup_source().parse_media_storage(message.split("\n")[2]) == (9_000, 5_000, READ_AT, CENSUS_AT, False)
+
+    def test_a_failed_count_reaches_cellctl_and_changes_no_other_line(self, vault: Path) -> None:
+        """Catches a flag that one side misspells, and a line that differs from an older image's without a failure."""
+        failed = media_storage_record.StorageRecord(READ_AT, 9_000, None, None, media_count_failed=True)
+        media_storage_record.write(vault, failed)
+        line = media_storage_record.read(vault)
+
+        assert _backup_source().parse_media_storage(line) == (9_000, None, READ_AT, None, True)
+        assert _record(vault) == failed
+        assert "media_count_failed" not in media_storage_record.format_line(
+            media_storage_record.StorageRecord(READ_AT, 9_000, None, None))
+        # An older image writes no such key, and a value that is not true says nothing.
+        assert _backup_source().parse_media_storage(line.replace("true", '"yes"'))[4] is False
 
     @pytest.mark.parametrize("shape", ["missing", "link", "oversize", "malformed", "no zone", "negative",
                                        "census no zone", "no census key", "two lines"])
@@ -163,6 +176,31 @@ def test_a_figure_the_cell_cannot_read_is_null_in_the_record_and_never_zero(vaul
 
     written = _record(vault)
     assert (written.vault_bytes, written.media_used_bytes, written.media_observed_at) == (None, None, None)
+
+
+@pytest.mark.parametrize(("census", "failed"), [
+    pytest.param(None, False, id="never counted"),
+    pytest.param(media_store.RecordedCensus(None, CENSUS_AT.isoformat(), counting=True), False, id="still counting"),
+    pytest.param(media_store.RecordedCensus(None, CENSUS_AT.isoformat()), True, id="the count failed"),
+    pytest.param(media_store.MediaStoreError("MEDIA_LEDGER_UNREADABLE", "unreadable"), True, id="ledger unreadable"),
+    pytest.param(media_store.RecordedCensus(5_000, CENSUS_AT.isoformat()), False, id="counted"),
+])
+def test_the_record_tells_a_failed_count_from_a_store_that_was_never_counted(
+        vault: Path, selected_store, monkeypatch, census, failed) -> None:
+    """Catches a cell that has never offloaded and reads as one that refuses its uploads: cellctl would alert."""
+    def recorded(_vault):
+        if isinstance(census, Exception):
+            raise census
+        return census
+
+    _window_policy(selected_store, monkeypatch)
+    monkeypatch.setattr(media_store, "recorded_census", recorded)
+
+    assert media_storage_record.refresh(vault, now=READ_AT)
+
+    written = _record(vault)
+    assert written.media_count_failed is failed
+    assert (written.media_used_bytes is not None) == (getattr(census, "used_bytes", None) is not None)
 
 
 def test_the_record_dates_the_media_figure_by_its_census_and_not_by_the_reading(

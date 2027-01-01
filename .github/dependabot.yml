@@ -1,0 +1,61 @@
+# One pull request a week for the locks that Dependabot can write here, with minor and patch versions that are at least a
+# week old. A new major version is a change of its own. The Python locks are left out: Dependabot brings its own uv, which
+# this repository refuses, and drops the version marks that a release needs. /infra/seccomp/cellctl is left out, because
+# its containerd version follows the K3s release.
+version: 2
+multi-ecosystem-groups:
+  weekly-locks:
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: "chore(deps)"
+updates:
+  - package-ecosystem: cargo
+    directory: /native/read-engine
+    patterns: ["*"]
+    allow:
+      - dependency-type: all
+    multi-ecosystem-group: weekly-locks
+    cooldown:
+      default-days: 7
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+      # A new version needs a newer Rust than the engine declares, so it comes with a change of the engine,
+      # which also removes this entry.
+      - dependency-name: "ort*"
+      # Unicode 18 changed how Indic conjuncts split. The worker's `tokenizers` package still follows the older rule, so
+      # this crate waits for that package.
+      - dependency-name: "unicode-segmentation"
+  - package-ecosystem: gomod
+    directory: /infra/cloud-export-worker
+    patterns: ["*"]
+    allow:
+      - dependency-type: all
+    multi-ecosystem-group: weekly-locks
+    cooldown:
+      default-days: 7
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+  - package-ecosystem: npm
+    directory: /tests/browser
+    patterns: ["*"]
+    multi-ecosystem-group: weekly-locks
+    cooldown:
+      default-days: 7
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+  - package-ecosystem: github-actions
+    directories: [/, "/.github/actions/*"]
+    patterns: ["*"]
+    multi-ecosystem-group: weekly-locks
+    cooldown:
+      default-days: 7
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+      # The release tests accept one exact commit, because this action publishes.
+      - dependency-name: "googleapis/release-please-action"

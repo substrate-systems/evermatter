@@ -22,8 +22,19 @@ from typing import Any
 from . import read_door, read_door_search, read_engine_client
 
 COMMAND = read_door.RECALL
-#: The arguments that no recall of the engine's follows yet.
-_WHOLE = ("anchor", "pending_write_refs", "include_timings")  # nosemgrep: ep-word-set -- this tool's own argument names
+#: The arguments that no recall of the engine's follows yet. A declared purpose, an empty one too, can decide a sharing
+#: rule, and the engine holds no rule of purpose.
+_WHOLE = ("pending_write_refs", "purpose")  # nosemgrep: ep-word-set -- this tool's own argument names
+
+
+def _drops_timings(arguments: dict[str, Any]) -> bool:
+    """Whether the reply leaves out the table of times that this caller asked for, and the size of the packet that counts
+    it. Only the compact reply over MCP does (`recall_summary.project`): REST and the full detail show both."""
+    from . import capabilities
+
+    surface = capabilities.current_active_surface()
+    return (surface is not None and surface.surface == "mcp"
+            and arguments.get("response_detail") in (None, "compact"))
 
 
 def known_refusal(arguments: dict[str, Any]) -> str | None:
@@ -37,12 +48,26 @@ def known_refusal(arguments: dict[str, Any]) -> str | None:
         return read_door.LEVEL_ALONE
     if read_engine_settings.leaves_recall():
         return "surface"
-    # An empty anchor is one that Python reads too.
+    # An empty one is one that Python reads too.
     if any(arguments.get(name) not in (None, False) for name in _WHOLE):
+        return "args_unported"
+    # The maps packet reads nothing of an `anchor`, so the engine follows any text. Python's surface refuses another value.
+    if not isinstance(arguments.get("anchor"), str | None):
+        return "args_unported"
+    # The times are of Python's own stages, so no engine has them. Where the reply drops them, the recall is the same
+    # without the argument (`for_engine`).
+    timed = arguments.get("include_timings")
+    if timed not in (None, False) and not (timed is True and _drops_timings(arguments)):
         return "args_unported"
     if not turn and (arguments.get("conversation") or arguments.get("trigger") == "task_refresh"):
         return "args_unported"
     return None if read_door_state.current(DOOR.link) else "recall_state_behind"
+
+
+def for_engine(args: dict[str, Any]) -> dict[str, Any]:
+    """``args`` as the engine takes them, once `known_refusal` let the recall through: a request for times then changes
+    nothing that the caller gets. A null stays: Python takes none, and the engine refuses it."""
+    return {name: value for name, value in args.items() if name != "include_timings" or value is not True}
 
 
 def frame_state(root: Path, args: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
@@ -154,45 +179,68 @@ def told_once(attempt: read_door.Attempt, root: Path, answer: read_engine_client
     of this moment tells it. A reply that does not leave after all gives the claim back (``Attempt.take_back``).
 
     The connector fits its short reply to the caller's size after the release, and may cut the block. Then the claim
-    waits for that, as Python's own does (``vocabulary_delta.held``)."""
-    from . import vocabulary_delta
+    waits for that, as Python's own does (``recall_delivery``)."""
+    from . import recall_delivery, vocabulary_delta
 
-    if attempt.shadow or attempt.rehearsal:
-        # The worker of a shadow told its caller itself.
+    if attempt.rehearsal:
         return
     for claim in (intent for intent in answer.intents if intent["kind"] == "claim"):
         won = functools.partial(
             _won, attempt, claim, {"previous": claim["previous"], "vault_root": root, "session": session})
-        if claim["block"] is None:
-            won()
-            continue
-        deliver, seam = vocabulary_delta.delivery(won, claim["chars"]), vocabulary_delta.holding()
-        if seam is None:
+        deliver = _silently(won) if claim["block"] is None else vocabulary_delta.delivery(won, claim["chars"])
+        if (queue := recall_delivery.holding()) is None:
             deliver(answer.reply)
         else:
-            seam.append(deliver)
+            queue.hold(claim["block"] or claim["scope"], deliver)
+
+
+def _silently(won: Callable[[], bool]) -> Callable[[dict[str, Any]], None]:
+    """The step of a claim without a block: it notes what the conversation knows, and the reply says nothing of it."""
+
+    def claim(_reply: dict[str, Any]) -> None:
+        won()
+
+    return claim
 
 
 def _won(attempt: read_door.Attempt, claim: dict[str, Any], ledger: dict[str, Any]) -> bool:
     """Whether this reply gets the claim. The attempt then knows how to give it back."""
     from . import due_state
 
+    if attempt.shadow:
+        return attempt.vocabulary[1]
+    # The claim goes back after the request, when nothing says any more whose it was.
+    ledger = {**ledger, "whose": due_state.emission_key(ledger["vault_root"], session=ledger["session"])}
     if not due_state.claim(claim["scope"], claim["value"], **ledger):
         return False
+    attempt.vocabulary = claim["previous"], True
     attempt.taken.append(functools.partial(due_state.release, claim["scope"], claim["value"], **ledger))
     return True
 
 
 def leave(attempt: read_door.Attempt, root: Path, arguments: dict[str, Any], packet: dict[str, Any]) -> None:
-    """Count this recall here, and leave the worker what it counts and logs of one of its own."""
-    from . import query_log, read_door_state, working_set_conversation
+    """Count this recall here, and leave the worker what it counts and logs of one of its own.
+
+    At the connector both wait until the reply is fixed, because the caller may have left, or the worker may answer."""
+    from . import recall_delivery
 
     if attempt.shadow:
         return
+    took = round(attempt.elapsed_ms(), 3)
+    if (queue := recall_delivery.holding()) is None:
+        _leave(attempt, root, arguments, packet, took)
+    else:
+        queue.hold("recalled", lambda _: _leave(attempt, root, arguments, packet, took))
+
+
+def _leave(
+    attempt: read_door.Attempt, root: Path, arguments: dict[str, Any], packet: dict[str, Any], took: float,
+) -> None:
+    from . import query_log, read_door_state, working_set_conversation
+
     client, session = arguments.get("client"), arguments.get("session")
     if (copy := read_door_state.COPY) is not None:
         attempt.leave(**copy.recalled(root, str(arguments.get("turn") or ""), session))
-    took = round(attempt.elapsed_ms(), 3)
     attempt.leave(
         "query_log", tool=COMMAND,
         watch=query_log.activation_watch(packet, client=client, duration_ms=took),

@@ -208,9 +208,7 @@ def _assert_conforms(
         assert canonical["sha256"] == payload["server"][
             "published_mcp_tool_surface_sha256"
         ]
-    assert payload["server"]["published_mcp_tool_surface_scope"] == (
-        "packaged-full-mcp-discovery"
-    )
+        assert payload["server"]["published_mcp_tool_surface_scope"] == canonical["scope"]
 
 
 def _configure_server(

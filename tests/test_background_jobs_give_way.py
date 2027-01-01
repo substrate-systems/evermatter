@@ -242,6 +242,7 @@ def test_a_shutdown_during_the_media_reconcile_keeps_the_started_worker(
 ) -> None:
     """A stop ends the reconcile and the scan only: the worker that started still belongs to the runtime, which stops it."""
     activation = server_runtime.LocalRuntimeActivation(vault)
+    scanned = []
 
     class Worker:
         def start(self) -> None:
@@ -251,6 +252,7 @@ def test_a_shutdown_during_the_media_reconcile_keeps_the_started_worker(
             pass
 
         def scan_pending(self, stop: threading.Event | None = None) -> None:
+            scanned.append(True)
             # The shutdown lands while the start-up scan walks, which ends the walk at its next yield.
             activation._shutdown.set()
             with foreground_priority.bulk(stop=stop):
@@ -260,4 +262,6 @@ def test_a_shutdown_during_the_media_reconcile_keeps_the_started_worker(
     monkeypatch.setattr(server_runtime, "_create_media_worker", lambda _root: worker)
     monkeypatch.setattr("evermatter.face_scan.start_backfill", lambda _root: None)
     activation._start_media_worker(vault)
+    activation.media_discovery.join(timeout=30)
+    assert scanned and not activation.media_discovery.is_alive()
     assert activation.media_worker is worker

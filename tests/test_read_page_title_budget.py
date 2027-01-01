@@ -30,6 +30,7 @@ from evermatter import (
     memory_refs,
     page_ids,
     page_names,
+    read_door,
     request_budget,
     semantic_contract,
 )
@@ -183,6 +184,24 @@ def test_a_recall_with_twelve_unresolved_hints_waits_once_for_the_title_build(
 
     assert "error" not in packet
     assert len(waits) == 1, "a hint waited on the title build after the first answered warming"
+
+
+@pytest.mark.parametrize("cold", [True, False])
+def test_a_hint_that_only_the_missing_list_of_titles_would_find_leaves_a_mark(
+    vault, builds, held, monkeypatch, cold  # noqa: F811
+):
+    """Without the mark the read door's shadow blames the engine for a page that only it could look up."""
+    monkeypatch.setattr(page_names, "_TITLES_BUILD_WAIT_SECONDS", 0.2 if cold else 30)
+    if cold:
+        held.clear()
+    marks: list[str] = []
+    token = read_door._LEFT.set(marks)
+    try:
+        with under_budget():
+            found = page_names.resolve_hints(vault, ["Alpha"])
+    finally:
+        read_door._LEFT.reset(token)
+    assert (found, marks) == ((("Alpha",), [read_door.mark({"kind": read_door.COLD_LEADS})]) if cold else ((ALPHA,), []))
 
 
 def test_a_later_legacy_page_id_uses_the_resolver_published_after_the_first_hint(

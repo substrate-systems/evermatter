@@ -8,6 +8,9 @@ calls (OpenSpec `connected-sources`, design D2 and D3). What each call did goes 
 state (`source_runs`), and every reply carries the collection's coverage (design D4). One refresh of a connection runs
 at a time, asked for or scheduled (`source_schedule`).
 
+On Cloud a cell fetches through the platform's broker, and only for a connection that the person made in Home
+(OpenSpec `connect-listenbrainz-on-cloud`). The call that turns a schedule on answers there before any fetch.
+
 The outer call holds no writer boundary, because it waits on the network (`commands.invocation_dispatches_write`).
 Every write is its own keyed `invoke_command`, under the caller's own principal: the manifest create or revise that
 connects the collection, the Evidence preserve and the import start (design D1).
@@ -24,18 +27,21 @@ import re
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from . import (
     automatic_collection,
+    cloud_address,
+    cloud_source_transport,
     connected_sources,
     preserve,
     provider_request,
     request_budget,
     source_duplicates,
     source_runs,
+    source_schedule,
     structured_collections,
     vault,
 )
@@ -45,8 +51,12 @@ from .collection_store import importer
 
 REFRESHED, IMPORTING, UP_TO_DATE = "refreshed", "importing", "up_to_date"
 RETRY_LATER, IMPORT_FAILED = "retry_later", "import_failed"
+#: On Cloud: the connection and its schedule are saved, and the schedule's first run fetches.
+SCHEDULED = "scheduled"
+#: On Cloud, why paging stopped: the broker named a wait, or the connection ended.
+HELD, ENDED = "held", "ended"
 #: Why paging stopped before the newest items, so a later call has more to fetch.
-_STOPPED_SHORT = frozenset({"cap", "time", "rate_limited", "unreadable"})  # nosemgrep: ep-word-set -- _fetch's own stop reasons
+_STOPPED_SHORT = frozenset({"cap", "time", "rate_limited", "unreadable", HELD, ENDED})  # nosemgrep: ep-word-set -- _fetch's own stop reasons
 #: Where the kept answers live: Evidence/<scope>/<provider>/.
 EVIDENCE_SCOPE = "connected-sources"
 #: The longest a refresh spends on the network, whatever the call's own budget allows.
@@ -65,6 +75,10 @@ REPLY_RESERVE_SECONDS = 2.0
 BUSY_RETRY_SECONDS = 30
 #: The wait a reply asks for while another refresh runs or a collection's index builds.
 WORK_RETRY_SECONDS = 60
+#: On Cloud, the longest that a refresh waits for the broker's word about its connection, with the way there and back.
+LOOK_UP_SECONDS = 10.0
+#: From this long before a connection runs out, each reply says so.
+EXPIRY_NOTICE_SECONDS = 30 * 86_400
 _SLUG = re.compile(r"[^a-z0-9]+")
 
 
@@ -76,6 +90,31 @@ class _Connected:
     #: The collection declares what every refresh relies on (`_completed`): the cursor index, the export preset and
     #: the duplicate marks' fields.
     complete: bool = True
+
+
+@dataclass
+class _Link:
+    """On Cloud, the person's connection that this refresh fetches for. No `repr` shows its identifier."""
+
+    identifier: str = field(repr=False)
+    live: cloud_source_transport.Live | None = None
+
+
+NOT_CONNECTED = "CONNECTED_SOURCE_NOT_CONNECTED"
+ACCOUNT_NOT_FOUND = "CONNECTED_SOURCE_ACCOUNT_NOT_FOUND"
+NEEDS_STORE = "CONNECTED_SOURCE_NEEDS_STORE"
+#: On Cloud, a file collection holds the template's title. Its own code, because Home tells the person to rename it.
+TITLE_TAKEN = "CONNECTED_SOURCE_TITLE_TAKEN"
+#: The collection with the template's title cannot take the source's items as it is.
+FIELDS_MISSING, FIELDS_MISMATCH = "CONNECTED_SOURCE_FIELDS_MISSING", "CONNECTED_SOURCE_FIELDS_MISMATCH"
+IMPORT_TAKEN = "CONNECTED_SOURCE_IMPORT_TAKEN"
+#: The refusals that stop a schedule on Cloud until the person connects the account in Home again, with its reason.
+# nosemgrep: ep-word-dict -- closed refusal codes of this module
+STOPS_SCHEDULE = {NOT_CONNECTED: source_schedule.CONNECTION_ENDED, ACCOUNT_NOT_FOUND: source_schedule.ACCOUNT_UNKNOWN}
+#: The refusals on Cloud that no further run can change by itself; the schedule looks again a cadence later.
+# nosemgrep: ep-word-set -- closed refusal codes of this module
+WAITS_FOR_CHANGE = frozenset({"CONNECTED_SOURCE_OFF", NEEDS_STORE, TITLE_TAKEN, "COLLECTION_AMBIGUOUS",
+                              "CONNECTED_SOURCE_ACCOUNT_CHANGED", FIELDS_MISSING, FIELDS_MISMATCH, IMPORT_TAKEN})
 
 
 def _refuse(code: str, message: str, remediation: str, **details: Any) -> OpError:
@@ -161,7 +200,13 @@ def _candidate(row: connected_sources.Provider, titled: Sequence[Mapping[str, An
     """
     if any(entry.get("storage_strategy") != structured_collections.SQLITE_STORAGE for entry in titled):
         # The importer serves only store collections, so a file collection under this title cannot be refreshed.
-        raise _refuse("CONNECTED_SOURCE_NEEDS_STORE",
+        if connected_sources.through_broker():
+            raise _refuse(TITLE_TAKEN,
+                          f"A collection named {row.collection_title} already exists and keeps its rows as files, so "
+                          f"{row.label} cannot save into it; nothing was fetched.",
+                          f"Rename that collection, then start {row.label} again in Home: {cloud_address.HOME_URL}",
+                          collection=titled[0].get("collection_id"))
+        raise _refuse(NEEDS_STORE,
                       f"The {row.collection_title} collection keeps its rows as files, so {row.label} cannot refresh "
                       "into it; nothing was fetched.",
                       f"Retitle that collection, then refresh {row.label} again to create a new one.",
@@ -501,9 +546,11 @@ class _Fetched:
     #: Pages read; their bodies are parsed into `items` and not kept.
     pages: int
     items: list[Mapping[str, Any]]
-    #: Why paging stopped: `end` (a short page), `cap`, `time`, `rate_limited` or `stuck`.
+    #: Why paging stopped: `end` (a short page), `cap`, `time`, `rate_limited`, `stuck`, `held` or `ended`.
     stopped: str
     wait_seconds: int | None = None
+    #: On Cloud, what a `held` fetch waits for (`cloud_source_transport.WAIT_TURN` or `WAIT_CHECK`).
+    waits_for: str | None = None
     stuck_at: int | None = None
     requests: int = 0
     #: Whether the provider's count was asked for, and its answer: None when the read failed.
@@ -529,18 +576,34 @@ def _items(document: Any, path: str) -> list[Mapping[str, Any]] | None:
 COUNT_SECONDS = 5.0
 
 
-def _read_count(row: connected_sources.Provider, account: str, deadline: float, fetched: _Fetched) -> None:
+def _ask(row: connected_sources.Provider, account: str, link: _Link | None, ask: str, after: int | None,
+         deadline: float) -> provider_request.Answer:
+    """One count or page: straight from the provider, or on Cloud through the platform's broker for the connection."""
+    if link is not None:
+        return cloud_source_transport.fetch(row.key, link.identifier, ask, after, most=row.max_bytes,
+                                            seconds=deadline - artifacts._monotonic())  # noqa: SLF001
+    url = (row.address(account, row.count_url) if ask == cloud_source_transport.ASK_COUNT
+           else row.page_url(account, after))
+    return provider_request.send(url, host=row.host, port=row.port, max_bytes=row.max_bytes,
+                                 wait_header=row.wait_header, deadline=deadline)
+
+
+def _read_count(row: connected_sources.Provider, account: str, link: _Link | None, deadline: float,
+                fetched: _Fetched) -> None:
     """Ask the provider's count before the fetch; a failed read leaves the count unknown and the fetch goes on."""
     if not row.count_url:
         return
-    until = min(deadline, artifacts._monotonic() + COUNT_SECONDS)  # noqa: SLF001 - the clock provider_request reads
+    allowed = COUNT_SECONDS + (0.0 if link is None else cloud_source_transport.GRACE_SECONDS)
+    until = min(deadline, artifacts._monotonic() + allowed)  # noqa: SLF001 - the clock provider_request reads
     if until <= artifacts._monotonic():  # noqa: SLF001
         return  # no time for any request: the fetch sends none either
     fetched.count_read = True
     try:
-        answer = provider_request.send(row.address(account, row.count_url), host=row.host, port=row.port,
-                                       max_bytes=row.max_bytes, wait_header=row.wait_header, deadline=until)
+        answer = _ask(row, account, link, cloud_source_transport.ASK_COUNT, None, until)
     except (artifacts.SafeFetchError, ValueError):
+        return
+    except (cloud_source_transport.NotLive, cloud_source_transport.SwitchedOff, cloud_source_transport.Waits):
+        fetched.count_read = False  # nothing asked the provider, so its last count stands; the page meets the same cause
         return
     value = _at(_parsed(answer.body), row.count_value) if answer.status == 200 else None
     if type(value) is int and value >= 0:
@@ -559,9 +622,9 @@ def _unreadable(row: connected_sources.Provider, detail: str, **diagnostics: Any
                    provider=row.key, reason=detail, **diagnostics)
 
 
-def _fetch(row: connected_sources.Provider, account: str, lower: int | None) -> _Fetched:
+def _fetch(row: connected_sources.Provider, account: str, lower: int | None, link: _Link | None = None) -> _Fetched:
     try:
-        base = row.address(account)
+        row.address(account)
     except ValueError as error:
         raise _refuse("INVALID_ARGUMENT", f"That {row.account} cannot be used.",
                       f"Send the {row.account} exactly as the person spells it on {row.label}.") from error
@@ -569,19 +632,27 @@ def _fetch(row: connected_sources.Provider, account: str, lower: int | None) -> 
     # One absolute deadline on the fetcher's clock bounds every request and the pauses between them, so a slow answer
     # cannot spend the time held back for the writes.
     deadline = artifacts._monotonic() + _budget_seconds()  # noqa: SLF001 - the clock provider_request reads
-    _read_count(row, account, deadline, fetched)
+    _read_count(row, account, link, deadline, fetched)
     bound = lower
     while True:
-        query = f"{row.page_param}={row.page_size}" + ("" if bound is None else f"&{row.cursor.param}={bound}")
-        pause = row.interval_ms / 1000 if fetched.requests or fetched.count_read else 0.0
+        # The broker keeps the pace of all cells, so on Cloud a pause here would only lose the turn.
+        pause = row.interval_ms / 1000 if link is None and (fetched.requests or fetched.count_read) else 0.0
         if artifacts._monotonic() + pause >= deadline:  # noqa: SLF001
             fetched.stopped = "time"
             return fetched
         if pause:
             time.sleep(pause)
         try:
-            answer = provider_request.send(f"{base}?{query}", host=row.host, port=row.port, max_bytes=row.max_bytes,
-                                           wait_header=row.wait_header, deadline=deadline)
+            answer = _ask(row, account, link, cloud_source_transport.ASK_PAGE, bound, deadline)
+        except cloud_source_transport.Waits as wait:
+            fetched.stopped, fetched.wait_seconds, fetched.waits_for = HELD, wait.wait_seconds, wait.cause
+            return fetched
+        except (cloud_source_transport.NotLive, cloud_source_transport.SwitchedOff) as ended:
+            if fetched.pages:
+                fetched.stopped = ENDED
+                return fetched
+            raise (_not_connected(row) if isinstance(ended, cloud_source_transport.NotLive)
+                   else connected_sources.off(row)) from None
         except artifacts.SafeFetchError as error:
             if error.cause == "timeout":
                 fetched.stopped = "time"
@@ -592,8 +663,10 @@ def _fetch(row: connected_sources.Provider, account: str, lower: int | None) -> 
             raise _unreadable(row, error.cause or "network", status=error.status) from error
         fetched.requests += 1
         if answer.status == 404:
-            raise _refuse("CONNECTED_SOURCE_ACCOUNT_NOT_FOUND",
+            raise _refuse(ACCOUNT_NOT_FOUND,
                           f"{row.label} has no account named {account!r}, so nothing was saved.",
+                          "If the account has a new name, the person connects it again in Home: "
+                          f"{cloud_address.HOME_URL}" if link is not None else
                           f"Ask the person to check their {row.account} and send it exactly as it is spelled there.",
                           provider=row.key)
         if answer.status == 429:
@@ -674,7 +747,10 @@ def _saved_export(row: connected_sources.Provider) -> dict[str, Any]:
     return {"format": row.export_spec["format"], "members": row.export_spec["members"], "mapping": mapping}
 
 
-def _create(vault_root: Path, row: connected_sources.Provider, account: str, key: str) -> _Connected:
+def _create(vault_root: Path, row: connected_sources.Provider, account: str, key: str,
+            link: _Link | None = None) -> _Connected:
+    """Create the collection from the row's template: as an automatic one, or on Cloud as the one that the person asked
+    for when they connected the account in Home, which no engagement level holds back."""
     from . import envelope
 
     # The capture setting decides a create, so it is part of the key: a resend under another setting is a new
@@ -697,8 +773,8 @@ def _create(vault_root: Path, row: connected_sources.Provider, account: str, key
     why = f"Connect {row.label} so new items can be refreshed into this collection"
     try:
         created = _invoke("record_memory", vault_root, key, action="create", manifest_path=path,
-                          manifest_text=text, why=why, automatic=True,
-                          saved=f"created the {row.collection_title} collection")
+                          manifest_text=text, why=why,
+                          **({"automatic": True} if link is None else {}), saved=f"created the {row.collection_title} collection")
     except OpError as refusal:
         if refusal.code != "AUTOMATIC_CREATION_REFUSED":
             raise
@@ -717,15 +793,28 @@ def _create(vault_root: Path, row: connected_sources.Provider, account: str, key
 def _adopt(vault_root: Path, row: connected_sources.Provider, account: str, entry: Mapping[str, Any],
            key: str) -> _Connected:
     front, text, drafted_from = _saved(vault_root, entry["collection_id"])
-    declared = ((front.get("item_schema") or {}).get("fields") or {})
+    connected = _adoptable(row, account, front, entry)
+    if connected is not None:
+        return connected
+    # One revise saves the import and completes the connection (`_completed_text`).
+    revised = _completed_text(automatic_collection.with_saved_import(text, row.key, _saved_import(row, account)),
+                              front, row)
+    _revise(vault_root, row, entry["collection_id"], revised, drafted_from, f"{key}:connect")
+    return _Connected(entry["collection_id"], entry["manifest_path"], account)
+
+
+def _adoptable(row: connected_sources.Provider, account: str, front: Mapping[str, Any],
+               entry: Mapping[str, Any]) -> _Connected | None:
+    """Refuse a collection that cannot take the source's items as it is; else the connection that it already holds."""
     connected = _claimed(row, account, front, entry)
     if connected is not None:
         return connected
+    declared = ((front.get("item_schema") or {}).get("fields") or {})
     mapping = row.import_spec["mapping"]
     targets = {*(mapping.get("fields") or {}), *(value for name, value in (mapping.get("time") or {}).items()
                                                  if name != "from")}
     if missing := sorted(name for name in targets if name not in declared):
-        raise _refuse("CONNECTED_SOURCE_FIELDS_MISSING",
+        raise _refuse(FIELDS_MISSING,
                       f"The {entry.get('title')} collection lacks fields that {row.label} fills.",
                       "Add these fields to the collection with a revise, then refresh again.",
                       missing=missing, collection=entry["collection_id"])
@@ -736,20 +825,21 @@ def _adopt(vault_root: Path, row: connected_sources.Provider, account: str, entr
                    and declared[name].get("type") != template["fields"][name].get("type"))
     natural = list((front.get("item_schema") or {}).get("natural_key") or ())
     if natural != list(template["natural_key"]) or wrong:
-        raise _refuse("CONNECTED_SOURCE_FIELDS_MISMATCH",
+        raise _refuse(FIELDS_MISMATCH,
                       f"The {entry.get('title')} collection does not identify {row.label} items as the template does.",
                       "Revise the collection so its natural key and these field types match the template, then "
                       "refresh again.", natural_key=list(template["natural_key"]), declared_natural_key=natural,
                       types={name: template["fields"][name].get("type") for name in wrong},
                       collection=entry["collection_id"])
-    # One revise saves the import and completes the connection (`_completed_text`).
-    revised = _completed_text(automatic_collection.with_saved_import(text, row.key, _saved_import(row, account)),
-                              front, row)
-    _revise(vault_root, row, entry["collection_id"], revised, drafted_from, f"{key}:connect")
-    return _Connected(entry["collection_id"], entry["manifest_path"], account)
+    return None
 
 
-def _account_changed(row: connected_sources.Provider, collection_id: str) -> OpError:
+def _account_changed(row: connected_sources.Provider, collection_id: str | None) -> OpError:
+    if connected_sources.through_broker():
+        return _refuse("CONNECTED_SOURCE_ACCOUNT_CHANGED",
+                       f"The connection made in Home is for another {row.label} account, so nothing was fetched.",
+                       "To refresh the connected account, leave account out. Only the person changes the account, in "
+                       f"Home: {cloud_address.HOME_URL}", collection=collection_id)
     return _refuse("CONNECTED_SOURCE_ACCOUNT_CHANGED", f"This vault is connected to another {row.label} account.",
                    f"To change it, revise the collection's saved import imports.{row.key}.connection; to refresh the "
                    "connected account, leave account out.", collection=collection_id)
@@ -767,10 +857,11 @@ def _claimed(row: connected_sources.Provider, account: str, front: Mapping[str, 
         return None
     connection = spec.get("connection") if isinstance(spec, Mapping) else None
     if isinstance(connection, Mapping) and connection.get("provider") == row.key:
-        if connection.get("account") != account:
+        saved = connection.get("account")
+        if not row.same_account(saved, account):
             raise _account_changed(row, entry["collection_id"])
-        return _Connected(entry["collection_id"], entry["manifest_path"], account, complete=False)
-    raise _refuse("CONNECTED_SOURCE_IMPORT_TAKEN",
+        return _Connected(entry["collection_id"], entry["manifest_path"], saved, complete=False)
+    raise _refuse(IMPORT_TAKEN,
                   f"The {entry.get('title')} collection already has its own saved import named {row.key}.",
                   f"Rename that saved import in a revise of the collection, then refresh again; {row.label} saves "
                   "its own import under that name.", collection=entry["collection_id"])
@@ -997,7 +1088,7 @@ def busy(reply: Mapping[str, Any]) -> bool:
 def _again(seconds: int) -> str:
     """When to refresh again, in words, from the reply's own `retry_after_seconds`, so the two never disagree."""
     if seconds % 60:
-        return f"in {seconds} seconds"
+        return "in a second" if seconds == 1 else f"in {seconds} seconds"
     return "in a minute" if seconds == 60 else f"in {seconds // 60} minutes"
 
 
@@ -1037,17 +1128,22 @@ class _Run:
 
 def refresh(vault_root: Path, connection: Any, schedule: Any = None) -> dict[str, Any]:
     """Fetch the connected source's new items into its collection, and turn its schedule on or off; see the docstring."""
-    from . import source_schedule, write_intake
+    from . import write_intake
     from .collection_store import ownership
     from .governance.principal import effective_principal, request_scope
 
     row = _row(connection)
-    cadence = source_schedule.parse(schedule) if schedule is not None else None
+    cadence = source_schedule.parse(schedule, row) if schedule is not None else None
     connected_sources.available(row)
     connected_sources.require_owner(vault_root, row)
     if ownership.file_only(vault_root):
         # The importer runs only on a store collection, so a fetch here would keep pages that nothing can import.
-        raise _refuse("CONNECTED_SOURCE_NEEDS_STORE",
+        if connected_sources.through_broker():
+            raise _refuse(NEEDS_STORE,
+                          f"{row.label} can start once Evermatter has moved this vault to its new storage; nothing was "
+                          "fetched or saved.", "The person has nothing to do for the move. After it, they connect "
+                          f"{row.label} in Home: {cloud_address.HOME_URL}", provider=row.key)
+        raise _refuse(NEEDS_STORE,
                       f"This vault keeps its collections as files, so {row.label} cannot refresh into it; nothing "
                       "was fetched.", "Add the items as rows one at a time instead.", provider=row.key)
     principal = effective_principal()
@@ -1072,6 +1168,8 @@ def refresh(vault_root: Path, connection: Any, schedule: Any = None) -> dict[str
                     "outcome": SCHEDULE_OFF, "saved_to_vault": False, "more_available": False,
                     "message": f"{row.label} no longer refreshes on a schedule; nothing was fetched.",
                     "diagnostics": {"provider": row.key}}
+            elif connected_sources.through_broker():
+                reply = _on_cloud(vault_root, row, connection, schedule, cadence, owner)
             else:
                 # One refresh of a connection at a time, asked for or scheduled, so no item is kept twice.
                 with source_runs.refreshing(vault_root, row.key) as held:
@@ -1091,7 +1189,137 @@ def _running(row: connected_sources.Provider) -> dict[str, Any]:
             "diagnostics": {"provider": row.key, "cause": REFRESH_RUNNING}}
 
 
-def _recorded(vault_root: Path, row: connected_sources.Provider, connection: Mapping[str, Any]) -> dict[str, Any]:
+# --- On Cloud ---------------------------------------------------------------------------------------------------------
+
+
+def _not_connected(row: connected_sources.Provider) -> OpError:
+    return _refuse(NOT_CONNECTED, f"{row.label} is not connected for this vault, so nothing was fetched.",
+                   f"The person connects it in Home: {cloud_address.HOME_URL} If Home does not offer {row.label}, it is "
+                   "not available for this account yet.", provider=row.key,
+                   connect_at=cloud_address.HOME_URL)
+
+
+def _soon(seconds: int) -> str:
+    """A wait in words, never shorter than the wait itself."""
+    return _again(seconds if seconds < 60 else math.ceil(seconds / 60) * 60)
+
+
+def _held(row: connected_sources.Provider, cause: str | None, wait_seconds: int, **diagnostics: Any) -> dict[str, Any]:
+    """The reply of a refresh that the platform held back before it fetched anything."""
+    why = (f"{row.label} takes only so many requests at a time, and this vault's turn is not here yet"
+           if cause == cloud_source_transport.WAIT_TURN
+           else f"Evermatter could not check the {row.label} connection just now")
+    return {"outcome": RETRY_LATER, "saved_to_vault": False, "more_available": True,
+            "retry_after_seconds": wait_seconds,
+            "message": f"{why}, so nothing was fetched or saved. Refresh again {_soon(wait_seconds)}.",
+            "diagnostics": {"provider": row.key, **diagnostics, "stopped": HELD, "waits_for": cause}}
+
+
+def _on_cloud(vault_root: Path, row: connected_sources.Provider, connection: Mapping[str, Any], schedule: Any,
+              cadence: int | None, owner: Mapping[str, Any] | None) -> dict[str, Any]:
+    """The call on a Cloud cell: for a live connection it saves a schedule and answers, or it refreshes now."""
+    try:
+        identifier = source_schedule.run_connection()
+        asked = identifier is None
+        if asked:
+            identifier = cloud_source_transport.arrived()
+        if cadence is not None:
+            return _scheduled(vault_root, row, connection, schedule, cadence, owner, identifier)
+    except cloud_source_transport.Waits as wait:
+        return _held(row, wait.cause, wait.wait_seconds)
+    if not identifier:
+        raise _not_connected(row)
+    if asked:
+        source_schedule.renew(vault_root, row.key, identifier)
+    with source_runs.refreshing(vault_root, row.key) as held:
+        return _recorded(vault_root, row, connection, _Link(identifier)) if held else _running(row)
+
+
+def _scheduled(vault_root: Path, row: connected_sources.Provider, connection: Mapping[str, Any],
+               schedule: Mapping[str, Any], cadence: int, owner: Mapping[str, Any] | None,
+               identifier: str | None) -> dict[str, Any]:
+    """Save the connection with a schedule that is due now, and answer before any fetch.
+
+    Home shows "connected" on this answer, so each reason why no item could ever arrive refuses here and saves nothing.
+    The same call again replaces the schedule by an equal one, so Home may send it at any time.
+    """
+    from . import write_intake
+
+    try:
+        connected, titled = _served(vault_root, lambda: _lookup(vault_root, row))
+        target = _candidate(row, titled) if connected is None else None
+        front = _saved(vault_root, target["collection_id"])[0] if target is not None else None
+    except OpError as refusal:
+        if refusal.code not in write_intake.ACCEPTED_REFUSALS:
+            raise
+        return {"outcome": RETRY_LATER, "saved_to_vault": False, "more_available": True,
+                "retry_after_seconds": BUSY_RETRY_SECONDS,
+                "message": "Evermatter was busy, so the schedule was not saved. Send it again "
+                           f"{_again(BUSY_RETRY_SECONDS)}.",
+                "diagnostics": {"provider": row.key, "cause": refusal.code}}
+    if not identifier:
+        raise _not_connected(row)
+    # When the broker cannot tell, this waits too and saves nothing: a schedule for another account or for a source that is
+    # off would show as connected in Home and never fetch.
+    live = _look_up(row, identifier)
+    _agreed(row, live, connection.get("account"), connected)
+    if target is not None:
+        _adoptable(row, live.account, front, target)
+    if schedule.get("every") is None:
+        # Home sends no cadence: "start again" keeps the one that the person chose.
+        cadence = max(source_schedule.cadence_seconds(vault_root, row.key), source_schedule.cadences(row)[1])
+    shown = source_schedule.turn_on(vault_root, row.key, cadence, owner, write_intake.surface_record(), identifier)
+    then = ("Scheduled refreshes are turned off on this service at the moment, so nothing is fetched yet."
+            if shown.get("held") else
+            f"The newest items arrive within a few minutes, and new ones every {shown['every']}.")
+    return {"outcome": SCHEDULED, "saved_to_vault": False, "more_available": False,
+            "message": f"{row.label} is connected and its schedule is saved. {then}", "schedule": shown,
+            "diagnostics": {"provider": row.key}}
+
+
+def _look_up(row: connected_sources.Provider, identifier: str) -> cloud_source_transport.Live:
+    try:
+        return cloud_source_transport.look_up(row.key, identifier, seconds=LOOK_UP_SECONDS)
+    except cloud_source_transport.NotLive:
+        raise _not_connected(row) from None
+    except cloud_source_transport.SwitchedOff:
+        raise connected_sources.off(row) from None
+
+
+def _agreed(row: connected_sources.Provider, live: cloud_source_transport.Live, named: str | None,
+            connected: _Connected | None) -> None:
+    """Refuse when the call or the collection names another account than the connection.
+
+    The collection may still hold the earlier name of the account, once the person has confirmed the new one in Home.
+    """
+    if named is not None and not row.same_account(named, live.account):
+        raise _account_changed(row, connected.collection_id if connected is not None else None)
+    if connected is not None and not any(
+            row.same_account(connected.account, name) for name in (live.account, live.earlier_account)):
+        raise _account_changed(row, connected.collection_id)
+
+
+def _renamed(vault_root: Path, row: connected_sources.Provider, connected: _Connected, account: str) -> _Connected:
+    """The connected collection under the account's name as the provider spells it now: a new name that the person
+    confirmed in Home, or the same name in another letter case. Its rows stay."""
+    front, text, drafted_from = _saved(vault_root, connected.collection_id)
+    spec = {**front[automatic_collection.IMPORTS_KEY][row.key], "connection": {"provider": row.key, "account": account}}
+    _revise(vault_root, row, connected.collection_id, automatic_collection.with_saved_import(text, row.key, spec),
+            drafted_from, f"source-refresh:{row.key}:{account}:rename")
+    return replace(connected, account=account)
+
+
+def _with_expiry(row: connected_sources.Provider, link: _Link | None, reply: dict[str, Any]) -> dict[str, Any]:
+    """The reply with the day on which the connection runs out, from `EXPIRY_NOTICE_SECONDS` before it."""
+    ends = _seconds(link.live.expires_at) if link is not None and link.live is not None else None
+    if ends is not None and ends - time.time() <= EXPIRY_NOTICE_SECONDS:
+        reply["message"] += (f" The {row.label} connection runs out on {_iso(ends)[:10]}. The person can connect it "
+                             f"again before then, in Home: {cloud_address.HOME_URL}")
+    return reply
+
+
+def _recorded(vault_root: Path, row: connected_sources.Provider, connection: Mapping[str, Any],
+              link: _Link | None = None) -> dict[str, Any]:
     """Run the refresh and record what it did in the connection's run state, a refusal included."""
     from . import write_intake
 
@@ -1102,7 +1330,7 @@ def _recorded(vault_root: Path, row: connected_sources.Provider, connection: Map
     _settle_pending(vault_root, row, run)
     _settle_exports(vault_root, row, run, state.get("collection_id"))
     try:
-        reply = _refresh(vault_root, row, connection, run)
+        reply = _with_expiry(row, link, _refresh(vault_root, row, connection, run, link))
     except OpError as refusal:
         if refusal.code not in write_intake.ACCEPTED_REFUSALS:
             _record(vault_root, row, run, None, refusal.code)
@@ -1379,7 +1607,7 @@ def _mark_duplicates(vault_root: Path, row: connected_sources.Provider, run: _Ru
 def _schedule(vault_root: Path, row: connected_sources.Provider, reply: dict[str, Any], cadence: int,
               owner: Mapping[str, Any] | None) -> None:
     """Save the schedule after the refresh that turned it on, once the connection exists."""
-    from . import source_schedule, write_intake
+    from . import write_intake
 
     connected = reply.get("collection") is not None or source_runs.run_state(vault_root, row.key).get("collection_id")
     if not connected or owner is None:
@@ -1398,12 +1626,21 @@ def _schedule(vault_root: Path, row: connected_sources.Provider, reply: dict[str
 
 
 def _refresh(vault_root: Path, row: connected_sources.Provider, connection: Mapping[str, Any],
-             run: _Run) -> dict[str, Any]:
+             run: _Run, link: _Link | None = None) -> dict[str, Any]:
     connected, titled = _served(vault_root, lambda: _lookup(vault_root, row))
     first = connected is None
     account = connection.get("account")
+    if link is not None:
+        try:
+            link.live = _look_up(row, link.identifier)
+        except cloud_source_transport.Waits as wait:
+            return _held(row, wait.cause, wait.wait_seconds)
+        _agreed(row, link.live, account, connected)
+        account = link.live.account
+        if connected is not None and connected.account != account:
+            connected = _renamed(vault_root, row, connected, account)
     if connected is not None:
-        if account is not None and account != connected.account:
+        if account is not None and not row.same_account(account, connected.account):
             raise _account_changed(row, connected.collection_id)
         account, target = connected.account, {"collection_id": connected.collection_id}
         run.collection_id, run.manifest_path = connected.collection_id, connected.manifest_path
@@ -1425,7 +1662,7 @@ def _refresh(vault_root: Path, row: connected_sources.Provider, connection: Mapp
                 "diagnostics": {"provider": row.key, "collection": connected.collection_id,
                                 "newest_read": "not_served"}}
     lower = None if newest in (None, NOT_READY) else (newest - row.overlap_seconds) * row.cursor.per_second
-    fetched = _fetch(row, account, lower)
+    fetched = _fetch(row, account, lower, link)
     run.fetched, run.count_read = len(fetched.items), fetched.count_read
     run.provider_count, run.provider_oldest = fetched.provider_count, fetched.provider_oldest
     storable = [item for item in fetched.items if _storable(item)]
@@ -1438,6 +1675,8 @@ def _refresh(vault_root: Path, row: connected_sources.Provider, connection: Mapp
     diagnostics: dict[str, Any] = {"provider": row.key, "requests": fetched.requests, "pages": fetched.pages,
                                    "items": len(fetched.items), "stopped": fetched.stopped,
                                    **({"unkept": len(unkept)} if unkept else {})}
+    if not fetched.pages and fetched.stopped == HELD:
+        return {**_held(row, fetched.waits_for, fetched.wait_seconds, **diagnostics), "account": account}
     if not fetched.pages and fetched.stopped in {"rate_limited", "time"}:
         # Nothing was fetched, so nothing is known about what is new.
         waited = (f"{row.label} asked to wait {fetched.wait_seconds} seconds" if fetched.stopped == "rate_limited"
@@ -1456,7 +1695,7 @@ def _refresh(vault_root: Path, row: connected_sources.Provider, connection: Mapp
     key = f"source-refresh:{row.key}:{hashlib.sha256(document + account.encode()).hexdigest()[:32]}"
     if connected is None:
         connected = (_adopt(vault_root, row, account, target, key) if target is not None
-                     else _create(vault_root, row, account, key))
+                     else _create(vault_root, row, account, key, link))
         if not connected.complete:
             _complete(vault_root, row, connected, key)
         if mapper is None:
@@ -1533,6 +1772,11 @@ def _reply(outcome: str, sentence: str, connected: _Connected, fetched: _Fetched
         sentence += " The provider stopped answering part-way; refresh again later for the rest."
     elif fetched.stopped in {"cap", "time"}:
         sentence += " More are waiting: refresh again to fetch them."
+    elif fetched.stopped == HELD:
+        sentence += f" More are waiting: refresh again {_soon(fetched.wait_seconds)} to fetch them."
+    elif fetched.stopped == ENDED:
+        more = False
+        sentence += " The connection ended or was turned off part-way, so the rest was not fetched."
     if fetched.stopped == "stuck":
         diagnostics["code"] = "CONNECTED_SOURCE_PAGE_STUCK"
         diagnostics["stuck_at"] = fetched.stuck_at
@@ -1607,8 +1851,6 @@ def coverage(vault_root: Path, row: connected_sources.Provider, collection_id: s
     `served` reads through the store's last commit, as a refresh must (`_served`); a query's own dispatch reads in
     the snapshot it already holds. `known` runs each read of the store, and decides what one that fails gives.
     """
-    from . import source_schedule
-
     state = source_runs.run_state(vault_root, row.key)
     now = time.time()
     room = known(lambda: _rows_and_limit(vault_root, collection_id, served))
@@ -1835,6 +2077,27 @@ def attach_coverage(released: Any) -> Any:
 
 def contract() -> dict[str, Any]:
     """What `read_instructions(topic="records.refresh_source")` adds: the sources, the outcomes and the limits."""
+    shown = _contract()
+    if connected_sources.through_broker():
+        shown.update(connection=_CLOUD_CONNECTION, schedule=_CLOUD_SCHEDULE)
+        shown["outcomes"][SCHEDULED] = ("the connection and its schedule are saved and nothing is fetched yet; the first "
+                                        "items arrive within a few minutes")
+    return shown
+
+
+#: What `contract` says in place of the two texts for a personal server.
+_CLOUD_CONNECTION = (
+    "{provider}. The person connects the account once in Home, at the provider's connect_at address, by signing in "
+    "there: never ask for a token, a password or an account name in the chat. account is optional, and a name other than "
+    "the connected one is refused.")
+_CLOUD_SCHEDULE = (
+    "a connection made in Home turns on a schedule by itself, every few hours. {every: <duration>} changes how often, at "
+    "least 1h; schedule: \"off\" stops it. A call with schedule answers scheduled before any fetch; a call without it "
+    "fetches now. A schedule paused with connection_ended or account_unknown starts again when the person connects the "
+    "account in Home")
+
+
+def _contract() -> dict[str, Any]:
     return {
         **connected_sources.contract("source"),
         "connection": "{provider, account?}. Send account once, on the first refresh; later calls leave it out.",

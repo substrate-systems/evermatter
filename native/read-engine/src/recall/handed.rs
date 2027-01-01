@@ -31,6 +31,9 @@ pub struct Linked {
     pub strongly: bool,
 }
 
+/// Whether rows of a reached collection could not be read, so that a name in them may stand there unseen.
+pub struct Unread(pub bool);
+
 /// The collections whose rows the Records block cut, each by its title with the arguments of the call that reads them,
 /// spelled for the caller's surface (`records_digest.Cut`).
 pub struct Cuts(pub Vec<(String, J)>);

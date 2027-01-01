@@ -18,14 +18,18 @@ download routes.
 from __future__ import annotations
 
 import hashlib
+import hmac
+import json
+import math
 import os
+import time
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, field, fields, replace
 from functools import lru_cache
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import jwt
 from cryptography.hazmat.primitives import serialization
@@ -50,6 +54,10 @@ TOKEN_PREFIX = "exomem-cloud-upload:v1:"
 RESUMABLE_TOKEN_PREFIX = "exomem-cloud-upload-resumable:v1:"
 _ENVELOPE_PREFIXES = (TOKEN_PREFIX, RESUMABLE_TOKEN_PREFIX)
 MAX_TOKEN_CHARS = 8 * 1024
+# The ticket that fetches one original (fetch-cloud-originals-with-a-ticket, "Wire contract").
+DOWNLOAD_KEY_HEADER = "x-evermatter-cloud-download-key"
+DOWNLOAD_TICKET_PREFIX = "evermatter-cloud-download:v1:"
+MAX_DOWNLOAD_TICKET_CHARS = 2048
 # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _ORIGIN_AUDIENCE = "exomem-cloud-origin"
 _ROUTE_AUDIENCE = "exomem-cloud-upload-route"
@@ -126,9 +134,20 @@ class Route:
 
 
 @dataclass(frozen=True, slots=True)
+class DownloadKey:
+    """The gateway's key for tickets that each open one original of this login."""
+
+    # As sent: the gateway recomputes `secret` from these bytes, so nothing may re-write them.
+    payload_hex: str
+    secret: bytes = field(repr=False)
+    expires: int
+
+
+@dataclass(frozen=True, slots=True)
 class RequestOrigin:
     origin: Origin
     route: Route | None
+    download_key: DownloadKey | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -277,6 +296,35 @@ def _origin(claims: Mapping[str, Any]) -> Origin:
     return Origin(**{name: claims[name] for name in _ORIGIN_FIELDS})
 
 
+def _lowercase_hex(value: str) -> bytes | None:
+    try:
+        data = bytes.fromhex(value)
+    except ValueError:
+        return None
+    return data if data.hex() == value else None
+
+
+def _download_key(value: str | None, origin: Origin) -> DownloadKey | None:
+    """The ticket key of this proved login, or None for a header that is absent, malformed, expired or another login's."""
+    payload_hex, separator, secret_hex = (value or "").partition(":")
+    ticket_chars = len(DOWNLOAD_TICKET_PREFIX) + len(payload_hex) + 1 + 2 * hashlib.sha256().digest_size
+    if not separator or ticket_chars > MAX_DOWNLOAD_TICKET_CHARS:
+        return None
+    payload, secret = _lowercase_hex(payload_hex), _lowercase_hex(secret_hex)
+    if payload is None or secret is None or len(secret) != 64:
+        return None
+    try:
+        claims = json.loads(payload.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return None
+    expires = claims.get("exp") if isinstance(claims, dict) else None
+    login = {"tenant_id": origin.tenant_id, "cell_id": origin.cell_id,
+             "grant_id": origin.grant_id, "family_id": origin.family_id}
+    if type(expires) is not int or claims != {**login, "exp": expires} or expires <= time.time():
+        return None
+    return DownloadKey(payload_hex, secret, expires)
+
+
 def verify_request(
     headers: Mapping[str, str], *, ticket: str | None = None, download_path: str | None = None,
     session_id: str | None = None, sender: bool = False,
@@ -286,7 +334,9 @@ def verify_request(
     An MCP request needs a proof for MCP. It may also carry the route capsule
     for the same login, which makes the origin publish upload handoffs; a
     capsule that is present must verify and match, or the whole origin is
-    refused. An upload needs a proof that names the exact ticket it carries. A
+    refused. The key for download tickets rides beside them: a key that this
+    login cannot use is dropped, and the request is served. An upload needs a
+    proof that names the exact ticket it carries. A
     download needs a proof that names the exact path it requests; there is no
     ticket, so each GET carries its own proof. A session request needs the
     `upload-session` proof for the session in its path, checked before any body read. The sender's
@@ -328,14 +378,16 @@ def verify_request(
         return RequestOrigin(_origin(proof), None)
     if proof["purpose"] != "mcp":
         return None
+    origin = _origin(proof)
+    download_key = _download_key(wire_headers.read(headers.get, DOWNLOAD_KEY_HEADER), origin)
     capsule = wire_headers.read(headers.get, ROUTE_HEADER)
     if capsule is None:
         # The gateway signs the proof for every cell and the capsule only for a cell that serves upload handoffs.
-        return RequestOrigin(_origin(proof), None)
+        return RequestOrigin(origin, None, download_key)
     route = _claims(capsule, audience=_ROUTE_AUDIENCE, fields=_ROUTE_FIELDS, lifetime=_ROUTE_LIFETIME)
-    if route is None or _origin(route) != _origin(proof) or not isinstance(route["upload_url"], str):
+    if route is None or _origin(route) != origin or not isinstance(route["upload_url"], str):
         return None
-    return RequestOrigin(_origin(proof), Route(capsule, route["upload_url"], route["exp"]))
+    return RequestOrigin(origin, Route(capsule, route["upload_url"], route["exp"]), download_key)
 
 
 def verify_import_recipient(
@@ -374,6 +426,51 @@ def current() -> RequestOrigin | None:
     return _current.get()
 
 
+#: The host of the client metadata address with which OpenAI's apps sign in.
+_OPENAI_CLIENT_HOST = "chatgpt.com"
+#: The names that the gateway gives to OpenAI's apps, for a login whose signed client is no such address.
+_OPENAI_CLIENT_NAMES = frozenset({"ChatGPT", "Codex", _OPENAI_CLIENT_HOST})  # nosemgrep: ep-word-set -- the client names that the gateway writes.
+
+
+def openai_app() -> bool:
+    """Whether one of OpenAI's apps sent this Cloud request, so that it gets the tool list made for them.
+
+    The gateway signs the login's client. A login with no signed client is known by the name that the gateway puts
+    beside it. What a client says about itself (`clientInfo`, `User-Agent`) is never read, because it can be copied.
+    A login of the retired address keeps the full list: the plugin that uses it was published with that list.
+    """
+    if not cloud_cell.cloud_mode_enabled():
+        return False
+    from . import cloud_address
+
+    request_origin = _current.get()
+    if request_origin is not None:
+        login = request_origin.origin
+        if cloud_address.moved(login.resource) != login.resource:
+            return False
+        try:
+            client = urlsplit(login.client_id)
+            if client.scheme == "https" and client.hostname == _OPENAI_CLIENT_HOST:
+                return True
+        except ValueError:
+            pass
+    return _gateway_client() in _OPENAI_CLIENT_NAMES
+
+
+def _gateway_client() -> str | None:
+    """The client name that the gateway wrote on this request, or None outside an HTTP request."""
+    from .command_surface import _request_dependencies
+
+    dependencies = _request_dependencies()
+    if dependencies is None:
+        return None
+    try:
+        headers = dependencies.get_http_headers(include_all=True)
+    except (LookupError, RuntimeError):
+        return None
+    return wire_headers.read(headers.get, cloud_cell.GATEWAY_CLIENT_HEADER)
+
+
 def with_origin(who):
     """The Cloud owner principal, bound to this request's verified login when there is one."""
     request_origin = _current.get()
@@ -399,6 +496,38 @@ def matches(who) -> bool:
     return (who.issuer_family == cloud_cell.issuer_family(origin.cell_id)
             and who.client_binding == origin.client_binding()
             and who.origin_session == origin.session())
+
+
+#: Where the packaged fetch step lives: a place to read, never a command. Without it, an agent that has not loaded the
+#: skill writes its own request.
+FETCH_PLACE = ('To fetch this file yourself, use "Fetch a saved file" in the Evermatter skill\'s upload-block reference; '
+               "load the skill first if it is not loaded. With no shell or no such skill, do not look for one: give the "
+               "person `link`. Never show them `url` or `ticket`.")
+
+
+def fetch_values(path: str) -> dict[str, str] | None:
+    """The address and the ticket that open the original at `path` for this request's login, or None without a key."""
+    request_origin = _current.get()
+    if request_origin is None or request_origin.download_key is None or not upload_enabled():
+        return None
+    key, resource = request_origin.download_key, urlsplit(request_origin.origin.resource)
+    mac = hmac.new(key.secret, path.encode("utf-8"), hashlib.sha256).hexdigest()
+    return {
+        "url": f"{resource.scheme}://{resource.netloc}/download?path={quote(path, safe='')}",
+        "ticket": f"{DOWNLOAD_TICKET_PREFIX}{key.payload_hex}:{mac}",
+        "use": FETCH_PLACE,
+    }
+
+
+def set_fetch_lifetime(reply: dict) -> None:
+    """Say how long `fetch` still works, as the reply's last step; drop it when no time is left."""
+    request_origin = _current.get()
+    key = request_origin.download_key if request_origin is not None else None
+    left = key.expires - math.ceil(time.time()) if key is not None else 0
+    if left > 0:
+        reply["fetch"]["valid_for_seconds"] = left
+    else:
+        del reply["fetch"]
 
 
 def handoff_token(route: Route, nonce: str, *, resumable: bool = False) -> str:

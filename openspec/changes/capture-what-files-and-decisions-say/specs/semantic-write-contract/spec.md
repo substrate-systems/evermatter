@@ -2,12 +2,12 @@
 
 ### Requirement: A replaced standing choice is superseded on its own page
 
-The agent SHALL save a standing choice and read `possible_supersedes` in the reply. When the new choice replaces a listed `standing` unit, the agent SHALL write the replacement with `edit_note` `supersede_observation` on that unit's own page, with no new argument and no `supersedes` link. The saved note keeps its copy. Where the page is not writable or the replacement is unsure, the agent SHALL name the candidate to the person.
+The agent SHALL save a standing choice and read `possible_supersedes` in the reply. When the new choice replaces a listed `standing` unit, the agent SHALL write the replacement with `add_observation` and `replaces` on that unit's own page, with no `supersedes` link. The saved note keeps its copy. Where the page is not writable or the replacement is unsure, the agent SHALL name the candidate to the person.
 
 #### Scenario: A saved decision is superseded on the earlier page
 
 - **WHEN** an agent saves a decision and the reply lists a decision unit in force on another page that the new one replaces
-- **THEN** the agent calls `edit_note` with `supersede_observation` on the older unit's page, in place of a new unit
+- **THEN** the agent calls `add_observation` with `replaces` on the older unit's page, in place of a new unit
 - **AND** the note that the save produced keeps its copy of the rule
 - **AND** recall serves the new rule with what it replaced, and not the old unit as in force
 
@@ -34,7 +34,7 @@ A `create_note` or `add_observation` save whose category has the `standing` trai
 #### Scenario: A non-empty list says what to do with it
 
 - **WHEN** a save's reply lists at least one candidate
-- **THEN** its `next_action` says to supersede a replaced candidate on its own page with `edit_note` `supersede_observation`, or to name the candidate to the person when unsure which
+- **THEN** its `next_action` says to supersede a replaced candidate on its own page with `add_observation` and `replaces`, or to name the candidate to the person when unsure which
 - **AND** a reply with no list carries no such step
 
 #### Scenario: A preview lists the candidates and writes nothing

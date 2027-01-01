@@ -1,7 +1,8 @@
 """The `list_inbound_links` Tier 2 op: find files wikilinking to a target.
 
 Read-only. Useful before `move_file` (to know what update_wikilinks will
-touch) or `delete_file` (to know what would break). Matches three forms:
+touch) or `delete_file` (to know what would break). Matches three forms,
+the two paths also in another letter case:
 - `[[<managed root>/Notes/Insights/foo]]`  (full path)
 - `[[Notes/Insights/foo]]`                 (KB-stripped path)
 - `[[foo]]`                                (bare basename, only when unique)

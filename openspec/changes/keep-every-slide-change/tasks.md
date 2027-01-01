@@ -12,7 +12,7 @@
 - [ ] 2.1 Test the window: the matched-time order with a nearest-frame `scene_match_at`, a frame match alone, the time format's inverse, the start at 0, a hit without a matched time, a video of unknown length whose refusal names the plain retry, and the `say` bound with the longest tool names
 - [ ] 2.2 Add the window to a video hit's `read_media` move, and the windowing rule for other hits to its `say`
 - [ ] 2.3 Test the spoken lines: selection in a window, the line in progress, the cut, part pages, an untimed transcript, pending and failed processing, no transcript, and release at full, at excerpt level and withheld, with and without a transcript, plus one case on an exact-v4 vault
-- [ ] 2.4 Return the spoken lines and their states on a windowed video read through the page reader and the page release gate, in file mode and in store mode; leave a Cloud cell's read unchanged
+- [ ] 2.4 Return the spoken lines on a windowed video read through the page reader and the page release gate, in file mode and in store mode; leave a Cloud cell's read unchanged
 - [ ] 2.5 Measure a windowed video read before and after on a long video whose transcript has part pages
 - [ ] 2.6 Regenerate the MCP schema fixtures, the tool-surface contract, the hosted renders and the ChatGPT pending digest for the read's new fields; `tests/test_mcp_schema_fidelity.py` and `tests/test_tool_surface_contract.py` pass
 - [ ] 2.7 On real models, check that an agent follows a video hit's next action and reports the slide and the speech; include an untimed transcript, pending processing and a withheld page

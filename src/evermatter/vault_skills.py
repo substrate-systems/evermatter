@@ -280,7 +280,7 @@ def create_route(tool_shape: str | None = None) -> str:
     def spelled(command: str, arguments: dict) -> str:
         if tool_shape is None:
             return capabilities.active_call_text(command, arguments)
-        return operation_entries.format_call(*operation_entries.spell_call(command, arguments, tool_shape))
+        return operation_entries.call_text(command, arguments, tool_shape)
 
     skill_type = next(iter(note_types.shipped(note_types.agent_skill)), None)
     if skill_type is None:

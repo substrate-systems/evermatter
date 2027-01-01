@@ -30,6 +30,7 @@ import json
 import logging
 import math
 import os
+from collections import Counter
 from collections.abc import Sequence
 from contextlib import closing
 from dataclasses import dataclass, replace
@@ -46,6 +47,7 @@ from . import (
     record_word_index,
     record_words,
     request_budget,
+    row_names,
     structured_collections,
 )
 from .collection_store import derived_rows, index_migrations, row_ages
@@ -122,6 +124,8 @@ class Matched:
     wide: bool = False
     #: The date field that the call orders by, or None for the query's own order.
     order: str | None = None
+    title: str = ""
+    counts: tuple[tuple[str, int], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -247,12 +251,20 @@ def _key_parts(session, lookup) -> tuple[str, ...] | None:
     return () if by_ref else tuple(natural)
 
 
+def _matched_names(names: Sequence[row_names.Group], served: Counter[str], total: int) -> Matched:
+    first = next((name for name in names if name.count > served[name.text]), names[0])
+    counts = {name.text: name.count for name in names}
+    return Matched(total, tuple(counts), (), True, title=first.text,
+                   counts=tuple(counts.items()) if len(counts) > 1 else ())
+
+
 def read_matching(session, collection_id: str, found: Sequence[record_words.Match],
-                  words: Sequence[record_words.Word], *, rows: int) -> Read | None:
+                  words: Sequence[record_words.Word], *, rows: int, names: Sequence[row_names.Group] = (),
+                  total: int = 0) -> Read | None:
     """The first ``rows`` of the rows that the turn's words found, best first, or None when none may be shown.
 
     The index that found them can be behind. A row is served only while its current released values still hold the
-    words that it was found by. Its matching fields come first among its values.
+    words that it was found by. Its matching fields come first among its values. ``total`` counts the rows of ``names``.
     """
     lookup = session.admit_lookup(collection_id, visit_rows=False)
     manifest, plan = lookup.manifest, lookup.plan
@@ -262,6 +274,14 @@ def read_matching(session, collection_id: str, found: Sequence[record_words.Matc
     if key_parts is None:
         # The words did find rows here. Saying nothing would read as "no row holds them".
         return Read(HEADER, manifest.title, KEY_NOT_SHOWN if lookup.uniform else ROWS_NOT_READ)
+    served: Counter[str] = Counter()
+    if names:
+        if not lookup.uniform or any(name not in plan.whole_fields for group in names for name in group.fields):
+            return None
+        if not rows or not any(group.shown for group in names):
+            matched = _matched_names(names, served, total)
+            reason = "One row matches this name." if matched.rows == 1 else f"{matched.rows} rows match."
+            return Read(HEADER, manifest.title, reason, matched=matched)
     shown, beyond = _shown(manifest, plan, key_parts)
     fields_left = 0
     # The two sides must read the same fields the same way, or a row would be found by a value that is not checked.
@@ -276,14 +296,24 @@ def read_matching(session, collection_id: str, found: Sequence[record_words.Matc
         if current is None:
             continue
         record = session.lookup_values(collection_id, row_id, {*key_parts, *shown, *named})
-        by_field = _words_by_field(record, named, words)
-        stems_of: dict[record_words.Word, set[str]] = {}
-        for hits in by_field.values():
-            for word, stems in hits:
-                stems_of.setdefault(word, set()).update(stems)
-        if not set(match.words) <= {record_words.matched_text(word, stems) for word, stems in stems_of.items()}:
-            continue
-        said |= dict.fromkeys(match.words)
+        if names:
+            current_names = [group for group in names if group.key in match.words and group.held_in(record)]
+            by_field = {name: () for group in current_names for name in group.held_in(record)}
+            if not by_field:
+                continue
+            titles = dict.fromkeys(group.text for group in current_names)
+            said |= titles
+            if len(held) < rows:
+                served.update(titles.keys())
+        else:
+            by_field = _words_by_field(record, named, words)
+            stems_of: dict[record_words.Word, set[str]] = {}
+            for hits in by_field.values():
+                for word, stems in hits:
+                    stems_of.setdefault(word, set()).update(stems)
+            if not set(match.words) <= {record_words.matched_text(word, stems) for word, stems in stems_of.items()}:
+                continue
+            said |= dict.fromkeys(match.words)
         records.append(record)
         row_ids.append(row_id)
         if len(held) < rows:
@@ -295,10 +325,14 @@ def read_matching(session, collection_id: str, found: Sequence[record_words.Matc
     if not held:
         return None
     ages = _ages_held(session, lookup)
-    ready = index_migrations.ready_plan(session.connection, collection_id)
-    order = None if ready is None else _order_field(manifest, ready, readable=plan.whole_fields)
     unread = len(found) - len(best)
-    matched = Matched(len(row_ids) + unread, tuple(said), order=order, **_filter_of(key_parts, records, more=unread > 0))
+    if names:
+        checked = [group for group in names if not group.shown or group.text in said or unread]
+        matched = _matched_names(checked, served, total - (len(best) - len(row_ids)))
+    else:
+        ready = index_migrations.ready_plan(session.connection, collection_id)
+        order = None if ready is None else _order_field(manifest, ready, readable=plan.whole_fields)
+        matched = Matched(len(row_ids) + unread, tuple(said), order=order, **_filter_of(key_parts, records, more=unread > 0))
     fields = manifest.schema.fields
     return Read(READY, manifest.title, rows=_aged(session, lookup, held, row_ids[:len(held)], whole=ages is None),
                 fields_left=fields_left, engine=True, ages=ages, dates=record_currency.date_fields(fields), matched=matched,

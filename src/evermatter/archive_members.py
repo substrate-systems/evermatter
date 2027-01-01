@@ -43,7 +43,7 @@ from typing import Any, BinaryIO
 
 from filelock import FileLock
 
-from . import held_fs, media_capacity
+from . import held_fs, media_capacity, unicode_forms
 from .governance import raw_protection
 
 INVALID = "ARCHIVE_INVALID"
@@ -108,7 +108,7 @@ def valid_component(part: str) -> bool:
     return (
         part not in {".", ".."}  # nosemgrep: ep-word-membership -- path syntax fixes the dot segments.
         and "\\" not in part
-        and unicodedata.normalize("NFC", part) == part
+        and unicode_forms.normalize("NFC", part) == part
         and not any(unicodedata.category(character) == "Cc" for character in part)
     )
 

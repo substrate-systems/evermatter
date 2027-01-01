@@ -728,6 +728,10 @@ def startup_proof_server(marker: Path) -> int:
             activate(owner)
             if owner._shutdown.is_set():
                 raise RuntimeError("startup stopped before completion")
+            if owner.media_discovery is not None:  # it may still add to the queue
+                owner.media_discovery.join(timeout=READY_TIMEOUT_SECONDS)
+                if owner.media_discovery.is_alive():
+                    raise RuntimeError("the look for media did not end in time")
             if owner.media_worker is not None:
                 owner.media_worker.join(timeout=READY_TIMEOUT_SECONDS)
             _write_json_atomically(marker, {"outcome": "complete"})

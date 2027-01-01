@@ -54,6 +54,7 @@ from . import (
     request_budget,
     sidecar_store,
     source_corrections,
+    unicode_forms,
     vault,
 )
 from .collection_store.preview import (
@@ -240,7 +241,8 @@ _GOVERNANCE_TREES = frozenset({"_Schema", "_Governance", "_Adoption"})
 #: pin; the walk itself reads the effective conventions' skip folders).
 _SKIP_DIR_NAMES = frozenset({"_trash", "_attachments", "_Staging", "Templates"})
 _WIKILINK = re.compile(r"\[\[([^\]|\n]+)(?:\|[^\]\n]*)?\]\]")
-_HEADING = re.compile(r"^#{2,3}\s+(.+?)\s*$", re.MULTILINE)
+# A title is words with spaces between them, or one space character when the line has nothing else.
+_HEADING = re.compile(r"^#{2,3}\s+(\S+(?:[^\S\n]+\S+)*|[^\S\n])\s*$", re.MULTILINE)
 
 #: The FAST PATH: basic-Latin terms only. Kept byte-for-byte as it always
 #: was — every ASCII turn and title must tokenise exactly as it did before
@@ -390,7 +392,7 @@ def normalize(value: object) -> str:
     the correct behaviour for a vault with no locale of its own to assume.
     """
     return (
-        unicodedata.normalize("NFKC", str(value))
+        unicode_forms.normalize("NFKC", str(value))
         .strip()
         .casefold()
         .replace(_TYPOGRAPHIC_APOSTROPHE, "'")

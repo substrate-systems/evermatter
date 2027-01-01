@@ -199,6 +199,15 @@ def _pending(vault: Path) -> list[str]:
         conn.close()
 
 
+def _pending_as_changed(vault: Path) -> set[str]:
+    store = dreamer_store.DreamerStore(vault)
+    conn = store.connect()
+    try:
+        return {rel for rel in store.pending_paths(conn) if store.pending_is_changed(conn, rel)}
+    finally:
+        conn.close()
+
+
 def test_a_widely_cited_source_edit_requeues_its_subjects_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -233,6 +242,8 @@ def test_a_widely_cited_source_edit_requeues_its_subjects_once(
     # The Source's own page does no link work; its citing subjects wait their turn.
     assert calls["page_candidates"] == 0
     assert citing <= set(_pending(vault))
+    # They follow from a changed page, so they do not wait behind the first read of a vault.
+    assert citing <= _pending_as_changed(vault)
     print(f"\nFANOUT source page cpu={tick.cpu:.3f}s wall={tick.wall:.3f}s")
     assert tick.cpu < 1.0
 

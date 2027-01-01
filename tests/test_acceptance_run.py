@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -73,6 +74,24 @@ def test_a_spent_cap_records_the_journey_that_it_stopped(tmp_path) -> None:
     entry = acceptance.play("j", spend.SpendCap(0.0), argparse.Namespace(out=tmp_path))
 
     assert (entry["id"], entry["status"]) == ("j", "cap-reached")
+
+
+def test_a_play_past_its_time_limit_can_still_stop_its_own_server(monkeypatch, tmp_path) -> None:
+    # Fails if the time limit kills the runner: a kill runs no clean-up, so the unit's server lives on.
+    runner = tmp_path / "runner"
+    runner.write_text(
+        f"#!{sys.executable}\nimport pathlib, signal, sys, time\n"
+        "signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))\n"
+        "try:\n    pathlib.Path('started').touch()\n    time.sleep(60)\nfinally:\n    pathlib.Path('cleaned').touch()\n"
+    )
+    runner.chmod(0o755)
+    monkeypatch.setattr(acceptance.sys, "executable", str(runner))
+    monkeypatch.setattr(acceptance, "PLAY_TIMEOUT_SECONDS", 3)
+
+    entry = acceptance.play("j", spend.SpendCap(1.0), argparse.Namespace(out=tmp_path, checkout=tmp_path))
+
+    assert (tmp_path / "started").exists() and (tmp_path / "cleaned").exists()
+    assert entry["exit_code"] is None and entry["status"] != "passed"
 
 
 def test_unknown_spend_counts_against_the_cap() -> None:

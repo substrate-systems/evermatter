@@ -283,7 +283,9 @@ def _dispatch_main(raw: list[str]) -> int:
     # `evermatter remember ...`, etc. Product commands take precedence over old
     # short aliases when a name overlaps.
     if raw and not raw[0].startswith("-") and raw[0] in _core_op_names():
-        return _core_op_main(raw)
+        # What it prints for a person holds no control character already, so this changes its JSON only.
+        with _json_output():
+            return _core_op_main(raw)
     if raw and not raw[0].startswith("-") and raw[0] in _simple_cli_action_names():
         with _plain_command(raw[0], raw):
             return _simple_action_main(raw)
@@ -442,7 +444,7 @@ def _load_session_settings(*, writes: bool = False) -> None:
     A command that `writes` stops when it cannot tell which store the operator means; a listing says so and goes on.
     """
     from . import cloud_cell, folder_settings
-    from .agenda_session import store_home, take_service_store
+    from .agenda_session import chosen_home, take_service_store
     from .fastmcp_env import ignore_working_folder
     from .session_settings import storage_identity
 
@@ -451,7 +453,7 @@ def _load_session_settings(*, writes: bool = False) -> None:
         ignore_working_folder()
         env_compat.promote_legacy()
         return
-    named = bool(storage_identity(os.environ)[0] or (store_home(os.environ) or "").strip())
+    named = bool(storage_identity(os.environ)[0] or chosen_home(os.environ))
     problem, shared = take_service_store()
     folder = _load_cwd_dotenv(refuse_conflicts=True)
     if not folder and (unused := folder_settings.unused_file()) is not None:
@@ -481,14 +483,14 @@ def _load_session_settings(*, writes: bool = False) -> None:
 
 def _ignored_store(folder: dict[str, str]) -> str | None:
     """What to say when the working folder's `.env` names another session store than the one in force, or None."""
-    from .agenda_session import store_home
+    from .agenda_session import chosen_home
     from .session_settings import session_store_name, storage_identity
 
     storage = storage_identity(folder)
     if storage[0] and storage != storage_identity(os.environ):
         return ("the EVERMATTER_OAUTH_STORAGE_URL line in the working-directory .env is ignored; the session store in "
                 f"force is {session_store_name()}")
-    home = store_home(folder)
+    home = chosen_home(folder)
     if home is None:
         return None
     if storage_identity(os.environ)[0]:
@@ -2102,6 +2104,13 @@ def _move_state_main(argv: list[str]) -> int:
     return state_move.main(argv)
 
 
+def _save_core_main(argv: list[str]) -> int:
+    """`evermatter save-core`: which commands' saves go to the save core (see `save_route`)."""
+    from . import save_route
+
+    return save_route.main(argv)
+
+
 def _dreamer_main(argv: list[str]) -> int:
     """Show or set the dreamer (background upkeep) operator setting.
 
@@ -2134,6 +2143,8 @@ def _dreamer_main(argv: list[str]) -> int:
             print(json.dumps(status))
         else:
             print(f"dreamer: {status['setting']}  (state: {status['state']})")
+            stalled = status["stalled_since"]
+            print(f"  stalled since: {stalled if stalled is not None else 'null'}")
             if status.get("waiting_reason"):
                 print(f"  waiting: {status['waiting_reason']}")
             if status.get("sidecar") is not None:
@@ -2190,7 +2201,7 @@ def _status_main(argv: list[str]) -> int:
     parser.add_argument("--json", action="store_true", help="emit stable JSON")
     args = parser.parse_args(argv)
 
-    from . import layout_report, resource_status, state_migration
+    from . import layout_report, resource_status, save_route, state_migration
 
     vault_root = Path(args.vault).expanduser().resolve() if args.vault else None
     if vault_root is not None:
@@ -2215,6 +2226,20 @@ def _status_main(argv: list[str]) -> int:
             from . import vault_backup_cli
 
             print(f"  vault_backup: {vault_backup_cli.summary_line(status['vault_backup'])}")
+        if status["save_audit"]["state"] != "off":
+            print(f"  save_audit: {status['save_audit']['summary']}")
+        if status["save_check"]["state"] != "off":
+            print(f"  save_check: {status['save_check']['summary']}")
+        for line in save_route.lines(status["save_core"]):
+            print(f"  save_core {line}")
+        for command, rebuild in status.get("save_rebuild", {}).items():
+            if isinstance(rebuild, dict):
+                ended = rebuild["completed_at"] or rebuild["stopped"]
+                print(f"  save_rebuild {command}: {rebuild['state']}" + (f" ({ended})" if ended else ""))
+                for name, code in rebuild["skipped"].items():
+                    print(f"    left out: {name} ({code})")
+            else:
+                print(f"  save_rebuild: {rebuild}")
         print(f"  deferred_work: {status['deferred_work']}")
         print(f"  cuda: {status['cuda']}")
         if "vault_store" in status:
@@ -2605,10 +2630,11 @@ def _warm_main(argv: list[str]) -> int:
 
     failed = False
     missing_extra = False
+    short_of_memory = False
     optional_unavailable: list[str] = []
 
     def _step(label: str, fn, *, required: bool = True) -> None:
-        nonlocal failed, missing_extra
+        nonlocal failed, missing_extra, short_of_memory
         t0 = time.perf_counter()
         try:
             fn()
@@ -2627,6 +2653,7 @@ def _warm_main(argv: list[str]) -> int:
             print(f"  {label}: FAILED ({e})", file=sys.stderr)
         except Exception as e:  # noqa: BLE001 — report every model, then exit non-zero
             failed = True
+            short_of_memory = short_of_memory or isinstance(e, MemoryError)
             print(f"  {label}: FAILED ({e})", file=sys.stderr)
 
     print("evermatter warm — downloading/loading search models (first run can take minutes)")
@@ -2664,7 +2691,8 @@ def _warm_main(argv: list[str]) -> int:
                 file=sys.stderr,
             )
             return 1
-        print("warm: one or more models failed — check network/proxy and retry.", file=sys.stderr)
+        remedy = "free some memory" if short_of_memory else "check network/proxy"
+        print(f"warm: one or more models failed — {remedy} and retry.", file=sys.stderr)
         return 1
     if optional_unavailable:
         print(
@@ -2698,13 +2726,16 @@ def _enroll_speaker_main(argv: list[str]) -> int:
             "the centroid over samples. From an audio sample: evermatter enroll-speaker --name Alice --self "
             "alice-sample.wav. From a recording's Source: evermatter enroll-speaker --name Alice "
             f"--recording '{managed_join('Evidence/Audio/talk.m4a')}' --label 'Speaker A' shows the "
-            "label's lines and asks before it reads the audio."
+            "label's lines and asks before it reads the audio. From a recurring voice in the review queue: "
+            "evermatter enroll-speaker --name Alice --voice voice-1a2b3c4d shows its lines, keeps it and "
+            "renames it in every recording that holds it."
         ),
     )
     parser.add_argument("audio", nargs="?", help="path to an audio sample of the speaker's voice")
     parser.add_argument("--name", required=True, help="speaker name to attach to matched clusters")
     parser.add_argument("--recording", help="vault path of a recording whose Source page labels the speaker")
     parser.add_argument("--label", help="the speaker label as the recording's page shows it (with --recording)")
+    parser.add_argument("--voice", help="the id of a recurring voice from its review item (meta.voice)")
     parser.add_argument("--yes", action="store_true", help="confirm without asking, after the lines are shown")
     parser.add_argument(
         "--cloud", action="store_true",
@@ -2722,8 +2753,15 @@ def _enroll_speaker_main(argv: list[str]) -> int:
         "--threshold",
         type=float,
         default=None,
-        help="per-profile cosine match threshold (default 0.40). Raise for confusable voices.",
+        help="your override of the speaker policy's match floor for this profile. Raise it for confusable voices.",
     )
+    person = parser.add_mutually_exclusive_group()
+    person.add_argument(
+        "--person",
+        help="the person page this voice belongs to (title, path or ref); a search by its title or alias "
+             "then finds what the voice said. Alone, it links an enrolled profile without reading audio.",
+    )
+    person.add_argument("--no-person", action="store_true", help="remove the profile's link to a person page")
     parser.add_argument(
         "--vault",
         default=os.environ.get("EVERMATTER_VAULT_PATH"),
@@ -2733,6 +2771,14 @@ def _enroll_speaker_main(argv: list[str]) -> int:
 
     add_endpoint_arguments(parser)
     args = parser.parse_args(argv)
+    if args.voice is None and args.audio is None and args.recording is None and (args.person is not None or args.no_person):
+        return _link_person_main(args)
+    if args.no_person:
+        parser.error("--no-person takes no audio sample, recording or voice")
+    if args.voice is not None:
+        if args.audio is not None or args.recording is not None or args.cloud:
+            parser.error("--voice takes no audio sample or recording")
+        return _keep_voice_main(args)
     if (args.audio is None) == (args.recording is None):
         parser.error("give either an audio sample or --recording with --label")
     if args.recording is not None and args.label is None:
@@ -2741,13 +2787,13 @@ def _enroll_speaker_main(argv: list[str]) -> int:
         parser.error("--cloud needs --recording and --page-file")
 
     from . import enroll_speaker as enroll_module
-    from .voice_profiles import DEFAULT_THRESHOLD
 
-    threshold = args.threshold if args.threshold is not None else DEFAULT_THRESHOLD
+    threshold = args.threshold
     try:
         if args.recording is None:
             rec = enroll_module.enroll_speaker(
-                args.audio, args.name, is_self=args.is_self, threshold=threshold, vault_root=_speaker_vault(args),
+                args.audio, args.name, is_self=args.is_self, threshold=threshold, person=args.person,
+                vault_root=_speaker_vault(args),
             )
         else:
             rec = _enroll_from_recording(args, enroll_module, threshold)
@@ -2759,12 +2805,64 @@ def _enroll_speaker_main(argv: list[str]) -> int:
         return 1
     print(
         f"Enrolled {args.name!r} ({rec['samples']} sample(s), "
-        f"threshold {rec['threshold']}, is_self={rec['is_self']})."
+        f"{_threshold_words(rec.get('threshold'))}, is_self={rec['is_self']}"
+        f"{', linked to ' + args.person if rec.get('entity') and args.person else ''})."
     )
     return 0
 
 
-def _enroll_from_recording(args, enroll_module, threshold: float):
+def _keep_voice_main(args) -> int:
+    """`enroll-speaker --voice ID --name N`: show the voice's lines, confirm at a terminal, keep it and relabel."""
+    from . import enroll_speaker as enroll_module
+
+    def confirm(sample) -> bool:
+        print(f"The voice {sample.label} speaks in {len(sample.spans)} turn(s). Sample lines:")
+        for line in sample.lines:
+            print(f"  {line}")
+        if args.yes:
+            return True
+        try:
+            # nosemgrep: ep-word-set -- the answers of the prompt's own [y/N]: a closed set the prompt states, not a reading of free text.
+            return input(f"Keep this voice as {args.name!r}? [y/N] ").strip().lower() in {"y", "yes"}
+        except EOFError:
+            return False
+
+    try:
+        rec = enroll_module.keep_voice(
+            args.voice, args.name, confirm=confirm, is_self=args.is_self, threshold=args.threshold,
+            person=args.person, vault_root=_speaker_vault(args),
+        )
+    except (enroll_module.EnrollmentError, RuntimeError) as e:
+        print(f"evermatter enroll-speaker: {getattr(e, 'code', 'ENROLLMENT_FAILED')}: {e}", file=sys.stderr)
+        return 1
+    if rec is None:
+        print("Not kept: nothing was confirmed, and the voice stays in the review queue.")
+        return 1
+    print(f"Kept the voice as {args.name!r} ({rec['samples']} sample(s)); renamed it in {len(rec['relabelled'])} recording(s).")
+    for missed in rec["not_relabelled"]:
+        print(f"  Not renamed in {missed['recording']}: {missed['reason']}")
+    return 0 if not rec["not_relabelled"] else 1
+
+
+def _link_person_main(args) -> int:
+    """`enroll-speaker --name N --person P` (or `--no-person`) with no sample: change the profile's link only."""
+    from . import enroll_speaker as enroll_module
+
+    try:
+        enroll_module.link_person(args.name, None if args.no_person else args.person, _speaker_vault(args))
+    except (enroll_module.EnrollmentError, RuntimeError) as e:
+        print(f"evermatter enroll-speaker: {getattr(e, 'code', 'LINK_FAILED')}: {e}", file=sys.stderr)
+        return 1
+    print(f"Removed the person link of {args.name!r}." if args.no_person else f"Linked {args.name!r} to {args.person}.")
+    return 0
+
+
+def _threshold_words(threshold: float | None) -> str:
+    """The profile's floor as the owner reads it: their override, or the speaker policy's."""
+    return f"threshold {threshold} (your override)" if threshold is not None else "threshold from the speaker policy"
+
+
+def _enroll_from_recording(args, enroll_module, threshold: float | None):
     """The recording form of `enroll-speaker`: show the label's lines, confirm, then embed its spans."""
     root = _speaker_vault(args)
     if args.cloud:
@@ -2791,7 +2889,8 @@ def _enroll_from_recording(args, enroll_module, threshold: float):
 
     return enroll_module.enroll_from_recording(
         text, recorded, args.label, args.name,
-        original=original, confirm=confirm, is_self=args.is_self, threshold=threshold, vault_root=root,
+        original=original, confirm=confirm, is_self=args.is_self, threshold=threshold, person=args.person,
+        vault_root=root,
     )
 
 
@@ -2819,7 +2918,8 @@ def _list_speakers_main(argv: list[str]) -> int:
         return 0
     for p in profiles:
         flag = " (self)" if p["is_self"] else ""
-        print(f"  {p['name']}{flag}: {p['samples']} sample(s), threshold {p['threshold']}")
+        person = f", linked to {p['person']}" if p.get("person") else ""
+        print(f"  {p['name']}{flag}: {p['samples']} sample(s), {_threshold_words(p['threshold'])}{person}")
     return 0
 
 
@@ -3208,6 +3308,10 @@ def _collections_main(argv: list[str]) -> int:
                 result = admission.rollback_route(Path(args.vault))
             print(json.dumps(result, sort_keys=True))
         elif args.command == "migrate":
+            if not args.dry_run:
+                from .vault_store import default_migration
+
+                default_migration.require_own_settings(Path(args.vault).resolve())
             with library_scope():
                 result = admission.migrate_route(
                     Path(args.vault), step="dry-run" if args.dry_run else "prepare" if args.prepare else "apply")
@@ -3263,7 +3367,8 @@ def _collections_main(argv: list[str]) -> int:
             print(json.dumps(result, sort_keys=True))
     except (CollectionError, CollectionStoreError, OpError, OSError, writer_lease.LeaseSettingsRefused) as error:
         code, message = getattr(error, "code", type(error).__name__), str(error)
-        print(message if message.startswith(f"{code}:") else f"{code}: {message}", file=sys.stderr)
+        remedy = f" {error.remediation}" if code == "VAULT_STORE_SETTINGS_OF_ANOTHER_VAULT" else ""
+        print((message if message.startswith(f"{code}:") else f"{code}: {message}") + remedy, file=sys.stderr)
         return 1
     return 0
 
@@ -3273,8 +3378,8 @@ def _store_mode_main(argv: list[str]) -> int:
         prog="evermatter store-mode",
         description=(
             "Owner operations that move this vault's pages, lexical rows and graph rows into the "
-            "collection store and back. File mode is the default. The explicit migrate command "
-            "enables store mode without rewriting vault files. "
+            "collection store and back. A managed upgrade on Linux moves a vault by itself when its "
+            "conditions hold; the migrate command moves it by hand. Neither rewrites vault files. "
             "`relayout --plan` reads the vault and writes nothing."
         ),
     )
@@ -3391,6 +3496,7 @@ def _store_mode_main(argv: list[str]) -> int:
     from .collection_store.connection import CollectionStoreError
     from .governance.principal import library_scope
     from .held_fs import HeldFsError
+    from .vault_store import default_migration
     from .vault_store import migrate as store_migrate
     from .vault_store import mode as store_mode
     from .vault_store import release as store_release
@@ -3403,7 +3509,7 @@ def _store_mode_main(argv: list[str]) -> int:
                 result = store_mode.status(root)
             elif args.command == "migrate":
                 result = (
-                    store_migrate.apply_route(root, why=args.why, aliases_from=args.aliases_from)
+                    default_migration.migrate_for_owner(root, why=args.why, aliases_from=args.aliases_from)
                     if applying else store_migrate.dry_run(root)
                 )
             elif args.command == "release":
@@ -3444,6 +3550,16 @@ def _store_mode_main(argv: list[str]) -> int:
     ) as error:
         code, message = getattr(error, "code", type(error).__name__), str(error)
         print(message if message.startswith(f"{code}:") else f"{code}: {message}", file=sys.stderr)
+        if args.command == "migrate" and applying:
+            try:
+                held = default_migration.in_store(root)
+            except Exception:  # noqa: BLE001 - the move's own error still leads when its outcome is unreadable
+                pass
+            else:
+                count = held["collections"]
+                if not held["pages"] and count:
+                    subject = "1 collection is" if count == 1 else f"{count} collections are"
+                    print(f"{subject} already in the store. The pages are still in files.", file=sys.stderr)
         # An OpError carries what the owner changes next; a refusal without it leaves a dead end.
         remediation = getattr(error, "remediation", None)
         if remediation:
@@ -3451,7 +3567,11 @@ def _store_mode_main(argv: list[str]) -> int:
         details = getattr(error, "details", None)
         if details:
             print(json.dumps(details, sort_keys=True, default=str), file=sys.stderr)
+        if args.command == "migrate" and (notice := default_migration.unfinished_collections_notice(root)):
+            print(notice, file=sys.stderr)
         return 1
+    if args.command == "migrate" and not applying and (notice := default_migration.unfinished_collections_notice(root)):
+        print(notice, file=sys.stderr)
     return 0
 
 
@@ -4181,7 +4301,7 @@ def _cell_init_main(argv: list[str]) -> int:
 
     import logging
 
-    from . import cell_init, cloud_cell, log_events, privacy_log
+    from . import cell_init, cell_store, cloud_cell, log_events, privacy_log
     from .vault_store import cli_fence
 
     # The same content redaction the server installs (design D3 "Output"): a
@@ -4207,17 +4327,21 @@ def _cell_init_main(argv: list[str]) -> int:
         # Design D5: cellctl puts this key in the cell's Secret once the cell
         # has a recorded backup; the init container reads it optionally.
         backed_up = os.environ.get("EVERMATTER_CLOUD_CELL_BACKED_UP") == "true"
-        result = cell_init.run_cell_init(vault, host_root=host_root, backed_up=backed_up)
+        # cellctl sets this on the init container of a volume that has never served.
+        create = host_root is not None and os.environ.get(cell_store.CREATE_ENV) == "1"
+        result = cell_init.run_cell_init(vault, host_root=host_root, backed_up=backed_up, create_in_store=create)
         store = None
         if host_root is not None:
-            from . import cell_store
-
             # The upgrade hold's key, once per restore point id; every refusal keeps the mode with a named code.
-            store = cell_store.run_in_cell(vault, host_root=host_root, key=os.environ.get(cell_store.KEY_ENV))
+            store = cell_store.run_in_cell(
+                vault, host_root=host_root, key=os.environ.get(cell_store.KEY_ENV), backed_up=backed_up)
     except cell_init.CellInitError as error:
         if error.code == cell_init.EMPTY_VOLUME_REFUSED:
             cell_init.report_refusal(error.code)
         _cell_init_failure_line(error.code, error.step)
+        return 1
+    except cell_store.CreationRefused as refused:
+        _cell_init_failure_line(refused.code, "vault_store")
         return 1
     except cli_fence.StoreFenceRefusal as refused:
         _cell_init_failure_line(refused.code, "vault_store")
@@ -4266,7 +4390,7 @@ def _init_main(argv: list[str]) -> int:
     from .collection_store import admission
     from .collection_store.connection import CollectionStoreError
     from .governance.principal import library_scope
-    from .vault_store import cli_fence
+    from .vault_store import cli_fence, default_migration
 
     vault = Path(args.vault or os.environ.get("EVERMATTER_VAULT_PATH") or ".").resolve()
     cli_fence.require("init", vault)
@@ -4275,6 +4399,8 @@ def _init_main(argv: list[str]) -> int:
             report = init_module.init_vault(vault, force=args.force, vault_layout=args.layout)
     except FileExistsError as e:
         print(f"evermatter init: {e}", file=sys.stderr)
+        if notice := default_migration.unfinished_collections_notice(vault):
+            print(notice, file=sys.stderr)
         return 1
     except OpError as error:
         print(f"evermatter init: {error.message}\n{error.remediation}", file=sys.stderr)
@@ -4293,6 +4419,16 @@ def _init_main(argv: list[str]) -> int:
             print("  Originals are stored once, however many filings share their bytes.")
         else:
             print(f"  {storage['action']}")
+    unfinished = default_migration.unfinished_collections_notice(vault)
+    reason = report.get("store_mode_reason")
+    if reason is not None and unfinished:
+        print(f"  The pages are still in files. The move reported: {reason}")
+    elif reason is not None:
+        print("  This vault is in "
+              + ("store mode and ready to use. The move reported: " if report["store_mode"]
+                 else "file mode and ready to use. It is not in store mode because: ") + reason)
+    if unfinished:
+        print(f"  {unfinished}")
     print("Next:")
     print("  1. Point Claude Code at this vault (see QUICKSTART.md).")
     print(
@@ -4787,6 +4923,101 @@ def _faces_main(argv: list[str]) -> int:
     return _core_op_main(["manage_faces", "--action", head, *rest])
 
 
+def _voice_prints_main(argv: list[str]) -> int:
+    """`evermatter voice-prints on|off|answer ...`: `on` and `off` here; `answer` through the registry command `manage_voice_prints`."""
+    # nosemgrep: ep-word-set -- the help flags this CLI's parsers register.
+    if not argv or argv[0] in {"-h", "--help"}:
+        print(
+            "usage: evermatter voice-prints {on,off,answer} ...\n\n"
+            "Recurring unknown voices. `on` shows what it stores and asks you to type the confirmation; `off`\n"
+            "stops new prints and deletes every stored print; `answer` takes --voice and --answer\n"
+            "(not_now, ignore or forget). Name a recurring voice with `evermatter enroll-speaker --voice`."
+        )
+        return 0 if argv else 2
+    head, rest = argv[0], argv[1:]
+    if head == "on":
+        return _voice_prints_on_main(rest)
+    if head == "off":
+        return _voice_prints_off_main(rest)
+    return _core_op_main(["manage_voice_prints", "--action", head, *_bind_alias_vault(rest)])
+
+
+def _voice_prints_vault(argv: list[str], prog: str, description: str) -> Path:
+    from .vault import resolve_vault
+
+    parser = argparse.ArgumentParser(prog=prog, description=description)
+    parser.add_argument("--vault", default=None, help="vault root (default: $EVERMATTER_VAULT_PATH)")
+    args = parser.parse_args(argv)
+    return Path(args.vault).expanduser().resolve() if args.vault else resolve_vault()
+
+
+def _voice_prints_on_main(argv: list[str]) -> int:
+    from . import voice_prints
+
+    root = _voice_prints_vault(
+        argv, "evermatter voice-prints on",
+        "Keep a voiceprint of each unnamed voice in your recordings, so a voice heard again can be named once. "
+        "Shows what it stores and asks you to type the confirmation.",
+    )
+    refusal = voice_prints.deployment_refusal()
+    if refusal is not None:
+        print(f"Error [VOICE_PRINTS_UNAVAILABLE]: voice prints stay off: {refusal}.", file=sys.stderr)
+        return 1
+    if voice_prints.consent_at(root) is not None:
+        print("Voice prints are already on.")
+        return 0
+    print(voice_prints.DISCLOSURE)
+    # No flag takes the confirmation: a one-line shell call by an agent would then turn prints on.
+    if not sys.stdin.isatty():
+        print(
+            "Error [CONFIRMATION_REQUIRED]: voice prints stay off, because no terminal can take the confirmation. "
+            f"The owner runs `{voice_prints.TURN_ON_COMMAND}` in a terminal and types the confirmation.",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        typed = input(f'\nType "{voice_prints.CONFIRMATION}" to turn voice prints on: ')
+    except EOFError:
+        typed = ""
+    if typed.strip() != voice_prints.CONFIRMATION:
+        print("Voice prints stay off: the confirmation did not match.", file=sys.stderr)
+        return 1
+    try:
+        storing = voice_prints.turn_on(root)
+    except PermissionError as error:
+        print(f"Error [VOICE_PRINTS_UNAVAILABLE]: voice prints stay off: {error}.", file=sys.stderr)
+        return 1
+    if storing:
+        print("Voice prints are on. Recordings processed from now on keep a print of each unnamed voice.")
+    else:
+        print(
+            "Voice prints are on, but recurring voices wait for calibrated values: the speaker policy has no "
+            "print join values yet, so no print is stored until a release adds them."
+        )
+    return 0
+
+
+def _voice_prints_off_main(argv: list[str]) -> int:
+    from . import voice_prints
+
+    root = _voice_prints_vault(
+        argv, "evermatter voice-prints off", "Stop new voice prints and delete every stored print and voice.",
+    )
+    deleted = voice_prints.turn_off(root)
+    if deleted["prints"] is None:
+        print("Voice prints are off. The store could not be read, so its files were deleted without a count.")
+    else:
+        print(f"Voice prints are off. Deleted {deleted['prints']} print(s) of {deleted['voices']} voice(s).")
+    if deleted["remaining"]:
+        print(
+            "Error [VOICE_PRINTS_LEFT]: these files in the state directory could not be deleted: "
+            f"{', '.join(deleted['remaining'])}. Delete them by hand.",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
 def _pack_main(argv: list[str]) -> int:
     """`evermatter pack list|preview|install|upgrade|disable|enable|export ...`: an alias over the registry command `manage_packs`."""
     # nosemgrep: ep-word-set -- the help flags this CLI's parsers register.
@@ -4813,7 +5044,7 @@ def _pack_main(argv: list[str]) -> int:
 
 
 def _faces_on_main(argv: list[str]) -> int:
-    from . import face_operations, face_scan, face_search, face_store
+    from . import face_operations, face_scan, face_store
     from .cli_ops import OpError
     from .vault import resolve_vault
 
@@ -4830,8 +5061,7 @@ def _faces_on_main(argv: list[str]) -> int:
     root = Path(args.vault).expanduser().resolve() if args.vault else resolve_vault()
     refusal = face_store.deployment_refusal()
     if refusal is not None:
-        error = face_search.faces_unavailable(refusal)
-        print(f"Error [{error.code}]: {error.message} {error.remediation}", file=sys.stderr)
+        print(f"Error [FACES_UNAVAILABLE]: Faces cannot be turned on here ({refusal}).", file=sys.stderr)
         return 1
     if face_store.enabled(root):
         print("Faces are already on.")
@@ -5678,8 +5908,13 @@ def _simple_maintain_main(argv: list[str]) -> int:
                 arm_connector_boundary=args.arm_connector_boundary,
             )
         except (OSError, RuntimeError, ValueError) as error:
+            refusal = {}
+            if args.migrate_store_default:
+                from .vault_store import default_migration
+
+                refusal = {"message": default_migration.journal_refusal(error), "journal_safe": True}
             if args.json:
-                print(json.dumps({"success": False, "error": {"message": str(error)}}))
+                print(json.dumps({"success": False, "error": {"message": str(error), **refusal}}))
             else:
                 print(f"Error: {error}", file=sys.stderr)
             return 1
@@ -5694,10 +5929,13 @@ def _simple_maintain_main(argv: list[str]) -> int:
                         _offline_vault_root(args.vault), why="managed upgrade to store mode"
                     )
             except Exception as error:  # noqa: BLE001 - the handoff needs the refusal's stable text
+                # The service's journal gets no page name; the owner's own terminal gets the whole refusal and its remedy.
                 if args.json:
-                    print(json.dumps({"success": False, "error": {"message": str(error)}}))
+                    reason = default_migration.journal_refusal(error)
+                    print(json.dumps({"success": False, "error": {"message": reason, "journal_safe": True}}))
                 else:
-                    print(f"Error: {error}", file=sys.stderr)
+                    remedy = getattr(error, "remediation", None)
+                    print("Error:", *filter(None, (str(error) or type(error).__name__, remedy)), file=sys.stderr)
                 return 1
         collections, unsafe = None, False
         if args.migrate_collections:
@@ -5763,7 +6001,7 @@ def _simple_maintain_main(argv: list[str]) -> int:
 # flags, their REQUIRED params stay flags and everything else is reachable via a
 # repeatable `--field key=value`, so the CLI stays clean.
 _FIELD_ESCAPE = frozenset({"remember", "replace_memory"})
-_FIELD_ESCAPE_VISIBLE_PARAMS = frozenset({"slug", "response_detail"})
+_FIELD_ESCAPE_VISIBLE_PARAMS = frozenset({"slug", "response_detail", "title", "content", "by"})
 _LEGACY_EDIT_BOOL_FIELDS = frozenset({"replace_all", "overwrite", "allow_curated", "validate_only"})
 
 
@@ -5945,6 +6183,10 @@ def _normalize_cli_edit(cmd, raw: dict, cli_ops) -> dict:  # noqa: ANN001
 _TERMINAL_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
+#: Those of them that JSON may hold as they are. A terminal obeys them there too.
+_JSON_CONTROL = re.compile(r"[\x7f-\x9f]")
+
+
 class _PlainStream:
     """A text stream that writes a space for each control character."""
 
@@ -5952,7 +6194,10 @@ class _PlainStream:
         self._stream = stream
 
     def write(self, text: str) -> int:
-        return self._stream.write(_TERMINAL_CONTROL.sub(" ", text))
+        return self._stream.write(self._shown(text))
+
+    def _shown(self, text: str) -> str:
+        return _TERMINAL_CONTROL.sub(" ", text)
 
     def writelines(self, lines: Iterable[str]) -> None:
         for line in lines:
@@ -5960,6 +6205,17 @@ class _PlainStream:
 
     def __getattr__(self, name: str):
         return getattr(self._stream, name)
+
+
+class _JsonStream(_PlainStream):
+    """A text stream that writes a control character of JSON as its escape, so that a reader gets the same value."""
+
+    def _shown(self, text: str) -> str:
+        return _JSON_CONTROL.sub(lambda found: f"\\u{ord(found[0]):04x}", text)
+
+
+def _json_output() -> contextlib.AbstractContextManager[object]:
+    return contextlib.redirect_stdout(_JsonStream(sys.stdout))
 
 
 @contextlib.contextmanager
@@ -5976,10 +6232,15 @@ def _plain_output(*, as_written: tuple[str, ...] = ()) -> Iterator[None]:
         yield
 
 
-def _plain_command(name: str, argv: list[str]) -> contextlib.AbstractContextManager[None]:
-    """`_plain_output` for a whole command, but for its JSON and for the streams that `_AS_WRITTEN` names."""
+@contextlib.contextmanager
+def _plain_command(name: str, argv: list[str]) -> Iterator[None]:
+    """`_plain_output` for a whole command, but `_json_output` for its JSON, and neither for the streams that
+    `_AS_WRITTEN` names."""
     as_written = _AS_WRITTEN.get(name, ())
-    return _plain_output(as_written=(*as_written, "stdout") if "--json" in argv else as_written)
+    as_json = name in _ONLY_JSON or "--json" in argv
+    with _plain_output(as_written=(*as_written, "stdout") if as_json else as_written):
+        with _json_output() if as_json and "stdout" not in as_written else contextlib.nullcontext():
+            yield
 
 
 def _print_adopt_human(result: dict) -> None:
@@ -6641,6 +6902,7 @@ _COMMANDS: dict[str, Callable[[list[str]], int]] = {
     "mode": _mode_main,
     "move-state": _move_state_main,
     "dreamer": _dreamer_main,
+    "save-core": _save_core_main,
     "prominence": _prominence_main,
     "backfill-media": _backfill_media_main,
     "index": _index_main,
@@ -6674,6 +6936,7 @@ _COMMANDS: dict[str, Callable[[list[str]], int]] = {
     # `evermatter activate_context` keeps working.
     "activate": _activate_main,
     "faces": _faces_main,
+    "voice-prints": _voice_prints_main,
     "pack": _pack_main,
 }
 
@@ -6701,14 +6964,15 @@ _WITHOUT_CLI_LOG: frozenset[str] = frozenset(
     }
 )
 #: The streams that a table entry writes to a program or moves the cursor on, so `_plain_output` leaves them alone:
-#: JSON that needs no `--json`, the progress bars of a download, and a screen. A stream of bytes has no text to change.
+#: the progress bars of a download, and a screen. A stream of bytes has no text to change.
 # nosemgrep: ep-word-set -- This CLI's own parser registers these subcommand names.
 _AS_WRITTEN: dict[str, tuple[str, ...]] = {
-    "attach": ("stdout",),
-    "intake": ("stdout",),
     "warm": ("stderr",),
     "tui": ("stdout", "stderr"),
 }
+#: The table entries whose stdout is JSON without a `--json`.
+# nosemgrep: ep-word-set -- This CLI's own parser registers these subcommand names.
+_ONLY_JSON: frozenset[str] = frozenset({"attach", "intake"})
 # Subcommands `_dispatch_main` routes explicitly, before falling through to `_serve_main`: all of `_COMMANDS`
 # but those. `_is_cli_only_invocation` reads it at call time.
 _CLI_ONLY_SUBCOMMANDS: frozenset[str] = frozenset(_COMMANDS) - _WITHOUT_CLI_LOG

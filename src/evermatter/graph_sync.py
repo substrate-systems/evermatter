@@ -15,13 +15,13 @@ import secrets
 import sqlite3
 import threading
 import time
-import unicodedata
 from collections.abc import Callable, Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO
 
+from . import unicode_forms
 from .kbdir import managed_split
 
 if TYPE_CHECKING:
@@ -79,7 +79,6 @@ _MUTATION_ID = re.compile(r"^[0-9a-f]{24}$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 _RECEIPT_TAG = re.compile(r"^[0-9a-f]{16}$")
-_WINDOWS_DRIVE_PREFIX = re.compile(r"^[A-Za-z]:")
 _WINDOWS_RESERVED_NAMES = frozenset(
     {
         "con",
@@ -146,7 +145,7 @@ MAX_GRAPH_REBUILD_ATTEMPTS = 4
 _SETTLED_JOIN_TIMEOUT_SECONDS = 0.0
 
 #: `reconcile` is an internal registry name, not something a caller can run.
-#: The MCP surface is `maintain_memory(mode="reconcile")` and the CLI dispatches
+#: The grouped surface writes `maintain_memory(mode="reconcile")` and the CLI dispatches
 #: on the public product names (`evermatter maintain --reconcile`); "run reconcile"
 #: matched neither, so a user following the remediation got a usage error from
 #: the server argument parser — the same defect as the doctor strings in #479.
@@ -164,6 +163,28 @@ _LINEAGE_UNAVAILABLE_REMEDIATION = (
     'Run maintain_memory(mode="reconcile", dry_run=false, rebuild_graph=true) '
     "to recover the derived graph; a remote client adds the preview's plan_id and a why."
 )
+#: The calls that the texts above name, as the grouped surface writes them.
+_RECONCILE_ARGUMENTS: dict[str, dict[str, Any]] = {
+    'maintain_memory(mode="reconcile")': {"mode": "reconcile"},
+    'maintain_memory(mode="reconcile", dry_run=false, rebuild_graph=true)': {
+        "mode": "reconcile", "dry_run": False, "rebuild_graph": True},
+}
+
+
+def spelled_remedy(text: str) -> str:
+    """`text` with its reconcile call written the way the surface serving this call spells it.
+
+    A rebuild fails on a thread that serves no caller, and its text is kept with the write, so the call is spelled
+    where the reply goes out and not where the text is made.
+    """
+    from . import capabilities
+
+    for authored, arguments in _RECONCILE_ARGUMENTS.items():
+        if authored in text:
+            text = text.replace(authored, capabilities.active_call_text("maintain_memory", arguments))
+    return text
+
+
 _COORDINATORS: dict[str, GraphRebuildCoordinator] = {}
 _COORDINATORS_LOCK = threading.Lock()
 _LIVE_TEMPORARIES: set[Path] = set()
@@ -227,26 +248,48 @@ def _reject_duplicate_json_keys(pairs: list[tuple[str, object]]) -> dict[str, ob
     return value
 
 
-def _is_canonical_relative_path(value: object) -> bool:
-    if not isinstance(value, str) or not value or "\\" in value or "\x00" in value:
-        return False
-    if unicodedata.normalize("NFC", value) != value:
-        return False
-    if value.startswith("/") or value.endswith("/") or _WINDOWS_DRIVE_PREFIX.match(value):
-        return False
+@dataclass(frozen=True, slots=True)
+class PathFault:
+    """The first part of a relative path that a portable path cannot hold, and the character at fault, if one is."""
+
+    part: str
+    reason: str
+    character: str | None = None
+
+    def sentence(self) -> str:
+        """The part, the character and the reason, for a person; a control character shows as its escape."""
+        # A name can be longer than a bounded diagnostic, so a long one shows its start.
+        shown = self.part if len(self.part) <= 40 else self.part[:40] + "..."
+        at = f" (character {self.character!r})" if self.character else ""
+        return f"in {shown!r}{at}, {self.reason}"
+
+
+def relative_path_fault(value: str) -> PathFault | None:
+    """What keeps ``value`` from being a canonical portable relative path, or None when nothing does."""
+    if not value:
+        return PathFault(value, "the path is empty")
     for part in value.split("/"):
-        if (
-            part in {"", ".", ".."}
-            or part.endswith((".", " "))
-            or any(character in '<>:"|?*\x00' or ord(character) < 32 for character in part)
-        ):
-            return False
+        if part in {"", ".", ".."}:
+            return PathFault(part, "a path part cannot be empty, '.' or '..'")
+        for character in part:
+            if character in '<>:"|?*\\' or ord(character) < 32:
+                return PathFault(part, "a file or folder name cannot hold this character", character)
+        if part.endswith((".", " ")):
+            return PathFault(part, "a file or folder name cannot end with this character", part[-1])
         # Windows strips spaces/dots from the basename before resolving a
         # device name; make the portable parser reject that alias too.
         stem = part.split(".", 1)[0].rstrip(" .").casefold()
         if stem in _WINDOWS_RESERVED_NAMES:
-            return False
-    return True
+            return PathFault(part, "Windows reserves this name")
+        composed = unicode_forms.normalize("NFC", part)
+        if composed != part:
+            changed = next((a for a, b in zip(part, composed, strict=False) if a != b), part[len(composed):][:1])
+            return PathFault(part, "the name must be in composed Unicode form (NFC)", changed)
+    return None
+
+
+def _is_canonical_relative_path(value: object) -> bool:
+    return isinstance(value, str) and relative_path_fault(value) is None
 
 
 def _is_digest(value: object) -> bool:
@@ -1263,6 +1306,24 @@ def acknowledged_generation(vault_root: Path) -> int:
 
 def acknowledged_checkpoint(vault_root: Path) -> GraphBuildOutcome | None:
     return acknowledgement_state(vault_root)[1]
+
+
+def first_build_unconfirmed(vault_root: Path) -> bool:
+    """Whether the graph is still one that a drain built before any save asked for it.
+
+    A page that arrived since then without a file event is in no receipt, and the graph reads as available. So a
+    save, and the repair of its pages, takes such a graph for none: the save asks for a whole build, as it does
+    where no graph exists. Both facts are durable: the full-rebuild marker was raised, and the graph acknowledges
+    no save. The whole build that ends this may run in any process. A server that drains and follows file events
+    knows each page that arrives, so there the graph counts at once.
+    """
+    from . import deferred_index, find_corpus, graph_drain
+
+    return (
+        acknowledgement_state(vault_root)[0] == "absent"
+        and deferred_index.graph_full_rebuild_ever_raised(vault_root)
+        and not (graph_drain.running() and find_corpus.file_events_serve(vault_root, "kb"))
+    )
 
 
 def _is_sqlite_contention(error: BaseException) -> bool:
@@ -2995,7 +3056,8 @@ class GraphRebuildCoordinator:
         With a sidecar, the drain finds a stopped rebuild through its barrier or its
         availability check. Without one, it defers incremental repair, so nothing
         would build the graph until an unrelated write. The marker states the debt
-        and the drain's full convergence owns the retry.
+        and the drain's full convergence owns the retry. A first build that no save
+        has confirmed counts as no sidecar here too (`first_build_unconfirmed`).
 
         The drain raises the same marker for the same debt (`graph_drain._sidecar_missing_debt`).
         Both stay: this one raises it at once, and the drain covers a first build that was
@@ -3013,7 +3075,7 @@ class GraphRebuildCoordinator:
             assert self._required is not None
             generation = int(self._required.generation)
         try:
-            if sidecar_path(self.vault_root).exists():
+            if sidecar_path(self.vault_root).exists() and not first_build_unconfirmed(self.vault_root):
                 return
             deferred_index.mark_graph_full_rebuild(self.vault_root, generation=generation)
         except Exception:  # noqa: BLE001 - the stop must still reach waiters; a later write or reconcile recovers

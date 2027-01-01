@@ -87,7 +87,7 @@ class PacksScreen(EvermatterScreen):
         self.query_one("#packs-recovery", RecoveryPanel).hide()
         self.run_backend(
             lambda: backend.packs_state(cursor), lambda state: self._on_state(state, cursor),
-            lambda error: self.app.notify(error.message, severity="error"), group="packs",
+            lambda error: self.app.notify(error.message, severity="error", markup=False), group="packs",
         )
 
     def _on_state(self, state: dict, cursor: str | None) -> None:

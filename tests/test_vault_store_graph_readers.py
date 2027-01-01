@@ -1378,20 +1378,31 @@ def traced_sql(vault):  # noqa: F811
 
 
 @pytest.mark.timeout(500)
-def test_relation_participants_of_a_restricted_store_caller_read_the_released_edges(vault):  # noqa: F811
-    """The relation filter's candidate edges are cut in the statement: the withheld page that supports
-    the claim is no participant, and the read took its rows from the released edges."""
+def test_relation_participants_of_a_restricted_store_caller_read_the_released_edges(vault, monkeypatch):  # noqa: F811
+    """The relation filter's candidate edges are cut where they are read: the withheld page that supports
+    the claim is no participant, and its edge is gone before any candidate is made of it."""
     write_pages(vault)
     restrict_external(vault, 'tags: ["secret"]')
     build_indexes(vault)
     assert migrate_apply(vault) == 0
+
+    read_edges, real = [], epistemic_graph._stored_candidates
+
+    def candidates(rows, **keywords):
+        read_edges.extend(rows)
+        return real(rows, **keywords)
+
+    monkeypatch.setattr(epistemic_graph, "_stored_candidates", candidates)
 
     with traced_sql(vault) as calls:
         hits = find.find(vault, query="", relation_of=CLAIM, mode="keyword", graph=False)
 
     assert EVIDENCE in {hit.path for hit in hits}
     assert SECRET not in {hit.path for hit in hits}
-    assert any("FROM released_edges" in sql for sql in calls)
+    ends = {path for row in read_edges for path in row[:2]}
+    assert EVIDENCE in ends and SECRET not in ends
+    # The request's page cut decides the edges of a hub (`Released.edges_by_page`).
+    assert any("cut_author" in sql for sql in calls)
 
 
 @pytest.mark.timeout(500)
@@ -1511,7 +1522,7 @@ def test_each_released_graph_statement_finds_its_rows_through_an_index(vault):  
         commands.op_list_inbound_links(vault, target=ENTITY, limit=1)
         statements = sorted({
             sql for sql in calls
-            if sql.lstrip().upper().startswith(("SELECT", "WITH")) and "FROM released_" in sql
+            if sql.lstrip().upper().startswith(("SELECT", "WITH")) and ("FROM released_" in sql or "cut_author" in sql)
         })
         # A trusted view's name is random for each connection, so the plan is read on the one that ran the
         # statements: the request's snapshot, which `governed_reads` joins and binds as the readers did.
@@ -4182,3 +4193,307 @@ def test_dimension_membership_follows_both_stored_unit_endpoints_across_a_warm_e
     for search_mode in ("keyword", "hybrid", "vector"):
         assert query(search_mode, selected) == {(path, "point") for path in paths}
         assert query(search_mode, {"$not": selected}) == {(path, "noise") for path in paths}
+
+
+def test_graph_context_serves_current_stored_links_from_both_ends(served, writer, tmp_path, monkeypatch):  # noqa: F811
+    from test_vault_store_relationships import (
+        SIGNAL,
+        _claim_with_stored_links,
+        reply_bytes,
+        rows,
+        store_without_extra_pages,
+        stored_body,
+    )
+
+    from evermatter.vault_store import relationships
+
+    restrict_external(served, 'tags: ["secret"]')
+    _claim_with_stored_links(served, writer, 2)
+    visible = [f"Knowledge Base/Notes/Observations/Pier {index:02d}.md" for index in range(2)]
+    withheld = "Knowledge Base/Notes/Observations/Pier 02.md"
+    text = stored_body(served, SIGNAL).replace(
+        b"- category: rule", f"- category: rule\n- relations: contradicts: [[{visible[0]}]]".encode(),
+    )
+    write.commit(writer, put(SIGNAL, text))
+    control = store_without_extra_pages(served, tmp_path / "without-file")
+    [(unit_id,)] = rows(served, "SELECT id FROM store_unit_ids WHERE parent_path=? AND anchor=?", SIGNAL, "lamp")
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record a separate pier.",
+        puts=(write.PagePut(withheld, b"---\ntags: [secret]\n---\n\n# Pier\n"),),
+        relationship_change=relationships.Change(
+            actor="owner",
+            added=(relationships.Relationship("pier-link", unit_id, "supports", target_page_path=withheld),),
+        ),
+    ))
+
+    def links(reply):
+        return [
+            edge["metadata"]["bound_target_path"] for edge in reply["edges"]
+            if edge["source_path"] == SIGNAL and edge.get("metadata", {}).get("stored_relationship")
+        ]
+
+    with library_scope():
+        outgoing = commands.op_graph_context(served, path=SIGNAL)
+        assert sorted(links(outgoing)) == [*visible, withheld]
+        assert any(edge["relation_type"] == "contradicts" for edge in outgoing["edges"])
+        for path in (*visible, withheld):
+            assert links(commands.op_graph_context(served, path=path)) == [path]
+    with request_scope(EXTERNAL):
+        reply = commands.op_graph_context(served, path=SIGNAL)
+        assert sorted(links(reply)) == visible
+        assert reply_bytes(reply) == reply_bytes(commands.op_graph_context(control, path=SIGNAL))
+
+    with monkeypatch.context() as parked:
+        parked.setattr(derivation, "committed", lambda *_args, **_kwargs: None)
+        write.commit(writer, put(SIGNAL, text.replace(b"Light the lamp", b"Check the lamp")))
+    with library_scope():
+        stale = commands.op_graph_context(served, path=visible[0])
+    assert not links(stale)
+    assert not any(edge["source_path"] == SIGNAL and edge["relation_type"] == "contradicts" for edge in stale["edges"])
+
+
+def test_a_stored_link_shows_in_the_graph_only_between_fully_released_pages(served, writer, tmp_path):  # noqa: F811
+    """Catches a graph that shows a stored link of a line on a page that its reader may read an excerpt of only, which
+    the page read keeps back."""
+    from test_vault_store_relationships import (
+        SIGNAL,
+        _claim_with_stored_links,
+        reply_bytes,
+        rows,
+        store_without_extra_pages,
+    )
+
+    from evermatter.vault_store import relationships
+
+    restrict_external(served, 'tags: ["secret"]')
+    rule = policy_module.governance_root(served) / "rules" / "secret-external.yaml"
+    rule.write_text(rule.read_text().replace("ceiling: 0", f"ceiling: {egress.LEVEL_EXCERPT}"))
+    _claim_with_stored_links(served, writer, 1)
+    pier = "Knowledge Base/Notes/Observations/Pier 00.md"
+    excerpt = "Knowledge Base/Notes/Observations/Bounded chart.md"
+    write.commit(writer, put(
+        excerpt, b"---\ntype: insight\ntags: [secret]\n---\n\n# Chart\n\n- [rule] Use the chart. ^chart\n- [rule] Fold it. ^fold\n",
+    ))
+    control = store_without_extra_pages(served, tmp_path / "without-links")
+    [(lamp,)] = rows(served, "SELECT id FROM store_unit_ids WHERE parent_path=? AND anchor=?", SIGNAL, "lamp")
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Link the chart.", relationship_change=relationships.Change(
+            actor="owner",
+            identities=(
+                relationships.UnitIdentity("chart", excerpt, "chart"), relationships.UnitIdentity("fold", excerpt, "fold"),
+            ),
+            added=(
+                relationships.Relationship("to-the-line", lamp, "supports", "chart"),
+                relationships.Relationship("from-the-line", "fold", "supports", target_page_path=pier),
+            ),
+        ),
+    ))
+
+    def stored_links(reply):
+        return {edge["metadata"]["stored_relationship"] for edge in reply["edges"]
+                if (edge.get("metadata") or {}).get("stored_relationship")}
+
+    with library_scope():
+        assert {"to-the-line", "from-the-line"} <= (
+            stored_links(commands.op_graph_context(served, path=SIGNAL))
+            | stored_links(commands.op_graph_context(served, path=pier))
+        )
+    with request_scope(EXTERNAL):
+        assert egress.release_level_for(served, excerpt, record=False) == egress.LEVEL_EXCERPT
+        assert "stored_links" not in commands.op_read_memory(served, path=excerpt)
+        for options in ({}, {"max_edges": 1}):
+            for path in (SIGNAL, pier, excerpt):
+                assert reply_bytes(commands.op_graph_context(served, path=path, **options)) == reply_bytes(
+                    commands.op_graph_context(control, path=path, **options)), (path, options)
+
+
+def test_links_from_an_excerpt_take_no_place_in_a_topic_brief(served, writer, tmp_path, monkeypatch):  # noqa: F811
+    """Catches a brief that says it was cut because of links that its reader may not see."""
+    from test_vault_store_relationships import (
+        SIGNAL,
+        _claim_with_stored_links,
+        reply_bytes,
+        rows,
+        store_without_extra_pages,
+    )
+
+    from evermatter import topic_brief
+    from evermatter.vault_store import relationships
+
+    monkeypatch.setattr(topic_brief, "STEP_ROWS", 40)
+    monkeypatch.setattr(topic_brief, "PAGE_ROWS_FLOOR", 10)
+    restrict_external(served, 'tags: ["secret"]')
+    rule = policy_module.governance_root(served) / "rules" / "secret-external.yaml"
+    rule.write_text(rule.read_text().replace("ceiling: 0", f"ceiling: {egress.LEVEL_EXCERPT}"))
+    _claim_with_stored_links(served, writer, 1)
+    excerpt, count = "Knowledge Base/Notes/Observations/Bounded chart.md", 60
+    lines = "".join(f"- [rule] Sounding {at}. ^m{at}\n" for at in range(count))
+    write.commit(writer, put(excerpt, f"---\ntype: insight\ntags: [secret]\n---\n\n# Chart\n\n{lines}".encode()))
+    control = store_without_extra_pages(served, tmp_path / "without-links")
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Link the soundings.", relationship_change=relationships.Change(
+            actor="owner",
+            identities=tuple(relationships.UnitIdentity(f"m-{at:02}", excerpt, f"m{at}") for at in range(count)),
+            added=tuple(
+                relationships.Relationship(f"aa-{at:02}", f"m-{at:02}", "supports", target_page_path=SIGNAL)
+                for at in range(count)
+            ),
+        ),
+    ))
+    assert not rows(served, "SELECT path FROM store_derivation_queue")
+
+    with library_scope():
+        assert commands.op_read_memory(served, path=SIGNAL, brief=True)["missing"]
+    with request_scope(EXTERNAL):
+        reply = commands.op_read_memory(served, path=SIGNAL, brief=True)
+        bare = commands.op_read_memory(control, path=SIGNAL, brief=True)
+    assert reply["missing"] == bare["missing"]
+    assert reply_bytes(reply["items"]) == reply_bytes(bare["items"])
+
+
+def test_an_edited_target_page_takes_its_stored_link_out_of_the_graph_at_once(served, writer, monkeypatch):  # noqa: F811
+    """Catches an edge to a line that the target page no longer has, while that page still waits for its derivation."""
+    from test_vault_store_relationships import SIGNAL, _claim_with_stored_links, rows, stored_body
+
+    from evermatter.vault_store import relationships
+
+    _claim_with_stored_links(served, writer, 1)
+    pier = "Knowledge Base/Notes/Observations/Pier 00.md"
+    chart = "Knowledge Base/Notes/Observations/Chart.md"
+    [(lamp,)] = rows(served, "SELECT id FROM store_unit_ids WHERE parent_path=? AND anchor=?", SIGNAL, "lamp")
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record a chart.",
+        puts=(write.PagePut(
+            chart, b"---\ntype: insight\nexomem_id: 5b0c8d3e-6d0a-4a52-9f0e-2f1c7a94d011\n---\n\n"
+                   b"# Chart\n\n- [rule] Use the chart. ^chart\n\nThe chart marks the pier.\n",
+        ),),
+        relationship_change=relationships.Change(
+            actor="owner", identities=(relationships.UnitIdentity("chart", chart, "chart"),),
+            added=(relationships.Relationship("to-the-line", lamp, "supports", "chart"),),
+        ),
+    ))
+
+    def targets(path):
+        return {edge["metadata"]["bound_target_path"] for edge in commands.op_graph_context(served, path=path)["edges"]
+                if (edge.get("metadata") or {}).get("stored_relationship")}
+
+    with library_scope():
+        assert targets(SIGNAL) == {chart, pier}
+        with monkeypatch.context() as parked:
+            parked.setattr(derivation, "committed", lambda *_args, **_kwargs: None)
+            write.commit(writer, put(chart, stored_body(served, chart).replace(b"- [rule] Use the chart. ^chart\n", b"")))
+            # A link to a page as a whole does not hang on a line of it.
+            write.commit(writer, put(pier, stored_body(served, pier) + b"\nThe pier is dry.\n"))
+            # Parked for these reads too, because the store derives the page as soon as it can.
+            assert targets(SIGNAL) == {pier}
+            assert targets(chart) == set()
+
+
+def test_rederiving_written_links_keeps_visible_stored_links(served, writer, tmp_path):  # noqa: F811
+    from dataclasses import asdict
+
+    import time_machine
+    from test_vault_store_relationships import (
+        SIGNAL,
+        _claim_with_stored_links,
+        reply_bytes,
+        rows,
+        store_without_extra_pages,
+        stored_body,
+    )
+
+    from evermatter.collection_store import preview as store_preview
+    from evermatter.vault_store import relationships
+
+    restrict_external(served, 'tags: ["secret"]')
+    _claim_with_stored_links(served, writer, 1)
+    withheld = "Knowledge Base/Notes/Observations/Private Marker.md"
+    visible = "Knowledge Base/Notes/Observations/Pier 00.md"
+    authored = "Knowledge Base/Notes/Observations/Public Marker.md"
+    control = store_without_extra_pages(served, tmp_path / "without-withheld")
+    extra_link = store_without_extra_pages(served, tmp_path / "with-withheld-link")
+    text = stored_body(served, SIGNAL) + (
+        f"\nSee [[{withheld.removesuffix('.md')}]] and [[Signal Marker]].\n"
+    ).encode()
+    common = (
+        write.PagePut(SIGNAL, text),
+        write.PagePut(authored, b"---\ntitle: Signal Marker\n---\n\n# Marker\n"),
+    )
+    hidden = write.PagePut(withheld, b"---\ntitle: Signal Marker\ntags: [secret]\n---\n\n# Marker\n")
+    [(unit_id,)] = rows(served, "SELECT id FROM store_unit_ids WHERE parent_path=? AND anchor=?", SIGNAL, "lamp")
+    link = relationships.Change(
+        actor="owner",
+        added=(relationships.Relationship("hidden-marker-link", unit_id, "supports", target_page_path=withheld),),
+    )
+    with time_machine.travel("2026-03-01T12:00:00Z", tick=False):
+        write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "Record the markers.", puts=(*common, hidden)))
+        for root, puts, change in ((control, common, None), (extra_link, (*common, hidden), link)):
+            with store_writer(root) as bound, store_preview.offline_owner(root, bound, production=False):
+                write.commit(bound, write.StoreChange(
+                    write.Origin.GOVERNED, "Record the markers.", puts=puts, relationship_change=change,
+                ))
+
+        with library_scope():
+            owner = commands.op_graph_context(served, path=SIGNAL)
+
+        def replies(root):
+            binding = contextlib.nullcontext(writer) if root == served else store_writer(root)
+            with binding as bound, store_preview.offline_owner(root, bound, production=False):
+                with library_scope():
+                    find.recall_resolver_snapshot(root)
+                return released_replies(root)
+
+        def released_replies(root):
+            with request_scope(EXTERNAL):
+                connections = working_set.read_connections(
+                    root, [SIGNAL],
+                    by_path={path: SimpleNamespace(status="active", ref=path, title=Path(path).stem)
+                             for path in (SIGNAL, visible, authored)},
+                    visible=egress.restricted_release_filter(root), per_seed=5,
+                )
+                assert connections is not None
+                return {
+                    "graph": commands.op_graph_context(root, path=SIGNAL),
+                    "brief": commands.op_read_memory(root, path=SIGNAL, brief=True),
+                    "relation search": commands.op_find(
+                        root, query="", relations=["supports"], relation_of=SIGNAL, mode="keyword", graph=False,
+                    ),
+                    "recall connections": {
+                        seed: ([asdict(connection) for connection in listed], omitted)
+                        for seed, (listed, omitted) in connections.items()
+                    },
+                    "map": commands.op_viewer_map(root),
+                }
+
+        baseline = replies(control)
+        for root in (served, extra_link):
+            answer = replies(root)
+            for reader, reply in answer.items():
+                assert reply == baseline[reader], reader
+                assert reply_bytes(reply) == reply_bytes(baseline[reader]), reader
+        edge_cap = len(baseline["graph"]["edges"])
+        with request_scope(EXTERNAL):
+            capped = commands.op_graph_context(extra_link, path=SIGNAL, max_edges=edge_cap)
+        assert reply_bytes(capped) == reply_bytes(baseline["graph"])
+
+    def targets(reply):
+        return {edge["dst_key"] for edge in reply["edges"] if edge["source_path"] == SIGNAL}
+
+    # The owner's ambiguous written link reaches no public marker. Its restored edge
+    # in the restricted reply proves the caller's written links were derived again.
+    assert epistemic_graph.file_node_key(authored) not in targets(owner)
+    assert {epistemic_graph.file_node_key(path) for path in (authored, visible)} <= targets(baseline["graph"])
+    assert baseline["graph"]["truncation"] == []
+    assert baseline["brief"]["state"] == "ready"
+    assert baseline["brief"]["seed"]["path"] == SIGNAL
+    assert visible in {hit["path"] for hit in baseline["relation search"]}
+    links, omitted = baseline["recall connections"][SIGNAL]
+    assert visible in {link["target_path"] for link in links}
+    assert omitted == 0
+    assert baseline["map"]["state"] == "complete", baseline["map"]["truncation"]
+    assert any(
+        edge["src_key"] == epistemic_graph.file_node_key(SIGNAL)
+        and edge["dst_key"] == epistemic_graph.file_node_key(visible)
+        and edge["relation_type"] == "supports"
+        for edge in baseline["map"]["edges"]
+    )

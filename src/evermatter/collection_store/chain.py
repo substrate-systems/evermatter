@@ -8,6 +8,9 @@ of yours". Ancestry is decided by ``txns.store_head_hash`` and
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 from .. import call_spans
 from . import schema, tokens
@@ -42,6 +45,37 @@ def verify_store_chain(conn: sqlite3.Connection, *, check=None) -> tuple[int, st
     ``store_meta`` head disagrees with the last transaction.
     """
     return verify_store_chain_range(conn, 0, None, check=check)
+
+
+#: The head that this hold of the vault boundary proved from genesis, as a one-entry list, or None outside a hold.
+_PROVED: ContextVar[list[tuple[int, str | None]] | None] = ContextVar("evermatter_proved_chain_head", default=None)
+
+
+@contextmanager
+def proved_once() -> Iterator[None]:
+    """Prove the chain from genesis once in this block, for a caller that holds the vault boundary throughout.
+
+    No other writer can commit during that hold, so ``verify_held_chain`` checks only what follows the head
+    that the block proved itself. A block starts with nothing proved, also inside another one.
+    """
+    token = _PROVED.set([(0, None)])
+    try:
+        yield
+    finally:
+        _PROVED.reset(token)
+
+
+@call_spans.timed("collection_store.chain_verify")
+def verify_held_chain(conn: sqlite3.Connection) -> tuple[int, str | None]:
+    """``verify_store_chain`` of the vault's live store, from the head that ``proved_once`` already proved.
+
+    Outside such a block it recomputes every head.
+    """
+    proved = _PROVED.get()
+    if proved is None:
+        return verify_store_chain_range(conn, 0, None)
+    proved[0] = verify_store_chain_range(conn, *proved[0])
+    return proved[0]
 
 
 def verify_store_chain_range(

@@ -535,6 +535,8 @@ spec:
               value: {{ .Values.cellctl.storeMigrationEstimates | toJson | quote }}
             - name: CELLCTL_STORE_CREATION_IMAGES
               value: {{ .Values.cellctl.storeCreationImages | toJson | quote }}
+            - name: CELLCTL_STORE_CREATION_ALL_IMAGES
+              value: {{ .Values.cellctl.storeCreationAllImages | toJson | quote }}
             - name: CELLCTL_STORE_MIGRATION_RETRY_AFTER
               value: {{ .Values.cellctl.storeMigrationRetryAfter | toJson | quote }}
             - name: CELLCTL_STORE_MIGRATION_CELL_IDS

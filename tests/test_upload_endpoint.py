@@ -1087,3 +1087,13 @@ def test_a_refused_source_upload_names_what_to_change(vault, monkeypatch) -> Non
     assert refused.status_code == 400, refused.text
     assert refused.json()["code"] == "INVALID_SOURCE" and refused.json()["missing"] == ["source_type"], refused.text
     assert sorted(vault.rglob("*.bin")) == before
+
+
+def test_an_upload_without_a_destination_names_the_fields_it_lacks(vault, monkeypatch):
+    """The refusal once carried the message of an internal error."""
+    client = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="sekret")
+    refused = client.post(
+        "/upload", files={"file": ("memo.txt", b"A memo", "text/plain")}, headers={"Authorization": "Bearer sekret"},
+    )
+    assert refused.status_code == 400
+    assert (refused.json()["code"], refused.json()["missing"]) == ("INVALID_PRESERVE", ["scope", "category"]), refused.text

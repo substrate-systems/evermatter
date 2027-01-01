@@ -38,6 +38,8 @@ has the same name as the write, call it first: it previews the write.
 | Look at a video's frames | `inspect_memory(operation="media.video", arguments={"path": "<video>", "start_sec": 0, "end_sec": 60})` | `at_sec` reads the one frame on screen at that time. [recall](recall.md) |
 | Measure a recording's audio | `inspect_memory(operation="media.audio", arguments={"path": "<recording>", "start_sec": 0, "end_sec": 30})` | Returns a spectrogram, levels, band energies and an `excerpt` link to pass on |
 | Check or repair media transcription | `media.status`; `media.process`; `media.retry` after fixing the recorded reason; `media.reprocess` with `language` when a finished transcript is wrong | These queue work and do not wait for it. Only `media.reprocess` replaces a finished transcript; the old text stays on a linked page |
+| Relay the owner's answer about a recurring unknown voice | `manage_memory(operation="voice_prints.answer", arguments={"voice": "<voice id>", "answer": "not_now"})`; or `"ignore"` or `"forget"` | Only when the owner answers in this conversation. No tool names a voice: [audit checks](audit-checks.md) |
+| Read or extend the names a vault lists for its recordings | `inspect_memory(operation="schema.inspect", arguments={"subject": "speech-terms"})` | Each entry's `label` is the term as spelled. [vocabulary](vocabulary.md) |
 | Audit, fix links, reconcile out-of-band edits, add ids, add capture metadata, convert originals | `maintenance.audit`, `maintenance.fix`, `maintenance.reconcile`, `maintenance.backfill_ids`, `maintenance.capture_metadata`, `maintenance.convert_originals` | A remote write runs as a job: [vault care](vault-care.md) |
 | Rename structured item files, merge tag variants, move or export a collection store | `maintenance.structured_files`, `maintenance.tag_variants`, `maintenance.adopt_local`, `maintenance.export` | [vault care](vault-care.md), [Planning and Records](planning-records.md) |
 | Find pages whose names drifted from their titles | `inspect_memory(operation="maintenance.name_drift")` | |
@@ -105,8 +107,10 @@ import keep the `upload_files` sequence below.
    yourself, and leave the file's hash and size out of the answer.
 
 A reply with no `send.ticket` comes from a server that needs an update: tell the person so and send
-nothing. When the client blocks the shell, answer only that you could not save the file because the
-client blocked the upload, and name no step.
+nothing. When the client blocks the shell, say that you could not save the file because the client
+blocked the upload, and name no step of the upload. Send neither the file nor its text in another way
+yourself; add only that the person can add it on their own: through `home_url` where the reply has it, or by a
+page link if they ask for one.
 
 For one file, use the sequence below only when an older server refuses the `upload` argument.
 A held upload works on a personal server and on Evermatter Cloud.
@@ -128,7 +132,7 @@ A held upload works on a personal server and on Evermatter Cloud.
    reply's) and the file's name as the person gives it. For a batch, send each file with its own `tickets`
    entry, in the order given.
    With the CLI, `evermatter attach <file> --handoff-file handoff.json --root <dir>` (CLI only) takes
-   the reply saved as JSON; a sandbox can install it with `pip install evermatter==0.263.0`.
+   the reply saved as JSON; a sandbox can install it with `pip install evermatter==0.268.0`.
    A file larger than one request goes in parts, which the block does by itself. Add no other field:
    the service refuses it. A refusal that says the upload still works means nothing was kept and the
    ticket came back: fix the cause and send again, up to five sends. A refusal that says the upload is
@@ -150,9 +154,11 @@ or link. Evermatter answered the call, so it is up; never report it as down.
 
 A client with no shell and no networked sandbox cannot send bytes. On a personal server, give the
 person the `page` link from the evidence call of step 3; they pick the file on the device that holds
-it. Otherwise tell the person the original was not kept. Only an attached file reaches a sandbox; an
-image pasted inline does not. A local client with a local token can run
-`evermatter attach <file> --lane source` (CLI only) and pass the printed handle in `files`.
+it. On Evermatter Cloud, give the `home_url` of the reply's `no_send` step: they choose "Add files"
+there, and the file is kept only when the filing reads `done`. Otherwise tell the person the original
+was not kept. Only an attached file reaches a sandbox; an image pasted inline does not. A local client
+with a local token can run `evermatter attach <file> --lane source` (CLI only) and pass the printed
+handle in `files`.
 
 A chat app often sends a re-encoded copy of a photo without its camera metadata. Send the original
 file when the capture time or place matters.
@@ -191,8 +197,8 @@ it. Never ask the person to run `evermatter save` for a video before this call h
 3. Repeat the reply's `user_summary` to the person, then follow its `outcome`.
 4. `saved_text_only`: the video's details and its captions are kept as a text document with timed lines.
    The video file is not kept, and nobody watched or listened to it. Read the Source with `read_page`.
-5. `saved_link_only`, with `details`: no captions could be read. The Source holds the link and what the site
-   states about the video. Tell the person what `reason` says, never that the video was transcribed. A later
+5. `saved_link_only`, with `details`: no captions could be read. The Source holds the link and, for a public
+   video, what the site states about it. Tell the person what `reason` says, never that the video was transcribed. A later
    save of the same address reads the video again and files its captions beside that record.
 6. `parts` says what each part of the video is. `captions` and `comments` each hold a `state`: `present`,
    `pending`, `failed`, `unavailable` or `not_fetched`. A `failed` or `not_fetched` part carries a `reason` and a
@@ -217,7 +223,7 @@ keeps only the link, or when the post needs the person's login.
    the site, only when the provider row keeps the original and the post needs their login; a row that
    keeps only the link ignores it. Add `--note "<text>"` for their note. This is CLI only on a personal server.
 2. If the command says the link extra is missing, the person runs the install line it prints, which is
-   `pip install 'evermatter[link]==0.263.0'`.
+   `pip install 'evermatter[link]==0.268.0'`.
 3. The first run opens a browser to sign in to the service, and later runs reuse that sign-in.
    `evermatter auth sign-out` ends it.
 4. Repeat the command's first line to the person as is. "Already saved" means a Source already holds
@@ -261,25 +267,17 @@ downloads only what the provider rows allow, and you download nothing here.
 
 1. Call `download_files(pages=["<title of the stored file or its page>"])`, up to eight pages.
 2. A file has no link when the reply gives none, or gives a `link` that is not a web address, such as a
-   blocked-credential notice. Never pass such a value on. Name the page, say that this file has no link, and say what
-   the person can do: on Evermatter Cloud, "Export everything" under "Your data" on their Home page holds every
+   blocked-credential notice. Never pass such a value on. If the file holds `fetch`, go to step 4.
+   Name the page, say that this file has no link, and say what the person can do: on Evermatter Cloud,
+   "Export everything" under "Your data" on their Home page holds every
    stored original, when Home offers it; on a personal server, the reply's `path` names the file in their memory
    folder.
 3. A personal server: give the person the reply's link, which opens in any browser. Compare the file's size and
    SHA-256 with the reply before you say it is back.
-4. Evermatter Cloud, when you need the files yourself, your shell has network and `uvx`, and there is a browser on
-   the same computer as that shell that the person can sign in to: tell the person that a sign-in page may open, then
-   run this once, with one `--link 'LINK'` for each file, eight at most in one run.
-
-   ```sh
-   uvx evermatter@0.263.0 cloud download --out "$HOME/.evermatter/downloads" --link 'LINK'
-   ```
-
-   `LINK` is a reply's `link`, exactly as it gives it, in single quotes. Never put a file's name or path in the
-   command, and leave out a link that holds a quote or a space. The command asks for one sign-in and waits up to five
-   minutes for it, and its first run installs the client: give the shell call ten minutes. It prints one result for
-   each link, in their order. A result with `ok` true names the file's `path`, and its size and SHA-256 matched. For
-   every other file, give the person its link; after `LINK_NOT_ACCEPTED`, only when a download reply gave that link.
+4. On Evermatter Cloud, fetch the file yourself only if you need its contents for the task or the person asks for
+   it on this computer. If they only want the file, give just the link. With no link, say so as step 2 does.
+   When the file holds `fetch` and your shell has network and `curl`, follow "Fetch a saved file" in
+   [the upload block](upload-block.md). Never show the person a `fetch` value.
 5. Otherwise give the person the link. It opens while they are signed in: if it asks for sign-in, they sign in, and
    only if the download does not start do they open the link again.
 

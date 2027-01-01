@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from evermatter import commands, freshness, set_frontmatter_field
+from evermatter import commands, extraction_parts, freshness, set_frontmatter_field
 from evermatter import delete_file as delete_file_module
 from evermatter import due_state as due_state_module
 from evermatter import find as find_module
@@ -103,6 +103,11 @@ def _outstanding_sources(vault: Path) -> int:
 
 def _recomputed_sources(vault: Path) -> int:
     return len(_RECOMPUTE(vault)["categories"]["unprocessed_source"])
+
+
+def _rows_of_writes(categories: dict) -> dict:
+    """The rows that a write refreshes: not the vault-wide name count, which a full pass takes and stamps with its minute."""
+    return {name: rows for name, rows in categories.items() if name != due_state_module.NAME_DRIFT}
 
 
 def _no_rebuild(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -395,3 +400,23 @@ def test_a_deferred_source_half_does_not_overwrite_a_later_write_of_the_same_pag
     stored = due_state_module.load(vault)["categories"]
     assert stored["prediction_window"] == _RECOMPUTE(vault)["categories"]["prediction_window"] == {}
     assert _outstanding_sources(vault) == _recomputed_sources(vault) == 2
+
+
+def test_a_rewritten_part_of_a_long_extraction_gets_no_row_of_its_own(imported: tuple[Path, list[str]]) -> None:
+    """The full pass reads no hidden part, so a delta that gave one a row would count a file twice until the next pass."""
+    vault, sources = imported
+    source = vault / sources[0]
+    part = extraction_parts.part_path(source, 2)
+    part.parent.mkdir()
+    part.write_text(
+        "---\ntype: source\ningested_into: []\ncaptured: 2026-01-01\n"
+        f"part_of: ../{source.name}\n---\n\n# Part 2\n\nThe rest of the text.\n",
+        encoding="utf-8",
+    )
+
+    written = due_state_module.PageWrite(part.relative_to(vault).as_posix())
+    due_state_module.refresh_after_writes(vault, [written], count_write=False)
+
+    held = due_state_module.load(vault)["categories"]
+    assert _rows_of_writes(held) == _rows_of_writes(_RECOMPUTE(vault)["categories"])
+    assert _outstanding_sources(vault) == 3

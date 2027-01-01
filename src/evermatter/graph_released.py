@@ -10,7 +10,7 @@ makes in Python, so such a row passes the cut here.
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -82,6 +82,68 @@ class Released:
             f"OR ({self.page(f'{alias}.source_path')} "
             f"AND {self.node(f'{alias}.src_key')} AND {self.node(f'{alias}.dst_key')}))"
         )
+
+    def edges_by_page(
+        self, conn: sqlite3.Connection, alias: str, src: str, dst: str,
+    ) -> EdgesByPage | None:
+        """The rule of `edge` for a statement that reads every edge of a hub, or None if the request has no page cut.
+
+        `edge` probes the governed views for each member of each row, and each probe decides that page's
+        level again. A statement that joins the nodes `src` and `dst` of the edge `alias` reads instead how
+        the store holds each member, and the rule is applied with the released pages that the request has
+        read once.
+        """
+        from .vault_store import governed_views
+
+        cut = governed_views.page_cut(conn, "released_pages")
+        if cut is None:
+            return None
+
+        def node_state(node: str, page: str) -> str:
+            # `released_nodes` holds a node only while its page's bytes are the ones it was read from.
+            return (
+                f"CASE WHEN {page}.path IS NULL THEN {_UNSTORED} WHEN {page}.sha256 = {node}.source_hash "
+                f"AND NOT EXISTS (SELECT 1 FROM store_derivation_queue AS dq WHERE dq.path = {node}.path "
+                f"AND dq.failed_code IS NULL) THEN {_STORED} ELSE {_BEHIND} END"
+            )
+
+        return EdgesByPage(
+            cut.paths,
+            f"LEFT JOIN {self.pages} AS cut_src ON cut_src.path = {src}.path "
+            f"LEFT JOIN {self.pages} AS cut_dst ON cut_dst.path = {dst}.path "
+            f"LEFT JOIN {self.pages} AS cut_author ON cut_author.path = {alias}.source_path ",
+            f"{src}.path, {node_state(src, 'cut_src')}, {dst}.path, {node_state(dst, 'cut_dst')}, "
+            f"{alias}.source_path, CASE WHEN cut_author.path IS NULL THEN {_UNSTORED} ELSE {_STORED} END",
+        )
+
+
+#: How the store holds the page of an edge's member: not at all, at other bytes than the member was read from (or
+#: awaiting its derivation), or as the member was read.
+_UNSTORED, _BEHIND, _STORED = 0, 1, 2
+
+
+@dataclass(frozen=True, slots=True)
+class EdgesByPage:
+    """`Released.edge` applied to rows that were read: the released pages, and the SQL that a statement adds for it.
+
+    A statement appends `joins` to its FROM and `columns` to the end of its SELECT, and passes its rows to `released`.
+    """
+
+    paths: frozenset[str]
+    joins: str
+    columns: str
+
+    def released(self, rows: Iterable[tuple]) -> list[tuple]:
+        """The rows that `Released.edge` keeps, in their order and without the columns that the cut added."""
+        paths = self.paths
+
+        def keeps(path: str | None, state: int) -> bool:
+            return state == _UNSTORED or (state == _STORED and path in paths)
+
+        return [
+            row[:-6] for row in rows
+            if keeps(row[-6], row[-5]) and keeps(row[-4], row[-3]) and keeps(row[-2], row[-1])
+        ]
 
 
 @contextmanager

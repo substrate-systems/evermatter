@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from evermatter import commands, epistemic_graph, readiness
+from evermatter import commands, epistemic_graph, read_door, readiness
 from evermatter import embeddings as embeddings_module
 from evermatter import find as find_module
 
@@ -19,6 +19,17 @@ NOISE = "Knowledge Base/Entities/People/beryl-moss.md"
 
 def _runtime():
     return importlib.import_module("evermatter.referent_runtime")
+
+
+COLD = read_door.mark({"kind": read_door.COLD_REFERENTS})
+
+
+@pytest.fixture
+def marks():
+    """What a compared search leaves for the read door."""
+    token = read_door._LEFT.set([])
+    yield read_door._LEFT.get()
+    read_door._LEFT.reset(token)
 
 
 def _write(vault: Path, rel: str, text: str) -> None:
@@ -215,6 +226,7 @@ def test_resolver_exception_is_logged_and_soft_fails(
 
 def test_managed_referent_stage_requires_live_projection(
     monkeypatch: pytest.MonkeyPatch,
+    marks,
 ) -> None:
     runtime = _runtime()
     observed: list[bool] = []
@@ -298,6 +310,7 @@ def test_managed_referent_stage_requires_live_projection(
     assert observed == [True]
     assert expected_proofs == [proof]
     assert projected_scopes == list(runtime.freshness.SCOPES)
+    assert marks == [COLD]
     assert proof_scopes == list(runtime.freshness.SCOPES)
     assert build_permissions == [False]
     assert len(scheduled) == 1
@@ -307,6 +320,7 @@ def test_managed_referent_stage_requires_live_projection(
 
 def test_managed_referent_stage_omits_block_when_vault_proof_advances(
     monkeypatch: pytest.MonkeyPatch,
+    marks,
 ) -> None:
     runtime = _runtime()
     checkpoint = runtime.freshness.RecallFreshnessCheckpoint(
@@ -379,6 +393,23 @@ def test_managed_referent_stage_omits_block_when_vault_proof_advances(
 
     assert result is None
     assert checked == ["kb", "vault", "kb", "vault"]
+    assert marks == [COLD]
+
+
+@pytest.mark.parametrize(("state", "left"), [("warming", [COLD]), ("unavailable", [COLD]), ("ready", [])])
+def test_only_a_runtime_that_cannot_look_says_so_to_the_comparison(monkeypatch, marks, state, left):
+    runtime = _runtime()
+    monkeypatch.setattr(runtime, "load_entity_types", lambda _root: {})
+    monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
+    monkeypatch.setattr(readiness, "retrieval_admission", lambda _root=None: {"state": state, "admitted": state == "ready"})
+
+    def lookup(query):
+        return runtime.resolve_for_find(
+            Path("unused-vault"), query=query, hits=[], mode="vector", graph=False, release=object(), purpose=None,
+            cue=None)
+
+    assert lookup("the coastal season") is None and marks == []  # These words name nobody.
+    assert lookup("my two coastal friends") is None and marks == left
 
 
 def test_commands_pass_find_catalog_proof_to_referents(

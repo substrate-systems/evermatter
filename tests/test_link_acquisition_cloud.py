@@ -10,7 +10,6 @@ client of the personal-path tests does not speak, so the cell cases call the com
 from __future__ import annotations
 
 import asyncio
-import importlib.util
 import json
 import threading
 import time
@@ -25,7 +24,14 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from duplicate_fixtures import index
 from fastmcp.server import dependencies
-from test_link_acquisition import ARTICLE, Page, _pages, origin, upload_env  # noqa: F401 - fixtures
+from test_link_acquisition import (  # noqa: F401 - fixtures
+    ARTICLE,
+    Page,
+    _needs_trafilatura,
+    _pages,
+    origin,
+    upload_env,
+)
 
 from evermatter import (
     acquisition_broker,
@@ -328,11 +334,6 @@ def cell(upload_env, broker, gateway, monkeypatch):
     finally:
         server.should_exit = True
         thread.join(5)
-
-
-_needs_trafilatura = pytest.mark.skipif(
-    importlib.util.find_spec("trafilatura") is None,
-    reason="the page-text extractor (trafilatura) is not installed")
 
 
 @_needs_trafilatura

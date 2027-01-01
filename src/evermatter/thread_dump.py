@@ -135,12 +135,12 @@ def render() -> str:
     return "\n".join(lines) + "\n"
 
 
-def write_dump(directory: Path) -> Path:
-    """Write one dump into `directory` and drop all but the newest few."""
+def write_dump(directory: Path, *, prefix: str = _PREFIX, keep: int = _KEEP_DUMPS) -> Path:
+    """Write one dump into `directory` and drop all but the newest `keep` of its `prefix`."""
     directory.mkdir(parents=True, exist_ok=True)
-    path = directory / f"{_PREFIX}{time.strftime('%Y%m%dT%H%M%S', time.gmtime())}-{os.getpid()}.txt"
+    path = directory / f"{prefix}{time.strftime('%Y%m%dT%H%M%S', time.gmtime())}-{os.getpid()}.txt"
     path.write_text(render(), encoding="utf-8")
-    for stale in sorted(directory.glob(f"{_PREFIX}*.txt"))[:-_KEEP_DUMPS]:
+    for stale in sorted(directory.glob(f"{prefix}*.txt"))[:-keep]:
         stale.unlink(missing_ok=True)
     return path
 

@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import logging
 import re
-import unicodedata
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -37,13 +36,14 @@ from typing import Any
 import yaml
 from slugify import slugify as _slugify
 
-from . import envelope
+from . import bounded_yaml, envelope, unicode_forms
 from .kbdir import Layout, managed_root
 from .project_keys import _closest_existing_key, _title_case_slug
 from .vault import (
     PathGuard,
     PlannedWrite,
     read_guarded_text,
+    yaml_scalar,
 )
 from .vocabulary import registry as vocabulary_registry
 
@@ -373,7 +373,7 @@ def normalize(raw: object, *, axis: str = "value") -> str:
     """
     if not isinstance(raw, str):
         raise InvalidTaxonomyValue(axis, raw, "must be a string")
-    folded = unicodedata.normalize("NFKC", raw).strip()
+    folded = unicode_forms.normalize("NFKC", raw).strip()
     if not folded:
         raise InvalidTaxonomyValue(axis, raw, "is empty")
     # `word_boundary` is off here: truncating a canonical identifier at a word
@@ -412,7 +412,7 @@ def is_canonical_key(value: object) -> bool:
 
 def _validate_path_label(axis: str, key: str, label: str) -> str:
     """Accept a registry-declared path segment only if it is a safe directory name."""
-    cleaned = unicodedata.normalize("NFKC", str(label)).strip().strip(".")
+    cleaned = unicode_forms.normalize("NFKC", str(label)).strip().strip(".")
     if not cleaned:
         raise InvalidTaxonomyValue(axis, label, f"path_label for {key!r} is empty")
     if any(char in cleaned for char in '<>:"/\\|?*') or any(
@@ -695,7 +695,7 @@ def _parse_overlay_text(text: str | None) -> SourceTaxonomy:
     if text is None:
         return core_taxonomy()
     try:
-        data = yaml.safe_load(text) or {}
+        data = bounded_yaml.safe_load(text) or {}
     except yaml.YAMLError as exc:
         log.warning("%s unreadable (%s); using built-in source taxonomy", _REGISTRY_FILENAME, exc)
         return _unreadable(exc)
@@ -1118,8 +1118,8 @@ def plan_registrations(
             raise vocabulary_registry.RegistryError(
                 "REGISTRY_UNAVAILABLE: taxonomy resolutions have different bindings"
             )
-    taxonomy = replace(vocabulary_registry.load(selected, root).typed, selected_spec=selected)
     if not pending:
+        taxonomy = replace(vocabulary_registry.load(selected, root).typed, selected_spec=selected)
         return TaxonomyPlan(taxonomy, selected_spec=selected)
 
     instances.select(root, KIND_SPEC, selected.instance_id, authoring=True)
@@ -1129,12 +1129,15 @@ def plan_registrations(
     try:
         text, guard = read_guarded_text(root, path)
         path_exists = True
+        vocabulary_registry.require_readable(path.name, text)
     except FileNotFoundError:
         text = _BOOTSTRAP_HEADER
         guard = PathGuard.capture(
             root, path.relative_to(root).as_posix(), leaf_policy="absent"
         )
         path_exists = False
+    # The guarded text decides what is new and is what the new entries join: one read for both.
+    taxonomy = replace(spec.adapter.parse(text, vocabulary_registry.content_hash(text)), selected_spec=spec)
 
     introductions: list[TaxonomyIntroduction] = []
     definitions = {"source_kind": dict(taxonomy.kinds), "domain": dict(taxonomy.domains)}
@@ -1230,9 +1233,9 @@ def _append_introductions(
         )
         entry = (
             "# auto-registered by evermatter",
-            f"{introduction.key}:",
-            f"  label: {introduction.label}",
-            f"  path_label: {introduction.path_label}",
+            f"{yaml_scalar(introduction.key)}:",
+            f"  label: {yaml_scalar(introduction.label)}",
+            f"  path_label: {yaml_scalar(introduction.path_label)}",
         )
         text = _insert_in_section(text, section, entry)
     return text
@@ -1253,7 +1256,7 @@ def _insert_in_section(text: str, section: str, entry: Sequence[str]) -> str:
         return "".join(f"{' ' * indent}{line}{newline}" for line in entry)
 
     try:
-        root = yaml.compose(text)
+        root = bounded_yaml.compose(text)
     except yaml.YAMLError as exc:
         raise vocabulary_registry.RegistryError(
             f"INVALID_REGISTRY_OVERLAY: {_REGISTRY_FILENAME} does not parse; fix it or "
@@ -1411,7 +1414,7 @@ class _Adapter:
     def document(self, text: str | None) -> dict[str, Any]:
         source = _BOOTSTRAP_HEADER if text is None else text
         try:
-            data = yaml.safe_load(source) or {}
+            data = bounded_yaml.safe_load(source) or {}
         except yaml.YAMLError as exc:
             raise vocabulary_registry.RegistryError(
                 f"INVALID_REGISTRY_OVERLAY: {_REGISTRY_FILENAME} does not parse; fix it or "

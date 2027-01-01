@@ -4,6 +4,7 @@
 //! comparison with a missing date as NULL, which no branch takes, so a plain false says the same.
 
 use std::cmp::Ordering;
+use std::collections::BTreeSet;
 
 use blake2::digest::consts::U8;
 use blake2::{Blake2b, Digest};
@@ -84,6 +85,20 @@ impl Dated {
         }
     }
 
+    /// Whether the row's deferral names a later day.
+    fn put_off(&self, day: &Today) -> bool {
+        self.deferred.as_ref().is_some_and(|until| !day.before(until, Bound::Tomorrow))
+    }
+
+    /// How near the row's end or due day is, when that day gives the row a mark (`agenda._NEAREST`).
+    fn nearest(&self, day: &Today) -> Option<i64> {
+        if self.put_off(day) {
+            return None;
+        }
+        let days = [&self.finishes, &self.due].into_iter().flatten();
+        days.filter(|when| day.before(when, Bound::Beyond)).filter_map(|when| day.near(when)).min()
+    }
+
     /// What a row without a dated part is to the owner.
     fn follow(&self, day: &Today, values: &Values, follow_up: Option<&FollowUp>) -> Option<Follow> {
         let commitment = self.commitment.as_ref()?;
@@ -105,8 +120,7 @@ impl Dated {
         if whose == Whose::Unsaid {
             return Some(Follow::Undeclared);
         }
-        let held = self.deferred.as_ref().is_some_and(|until| !day.before(until, Bound::Tomorrow));
-        Some(if held { Follow::PutOff } else { Follow::Listed })
+        Some(if self.put_off(day) { Follow::PutOff } else { Follow::Listed })
     }
 }
 
@@ -175,13 +189,16 @@ pub struct Values {
     pub commitments: Vec<String>,
 }
 
-/// How many rows the agenda keeps of its live parts, of the ended ones and of the draw.
+/// How many rows the agenda keeps of its live parts, of the ended ones and of the draw, and how many it marks: the
+/// nearest to today, then those that the day draws of the rest.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Kept {
     pub rows: usize,
     pub ended: usize,
     pub agreed: usize,
+    pub raised_nearest: usize,
+    pub raised_drawn: usize,
 }
 
 /// A row that the agenda may serve, with its part.
@@ -202,6 +219,26 @@ fn draw(day: &str, row: i64) -> [u8; 8] {
     Blake2b::<U8>::digest(format!("{day}:{row}")).into()
 }
 
+/// A live row of a plan that may get a mark: how near its end or due day is, and its place in the day's draw.
+#[derive(Clone, Debug, PartialEq)]
+struct Candidate {
+    near: i64,
+    draw: [u8; 8],
+    placed: Placed,
+}
+
+/// Keep the rows that get a mark: the nearest ones, then those that the day draws of the rest, a past one after every
+/// other (`near` is odd for a past day). A row that gets one out of all plans gets one out of its own plan, so this
+/// trims one plan's rows and then those of all.
+fn mark<T>(rows: &mut Vec<T>, kept: Kept, candidate: impl Fn(&T) -> &Candidate) {
+    let row = |one: &Candidate| one.placed.row.row;
+    rows.sort_unstable_by_key(|one| (candidate(one).near, row(candidate(one))));
+    let mut rest = rows.split_off(kept.raised_nearest.min(rows.len()));
+    rest.sort_unstable_by_key(|one| (candidate(one).near % 2, candidate(one).draw, row(candidate(one))));
+    rest.truncate(kept.raised_drawn);
+    rows.append(&mut rest);
+}
+
 /// What one collection's rows add to the agenda of one day. The counts are exact; the rows are those that the whole
 /// agenda could keep, because a row that is not among the first of its own collection is not among the first of all.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -217,6 +254,8 @@ pub struct Tally {
     pub live: Vec<Placed>,
     pub ended: Vec<Placed>,
     agreed: Vec<([u8; 8], Placed)>,
+    /// The live rows of a plan that a mark can go to.
+    raised: Vec<Candidate>,
 }
 
 impl Tally {
@@ -249,6 +288,10 @@ impl Tally {
                     None => continue,
                 },
             };
+            if let Some(near) = row.nearest(day).filter(|_| part < ENDED) {
+                let placed = Placed { part, row: row.clone() };
+                tally.raised.push(Candidate { near, draw: draw(&day.iso, row.row), placed });
+            }
             tally.keep(Placed { part, row }, day);
             tally.trim(kept, false);
         }
@@ -299,15 +342,28 @@ impl Tally {
             self.agreed.sort_unstable_by(|left, right| (left.0, left.1.row.row).cmp(&(right.0, right.1.row.row)));
             self.agreed.truncate(kept.agreed);
         }
+        if due(self.raised.len()) {
+            mark(&mut self.raised, kept, |one| one);
+        }
     }
 }
 
 /// The rows that the agenda of all collections keeps, each with the collection that holds it: the live ones, the
 /// ended ones and the drawn ones, each in the order in which the block serves it.
 pub struct Chosen<'a> {
+    /// The live rows that the agent names unasked.
+    pub raised: BTreeSet<i64>,
     pub live: Vec<(&'a str, &'a Placed)>,
     pub ended: Vec<(&'a str, &'a Placed)>,
     pub agreed: Vec<(&'a str, &'a Placed)>,
+}
+
+/// The rows left when a limit cuts them from the end, a row to raise after every row without a mark (`agenda._keep`).
+pub fn keep<T>(rows: &mut Vec<T>, limit: usize, raised: impl Fn(&T) -> bool) {
+    while rows.len() > limit {
+        let last = rows.iter().rposition(|row| !raised(row)).unwrap_or(rows.len() - 1);
+        rows.remove(last);
+    }
 }
 
 pub fn choose<'a>(tallies: impl Iterator<Item = (&'a str, &'a Tally)> + Clone, kept: Kept) -> Chosen<'a> {
@@ -320,6 +376,18 @@ pub fn choose<'a>(tallies: impl Iterator<Item = (&'a str, &'a Tally)> + Clone, k
         all.truncate(limit);
         all
     };
+    // Out of every row of every plan: a row near its day may stand far down its part.
+    let mut marked: Vec<(&str, &Candidate)> = Vec::new();
+    for (collection, tally) in tallies.clone() {
+        marked.extend(tally.raised.iter().map(|one| (collection, one)));
+    }
+    mark(&mut marked, kept, |one| one.1);
+    let raised: BTreeSet<i64> = marked.iter().map(|(_, one)| one.placed.row.row).collect();
+    let mut live = first(|tally| &tally.live, kept.rows);
+    let known: BTreeSet<i64> = live.iter().map(|(_, placed)| placed.row.row).collect();
+    live.extend(marked.into_iter().map(|(id, one)| (id, &one.placed)).filter(|(_, one)| !known.contains(&one.row.row)));
+    live.sort_unstable_by(|left, right| left.1.order(right.1));
+    keep(&mut live, kept.rows, |(_, placed)| raised.contains(&placed.row.row));
     let mut drawn: Vec<(&[u8; 8], &str, &Placed)> = Vec::new();
     for (collection, tally) in tallies.clone() {
         drawn.extend(tally.agreed.iter().map(|(place, placed)| (place, collection, placed)));
@@ -327,7 +395,8 @@ pub fn choose<'a>(tallies: impl Iterator<Item = (&'a str, &'a Tally)> + Clone, k
     drawn.sort_unstable_by(|left, right| (left.0, left.2.row.row).cmp(&(right.0, right.2.row.row)));
     drawn.truncate(kept.agreed);
     Chosen {
-        live: first(|tally| &tally.live, kept.rows),
+        raised,
+        live,
         ended: first(|tally| &tally.ended, kept.ended),
         agreed: drawn.into_iter().map(|(_, collection, placed)| (collection, placed)).collect(),
     }

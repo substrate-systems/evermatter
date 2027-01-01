@@ -1532,7 +1532,7 @@ def test_a_reconcile_that_the_service_cannot_let_rebuild_the_search_index_says_i
     page.parent.mkdir(parents=True)
     page.write_text("# Deferred index\n\nThe tide table.\n", encoding="utf-8", newline="\n")
     queued: list[Path] = []
-    monkeypatch.setattr(managed_stop, "claim_work", lambda: None)
+    monkeypatch.setattr(managed_stop, "claim_work", lambda **_options: None)
     monkeypatch.setattr(lexstore, "_schedule_repair", lambda root, *a, **kw: queued.append(root))
 
     payload = reconcile_module.reconcile(tmp_path).as_dict()
@@ -1577,7 +1577,7 @@ def test_a_reconcile_that_cannot_read_the_vault_mode_says_the_search_index_state
             raise OSError("the mode file could not be read")
         return real_store_serves(root)
 
-    monkeypatch.setattr(managed_stop, "claim_work", lambda: None)
+    monkeypatch.setattr(managed_stop, "claim_work", lambda **_options: None)
     monkeypatch.setattr(lexstore, "_schedule_repair", lambda root, *a, **kw: queued.append(root))
     monkeypatch.setattr(lexstore, "refresh", lexical_step)
     monkeypatch.setattr(find_corpus, "store_serves", unreadable_mode_in_the_lexical_step)

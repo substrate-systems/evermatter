@@ -23,7 +23,7 @@ The spike also built the alternative: one SQLite store, canonical for page bytes
 - **What store mode retires.** For writes that Exomem commits, store mode needs no lexical freshness witnesses and catalogue repair, no graph sync checkpoints and drains, no derived receipts, no deferred full-refresh receipts and no self-write echo suppression. File mode keeps them until it is retired.
 - **Root layout and readable names (D12).** Moved to the change `adopt-root-vault-layout`. It never gates the switch.
 - **File mode stays** until the switch. Both modes share the derivation code and the readers.
-- **Store mode becomes the default, then the only canonical mode (D15, owner, 2026-11-27).** After the owner's switch and named gates, new vaults start in store mode and managed upgrades migrate file-mode vaults. File mode retires after Windows acceptance, the Cloud cells' migration, the removal of multi-host writer-lease support (owner, 2026-11-27: one machine per vault) and two minor releases of notice. An outside edit keeps D5's rules and gets name advice as a review item, never a hold.
+- **Store mode becomes the default, then the only canonical mode (D15, owner, 2026-11-27).** After the owner's switch and named gates, new vaults start in store mode and managed upgrades migrate file-mode vaults, each only where a loopback coordinator, the operator credential and, for an upgrade, a recent backup are in place. An ordinary install has none of them yet and keeps its files until it can meet them, which the end of file mode waits for. File mode retires after Windows acceptance, the Cloud cells' migration, the removal of multi-host writer-lease support (owner, 2026-11-27: one machine per vault) and two minor releases of notice. An outside edit keeps D5's rules and gets name advice as a review item, never a hold.
 
 ## Capabilities
 
@@ -38,6 +38,7 @@ The spike also built the alternative: one SQLite store, canonical for page bytes
 - `writer-lease-fencing`: takes the requirements that a single-host coordinator relies on, including the single-host topology and the store refusals, from `multi-host-writer-lease`.
 - `multi-host-writer-lease`: each vault has one owning machine. A configuration for several machines refuses at start. Follow [Move to one owning machine](../../../docs/deployment.md#move-to-one-owning-machine) for the mode-specific cutover. Store-mode vaults keep the coordinator database. Only file-mode vaults with a collection store can use offline adoption.
 - `hosted-mutation-safety`: the writer lease selects one writable process on the owning machine, not one replica among several machines.
+- `records`: a filtered query over 100,000 rows by a caller from whom an access rule withholds part of the vault is exempt from the one-second bound until the native read core serves it. It still ends within its read deadline.
 
 ## Impact
 

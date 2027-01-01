@@ -93,6 +93,22 @@ class ReleaseRecords:
     def pending(self) -> dict[str, Any] | None:
         return self._read(self.PENDING)
 
+    @staticmethod
+    def _store_moves_name(placement: str | None) -> str:
+        return f"store-move-{placement or 'unbound'}.json"
+
+    def store_move_interruptions(self, placement: str | None) -> int:
+        record = self._read(self._store_moves_name(placement))
+        if record is None:
+            return 0
+        count = record.get("interruptions")
+        if type(count) is not int or count < 0:
+            raise ValueError("could not read the interrupted store move count")
+        return count
+
+    def record_store_move_interruptions(self, placement: str | None, count: int) -> None:
+        self._write(self._store_moves_name(placement), {"interruptions": count})
+
     def begin(
         self, target: dict[str, Any], *, worker_pid: int, identity: dict[str, Any] | None = None,
         stop_attempt: str | None = None, worker_placement: str | None = None,
@@ -247,11 +263,14 @@ async def stop_owned_process(
     ignore_sessions: frozenset[int] = frozenset(),
     kill_after: float | None = None,
     outside: OutsideWorker | None = None,
+    reap_group: bool = False,
 ) -> None:
     """Stop an owned process tree and require observed exit before returning.
 
     ``include_adopted`` is only for the single-purpose daemon after enabling
     Linux subreaper mode. A caller must never use it in a shared application.
+    ``reap_group`` limits reaping to the child's group, for a probe that can
+    time out while the serving worker is still running.
 
     ``kill_after`` opts in to escalation: that many seconds after SIGTERM, the
     group and each owned descendant still alive get SIGKILL, and so does each
@@ -264,7 +283,7 @@ async def stop_owned_process(
     signalled: set[int] = set()
     killed: set[int] = set()
     group_killed = False
-    if child.returncode is None:
+    if child.returncode is None or reap_group:
         try:
             os.killpg(child.pid, signal.SIGTERM)
         except ProcessLookupError:
@@ -280,6 +299,14 @@ async def stop_owned_process(
             try:
                 os.killpg(child.pid, signal.SIGKILL)
             except ProcessLookupError:
+                pass
+        if reap_group and child.returncode is not None:
+            # The event loop has reaped the leader. A subreaper can now reap its
+            # adopted children without competing for the leader or the worker.
+            try:
+                while os.waitpid(-child.pid, os.WNOHANG)[0]:
+                    pass
+            except ChildProcessError:
                 pass
         owned = _descendants(ignore_sessions=ignore_sessions, outside=outside) if include_adopted else {}
         for pid, (_, state) in owned.items():
@@ -1013,7 +1040,10 @@ class Supervisor:
             try:
                 stop_lock = await self._drain_background_work(
                     expected,
-                    max(self.stop_drain_timeout - background_waited, managed_stop.STOP_DRAIN_POLL_SECONDS),
+                    max(
+                        self.stop_drain_timeout - background_waited,
+                        min(self.stop_drain_timeout, managed_stop.STOP_ANSWER_SECONDS),
+                    ),
                 )
             except managed_stop.BackgroundWorkBusy as error:
                 error.waited_s = background_waited + time.monotonic() - waiting_since
@@ -1064,6 +1094,64 @@ class Supervisor:
         except Exception:  # noqa: BLE001 - a stuck candidate must not mask the outcome
             return False
         return True
+
+    async def _store_default_kept(self, target: dict[str, Any], reason: str | None) -> dict[str, Any]:
+        """Read the mode even when an owner or the interruption limit turns the move down."""
+        try:
+            held = await self.runtime.store_default_outcome(target)
+            pages = held["pages"]
+        except Exception:  # noqa: BLE001 - nothing moves either way; the record says what is unknown
+            note = reason or "the move was declined"
+            return {"state": "unknown", "in_store": None, "reason": f"{note}. The store records could not be read"}
+        if pages:
+            return {"state": "already-store"}
+        if reason is not None:
+            return {"state": "refused", "reason": reason, **_file_mode_collections(held)}
+        return {"state": "declined", **_file_mode_collections(held)}
+
+    async def _store_default_left(self, target: dict[str, Any], error: Exception) -> dict[str, Any]:
+        """The outcome of a store move that failed or ran out of time, read from the vault's own records.
+
+        The migrator can commit and then fail, or stop between the collections and the pages, so its error does
+        not say what moved. Records that cannot be read are unknown, never a refusal.
+        """
+        from .vault_store.default_migration import journal_refusal
+
+        reason = str(error) if isinstance(error, StoreMoveFailed) else journal_refusal(error)
+        try:
+            left = await self.runtime.store_default_outcome(target)
+            state = "migrated" if left["pages"] else "refused"
+        except Exception:  # noqa: BLE001 - the worker starts either way; the record says what is unknown
+            return {"state": "unknown", "in_store": None, "reason": f"{reason}. The store records could not be read"}
+        return {"state": state, "in_store": left, "reason": reason}
+
+    async def _run_store_default_move(
+        self, target: dict[str, Any], placement: str | None, interruptions: int,
+    ) -> dict[str, Any]:
+        # Charge before the migrator starts. A killed supervisor cannot clear the attempt and
+        # accepting (or resuming) an upgrade does not clear this separate, per-placement record.
+        try:
+            self.records.record_store_move_interruptions(placement, interruptions + 1)
+        except (OSError, ValueError):
+            return await self._store_default_kept(target, _store_move_suspended("its attempt could not be recorded"))
+        refused = False
+        try:
+            migration = await self.runtime.migrate_store_default(target, timeout=STORE_DEFAULT_MIGRATION_SECONDS)
+        except Exception as error:  # noqa: BLE001 - the vault serves in the mode it is in
+            refused = isinstance(error, StoreMoveFailed) and error.refused
+            outcome = await self._store_default_left(target, error)
+        else:
+            outcome = {"state": "migrated", "migration": migration}
+        # Only a move or a refusal that the migrator reported gives the attempt back. A timeout or a killed
+        # migrator would otherwise cost the same outage at every upgrade.
+        if outcome["state"] != "migrated" and not refused:
+            return outcome
+        try:
+            self.records.record_store_move_interruptions(
+                placement, 0 if outcome["state"] == "migrated" else interruptions)
+        except (OSError, ValueError):
+            log.warning("could not settle the recorded store move attempt")
+        return outcome
 
     def _collections_note(self, handoff: dict[str, Any]) -> None:
         """Record the collections step a target that declares one was given, or why it was not.
@@ -1313,7 +1401,10 @@ class Supervisor:
                     return {"ok": False, "error": "could not withdraw the unstarted stop; retry with the serving worker idle"}
                 if withdrawn:
                     if resume:
+                        # What the failed run recorded, before its record goes: the caller cannot pass either again.
                         target = pending["target"]
+                        decline_store_migration = bool(pending.get("decline_store_migration"))
+                        self.decline_store_migration = decline_store_migration
                     resume = False
                     pending = None
             if bool(pending) != resume:
@@ -1643,18 +1734,58 @@ class Supervisor:
                 handoff["ready_after_ms"] = round((time.monotonic() - stopped_at) * 1000.0, 1)
                 self.runtime.store_migration_owner = False
                 if store_default_declared:
-                    if getattr(self, "decline_store_migration", False):
-                        handoff["vault_store"] = {"state": "declined"}
+                    # A move that a stop or a crash cut short can do it again, so a resume only restores service.
+                    begun = resume and (self.records.pending() or {}).get("store_migration") is not None
+                    declined = self.decline_store_migration
+                    interruptions, suspended = 0, None
+                    if not declined:
+                        try:
+                            interruptions = self.records.store_move_interruptions(expected_placement)
+                        except (OSError, ValueError):
+                            suspended = _store_move_suspended("its attempt record could not be read")
+                        else:
+                            if interruptions >= STORE_MOVE_INTERRUPTION_LIMIT:
+                                suspended = _store_move_suspended(
+                                    f"{STORE_MOVE_INTERRUPTION_LIMIT} attempts did not finish"
+                                )
+                    if declined or suspended:
+                        handoff["vault_store"] = await self._store_default_kept(target, suspended)
                     else:
                         try:
                             plan = await self.runtime.store_default_plan(target)
-                        except Exception as error:  # noqa: BLE001 - the verified worker is still running
-                            handoff["vault_store"] = {"state": "refused", "reason": str(error)}
+                        except StoreMoveRefused as error:
+                            handoff["vault_store"] = {
+                                "state": "refused", "reason": str(error), **_file_mode_collections(error.in_store),
+                            }
+                        except TargetProbeTimeout as error:
+                            handoff["vault_store"] = {
+                                "state": "unknown", "in_store": None,
+                                "reason": f"the target did not answer whether the vault can move: {error}",
+                            }
+                        except Exception:  # noqa: BLE001 - the verified worker still runs, and nothing moves
+                            handoff["vault_store"] = {
+                                "state": "unknown", "in_store": None,
+                                "reason": "the target could not verify whether the vault can move",
+                            }
                         else:
+                            from .vault_store.default_migration import OWNER_MOVE_STEPS
+
+                            expected = plan["downtime"]["expected_seconds"]
                             if plan.get("store_mode") is True:
                                 handoff["vault_store"] = {"state": "already-store"}
+                            elif begun:
+                                handoff["vault_store"] = {
+                                    "state": "refused", "reason": STORE_MOVE_NOT_REPEATED,
+                                    **_file_mode_collections(plan.get("in_store")),
+                                }
+                            elif expected > STORE_DEFAULT_MIGRATION_SECONDS:
+                                handoff["vault_store"] = {
+                                    "state": "refused",
+                                    "reason": f"the move would take about {expected:.0f} s, and an upgrade gives it "
+                                    f"{STORE_DEFAULT_MIGRATION_SECONDS:.0f} s; {OWNER_MOVE_STEPS}",
+                                    **_file_mode_collections(plan.get("in_store")),
+                                }
                             else:
-                                expected = plan["downtime"]["expected_seconds"]
                                 handoff["vault_store"] = {
                                     "state": "requested",
                                     "expected_downtime_seconds": expected,
@@ -1673,18 +1804,9 @@ class Supervisor:
                                 # A stop failure is transition failure, not a migration refusal: nothing may
                                 # start beside the verified worker while its exit is unproven.
                                 await self.runtime.stop(timeout=replacement_budget)
-                                try:
-                                    migration = await self.runtime.migrate_store_default(
-                                        target, timeout=STORE_DEFAULT_MIGRATION_SECONDS
-                                    )
-                                except Exception as error:  # noqa: BLE001 - file mode remains the upgrade outcome
-                                    handoff["vault_store"] = {
-                                        **handoff["vault_store"], "state": "refused", "reason": str(error),
-                                    }
-                                else:
-                                    handoff["vault_store"] = {
-                                        **handoff["vault_store"], "state": "migrated", "migration": migration,
-                                    }
+                                handoff["vault_store"].update(await self._run_store_default_move(
+                                    target, expected_placement, interruptions,
+                                ))
                                 self.records.phase("starting", worker_pid=0)
                                 client = await self.runtime.start(target, timeout=replacement_budget)
                 self.records.phase("ready", worker_pid=self.runtime.pid)
@@ -1959,6 +2081,51 @@ MIGRATION_SECONDS = 15.0
 #: The default store migration is deliberately outside the handoff migrator window. Its own bound is
 #: generous because the verified migration scales with vault size; the child still names its estimate first.
 STORE_DEFAULT_MIGRATION_SECONDS = 3600.0
+#: How long the plan of that move may take. The verified worker runs meanwhile, and requests wait for it.
+STORE_PLAN_SECONDS = 60
+#: Why a resume leaves the vault where it is, after an earlier attempt of the same upgrade began the move.
+STORE_MOVE_NOT_REPEATED = "the move began in this upgrade and did not finish, and a resume does not repeat it"
+STORE_MOVE_INTERRUPTION_LIMIT = 3
+
+
+def _store_move_suspended(reason: str) -> str:
+    from .vault_store.default_migration import OWNER_MOVE_STEPS
+
+    return (f"VAULT_STORE_AUTOMATIC_MOVE_SUSPENDED: upgrades leave the move to the owner because {reason}. "
+            f"To try again, {OWNER_MOVE_STEPS}")
+
+
+class StoreMoveRefused(RuntimeError):
+    """The target read that the vault is in files and said why it cannot move.
+
+    No other failure of the plan is a refusal: the vault's mode was not read, so the outcome is unknown.
+    ``in_store`` is what the records held then, or None.
+    """
+
+    def __init__(self, reason: str, in_store: dict[str, Any] | None = None) -> None:
+        super().__init__(reason)
+        self.in_store = in_store
+
+
+class StoreMoveFailed(RuntimeError):
+    """The supervisor's content-free store migrator failure.
+
+    ``refused`` says that nothing ran, or that the migrator itself reported why it stopped.
+    """
+
+    def __init__(self, reason: str, *, refused: bool = False) -> None:
+        super().__init__(reason)
+        self.refused = refused
+
+
+def _file_mode_collections(held: Any) -> dict[str, Any]:
+    """Keep the collection outcome when the pages still live in files."""
+    if isinstance(held, dict) and held.get("pages") is False:
+        if held.get("collections") or held.get("collections_unfinished") or held.get("collections_set_aside"):
+            return {"in_store": held}
+    return {}
+
+
 #: What the migrator child leaves of that wait after its own deadline, which is absolute,
 #: so its interpreter's start counts against its budget instead: the steps of a collections
 #: cutover from its seal on, which finish once begun, its exit and this supervisor's proof
@@ -2242,6 +2409,7 @@ class WorkerRuntime:
         self.environment_files = tuple(Path(entry) for entry in declared)
         self.environment_warnings: list[str] = []
         self._transition_environment: dict[str, str] | None = None
+        self._planned_store_operator_token: str | None = None
         #: Whether this transition's verified target must leave first-start store migration to the supervisor.
         self.store_migration_owner = False
         #: The read engine's socket, which children learn only while the manager supervises an engine.
@@ -2335,7 +2503,7 @@ class WorkerRuntime:
 
         The file is ``OPERATOR_ENV_FILE`` beside the unit's first service environment file,
         and only ``OPERATOR_TOKEN_ENV`` is read from it. The supervisor reads it for the
-        migrator child alone, at the moment it needs it; no worker or standby ever gets it.
+        migrator child and the plan check before it, at the moment each needs it; no worker or standby ever gets it.
 
         The file must be a regular file of this user that no other user can read or write.
         That prevents a credential another local user could have read, replaced or pointed
@@ -2441,6 +2609,7 @@ class WorkerRuntime:
             yield
         finally:
             self._transition_environment = previous
+            self._planned_store_operator_token = None
 
     def _vault_setting(self) -> str:
         return (self._transition_environment or os.environ).get("EVERMATTER_VAULT_PATH", "")
@@ -2521,26 +2690,14 @@ class WorkerRuntime:
     @staticmethod
     def _parse_environment(text: str) -> dict[str, str]:
         """Read systemd `KEY=value` assignments; never log a value."""
-        values: dict[str, str] = {}
-        for line in text.splitlines():
-            entry = line.strip()
-            if not entry or entry.startswith("#") or "=" not in entry:
-                continue
-            name, _, value = entry.partition("=")
-            name = name.strip()
-            if not name or not (name[0].isalpha() or name[0] == "_"):
-                continue
-            if not all(character.isalnum() or character == "_" for character in name):
-                continue
-            value = value.strip()
-            if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-                value = value[1:-1].replace('\\"', '"').replace("\\\\", "\\")
-            values[name] = value
-        return values
+        from . import env_compat
+
+        return env_compat.service_file_settings(text)
 
     @staticmethod
     async def _interpreter_probe(
         interpreter: str, code: str, *, env: dict[str, str] | None = None, timeout: float = COLD_RELEASE_PROBE_SECONDS,
+        stop_tree: bool = False,
     ) -> bytes | None:
         probe = await asyncio.create_subprocess_exec(
             interpreter, "-I", "-c", code,
@@ -2552,7 +2709,9 @@ class WorkerRuntime:
         try:
             output, _ = await asyncio.wait_for(probe.communicate(), timeout)
         except BaseException as error:
-            if probe.returncode is None:
+            if stop_tree:
+                await stop_owned_process(probe, timeout=5, kill_after=1, reap_group=True)
+            elif probe.returncode is None:
                 probe.kill()
                 await probe.wait()
             if isinstance(error, TimeoutError):
@@ -2700,6 +2859,7 @@ class WorkerRuntime:
         standby: bool = False,
         environment: dict[str, str] | None = None,
         stdout: int | None = None,
+        stderr: int | None = None,
     ) -> None:
         """Start one owned child; ``environment`` is overlaid for that child alone."""
         occupied = self.standby if standby else self.child
@@ -2718,6 +2878,7 @@ class WorkerRuntime:
                 start_new_session=True,
                 env=inherited,
                 stdout=stdout,
+                stderr=stderr,
             )
         )
         try:
@@ -2819,12 +2980,13 @@ class WorkerRuntime:
 
             try:
                 before = handoff_state.left(vault)
-            except Exception:  # noqa: BLE001 - without it a timed-out migrator fails the upgrade, as before
-                log.warning("collection store state before the migrator could not be read", exc_info=True)
+            except Exception as error:  # noqa: BLE001 - without it a timed-out migrator fails the upgrade, as before
+                log.warning("collection store state before the migrator could not be read (%s)", type(error).__name__)
         # A private unlinked file, not a pipe: a pipe could fill before the child exits, and a
         # descendant holding it open would keep its end from ever arriving. It is read only
         # once the child is gone, here or by the stop that follows a timed-out wait, so the
-        # journal keeps what a migrator wrote until it was stopped.
+        # journal keeps what a migrator wrote until it was stopped. A failure here leaves the
+        # service stopped, and the journal is the only place that names its cause.
         self._migrator_output = tempfile.TemporaryFile() if collections else None
         try:
             await self._spawn(command, environment=environment, stdout=self._migrator_output)
@@ -2851,46 +3013,106 @@ class WorkerRuntime:
         await self.stop(timeout=deadline.remaining(timeout))
 
     async def store_default_plan(self, target: dict[str, Any]) -> dict[str, Any]:
-        """Read the target release's upfront downtime estimate without changing the vault."""
+        """Read the target release's upfront downtime estimate, or its refusal, without changing the vault.
+
+        The verified worker keeps running meanwhile, so whatever would refuse the move refuses here, before a stop.
+        """
+        self._planned_store_operator_token = None
+        token, problem = self._operator_credential()
         code = (
             "import json\n"
+            f"problem = {problem!r}\n"
             # Release boundary: the estimate comes from the target release under the managed placement.
             "from exomem.server_runtime import resolve_managed_placement\n"
-            "from exomem.vault_store.default_migration import downtime_estimate\n"
-            "print(json.dumps(downtime_estimate(resolve_managed_placement()[0])))"
+            "from exomem.vault_store import default_migration as move\n"
+            "from exomem.writer_lease import configured_schema_fence_operator_client\n"
+            "class CredentialRefused(RuntimeError): pass\n"
+            "try:\n"
+            "    root = resolve_managed_placement()[0]\n"
+            "    held = move.in_store(root)\n"
+            "except Exception:\n"
+            "    plan = {'unread': 'the store records could not be read'}\n"
+            "else:\n"
+            "    try:\n"
+            "        operator = None\n"
+            # A vault in the store needs no credential, and the owner's choice counts before a missing one.
+            "        if not held['pages']:\n"
+            "            move.refuse_against_the_owner(root)\n"
+            "            if problem:\n"
+            "                raise CredentialRefused\n"
+            "            operator = configured_schema_fence_operator_client()\n"
+            "        plan = move.downtime_estimate(root)\n"
+            # Older targets keep their own preflight. The target that can prove the move checks its exact route.
+            "        probe = getattr(operator, 'probe_collection_store_fence_move', None)\n"
+            "        if probe is not None:\n"
+            "            probe()\n"
+            "    except CredentialRefused:\n"
+            "        plan = {'refused': problem}\n"
+            "    except Exception as error:\n"
+            "        describe = getattr(move, 'journal_refusal', None)\n"
+            "        reason = describe(error) if describe else 'run the move preflight in a private terminal for details'\n"
+            "        plan = {'refused': reason}\n"
+            "    plan['in_store'] = held\n"
+            "print(json.dumps(plan))"
         )
+        environment = {**(self._transition_environment or os.environ), **({OPERATOR_TOKEN_ENV: token} if token else {})}
         output = await self._interpreter_probe(
-            target["python"], code, env=self._transition_environment, timeout=60
+            target["python"], code, env=environment, timeout=STORE_PLAN_SECONDS, stop_tree=True,
         )
         if output is None:
-            raise RuntimeError("the target could not estimate the store migration downtime")
+            raise RuntimeError("its interpreter failed")
         try:
             plan = json.loads(output)
+            if "unread" in plan:
+                raise RuntimeError(plan["unread"])
+            if "refused" in plan:
+                raise StoreMoveRefused(plan["refused"], plan.get("in_store"))
             seconds = plan["downtime"]["expected_seconds"]
         except (TypeError, ValueError, KeyError) as error:
             raise RuntimeError("the target reported no store migration downtime estimate") from error
         if not isinstance(seconds, (int, float)) or seconds < 0:
             raise RuntimeError("the target reported an invalid store migration downtime estimate")
+        if not plan.get("store_mode"):
+            self._planned_store_operator_token = token
         return plan
+
+    async def store_default_outcome(self, target: dict[str, Any]) -> dict[str, Any]:
+        """What the vault's records say is in the store, read by the target release while no migrator runs."""
+        code = (
+            "import json\n"
+            # Release boundary: the target release reads the records that its own migrator wrote.
+            "from exomem.server_runtime import resolve_managed_placement\n"
+            "from exomem.vault_store.default_migration import in_store\n"
+            "print(json.dumps(in_store(resolve_managed_placement()[0])))"
+        )
+        output = await self._interpreter_probe(target["python"], code, env=self._transition_environment, timeout=60)
+        if output is None:
+            raise RuntimeError("the target could not read the vault's records")
+        return json.loads(output)
 
     async def migrate_store_default(self, target: dict[str, Any], timeout: float) -> dict[str, Any]:
         """Run the backup-first store migration under the verified target, outside the handoff migrator."""
         deadline = Deadline(timeout)
-        token, problem = self._operator_credential()
-        if problem is not None:
-            raise RuntimeError(problem)
+        token, self._planned_store_operator_token = self._planned_store_operator_token, None
+        if token is None:
+            token, problem = self._operator_credential()
+            if problem is not None:
+                raise StoreMoveFailed(problem, refused=True)
         command = self._migration_command(
             target, "--migrate-state", "--offline", "--migrate-store-default", "--json"
         )
         output = tempfile.TemporaryFile()
         try:
-            await self._spawn(command, environment={OPERATOR_TOKEN_ENV: token}, stdout=output)
+            # Only the rendered refusal goes to the journal. Libraries and older targets can write names to stderr.
+            await self._spawn(
+                command, environment={OPERATOR_TOKEN_ENV: token}, stdout=output, stderr=asyncio.subprocess.DEVNULL,
+            )
             try:
                 await asyncio.wait_for(self.child.wait(), deadline.remaining(timeout))
             except TimeoutError as error:
                 # Never restart the verified worker beside a migrator that may still own the lease.
                 await self.stop(timeout=5)
-                raise RuntimeError("default vault-store migration timed out") from error
+                raise StoreMoveFailed("default vault-store migration timed out") from error
             except BaseException:
                 await self.stop(timeout=5)
                 raise
@@ -2902,16 +3124,24 @@ class WorkerRuntime:
             envelope = json.loads(payload)
         except (TypeError, ValueError):
             envelope = {}
-        reason = ((envelope.get("error") or {}).get("message") if isinstance(envelope, dict) else None)
-        data = envelope.get("data", {}) if isinstance(envelope, dict) else {}
+        if not isinstance(envelope, dict):
+            envelope = {}
+        failure = envelope.get("error")
+        data = envelope.get("data")
         returncode = self.child.returncode if self.child is not None else None
         # A completed migrator is not proof its children have stopped, whichever way it exited.
         await self.stop(timeout=deadline.remaining(timeout))
         if returncode != 0:
-            raise RuntimeError(reason or "default vault-store migration failed")
-        result = data.get("vault_store")
+            from .vault_store.migrate import PRIVATE_MOVE_PREFLIGHT
+
+            message = failure.get("message") if isinstance(failure, dict) else None
+            refused = isinstance(message, str)
+            if refused and failure.get("journal_safe") is True:
+                raise StoreMoveFailed(message, refused=True)
+            raise StoreMoveFailed(f"Default vault-store migration failed. {PRIVATE_MOVE_PREFLIGHT}", refused=refused)
+        result = data.get("vault_store") if isinstance(data, dict) else None
         if not isinstance(result, dict) or not result.get("status"):
-            raise RuntimeError("default vault-store migration reported no result")
+            raise StoreMoveFailed("default vault-store migration reported no result")
         return result
 
     async def _settle_stopped_migrator(self, vault: Path, before: Any) -> None:

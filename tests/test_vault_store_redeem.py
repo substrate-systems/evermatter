@@ -6,18 +6,22 @@ That save still reads the store as a write: never at a revision that the redeem'
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import sqlite3
 
 import pytest
-from test_collection_store_s1_gate import _until
+from fastmcp import Client
+from test_collection_store_s1_gate import ROW, _until
+from test_collection_store_service import INCIDENT_LOG, INCIDENT_TEXT, service  # noqa: F401
 from test_managed_collections_migration import coordinator_url  # noqa: F401
+from test_records_receipt_names_the_row import _tool, served  # noqa: F401
 from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import stored  # noqa: F401
 from test_vault_store_served import QUOKKA, commit, store_thread, worker_writes
 from test_write_no_loss import _mcp, _mcp_call
 
-from evermatter import semantic_contract, write_intake, write_intake_redeem
+from evermatter import semantic_contract, server, write_intake, write_intake_redeem
 from evermatter.collection_store import connection, runtime
 from evermatter.vault import parse_frontmatter
 from evermatter.vault_store import read, write
@@ -99,3 +103,25 @@ def test_a_write_sent_to_the_store_thread_never_joins_the_callers_pinned_snapsho
             with pytest.raises(connection.CollectionStoreError) as refused:
                 server.call(revision, read_only=True)
     assert refused.value.code == "VAULT_STORE_SNAPSHOT_CHANGED"
+
+
+@pytest.mark.parametrize("service", [INCIDENT_TEXT], indirect=True)
+def test_an_edit_that_named_its_row_by_key_in_a_store_collection_by_title_is_redeemed_with_the_row_id(served):  # noqa: F811
+    """Defect: the refusal of a row's `record_id` said to redeem the save with the row's id. The store did not show the
+    collection to the read of the save's target, so each such redeem was refused as unverified."""
+
+    async def run():
+        async with Client(server.build_server(require_auth=False)) as client:
+            listed = await _tool(client, "query_records", {"collection": INCIDENT_LOG})
+            row = next(row for row in listed["rows"] if row["record_id"] == ROW)
+            refused = await _tool(client, "edit_record", {
+                "collection": INCIDENT_LOG, "record": ROW, "changes": {"count": 3}, "why": "Count it."})
+            ref = refused["error"]["kept"]["ref"]
+            redeemed = await _tool(client, "manage_memory", {"operation": "review.redeem_save", "arguments": {
+                "ref": ref, "overrides": {"record": row["id"]}}})
+            after = await _tool(client, "query_records", {"collection": INCIDENT_LOG})
+            return ref, redeemed, next(row for row in after["rows"] if row["record_id"] == ROW)
+
+    ref, redeemed, row = asyncio.run(run())
+    assert redeemed.get("error") is None, redeemed["error"]
+    assert (redeemed["redeemed"], row["count"]) == ({"ref": ref, "state": "applied"}, 3)

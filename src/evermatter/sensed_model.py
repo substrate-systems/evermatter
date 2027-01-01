@@ -2148,20 +2148,17 @@ class _View:
 def _live_sig(vault_root: Path, rel: str) -> str | None:
     """A page's live signature, encoded as the dreamer's `seen` map encodes it.
 
-    From the freshness registry when it is live (no I/O), else one stat.
+    From the dreamer's own source, else, when the file registry is not live, one stat.
     """
     from . import dreamer_delta, dreamer_store, freshness
 
-    path = Path(vault_root) / rel
-    found = freshness.live_signatures(Path(vault_root), dreamer_delta.SCOPE, [path])
+    found = dreamer_delta.page_states(vault_root, [rel])
     if found is not None:
-        signature = found[0]
-    else:
-        try:
-            signature = freshness.stat_signature(path)
-        except OSError:
-            signature = None
-    return dreamer_store.encode_sig(signature)
+        return found[rel].sig if rel in found else None
+    try:
+        return dreamer_store.encode_sig(freshness.stat_signature(Path(vault_root) / rel))
+    except OSError:
+        return None
 
 
 def _component(view: _View, start: str) -> tuple[int, bool]:

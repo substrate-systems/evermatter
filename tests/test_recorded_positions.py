@@ -83,6 +83,20 @@ def test_a_position_late_on_a_linked_long_page_reaches_the_agent(vault: Path, mo
     }
 
 
+def test_a_position_reaches_the_agent_with_its_condition(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A position written with its condition in brackets at the end reached the agent as an unconditional one."""
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    position = "I prefer a slow cool below 600 degrees for celadon (unless the load holds porcelain)"
+    _lead_linking_to_a_long_page(vault, f"- [preference] {position} ^slow-cool\n")
+    _ready(vault)
+
+    packet = _activate(vault, turn=TURN, max_chars=8000)
+
+    [item] = packet["positions"]["items"]
+    assert item["text"] == position
+    assert "date" not in item
+
+
 def test_a_unit_of_an_undeclared_category_is_not_a_position(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Text that says "my position" must not make a unit a position; only a category or kind trait does."""
     monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")

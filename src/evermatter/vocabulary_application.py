@@ -109,13 +109,16 @@ def _matches(
     if command == "connect_memory" and operation == "accept-relation":
         if item.family != "relation-type/v1" or not isinstance(canonical, str):
             return False
-        from . import relation_queue
+        from . import relation_queue, review_ids
 
+        path = kwargs.get("path")
+        if not isinstance(path, str):
+            path = review_ids.suggestion_page(vault_root, kwargs.get("ref"))
         try:
             resolved = relation_queue.resolve_candidate(
                 vault_root,
                 str(kwargs.get("ref") or ""),
-                source_path=kwargs.get("path") if isinstance(kwargs.get("path"), str) else None,
+                source_path=path,
             )
             selected = relation_queue.selected_relation(
                 vault_root,
@@ -288,10 +291,8 @@ def _by_item_id(vault_root, command: str, kwargs: Mapping[str, Any]) -> Mapping[
         return kwargs
     from . import commands, review_ids
 
-    bound = review_ids.bind(
-        lambda **kw: commands.op_review_memory(vault_root, **kw),
-        item=str(kwargs["item_id"]),
-        modes=review_ids.RELATION_QUEUE_MODES,
+    bound = review_ids.bind_suggestion(
+        vault_root, lambda **kw: commands.op_review_memory(vault_root, **kw), str(kwargs["item_id"])
     )
     return {
         **kwargs,

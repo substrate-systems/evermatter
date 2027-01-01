@@ -10,7 +10,8 @@ use std::collections::HashSet;
 use unicode_normalization::UnicodeNormalization;
 use unicode_properties::{GeneralCategoryGroup as Group, UnicodeGeneralCategory};
 
-use super::stem;
+use super::{question_text, stem};
+use crate::protocol::Reason;
 use crate::fold;
 
 /// This text holds a character whose reading the engine does not port.
@@ -46,9 +47,10 @@ const FOREIGN: [(u32, u32); 6] = [
     (0x0370, 0x052F), (0x0530, 0x058F), (0x1C80, 0x1C8F), (0x1F00, 0x1FFF), (0x2DE0, 0x2DFF), (0xA640, 0xA69F),
 ];
 
-const LATIN: [(u32, u32); 10] = [
+const LATIN: [(u32, u32); 12] = [
     (0x0041, 0x005A), (0x0061, 0x007A), (0x00AA, 0x00AA), (0x00BA, 0x00BA), (0x00C0, 0x02AF),
     (0x1E00, 0x1EFF), (0x2C60, 0x2C7F), (0xA720, 0xA7FF), (0xAB30, 0xAB6F), (0xFB00, 0xFB06),
+    (0x10780, 0x107BF), (0x1DF00, 0x1DFFF),
 ];
 
 const VARIATION: [(u32, u32); 4] = [(0x180B, 0x180D), (0x180F, 0x180F), (0xFE00, 0xFE0F), (0xE0100, 0xE01EF)];
@@ -118,7 +120,7 @@ pub fn folded(text: &str) -> String {
 }
 
 /// `[^\W_](?:[^\W_]|marks)*` over `text`, as character spans.
-fn runs(text: &[char]) -> Vec<(usize, usize)> {
+pub(super) fn runs(text: &[char]) -> Vec<(usize, usize)> {
     let mut found = Vec::new();
     let mut at = 0;
     while at < text.len() {
@@ -167,7 +169,7 @@ fn word_unit(word: &str, query: bool) -> Unit {
     Unit { stems, run: false }
 }
 
-fn run_unit(run: &[char]) -> Unit {
+pub(crate) fn run_unit(run: &[char]) -> Unit {
     let mut characters: Vec<String> = Vec::new();
     for c in run {
         match characters.last_mut() {
@@ -203,17 +205,35 @@ pub fn units(text: &str, query: bool) -> Result<Vec<Unit>, Unported> {
     if !portable(text) {
         return Err(Unported);
     }
+    scan(text, query, |stretch| {
+        let normal = folded(&separated(stretch));
+        portable(&normal).then_some(normal).ok_or(Unported)
+    })
+}
+
+pub fn question_units(text: &str, query: bool) -> Result<Vec<Unit>, Reason> {
+    question_text::check(text)?;
+    let units = scan(text, query, |stretch| {
+        let normal = question_text::nfkc_fold(&separated(stretch));
+        question_text::check(&normal)?;
+        Ok(normal)
+    })?;
+    if units.iter().any(|unit| !unit.run && question_text::needs_stemmer(&unit.stems[0])) {
+        return Err(Reason::QuestionStemmer);
+    }
+    Ok(units)
+}
+
+fn scan<E>(
+    text: &str, query: bool, normalise: impl Fn(&str) -> Result<String, E>,
+) -> Result<Vec<Unit>, E> {
     let mut units = Vec::new();
     for stretch in text.split(|c: char| c.is_ascii() && !c.is_ascii_alphanumeric()) {
         if stretch.is_empty() {
         } else if stretch.is_ascii() {
             units.push(Unit { stems: vec![stem::english(&stretch.to_ascii_lowercase())], run: false });
         } else {
-            let normal = folded(&separated(stretch));
-            if !portable(&normal) {
-                return Err(Unported);
-            }
-            let normal: Vec<char> = normal.chars().collect();
+            let normal: Vec<char> = normalise(stretch)?.chars().collect();
             for (start, end) in runs(&normal) {
                 let token = &normal[start..end];
                 if token.iter().all(char::is_ascii) {
@@ -275,13 +295,14 @@ pub fn first_span(text: &[char], stems: &HashSet<String>) -> Result<Option<(usiz
     for (start, end) in runs(text) {
         let word: String = text[start..end].iter().collect();
         // Such a word has only stems of its own script, and `stems` are of portable text.
-        if folded(&word).chars().all(|c| within(&FOREIGN, c)) {
+        let normal = question_text::nfkc_fold(&word);
+        if normal.chars().all(|c| within(&FOREIGN, c)) && question_text::needs_stemmer(&normal) {
             continue;
         }
-        for unit in units(&word, false)? {
+        for unit in question_units(&word, false).map_err(|_| Unported)? {
             let Some(hit) = unit.stems.iter().find(|stem| stems.contains(*stem)) else { continue };
             if unit.run {
-                let normal: Vec<char> = folded(&word).chars().collect();
+                let normal: Vec<char> = normal.chars().collect();
                 let wanted: Vec<char> = hit.chars().collect();
                 let offset = normal.windows(wanted.len()).position(|part| part == wanted);
                 if let (Some(offset), true) = (offset, normal.len() == end - start) {

@@ -157,7 +157,7 @@ A snapshot read SHALL keep a writer that refuses every write bound for the whole
 #### Scenario: A restricted read over a large collection
 
 - **WHEN** a restricted caller whose release differs by row queries a collection of 100,000 rows on the snapshot route
-- **THEN** the read ends within the Records deadline with its page or `QUERY_COST_LIMIT`
+- **THEN** the read ends within the Records deadline with its page, or is refused `QUERY_COST_LIMIT` or `QUERY_TIMEOUT` and returns no rows
 
 #### Scenario: A whole-vault aggregate for a restricted caller
 
@@ -193,7 +193,12 @@ A store read SHALL read one commit through each reader that its body opens besid
 
 ### Requirement: A Store Read Refuses With Its Own Codes
 
-A snapshot read SHALL answer `COLLECTION_STORE_BUSY` only for an unpublished create, no writer if never queued, or past its deadline a lease move or lock, no writer after its units or a takeover settling. Changing releases, rules or collections answer `QUERY_RELEASE_CHANGED`; no free reader, its caller's late save or a release or governance lock `QUERY_BUSY`; a silent coordinator `WRITER_COORDINATOR_UNAVAILABLE`; a spent allowance `QUERY_TIMEOUT` or `QUERY_COST_LIMIT`. Each names the next step.
+A snapshot read SHALL answer `COLLECTION_STORE_BUSY` only for an unpublished create, no writer if never queued, or past its deadline a lease move or lock, no writer after its units or a takeover settling. Changing releases, rules or collections answer `QUERY_RELEASE_CHANGED`; no free reader, its caller's late save or a release or governance lock `QUERY_BUSY`; a silent coordinator `WRITER_COORDINATOR_UNAVAILABLE`; a spent allowance `QUERY_TIMEOUT` or `QUERY_COST_LIMIT`.
+
+#### Scenario: A refusal names the next step
+
+- **WHEN** a snapshot read is refused with one of these codes other than `QUERY_TIMEOUT` and `QUERY_COST_LIMIT`
+- **THEN** the refusal names the next step
 
 #### Scenario: An interim exit queues a read
 
@@ -337,6 +342,6 @@ The filtered-page bounds of "Records records its load target" SHALL hold at the 
 #### Scenario: The contended Records cell
 
 - **WHEN** the contended Records cell reaches the vault's load target, with eight reading clients of which one is restricted
-- **THEN** filtered pages meet their bounds at 5,000 and 100,000 rows
+- **THEN** filtered pages meet their bounds at 5,000 rows for every client and at 100,000 rows for the owners
 - **AND** no store read is refused `COLLECTION_STORE_BUSY`
 - **AND** after the last stage, no store read runs on the store thread

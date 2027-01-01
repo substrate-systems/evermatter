@@ -18,6 +18,14 @@ MAIN_ENTRIES = 200
 PAGE_ENTRIES = 500
 # The history release cache admits sixteen exact reader signatures per handle.
 MAX_READER_WINDOWS = 16
+# The kinds of row that one page context keeps an answer for, for each reader signature and event path.
+MAX_ROW_KINDS = 1024
+# The transactions whose effects one statement of a walk reads.
+WALK_BATCH = 64
+
+
+class Paused(Exception):
+    """A pass over a collection's history gave way to other work. The next pass goes on where this one ended."""
 
 
 def _rows(cursor):
@@ -220,18 +228,23 @@ def verify_event(conn, txn, *, check=None):
         _fail(txn, f"invalid event material ({type(error).__name__})")
 
 
-def verify(conn, cid, *, proofs=None, pending=None, check=None):
+def verify(conn, cid, *, proofs=None, pending=None, check=None, pause=None):
     """Verify a collection prefix and store chain, optionally including the writer's final insert.
 
     The persisted watermark is derived evidence. A cold handle verifies from genesis;
     an invalid watermark never turns intact canonical history into a reported gap.
     ``check`` raises to stop between events; ``proofs`` then keeps only what an earlier whole pass proved.
+    Where ``pause`` answers true, the pass raises `Paused` and ``proofs`` keeps each event that it verified, for the
+    next pass to go on from. Only a pass that ends compares the recorded heads, so a kept prefix answers nothing alone.
     """
     proofs = proofs if proofs is not None else PrefixProofs()
     sequence, head = proofs.store
     for txn in _rows(conn.execute("SELECT * FROM txns WHERE commit_seq>? ORDER BY commit_seq", (sequence,))):
         if check is not None:
             check()
+        if pause is not None and pause():
+            proofs.store = sequence, head
+            raise Paused
         if txn["commit_seq"] != sequence + 1:
             _fail(txn, "store sequence gap")
         sequence += 1
@@ -256,6 +269,10 @@ def verify(conn, cid, *, proofs=None, pending=None, check=None):
     for txn in _rows(txns):
         if check is not None:
             check()
+        if pause is not None and pause():
+            proofs.store = sequence, head
+            proofs.remember(cid, (through, business, generation))
+            raise Paused
         verify_event(conn, txn, check=check)
         if txn["txn_id"] in unmarked:
             _fail(txn, "a timeline fact without its marker")
@@ -284,6 +301,60 @@ def verify(conn, cid, *, proofs=None, pending=None, check=None):
     proofs.store = sequence, head
     proofs.remember(cid, (through, business, generation))
     return through
+
+
+def _verify_store_link(conn, txn):
+    """Verify that the store's chain leads from the transaction before ``txn`` to it."""
+    sequence, head = conn.execute("SELECT commit_seq,store_head_hash FROM txns WHERE commit_seq<? ORDER BY commit_seq DESC LIMIT 1",
+                                  (txn["commit_seq"],)).fetchone() or (0, None)
+    if txn["commit_seq"] != sequence + 1:
+        _fail(txn, "store sequence gap")
+    try:
+        follows = tokens.store_head_hash(head, txn["commit_seq"], txn["event_hash"])
+    except ValueError:
+        _fail(txn, "malformed store hash")
+    if follows != txn["store_head_hash"]:
+        _fail(txn, "store head differs")
+
+
+def verify_link(conn, txn):
+    """Verify what one transaction says of itself, and that it follows from the one before it in the store and in its
+    collection.
+
+    It reads no older entry than these two, so the cost does not grow with the history. That the older entries hold as well
+    is the question of `verify` and `verify_before`.
+    """
+    _verify_store_link(conn, txn)
+    verify_event(conn, txn)
+    cid, through = txn["collection_id"], txn["txn_id"]
+    if "timeline_version" in txn and txn["timeline_version"] is None and through in timeline.unmarked_facts(conn, cid, through - 1):
+        _fail(txn, "a timeline fact without its marker")
+    business, generation = conn.execute(
+        "SELECT event_hash,generation_after FROM txns WHERE collection_id=? AND txn_id<? AND generation_after<>generation_before "
+        "ORDER BY txn_id DESC LIMIT 1", (cid, through)).fetchone() or (None, 0)
+    if txn["prev_event_hash"] != business or txn["generation_before"] != generation:
+        _fail(txn, "collection predecessor differs")
+    if txn["generation_after"] != generation:
+        if txn["generation_after"] != generation + 1:
+            _fail(txn, "collection generation gap")
+        business, generation = txn["event_hash"], txn["generation_after"]
+    if conn.execute("SELECT 1 FROM txns WHERE collection_id=? AND txn_id>? LIMIT 1", (cid, through)).fetchone() is None:
+        current = conn.execute("SELECT audit_head,generation FROM collections WHERE collection_id=?", (cid,)).fetchone()
+        if current is None or tuple(current) != (business, generation):
+            _fail(txn, "collection head disagrees with transactions")
+
+
+def verify_before(conn, txn):
+    """Verify the store's chain and the history of the collection of ``txn``, each from its first entry up to ``txn``.
+
+    The cost grows with the store. It says whose damage it is when `verify_link` fails: an older entry that does not hold
+    was there before ``txn``.
+    """
+    for earlier in _rows(conn.execute("SELECT * FROM txns WHERE commit_seq<? ORDER BY commit_seq", (txn["commit_seq"],))):
+        if earlier["collection_id"] == txn["collection_id"]:
+            verify_link(conn, earlier)
+        else:
+            _verify_store_link(conn, earlier)
 
 
 def transactions(conn, cid, *, newest=True, after=0, ids=None, through=None):
@@ -484,6 +555,21 @@ def _natural_key_item(writer, manifest, natural_key):
     return found[0]
 
 
+def _unverified(writer, row, assessment) -> bool:
+    """Whether the collection's chain cannot vouch for a row's history, by the rule of a collection in files.
+
+    An imported collection keeps its `baseline` assessment for ever. Files stop reporting it at the first governed
+    write, so here a change after the import ends it. Only a change whose pages are released to the caller counts.
+    """
+    if assessment["status"] != "baseline":
+        return assessment["status"] != "ok"
+    changes = writer.connection.execute(
+        "SELECT * FROM txns WHERE collection_id=? AND txn_id>? ORDER BY txn_id DESC",
+        (row["collection_id"], row["created_txn"]))
+    return not any((paths := event_paths(txn)) and all(map(writer._operation.allows_history_path, paths))
+                   for txn in _rows(changes))
+
+
 def row_history(writer, manifest, *, item_key=None, natural_key=None, limit=None, continuation=None):
     """Merge retained legacy corrections with canonical versions in the existing envelope.
 
@@ -507,7 +593,8 @@ def row_history(writer, manifest, *, item_key=None, natural_key=None, limit=None
     if item is None:
         raise collections.CollectionError("RECORD_NOT_FOUND", "record key does not exist")
     item = {"row_id": item[0]}
-    assessment = audit(writer, writer._collection_row(manifest))
+    collection = writer._collection_row(manifest)
+    unverified = _unverified(writer, collection, audit(writer, collection))
     relative = record_history.history_dir(cid, item_key)
     names = registry_history.kept_names(writer.root, relative, suffix=record_history._SUFFIX) or []
     unchanged = registry_history.kept_names(writer.root, relative, suffix=record_history._UNCHANGED) or []
@@ -619,7 +706,7 @@ def row_history(writer, manifest, *, item_key=None, natural_key=None, limit=None
         page.append(record_history.project_revision(writer.root, writer._operation.policy, writer._operation.who, revision))
     truncated = len(older) > len(page)
     result = {"collection_id": cid, "item_key": item_key,
-              "status": "unverified" if withheld or assessment["status"] in {"gap", "history_incomplete"}
+              "status": "unverified" if withheld or unverified
                         else "unavailable_legacy" if missing else "complete",
               **({"unavailable": missing} if missing else {}), "retained": len(candidates), "returned": len(page),
               "truncated": truncated, "continuation": page[-1]["version"] if truncated else None, "revisions": page}
@@ -699,7 +786,7 @@ def release_inputs(root):
 class PageContext:
     """One release projector; retained windows contain only bounded scalar evidence."""
 
-    def __init__(self, conn, root, manifest, *, cache=None, through=None, contract=None, check=None):
+    def __init__(self, conn, root, manifest, *, cache=None, through=None, contract=None, check=None, pause=None):
         from ..governance import membership
         from ..vault_store import sensitivity_lineage
         from . import governance
@@ -708,6 +795,8 @@ class PageContext:
         self.through = through
         # Raises to stop a pass over the history; a window is kept only once its pass has ended.
         self.check = check
+        # Answers true where a pass that `cache` keeps the place of gives way (`Paused`). A render has no place to keep.
+        self.pause = pause
         found = _file_inputs(root)
         self.policy, self.tombstones, self.access, self.access_blocked = (
             found.policy, found.tombstones, found.access, found.access_blocked)
@@ -738,14 +827,23 @@ class PageContext:
                                     if key.startswith((sensitivity_lineage.ROW_KEY, sensitivity_lineage.HISTORY_KEY))))
             self.lineage_epoch = rows_stamp, overlay.unsettled, row_keys
         self.epoch = (self.path, self.source, self.layout, self.view_mode, version, digest,
-                      basis.type_name, basis.type_version, basis.declaration_hash, basis.default_audience, found.key,
+                      basis.type_name, basis.type_version, basis.declaration_hash, basis.default_audience, self.inputs,
                       self.lineage_epoch)
         self.subjects, self.windows, self.reader_sets = OrderedDict(), OrderedDict(), OrderedDict()
+        # Whether these readers may all read a subject in these scopes. The policy is this context's own, and
+        # `make` gives each of its subjects one type and default audience, so nothing else moves the answer.
+        self.decided = {}
+        # `_shows`: the page that places every row, None where each row has its own; the rows that a scope lists; and
+        # whether a tombstone can name one, which holds the collection's id.
+        self.shared_path = governance.shared_row_path(contract)
+        self.listed = governance.row_ref_lists(self.policy)
+        self.row_tombstones = self.tombstones if any(manifest.collection_id in t for t in self.tombstones) else ()
+        self.kinds = OrderedDict()
         self.unresolved = False
         if cache is not None:
             cache.check()
         verify(conn, manifest.collection_id, proofs=None if cache is None else cache.history,
-               check=check)
+               check=check, pause=None if cache is None else pause)
 
     def readers(self, path):
         from ..governance import projections
@@ -775,14 +873,50 @@ class PageContext:
         meta = governance._metadata(raw)
         if meta["projects"] != self.metadata["projects"]:
             raise ValueError("canonical row project differs from its manifest")
-        path = self.path if self.view_mode == "summary" else self.source if self.layout == "markdown-log" else view_path
         subject = self.make(governance.row_prefix(self.declared.item_type, self.manifest.collection_id) + key,
-                            row_id, path, self.declared.item_type, raw, version, digest, "row",
+                            row_id, self._row_path(view_path), self.declared.item_type, raw, version, digest, "row",
                             classes=sensitivity_lineage.decoded(classes), history=True)
         self.subjects[row_id] = subject
         while len(self.subjects) > 128:
             self.subjects.popitem(last=False)
         return subject
+
+    def _row_path(self, view_path):
+        return view_path if self.shared_path is None else self.shared_path
+
+    def _shows(self, effects, readers, historical_paths):
+        """For each effect of one event, whether every one of `readers` may see its row, here and on `historical_paths`.
+
+        One row of a kind decides the others, as `OperationAuthorization._decided_rows` does. Rows on one page with
+        equal metadata and classes differ in their identity alone, so a row that a scope or a tombstone names is a
+        kind of its own. No kind outlives this context.
+        """
+        from . import governance
+
+        prefix = governance.row_prefix(self.declared.item_type, self.manifest.collection_id)
+        kinds = self.kinds.setdefault((readers, historical_paths), {})
+        while len(self.kinds) > MAX_READER_WINDOWS:
+            self.kinds.popitem(last=False)
+        for row in effects:
+            row_id, key, _version, _digest, view_path, raw, classes = row
+            if row_id is None:
+                yield False
+                continue
+            named = governance.row_mentions(prefix + key, self.listed, self.row_tombstones)
+            kind = (self._row_path(view_path), raw, classes, row_id if named else None,
+                    self.lineage is None or self.lineage.serves_row(row_id, history=True))
+            if kind not in kinds:
+                if len(kinds) >= MAX_ROW_KINDS:
+                    kinds.clear()
+                subject = self._subject(row)
+                before, self.unresolved = self.unresolved, False
+                shown = (self._allows(subject, readers)
+                         and all(self._allows(subject, readers, path) for path in historical_paths))
+                kinds[kind] = shown, self.unresolved
+                self.unresolved = before
+            shown, unresolved = kinds[kind]
+            self.unresolved |= unresolved
+            yield shown
 
     def _allows(self, subject, readers, historical=None):
         from ..governance.decisions import decide
@@ -809,9 +943,13 @@ class PageContext:
             if metadata.sensitivity is None:
                 self.unresolved = True
             return False
-        scopes, effective = governance.subject_policy(subject.basis, scopes, self.policy)
-        return all(decide(scopes, audience=audience, purpose=purpose, policy=effective,
-                          active_grants=self.policy.grants).level >= 6 for audience, purpose in readers)
+        kind = readers, scopes
+        if kind not in self.decided:
+            scopes, effective = governance.subject_policy(subject.basis, scopes, self.policy)
+            self.decided[kind] = all(decide(scopes, audience=audience, purpose=purpose, policy=effective,
+                                            active_grants=self.policy.grants).level >= 6
+                                     for audience, purpose in readers)
+        return self.decided[kind]
 
     def _project(self, txn, effects, readers):
         # These opaque-scope protocol controls cannot be released from a current-data completeness check.
@@ -819,16 +957,11 @@ class PageContext:
             return None
         historical_paths = event_paths(txn)
         paths, omitted = [], False
-        for row in effects:
-            if row[0] is None:
+        for row, shown in zip(effects, self._shows(effects, readers, historical_paths), strict=True):
+            if shown:
+                paths.append(self._row_path(row[4]))
+            else:
                 omitted = True
-                continue
-            subject = self._subject(row)
-            if (not self._allows(subject, readers)
-                    or any(not self._allows(subject, readers, path) for path in historical_paths)):
-                omitted = True
-                continue
-            paths.append(subject.basis.subject.path)
         if effects and not paths:
             return None
         original = None
@@ -867,7 +1000,7 @@ class PageContext:
     def events(self, readers, *, after=0, ids=None, newest=False):
         iterator = iter(transactions(self.conn, self.manifest.collection_id, newest=newest, after=after,
                                      ids=ids, through=self.through))
-        while batch := list(islice(iterator, 64)):
+        while batch := list(islice(iterator, WALK_BATCH)):
             effects = {}
             for row in self.conn.execute(
                 "SELECT e.txn_id,i.row_id,i.item_key,i.row_version,i.payload_hash,i.view_path,i.governance_json,"
@@ -897,20 +1030,28 @@ class PageContext:
         previous = previous or _Window()
         through, count, newest = previous.through_txn, previous.released_count, deque(previous.newest, maxlen=MAIN_ENTRIES + PAGE_ENTRIES)
         self.unresolved = previous.unresolved
-        for txn_id, event in self.events(readers, after=through):
+        pause = self.pause if self.cache is not None and not future else None
+        for walked, (txn_id, event) in enumerate(self.events(readers, after=through), 1):
             through = txn_id
             if event is not None:
                 count += 1
                 newest.appendleft(txn_id)
+            if pause is not None and walked % WALK_BATCH == 0 and pause():
+                partial = _Window(through, count, tuple(newest), self.unresolved, queued=previous.queued)
+                self.cache.remember_history(key, partial)
+                if key in self.cache.history_windows:
+                    raise Paused
+                # This window cannot fit. Finish the open iterator or every retry stops at this batch.
+                pause = None
         window = (previous if through == previous.through_txn else
                   _Window(through, count, tuple(newest), self.unresolved,
                           previous.digests if tuple(newest) == previous.newest and count == previous.released_count else (),
                           previous.queued))
+        if self.cache is not None and not future:
+            self.cache.remember_history(key, window)
         self.windows[readers] = window
         while len(self.windows) > MAX_READER_WINDOWS:
             self.windows.popitem(last=False)
-        if self.cache is not None and not future:
-            self.cache.remember_history(key, window)
         return window
 
     def exists(self, path):
@@ -1118,10 +1259,10 @@ def _advance_sweep(sweep):
     return replace(sweep, interval_index=index, next_number=number, prepared=None)
 
 
-def queue_pages(writer, manifest, *, stopped, limit):
+def queue_pages(writer, manifest, *, stopped, limit, pause=None):
     """Queue a fixed discovery target, preserving positive intents and negative holes across cutoffs."""
     cache = writer.handle.release_cache
-    context = PageContext(writer.connection, writer.root, manifest, cache=cache)
+    context = PageContext(writer.connection, writer.root, manifest, cache=cache, pause=pause)
     key = _sweep_key(context)
     sweep = cache.queued_history_sweep()
     if sweep is not None and sweep.key != key:
@@ -1130,7 +1271,7 @@ def queue_pages(writer, manifest, *, stopped, limit):
         sweep = None
     if sweep is None:
         sweep = _start_sweep(context)
-    bounded = PageContext(writer.connection, writer.root, manifest, cache=cache, through=sweep.through)
+    bounded = PageContext(writer.connection, writer.root, manifest, cache=cache, through=sweep.through, pause=pause)
     prepared = []
     while not sweep.done and len(prepared) < min(limit, 64):
         if stopped():

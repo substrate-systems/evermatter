@@ -1,11 +1,12 @@
 """The `evolution` view — "how did my view on X change over time?"
 
 The vault already records how a conclusion moved: `replace` links every superseded note to
-its successor (`superseded_by`) and predecessor (`supersedes`), and logs the reason to
+its successor (`superseded_by`) and predecessors (`supersedes`), and logs the reason to
 `log.md`. This module reads that doubly-linked chain and surfaces it as an ordered
 **timeline**: for a topic query, find the matching notes, resolve each into its supersession
 chain, and return one timeline per chain — each version with its own structural claims, its
-date, and the recorded reason it was superseded.
+date, the recorded reason it was superseded, and the note that replaced it. One note can
+replace several, so two neighbours in a timeline need not have replaced each other.
 
 PURE ASSEMBLY (measurement), mirroring `attention.py` / `context_pack.py`:
 - versions are ordered by the supersession POINTER spine (not by date — `replace` bumps the
@@ -13,7 +14,7 @@ PURE ASSEMBLY (measurement), mirroring `attention.py` / `context_pack.py`:
 - each version's claims are extracted STRUCTURALLY (reused from `context_pack`);
 - the transition reason is the RECORDED `log.md` `why:` (via `vault.read_log_entries`),
   surfaced verbatim — the server never generates a "here's how your thinking changed"
-  narrative. The brain reads consecutive versions and infers the evolution.
+  narrative. The brain reads each version beside the one that replaced it and infers the evolution.
 
 Nothing is mutated, no generative/reasoning model runs, and `find` ordering is untouched.
 Chains of length 1 (a note never superseded) are dropped — there is no evolution to show.
@@ -22,14 +23,16 @@ Every cap that drops content is reported in `truncation`.
 
 from __future__ import annotations
 
+import itertools
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
-from . import access, context_pack, get_page, source_corrections
+from . import access, context_pack, get_page, lifecycle_statuses, page_lineage, source_corrections
 from . import find as find_module
 from . import vault as vault_module
 from .find import Hit, ParsedPage
+from .kbdir import managed_form, managed_relative
 
 _DEFAULT_MAX_CHAINS = 10
 _DEFAULT_MAX_VERSIONS = 25
@@ -75,71 +78,126 @@ def _load_link(vault_root: Path, raw_wikilink: str, keep: Keep = None) -> Parsed
     return load(None) or load(find_module.shared_resolver(vault_root))
 
 
-def _resolve_chain(
-    vault_root: Path, start: ParsedPage, keep: Keep = None
-) -> dict[str, ParsedPage]:
-    """Walk the supersession pointers from `start` both ways into the full chain.
+def _onward(vault_root: Path, start: ParsedPage, keep: Keep) -> list[ParsedPage]:
+    """`start` and each page that the first `superseded_by` link of the one before leads to; the head is last."""
+    way, seen = [start], {start.rel_path}
+    while way[-1].superseded_by:
+        successor = _load_link(vault_root, way[-1].superseded_by[0], keep)
+        if successor is None or successor.rel_path in seen:
+            break
+        seen.add(successor.rel_path)
+        way.append(successor)
+    return way
 
-    Forward via `superseded_by`, backward via `supersedes`, `seen`-guarded (the chain is
-    linear — `replace` refuses to supersede an already-superseded page — but guard cycles).
+
+def _resolve_chain(vault_root: Path, way: list[ParsedPage], keep: Keep = None) -> list[ParsedPage]:
+    """The whole chain that holds the pages of `way` (see `_onward`), oldest first and the head last, each once.
+
+    From the head every `supersedes` link leads back: the pages that one page replaced come in the order of its
+    list, each after its own predecessors. A page of `way` stays in the chain when the page that replaced it does
+    not list it.
     """
-    members: dict[str, ParsedPage] = {start.rel_path: start}
-    cur: ParsedPage | None = start
-    while cur and cur.superseded_by:
-        nxt = _load_link(vault_root, cur.superseded_by[0], keep)
-        if nxt is None or nxt.rel_path in members:
-            break
-        members[nxt.rel_path] = nxt
-        cur = nxt
-    cur = start
-    while cur and cur.supersedes:
-        prev = _load_link(vault_root, cur.supersedes[0], keep)
-        if prev is None or prev.rel_path in members:
-            break
-        members[prev.rel_path] = prev
-        cur = prev
-    return members
+    onward = {newer.rel_path: older for older, newer in itertools.pairwise(way)}
+    head = way[-1]
 
+    def predecessors(page: ParsedPage) -> list[ParsedPage]:
+        older = [found for link in page.supersedes if (found := _load_link(vault_root, link, keep)) is not None]
+        return [*older, *([onward[page.rel_path]] if page.rel_path in onward else [])]
 
-def _order_chain(
-    vault_root: Path, members: dict[str, ParsedPage], keep: Keep = None
-) -> list[ParsedPage]:
-    """Order chain members oldest→newest along the pointer spine (origin → head)."""
-    def _is_origin(p: ParsedPage) -> bool:
-        if not p.supersedes:
-            return True
-        prev = _load_link(vault_root, p.supersedes[0], keep)
-        return prev is None or prev.rel_path not in members
-
-    origin = next((p for p in members.values() if _is_origin(p)), next(iter(members.values())))
     ordered: list[ParsedPage] = []
-    seen: set[str] = set()
-    cur: ParsedPage | None = origin
-    while cur is not None and cur.rel_path not in seen:
-        ordered.append(cur)
-        seen.add(cur.rel_path)
-        if not cur.superseded_by:
-            break
-        nxt = _load_link(vault_root, cur.superseded_by[0], keep)
-        cur = nxt if (nxt is not None and nxt.rel_path in members) else None
+    seen = {head.rel_path}
+    walk = [(head, iter(predecessors(head)))]
+    while walk:
+        page, older = walk[-1]
+        following = next((found for found in older if found.rel_path not in seen), None)
+        if following is None:
+            ordered.append(page)
+            walk.pop()
+        else:
+            seen.add(following.rel_path)
+            walk.append((following, iter(predecessors(following))))
     return ordered
 
 
-def _transition_reason(vault_root: Path, new_page: ParsedPage) -> tuple[str | None, str | None]:
-    """The recorded reason `new_page` superseded its predecessor — read verbatim from the
-    `log.md` entry `replace` writes under the new page (returns (reason, date)).
+def current_version(vault_root: Path, page: ParsedPage, keep: Keep = None) -> ParsedPage | None:
+    """The live page that the `superseded_by` chain of `page` ends at.
 
-    Match the explicit `replace` op first (what supersession records); fall back to a
-    summary mention only if absent, so a later ordinary `edit` whose rationale happens to
-    say "supersede" can't masquerade as the transition reason.
+    None when the chain leads to no live page, or crosses a page that the caller may not be served: naming
+    another page there would tell of that one.
     """
-    entries = vault_module.read_log_entries(vault_root, new_page.rel_path)
-    for entry in entries:
-        if entry.get("op") == "replace":
-            return entry.get("summary"), entry.get("date")
-    for entry in entries:
-        if "supersede" in entry.get("summary", "").lower():
-            return entry["summary"], entry.get("date")
+    head = _onward(vault_root, page, keep)[-1]
+    status = lifecycle_statuses.Basis(vault_root).classify(
+        head.frontmatter.get("status"), path=head.rel_path, frontmatter=head.frontmatter
+    )
+    return head if head is not page and not head.superseded_by and status.live else None
+
+
+def links_shown(vault_root: Path, links: Iterable[str], keep: Keep = None) -> bool:
+    """Whether a reply may say that a page holds these `superseded_by` links.
+
+    It may when the caller may be served every page they name. A link to no page reads as one that is withheld
+    for a restricted caller. The owner may hear of it, unless the access rules exclude the path it writes.
+    """
+    return all(
+        _load_link(vault_root, link, keep) is not None
+        or (keep is None and all(
+            access.is_indexable(vault_root, path)
+            for path in find_module.successor_link_paths(
+                vault_root, link, resolver=find_module.shared_resolver(vault_root), visible=None
+            ) or find_module.successor_link_paths(vault_root, link, resolver=None, visible=None)
+        ))
+        for link in links
+    )
+
+
+def _paths_in_time(log: list[dict[str, str]], page: ParsedPage) -> Iterator[str]:
+    """The path of `page` when each entry of the log was written, newest first.
+
+    The log holds each move in its order, so an entry about another note that stood at a former or a later path of
+    this page is never taken for one about this page.
+    """
+    # Every path that the page left, also its current one: a page that moved back has left that too.
+    path, left = page.rel_path, {page_lineage.entry_path(entry) for entry in page_lineage.entries(page.frontmatter)} - {None}
+    for entry in log:
+        yield path
+        if entry["op"] == "move_file" and entry["title"] == managed_relative(path.removesuffix(".md")):
+            path = next((old for old in left if _said(entry).startswith(f"Moved {old!r} ")), path)
+
+
+def _said(entry: dict[str, str]) -> str:
+    # The log quotes what a caller wrote, so an entry opens with a quote mark; older ones open without it.
+    return entry["summary"].removeprefix("> ")
+
+
+def _transition_reason(
+    log: list[dict[str, str]], new_page: ParsedPage, old_page: ParsedPage, stands: Callable[[str], bool]
+) -> tuple[str | None, str | None]:
+    """The recorded reason `new_page` superseded `old_page` — read verbatim from the
+    `log.md` entry `replace` writes under the new page (returns (reason, date)). `log` is the whole log.
+
+    The newest `replace` entry that names `old_page` gives it, also from before either page moved. Without one, a page
+    that replaced several has no reason to show, because the reason found may be that of another. A page that
+    replaced only one then takes its newest `replace` entry whose note no longer `stands`, because a person may
+    have moved the older page by hand; a note that stands was restored after its replacement. It falls back to a
+    summary mention only if no such entry is there, so a later ordinary `edit` whose rationale happens to say
+    "supersede" can't masquerade as the transition reason.
+    """
+    own = []
+    for entry, newer, older in zip(log, _paths_in_time(log, new_page), _paths_in_time(log, old_page), strict=True):
+        if entry["title"] != managed_relative(newer.removesuffix(".md")):
+            continue
+        spelled = {spelling(older.removesuffix(".md")) for spelling in (managed_form, managed_relative)}
+        if entry["op"] == "replace" and _said(entry).startswith(tuple(f"Supersedes `{path}` " for path in spelled)):
+            return entry["summary"], entry["date"]
+        own.append(entry)
+    if len(new_page.supersedes) > 1:
+        return None, None
+    for entry in own:
+        if entry["op"] == "replace" and not stands(_said(entry).partition("`")[2].partition("`")[0]):
+            return entry["summary"], entry["date"]
+    for entry in own:
+        if entry["op"] != "replace" and "supersede" in entry["summary"].lower():
+            return entry["summary"], entry["date"]
     return None, None
 
 
@@ -159,13 +217,19 @@ def _build_timeline(
         shown = ordered[-max_versions:]  # keep the most recent versions (head matters most)
 
     versions: list[dict] = []
+    log: list[dict[str, str]] | None = None  # read once, and only for a page that was replaced
     for page in shown:
         transition = None
         if page.superseded_by:
             succ = _load_link(vault_root, page.superseded_by[0], keep)
             if succ is not None:
-                reason, tdate = _transition_reason(vault_root, succ)
-                transition = {"reason": reason, "date": tdate}
+                if log is None:
+                    log = vault_module.read_log(vault_root)
+                reason, tdate = _transition_reason(
+                    log, succ, page, lambda path: bool(path) and _load_link(vault_root, f"[[{path}]]") is not None)
+                transition = {
+                    "reason": reason, "date": tdate, "replaced_by": {"path": succ.rel_path, "title": succ.title},
+                }
         versions.append({
             "path": page.rel_path,
             "title": page.title,
@@ -218,13 +282,13 @@ def build_timelines(
         page = find_module._CACHE.get(vault_root / hit.path, vault_root)
         if page is None:
             continue
-        members = _resolve_chain(vault_root, page, keep)
-        if len(members) < 2:
-            continue  # never superseded → no evolution to show
-        ordered = _order_chain(vault_root, members, keep)
-        head = ordered[-1].rel_path
+        way = _onward(vault_root, page, keep)
+        head = way[-1].rel_path
         if head in seen_heads:
             continue  # another hit already surfaced this chain
+        ordered = _resolve_chain(vault_root, way, keep)
+        if len(ordered) < 2:
+            continue  # nothing replaced, as far as this page tells; an older page may still link to it
         seen_heads.add(head)
         built.append(_build_timeline(
             vault_root, ordered, anchor=page.rel_path, max_versions=max_versions, keep=keep
@@ -339,8 +403,8 @@ def evolution_for_page(
 
     canonical_path = target_path or page.rel_path
     keep = egress.restricted_release_filter(vault_root)
-    members = _resolve_chain(vault_root, page, keep)
-    if len(members) < 2:
+    ordered = _resolve_chain(vault_root, _onward(vault_root, page, keep), keep)
+    if len(ordered) < 2:
         return {"target_path": canonical_path, "timelines": [], "truncation": []}
 
     resolved_max = _int_env(
@@ -348,7 +412,6 @@ def evolution_for_page(
         "EVERMATTER_EVOLUTION_MAX_VERSIONS",
         _DEFAULT_MAX_VERSIONS,
     )
-    ordered = _order_chain(vault_root, members, keep)
     timeline, dropped = _build_timeline(
         vault_root,
         ordered,

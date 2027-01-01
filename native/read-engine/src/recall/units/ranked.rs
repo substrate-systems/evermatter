@@ -34,7 +34,8 @@ pub fn ranked(
     let mut keys = Vec::with_capacity(units.len());
     for unit in units.iter() {
         let line = unit.line;
-        let own = if with_title { format!("{}\n{}", line.title, line.text) } else { line.text.clone() };
+        // Its tags and its context are served with it and do not rank it.
+        let own = if with_title { format!("{}\n{}", line.title, line.sentence) } else { line.sentence.clone() };
         let shared = language.content_stems(&own)?.intersection(said).count();
         let day = if line.date.is_empty() { page_dates.get(&line.path).map_or("", String::as_str) } else { &line.date };
         keys.push((unit.place, (Reverse(shared), descending(day), Reverse(unit.place))));

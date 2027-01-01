@@ -409,6 +409,22 @@ def test_a_correction_into_a_new_category_lists_the_others(pages: Path) -> None:
     assert "existing_lines" not in correct("rule")
 
 
+def test_a_preview_that_lists_every_category_reads_the_page_once(
+    pages: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A second read would double how long the person waits, with its own time limit for each lookup."""
+    _live(pages, PROFILE, "- [comfort] Large text.\n")
+    admitted, admit = [], profile_lines.session_units.admit
+    monkeypatch.setattr(
+        profile_lines.session_units, "admit", lambda *args, **kwargs: admitted.append(1) or admit(*args, **kwargs),
+    )
+
+    preview = _add(pages, "One game at a time.")
+
+    assert _listed(preview) == ["Large text."] and preview["next_action"].startswith(profile_lines.OTHER_CATEGORIES)
+    assert len(admitted) == 1
+
+
 def test_each_of_several_new_lines_is_judged_by_its_own_category(pages: Path) -> None:
     _live(pages, PROFILE, f"- [comfort] Large text.\n- [rule] {FINISH}\n")
 

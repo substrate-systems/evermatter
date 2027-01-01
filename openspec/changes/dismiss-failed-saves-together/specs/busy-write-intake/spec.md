@@ -308,6 +308,12 @@ The first sentence of a named line SHALL be what the agent tells the person. Wha
 - **THEN** its line carries the read-and-check step
 - **AND** it does not say to correct it and send it again
 
+#### Scenario: Several unconfirmed saves have the same step
+
+- **WHEN** a notice outside a compact recall names several unconfirmed saves whose step is the same, such as the files of one send
+- **THEN** one line names them all by title, with a count for a title that they share, and gives the step once
+- **AND** the diagnostics line holds the reference of each
+
 #### Scenario: A not-confirmed save names one check
 
 - **WHEN** a queued or kept save is not confirmed and is not read-first

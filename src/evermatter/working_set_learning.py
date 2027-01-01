@@ -43,7 +43,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import context_refs
+from . import context_refs, recall_delivery
 
 log = logging.getLogger(__name__)
 
@@ -270,25 +270,18 @@ def mark_advised(vault_root: Path, row: MissRow, *, now_ns: int | None = None) -
         conn.close()
 
 
-def undelivered(vault_root: Path, packet: Mapping[str, Any]) -> None:
-    """The reply cut the advisory of `packet`, so its wait ends and the page's next miss may carry it. Never raises."""
-    klass = ((packet.get("learning") or {}).get("observed") or {}).get("class")
-    # The pick that `observe_pick` counted: the packet's first resolved anchor.
-    path = next((item.get("path") for item in packet.get("anchors") or ()
-                 if isinstance(item, Mapping) and item.get("status") == "resolved"), None)
-    conn = _connection(vault_root) if klass and path else None
-    if conn is None:
-        return
-    try:
-        with conn:
-            conn.execute(
-                "UPDATE learning_misses SET advised_ns = 0, advised_bucket = -1 WHERE path = ? AND class = ?",
-                (path, klass),
-            )
-    except sqlite3.Error:
-        log.debug("learning advisory stamp not cleared", exc_info=True)
-    finally:
-        conn.close()
+def when_told(vault_root: Path, row: MissRow, *, now_ns: int | None = None) -> None:
+    """`mark_advised`, once the caller gets the advisory: at the connector that is after the fit."""
+    now = _now_ns() if now_ns is None else now_ns
+
+    def record(packet: Mapping[str, Any]) -> None:
+        if "learning" in packet:
+            mark_advised(vault_root, row, now_ns=now)
+
+    if (queue := recall_delivery.holding()) is None:
+        mark_advised(vault_root, row, now_ns=now)
+    else:
+        queue.hold("learning", record)
 
 
 def misses(vault_root: Path) -> tuple[MissRow, ...]:
@@ -492,7 +485,7 @@ def build_advisory(
         }
     )
     if advisory is not None:
-        mark_advised(vault_root, row, now_ns=now)
+        when_told(vault_root, row, now_ns=now)
     return advisory
 
 

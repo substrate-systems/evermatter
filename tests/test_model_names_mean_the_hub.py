@@ -350,8 +350,8 @@ def test_a_blocked_job_says_which_step_helps(monkeypatch: pytest.MonkeyPatch) ->
         "last_error": f"{extract.ModelNameRefused.__name__}: the folder holds an entry",
     }
     steps = (
-        "start Evermatter from another folder, or give the model setting its full path "
-        "(only if that folder is your own, because its files can run code), then "
+        "start Evermatter from another folder, or give the model setting the full path of the "
+        "folder with the model's name (only if that folder is your own, because its files can run code), then "
     )
     assert media_jobs._status_job(row)["next_action"] == f"{steps}retry"
     # A retry finds the earlier transcript complete, so a stopped reprocess names the new request.

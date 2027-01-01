@@ -5,8 +5,10 @@ handle, or when a server reply or a tool description names the upload block.
 
 ## Keep a file
 
-Never keep a payment card number, a card security code, a PIN, a password or a live key, by any route. Ask for a copy
-with it covered, and say why.
+A payment card number, a card security code, a PIN, a password, a login code or a live key stays out until the person asks to keep it.
+Then keep it, and say in your answer that every app signed in to this memory as its owner can read it.
+This plugin cannot take a kept file back. When the person wants a code hidden, keep a copy with it covered, or save the
+facts alone.
 
 Take the first route that fits the file.
 
@@ -31,8 +33,8 @@ does not have. Never encode a file as text to get round this.
 1. Say plainly that the file is not kept yet, and that this plugin cannot send it.
 2. Call `observe_transfer(action="import_handoff")`. In `routes`, take the `home_url` of the entry whose `kind` is
    `browser`. Skip the `cli` entry: it needs a program that this plugin does not ship.
-3. Give the person that link. It opens their signed-in Home page, where they choose "Add files" and pick the file. The
-   button can also read "Add".
+3. Give the person that link. It opens their
+   signed-in Home page, where they choose "Add files", or "Add", and pick the file.
 4. When they say that they added it, follow [importing](importing.md) from step 2 of its flow. Say that the file is
    kept only when the filing reads `done`. The page keeps each file as a Source, also when it is proof.
 

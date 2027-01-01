@@ -473,7 +473,8 @@ def test_a_read_that_has_no_titles_yet_says_so_to_the_shadow_that_compares_it(va
         finally:
             read_door._LEFT.reset(token)
 
-    assert read() == (page["body"], [read_door.mark({"kind": read_door.COLD_TITLES})] * 2)
+    assert read() == (page["body"], [read_door.mark({"kind": kind}) for kind in (
+        read_door.COLD_LEADS, read_door.COLD_TITLES, read_door.COLD_TITLES)])
     _resident_resolver(vault)
     assert read() == ("As in [[Backoff ceiling]].", [])
 

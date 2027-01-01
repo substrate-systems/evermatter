@@ -39,7 +39,7 @@ import json
 import math
 import os
 import sqlite3
-import unicodedata
+import weakref
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -58,6 +58,7 @@ from . import (
     request_budget,
     semantic_language_registry,
     source_corrections,
+    unicode_forms,
 )
 from .collection_store.ownership import reader
 from .graph_released import Released, governed_reads
@@ -535,7 +536,7 @@ def _new_edge_cohort(vault_root: Path, reader: Any) -> dict[str, Any]:
         "limitation": "Only events logged before the generic-relation barrier refused every new generic edge record an edge-bound reason.",
     }
     reasons = [
-        unicodedata.normalize("NFKC", " ".join(edge["reason"].split())).casefold()
+        unicode_forms.normalize("NFKC", " ".join(edge["reason"].split())).casefold()
         for edge in reasoned
         if isinstance(edge.get("reason"), str) and edge["reason"].strip()
     ]
@@ -1071,7 +1072,8 @@ class _Reader:
             )
         # Units are the ones each admitted page's selected interpretation emits;
         # the view never interprets a page this census does not admit.
-        self.view = GraphView(vault_root, connection, keep=self.admitted)
+        reader = weakref.proxy(self)  # The view never keeps its reader, so both go when the census ends.
+        self.view = GraphView(vault_root, connection, keep=lambda path: reader.admitted(path))
         self.view.register_relation_functions()
         self._columns = EDGE_COLUMNS
         self._candidate = CANDIDATE_STATUS

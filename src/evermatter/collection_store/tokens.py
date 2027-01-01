@@ -10,9 +10,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import unicodedata
 from collections.abc import Mapping
 from typing import Any
+
+from .. import unicode_forms
 
 _HEX64 = re.compile(r"[0-9a-f]{64}")
 
@@ -105,7 +106,7 @@ def manifest_hash(manifest_text: str) -> str:
 
 def _normalize_json(value: Any) -> Any:
     if isinstance(value, str):
-        return unicodedata.normalize("NFC", value)
+        return unicode_forms.normalize("NFC", value)
     if isinstance(value, Mapping):
         return {str(key): _normalize_json(item) for key, item in sorted(value.items())}
     if isinstance(value, list):

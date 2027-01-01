@@ -13,14 +13,15 @@ the queue reported settling three times in five seconds while the reader saw
 nothing, until the run failed on its 120-second convergence wait. That job also
 fails on `main`, so it was gating merges rather than describing a branch.
 
-These pin the third kind of debt and, as importantly, the two states that must
-*not* be debt -- a graph that does not exist yet and one an operator switched
-off both poll forever if they count.
+These pin the third kind of debt and, as importantly, what must *not* poll: a
+graph an operator switched off is no debt, and a graph that does not exist yet is
+debt only until its one build (`test_first_graph_without_a_save.py`).
 """
 
 from __future__ import annotations
 
 import sqlite3
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -102,15 +103,21 @@ def test_an_unreadable_graph_is_debt(tmp_path: Path) -> None:
     assert graph_drain._pending(root) is True
 
 
-def test_a_vault_with_no_graph_yet_is_not_debt(tmp_path: Path) -> None:
-    """Nothing to repair is not the same as something to repair.
-
-    Counting it would make every vault that has never built a graph poll for the
-    life of the process, which is worse than the defect being fixed.
-    """
+def test_a_vault_with_no_graph_yet_owes_one_build_to_a_running_drain_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing to repair, but a first graph to build; the build ends the debt, so nothing polls."""
     root = _vault(tmp_path)
 
     assert graph_drain._availability_pending(root) is False
+    assert graph_drain._pending(root) is False, "no drain runs here, so nothing would pay the debt"
+
+    monkeypatch.setattr(graph_drain, "_thread", threading.current_thread())
+    assert graph_drain._pending(root) is True
+    graph_drain._work_once(root)
+    graph_drain._work_once(root)
+
+    assert epistemic_graph.EpistemicGraphIndex(root).available() is True
     assert graph_drain._pending(root) is False
 
 

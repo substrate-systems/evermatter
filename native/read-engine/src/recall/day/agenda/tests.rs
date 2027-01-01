@@ -90,6 +90,8 @@ impl Stored {
         Named {
             title: self.12.clone(),
             id: format!("row{}", self.0),
+            key: format!("key{}", self.0),
+            version: 1,
             deferral: self.13.as_ref().map(|(until, words)| (J::str(until), J::str(words))),
         }
     }

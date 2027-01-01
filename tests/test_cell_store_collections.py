@@ -9,11 +9,12 @@ from __future__ import annotations
 import errno
 import multiprocessing
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
 import time
-from contextlib import closing, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 
 import pytest
@@ -32,8 +33,17 @@ from test_collection_store_service import (
 )
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import build_indexes
+from test_vault_store_rollback_stops import compactions, later_writes
 
-from evermatter import cell_lease, cell_store, epistemic_graph, lexstore, vault, writer_lease
+from evermatter import (
+    cell_backup_store,
+    cell_lease,
+    cell_store,
+    epistemic_graph,
+    lexstore,
+    vault,
+    writer_lease,
+)
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import (
     admission,
@@ -44,9 +54,10 @@ from evermatter.collection_store import (
     replica,
     runtime,
     schema,
+    takeover,
 )
 from evermatter.governance.principal import library_scope
-from evermatter.vault_store import availability, default_migration, mode
+from evermatter.vault_store import availability, default_migration, marker, mode, rollback
 
 ALPHA = "Knowledge Base/Notes/Alpha.md"
 
@@ -72,6 +83,21 @@ def cell(tmp_path, monkeypatch):
         (root / ALPHA).write_text("---\ntitle: Alpha\ntype: note\n---\n# Alpha\n\nBody.\n")
         build_indexes(root)
         yield root, host
+
+
+@contextmanager
+def _pages_stay_in_files(root: Path):
+    """Within this block a move takes the collections and then refuses the pages, for a word index row that its
+    unchanged file does not give. The checks before a move do not read the rows, so they pass."""
+    def title(value: str) -> None:
+        with closing(sqlite3.connect(lexstore.lexical_path(root))) as index, index:
+            assert index.execute("UPDATE pages SET title = ? WHERE path = ?", (value, ALPHA)).rowcount == 1
+
+    title("Another title")
+    try:
+        yield
+    finally:
+        title("Alpha")
 
 
 def _own_process(monkeypatch) -> None:
@@ -111,22 +137,29 @@ def test_a_cell_without_a_store_runs_no_coordinator(cell, monkeypatch):
     assert not connection.store_path(root).exists()
 
 
-@pytest.mark.parametrize("cause", ["an index row that its file does not give", "two names that differ only by case"])
-def test_a_move_that_refuses_after_the_collections_leaves_every_row_served(cell, monkeypatch, cause):
+def test_a_move_that_refuses_after_the_collections_leaves_every_row_served(cell, monkeypatch):
     """Defect: the pages stay in files, the collections do not, and the owner loses sight of all Records."""
     root, host = cell
     before = served(root, monkeypatch)
     assert before
-    if cause.startswith("an index row"):
-        with closing(sqlite3.connect(lexstore.lexical_path(root))) as index, index:
-            assert index.execute("UPDATE pages SET title = 'Another title' WHERE path = ?", (ALPHA,)).rowcount == 1
-    else:
-        (root / ALPHA).with_name("alpha.md").write_text("# Twin\n")
+    with _pages_stay_in_files(root):
+        block = step(root, host, f"migrate:{FIRST}", monkeypatch)
+
+    assert block["mode"] == mode.FILE_MODE and block["last_outcome"] != cell_store.MIGRATED
+    assert cell_lease.holds_store(root), "the collections moved, so this is the state under test"
+    assert served(root, monkeypatch, save="after-the-refusal") == before | {"after-the-refusal"}
+
+
+def test_a_move_refuses_two_names_that_differ_only_by_case_before_it_takes_the_collections(cell, monkeypatch):
+    """Defect: the pages could not move, and the collections were already in the store when the move said so."""
+    root, host = cell
+    before = served(root, monkeypatch)
+    (root / ALPHA).with_name("alpha.md").write_text("# Twin\n")
 
     block = step(root, host, f"migrate:{FIRST}", monkeypatch)
 
     assert block["mode"] == mode.FILE_MODE and block["last_outcome"] != cell_store.MIGRATED
-    assert cell_lease.holds_store(root), "the collections moved, so this is the state under test"
+    assert not cell_lease.holds_store(root)
     assert served(root, monkeypatch, save="after-the-refusal") == before | {"after-the-refusal"}
 
 
@@ -170,6 +203,63 @@ def test_a_rollback_keeps_every_row_with_those_saved_in_store_mode(cell, monkeyp
     assert served(root, monkeypatch, save="after-the-way-back") == everything
 
 
+def test_a_collection_created_after_the_way_back_is_backed_up_and_moves_again(cell, monkeypatch):
+    """Defect: a rolled back cell takes a new collection into its store, and a backup or the next move leaves it out."""
+    root, host = cell
+    state = host / ".local/state/evermatter/state"
+    state.parent.mkdir(parents=True)
+    Path(os.environ["EVERMATTER_STATE_ROOT"]).rename(state)
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(state))
+    monkeypatch.setenv("EVERMATTER_CLOUD_STORE_BACKUP_CHECKS", "1")
+
+    def daily(*, create: bool = False) -> list[str]:
+        _own_process(monkeypatch)
+        cell_store.embed_for_serving(root)
+        availability.require_servable(root)
+        service = Service(root, writer_lease.start_server_lifecycle())
+        runtime.serve(root, service.manager)
+        try:
+            if create:
+                call(root, "record_memory", action="create", manifest_path=DAILY_PATH, manifest_text=DAILY_TEXT,
+                     why="a new list after the way back", idempotency_key="after-the-way-back")
+                append_once_served(root, DAILY, why="its first row", item={"title": "Daily row"})
+            return [row["title"] for row in call(root, "record_memory", action="query", collection=DAILY)["rows"]]
+        finally:
+            service.stop()
+
+    before = served(root, monkeypatch)
+    assert step(root, host, f"migrate:{FIRST}", monkeypatch)["last_outcome"] == cell_store.MIGRATED
+    assert step(root, host, f"rollback:{SECOND}", monkeypatch)["last_outcome"] == cell_store.ROLLED_BACK
+    assert daily(create=True) == ["Daily row"]
+
+    # What a backup of this cell holds, read from a copy of the volume.
+    store = connection.store_path(root)
+    assert str(store) in cell_backup_store.members(root.parent, root)
+    copy = root.parent.with_name(f"{root.parent.name}-copy")
+    shutil.copytree(root.parent, copy, symlinks=True)
+    cell_backup_store.check_restore(copy, root)
+    with closing(sqlite3.connect(copy / store.relative_to(root.parent))) as restored:
+        assert restored.execute("SELECT count(*) FROM items WHERE collection_id = ?", (DAILY,)).fetchone() == (1,)
+
+    block = step(root, host, "migrate:89ab4567", monkeypatch)
+    assert (block["mode"], block["last_outcome"]) == (mode.STORE_MODE, cell_store.MIGRATED)
+    assert daily() == ["Daily row"]
+    assert served(root, monkeypatch) == before
+
+
+def test_a_cell_does_not_compact_its_store_again_after_its_rollback(cell, monkeypatch):
+    """A cell that copies its whole store at each start, because later saves of its Records free pages."""
+    root, host = cell
+    step(root, host, f"migrate:{FIRST}", monkeypatch)
+    assert step(root, host, f"rollback:{SECOND}", monkeypatch)["last_outcome"] == cell_store.ROLLED_BACK
+    assert "later" in served(root, monkeypatch, save="later")
+    later_writes(root, take=False)
+
+    ran = compactions(monkeypatch)
+    assert step(root, host, None, monkeypatch)["mode"] == mode.FILE_MODE
+    assert ran == []
+
+
 def test_a_build_without_the_release_still_takes_a_moved_cell_back(cell, monkeypatch):
     """Defect: withdrawing the switch leaves a moved cell with no way back, and uses up the key."""
     root, host = cell
@@ -208,10 +298,8 @@ def _damage(root: Path, what: str) -> None:
 def test_a_file_mode_cell_serves_its_pages_whatever_its_collection_store_does(cell, monkeypatch, what):
     """Defect: a damaged collection store keeps a cell down, or refuses its saves, although its pages are in files."""
     root, host = cell
-    twin = (root / ALPHA).with_name("alpha.md")
-    twin.write_text("# Twin\n")
-    step(root, host, f"migrate:{FIRST}", monkeypatch)
-    twin.unlink()
+    with _pages_stay_in_files(root):
+        step(root, host, f"migrate:{FIRST}", monkeypatch)
     for suffix in ("-wal", "-shm"):
         Path(f"{connection.store_path(root)}{suffix}").unlink(missing_ok=True)
     _damage(root, what)
@@ -221,6 +309,12 @@ def test_a_file_mode_cell_serves_its_pages_whatever_its_collection_store_does(ce
     _own_process(monkeypatch)
     cell_store.embed_for_serving(root)
     availability.require_servable(root)
+    shown = cell_store.readiness_block(root)
+    if what == "the lease database is damaged":  # the start makes a new one, so the collections answer
+        assert "collections" not in shown
+        assert "after" in served_now(root, save="after")
+    else:
+        assert shown["collections"] == "refused" and shown["collections_code"]
     if what == "the marker is a folder":
         return  # a marker that is no file refuses saves in every release: the vault's own check, not the cell's start
     call(root, "edit_memory", path=ALPHA, why="A save beside a damaged store",
@@ -231,10 +325,8 @@ def test_a_file_mode_cell_serves_its_pages_whatever_its_collection_store_does(ce
 def test_a_store_that_another_process_holds_at_the_start_is_served_afterwards(cell, monkeypatch):
     """Defect: a serving process that starts beside an export Job gives up its records until the next restart."""
     root, host = cell
-    twin = (root / ALPHA).with_name("alpha.md")
-    twin.write_text("# Twin\n")
-    step(root, host, f"migrate:{FIRST}", monkeypatch)
-    twin.unlink()
+    with _pages_stay_in_files(root):
+        step(root, host, f"migrate:{FIRST}", monkeypatch)
 
     def held(*args, **kwargs):
         raise OpError("WRITER_LEASE_REQUIRED", "another process holds the lease")
@@ -250,10 +342,8 @@ def test_a_store_that_another_process_holds_at_the_start_is_served_afterwards(ce
 def test_only_a_lease_that_a_live_process_can_hold_stops_the_page_saves(cell, monkeypatch, caplog, ends_in, waits):
     """Defect: a clock that was set back leaves a lease of a day, and a file-mode cell saves no page until it ends."""
     root, host = cell
-    twin = (root / ALPHA).with_name("alpha.md")
-    twin.write_text("# Twin\n")
-    step(root, host, f"migrate:{FIRST}", monkeypatch)
-    twin.unlink()
+    with _pages_stay_in_files(root):
+        step(root, host, f"migrate:{FIRST}", monkeypatch)
     monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TTL", "30")
     with closing(sqlite3.connect(cell_lease.database_path(root))) as db, db:
         assert db.execute("UPDATE leases SET holder = 'another process', expires_at = ?",
@@ -337,9 +427,14 @@ def test_a_move_whose_copy_fails_keeps_the_records_as_soon_as_the_disk_allows(ce
     unfinished = [record for record in caplog.records
                   if getattr(record, "event", None) == "cell_store_import_unfinished"]
     assert bool(unfinished) is lasts
+    refused = {"collections": "refused", "collections_code": takeover.SYNC_PENDING}
+    assert {key: report[key] for key in refused if key in report} == (refused if lasts else {})
+    if lasts:
+        for _ in range(3):  # each start tries again, however often it failed before
+            assert refused.items() <= step(root, host, None, monkeypatch).items()
     monkeypatch.setattr(admission, "_publish_current_epoch", publish)
     if lasts:
-        step(root, host, None, monkeypatch)
+        assert "collections" not in step(root, host, None, monkeypatch)
 
     assert served(root, monkeypatch, save="after-the-room") == before | {"after-the-room"}
     moved = step(root, host, f"migrate:{report['retry_after']}:{SECOND}", monkeypatch)
@@ -370,11 +465,8 @@ def _create_and_die(environment: dict, root: str, where: str) -> None:
 
 def _leave_a_create(root: Path, host: Path, monkeypatch, layout: str, where: str = "_finish_routine") -> None:
     """Move the cell into `layout`, then end its serving process inside a create."""
-    twin = (root / ALPHA).with_name("alpha.md")
-    if layout == "files":
-        twin.write_text("# Twin\n")
-    step(root, host, f"migrate:{FIRST}", monkeypatch)
-    twin.unlink(missing_ok=True)
+    with _pages_stay_in_files(root) if layout == "files" else nullcontext():
+        step(root, host, f"migrate:{FIRST}", monkeypatch)
     assert mode.store_mode_active(root) is (layout == "store")
     _own_process(monkeypatch)
     child = multiprocessing.get_context("spawn").Process(
@@ -462,14 +554,36 @@ def test_a_create_that_kept_copies_hold_waits_and_the_cell_serves(cell, monkeypa
 def test_a_file_mode_cell_logs_why_its_collection_store_did_not_open(cell, monkeypatch, caplog):
     """Defect: a Cloud log drops a plain message, so nobody learns why the records are refused."""
     root, host = cell
-    (root / ALPHA).with_name("alpha.md").write_text("# Twin\n")
-    step(root, host, f"migrate:{FIRST}", monkeypatch)
+    with _pages_stay_in_files(root):
+        step(root, host, f"migrate:{FIRST}", monkeypatch)
     _damage(root, "the store is no database")
 
     step(root, host, None, monkeypatch)
 
     logged = [record for record in caplog.records if getattr(record, "event", None) == "cell_store_not_opened"]
     assert logged and logged[-1].fields["code"]
+
+
+@pytest.mark.parametrize("event", ["cell_store_step_failed", "cell_store_interrupted_change_kept"])
+def test_a_cell_logs_why_its_store_step_stopped(cell, monkeypatch, caplog, event):
+    """Defect: a Cloud log dropped the cause of a move, or of a clean-up, that ended in an unexpected error."""
+    root, host = cell
+
+    def fail(*_args, **_kwargs):
+        raise OSError("a private path")
+
+    if event == "cell_store_step_failed":
+        monkeypatch.setattr(cell_store, "_migrate", fail)
+    else:
+        monkeypatch.setattr(marker, "rollback_owes", lambda _root: marker.HAND_BACK_OWED)
+        monkeypatch.setattr(rollback, "apply_route", fail)
+
+    step(root, host, f"migrate:{FIRST}" if event == "cell_store_step_failed" else None, monkeypatch)
+
+    logged = [record for record in caplog.records if getattr(record, "event", None) == event]
+    assert [record.fields for record in logged] == [{"code": "OSError"}]
+    assert "private" not in caplog.text
+    assert not mode.store_mode_active(root)
 
 
 def test_the_cells_start_prints_the_code_of_a_store_event():

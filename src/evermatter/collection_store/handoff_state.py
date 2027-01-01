@@ -25,6 +25,8 @@ MIGRATED, PENDING, UNFINISHED, UNSAFE = "migrated", "pending", "unfinished", "un
 ABANDONED = "abandoned"
 #: `left`'s reading of a store or marker that could not be read.
 UNREADABLE = "unreadable"
+#: `left`'s reading of a live store that is missing while the one a swap superseded remains.
+ASIDE = "aside"
 
 
 def left(root):
@@ -41,7 +43,7 @@ def left(root):
     path = connection.store_path(root)
     if not path.exists():
         aside = marker is not None and any(path.parent.glob(path.name + takeover.SUPERSEDED + "*"))
-        return marker, "aside" if aside else "absent"
+        return marker, ASIDE if aside else "absent"
     try:
         with closing(connection.open_head_reader(path)) as reader:
             intent = authority.pending_create(reader)
@@ -58,7 +60,7 @@ def published(before, after):
     before, is never read as nothing published: serving it in file mode could fork it.
     """
     (marker_before, store_before), (marker, store) = before, after
-    if store == "aside" or (UNREADABLE in (marker, store) and UNREADABLE not in (marker_before, store_before)):
+    if store == ASIDE or (UNREADABLE in (marker, store) and UNREADABLE not in (marker_before, store_before)):
         return UNSAFE
     if store == PENDING:
         return PENDING

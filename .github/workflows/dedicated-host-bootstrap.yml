@@ -12,6 +12,7 @@ on:
       - "infra/ansible/roles/dedicated_host/**"
       - "infra/ansible/ci-dedicated-host.yml"
       - ".github/workflows/dedicated-host-bootstrap.yml"
+      - "scripts/ci-install-ansible-collections.sh"
   workflow_dispatch:
 
 permissions:
@@ -34,7 +35,7 @@ jobs:
       AGENT: exomem-agent-ci
       ANSIBLE_FORCE_COLOR: "0"
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - name: Load the pinned tool versions
@@ -48,7 +49,7 @@ jobs:
           uv venv "$RUNNER_TEMP/ansible"
           uv pip install --python "$RUNNER_TEMP/ansible/bin/python" "ansible-core==${ANSIBLE_CORE_VERSION}"
           echo "$RUNNER_TEMP/ansible/bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/ansible/bin/ansible-galaxy" collection install -r infra/ansible/collections/requirements.yml
+          PATH="$RUNNER_TEMP/ansible/bin:$PATH" scripts/ci-install-ansible-collections.sh
       - name: Install the tools that stand in for the operator and the disks
         timeout-minutes: 9
         run: scripts/ci-apt-install.sh jose jq ufw e2fsprogs clevis

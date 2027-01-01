@@ -343,6 +343,36 @@ def test_hybrid_runtime_fuses_complete_projected_lanes_and_graph(monkeypatch, tm
     assert result.warming_components == ()
 
 
+@pytest.mark.parametrize("stage", ["encoding", "ranking"])
+def test_projected_picture_memory_failure_keeps_text_matches(monkeypatch, tmp_path, stage):
+    text = _variant("Knowledge Base/survey.md", "1" * 64, "Calibrating the brass sextant")
+    picture = _variant(
+        "Knowledge Base/pier.png.md", "2" * 64, "The pier",
+        fields={"media_type": "image"},
+    )
+    runtime = _runtime((_item(text), _item(picture)), clips=(_clip(picture, (1.0, 0.0)),))
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setattr(embeddings, "embed_clip_text", lambda _query: [1.0, 0.0])
+
+    def out_of_memory(*_args, **_kwargs):
+        raise MemoryError
+
+    if stage == "encoding":
+        monkeypatch.setattr(embeddings, "embed_clip_text", out_of_memory)
+    else:
+        monkeypatch.setattr(projected_retrieval.ProjectedClipIndex, "search_clip", out_of_memory)
+
+    result = projection_runtime.find_projected_hits(
+        tmp_path, runtime, query="brass sextant", limit=3, mode="hybrid",
+        graph=False, rerank=False, principal=principal.owner_principal(surface="library"),
+        purpose=None,
+    )
+
+    assert result.degraded_components == ("clip",)
+    assert result.warming_components == ()
+    assert [hit.path for hit in result.hits] == [text.item_identity]
+
+
 def test_projected_video_clip_result_exposes_the_best_frame_timestamp(
     monkeypatch,
     tmp_path,

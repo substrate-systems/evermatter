@@ -6,6 +6,8 @@ definition keeps the second pass from dropping what the first one kept. This mod
 
 from __future__ import annotations
 
+import datetime as dt
+
 MAX_LINE_CHARS = 512
 MAX_CHAPTER_CHARS = 200
 MAX_CHAPTERS = 500
@@ -26,3 +28,13 @@ def seconds(value: object) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int | float) or not 0 <= value < MAX_SECONDS:
         return None
     return int(value)
+
+
+def moment(value: object) -> dt.datetime | None:
+    """The UTC time of epoch seconds, or None for anything that is no time (nan, 1e30, a text)."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    try:
+        return dt.datetime.fromtimestamp(value, dt.UTC)
+    except (OverflowError, OSError, ValueError):
+        return None

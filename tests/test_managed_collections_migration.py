@@ -717,9 +717,10 @@ def test_a_lease_handback_that_raises_after_admission_reports_the_migration(serv
     assert (fence().enrolled, fence().generation) == (True, 1)
 
 
-@pytest.mark.parametrize("boundary", ["before_aside", "after_aside"])
+@pytest.mark.parametrize("boundary", ["before_aside", "after_link", "after_aside"])
 def test_a_swap_failure_keeps_a_safe_store_serving_or_stops_the_handoff(s1, tmp_path, boundary):
-    """A failure before moving the live store can abandon; a failure after moving it must stop."""
+    """A failure while the live name holds a store can abandon. Without hard links the store is moved aside first,
+    and a failure after that must stop."""
     root = s1
     head, original_marker = live_head(root), authority.read_marker(root)
     operator_file(tmp_path)
@@ -739,16 +740,19 @@ def test_a_swap_failure_keeps_a_safe_store_serving_or_stops_the_handoff(s1, tmp_
             "takeover.replace_live = replace_live\n")
     else:
         fault = (
+            "import dataclasses\n"
             "from evermatter.collection_store import takeover\n"
             "replaced = takeover.replace_live\n"
             "def replace_live(session, *arguments, **options):\n"
             "    filesystem = session.state_fs\n"
+            + ("" if boundary == "after_link" else
+               "    filesystem.capabilities = dataclasses.replace(filesystem.capabilities, hard_link=False)\n") +
             "    class FailingInstall:\n"
             "        def __getattr__(self, name):\n"
             "            return getattr(filesystem, name)\n"
             "        def rename(self, source, parent, leaf, **kwargs):\n"
             "            if leaf == session.path.name:\n"
-            "                raise OSError(5, 'an I/O error after moving the live store')\n"
+            "                raise OSError(5, 'an I/O error while installing the new store')\n"
             "            return filesystem.rename(source, parent, leaf, **kwargs)\n"
             "    session.state_fs = FailingInstall()\n"
             "    try:\n"
@@ -759,7 +763,7 @@ def test_a_swap_failure_keeps_a_safe_store_serving_or_stops_the_handoff(s1, tmp_
     swap = candidate(tmp_path, S1_RELEASED, name="-failed-swap", fault=fault)
     result = upgrade(tmp_path, Handoff(tmp_path, root), swap)
 
-    if boundary == "before_aside":
+    if boundary != "after_aside":
         assert result["ok"], result
         assert result["handoff"]["migration"]["collections"] == {
             "state": "ran", "outcome": "abandoned", "code": "OSError"}

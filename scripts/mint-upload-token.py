@@ -16,14 +16,13 @@ import datetime as dt
 from pathlib import Path
 
 from evermatter import env_compat, upload_tokens
-from evermatter.remote_setup_wizard import parse_env
 
 ENV = Path(__file__).resolve().parents[1] / ".env"
 KEY = "EVERMATTER_UPLOAD_TOKEN"  # the internal name; the .env may set it under any of its names
 
 
 def _secret() -> str:
-    value = env_compat.rename_settings(parse_env(ENV.read_text(encoding="utf-8")))[0].get(KEY, "")
+    value = env_compat.dotenv_settings(ENV)[0].get(KEY, "")  # as the server reads it
     if value.strip():
         return value.strip()
     raise SystemExit(

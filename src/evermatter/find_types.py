@@ -91,7 +91,8 @@ class ParsedPage:
     frontmatter_valid: bool = True
     # Parser-owned root lets canonical membership retain portable storage bindings.
     vault_root: Path | None = None
-    frontmatter_limit_hit: bool = False
+    # What front matter past a work limit exceeds, and what to change in it.
+    frontmatter_limit: tuple[str, str] | None = None
 
     @property
     def page_type(self) -> str | None:

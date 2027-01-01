@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import importlib.util
 import json
@@ -1376,6 +1377,36 @@ def test_the_launcher_copy_reaches_the_disk_with_one_call_however_many_files_it_
     status[0] = -1
     with pytest.raises(OSError, match="sync failed"), module.written(root):
         pass
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the launcher copy is Linux only")
+def test_the_launcher_copy_is_on_disk_before_its_proof_is_given(tmp_path: Path, monkeypatch) -> None:
+    """The disk is opened before the copy writes to it, so a write error during the copy is still reported."""
+    spec = importlib.util.spec_from_file_location("launcher_rollback", ROOT / "scripts/launcher_rollback.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    root, image = tmp_path / "launcher", tmp_path / "scratch/image"
+    (root / "bin").mkdir(parents=True)
+    (root / "bin/python").symlink_to(sys.executable)
+    image.parent.mkdir()
+    events, run, written = [], module.subprocess.run, module.written
+
+    def watched(command, **options):
+        events.append("copy" if command[0] == "cp" else "imports")
+        return run(command, **options) if command[0] == "cp" else None
+
+    @contextlib.contextmanager
+    def on_disk(directory):
+        events.append("open")
+        with written(directory):
+            yield
+        events.append("on disk")
+
+    monkeypatch.setattr(module.subprocess, "run", watched)
+    monkeypatch.setattr(module, "written", on_disk)
+
+    assert module.snapshot(root, image).split()[2] == module.digest(image)
+    assert events == ["open", "copy", "imports", "imports", "on disk"]
 
 
 def test_rollback_restores_the_installed_set_after_its_mirror_disappears(tmp_path: Path) -> None:

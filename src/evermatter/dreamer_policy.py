@@ -74,6 +74,14 @@ DUTY_FACTOR = 4.0
 HOURLY_CPU_SECONDS = 60.0
 CPU_WINDOW_SECONDS = 3600.0
 
+#: While the first read of a vault still has a page that no tick has tried: the CPU and wall time of a tick, and
+#: the CPU per rolling hour. Prevents a large vault from waiting a long time for its first upkeep. A
+#: request still waits for at most one page, because the tick looks for one before each page,
+#: and the duty cycle still bounds a burst.
+RESEED_TICK_CPU_SECONDS = 1.0
+RESEED_TICK_WALL_SECONDS = 3.0
+RESEED_HOURLY_CPU_SECONDS = 600.0
+
 #: How often a waiting worker re-reads its setting and probes the gate.
 POLL_SECONDS = 30.0
 
@@ -85,6 +93,11 @@ BACKOFF_CAP_SECONDS = 3600.0
 
 #: Health reports `failed` from this many consecutive failed ticks.
 FAILED_AFTER = 3
+
+#: The worker reports a standstill once it has achieved nothing for this long while it
+#: may run. Longer than the longest failure backoff, so one waited-out backoff is no
+#: standstill.
+STALLED_SECONDS = 7200.0
 
 
 @dataclass(frozen=True)
@@ -108,6 +121,8 @@ class TickSignals:
     #: Seconds since the last completed tick, or since the worker started before
     #: the first one; the worker supplies it. None reads as "no bound reached".
     seconds_since_tick: float | None = None
+    #: Whether the last tick left pages of the backlog that no tick has tried yet.
+    reseeding: bool = False
 
 
 @dataclass(frozen=True)
@@ -225,7 +240,8 @@ def decide(signals: TickSignals) -> Decision:
     # a served proposal is revalidated, so lag may delay a tick but not starve it.
     if signals.full_upsert_backlog > 0 and left > 0.0:
         return _wait("index_backlog", left)
-    if signals.hour_cpu_used >= HOURLY_CPU_SECONDS:
+    hourly = RESEED_HOURLY_CPU_SECONDS if signals.reseeding else HOURLY_CPU_SECONDS
+    if signals.hour_cpu_used >= hourly:
         return _wait("budget_exhausted")
     backoff = backoff_seconds(signals.consecutive_failures)
     if backoff > 0.0:

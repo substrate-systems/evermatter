@@ -65,7 +65,7 @@ jobs:
         # reproduce locally, which is exactly where a slow loop hurts most.
         shard: [1, 2, 3, 4, 5, 6]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
       - name: Install uv
@@ -169,7 +169,7 @@ jobs:
           --junitxml=test-results/junit-${{ matrix.os }}-shard-${{ matrix.shard }}.xml
       - name: Upload cross-platform test timing evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: crossplat-${{ matrix.os }}-shard-${{ matrix.shard }}-junit
           # Per-run diagnostics: nothing reads them after the run, so a week is enough.

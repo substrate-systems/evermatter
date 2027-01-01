@@ -40,12 +40,14 @@ from evermatter import acquisition_policy as policy
 from evermatter import client_artifacts, link_acquisition
 from evermatter.cli_ops import OpError
 
+
 # The page-text extractor is an optional extra (`media-cpu`): cases that assert `text: ready`
 # skip on a lean install, and `test_a_page_on_an_install_without_the_page_text_extractor`
 # keeps the `text: none` cover.
-_needs_trafilatura = pytest.mark.skipif(
-    importlib.util.find_spec("trafilatura") is None,
-    reason="the page-text extractor (trafilatura) is not installed")
+def _needs_trafilatura(test):
+    """`page_text` selects these cases in the CI step that installs the extractor; every other job skips them."""
+    absent = importlib.util.find_spec("trafilatura") is None
+    return pytest.mark.page_text(pytest.mark.skipif(absent, reason="the page-text extractor (trafilatura) is not installed")(test))
 
 ARTICLE = (
     b"<html><head><title>Notes on tides</title></head><body><nav>Home About</nav><article>"
@@ -1322,7 +1324,6 @@ def test_main_text_reads_a_page_as_it_is_and_unpacks_nothing(body):
     assert "neap tide" not in (policy.main_text(body) or "")
 
 
-@_needs_trafilatura
 def test_a_page_whose_body_is_not_text_is_kept_as_its_original_without_text(upload_env, origin, monkeypatch, tmp_path):
     body = gzip.compress(ARTICLE)
     origin.serve("/article", body)
@@ -1406,6 +1407,7 @@ def test_a_main_text_step_that_fails_files_the_original_without_text(upload_env,
     reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
 
     assert reply["outcome"] == "saved" and reply["text"] != "ready"
+    assert reply["diagnostics"]["main_text"] == "the page's main text could not be read"
     (page,) = _pages(upload_env[0])
     assert page.with_suffix("").read_bytes() == ARTICLE
 

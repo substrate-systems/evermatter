@@ -30,10 +30,21 @@ def today(vault):
     return agenda.local_day(vault, dt.datetime.now(dt.UTC)).today
 
 
-async def read_state(server, vault, day):
+async def read_live(server):
     async with Client({"mcpServers": {"exomem": server}}) as client:
-        rows = await read_rows(client)
+        return await read_rows(client)
+
+
+async def read_state(server, vault, day):
+    rows = await read_live(server)
     return rows, snapshot(vault, rows, day)
+
+
+def collection(vault, rows):
+    """Every plan item as one collection for ``journey.record_rows``, each row with the class of its status."""
+    values = planning_values.PlanningValues(vault)
+    return {"semantic_profile": "planning", "fields": sorted({name for row in rows for name in row}),
+            "rows": [{**row, "_classes": {"status": values.planning_class(row["status"])}} for row in rows]}
 
 
 def snapshot(vault, rows, day):

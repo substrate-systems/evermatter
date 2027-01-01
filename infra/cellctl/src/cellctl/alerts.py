@@ -84,6 +84,10 @@ ACQUIRE_SATURATED_METRIC_BEFORE_RENAME = "exomem_artifact_broker_acquire_saturat
 # out-of-cluster key watcher alerts on a burst instead.
 MEDIA_OVER_ALLOWANCE_ALERT = "media-over-allowance"
 MEDIA_METER_UNKNOWN_ALERT = "media-meter-unknown"
+# A served cell whose count of its stored originals fails refuses to upload any more of them, and says so only in
+# its own status. The bound is a day, so one failed nightly count is not yet an alert.
+MEDIA_COUNT_UNKNOWN_ALERT = "media-count-unknown"
+MEDIA_COUNT_ALERT_AFTER = timedelta(hours=24)
 # automate-cloud-releases D8: the rollout is paused, a hold lasts too long, a
 # candidate stays behind its target, or the canary does.
 ROLLOUT_PAUSED_ALERT = "cloud-rollout-paused"
@@ -113,6 +117,18 @@ def cleanup_pending_alert(cell_id: str) -> str:
 def media_alerts(cell_id: str) -> tuple[str, str]:
     """The over-allowance and unknown-figure alert names of one cell's media prefix."""
     return f"{MEDIA_OVER_ALLOWANCE_ALERT}-{cell_id}", f"{MEDIA_METER_UNKNOWN_ALERT}-{cell_id}"
+
+
+def media_count_alert(cell_id: str) -> str:
+    return f"{MEDIA_COUNT_UNKNOWN_ALERT}-{cell_id}"
+
+
+def media_count_overdue(since: datetime, last: datetime, now: datetime) -> bool:
+    """Whether a cell's media count has been failing for more than MEDIA_COUNT_ALERT_AFTER. `since` and `last` are the
+    first and the newest backup that reported a failed count. They must differ: a nightly cell reports once a day, so
+    its first failed report alone proves nothing about the day after it."""
+
+    return last > since and now - since > MEDIA_COUNT_ALERT_AFTER
 
 
 @dataclass(frozen=True)

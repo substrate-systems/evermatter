@@ -24,16 +24,17 @@ import datetime as dt
 import json
 import textwrap
 import unicodedata
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, Never
 
 import yaml
 
-from . import kbdir, measurement_units, memory_refs, sensitivity_classes, vault
+from . import bounded_yaml, kbdir, measurement_units, memory_refs, sensitivity_classes, vault
 from . import structured_collections as collections
 from .collection_store import import_time
 
@@ -332,7 +333,7 @@ def creates_from_row(action: Any, collection: Any, new_collection: Any) -> bool:
 
 def minimal_manifest(
     vault_root: Path, title: str, item: Mapping[str, Any], natural_key: Sequence[str],
-    references: Mapping[str, Mapping[str, Any]] | None = None,
+    references: Mapping[str, Mapping[str, Any]] | None = None, key_types: Mapping[str, str] | None = None,
 ) -> MinimalCollection:
     """The minimal Records collection that holds `item` as its first row.
 
@@ -340,7 +341,8 @@ def minimal_manifest(
     without a complete key is refused by the ordinary validation and a repeated row updates its own. A key
     that `item` does not carry is declared as a string, so that same validation names it. No views,
     rollups or derived rows; `references` maps a field to the reference it declares (the target's id, and the key it
-    maps for a target with several key fields), which the create's own reference check then judges. Storage is what this vault creates: sqlite beside a collection
+    maps for a target with several key fields), which the create's own reference check then judges. `key_types` gives a
+    field that such a key maps the type of the target's key field, because a text that reads as a date may be a string there. Storage is what this vault creates: sqlite beside a collection
     store, Markdown items without one (`records.require_create_storage` is the authority). The bounds
     stay `require_bounds` and the daily count's: this only drafts.
     """
@@ -350,7 +352,7 @@ def minimal_manifest(
         )
     fields: dict[str, str | dict[str, Any]] = {}
     for name, value in item.items():
-        field_type = _label_type(name, value) or _field_type(value, vault_root)
+        field_type = _label_type(name, value) or (key_types or {}).get(name) or _field_type(value, vault_root)
         if field_type is None and name not in natural_key and name not in (references or {}):
             raise collections.CollectionError(
                 "INVALID_ITEM",
@@ -479,13 +481,15 @@ def _refuse_fields(bound: str, reason: str, **details: Any) -> Never:
 def fields_to_add(
     manifest: collections.CollectionManifest, values: Mapping[str, Any], vault_root: Path | None = None,
     references: Mapping[str, Mapping[str, Any]] | None = None,
+    key_types: Mapping[str, str] | None = None,
 ) -> dict[str, str | dict[str, Any]]:
     """The fields `values` names that `manifest` does not declare yet, each typed from its value.
 
     A name the collection already declares adds nothing, so a replayed call is the same call, and the row's own
     validation judges its value against the declared type: `new_fields` never retypes a field. A new field whose
     value gives no scalar type (null, a list, an object other than `{value, unit}`) cannot be typed from one row.
-    `references` maps a new field to the reference it declares, as in `minimal_manifest`.
+    `references` maps a new field to the reference it declares, and `key_types` types a field that a reference maps,
+    as in `minimal_manifest`.
     """
     added: dict[str, str | dict[str, Any]] = {}
     for name, value in values.items():
@@ -494,7 +498,7 @@ def fields_to_add(
         if name in (references or {}):
             added[name] = {"type": "string", "references": dict(references[name])}
             continue
-        field_type = _label_type(name, value) or _field_type(value, vault_root)
+        field_type = _label_type(name, value) or (key_types or {}).get(name) or _field_type(value, vault_root)
         if field_type is None:
             _refuse_fields(
                 "field_type", f"field {name!r} holds null, a list or an object, which new_fields cannot type from one row",
@@ -561,7 +565,7 @@ def with_added_fields(manifest_text: str, added: Mapping[str, str | Mapping[str,
     which leaves the confirmed `revise`.
     """
     _front, _body, front_text = vault.parse_frontmatter(manifest_text, strict=True)
-    document = yaml.compose(front_text or "")
+    document = bounded_yaml.compose(front_text or "")
 
     def child(node: Any, key: str) -> Any:
         if not isinstance(node, yaml.MappingNode):
@@ -587,10 +591,10 @@ def with_added_fields(manifest_text: str, added: Mapping[str, str | Mapping[str,
         line_start = end.index - end.column
         revised = front_text[:line_start] + entries + front_text[line_start:]
     # The edit is checked against the document it edits, so a layout this does not foresee is refused, never written.
-    expected = yaml.safe_load(front_text)
+    expected = bounded_yaml.safe_load(front_text)
     expected["item_schema"]["fields"].update({name: _field_spec(field_type, False) for name, field_type in added.items()})
     try:
-        intact = yaml.safe_load(revised) == expected
+        intact = bounded_yaml.safe_load(revised) == expected
     except yaml.YAMLError:
         intact = False
     if not intact:
@@ -613,31 +617,48 @@ def with_rollup(manifest_text: str, name: str, spec: Mapping[str, Any]) -> str:
     return with_entry(manifest_text, "rollups", name, spec, "a rollup")
 
 
-def with_entry(manifest_text: str, key: str, name: str, spec: Mapping[str, Any], what: str) -> str:
-    """`manifest_text` with `<key>.<name>` set to `spec`, every byte outside the value of `key` kept.
+def with_follow_up(manifest_text: str, roles: Mapping[str, str]) -> str:
+    """`manifest_text` whose `follow_up` also names each field of `roles`, every byte outside that key's value kept."""
+    flow = partial(yaml.safe_dump, default_flow_style=True, sort_keys=False, allow_unicode=True, width=float("inf"))
+    return _with_members(manifest_text, collections.FOLLOW_UP_KEY, roles, "a deferral field",
+                         lambda merged: flow(merged).strip())
 
-    The value is written again as one JSON flow mapping, which YAML reads as it reads the block form, and a manifest
+
+def with_entry(manifest_text: str, key: str, name: str, spec: Mapping[str, Any], what: str) -> str:
+    """`manifest_text` with `<key>.<name>` set to `spec`, every byte outside the value of `key` kept."""
+    return _with_members(manifest_text, key, {name: dict(spec)}, what, partial(json.dumps, ensure_ascii=False))
+
+
+def _with_members(manifest_text: str, key: str, members: Mapping[str, Any], what: str,
+                  render: Callable[[dict[str, Any]], str]) -> str:
+    """`manifest_text` with `members` in the mapping `key`, every byte outside the value of `key` kept.
+
+    The value is written again as one flow mapping, which YAML reads as it reads the block form, and a manifest
     without `key` gains it at the end of its frontmatter. The edit is checked against the document it edits.
     """
     _front, _body, front_text = vault.parse_frontmatter(manifest_text, strict=True)
-    document = yaml.compose(front_text or "")
-    current = yaml.safe_load(front_text) or {}
-    merged = {**(current.get(key) or {}), name: dict(spec)}
-    value = json.dumps(merged, ensure_ascii=False)
-    node = next((value_node for key_node, value_node in document.value
-                 if getattr(key_node, "value", None) == key), None) if isinstance(document, yaml.MappingNode) else None
+    document = bounded_yaml.compose(front_text or "")
+    current = bounded_yaml.safe_load(front_text) or {}
+    merged = {**(current.get(key) or {}), **members}
+    value = render(merged)
+    named, node = next((pair for pair in document.value if getattr(pair[0], "value", None) == key),
+                       (None, None)) if isinstance(document, yaml.MappingNode) else (None, None)
     newline = "\r\n" if "\r\n" in front_text else "\n"
     if node is None:
         revised = (front_text if front_text.endswith("\n") else front_text + newline) + f"{key}: {value}{newline}"
     else:
         start, end = node.start_mark.index, node.end_mark.index
+        # The value takes the line of its key: the read engine reads no flow mapping below it (`yaml.rs`).
+        if front_text[named.end_mark.index:start].strip() == ":":
+            start = named.end_mark.index
+            value = f": {value}"
         # A block mapping ends where the next key starts, so its own trailing line break stays in place.
         tail = front_text[start:end]
         kept = tail[len(tail.rstrip()):]
         revised = front_text[:start] + value + kept + front_text[end:]
     expected = {**current, key: merged}
     try:
-        intact = yaml.safe_load(revised) == expected
+        intact = bounded_yaml.safe_load(revised) == expected
     except yaml.YAMLError:
         intact = False
     if not intact:

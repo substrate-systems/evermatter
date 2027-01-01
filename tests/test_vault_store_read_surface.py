@@ -52,6 +52,7 @@ from evermatter import (
     schema,
     semantic_contract,
     semantic_writes,
+    supersession_candidates,
     temporal,
     working_set_runtime,
 )
@@ -300,6 +301,9 @@ SAMPLES = {
     },
     "query_dataset": {"path": DATA},
     "read_media": {"path": "Knowledge Base/Notes/diagram.bin"},
+    # Refused before a request: a test asks no public site, and the search reads no page.
+    "search_public_transcripts": {"topic": "tides", "platform": "nowhere"},
+    "read_public_page": {"looking_for": "tides"},
     # A test process holds no private signing authority, so each page names its refusal in the reply.
     "transfer_artifact:download": {"operation": "download", "artifacts": ["Knowledge Base/Notes/diagram.bin"]},
     "transfer_artifact:status": {"operation": "status", "status": "upload-0000000000000000"},
@@ -357,6 +361,8 @@ OWNER_REFUSALS = {
     "manage_packs:preview": "PACK_SOURCE_NOT_FOUND:",
     "get_video_frames": "NOT_A_VIDEO:",
     "read_media": "NOT_A_VIDEO:",
+    "search_public_transcripts": "UNKNOWN_PLATFORM:",
+    "read_public_page": "PUBLIC_PAGES_UNAVAILABLE:",
     "adoption_studio:status": "RUN_NOT_FOUND:",
     "adoption_studio:work-item": "RUN_NOT_FOUND:",
     "maintain_memory:curation:preview": "CURATION_RUN_NOT_FOUND:",
@@ -797,6 +803,8 @@ def test_each_registered_read_uses_the_store(vault, monkeypatch, record_property
     name = sample.split(":", 1)[0]
     sample_arguments = SAMPLES[sample]
     command, arguments, source_schema = prepare_sample(vault, monkeypatch, request, sample)
+    # A busy test machine must not end the look for earlier choices in one of the two answers only.
+    monkeypatch.setattr(supersession_candidates, "MAX_SECONDS", 30.0)
     links = bool(sample_arguments.get("links") or sample in ("list_inbound_links", "connect_memory:inbound-links"))
     callers = {"owner": nullcontext, "external": lambda: request_scope(EXTERNAL)}
     before = {}

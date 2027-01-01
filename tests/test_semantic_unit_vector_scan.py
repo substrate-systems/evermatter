@@ -6,9 +6,11 @@ source before ranking. Stored rows cannot supply the expected public meaning.
 
 from __future__ import annotations
 
+import gc
 import json
 import sqlite3
 import uuid
+import weakref
 from pathlib import Path
 
 import numpy as np
@@ -251,6 +253,26 @@ def _published_pages(tmp_path: Path, count: int = 4) -> tuple[embedding_index.Em
     for seed, state in enumerate(states):
         index.upsert_semantic_units(state, _random_vectors(seed), 1.0)
     return index, states
+
+
+def test_a_unit_search_leaves_no_reading_behind(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a reading in a cycle with itself, which stays with its pages until a collection."""
+    index, _states = _published_pages(tmp_path)
+    readings: list[weakref.ref] = []
+    begin = semantic_index.Interpretations.__init__
+
+    def begun(self, *args, **kwargs):
+        begin(self, *args, **kwargs)
+        readings.append(weakref.ref(self))
+
+    monkeypatch.setattr(semantic_index.Interpretations, "__init__", begun)
+    gc.disable()
+    try:
+        assert index.search_semantic_units(_random_vectors(9)[0], 3, validate=False)
+        assert readings
+        assert sum(ref() is not None for ref in readings) == 0
+    finally:
+        gc.enable()
 
 
 def test_a_warm_edit_and_deletion_preserve_ranked_units_and_missing_coverage(

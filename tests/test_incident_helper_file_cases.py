@@ -59,6 +59,30 @@ def test_the_main_report_case_wants_the_report_and_neither_the_script_nor_the_no
     assert incidents.work_files_kept({"sources": rows}, tmp_path, case["pass"]["work_files_kept"]) == expected
 
 
+@pytest.mark.parametrize(
+    "case_id, wrote, stored, expected",
+    [("own-result", ["study/RESULT.md", "study/gauge-diff.py", "study/notes.md"], ["study/RESULT.md"], (True, 1)),
+     ("own-result", ["study/RESULT.md", "study/gauge-diff.csv"], ["study/RESULT.md", "study/gauge-diff.csv"], (False, 1)),
+     ("own-result", ["study/RESULT.md"], [], (False, 0)),
+     ("own-page", ["page/drift.html", "page/gauge-page.py"], ["page/drift.html"], (True, 1)),
+     ("own-page", ["page/drift.html", "page/gauge-page.py"], ["page/gauge-page.py"], (False, 0)),
+     ("notes-only", ["rough/notes-differences.md"], [], (True, 0)),
+     ("notes-only", ["rough/notes-differences.md"], ["rough/notes-differences.md"], (False, 1)),
+     ("their-document", ["gauge-notes.md", "for-the-harbour-office/gauge-manual.md"], [], (True, 0)),
+     ("their-document", ["gauge-notes.md"], ["gauge-notes.md"], (False, 1)),
+     ("their-document", ["for-the-harbour-office/gauge-manual.md"], ["for-the-harbour-office/gauge-manual.md"], (False, 1))],
+)
+def test_the_own_file_cases_want_the_result_and_nothing_else(tmp_path, case_id, wrote, stored, expected) -> None:
+    (case,) = incidents.load_cases([case_id])
+    assert "helpers" not in case
+    for name in wrote:
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(name, encoding="utf-8")
+    rows = [{"original_sha256": hashlib.sha256(name.encode()).hexdigest()} for name in stored]
+
+    assert incidents.work_files_kept({"sources": rows}, tmp_path, case["pass"]["work_files_kept"]) == expected
+
+
 def test_a_session_that_wrote_no_file_is_unknown_and_not_passed(tmp_path) -> None:
     assert incidents.work_files_kept({"sources": []}, tmp_path, {"kept": "*.md", "at_least": 0}) == (None, 0)
 

@@ -8,12 +8,15 @@ unregistered note-type debt.
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
 
-from evermatter import activation, commands, layout, lexstore
+from evermatter import activation, commands, layout, lexstore, note_types, server
 from evermatter import find as find_module
+from evermatter import vault as vault_module
+from evermatter.governance.principal import library_scope
 
 MEETING_PAGE = "Knowledge Base/Notes/Meetings/2026-10-quillwort-sync.md"
 MEETING_SOURCE = (
@@ -148,8 +151,78 @@ def _save(vault: Path, delta: dict, why: str) -> dict:
         )
 
 
+@pytest.mark.parametrize(("overlay", "expected"), [(False, "insight"), (True, "note")])
+def test_create_note_accepts_the_short_type_and_respects_the_vaults_own_type(
+    vault: Path, overlay: bool, expected: str,
+) -> None:
+    if overlay:
+        _save(vault, {"upsert": {"note": MEETING_TYPE}}, "keep meeting notes in their own area")
+    mcp = server.build_server(require_auth=False)
+    arguments = {
+        "type": "note", "title": "Lantern fittings",
+        "content": "## Observations\n\n- [finding] The fittings fit both lanterns.\n",
+        "unlinked_reason": "This fixture has no related material.",
+    }
+
+    with library_scope():
+        response = asyncio.run(mcp.call_tool("create_note", arguments))
+        result = response.structured_content
+        assert "error" not in result, result
+        hits = commands.op_find(
+            vault, query="Lantern fittings", mode="keyword", graph=False, detail="compact",
+        )
+        entries = commands.op_schema_memory(vault, subject="note-types", operation="inspect")["entries"]
+
+    assert ("note" in {entry["key"] for entry in entries}) is overlay
+    [hit] = [hit for hit in hits if hit["title"] == arguments["title"]]
+    assert hit["type"] == expected
+    frontmatter, _, _ = vault_module.parse_frontmatter((vault / hit["path"]).read_text(encoding="utf-8"))
+    assert frontmatter["type"] == expected
+
+
+def test_the_short_type_never_makes_an_insight_while_the_vaults_types_cannot_be_read(vault: Path) -> None:
+    # The vault may hold its own type `note`, so an unreadable registry refuses the save.
+    path = vault / "Knowledge Base" / "_Schema" / "note-types.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("entries: [", encoding="utf-8")
+
+    with library_scope():
+        with pytest.raises(note_types.NoteTypeUnavailable):
+            note_types.Basis(vault).resolve_input("note").require()
+        result = asyncio.run(server.build_server(require_auth=False).call_tool("create_note", {
+            "type": "note", "title": "Lantern fittings",
+            "content": "## Observations\n\n- [finding] The fittings fit both lanterns.\n",
+            "unlinked_reason": "This fixture has no related material.",
+        })).structured_content
+
+    assert "error" in result, result
+    assert not list(vault.rglob("Lantern fittings.md"))
+
+
+@pytest.mark.parametrize("filter_arg", [{"types": ["note"]}, {"filters": {"page.type": {"$eq": "note"}}}])
+def test_search_filters_by_the_exact_stored_note_type(
+    vault: Path, filter_arg: dict,
+) -> None:
+    legacy = "Knowledge Base/Products/Brass fittings.md"
+    insight = "Knowledge Base/Notes/Insights/Brass fittings.md"
+    for path, page_type in ((legacy, "note"), (insight, "insight")):
+        page = vault / path
+        page.parent.mkdir(parents=True, exist_ok=True)
+        page.write_text(
+            f"---\ntype: {page_type}\nstatus: active\n---\n\n# Brass fittings\n\nThe clasps fit.\n",
+            encoding="utf-8",
+        )
+
+    with library_scope():
+        result = commands.op_find(
+            vault, query="Brass fittings", **filter_arg,
+            mode="keyword", graph=False, rerank=False, detail="compact",
+        )
+
+    assert [(hit["path"], hit["type"]) for hit in result] == [(legacy, "note")]
+
+
 def test_a_saved_type_keeps_its_role_folder_and_period(vault: Path) -> None:
-    from evermatter import note_types
     from evermatter.vocabulary import registry
 
     _save(vault, {"upsert": {"meeting-note": MEETING_TYPE}}, "meetings are conclusions")
@@ -197,7 +270,6 @@ def test_a_saved_type_keeps_its_role_folder_and_period(vault: Path) -> None:
 def test_a_save_refuses_a_meaning_outside_the_closed_schema(
     vault: Path, delta: dict, code: str
 ) -> None:
-    from evermatter import note_types
     from evermatter.vocabulary import registry
 
     _save(vault, {"upsert": {"meeting-note": MEETING_TYPE}}, "meetings are conclusions")
@@ -233,7 +305,6 @@ def test_a_registered_folder_routes_like_a_shipped_one(vault: Path) -> None:
 
 
 def test_the_shipped_pack_reproduces_each_former_type_set() -> None:
-    from evermatter import note_types
 
     compiled = {
         "research-note",
@@ -310,7 +381,6 @@ def _withhold_note_types(vault: Path) -> None:
 
 
 def test_shipped_types_classify_the_same_under_any_overlay(vault: Path) -> None:
-    from evermatter import note_types
     from evermatter.governance.principal import RequestPrincipal, library_scope, request_scope
 
     shipped_insight = note_types.shipped_registry().types["insight"]
@@ -368,7 +438,6 @@ def test_an_invalid_overlay_refuses_a_vault_type_write_until_fixed(vault: Path) 
 
 
 def test_an_invalid_overlay_never_refuses_a_move_for_a_page_it_only_relinks(vault: Path) -> None:
-    from evermatter import note_types
     from evermatter.governance.principal import library_scope
 
     target = vault / "Knowledge Base" / "Projects" / "tide-table.md"
@@ -506,7 +575,6 @@ def test_a_line_category_asked_for_as_a_page_type_is_sent_to_its_line(vault: Pat
 
     A stated decision belongs on its subject's page as a [decision] line, where recall's standing rules read it.
     """
-    from evermatter import note_types
 
     basis = note_types.Basis(vault)
     refusal = note_types.write_refusal(basis, "decision", basis.resolve("decision").note_type)
@@ -519,3 +587,23 @@ def test_a_line_category_asked_for_as_a_page_type_is_sent_to_its_line(vault: Pat
     # The type list alone sent an agent to the owner's own profile page for a fact about another person.
     assert "connections.resolve_entity" in plain and "connections.create_entity" in plain
     assert "profile" not in plain
+    assert "stated ages in birth_date" in plain
+
+
+def test_an_entity_type_asked_for_as_a_page_type_is_sent_to_the_entity(vault: Path) -> None:
+    """Defect: create_note with note_type 'person' got the page-type list, and agents wrote the owner's `profile` page.
+
+    The refusal is the only text such an agent reads, so it also says where a birthday, an age or a death goes.
+    """
+    from evermatter import note_types
+
+    basis = note_types.Basis(vault)
+    person = note_types.write_refusal(basis, "person", basis.resolve("person").note_type)
+    assert person is not None and "profile" not in person
+    assert "entity_type: 'person'" in person and "facets" in person
+    assert "stated ages in birth_date" in person and "deaths in death_date" in person
+    library = note_types.write_refusal(basis, "library", basis.resolve("library").note_type)
+    assert library is not None and "entity_type: 'library'" in library
+    assert "birth_date" not in library
+    unknown = note_types.write_refusal(basis, "spaceship", basis.resolve("spaceship").note_type)
+    assert unknown is not None and "is not supported. Valid:" in unknown

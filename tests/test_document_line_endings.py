@@ -96,15 +96,8 @@ def test_a_document_round_trips_byte_exact_through_the_renderer(newline: str) ->
 
 
 @newlines
-def test_edit_leaves_one_consistent_line_ending(vault: Path, newline: str) -> None:
-    """Edit normalizes to LF deliberately; what it must never do is mix.
-
-    `edit` folds CRLF to LF on read (`edit.py`) so the optimistic-concurrency
-    hash matches the newline-normalized text `get` returned. Rewriting a CRLF
-    page as LF is therefore the contract, not the defect. The defect was
-    reconstructing the document with LF delimiters around a body that had kept
-    its CRLF, leaving both endings inside one file.
-    """
+def test_a_section_edit_keeps_the_line_ending_of_the_page(vault: Path, newline: str) -> None:
+    """Defect: the page was rebuilt with LF delimiters around a body that had kept its CRLF, with both in one file."""
     path = _seed(vault, newline)
 
     edit_module.edit(
@@ -118,7 +111,7 @@ def test_edit_leaves_one_consistent_line_ending(vault: Path, newline: str) -> No
 
     text = path.read_bytes().decode("utf-8")
     assert "Added line." in text
-    assert _endings(text) == {"\n"}
+    assert _endings(text) == {newline}
 
 
 @newlines

@@ -37,6 +37,7 @@ def registry_specs() -> Mapping[str, RegistrySpec]:
     """Every vocabulary registry, keyed by its `schema_memory` subject."""
     from .. import (
         capture_dates,
+        category_ties,
         document_forms,
         entity_types,
         homes,
@@ -51,6 +52,7 @@ def registry_specs() -> Mapping[str, RegistrySpec]:
         sensitivity_classes,
         source_formats,
         source_taxonomy,
+        speech_terms,
         sync_providers,
         topic_carriers,
         vocabulary_topics,
@@ -73,6 +75,8 @@ def registry_specs() -> Mapping[str, RegistrySpec]:
             homes.SPEC,
             topic_carriers.SPEC,
             vocabulary_topics.SPEC,
+            category_ties.KIND_SPEC,
+            category_ties.SPEC,
             sync_providers.SPEC,
             measurement_units.SPEC,
             capture_dates.SPEC,
@@ -80,6 +84,7 @@ def registry_specs() -> Mapping[str, RegistrySpec]:
             source_formats.SPEC,
             sensitivity_classes.SPEC,
             relationship_roles.SPEC,
+            speech_terms.SPEC,
         )
     }
 

@@ -1,9 +1,11 @@
 """Episode unit corrections reuse observation guards and same-batch witnesses."""
 
+import datetime as dt
+import re
 from pathlib import Path
 
 import pytest
-from test_episode_workflow import _candidate, _proposal, _record, _reviewed, _workflow
+from test_episode_workflow import _candidate, _note_leaf, _proposal, _record, _reviewed, _workflow
 from test_observe_memory import PAGE, _page_hash, _page_source, _write_page
 
 from evermatter import commands, compiled_history, curation, episode_workflow, semantic_index
@@ -162,3 +164,52 @@ def test_cross_page_target_drift_aborts_the_correction_and_its_history(
             )
         assert page.read_bytes() == before
         assert compiled_history.read(tmp_path, path=PAGE)["returned"] == 0
+
+
+@pytest.mark.parametrize("sealed", [False, True], ids=["refused when prepared", "sealed by an older version"])
+def test_an_episode_correction_that_changes_nothing_ends_definitely_and_the_rest_goes_on(vault, monkeypatch, sealed):
+    """Defect: the leaf stayed uncertain for good and `resume` said `blocked`, before any later candidate ran."""
+    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
+    if sealed:
+        monkeypatch.setattr(curation, "_require_change", lambda *_: None)
+    # The write also dates the page, so in file mode only a page of today stays as it is.
+    source = _page_source("## Claim\n- category: rule\n- id: stable\n\nFirst wording.")
+    _write_page(vault, source=re.sub(r"(?m)^updated: .*$", f"updated: {dt.date.today()}", source))
+    with request_scope(owner_principal(surface="mcp")):
+        unit = semantic_index.current_parent_index_state(vault, PAGE).document.units[0]
+        _record(vault)
+        leaf = {
+            "leaf_key": "correct", "effect_revision": 1, "kind": "observe-unit",
+            "args": {"path": PAGE, "why": "Say the same again.", "observation": {
+                "unit_ref": unit.unit_ref, "expected_fingerprint": unit.fingerprint,
+                "expected_hash": _page_hash(vault / PAGE), "kind": "claim", "category": "rule",
+                "content": "First wording."}},
+        }
+        proposal = _proposal("semantic_unit", [leaf], target=PAGE)
+        if not sealed:
+            with pytest.raises(ValueError, match="CURATION_NOTHING_TO_CHANGE") as refused:
+                _workflow(vault, action="prepare", candidate="correction", proposal=proposal)
+            for part in ("'correct'", PAGE, "Nothing of this candidate was saved", "Leave this leaf out"):
+                assert part in str(refused.value), refused.value
+            return
+        _workflow(vault, action="prepare", candidate="correction", proposal=proposal)
+        _workflow(vault, action="prepare", candidate="note", proposal=_proposal(
+            "focused_note", [_note_leaf("kiln-log", "The kiln holds its heat.")], title="Kiln log"))
+        for key in ("correction", "note"):
+            _workflow(vault, action="disposition", candidate=key, disposition="routed", reason="Say it.")
+        resumed = _workflow(vault, action="resume", input_revision=1, journal_digest=_reviewed(vault))
+        assert resumed["blocked"] == [] and resumed["status"] == "stale", resumed
+        [unchanged] = resumed["stale"]
+        assert (unchanged["code"], unchanged["path"], unchanged["outcome"]) == (
+            "CURATION_NOTHING_TO_CHANGE", PAGE, "proven_uncommitted")
+        assert _candidate(resumed, "correction")["leaves"][0]["outcome"] == "proven_uncommitted"
+        assert _candidate(resumed, "note")["leaves"][0]["outcome"] == "committed"
+        # A later pass says the same, and a corrected leaf takes the place of the unchanged one.
+        again = _workflow(vault, action="resume", input_revision=1, journal_digest=_reviewed(vault))
+        assert again["blocked"] == [] and [item["code"] for item in again["stale"]] == ["CURATION_NOTHING_TO_CHANGE"]
+        leaf["effect_revision"] = 2
+        leaf["args"]["observation"]["content"] = "Second wording."
+        _workflow(vault, action="prepare", candidate="correction", proposal=proposal)
+        _workflow(vault, action="disposition", candidate="correction", disposition="routed", reason="Say it.")
+        done = _workflow(vault, action="resume", input_revision=1, journal_digest=_reviewed(vault))
+        assert _candidate(done, "correction")["leaves"][0]["outcome"] == "committed", done

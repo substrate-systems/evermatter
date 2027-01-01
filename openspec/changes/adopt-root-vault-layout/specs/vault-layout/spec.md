@@ -110,7 +110,7 @@ Area folder names SHALL come from the note-type registry and the collection prof
 - **THEN** `Playbooks/` exists at the vault root
 
 ### Requirement: Path selectors are read through the layout
-Every reader of a path selector SHALL read it through a single layout translation. The selectors are note-type and home `folder` values, governance `paths`, `exclude_paths` and `refs`, `_access.yaml` tiers, vocabulary instance bindings and folder topic carriers. In `root` layout the translation SHALL drop a leading wrapper segment and SHALL read `Notes/<Area>/...` as `<Area>/...` for a registered compiled area or home. An entry of an `_access.yaml` tier SHALL hold both places, whether or not `<Area>` is registered, as the `access-file` capability says. The translation SHALL NOT rewrite any governance file, `_access.yaml` or overlay value. A path ref or filename glob that names a page that a relayout renames SHALL NOT be translated. While the registries that name the areas have never been read and cannot be read, the translation SHALL refuse the request with an error that names the unreadable registries, and SHALL NOT read the selectors against no areas, because a `Notes/<Area>/` scope would then select nothing and release its pages. After a successful read, an unreadable registry SHALL keep the areas of that read.
+Every reader of a path selector SHALL read it through a single layout translation. The selectors are note-type and home `folder` values, governance `paths`, `exclude_paths` and `refs`, `_access.yaml` tiers, vocabulary instance bindings and folder topic carriers. In `root` layout the translation SHALL drop a leading wrapper segment and SHALL read `Notes/<Area>/...` as `<Area>/...` for a registered compiled area or home. An entry of an `_access.yaml` tier SHALL hold both places, whether or not `<Area>` is registered, as the `access-file` capability says. A governance scope SHALL also hold both places, as the next requirement says. The translation SHALL NOT rewrite any governance file, `_access.yaml` or overlay value. A path ref or filename glob that names a page that a relayout renames SHALL NOT be translated. While the registries that name the areas have never been read and cannot be read, the translation SHALL refuse the request with an error that names the unreadable registries, and SHALL NOT read the selectors against no areas, because a `Notes/<Area>/` scope would then select nothing and release its pages. After a successful read, an unreadable registry SHALL keep the areas of that read.
 
 #### Scenario: A wrapper-form path scope still selects in a root vault
 - **WHEN** a governance scope selects `Knowledge Base/Notes/Insights/**` and the vault's layout is `root`
@@ -130,8 +130,62 @@ Every reader of a path selector SHALL read it through a single layout translatio
 - **THEN** the request is refused with an error that names the unreadable registry
 - **AND** no page that the scope withholds is released
 
+### Requirement: A governance scope holds both places of an area
+In `root` layout a `paths` or `refs` value `Notes/<X>/...` of a governance scope SHALL select the items of `Notes/<X>/` and those of `<X>/`, whether or not a registry names `<X>`, except for a value that the next requirement gives one place. An item SHALL keep every scope that the single translation gives it, the residual scope included, and SHALL get in addition each scope that selects it at the other place. In `nested` layout each value SHALL keep its single reading.
+
+#### Scenario: Both folders of a rule exist
+- **WHEN** a governance scope selects `Notes/Diary/**` in a `root` vault that holds `Notes/Diary/today.md` and `Diary/today.md`
+- **THEN** both pages are in the scope, while a home names `Diary` and while none does
+- **AND** the page that the single translation leaves in the residual scope is in both scopes
+
+#### Scenario: A home is removed
+- **WHEN** a governance scope selects `Notes/Diary/**`, a caller lacks that scope, and the owner removes the home of `Diary/`
+- **THEN** the caller does not see `Diary/today.md` before the removal or after it
+
+#### Scenario: The residual scope denies
+- **WHEN** a governance scope selects `Notes/Diary/**`, a caller has that scope and lacks the residual scope, and no registry names `Diary`
+- **THEN** the caller does not see `Diary/today.md`
+- **AND** the caller sees it while a home names `Diary`
+
+### Requirement: A selector that opens an item keeps one place
+An `exclude` value SHALL keep the one place that the single translation gives, and so SHALL a scope that serves a read view and the choice of a page's registry instance. An `exclude` that names an item at the other place SHALL only keep it out of the scopes that the other place adds. A value whose area segment is a glob, that names a folder of the product which is no area (`Records`), or that names a page of `Notes/` itself SHALL have one place too.
+
+#### Scenario: An exclude of the same folder
+- **WHEN** a scope selects `Notes/Diary/**` and excludes `Notes/Diary/public/**`
+- **THEN** the pages of `Notes/Diary/public/` and of `Diary/public/` are not in the scope, while a home names `Diary` and while none does
+
+#### Scenario: A read view keeps one place
+- **WHEN** a scope that serves a read view selects `Notes/Diary/**` and no registry names `Diary`
+- **THEN** the view holds `Notes/Diary/today.md`
+- **AND** the view does not hold `Diary/today.md`
+
+#### Scenario: A glob in the place of the area
+- **WHEN** a governance scope selects `Notes/**` in a `root` vault
+- **THEN** `Diary/today.md` is not in the scope
+
+### Requirement: A registry change names each exclude that it moves
+A save, proposal or restore of a registry with a tool that gives an `exclude` path of a scope another folder SHALL be accepted. When the owner makes it, its notices SHALL name the scope, the value and both folders. A restricted caller SHALL NOT get these notices. A domain pack and a change of the registry file on the disk MAY move an `exclude` without a notice. When another registry cannot be read, the change SHALL still be accepted, and a notice SHALL say that the excludes were not checked.
+
+#### Scenario: An exclude moves with the registry
+- **WHEN** a scope selects `**` and excludes `Notes/Diary/public/**`, and the owner adds a home for `Notes/Diary`
+- **THEN** the save lands and its notice names the scope, the exclude, `Diary/public/**` and `Notes/Diary/public/**`
+- **AND** the scope lets out the pages of `Diary/public/` and holds the pages of `Notes/Diary/public/`
+
+### Requirement: A relayout counts the scopes that the served layout gives
+The disclosure report of a relayout and the check after it SHALL give each item the scopes that the matcher of the served layout gives it, at both places of an area. When a registry gives an area the name of the folder that a relayout moved the vault out of, a page left in that folder SHALL be in each scope that holds its old place without the wrapper.
+
+#### Scenario: A page joins a scope with the move
+- **WHEN** a governance scope selects `Notes/Garden/**`, no registry names `Garden`, and a `nested` vault holds `Garden/Shed.md` outside the managed folder
+- **THEN** the report of the move to `root` counts the page as one that enters the scope
+- **AND** `--apply` refuses until the owner gives the folder `Garden` another name or excludes it from the scope
+
+#### Scenario: A home takes the name of the former wrapper
+- **WHEN** a scope selects `Knowledge Base/Notes/Insights/**`, a page stays at `Knowledge Base/Notes/Insights/Harbour.md` after the move, and a home gets the folder `Knowledge Base`
+- **THEN** the page is in the scope
+- **AND** a page of `Knowledge Base/` that no scope names has the membership of any page of a home
+
 ### Requirement: The former managed folder proves no scope
-In a `root` vault that holds a relayout record, a file under the former wrapper SHALL be served to the unrestricted owner only. Every other caller SHALL get no read, search hit, title or count from it. Its access tier SHALL be the strictest of its places with and without the wrapper. A record that cannot be read SHALL count as one. Case and Unicode form of the wrapper's name SHALL NOT count. Without a record, and in a `nested` vault, such a folder SHALL keep its ordinary membership.
+In a `root` vault that holds a relayout record, a file under the former wrapper SHALL be served to the unrestricted owner only. Every other caller SHALL get no read, hit, title or count from it. Its access tier SHALL be the strictest of its places with and without the wrapper. An unreadable record SHALL count as one. The wrapper's case and Unicode form SHALL NOT count. Without a record, in `nested`, or while the product or a registry uses the wrapper's name, its membership SHALL be ordinary.
 
 #### Scenario: A device brings a page back at its old place
 - **WHEN** a device that was offline adds `Knowledge Base/Notes/Insights/Harbour.md` to a vault that a relayout moved to `root`

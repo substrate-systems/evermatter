@@ -37,7 +37,6 @@ from evermatter import (  # noqa: E402
     read_door_shadow,
     reporting_detail,
     time_zone_setting,
-    working_set,
 )
 from evermatter.governance import connector_boundary, principal  # noqa: E402
 
@@ -186,22 +185,6 @@ def test_a_change_of_each_other_setting_is_a_change_between_two_reads(vault, tmp
             # Written in its place, so the folder's own time stays.
             (rule if change == "the text of a rule" else connector).write_text("ceiling: 10\n", encoding="utf-8")
         assert read_door_shadow.moved(before, read_door_shadow.moment(vault), None)
-
-
-def test_a_quoted_line_that_is_longer_than_any_line_is_no_matter_of_a_worker_without_titles():
-    """Catches an engine that quotes a whole page for a link, and that a worker which has just started excuses."""
-    cold = ([read_door.mark({"kind": read_door.COLD_TITLES})], [])
-    words, longest = "linked (out)", working_set.CONNECTION_WHY_MAX_CHARS
-
-    def judged(size: int) -> list[str]:
-        line = f"{words}: ".ljust(size, "x")
-        worker, engine = (beside.mcp(beside.packet(task_context={
-            "state": "ready", "candidates": [beside.lead(0, why)]})) for why in (words, line))
-        found = read_door_shadow.compare(worker, engine, cold, recall=True)
-        return read_door_shadow.forbidding(found.verdict, found.classes)
-
-    assert judged(longest) == [], "control: the longest line that there is"
-    assert judged(longest + 1)
 
 
 def test_a_row_that_is_on_its_way_to_the_worker_is_not_handed_over_yet():

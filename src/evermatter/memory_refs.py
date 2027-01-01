@@ -5,6 +5,8 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import logging
+import os
+import re
 import sqlite3
 import threading
 import time
@@ -119,7 +121,12 @@ def new_id() -> str:
     return value
 
 
+_NORMALIZED_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+
+
 def normalize_id(value: object) -> str | None:
+    if type(value) is str and _NORMALIZED_ID.fullmatch(value) is not None:
+        return value  # The text that the parse below gives back.
     try:
         parsed = uuid.UUID(str(value or "").strip())
     except (ValueError, AttributeError, TypeError):
@@ -1619,14 +1626,18 @@ def resolve_identifier_read_only(vault_root: Path, value: str) -> str:
     if has_ref_prefix(raw):
         if memory_id is None:
             raise ReferenceError("INVALID_REFERENCE", f"invalid memory reference: {raw!r}")
-        stored = _store_identity_owners(Path(vault_root), [memory_id])
-        if stored is not None:
-            return _one_owner(Path(vault_root), memory_id, list(stored[memory_id]))
+        return _one_owner(Path(vault_root), memory_id, owners_read_only(Path(vault_root), memory_id))
+    return _path_of_reference(raw)
+
+
+def owners_read_only(vault_root: Path, memory_id: str) -> list[str]:
+    """Every page that holds `memory_id`, for a caller that decides itself which of them count."""
+    stored = _store_identity_owners(vault_root, [memory_id])
+    if stored is None:
         # The identity projection answers when it is current, and the scan only when it is not. Both
         # apply one membership rule, and pending custody applies to either answer.
-        rows = paths_for_ids_read_only(Path(vault_root), [memory_id]).get(memory_id, ())
-        return _one_owner(Path(vault_root), memory_id, list(rows))
-    return _path_of_reference(raw)
+        stored = paths_for_ids_read_only(vault_root, [memory_id])
+    return [rel for rel in stored.get(memory_id, ()) if not access.refuse_if_excluded(vault_root, rel)]
 
 
 def identifier_resolver_read_only(
@@ -2681,6 +2692,46 @@ def _scan_pages(
     return _scan_directory(vault_root, managed_root(Path(vault_root)), between=between)
 
 
+def ids_still_stated(vault_root: Path, ids: Iterable[str]) -> set[str]:
+    """Those of `ids` that a page outside the trash holds now, or states on an identity line of a header that cannot be
+    read, as while a person edits it. A page that only cites an id does not count.
+
+    Raises OSError when the vault cannot be read whole: a folder that cannot be listed, a page whose bytes cannot be
+    read, or no page at all, as while its disk is not mounted. Each may hide any id. Only an empty mount point below
+    the managed root looks like an empty folder. This reads every page, so call it only when an id seems gone.
+    """
+
+    def unlisted(error: OSError) -> None:
+        raise error
+
+    root = Path(vault_root)
+    lines = {
+        memory_id: re.compile(rf"^(?:{'|'.join(IDENTITY_KEYS)}):.*{re.escape(memory_id)}".encode(), re.M | re.I)
+        for memory_id in ids
+    }
+    found: set[str] = set()
+    pages = 0
+    listed = (Path(folder, name) for folder, _folders, names in os.walk(managed_root(root), onerror=unlisted)
+              for name in names)
+    for path in listed:
+        if path.suffix.lower() != ".md":
+            continue
+        row, raw = _observed_page(root, path)
+        if row is None:
+            continue
+        pages += 1
+        if row[4] == "valid":
+            if row[1] in lines and not reserved_paths.classify_logical(row[0]).blocked:
+                found.add(row[1])
+            continue
+        if raw is None:
+            raise OSError(f"cannot read {row[0]}")
+        found.update(memory_id for memory_id, line in lines.items() if line.search(raw))
+    if not pages:
+        raise OSError("the vault has no page to read")
+    return found
+
+
 def _scan_rows(
     vault_root: Path,
     *,
@@ -2720,9 +2771,10 @@ def _identity_and_bytes(
 def _scan_directory(
     vault_root: Path, directory: Path, *, between: Callable[[], None] | None = None
 ) -> list[tuple[str, str | None, str, str, str]]:
-    entries: list[tuple[str, str | None, str, str, str]] = []
+    # By path: a symbolic link to a page reads as that page, which the scan also meets by itself.
+    entries: dict[str, tuple[str, str | None, str, str, str]] = {}
     if not directory.is_dir():
-        return entries
+        return []
     # Any-case suffix, as `_relative_markdown` and the identity census accept:
     # `rglob("*.md")` matches case-sensitively on POSIX and skipped `.MD` pages.
     markdown = (path for path in directory.rglob("*") if path.suffix.lower() == ".md")
@@ -2731,8 +2783,8 @@ def _scan_directory(
             between()
         row = _read_identity(vault_root, path)
         if row is not None:
-            entries.append(row)
-    return entries
+            entries[row[0]] = row
+    return list(entries.values())
 
 
 def scan_page_ids(vault_root: Path) -> tuple[tuple[str, str | None], ...]:

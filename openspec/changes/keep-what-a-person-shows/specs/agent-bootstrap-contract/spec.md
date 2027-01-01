@@ -21,7 +21,7 @@ The capture predicate for what the person says about themselves SHALL cover what
 
 ### Requirement: A picture the person shares is kept with its meaning
 
-When the person shares a picture and the client can hand over its file, the agent SHALL keep the picture's exact bytes in that turn, as Evidence when it is proof and else as a Source, under `proactive_capture`, unless it shows a secret. When a later session would need its meaning, the agent SHALL save that too, as the next requirement states. For a picture with nothing lasting, keeping the file is optional, and it SHALL get no note and no page but that of a kept file.
+When the person shares a picture and the client can hand over its file, the agent SHALL keep the picture's exact bytes in that turn, as Evidence when it is proof and else as a Source, under `proactive_capture`. One that shows a password, a secret key, a payment card or a login code waits for the person's request. When a later session would need its meaning, the agent SHALL save that too. For a picture with nothing lasting, keeping the file is optional, and it SHALL get no other page and no note.
 
 #### Scenario: A picture that is proof
 
@@ -64,7 +64,7 @@ What a picture means SHALL be saved as who is in it, when, why the person showed
 
 ### Requirement: The prompt hook asks for a pasted picture's bytes and meaning
 
-While the level that it knows is `balanced` or `maximal`, the prompt hook of Claude Code and Codex SHALL add one text, in its modes `mcp` and `working_set`, to a prompt that carries the client's mark for a pasted picture. The text SHALL ask for the exact bytes and for the meaning. The hook SHALL add it once for a prompt with several pictures, and also when the mark is the whole prompt. At another level or an unknown one, in another mode, or without the mark, it SHALL NOT add it.
+Unless the level that it knows is `off` or `light`, the prompt hook of Claude Code and Codex SHALL add one text, in each of its modes, to a prompt that carries the client's mark for a pasted picture. The text SHALL ask for the exact bytes and for the meaning, as capture allows. The hook SHALL add it once for a prompt with several pictures, and also when the mark is the whole prompt. At `off` or `light`, without the mark, or where the prompt only quotes the mark, it SHALL NOT add it.
 
 #### Scenario: The whole prompt is a picture
 
@@ -73,13 +73,13 @@ While the level that it knows is `balanced` or `maximal`, the prompt hook of Cla
 
 #### Scenario: The hook runs in its default mode
 
-- **WHEN** neither the option `--activation-mode` nor `EVERMATTER_RETRIEVE_INJECT` sets a mode, so that the hook adds a reminder only, and the person sends a pasted picture
-- **THEN** the hook does not add the picture text
+- **WHEN** neither the option `--activation-mode` nor `EVERMATTER_RETRIEVE_INJECT` sets a mode, so that the hook adds a reminder only, and the person sends a pasted picture twice in one session
+- **THEN** the hook adds the picture text to both prompts, and the reminder to the first alone
 
 #### Scenario: The level is not known
 
 - **WHEN** the hook of a Cloud plugin holds no level that the account's server reported, or only one that is too old to count, no variable sets one, and the person sends a pasted picture
-- **THEN** the hook does not add the picture text
+- **THEN** the hook adds the picture text, which asks only for what capture allows
 
 #### Scenario: The person limits the hook
 
@@ -89,6 +89,11 @@ While the level that it knows is `balanced` or `maximal`, the prompt hook of Cla
 #### Scenario: A prompt speaks of an image
 
 - **WHEN** the person asks which image should go on a cover and pastes none
+- **THEN** the hook does not add the picture text
+
+#### Scenario: A prompt quotes the mark
+
+- **WHEN** the client's mark stands only in a closed code block or code span, in a closed pasted text, in a quoted line or directly in quotation marks
 - **THEN** the hook does not add the picture text
 
 ### Requirement: The answer to a sent picture names its meaning as the next step

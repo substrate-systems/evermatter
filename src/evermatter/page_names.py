@@ -33,9 +33,11 @@ from . import (
     context_refs,
     find,
     find_corpus,
+    find_results,
     lifecycle_statuses,
     memory_refs,
     page_ids,
+    read_door,
     request_budget,
     reserved_paths,
     semantic_contract,
@@ -45,7 +47,8 @@ from . import (
     writer_lease,
 )
 from .cli_ops import OpError
-from .governance import egress
+from .governance import egress, projection_runtime
+from .governance.principal import invocation_served
 from .kbdir import kb_page_target, managed_join
 
 #: A refusal names at most this many pages to choose from.
@@ -427,7 +430,7 @@ def _paths_for_head(root: Path, head: str, *, serve_stale: bool) -> list[str]:
     def unowned(paths: Iterable[str]) -> list[str]:
         with egress.decide_without_receipt(root):
             return sorted(
-                path for path in paths if (visible is None or visible(path)) and _carries_head(root, path, head)
+                path for path in paths if (visible is None or visible(path)) and _has_head(root, path, head)
             )
 
     # A file-mode vault without a current projection reads its stored ids from every page, so for a page that
@@ -456,7 +459,7 @@ def _titled_for_head(root: Path, head: str, resolver: Any) -> list[str]:
             for candidate in candidates
             if page_ids.id_head(None, candidate.path) == head
             and (visible is None or visible(candidate.path))
-            and _carries_head(root, candidate.path, head)
+            and _has_head(root, candidate.path, head)
         })
 
 
@@ -469,20 +472,19 @@ def _current(root: Path, paths: list[str]) -> list[str]:
     basis = lifecycle_statuses.Basis(root)
     current: list[str] = []
     for path in paths:
-        try:
-            text = (Path(root) / path).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+        # Not from the file, which can trail the commit that made the page historical.
+        page = find_corpus.CACHE.get(Path(root) / path, Path(root))
+        if page is None:
             current.append(path)
             continue
-        frontmatter, _, _ = vault.parse_frontmatter(text)
-        lifecycle = basis.classify(frontmatter.get("status"), path=path, frontmatter=frontmatter)
+        lifecycle = basis.classify(page.frontmatter.get("status"), path=path, frontmatter=page.frontmatter)
         if lifecycle.lifecycle_class is None or not lifecycle.historical:
             current.append(path)
     return current
 
 
-def _carries_head(root: Path, rel_path: str, head: str) -> bool:
-    """Whether the page at `rel_path` has no id of its own, so that its path hash is its head."""
+def _has_head(root: Path, rel_path: str, head: str) -> bool:
+    """Whether `head` is the head of the short id of the page at `rel_path`."""
     found = read_identity(root, rel_path)
     return found is not None and found.id.split(".", 1)[0] == head
 
@@ -555,6 +557,10 @@ def prefer_editable(rel_path: str) -> bool:
     )
 
 
+def prefer_source(rel_path: str) -> bool:
+    return vault.in_append_only_tree(rel_path) is not None
+
+
 def resolve_page(
     root: Path,
     value: str,
@@ -564,6 +570,7 @@ def resolve_page(
     serve_stale: bool = False,
     resolver_for: Callable[[], Any | None] | None = None,
     by_stem: bool = False,
+    resident_only: bool = False,
 ) -> str:
     """The path of the page `value` names, as a title or a short id when it is neither a ref nor a path.
 
@@ -582,15 +589,28 @@ def resolve_page(
     `by_stem` adds one step after the title: a bare file name (no folder) that no title carries names the page
     whose file has that stem, as a wikilink to it resolves. Only a caller that never creates the page it names
     may ask for it, because a create would otherwise land on the page that holds the stem.
+    `resident_only` allows only published identities and an already-current title resolver.
     """
     root = Path(root)
     raw = str(value or "").strip()
     visible = _nameable(root)
+    if resident_only and memory_refs.has_ref_prefix(raw):
+        owners = memory_refs.owners_without_walk(root, raw)
+        if owners is None:
+            raise PageTitlesWarming()
+        with egress.decide_without_receipt(root):
+            paths = [path for path in owners if visible is None or visible(path)]
+        if len(paths) != 1:
+            raise ValueError("NOT_FOUND: memory identifier is unavailable")
+        return resolve_reference(root, paths[0])
     if not raw or memory_refs.names_reference(raw):
         return resolve_reference(root, value, serve_stale=serve_stale)
     if (named := _named_file(root, raw, visible)) is not None:
         return resolve_reference(root, named, serve_stale=serve_stale)
     if page_ids.is_page_id(raw):
+        if resident_only:
+            # A short id can need a walk of every owner or a scan for a path-derived head.
+            raise PageTitlesWarming()
         head = raw.split(".", 1)[0]
         paths = _paths_for_head(root, head, serve_stale=serve_stale)
         if not paths:
@@ -612,8 +632,23 @@ def resolve_page(
             raise _ambiguous(root, paths, field, named=f"match the id {raw}")
         if paths:
             return resolve_reference(root, paths[0])
-    resolver = resolver_for() if resolver_for is not None else _default_resolver(root)
+    if resolver_for is not None:
+        resolver = resolver_for()
+    elif resident_only:
+        # Each commit advances the store's resident titles, and retires a borrowed query resolver.
+        resolver = (
+            semantic_contract.current_store_writer_resolver(root, walk=False)
+            or find.borrow_query_resolver(root, schedule_rebuild=False)
+        ) if find_corpus.store_serves(root) else find.borrow_preview_resolver(
+            root, schedule_rebuild=False,
+            # The save itself can hold these locks beside this lookup: wait within the lookup's own allowance.
+            wait=check.remaining() if (check := request_budget.current_checkpoint()) is not None else 0.0,
+        )
+    else:
+        resolver = _default_resolver(root)
     if resolver is None:
+        if resident_only:
+            raise PageTitlesWarming()
         return _page_of_stored_id(root, raw, field, serve_stale=serve_stale) or resolve_reference(root, raw)
     moved: list[str] = []
     # The resolver's own lineage steps. A short id has already won; a live stem or title wins
@@ -653,7 +688,11 @@ def resolve_page(
         named = f"have the file name \u201c{raw}\u201d"
     if len(paths) > 1 and prefer is not None:
         paths = [path for path in paths if prefer(path)] or paths
-    if len(paths) > 1:
+    if len(paths) > 1 and resident_only:
+        # A corrected Source can need a scan to tell it from its replacement.
+        if any(prefer_source(path) for path in paths):
+            raise PageTitlesWarming()
+    elif len(paths) > 1:
         # A corrected Source shares its title with its replacement as a rule: the name means the page that speaks.
         replaced = source_corrections.silence(root)
         paths = [path for path in paths if not replaced.covers(path)] or paths
@@ -661,7 +700,9 @@ def resolve_page(
         paths = _current(root, paths) or paths
     if len(paths) > 1:
         raise _ambiguous(root, paths, field, named=named)
-    if not paths and (held := _page_of_stored_id(root, raw, field, serve_stale=serve_stale)) is not None:
+    if not paths and not resident_only and (
+        held := _page_of_stored_id(root, raw, field, serve_stale=serve_stale)
+    ) is not None:
         return held
     return resolve_reference(root, paths[0] if paths else raw)
 
@@ -783,6 +824,94 @@ def resolve_ref(root: Path, value: str, *, field: str = "ref") -> str:
     return memory_refs.memory_ref(owner) if owner else value
 
 
+class InexactName(OpError):
+    """A title or a file name where only an exact name serves (`exact_page`)."""
+
+    #: A kept call would hold the same title.
+    nothing_to_keep = True
+
+
+def exact_page(root: Path, value: str, *, field: str) -> str:
+    """The path of the page that `value` names exactly for an edit: by a path, a reference or a short id.
+
+    Any other name that means a page now is refused with that page's reference: a save that lands before this call
+    runs can give a title or a file name to another page, and the caller can mean either. A value that names no page,
+    several, or one hidden from this caller, answers as in `resolve_page`, so the refusal shows nothing about it.
+    """
+    root, raw = Path(root), str(value or "").strip()
+    exact = memory_refs.names_reference(raw) or names_file(root, raw)
+    path = resolve_page(root, raw, prefer=prefer_editable, field=field, by_stem=True)
+    if exact or page_ids.is_page_id(raw) and _has_head(root, path, raw.split(".", 1)[0]):
+        return path
+    if (now := _lasting_ref(root, path)) is None:
+        return path
+    raise InexactName(
+        "AMBIGUOUS_REFERENCE",
+        f"`{field}` takes a path, a memory reference or a short id, and \u201c{raw}\u201d is none of them. "
+        "A title can mean another note by the time the call runs. Nothing was written.",
+        remediation=f"If you mean the note that has this name now, send the call again with `{field}` set to {now}.",
+    )
+
+
+def _lasting_ref(root: Path, path: str) -> str | None:
+    """The memory ref of the page at `path`, or its full path where it has no id that is its own alone; None where
+    this caller sees no page there."""
+    with egress.decide_without_receipt(root):
+        path = kb_page_target(root, path)[1]
+        if not names_file(root, path) or vault.excluded_path(root, path):
+            return None
+        owner = memory_refs.read_reference_owner(root, root / path)
+        if owner is None:
+            return path
+        ref = memory_refs.memory_ref(owner)
+        try:
+            return ref if egress.resolve_visible_identifier(root, ref) == path else path
+        except memory_refs.ReferenceError:
+            return path
+
+
+def lasting_name(root: Path, value: str, *, field: str) -> str:
+    """The name that finds the page that `value` names exactly also after it moved (`exact_page`, `_lasting_ref`).
+
+    Only a memory reference already is such a name: the address `evermatter://vault/<path>` names a page by its place,
+    as a path does. A title is refused. A value that names no page, or whose lookup did not answer, is returned unchanged, and the
+    operation refuses it as before.
+    """
+    if context_refs.parse_ref(str(value or "").strip(), memory_refs.NAMESPACE) is not None:
+        return value
+    root = Path(root)
+    try:
+        with egress.decide_without_receipt(root):
+            return _lasting_ref(root, exact_page(root, value, field=field)) or value
+    except InexactName:
+        raise
+    # `ReadBudgetExhausted` is a `BaseException`: the operation meets the same deadline and answers it.
+    except (Exception, request_budget.ReadBudgetExhausted):  # noqa: BLE001 - the operation gives its own refusal
+        return value
+
+
+def bind_on_arrival(root: Path, roles: Iterable[reserved_paths.PathRole], arguments: Mapping[str, Any]) -> dict[str, str]:
+    """The value that each argument whose role is `bound_on_arrival` carries from here on, by argument (`lasting_name`)."""
+    return {
+        role.argument: lasting_name(root, sent, field=role.argument)
+        for role in roles
+        if role.bound_on_arrival and isinstance(sent := arguments.get(role.argument), str) and sent.strip()
+    }
+
+
+def remember_arrival(value: str, sent: str | None) -> None:
+    """Record that this call carries `value` since it arrived, and the name `sent` for it, None where that is not kept."""
+    if (served := invocation_served()) is not None:
+        served[(remember_arrival, value)] = sent
+
+
+def arrival(value: str) -> tuple[bool, str | None]:
+    """Whether this call carries `value` since it arrived, and the name it was sent by (`remember_arrival`)."""
+    served = invocation_served() or {}
+    key = (remember_arrival, value)
+    return key in served, served.get(key)
+
+
 def resolve_hints(root: Path, values: Iterable[str]) -> tuple[str, ...]:
     """For each value, the path of the one page it names as a title or short id, else the value.
 
@@ -805,6 +934,8 @@ def resolve_hints(root: Path, values: Iterable[str]) -> tuple[str, ...]:
         try:
             resolved.append(resolve_page(root, raw, resolver_for=resolver_for))
         except (PageTitlesWarming, PageLookupDeadline, request_budget.ReadBudgetExhausted):
+            # The read door's engine finds the page in its rows, and then ranks by it.
+            read_door.left_to_record(read_door.COLD_LEADS)
             resolver_for = borrow_resolver
             resolved.append(value)
         except (AmbiguousTitle, ValueError):
@@ -874,15 +1005,19 @@ def _title_link_renderer(root: Path) -> Callable[[str], str] | None:
     """Shows the links of a text by title, as `read_page` shows a body; None with no resident resolver.
 
     A search reply only borrows the resident resolver: it never builds one, so a cold server keeps
-    the stored links rather than pay a vault-sized build.
+    the stored links rather than pay a vault-sized build. A link that the excerpt ended inside goes,
+    except where the search already cut its previews around their links (`commands.op_find` trims none in
+    a vault that serves a projection): a half link that such a preview still has was kept for its words.
     """
     visible = egress.visible_page_filter(root)
     resolver = find.borrow_query_resolver(root, visible, schedule_rebuild=False)
     if resolver is None:
         return None
     by_view = egress.stored_values_by_view(root)
+    trimmed = find_results.whole_links_for_caller(root) and not projection_runtime.has_preactivated_projection_runtime(root)
 
     def render(text: str) -> str:
+        text = text if trimmed else _without_cut_link(text)
         shown = vault.render_title_links(text, root, resolver=resolver, visible=visible).text
         return shown if by_view is None else by_view([shown])[0]
 
@@ -910,7 +1045,7 @@ def _name_hit(
     named = _renamed(hit, {"path": {"id": found.id}})
     excerpt = named.get("excerpt")
     if render is not None and isinstance(excerpt, str) and "[[" in excerpt:
-        named["excerpt"] = render(_without_cut_link(excerpt))
+        named["excerpt"] = render(excerpt)
     return named
 
 

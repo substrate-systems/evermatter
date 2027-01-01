@@ -75,11 +75,12 @@ import sys
 import threading
 import time
 import uuid
+import weakref
 from array import array
 from collections import Counter, OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence, Set
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from pathlib import Path
 from types import MappingProxyType
@@ -102,7 +103,7 @@ from .log_events import log_event
 from .published_admission import Admission, admission_of, deciding
 
 if TYPE_CHECKING:
-    from . import note_types
+    from . import note_types, unit_listing
     from . import unit_rows as unit_rows_module
     from .bm25 import WordPosting
     from .governance.admitted_view import PageCut
@@ -939,7 +940,7 @@ def _ranking_frontmatter(authored: str, memo: dict[str, dict] | None) -> dict:
     try:
         frontmatter = None if memo is None else memo.get(authored)
         if frontmatter is None:
-            frontmatter = vault.yaml_safe_load(authored)
+            frontmatter = vault.yaml_safe_load(authored, own=True)
     except yaml.YAMLError as error:
         raise ValueError("invalid ranking frontmatter") from error
     if not isinstance(frontmatter, dict):
@@ -1243,7 +1244,8 @@ def _axis_test_sql(
         if not test.values:
             return "0", []
         placeholders = ",".join("?" for _ in test.values)
-        return f"{scalar_col} IN ({placeholders})", list(test.values)
+        # Guarded as `$eq` below is: a row with no value answers no, not NULL, which every reader keeps.
+        return f"({scalar_col} IS NOT NULL AND {scalar_col} IN ({placeholders}))", list(test.values)
     if test.op == "all":
         assert members_col is not None
         if not test.values:
@@ -1512,6 +1514,9 @@ def _selected_axis_labels(vault_root: Path, conn: sqlite3.Connection) -> Selecte
 #: Raise `semantic_index.PARSER_VERSION`, not this, when only derived values change: an upgrade that finds both
 #: versions behind refuses every search until its pass ends (`rederive.Registry.serving_upgrade`).
 SCHEMA_VERSION = 23
+#: The catalogue `meta` key that records the category limit (`semantic_units.MAX_CATEGORIES`) its rows were parsed
+#: under. A missing key means the earlier limit (`semantic_units.EARLIER_MAX_CATEGORIES`).
+CATEGORY_LIMIT_META = "category_limit"
 
 #: FTS5 tokenizer for every pre-stemmed full-text column. Tokens arrive
 #: already NFKC-casefolded and stemmed; unicode61 must store each one verbatim:
@@ -2089,6 +2094,10 @@ def _released_cut(vault_root: Path, purpose: str | None = None) -> PageCut | Non
 _KEPT_QUERY_UNITS = 32_768
 
 
+class _CountStopped(Exception):
+    """The clock of a count ran out between two rows."""
+
+
 class _SelectedUnits:
     """One lexical operation's admitted reading of the stored structural occurrences.
 
@@ -2149,8 +2158,9 @@ class _SelectedUnits:
         #: Units that a statistics build interpreted and this query reads next, by parent and occurrence.
         self.kept_units: dict[tuple[str, str], Any] = {}
         self.interpretations = semantic_index.Interpretations(vault_root)
+        view = weakref.proxy(self)  # `parents` never keeps its view: see `AdmittedParents`.
         self.parents = semantic_index.AdmittedParents(
-            self._summaries, allowed=lambda path: allowed_many([path])[path], allowed_many=allowed_many,
+            lambda paths: view._summaries(paths), allowed=lambda path: allowed_many([path])[path], allowed_many=allowed_many,
             interpretations=self.interpretations, parser_pass=store_read.parser_pass_serving(conn),
         )
 
@@ -2749,8 +2759,8 @@ class DetachedCatalog:
     retired_through: int | None = None
 
 
-class _DetachedBuildCancelled(Exception):
-    """A discard asked a detached build to stop."""
+class _CatalogueBuildCancelled(Exception):
+    """A standby discard or managed stop ended work before its live write."""
 
 
 #: Detached catalogues this process holds, by temp path. A standby that is
@@ -3417,7 +3427,7 @@ def preserve_pending_managed_repair(vault_root: Path) -> None:
         return
     try:
         # One record write at shutdown: a waiting stop's marker must not lose the queued repair.
-        permit = managed_stop.claim_work(past_stop_marker=True)
+        permit = managed_stop.claim_work(past_stop_marker=True, name="exomem-lexical-repair-record")
     except (OSError, ValueError):
         log.warning("could not claim the managed repair record at shutdown", exc_info=True)
         return
@@ -3907,7 +3917,7 @@ def _schedule_repair(
         # Whether the flight's full pass is waiting for space. A targeted pass after it must not hide the wait.
         waiting = False
 
-        def flight_result(default: str) -> str:
+        def flight_result(default: str | None = None) -> str | None:
             return _WAITING_FOR_SPACE if waiting else (outcome or default)
 
         # The pass whose finish event is still owed, and when it started.
@@ -3918,6 +3928,14 @@ def _schedule_repair(
             store = get_store(vault_root)
             while True:
                 with _REPAIRS_LOCK:
+                    if permit.stop_waits() and _pending_repair_lag(key) is not None:
+                        # Each pass before this one is committed, and what is still queued stays queued: for this
+                        # worker's next flight if the stop is withdrawn, else in the managed repair record.
+                        _FULL_REBUILD_REOBSERVED.pop(key, None)
+                        _REPAIRS_IN_FLIGHT.discard(key)
+                        _set_repair_progress(key, "idle", result=flight_result())
+                        log.info("lexical background repair paused between two passes: a managed stop waits")
+                        return
                     published_handoff = False
                     lag_only = False
                     full_requested = key in _FULL_REBUILD_REQUESTED
@@ -4051,6 +4069,18 @@ def _schedule_repair(
                         (time.monotonic() - targeted_started) * 1000.0,
                     )
                 if full_pass:
+                    if permit.stop_waits():
+                        # Save the request without opening a temp for a stop that already waits.
+                        with _REPAIRS_LOCK:
+                            _request_full_rebuild(key, lag_only=lag_only)
+                            _REPAIR_CAUSES.setdefault(key, set()).update(causes)
+                            if paths:
+                                _DEFERRED_UPSERTS.setdefault(key, set()).update(paths)
+                            _FULL_REBUILD_REOBSERVED.pop(key, None)
+                            _REPAIRS_IN_FLIGHT.discard(key)
+                            _set_repair_progress(key, "idle", result=flight_result())
+                        log.info("lexical full rebuild not begun: a managed stop waits")
+                        return
                     if full_passes >= _MAX_FULL_REBUILDS_PER_FLIGHT:
                         # A targeted retry after this worker's full pass just
                         # proved that another full repair is necessary. Keep
@@ -6043,6 +6073,32 @@ def search_semantic_units(
     return current
 
 
+@dataclass(slots=True)
+class TierSeek:
+    """The asked categories and last key, with the two counts and offset from the same store read."""
+
+    asked: tuple[str, ...]
+    cursor: unit_listing.Cursor | None
+    prefer_active: bool
+    require_owned: bool
+    #: False when only the number of candidates is asked for.
+    seek: bool = True
+    counts: tuple[int, int, int] | None = None
+    #: Set without `counts`: the list has more candidates than may be read whole.
+    too_long: bool = False
+
+
+_UNIT_AFTER = (
+    "(u.updated < ? OR (u.updated = ? AND (u.parent_path < ? "
+    "OR (u.parent_path = ? AND u.source_order > ?))))"
+)
+
+
+def _unit_after_params(key: tuple[str, str, int]) -> tuple[str, str, str, str, int]:
+    updated, path, order = key
+    return updated, updated, path, path, order
+
+
 def search_semantic_units_result(
     vault_root: Path,
     query: str,
@@ -6070,6 +6126,12 @@ def search_semantic_units_result(
     scan_limit: int | None = None,
     scan_stopped: list[bool] | None = None,
     scan_whole_pages: bool = False,
+    after: tuple[str, str, int] | None = None,
+    count_out: list[int] | None = None,
+    tier_seek: TierSeek | None = None,
+    clause_counts: Sequence[tuple[str, tuple | None, Any | None]] | None = None,
+    counts_out: dict[str, int] | None = None,
+    keep_counting: Callable[[], bool] | None = None,
 ) -> CatalogQueryResult[list[SemanticUnitLexicalHit]]:
     """Typed exact-category unit query preserving every catalog outcome.
 
@@ -6077,6 +6139,13 @@ def search_semantic_units_result(
     unavailable FTS5 answers `unsupported`. `scan_limit` bounds the proposed rows that fail the
     exact check; `scan_stopped` receives True when the scan stops there with rows left unchecked.
     `scan_whole_pages` lets an unranked scan finish the page it is in before it stops there.
+    `after` starts an unranked read after that `(updated, parent_path, source_order)` key, in the
+    read's own order (a keyset seek); `count_out` receives the count of the candidate rows that
+    the same read proposes from the first row, on the same snapshot: no fewer than its matches.
+    `tier_seek` returns the next rows and exact tier counts if the store can decide their membership.
+    Unset tier counts ask the caller to use the ordinary exact plan.
+    `clause_counts` reads no rows: `counts_out` receives, for each `(key, clauses, filter_plan)`, the
+    `count_out` count of that key's clauses and filter, until `keep_counting` says to stop.
     `validated` keeps each row stamp's currency check
     for the caller's request, so several queries over the same parents read each one once. A request
     shares it across its activation lanes, so a parent whose file changes
@@ -6092,7 +6161,7 @@ def search_semantic_units_result(
         )
     category_keys = tuple(sorted({canonicalize_category(v) for v in categories or ()}))
     kind_keys = tuple(sorted({canonicalize_category(v) for v in kinds or ()}))
-    if not (category_keys or kind_keys or clauses or filter_plan is not None):
+    if not (category_keys or kind_keys or clauses or filter_plan is not None or clause_counts is not None):
         return CatalogQueryResult(
             None, CatalogReadiness("unsupported", False, backend())
         )
@@ -6130,6 +6199,12 @@ def search_semantic_units_result(
         scan_limit=scan_limit,
         scan_stopped=scan_stopped,
         scan_whole_pages=scan_whole_pages,
+        after=after,
+        count_out=count_out,
+        tier_seek=tier_seek,
+        clause_counts=clause_counts,
+        counts_out=counts_out,
+        keep_counting=keep_counting,
     )
     if not result.readiness.complete or not _validate_current:
         return result
@@ -6197,11 +6272,21 @@ def search_semantic_units_result(
                 scan_limit=scan_limit,
                 scan_stopped=scan_stopped,
                 scan_whole_pages=scan_whole_pages,
+                after=after,
+                count_out=count_out,
             )
     _schedule_repair(vault_root)
     return CatalogQueryResult(
         None, CatalogReadiness("stale", False, result.readiness.backend)
     )
+
+
+def _released_bound(parents: Set[str] | None, released: Set[str] | None) -> tuple[list[str], list[Any]]:
+    """The SQL that keeps a unit count to released parents, when the parent bound does not already."""
+    if released is None or (parents is not None and parents <= released):
+        return [], []
+    kept = released if parents is None else set(parents) & set(released)
+    return ["u.parent_path IN (SELECT value FROM json_each(?))"], [json.dumps(sorted(kept), ensure_ascii=False)]
 
 
 def search_semantic_parent_paths(
@@ -6829,6 +6914,8 @@ def page_content_hashes(vault_root: Path, rel_paths: Iterable[str]) -> dict[str,
 #: The two derived-column lookups of the duplicate-handling index, oldest filing first.
 _PAYLOAD_PATHS_SQL = "SELECT path FROM {pages} WHERE payload_hash = ? ORDER BY mtime_ns, path"
 _SOURCE_URL_PATHS_SQL = "SELECT path FROM {pages} WHERE source_url = ? ORDER BY mtime_ns, path"
+_SOURCE_URLS_PATHS_SQL = (
+    "SELECT path FROM {pages} WHERE source_url IN (SELECT value FROM json_each(?)) ORDER BY mtime_ns, path")
 # A caller that needs the complete set needs no order. Sorting would read every match before LIMIT.
 _BOUNDED_SOURCE_URL_PATHS_SQL = "SELECT path FROM {pages} WHERE source_url = ? LIMIT ?"
 #: The same two columns as groups: every value that more than one page holds, with the pages that hold it.
@@ -6912,6 +6999,13 @@ def source_url_candidates(
         store.paths_where(_SOURCE_URL_PATHS_SQL, canonical_url) if limit is None
         else store.paths_where(_BOUNDED_SOURCE_URL_PATHS_SQL, canonical_url, limit)
     )
+    return None if found is None else tuple(found)
+
+
+def source_urls_candidates(vault_root: Path, canonical_urls: Iterable[str]) -> tuple[str, ...] | None:
+    """The paths that hold one of the URLs, oldest first, by one lookup; None when the index cannot answer."""
+    store = _duplicate_index_store(vault_root)
+    found = None if store is None else store.paths_where(_SOURCE_URLS_PATHS_SQL, json.dumps(list(canonical_urls)))
     return None if found is None else tuple(found)
 
 
@@ -9552,6 +9646,17 @@ class LexicalStore:
         ).fetchone()
         return int(row[0]), int(row[1])
 
+    @staticmethod
+    def _meta_category_limit(conn: sqlite3.Connection) -> int:
+        """The category limit the catalogue's rows were parsed under; one that records none used the earlier limit."""
+        from .semantic_units import EARLIER_MAX_CATEGORIES
+
+        row = conn.execute("SELECT value FROM meta WHERE key = ?", (CATEGORY_LIMIT_META,)).fetchone()
+        try:
+            return EARLIER_MAX_CATEGORIES if row is None else int(row[0])
+        except (TypeError, ValueError):
+            return EARLIER_MAX_CATEGORIES
+
     def _meta_catalog_identity(self, conn: sqlite3.Connection) -> str | None:
         row = conn.execute(
             "SELECT value FROM meta WHERE key = 'catalog_identity'"
@@ -9575,10 +9680,14 @@ class LexicalStore:
 
         A release can change how rows derive from the same bytes without a
         schema, parser or identity bump, so `_seed_from_live` reuses rows only
-        from a catalogue that the running release built.
+        from a catalogue that the running release built. The category limit
+        the rows were parsed under (`CATEGORY_LIMIT_META`) enters no generation,
+        so `_reconcile_catalog` compares it on its own.
         """
+        from .semantic_units import MAX_CATEGORIES
+
         stamps = (("schema_version", str(SCHEMA_VERSION)), ("catalog_release", __version__),
-                  ("rowid_generation", uuid.uuid4().hex))
+                  ("rowid_generation", uuid.uuid4().hex), (CATEGORY_LIMIT_META, str(MAX_CATEGORIES)))
         for key, value in stamps:
             conn.execute(
                 "INSERT INTO meta(key, value) VALUES(?, ?) "
@@ -9913,7 +10022,7 @@ class LexicalStore:
         """One pass over both walks: membership flags + file signatures.
 
         A set ``cancel`` stops the walk between files with
-        `_DetachedBuildCancelled`, so a discarded standby's build does not first
+        `_CatalogueBuildCancelled`, so a discarded standby's build does not first
         finish walking the whole vault.
         """
         from . import find as find_module
@@ -9925,7 +10034,7 @@ class LexicalStore:
         members: dict[Path, list[bool]] = {}  # abs path -> [in_kb, in_vault]
         def check() -> None:
             if cancel is not None and cancel.is_set():
-                raise _DetachedBuildCancelled
+                raise _CatalogueBuildCancelled
 
         if kb.is_dir():
             for p in foreground_priority.yielding_in_bulk(find_module._walk_md(kb)):
@@ -9982,16 +10091,22 @@ class LexicalStore:
         """Fence the legacy reader's full rebuild before its first schema change."""
         from . import managed_stop
 
-        permit = managed_stop.claim_work()
+        permit = managed_stop.claim_work(name="exomem-lexical-rebuild")
         if permit is None:
             return False
-        with contextlib.closing(permit):
-            if setup:
-                self._ensure_schema(conn)
-            self._rebuild(conn)
+        try:
+            with contextlib.closing(permit):
+                if setup or permit.stop is not None:
+                    self._rebuild(conn, cancel=permit.stop, setup=setup)
+                else:
+                    self._rebuild(conn)
+        except _CatalogueBuildCancelled:
+            return False
         return True
 
-    def _rebuild(self, conn: sqlite3.Connection) -> None:
+    def _rebuild(
+        self, conn: sqlite3.Connection, *, cancel: threading.Event | None = None, setup: bool = False,
+    ) -> None:
         """Wipe and repopulate pages+fts+tri from the markdown walks — the
         migration for pre-existing vaults and the heal for any drift. The
         walks also yield both scopes' exact triples for free, so the rebuild
@@ -10003,7 +10118,12 @@ class LexicalStore:
             for scope in ("kb", "vault")
         }
         started = time.monotonic()
-        members, signatures = self._walk_entries()
+        members, signatures = self._walk_entries() if cancel is None else self._walk_entries(cancel)
+        if cancel is not None and cancel.is_set():
+            raise _CatalogueBuildCancelled
+        # Schema setup can drop old tables, so it belongs after the cancellable walk.
+        if setup:
+            self._ensure_schema(conn)
         log.info(
             "lexical sync: rebuilding %s from %d markdown file(s)",
             self.path.name,
@@ -11295,7 +11415,7 @@ class LexicalStore:
         from . import managed_stop
         from .vault import VaultLockError
 
-        permit = managed_stop.claim_work()
+        permit = managed_stop.claim_work(name="exomem-lexical-refresh")
         if permit is None:
             serves = _store_serves(self.vault_root)
             if serves is None:
@@ -11310,7 +11430,10 @@ class LexicalStore:
 
         try:
             with contextlib.closing(permit), self._publication_lock():
-                self._ensure_fresh_locked(repair_legacy_structure=repair_legacy_structure)
+                self._ensure_fresh_locked(repair_legacy_structure=repair_legacy_structure, cancel=permit.stop)
+        except _CatalogueBuildCancelled:
+            _schedule_repair(self.vault_root)
+            return REFRESH_SCHEDULED
         except VaultLockError as e:
             log.info("lexical ensure_fresh deferred (%s); live sidecar preserved", e)
             return REFRESH_DEFERRED
@@ -11322,10 +11445,21 @@ class LexicalStore:
             return REFRESH_FAILED
         return REFRESH_FAILED if self._failed else REFRESH_CURRENT
 
-    def _ensure_fresh_locked(self, *, repair_legacy_structure: bool) -> None:
+    def _ensure_fresh_locked(
+        self, *, repair_legacy_structure: bool, cancel: threading.Event | None = None,
+    ) -> None:
         """`ensure_fresh` body with the publication barrier already held."""
         conn = self._connect_setup()
         try:
+            if cancel is not None:
+                if cancel.is_set():
+                    raise _CatalogueBuildCancelled
+                if (
+                    not self._schema_is_current(conn)
+                    or self._meta_catalog_identity(conn) != catalog_semantic_identity(self.vault_root)
+                ):
+                    self._rebuild(conn, cancel=cancel, setup=True)
+                    return
             if not self._ensure_schema(conn):
                 self._rebuild(conn)
                 return
@@ -11566,6 +11700,9 @@ class LexicalStore:
                         )
                     finally:
                         self._last_parked_seconds = foreground_priority.pass_waited() - parked_before
+            except _CatalogueBuildCancelled:
+                # The flight keeps the repair owed. Only the temp was written.
+                return self._decline_rebuild("deferred_for_stop")
             except _RebuildWaitingForSpace as e:
                 # The temp is removed below; the worker retries on its schedule, and the gate above waits until
                 # the volume holds what this build had taken plus the reserve.
@@ -11612,9 +11749,11 @@ class LexicalStore:
         retired_through: int | None,
     ) -> bool:
         from . import freshness as freshness_module
-        from . import source_custody
+        from . import managed_stop, source_custody
 
-        members, signatures = self._walk_entries()  # the corpus scan
+        cancel = managed_stop.work_stop()
+        walk = self._walk_entries
+        members, signatures = walk() if cancel is None else walk(cancel)
         # The projection identity must not have shifted under the scan.
         if catalog_semantic_identity(self.vault_root) != start_identity:
             return self._decline_rebuild("identity_changed")
@@ -11640,15 +11779,24 @@ class LexicalStore:
                 checkpoint = base._replace(triple=walk_triple)
                 scope_targets[scope] = ("walk", None, checkpoint, walk_triple)
 
-        if not self._materialize_catalog(
-            temp_path,
-            members,
-            signatures,
-            scope_targets,
-            reuse_identity=start_identity,
-            watch_space=True,
-        ):
+        try:
+            with foreground_priority.bulk(stop=cancel):
+                built = self._materialize_catalog(
+                    temp_path,
+                    members,
+                    signatures,
+                    scope_targets,
+                    reuse_identity=start_identity,
+                    watch_space=True,
+                )
+        except foreground_priority.BulkCancelled:
+            if cancel is None:
+                raise
+            raise _CatalogueBuildCancelled from None
+        if not built:
             return False
+        if cancel is not None and cancel.is_set():
+            raise _CatalogueBuildCancelled
 
         # Work observed while the temp rows were being materialized is not part
         # of the earlier target capture. Replay that retained suffix now, before
@@ -11677,7 +11825,7 @@ class LexicalStore:
             if catalog_semantic_identity(self.vault_root) != start_identity:
                 self._last_rebuild_result = "identity_changed"
                 return False
-            final_members, final_signatures = self._walk_entries()
+            final_members, final_signatures = walk() if cancel is None else walk(cancel)
             final_entries: dict[str, list[tuple[str, object]]] = {}
             final_triples = {}
             for scope, idx in (("kb", 0), ("vault", 1)):
@@ -11764,6 +11912,8 @@ class LexicalStore:
         # live catalog is never overwritten and the replace is snapshot-consistent.
         catchup_attempts = 0
         while True:
+            if cancel is not None and cancel.is_set():
+                raise _CatalogueBuildCancelled
             _mark_active_repair_phase(self.vault_root, "publishing")
             needs_off_barrier_catchup = False
             self._last_rebuild_stage = RepairStage.BARRIER_REPLAY
@@ -11820,6 +11970,8 @@ class LexicalStore:
                         # declines too, as a detached adoption does: it cannot rule an erasure out.
                         log.info("lexical atomic publish aborted: a Source was retired during the build")
                         return self._decline_rebuild("source_changed")
+                    if cancel is not None and cancel.is_set():
+                        raise _CatalogueBuildCancelled
                     published = self._replace_live_catalog(temp_path)
                     if published:
                         # The whole catalogue replaced the adopted one, so no heal is owed.
@@ -11892,7 +12044,7 @@ class LexicalStore:
         reads the live catalogue: no live write, no publication barrier. True
         only when the temp is a single self-contained main file that may later
         replace the live one. A set ``cancel`` stops the build between pages
-        with `_DetachedBuildCancelled`. A ``reuse_identity`` lets the temp start
+        with `_CatalogueBuildCancelled`. A ``reuse_identity`` lets the temp start
         from the live catalogue built under that identity (`_seed_from_live`).
         A ``retired_through`` stamps the Source retirement generation read
         before the walk, for a process that adopts the file later. With
@@ -11920,8 +12072,9 @@ class LexicalStore:
                         self._watching_space(pages, temp_path) if watch_space else pages
                     ):
                         if cancel is not None and cancel.is_set():
-                            raise _DetachedBuildCancelled
+                            raise _CatalogueBuildCancelled
                         self._insert_page(conn, path, signatures[path][0], in_kb, in_vault, type_basis)
+                foreground_priority.check_stopped()
                 self._stamp_whole_build(conn)
             _log_catalogue_materialized(
                 "reconciled" if counts is not None else "rebuilt",
@@ -12031,6 +12184,7 @@ class LexicalStore:
         # `-wal`, and the first commit would fold it into the main file, which holds the catalogue twice beside the
         # live one. A catalogue's free pages were under 1% of its size when measured (8,000 pages), so
         # `VACUUM INTO` would save little and rewrite every index.
+        foreground_priority.check_stopped()
         source = self._connect()
         try:
             # One backup step copies one consistent snapshot of the live main
@@ -12038,6 +12192,7 @@ class LexicalStore:
             source.backup(conn)
         finally:
             source.close()
+        foreground_priority.check_stopped()
         # The copy carries the live catalogue's header, which names WAL mode, so the temp reads WAL again.
         if not self._use_rollback_journal(conn):
             return "journal_mode"
@@ -12049,7 +12204,10 @@ class LexicalStore:
             return "release"
         # A whole-corpus build reads nothing from the live file; a copy would
         # carry its damage into every later repair, so check the copy once.
-        if conn.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+        foreground_priority.check_stopped()
+        integrity = conn.execute("PRAGMA quick_check").fetchall()
+        foreground_priority.check_stopped()
+        if integrity != [("ok",)]:
             return "integrity"
         fresh = _sqlite_connect(":memory:")
         try:
@@ -12058,11 +12216,17 @@ class LexicalStore:
                 return "declarations"
         finally:
             fresh.close()
+        # The copied rows keep the category limit they were parsed under until the reconcile parses again the
+        # pages that a changed limit reads differently, and the build's stamp records the new limit.
+        category_limit = self._meta_category_limit(conn)
         with conn:
             # The copied meta rows attest the live rows, not this temp's; the
             # build writes its own targets. Recreating the defaults also gives
             # the replacement its own frequency revision.
             conn.execute("DELETE FROM meta")
+            conn.execute(
+                "INSERT INTO meta(key, value) VALUES(?, ?)", (CATEGORY_LIMIT_META, str(category_limit)),
+            )
             self._create_catalog_tables(conn)
             # The copied journal is the live catalogue's history, which a Source erasure may restart after
             # this copy; the replacement starts its own, so no kept state patches across a rebuild.
@@ -12125,7 +12289,12 @@ class LexicalStore:
         undamaged catalogue equal a whole-corpus build of the same walk. Damage
         that leaves a page's inputs intact, such as a changed column or a
         deleted semantic unit, stays until that page is written or a release
-        builds the catalogue whole. Meta rows are the caller's.
+        builds the catalogue whole. Meta rows are the caller's. A catalogue
+        whose rows were parsed under another category limit
+        (`_meta_category_limit`) also parses again each walked page whose bytes
+        may hold a longer list than the lower of the two limits
+        (`semantic_units.holds_longer_category_list`): the limit enters no
+        generation, so no other input shows that change.
 
         Returns the (reparsed, removed, inserted, unchanged) page counts, or None
         when an owner row lacks its full-text row (`_index_rows_missing`). With
@@ -12134,11 +12303,25 @@ class LexicalStore:
         import reserve (`_watching_space`).
         """
         from . import freshness as freshness_module
-        from . import semantic_index
+        from . import semantic_index, semantic_units
 
         parser_version, language_hash, relation_hash = (
             semantic_index.current_registry_identity(self.vault_root)
         )
+        recorded_limit = self._meta_category_limit(conn)
+        category_floor = (
+            None if recorded_limit == semantic_units.MAX_CATEGORIES
+            else min(recorded_limit, semantic_units.MAX_CATEGORIES)
+        )
+
+        def limit_moved(path: Path) -> bool:
+            if category_floor is None:
+                return False
+            try:
+                text = path.read_bytes().decode("utf-8")
+            except (OSError, UnicodeDecodeError):
+                return False  # The parse below reads it again and decides.
+            return semantic_units.holds_longer_category_list(text, category_floor)
 
         def generation_current(rel: str, content_hash: str, structure_json: str | None) -> bool:
             # The core registries enter the generation but not the catalogue
@@ -12163,6 +12346,7 @@ class LexicalStore:
 
         walk: dict[str, tuple[Path, int, bool, bool]] = {}
         for path, (in_kb, in_vault) in members.items():
+            foreground_priority.check_stopped()
             rel = self._rel(path)
             if rel is not None:
                 walk[rel] = (path, signatures[path][0], bool(in_kb), bool(in_vault))
@@ -12174,6 +12358,7 @@ class LexicalStore:
             "SELECT path, rowid, mtime_ns, in_kb, in_vault, content_hash, structure_json "
             f"FROM {lexical_source(conn, 'pages')}"
         ):
+            foreground_priority.check_stopped()
             inputs = None
             if content_hash is not None and generation_current(
                 rel, content_hash, structure_json
@@ -12189,6 +12374,7 @@ class LexicalStore:
             if self._index_rows_missing(conn):
                 return None
             for rel, (rowid, _inputs) in stored.items():
+                foreground_priority.check_stopped()
                 if rel not in walk:
                     self._delete_rowid(conn, rowid)
                     removed += 1
@@ -12212,6 +12398,7 @@ class LexicalStore:
                     and inputs[:3] == (mtime_ns, in_kb, in_vault)
                     and freshness_module.custody_digests(self.vault_root, (rel,))[rel]
                     == inputs[3]
+                    and not limit_moved(path)
                 ):
                     unchanged += 1
                     continue
@@ -12479,9 +12666,9 @@ class LexicalStore:
                     _DETACHED.get(temp_path) is detached and not detached.cancelled.is_set()
                 )
             if not built:
-                raise _DetachedBuildCancelled
+                raise _CatalogueBuildCancelled
             return detached
-        except _DetachedBuildCancelled:
+        except _CatalogueBuildCancelled:
             log.info("lexical detached build discarded while it ran")
             return None
         except (sqlite3.Error, OSError, RuntimeError) as e:
@@ -13519,7 +13706,7 @@ class LexicalStore:
             def admitted(path: str, frontmatter_yaml: str) -> int:
                 if visible is not None and not visible(path):
                     return 0
-                frontmatter = vault.yaml_safe_load(frontmatter_yaml)
+                frontmatter = vault.yaml_safe_load(frontmatter_yaml, own=True)
                 if not isinstance(frontmatter, dict):
                     raise ValueError("title contact lacks its lifecycle projection")
                 return int(not frontmatter.get("superseded_by") and status_basis.classify(
@@ -15343,7 +15530,7 @@ class LexicalStore:
             return False
 
     def paths_where(self, sql: str, *parameters: str | int) -> list[str] | None:
-        """The paths one fixed `SELECT path FROM {pages} WHERE <derived column> = ?` returns, or None when the catalogue cannot answer.
+        """The paths one fixed `SELECT path FROM {pages}` on a derived column returns, or None when the catalogue cannot answer.
 
         Read-only and non-walking: one indexed lookup, never a parse. `sql` is one of this module's fixed
         statements, so no caller text reaches the statement.
@@ -15550,6 +15737,21 @@ class LexicalStore:
         kept = access.open_rows(conn, self.vault_root, column)
         return f" AND {kept}" if kept else ""
 
+    def _countable_units(
+        self, conn: sqlite3.Connection, parents: Set[str] | None, released: Set[str] | None,
+        *, rules: tuple[str, Callable[[str], bool] | None] | None = None,
+    ) -> tuple[list[str], list[Any]]:
+        """The SQL that keeps a count or a list of units to the pages that the caller may know of.
+
+        Those are the released parents, and no page of an `excluded` folder, for the owner too: a stored row can be
+        older than the closing of its folder. Hits need no such bound, because each one is checked before it is told.
+        """
+        from . import access
+
+        bounds, params = _released_bound(parents, released)
+        kept = access.open_rows(conn, self.vault_root, "u.parent_path", rules=rules)
+        return ([*bounds, kept] if kept else bounds), params
+
     def tag_members_by_page(self) -> list[tuple[str, list[str]]] | None:
         """Each managed page's stored `page.tags` members, by path.
 
@@ -15635,6 +15837,58 @@ class LexicalStore:
             recall_checkpoint=checkpoint, allow_delta=False,
         )
         return result.value if result.readiness.complete and not lagging else None
+
+    def unit_category_labels(
+        self, scope: str, *, held: tuple | None = None,
+    ) -> CatalogQueryResult[tuple[tuple, list[tuple[str, bool, str | None, int]] | None]]:
+        """The category labels that the stored units of `scope` carry, within the caller's released parents and
+        outside the closed folders.
+
+        Each row is `(primary label, titled, labels of categories 2 and later as a JSON array or None, units)`.
+        `titled` marks a rich unit whose primary equals its kind: with no category written, a rich unit's primary
+        falls back to its heading, which is then its kind (`semantic_units._selected_category`). The value is
+        `(identity, rows)`, where the identity is the snapshot's revision with the scope, the released parents and the
+        access rules; rows are None when the identity equals `held`, so a caller that holds that identity's rows reads no unit.
+        """
+        from . import access
+        from .governance import egress
+
+        if not _catalog_usable():
+            return CatalogQueryResult(None, CatalogReadiness("unsupported", False, backend()))
+
+        def read(conn: sqlite3.Connection) -> tuple[tuple, list[tuple[str, bool, str | None, int]] | None]:
+            if not conn.in_transaction:
+                conn.execute("BEGIN")
+            _admitted, released = self._caller_parents(conn, scope, None, None)
+            if released is None:
+                released = egress.counted_pages(self.vault_root, lambda: self._snapshot_recall_rows(
+                    conn, scope, self._snapshot_generation(conn)).paths)
+            # Closing a folder moves no store revision, so the access rules are part of the identity.
+            rules = access.indexable_filter(self.vault_root)
+            identity = (self._snapshot_generation(conn), scope, released, rules[0])
+            if held is not None and identity == held:
+                return identity, None
+            col = "in_vault" if scope == "vault" else "in_kb"
+            bounds, params = self._countable_units(conn, None, released, rules=rules)
+            extra = (
+                f"SELECT parent_path, occurrence_key, json_group_array(category_key) AS labels "
+                f"FROM {lexical_source(conn, UNIT_CATEGORIES)} GROUP BY parent_path, occurrence_key"
+                if _holds_extra_categories(conn)
+                else "SELECT NULL AS parent_path, NULL AS occurrence_key, NULL AS labels WHERE 0"
+            )
+            rows = conn.execute(
+                f"WITH extra AS ({extra}) "
+                "SELECT u.category, u.form = 'rich' AND u.category = u.kind, "
+                f"e.labels, COUNT(*) FROM {lexical_source(conn, 'semantic_units')} u "
+                "LEFT JOIN extra e ON e.parent_path = u.parent_path AND e.occurrence_key = u.unit_ref "
+                f"WHERE {' AND '.join([f'u.{col} = 1', *bounds])} GROUP BY 1, 2, 3",
+                params,
+            ).fetchall()
+            return identity, [(str(primary), bool(titled), labels, int(count)) for primary, titled, labels, count in rows]
+
+        return self._serve_from_ready_catalog_result(
+            scope, None, read, "lexical unit-category read declined (%s)", allow_delta=False,
+        )
 
     def heading_unit_counts(
         self, forms: Iterable[str], *, example_limit: int = 0,
@@ -16456,6 +16710,12 @@ class LexicalStore:
         scan_limit: int | None = None,
         scan_stopped: list[bool] | None = None,
         scan_whole_pages: bool = False,
+        after: tuple[str, str, int] | None = None,
+        count_out: list[int] | None = None,
+        tier_seek: TierSeek | None = None,
+        clause_counts: Sequence[tuple[str, tuple | None, Any | None]] | None = None,
+        counts_out: dict[str, int] | None = None,
+        keep_counting: Callable[[], bool] | None = None,
     ) -> CatalogQueryResult[list[SemanticUnitLexicalHit]]:
         """Ready-catalogue unit query, optionally ranking bounded material terms.
 
@@ -16466,7 +16726,7 @@ class LexicalStore:
         span the corpus; without statistics the planner reads every unit of the
         categories first.
         """
-        if not (categories or kinds or clauses or query_units or filter_plan is not None):
+        if not (categories or kinds or clauses or query_units or filter_plan is not None or clause_counts is not None):
             return CatalogQueryResult(
                 None, CatalogReadiness("unsupported", False, backend())
             )
@@ -16477,6 +16737,8 @@ class LexicalStore:
             if scan_stopped is not None:
                 # A retried read reports only its own stop.
                 scan_stopped.clear()
+            if tier_seek is not None:
+                tier_seek.counts = None
             admitted, released = self._caller_parents(conn, scope, admitted_parent_paths, released_parent_paths)
             view = _SelectedUnits(
                 self.vault_root, conn, admitted=admitted, released=released, filter_plan=filter_plan,
@@ -16512,7 +16774,9 @@ class LexicalStore:
                 registry_scope=registry_scope,
                 selected_units=view, statistics=statistics, parents_first=parents_first,
                 filter_plan=filter_plan, scan_limit=scan_limit, scan_stopped=scan_stopped,
-                scan_whole_pages=scan_whole_pages,
+                scan_whole_pages=scan_whole_pages, after=after, count_out=count_out,
+                tier_seek=tier_seek,
+                clause_counts=clause_counts, counts_out=counts_out, keep_counting=keep_counting,
             )
 
         return self._serve_from_ready_catalog_result(
@@ -16523,6 +16787,270 @@ class LexicalStore:
             recall_checkpoint=recall_checkpoint,
             allow_delta=allow_delta,
         )
+
+    def _doubtful_rows(self, conn: sqlite3.Connection) -> tuple[list[str], list[Any]]:
+        """SQL over `semantic_units u` and its page `p` for each reason why a row alone does not prove its unit."""
+        from . import semantic_index
+
+        reasons = [
+            "p.content_hash IS NOT u.parent_source_hash",
+            "u.parser_version != ?",
+            "json_extract(p.structure_json, '$.structural_complete') IS NOT 1",
+            "json_array_length(p.structure_json, '$.prose_carriers.owned') IS NOT 0",
+            "instr(json_extract(p.structure_json, '$.frontmatter_yaml'), 'registry_scope:') > 0",
+        ]
+        if conn.execute("SELECT 1 FROM sqlite_schema WHERE name = 'store_unit_aliases'").fetchone():
+            reasons.append(
+                "(u.anchor IS NOT NULL AND EXISTS (SELECT 1 FROM store_unit_aliases a "
+                "WHERE u.parent_ref IS NULL OR a.old_ref = u.parent_ref || '#' || u.anchor))"
+            )
+        return reasons, [semantic_index.PARSER_VERSION]
+
+    def _pages_to_interpret(
+        self, conn: sqlite3.Connection, view: _SelectedUnits, col: str, registry_scope: str | None,
+    ) -> tuple[list[str], dict[str, frozenset[tuple[str, str]]]] | None:
+        """The pages whose rows do not decide their units, so a count reads them as the search does, and the
+        headings that form a statement on every other page. None when a count reads every page.
+
+        Those are the pages with a heading that only some pages recognize or that can also be a category of its
+        own, or with two units at one address. A
+        category that holds for some pages only, an alias that is also another category's name, and a private
+        vocabulary leave no page decided.
+        """
+        from . import semantic_language_registry
+
+        selected = view.interpretations.snapshots(registry_scope)
+        if selected is None or view.interpretations.selection.configuration() is not None:
+            return None
+        language = selected["snapshots"]["categories"].typed
+        if language._has_error_findings() or any(
+            definition.projects or definition.page_types for definition in language.categories.values()
+        ) or any(
+            language.resolve_category(alias).resolved != canonical
+            for alias, canonical in language.category_aliases.items()
+        ):
+            return None
+        units, pages = lexical_source(conn, "semantic_units"), lexical_source(conn, "pages")
+        reasons, params = self._doubtful_rows(conn)
+        headings = semantic_language_registry.statement_headings([language])
+        unsure = semantic_language_registry.heading_labels(
+            [language, semantic_language_registry.core_registry()]
+        ).difference(headings)
+        # A block under `Claims` that also writes `category: claims` has the row of one that writes none, but the
+        # written word is a category of its own. The page's stored summary names the key only where a block wrote
+        # one, so an ordinary `Sources` section leaves its page decided.
+        written = {
+            label for label, pairs in headings.items()
+            if language.resolve_category(label).resolved not in {category for category, _kind in pairs}
+        }
+        return [str(path) for (path,) in conn.execute(
+            f"SELECT u.parent_path FROM {units} u LEFT JOIN {pages} p ON p.path = u.parent_path "
+            f"WHERE u.{col} = 1 AND (p.path IS NULL OR (u.form = 'rich' AND u.kind IN (SELECT value FROM json_each(?))) "
+            "OR (u.form = 'rich' AND u.category = u.kind AND u.kind IN (SELECT value FROM json_each(?)) "
+            "AND instr(p.structure_json, '\"category\":') > 0) "
+            f"OR {' OR '.join(reasons)}) "
+            f"UNION SELECT u.parent_path FROM {units} u WHERE u.{col} = 1 AND u.anchor IS NOT NULL "
+            "GROUP BY u.parent_path, u.anchor HAVING COUNT(*) > 1 "
+            f"UNION SELECT u.parent_path FROM {units} u WHERE u.{col} = 1 AND u.parent_ref IN ("
+            f"SELECT s.parent_ref FROM {units} s WHERE s.parent_ref IS NOT NULL "
+            "GROUP BY s.parent_ref HAVING COUNT(DISTINCT s.parent_path) > 1)",
+            [
+                json.dumps(sorted(unsure), ensure_ascii=False), json.dumps(sorted(written), ensure_ascii=False),
+                *params,
+            ],
+        )], headings
+
+    def _unit_counts(
+        self,
+        conn: sqlite3.Connection,
+        view: _SelectedUnits,
+        col: str,
+        clause_counts: Sequence[tuple[str, tuple | None, Any | None]],
+        parents: Set[str] | None,
+        released: Set[str] | None,
+        *,
+        registry_scope: str | None,
+        keep_counting: Callable[[], bool] | None,
+        counts_out: dict[str, int] | None,
+    ) -> None:
+        """How many units a search of each key's own clauses and filter returns, within the parents and the
+        released parents.
+
+        SQL counts the pages whose rows decide their units: there a unit counts unless it stands inside the lines
+        of a heading that forms a statement. Every other page is read as the search reads it
+        (`_pages_to_interpret`), once for all keys. A key that the clock stops gets no count. The caller offers
+        no filter of the request whose columns only propose a match (`structured_filters.reads_proposed_axis`).
+        """
+        from . import semantic_language_registry, structured_filters
+
+        def going() -> bool:
+            return keep_counting is None or keep_counting()
+
+        # A search returns nothing from an index or a log page.
+        bounds, bound_params = [f"u.{col} = 1", "p.is_nav = 0"], []
+        if parents is not None:
+            bounds.append("u.parent_path IN (SELECT value FROM json_each(?))")
+            bound_params.append(json.dumps(sorted(parents), ensure_ascii=False))
+        released_bound, released_params = self._countable_units(conn, parents, released)
+        bounds.extend(released_bound)
+        bound_params.extend(released_params)
+        decided: tuple[list[str], dict[str, frozenset[tuple[str, str]]]] | None = None
+        held: str | None = None
+        units = lexical_source(conn, "semantic_units")
+        source = f"{units} u JOIN {lexical_source(conn, 'pages')} p ON p.path = u.parent_path"
+        extra = _extra_category_arm(conn)
+
+        def readable(rows: Iterable[tuple]) -> Iterator[tuple]:
+            for index, row in enumerate(rows):
+                if index and index % _OCCURRENCE_TRANSPORT_BATCH == 0 and not going():
+                    raise _CountStopped
+                yield row
+
+        for key, clauses, filter_plan in clause_counts:
+            if not going():
+                return
+            if held is None:
+                decided = self._pages_to_interpret(conn, view, col, registry_scope)
+                held = "" if decided is None else json.dumps(decided[0], ensure_ascii=False)
+            plans = view.plans(categories=None, kinds=None, clauses=clauses, registry_scope=registry_scope)
+            within, within_params = " AND ".join(bounds), list(bound_params)
+            if filter_plan is not None:
+                eligibility = structured_filters.plan_index_eligibility(filter_plan)
+                self._require_row_key_projection(conn, eligibility)
+                proposal, proposed_params = _eligibility_sql(
+                    conn, eligibility.expr, unit_missing=False, labels=_selected_axis_labels(self.vault_root, conn),
+                )
+                # NULL is the key's own category or kind here, which the predicate and the reader decide.
+                within += f" AND ({proposal}) IS NOT 0"
+                within_params.extend(proposed_params)
+            count = 0
+            by_rows = decided is not None and plans is not None
+            if by_rows:
+                arms = [semantic_language_registry.counted_predicate(plan, decided[1], extra) for plan in plans]
+                predicate = "(" + " OR ".join(sql for sql, _ in arms) + ")" if arms else "0"
+                count = conn.execute(
+                    f"SELECT COUNT(*) FROM {source} WHERE {predicate} AND {within} "
+                    "AND u.parent_path NOT IN (SELECT value FROM json_each(?)) "
+                    f"AND NOT EXISTS (SELECT 1 FROM {units} h WHERE h.parent_path = u.parent_path AND h.form = 'rich' "
+                    "AND h.line < u.line AND h.end_line >= u.line AND h.kind IN (SELECT value FROM json_each(?)))",
+                    [
+                        *(label for _sql, labels in arms for label in labels), *within_params, held,
+                        json.dumps(sorted(decided[1]), ensure_ascii=False),
+                    ],
+                ).fetchone()[0]
+            predicate, params = view.predicate(plans)
+            rows = conn.execute(
+                f"SELECT {_OCCURRENCE_COLUMNS} FROM {source} WHERE {predicate} AND {within}"
+                + (" AND u.parent_path IN (SELECT value FROM json_each(?))" if by_rows else ""),
+                [*params, *within_params, *([held] if by_rows else [])],
+            )
+            found: set[str] = set()
+            try:
+                for row, unit in view.served(readable(rows)):
+                    if view.matches(plans, str(row[1]), unit):
+                        found.add(str(unit.unit_ref))
+            except _CountStopped:
+                return
+            view.require_complete()
+            if counts_out is not None:
+                counts_out[key] = int(count) + len(found)
+
+    def _tiered_unit_rows(
+        self, conn: sqlite3.Connection, view: _SelectedUnits, seek: TierSeek, k: int,
+        plans: list[Any], bounds: list[str], params: list[Any],
+    ) -> list[tuple] | None:
+        """Count and seek the two tiers when their occurrence rows determine the selected units."""
+        from . import lifecycle_statuses
+        from .vocabulary import registry
+
+        selected = view.interpretations.snapshots(None)
+        if selected is None or view.interpretations.selection.configuration() is not None:
+            return None
+        language = selected["snapshots"]["categories"].typed
+        asked = view.plans(categories=seek.asked, kinds=None, clauses=None, registry_scope=None) or []
+        if language._has_error_findings() or any(
+            definition.projects or definition.page_types for definition in language.categories.values()
+        ):
+            return None
+
+        units = lexical_source(conn, "semantic_units")
+        pages = lexical_source(conn, "pages")
+        selection = f"FROM {units} u JOIN {pages} p ON p.path = u.parent_path"
+        # A selected heading can hide compact lines on its page. A duplicate or retired anchor can
+        # remove a unit's address. Keep these cases with the exact list's full interpretation.
+        exceptional, exceptional_params = self._doubtful_rows(conn)
+        if seek.require_owned:
+            held = lexical_source(conn, "store_pages_meta")
+            exceptional.append(
+                f"NOT EXISTS (SELECT 1 FROM {held} h WHERE h.path = u.parent_path AND h.sha256 = u.parent_source_hash)"
+            )
+        status_cte, status_params, demotion = "", [], "0"
+        if seek.prefer_active:
+            statuses = registry.load(lifecycle_statuses.SPEC, None).entries
+            demoted = [
+                key for key, entry in statuses.items() if entry.attributes["class"] == "superseded"
+            ]
+            status_cte = "WITH demoted AS (SELECT value FROM json_each(?)) "
+            status_params = [json.dumps(demoted)]
+            demotion = "COALESCE(p.status IN (SELECT value FROM demoted), 0)"
+            # A status outside the pack can use a page's own registry.
+            exceptional.append("p.status IS NOT NULL AND p.status NOT IN (SELECT value FROM json_each(?))")
+            exceptional_params.append(json.dumps(list(statuses)))
+        proposed, proposed_params = view.predicate(plans)
+        where = " AND ".join([*bounds, "p.is_nav = 0"])
+        # Check both anchor collisions on a parent and shared parent identities across matching pages.
+        # Group once per candidate parent, including its nonmatching anchors.
+        if conn.execute(
+            f"WITH matched AS (SELECT DISTINCT u.parent_path {selection} WHERE {where} AND {proposed}) "
+            f"SELECT 1 {selection} WHERE {where} AND {proposed} AND ({' OR '.join(exceptional)}) "
+            f"UNION ALL SELECT 1 FROM matched m JOIN {units} u ON u.parent_path = m.parent_path "
+            "WHERE u.form = 'rich' "
+            f"UNION ALL SELECT 1 FROM matched m JOIN {units} u ON u.parent_path = m.parent_path "
+            "WHERE u.anchor IS NOT NULL GROUP BY u.parent_path, u.anchor HAVING COUNT(*) > 1 "
+            f"UNION ALL SELECT 1 FROM matched m JOIN {pages} p ON p.path = m.parent_path "
+            "WHERE json_extract(p.structure_json, '$.parent_ref') IS NOT NULL "
+            "GROUP BY json_extract(p.structure_json, '$.parent_ref') HAVING COUNT(*) > 1 LIMIT 1",
+            [*params, *proposed_params, *params, *proposed_params, *exceptional_params],
+        ).fetchone():
+            return None
+
+        # The remaining pages contain compact units only. A kind label cannot stand in for
+        # a missing category on a compact unit.
+        union, union_params = view.predicate([replace(item, category_kind_labels=frozenset()) for item in plans])
+        exact, exact_params = view.predicate([replace(item, category_kind_labels=frozenset()) for item in asked])
+        from_where = f"{selection} WHERE {where} AND {union}"
+        base_params = [*params, *union_params, *exact_params]
+        cursor = seek.cursor
+        after = f"({demotion} > ? OR ({demotion} = ? AND {_UNIT_AFTER}))"
+        order = f"{demotion}, " if seek.prefer_active else ""
+        after_params = (
+            (cursor.after[0], cursor.after[0], *_unit_after_params(cursor.after[1:]))
+            if cursor is not None else ()
+        )
+        counts = [0, 0]
+        offset = 0
+        rows: list[tuple] = []
+        for tier, predicate in enumerate((exact, f"NOT ({exact})")):
+            seek_here = cursor is not None and tier == cursor.tier
+            before = f"NOT {after}" if seek_here else "0"
+            row = conn.execute(
+                f"{status_cte}SELECT COUNT(*), COALESCE(SUM({before}), 0) {from_where} AND {predicate}",
+                [*status_params, *(after_params if seek_here else ()), *base_params],
+            ).fetchone()
+            counts[tier] = row[0]
+            if cursor is not None and cursor.tier is not None and tier < cursor.tier:
+                offset += row[0]
+                continue
+            offset += row[1]
+            if len(rows) < k and row[0] > row[1]:
+                rows.extend(conn.execute(
+                    f"{status_cte}SELECT {_OCCURRENCE_COLUMNS}, NULL {from_where} AND {predicate}"
+                    f"{f' AND {after}' if seek_here else ''} "
+                    f"ORDER BY {order}u.updated DESC, u.parent_path DESC, u.source_order LIMIT ?",
+                    [*status_params, *base_params, *(after_params if seek_here else ()), k - len(rows)],
+                ))
+        seek.counts = (counts[0], counts[1], offset)
+        return rows
 
     def _semantic_unit_query(
         self,
@@ -16548,6 +17076,12 @@ class LexicalStore:
         scan_limit: int | None = None,
         scan_stopped: list[bool] | None = None,
         scan_whole_pages: bool = False,
+        after: tuple[str, str, int] | None = None,
+        count_out: list[int] | None = None,
+        tier_seek: TierSeek | None = None,
+        clause_counts: Sequence[tuple[str, tuple | None, Any | None]] | None = None,
+        counts_out: dict[str, int] | None = None,
+        keep_counting: Callable[[], bool] | None = None,
     ) -> list[SemanticUnitLexicalHit]:
         """Units whose own selected meaning matches, ranked, then limited to `k`.
 
@@ -16570,6 +17104,18 @@ class LexicalStore:
             self.vault_root, conn, admitted=admitted_parent_paths, released=released_parent_paths,
             filter_plan=filter_plan,
         )
+        # Both sets bound the parents, so one list of the pages in both reaches SQL.
+        parents = (
+            admitted_parent_paths if allowed_parent_paths is None
+            else allowed_parent_paths if admitted_parent_paths is None
+            else set(allowed_parent_paths).intersection(admitted_parent_paths)
+        )
+        if clause_counts is not None:
+            self._unit_counts(
+                conn, view, col, clause_counts, parents, released_parent_paths,
+                registry_scope=registry_scope, keep_counting=keep_counting, counts_out=counts_out,
+            )
+            return []
         plans = view.plans(
             categories=categories, kinds=kinds, clauses=dnf_clauses, registry_scope=registry_scope
         )
@@ -16577,8 +17123,8 @@ class LexicalStore:
         ranked = bool(tokens) and not literal_tokens
         by_parent = parents_first and allowed_parent_paths is not None and not ranked
         predicate, predicate_params = view.predicate(plans, parents_first=by_parent)
-        params = list(predicate_params)
-        clauses = [f"u.{col} = 1", predicate]
+        params: list[Any] = []
+        clauses = [f"u.{col} = 1"]
         page_join = ""
         if filter_plan is not None:
             from . import structured_filters
@@ -16591,17 +17137,55 @@ class LexicalStore:
             clauses.append(f"({proposal}) IS NOT 0")
             params.extend(proposed_params)
             page_join = f" JOIN {lexical_source(conn, 'pages')} p ON p.path = u.parent_path"
-        # Both sets bound the parents, so one list of the pages in both reaches SQL.
-        parents = (
-            admitted_parent_paths if allowed_parent_paths is None
-            else allowed_parent_paths if admitted_parent_paths is None
-            else set(allowed_parent_paths).intersection(admitted_parent_paths)
-        )
         if parents is not None:
             clauses.append("u.parent_path IN (SELECT value FROM json_each(?))")
             params.append(json.dumps(sorted(parents), ensure_ascii=False))
         clauses.extend("instr(lower(u.content), ?) > 0" for _ in literal_tokens)
         params.extend(literal_tokens)
+        if tier_seek is not None:
+            released_bound, released_params = self._countable_units(conn, parents, released_parent_paths)
+            bounds, bound_params = [*clauses, *released_bound], [*params, *released_params]
+            seekable = (
+                tier_seek.seek and plans is not None and filter_plan is None and not ranked and registry_scope is None
+            )
+            rows = self._tiered_unit_rows(conn, view, tier_seek, k, plans, bounds, bound_params) if seekable else None
+            if rows is not None:
+                hits = [
+                    _unit_hit(row, unit, None) for row, unit in view.candidates(rows)
+                    if view.matches(plans, str(row[1]), unit)
+                ]
+                view.require_complete()
+                if len(hits) == len(rows):
+                    return hits
+                tier_seek.counts = None
+            from . import unit_listing
+
+            # The caller must read the list whole, so say whether it is too long for that. The count stops at the bound.
+            most = unit_listing.WIDENED_WHOLE_MAX
+            tier_seek.too_long = conn.execute(
+                f"SELECT COUNT(*) FROM (SELECT 1 FROM {lexical_source(conn, 'semantic_units')} u "
+                f"JOIN {lexical_source(conn, 'pages')} p ON p.path = u.parent_path "
+                f"WHERE {' AND '.join([*bounds, predicate])} LIMIT ?)",
+                [*bound_params, *predicate_params, most + 1],
+            ).fetchone()[0] > most
+            return []
+        clauses.insert(1, predicate)
+        params[:0] = predicate_params
+        if count_out is not None:
+            # The candidates of the whole list on this snapshot, released parents only, before any seek.
+            counted, counted_params = list(clauses), list(params)
+            released_bound, released_params = self._countable_units(conn, parents, released_parent_paths)
+            counted.extend(released_bound)
+            counted_params.extend(released_params)
+            count_out.append(int(conn.execute(
+                f"SELECT COUNT(*) FROM {lexical_source(conn, 'semantic_units')} u{page_join} "
+                f"WHERE {' AND '.join(counted)}",
+                counted_params,
+            ).fetchone()[0]))
+        if after is not None and not ranked:
+            # A keyset seek in the unranked read's own order: updated DESC, parent_path DESC, source_order.
+            clauses.append(_UNIT_AFTER)
+            params.extend(_unit_after_params(after))
         where = " AND ".join(clauses)
 
         def proposed(row: tuple, unit: Any) -> bool:

@@ -185,6 +185,6 @@ def model_name_next_action() -> str:
         return unavailable_next_action()
     # The end stays ", then retry": the action of a stopped reprocess replaces it (`media_jobs._status_job`).
     return (
-        "start Evermatter from another folder, or give the model setting its full path "
-        "(only if that folder is your own, because its files can run code), then retry"
+        "start Evermatter from another folder, or give the model setting the full path of the "
+        "folder with the model's name (only if that folder is your own, because its files can run code), then retry"
     )

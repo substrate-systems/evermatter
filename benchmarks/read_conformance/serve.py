@@ -145,6 +145,19 @@ class Door:
                 raise SystemExit(f"recall's index did not come to rest: {reply.get('user_summary')}")
             await asyncio.sleep(0.2)
 
+    async def settle_names(self, timeout: float = 60.0) -> None:
+        """Bring the index of row names up to the store, as the pass after a service's start and after each save does.
+
+        Without the index neither side can say which rows have a title, so a title lookup would compare nothing.
+        """
+        from evermatter import row_name_index, row_names
+
+        until = time.monotonic() + timeout
+        while row_names.enabled() and not await asyncio.to_thread(row_name_index.run_pass, self._vault):
+            if time.monotonic() > until:
+                raise SystemExit("the index of row names did not come to rest")
+            await asyncio.sleep(0.2)
+
     async def rest(self, timeout: float = 180.0) -> None:
         """Wait until the store owes nothing to the writes so far. A vault that keeps its pages in files has no such work."""
         from evermatter.collection_store import connection

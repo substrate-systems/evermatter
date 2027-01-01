@@ -47,6 +47,7 @@ from .vault import (
     read_guarded_text,
     read_guarded_text_for_cache,
     with_newline,
+    yaml_flow_list,
     yaml_scalar,
 )
 
@@ -169,7 +170,7 @@ def render_part(
     if next_link is not None:
         lines.append(f"next_part: {yaml_scalar(next_link)}")
     lines += [
-        "tags: [" + ", ".join(yaml_scalar(tag) for tag in tags) + "]",
+        "tags: " + yaml_flow_list(tags),
         "ingested_into: []",
         "---",
         "",

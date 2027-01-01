@@ -1,0 +1,4 @@
+{
+  "about": "The category description of the save tools, built from the shipped categories pack.",
+  "category": "One observation can need several keys. Check each clause, including conditions. If it both states something and sets a limit, list the two keys, primary first. Choose the best key for each distinct role. Use one key for one role. decision, fact (a line that states a fact and draws a limit from it lists fact then constraint), finding, insight, constraint (a line that states a fact and draws a limit from it lists fact then constraint), requirement, assumption, risk, problem, question, action, technique, preference, goal (has an end; a lasting direction is not a goal), code, design, config. For local keys call schema.inspect for categories."
+}

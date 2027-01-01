@@ -20,6 +20,13 @@
         }
       }
     },
+    "providerSwitch": {
+      "type": "object", "additionalProperties": false, "required": ["cellIds", "allCells"],
+      "properties": {
+        "cellIds": {"type": "array", "uniqueItems": true, "maxItems": 1024, "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}},
+        "allCells": {"type": "boolean"}
+      }
+    },
     "servingVaultSetting": {
       "type": "object",
       "additionalProperties": false,
@@ -154,7 +161,8 @@
       "allOf": [{
         "if": {"anyOf": [
           {"required": ["storeMigrationCellIds"], "properties": {"storeMigrationCellIds": {"minItems": 1}}},
-          {"required": ["storeCreationImages"], "properties": {"storeCreationImages": {"minItems": 1}}}
+          {"required": ["storeCreationImages"], "properties": {"storeCreationImages": {"minItems": 1}}},
+          {"required": ["storeCreationAllImages"], "properties": {"storeCreationAllImages": {"const": true}}}
         ]},
         "then": {"required": ["storeBackupChecks"], "properties": {"storeBackupChecks": {"const": true}}}
       }],
@@ -340,6 +348,7 @@
             }
           }
         },
+        "storeCreationAllImages": {"type": "boolean"},
         "storeCreationImages": {
           "type": "array", "uniqueItems": true,
           "items": {"type": "string", "pattern": "^[^@\\s]+@sha256:[0-9a-f]{64}$"}
@@ -619,6 +628,11 @@
             "scratchMiB": {"type": "integer", "minimum": 256, "maximum": 65536}
           }
         },
+        "providers": {
+          "type": "object", "additionalProperties": false,
+          "properties": {"soundiiz": {"$ref": "#/$defs/providerSwitch"}, "listenbrainz": {"$ref": "#/$defs/providerSwitch"}}
+        },
+        "connectionOrigin": {"type": "string", "pattern": "^(?:https://[a-z0-9](?:[a-z0-9-]{0,62}\\.)+[a-z]{2,63})?$"},
         "resources": {
           "type": "object", "additionalProperties": false, "required": ["requests", "limits"],
           "properties": {"requests": {"type": "object"}, "limits": {"type": "object"}}
@@ -749,6 +763,15 @@
           "additionalProperties": false,
           "required": ["enabled"],
           "properties": {"enabled": {"type": "boolean"}}
+        },
+        "soundiiz": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The cells for which the gateway signs a playlist for Soundiiz while the person has it on in Home.",
+          "properties": {
+            "cellIds": {"type": "array", "uniqueItems": true, "maxItems": 1024, "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}},
+            "allCells": {"type": "boolean", "description": "Select every cell, also one enrolled later."}
+          }
         },
         "uploadAllCells": {"type": "boolean", "description": "Select every cell for uploads and downloads; the uploadCellIds list is then ignored."},
         "uploadCellIds": {"type": "array", "uniqueItems": true, "maxItems": 1024, "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}},

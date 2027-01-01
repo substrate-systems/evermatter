@@ -16,6 +16,7 @@ import argparse
 import asyncio
 import contextlib
 import dataclasses
+import functools
 import json
 import logging
 import os
@@ -451,8 +452,8 @@ class Gate:
         # Only a request the routes name reaches the application, so no write and no other route ever runs here.
         taken = DOOR.takes(
             attempt, scope, body, compares=read_door.header(scope, read_door.COMPARES_HEADER) is not None)
-        before = self._moment(DOOR.routes.command(scope, body)) if taken and attempt.sampled else ()
         try:
+            before = self._moment(DOOR.routes.command(scope, body)) if taken and attempt.sampled else ()
             if taken:
                 reply = await self._attempt(attempt, scope, body, receive)
             if not attempt.served:
@@ -492,7 +493,9 @@ class Gate:
         if media_brakes.short_of_memory():
             return b"memory"
         DOOR.hold(sample.decode("ascii"), Served(attempt, reply, before, attempt.elapsed_ms()))
-        return sample
+        if attempt.vocabulary is None:
+            return sample
+        return sample + b" " + json.dumps(attempt.vocabulary, separators=(",", ":")).encode("ascii")
 
     async def _attempt(
         self, attempt: read_door.Attempt, scope: Any, body: bytes, receive: Any,
@@ -579,10 +582,20 @@ class Gate:
         rechecking = first is not None and held is not None
         if rechecking and held.before != before:
             held = None
+        recall = read_door.command_of(command) == read_door.RECALL
+        worker = await rest() if recall else None
+        left = None
+        if recall and worker is not None and DOOR.link is not None:
+            left = await asyncio.to_thread(DOOR.link.marks, copy)
+            attempt.vocabulary = read_door.vocabulary_basis(left or ())
+            attempt.upkeep_due = read_door.mark({"kind": "upkeep_due"}) in (left or ())
+            attempt.episode_due = read_door.mark({"kind": "episode_due"}) in (left or ())
+            # The worker has already answered its caller. The comparison still measures only engine work.
+            attempt.started = time.monotonic()
         if held is None or rechecking and held.notice:
             if media_brakes.short_of_memory():
                 later.reason = "memory"
-            elif scope["path"] != "/mcp" and command != read_door.RECALL_REST:
+            elif scope["path"] != "/mcp" and command not in read_door.REST_COMMANDS:
                 later.reason = read_door_serve.unserved_surface(command, arguments)
             else:
                 # The application may listen for the caller's end while it answers. A copy has no caller.
@@ -590,7 +603,8 @@ class Gate:
         reply, took = newer, later.elapsed_ms()
         if held is not None:
             attempt, reply, before, took = held.attempt, held.reply, held.before, held.took
-        worker = await rest()
+        if not recall:
+            worker = await rest()
         # What decides a release may move as well as the store does.
         moved = read_door_shadow.moved(before, self._moment(command), worker) or attempt.reason.endswith("_moved")
 
@@ -602,8 +616,10 @@ class Gate:
             reads: list[read_door_shadow.Read] = []
             tallies = [read_door_shadow.Tally(told, why, count)
                        for told, why, count in (() if worker is None else worker.unasked)]
-            if attempt.served or attempt.kept_back and let_in:
-                compared, marks = self._compare(attempt, reply, worker, copy, took, rest=scope["path"] != "/mcp")
+            if attempt.served or attempt.release_faults or attempt.kept_back and (let_in or attempt.release_paths):
+                compared, marks = self._compare(
+                    attempt, reply, worker, copy, took, rest=scope["path"] != "/mcp", left=left, recall=recall,
+                    moved=moved)
                 if compared is not None:
                     behind = compared.verdict == read_door_shadow.WORKER_BEHIND
                     uneven, again = compared.notice is not None, first is not None
@@ -657,9 +673,11 @@ class Gate:
                       and read_door.mark({"kind": read_door.COLD_TITLES}) not in marks[0]):
                     # Only a warm Python answer at the same store can vouch for the original titles and pictures.
                     decision = read_door_shadow.Compared(read_door.COLD_TITLES, earlier.classes)
-                elif (held is not None and earlier.verdict == read_door_shadow.WORKER_BEHIND
-                      and compared.verdict == "same"):
-                    # This is the original engine packet, checked against Python without its stale map.
+                elif (held is not None and earlier.verdict in (
+                    read_door_shadow.WORKER_BEHIND, read_door_shadow.WORKER_CUT,
+                    read_door_shadow.WORKER_WARMING, read_door_shadow.TOLD_APART,
+                ) and compared.verdict == "same" and not moved):
+                    # The complete worker reply has verified the original engine packet.
                     decision = compared
             if first is not None or attempt.served or attempt.owners and (let_in or worker is None):
                 asked_for, digest = read_door_shadow.named(command, arguments)
@@ -681,7 +699,10 @@ class Gate:
                 log.warning("event=read_door_served_another_reply command=%s classes=%s", command, json.dumps(wrong))
             if first is not None:
                 return False
-            if behind or compared is not None and compared.verdict == read_door_shadow.TITLES_UNKNOWN and not moved:
+            if behind or compared is not None and not moved and compared.verdict in (
+                read_door_shadow.TITLES_UNKNOWN, read_door_shadow.WORKER_CUT,
+                read_door_shadow.WORKER_WARMING, read_door_shadow.TOLD_APART,
+            ):
                 DOOR.hold(copy, Served(attempt, reply, before, took, uneven))
             return bool(wrong) or compared is not None and (
                 read_door_shadow.asks_again(compared) or moved and reply_judge.GOVERNANCE in compared.classes)
@@ -693,6 +714,10 @@ class Gate:
             await _reply(send, 500, [read_door.pass_header("error", took)])
             return
         await _reply(send, 200, [
+            *([(read_door.SAMPLE_HEADER, json.dumps(attempt.vocabulary, separators=(",", ":")).encode("ascii"))]
+              if repeat and attempt.vocabulary is not None else ()),
+            *((read_door.WAITED_HEADER, mark.removeprefix(read_door.WAITED).encode("ascii"))
+              for mark in left or () if mark.startswith(read_door.WAITED)),
             read_door.pass_header(read_door.AGAIN, took) if repeat
             else (read_door.OUTCOME_HEADER, read_door.SERVED) if attempt.served
             else read_door.pass_header(attempt.reason, took)])
@@ -716,12 +741,24 @@ class Gate:
 
     @staticmethod
     def _compare(attempt: read_door.Attempt, reply: list[dict[str, Any]], worker: Any, copy: str, took: float, *,
-                 rest: bool = False) -> tuple[Any, Any]:
+                 rest: bool = False, left: list[str] | None = None, recall: bool = False,
+                 moved: bool = True) -> tuple[Any, Any]:
         """The judge's verdict on this door's reply, or on what it kept back when it handed the read back; or why there
-        was nothing to compare with. And the marks of what both reads leave to record."""
-        from . import reply_judge
-        from .read_door_shadow import Answer, Compared, compare, handed_back
+        was nothing to compare with. And the marks of what both reads leave to record. ``moved`` says that something
+        changed between the two reads, which may yet explain a difference."""
+        from . import read_door_shadow, reply_judge
+        from .read_door_shadow import Answer, Compared, compare, forbidding, handed_back
 
+        if attempt.release_faults:
+            return Compared(read_door_shadow.ONLY_THE_DOOR, (reply_judge.GOVERNANCE, *attempt.release_faults),
+                            independent_release=True), None
+        # A failed oracle cannot erase the door's own evidence on search and recall.
+        if attempt.kept_back and attempt.release_paths and (
+            worker is None or not worker.whole or worker.size > read_door.REPLY_BYTES or worker.status != 200
+        ):
+            return Compared(read_door_shadow.ONLY_THE_DOOR,
+                            (reply_judge.GOVERNANCE, *dict.fromkeys(attempt.kept_back.values())),
+                            independent_release=True), None
         if worker is None or not worker.whole:
             return Compared("worker_unfinished"), None
         if worker.size > read_door.REPLY_BYTES:
@@ -737,20 +774,47 @@ class Gate:
                 refused = None
             if refused is None:
                 return Compared("worker_failed"), None
-        left = None if DOOR.link is None else DOOR.link.marks(copy)
-        ours = [read_door.mark({name: value for name, value in intent.items() if name not in ("request_id", "client")})
-                for intent in (attempt.intents if attempt.noted is None else attempt.noted) if intent["kind"] != "call"]
+        if not recall and DOOR.link is not None:
+            left = DOOR.link.marks(copy)
+        ours = [mark for intent in (attempt.intents if attempt.noted is None else attempt.noted) if intent["kind"] != "call"
+                for mark in read_door.log_marks(
+                    {name: value for name, value in intent.items() if name not in ("request_id", "client")})]
+        ours.extend(attempt.fit_marks)
+        if attempt.cut_short:
+            ours.append(read_door.mark({"kind": read_door.CUT_SEARCH}))
         marks = None if left is None else (left, ours)
         try:
             if not attempt.served:
-                return handed_back(worker.body, left, attempt.kept_back, rest=rest), marks
+                return handed_back(worker.body, left, attempt.kept_back, rest=rest,
+                                   independent=read_door.command_of(attempt.command) in ("ask_memory", read_door.RECALL)), marks
+            body = Gate._body(reply)
             # All three processes share a monotonic clock. For a held reply use its original duration.
             epoch = time.time() - time.monotonic()
             end, start = epoch + worker.ended, epoch + attempt.started
-            return compare(worker.body, Gate._body(reply), marks, attempt.kept_back,
-                           observed=((end - worker.ms / 1000, end), (start, start + took / 1000)),
-                           recall=read_door.command_of(attempt.command) == read_door.RECALL, rest=rest,
-                           lets_go=attempt.lets_go), marks
+            judged = functools.partial(
+                compare, worker.body, body, marks, attempt.kept_back,
+                observed=((end - worker.ms / 1000, end), (start, start + took / 1000)),
+                recall=read_door.command_of(attempt.command) == read_door.RECALL, rest=rest,
+                release_paths=attempt.release_paths if read_door.command_of(attempt.command)
+                in ("ask_memory", read_door.RECALL) else None,
+                lets_go=attempt.lets_go)
+            found = judged()
+            # The receipts come last, because the row of the engine's reply may have to be waited for. Beside a difference
+            # that forbids a switch and that no change explains, they cannot make the verdict any other.
+            if not recall or not moved and forbidding(found.verdict, found.classes):
+                return found, marks
+            from . import served_context, vault
+
+            root = vault.resolve_vault()
+            receipt_issues = []
+            for side, raw, expected in (("engine", body, attempt), ("worker", worker.body, None)):
+                packet = Answer.read(raw, rest=rest).result
+                if (isinstance(packet, dict) and "served_context_id" in packet
+                        and (expected is not None or left is not None and read_door.RECEIPT_UNWRITTEN not in left)
+                        and not served_context.comparison_receipt(
+                            root, packet["served_context_id"], left or [], attempt=expected)):
+                    receipt_issues.append(f"$.reply.served_context_id:{side}_unverified")
+            return judged(receipt_issues=tuple(receipt_issues)) if receipt_issues else found, marks
         except ValueError:
             return Compared("unreadable"), marks
 

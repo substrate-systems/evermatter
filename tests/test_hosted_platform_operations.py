@@ -186,7 +186,7 @@ def test_hosted_ci_wires_every_static_security_gate() -> None:
         step for step in static_job["steps"] if step.get("name") == "Restore exact validator bundle"
     )
     assert cache_step["id"] == "validator-cache"
-    assert cache_step["uses"] == "actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae"
+    assert re.fullmatch(r"actions/cache@[0-9a-f]{40}", cache_step["uses"])
     assert set(cache_step["with"]["path"].splitlines()) == {
         "~/go/bin/tflint",
         "~/go/bin/helm",

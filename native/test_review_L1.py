@@ -547,7 +547,9 @@ def hunt(world: World, seed: int, seconds: float, rounds: int, tally: Counter, p
                 tally["some names taken"] += 0 < len(read) < len(ASKED)
                 tally["every name refused"] += len(read) == len(ASKED)
                 if healed:
-                    assert kept.watches().keys() == walking.watches().keys(), f"a watch is lost or left behind; {after}"
+                    held, read = kept.watches(), walking.watches()
+                    assert held is not None and read is not None, f"an engine gave its listing up for a while; {after}"
+                    assert held.keys() == read.keys(), f"a watch is lost or left behind; {after}"
                 walking.end()
                 world.engines.remove(walking)
             tally["changes"] += sum(len(writer.done) for writer in writers)

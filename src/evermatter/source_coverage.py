@@ -23,6 +23,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -156,7 +157,8 @@ def evaluate(
     snapshot = resolver()
 
     # A note that cites a Source this one corrects cites the same stored bytes, so it counts as citing this one.
-    accepted = (source.rel_path, *_corrected_paths(root, source, lookup=lookup, resolver=snapshot, visible=visible))
+    accepted = (source.rel_path, *_corrected_paths(
+        source, lookup=lookup, find=partial(source_closure.locate, root, resolver=snapshot, visible=visible)))
     derivatives: list[Derivative] = []
     for reference in references:
         path = source_closure.locate(root, reference, resolver=snapshot, visible=visible)
@@ -175,14 +177,12 @@ def evaluate(
 
 
 def _corrected_paths(
-    root: Path,
     source: ParsedPage,
     *,
     lookup: Callable[[str], ParsedPage | None],
-    resolver: vault.WikilinkResolver,
-    visible: Callable[[str], bool] | None,
+    find: Callable[[str], str | None],
 ) -> tuple[str, ...]:
-    """The pages `source` corrects, nearest first, as far as the caller can see them.
+    """The pages `source` corrects, nearest first, as far as `find` names them and the caller can see them.
 
     Only a Source that names a predecessor pays for the walk, one admitted page read per hop.
     """
@@ -191,10 +191,7 @@ def _corrected_paths(
 
     while page is not None and len(paths) < source_corrections.MAX_HOPS:
         reference = page.frontmatter.get("supersedes")
-        path = (
-            source_closure.locate(root, reference, resolver=resolver, visible=visible)
-            if isinstance(reference, str) else None
-        )
+        path = find(reference) if isinstance(reference, str) else None
         if path is None or path in paths or path == source.rel_path:
             break
         paths.append(path)

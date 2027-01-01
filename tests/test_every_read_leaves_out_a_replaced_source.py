@@ -73,6 +73,10 @@ CANNOT_ANSWER_HERE = {
         "query_dataset:dataset", "read_media:audio", "read_media:image", "read_media:preview", "read_media:video",
         "transfer_artifact:download", "observe_transfer", "maintain_memory:convert-originals",
     },
+    "it asks a public site, which no test reaches; test_video_research.py checks the saved Source that its reply names": {
+        "search_public_transcripts:find",
+    },
+    "it asks a public site and reads no page of the vault": {"read_public_page:read"},
     "it needs the owner's authority from the dispatcher, and says who may read": {
         "govern_memory:explain", "govern_memory:list", "govern_memory:simulate", "govern_memory:vocabulary-request",
         "govern_memory:vocabulary-status",

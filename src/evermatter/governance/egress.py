@@ -51,7 +51,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
 from contextvars import ContextVar
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, is_dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, overload
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -70,6 +70,7 @@ from .. import (
     obsidian_links,
     originals,
     read_door,
+    recall_delivery,
     request_budget,
     reserved_paths,
     state_paths,
@@ -152,6 +153,9 @@ def profile_fit_deliveries(vault_root: Path) -> list[Callable[[dict[str, Any]], 
 def defer_activation_observation(
     vault_root: Path, observe: Callable[[Any, BaseException | None], None],
 ) -> bool:
+    if (queue := recall_delivery.holding()) is not None:
+        queue.observe(observe)
+        return True
     release = _profile_fit_release(vault_root)
     if release is None:
         return False
@@ -1808,12 +1812,14 @@ def project(
     options: Mapping[str, Any] | None = None,
     withheld_paths: frozenset[str] = frozenset(),
     compact: bool = False,
+    query_norm: str | None = None,
 ) -> dict[str, Any] | None:
     """The single serializer: render `payload` at `level`, or `None` for L0.
 
     `decision` supplies `rule_ids`/`options` when present; the explicit
     keywords exist so the projector can be exercised without constructing a
-    whole `Decision`.
+    whole `Decision`. `query_norm` lets the compact cut leave half a link out; None, for a caller
+    with restrictions, keeps the cut as it is (`find_results.whole_links_for_caller`).
     """
     if decision is not None:
         rule_ids = rule_ids or decision.rule_ids
@@ -1881,9 +1887,11 @@ def project(
     if decision is not None and decision.release_strip:
         out = bridges.strip_provenance(out, decision.release_strip)
     if compact and resolved_kind == "hit" and "excerpt" in out:
-        # Cut AFTER every strip above, so a compact excerpt is a prefix of the one full mode releases.
+        # Make the compact cut from the excerpt full mode releases, after every strip above.
         # Cutting first could end inside an identity the strip removes whole, and leave half of it.
-        excerpt = _excerpt_of(str(out["excerpt"]), COMPACT_HIT_EXCERPT_MAX)
+        from ..find_results import compact_excerpt
+
+        excerpt = compact_excerpt(str(out["excerpt"]), COMPACT_HIT_EXCERPT_MAX, query_norm)
         if excerpt:
             out["excerpt"] = excerpt
         else:
@@ -1895,6 +1903,7 @@ def project_hits(
     hits: Sequence[Any],
     *,
     compact: bool = False,
+    query_norm: str | None = None,
     withheld_paths: frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
     """Serialize a released candidate list — the only path out of `op_find`.
@@ -1912,6 +1921,7 @@ def project_hits(
             level,
             decision=decision,
             compact=compact,
+            query_norm=query_norm,
             withheld_paths=withheld_paths,
         )
         if projected is not None:
@@ -3134,6 +3144,13 @@ def _decision_from_scopes(
     return decide(scope_ids, audience=audience, purpose=purpose, policy=policy, active_grants=active_grants)
 
 
+#: Whether `_stored_admission_many` may take a page's scopes from its stored row (`scope_sets.placed_pages`). Only
+#: `edge_view` sets it: a graph read decides every page that its edges reach, and the rows spare it one computation of
+#: each page's scopes. Every other reader, the filter of a finished answer included, computes the scopes from the page's
+#: own facts, so it stays an independent check of the rows.
+_SCOPES_FROM_ROWS: ContextVar[bool] = ContextVar("egress_scopes_from_rows", default=False)
+
+
 def _stored_admission_many(
     root: Path, paths: list[str], publish: bool, *, policy: Policy, who: RequestPrincipal,
     identity: Callable[[], object], scalar: Callable[[str, bool], tuple[bool, bool]],
@@ -3148,6 +3165,7 @@ def _stored_admission_many(
     """
     from ..vault_store import read as store_read
     from . import page_admission
+    from . import scope_sets as stored_sets
 
     memo = store_read.request_memo(root)
     if memo is None:
@@ -3159,7 +3177,16 @@ def _stored_admission_many(
     recording = record_outcomes and collector is not None and not collector.sink
     # The name of a floored page decides who may know of it, and no scope says so: the scalar chain asks it.
     ordinary = [path for path in paths if not raw_protection.floored(path)]
-    scope_sets = {} if named is None else page_admission.scopes_many(root, ordinary, policy, described=True)
+    # A verdict that outlives the request is never taken from a row. A row holds a page's own scopes, so a captured
+    # file that it places is weighed with the page beside it below, as one with computed scopes is.
+    placed = (
+        stored_sets.placed_pages(root, ordinary, policy)
+        if named is not None and not publish and _SCOPES_FROM_ROWS.get() else {}
+    )
+    scope_sets = {} if named is None else {
+        **{path: page.scope_ids for path, page in placed.items()},
+        **page_admission.scopes_many(root, [path for path in ordinary if path not in placed], policy, described=True),
+    }
     classes = memo.setdefault(("scope-admission", named, content_only, minimum_level), {})
     bound = connector_boundary.admission_identity(root, who, policy)[0] if scope_sets else connector_boundary.Ceiling()
     check_tombstones = bool(tombstones) and not content_only
@@ -3206,7 +3233,8 @@ def _stored_admission_many(
         # A governed vault records here. Under an empty policy no request reaches this recorder (the receipt tests
         # show it), so it keeps its evidence read, and `_outcome_for_decision` still drops an ordinary full release.
         if record_outcomes and not floored and decision is not None and recording:
-            content_hash, size = page_admission.evidence(root, path)
+            page = placed.get(path)
+            content_hash, size = page_admission.evidence(root, path) if page is None else (page.sha256, page.size)
             _outcome_for_decision(
                 root, path, decision=_resolve_l4_bridge(root, decision, policy=policy, audience=who.audience_id),
                 policy=policy, audience=who.audience_id, outcome="released" if allowed else "withheld",
@@ -4995,12 +5023,14 @@ def _bound_operation_decides_as(root: Path, policy: Policy, who: RequestPrincipa
 def _release_admission_identity(
     root: Path, policy: Policy, who: RequestPrincipal, purpose: str | None,
     grants_hash: str, tombstones: frozenset[str], *, within_request: bool = False,
+    lineage: tuple | None = None,
 ) -> tuple | None:
     """Name every non-page dependency of a publishable release verdict.
 
     `within_request` names the classes of one set that a request decides for itself and publishes nowhere,
     so a bound writer and an empty policy, whose live collection state a publication cannot name, may have
     them: a page that the class route serves is not collection-relevant (`page_admission.simple_page`).
+    `lineage` is what the caller knows of the inherited classes; without it they are read here.
     """
     # Sessions read time; writers and empty policies can read live collection ownership.
     if (policy.blocked or not who.resolved
@@ -5016,7 +5046,7 @@ def _release_admission_identity(
         boundary = connector_boundary.admission_identity(root, who)
     except connector_boundary.BoundaryUnavailable:
         return None
-    if (lineage := _lineage_identity(root, policy)) is None:
+    if lineage is None and (lineage := _lineage_identity(root, policy)) is None:
         return None
     return ("release", str(root), policy.fingerprint, grants_hash, who.audience_id,
             purpose, boundary, tombstones, *lineage, *_access_identity(root, who))
@@ -5190,6 +5220,43 @@ def _frozen_release_identity(identity: tuple | None) -> str | None:
     return json.dumps(
         _freeze_identity_value((*identity, 2)), sort_keys=True, separators=(",", ":"), ensure_ascii=False,
     )
+
+
+def rules_limit_caller(vault_root: Path) -> bool:
+    """Whether the policy may withhold a page from the request's caller: a rule names it, or the policy does not compile.
+
+    An owner whom a rule names passes `caller_restricted`, which asks about the connection and marked originals only.
+    """
+    who = effective_principal()
+    policy, _release_gate_active = gate_state(Path(vault_root), principal=who)
+    return policy.blocked or any(rule.audience == who.audience_id for rule in policy.rules)
+
+
+def counted_pages(vault_root: Path, pages: Callable[[], Iterable[str]]) -> frozenset[str] | None:
+    """The pages of `pages` whose text a count may cover for the request's caller, or None when it may cover them all.
+
+    For a count or a list of names that no later check of a hit corrects, where the reader has no released set. The
+    policy answers first: while it compiles, no rule of it withholds a page from an unrestricted owner whom no rule
+    names. The store's own answer is no proof, because it releases every page to the owner under any policy. Another
+    caller, or an owner whom a rule names, gets a decision for each page; the loop stops early only where the read
+    has a checkpoint of its own (`request_budget.checking`). A page withheld for its own state, such as a bridge note without an approved release, is not seen here.
+    """
+    root = Path(vault_root)
+    who = effective_principal()
+    gone = lifecycle.tombstoned_paths(root)
+    if (not caller_restricted(root, principal=who) and not rules_limit_caller(root)
+            and (not gone or not any(lifecycle.is_tombstoned_in(gone, path) for path in pages()))):
+        return None
+    wanted = tuple(pages())
+    keep = page_release_filter(root, principal=who, pages=wanted)
+    if keep is None:
+        return None
+    counted = set()
+    for path in wanted:
+        request_budget.checkpoint()
+        if keep(path):
+            counted.add(path)
+    return frozenset(counted)
 
 
 def page_release_filter(
@@ -7109,6 +7176,20 @@ def page_text_bound(level: int | None) -> int | None:
     return PAGE_EXCERPT_MAX if level == LEVEL_EXCERPT else 0
 
 
+def what_a_level_opens(level: int) -> str:
+    """What a reader at `level` gets of a page, said for the person who decides on it."""
+    bound = page_text_bound(level)
+    if bound is None:
+        return "whole pages"
+    if bound:
+        return f"titles and excerpts of up to {bound} characters a page"
+    closed = "no title and no text of a page"
+    if level == LEVEL_NONE:
+        return closed
+    summary = ", or a summary that the owner approved" if level > LEVEL_ABSTRACT else ""
+    return f"{closed}, at most a notice with the scope's name and what its owner wrote for it{summary}"
+
+
 def _excerpt_of(body: str, limit: int = PAGE_EXCERPT_MAX) -> str:
     """The L5 rendering of a body: a bounded, whole-word excerpt."""
     text = " ".join(body.split())
@@ -7937,6 +8018,49 @@ def _name_lists(value: Any) -> Iterator[list[Any]]:
             yield from _name_lists(item)
 
 
+#: The fields of a relation fact (`semantic_contract.RelationFact`, `relation_review.RelationCandidate`) that repeat
+#: words of the authored link: the link itself, a side of the relation that resolved to no page, and the link's parts.
+# nosemgrep: ep-word-set -- the closed field names of our own answers, a protocol and no vocabulary.
+_LINK_SIDES = ("logical_source_path", "logical_target_path")
+# nosemgrep: ep-word-set -- the closed field names of our own answers, a protocol and no vocabulary.
+_LINK_PARTS = ("target_anchor", "target_alias")
+
+
+def _is_relation_fact(value: Mapping[str, Any]) -> bool:
+    return "target_status" in value and isinstance(value.get("raw_target"), str)
+
+
+def _as_link(target: str) -> str:
+    """`target` as the link that a page holds. A fact can hold it without brackets, or cut before the last ones."""
+    return f"[[{target.strip().removeprefix('[[').removesuffix(']]')}]]"
+
+
+def _fact_links(value: Any) -> Iterator[str]:
+    if isinstance(value, Mapping):
+        if _is_relation_fact(value):
+            yield from (_as_link(text) for name in ("raw_target", *_LINK_SIDES) if isinstance(text := value.get(name), str))
+        for item in value.values():
+            yield from _fact_links(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _fact_links(item)
+
+
+def _marked_fact(fact: Mapping[str, Any], gate: _ArtifactReferenceGate) -> dict[str, Any]:
+    """`fact` with the marker in each field that repeats a link the caller may not follow, as a read of its page shows
+    that link. A side of a resolved relation is a path, which the path rules have decided."""
+
+    def hidden(name: str) -> bool:
+        text = fact.get(name)
+        return isinstance(text, str) and bool(text) and (
+            UNAVAILABLE_REFERENCE in text or UNAVAILABLE_REFERENCE in gate.gate_text(_as_link(text)))
+
+    names = {name for name in _LINK_SIDES if fact["target_status"] != "resolved" and hidden(name)}
+    if hidden("raw_target"):
+        names.update(name for name in ("raw_target", *_LINK_PARTS) if fact.get(name))
+    return {name: UNAVAILABLE_REFERENCE if name in names else item for name, item in fact.items()}
+
+
 def _marked_fields(value: Any, gate: _ArtifactReferenceGate) -> Any:
     """`value` with the marker in each reference field that repeats an entry of a page's own, with or without the
     link's brackets, where the caller may not follow it. `_name_lists` covers the fields whose entries go instead."""
@@ -7944,6 +8068,8 @@ def _marked_fields(value: Any, gate: _ArtifactReferenceGate) -> Any:
         fields = _frontmatter_reference_fields()
         if "line_number" in value and isinstance(value.get("context"), str):
             value = {**value, "context": gate.page_line(value.get("path"), value["context"])}
+        if _is_relation_fact(value):
+            value = _marked_fact(value, gate)
         return {name: _marked_page_fields(item, gate) if name == "frontmatter"
                 else _marked_names(item, gate) if _repeats_field(name, fields) else _marked_fields(item, gate)
                 for name, item in value.items()}
@@ -8086,7 +8212,7 @@ def _gate_whole_answer(
     gate.name_owners(result)
     links = [f"[[{name}]]" for names in _name_lists(result) for name in names if isinstance(name, str)]
     # One probe for every text of the answer, so its parts cost one store batch together.
-    gate.prepare_text([*_artifact_texts(result, True), *links, *_entry_paths(result)])
+    gate.prepare_text([*_artifact_texts(result, True), *links, *_fact_links(result), *_entry_paths(result)])
     gate.read_pages(path for path in gate.named_paths(_answer_pages(result))
                     if sealed.isdisjoint(_reference_keys(frozenset({path}))))
     gate.read_parts((path, number) for name, number in _answer_parts(result)
@@ -8906,6 +9032,10 @@ def postfilter(
 
             # A connected collection's coverage joins the reply only now, after its sealed bytes were released.
             value = attach_coverage(value)
+        if command_name in {"record_memory", "plan_memory"}:
+            from ..save_rebuild import with_notice
+
+            value = with_notice(vault_root, command_name, (request_kwargs or {}).get("action"), value)
         request_budget.checkpoint()
         if reprove_aggregate:
             # Filtering cannot remove a withheld page's contribution from aggregate counts.
@@ -8941,12 +9071,20 @@ def finish_profile_activation(
     release = invocation.pop((_PROFILE_FIT_SOURCE, vault_root), None) if invocation is not None else None
     if release is None:
         return packet
+    queue = recall_delivery.holding()
+    if queue is not None and failure is not None:
+        queue.drop(failure)
+        return packet
     try:
         if failure is not None or not isinstance(packet, dict) or packet.get("abstained"):
+            if queue is not None:
+                queue.withhold()
             return packet
         if not _current_unrestricted_source_access(vault_root, purpose=release.purpose):
             from .. import activation_result, working_set
 
+            if queue is not None:
+                queue.withhold()
             packet = working_set.abstained_packet(
                 reason=activation_result.WITHHELD, max_chars=packet["budget"]["limit_chars"], generation={},
             )
@@ -9167,7 +9305,7 @@ def _postfilter(
         from ..write_intake import with_unsettled_writes
 
         # A recall reply names the caller's saves that are not confirmed, as a save reply does.
-        cleaned = with_unsettled_writes(vault_root, cleaned)
+        cleaned = with_unsettled_writes(vault_root, cleaned, recall=True)
     return (canonical_governance._seal_metadata_projection(cleaned, metadata_evidence)
             if metadata_evidence is not None else cleaned)
 
@@ -9217,6 +9355,10 @@ def _release_pending_write_refs(command, vault_root, result, arguments):
 _ERROR_TEXT_ATTRIBUTES = ("message", "reason", "remediation")
 
 
+#: A writer can cut a long name in its refusal. So many characters of a name still tell it from the text around it.
+_CUT_NAME_CHARS = 48
+
+
 def _rewrite_error_attribute(error: BaseException, name: str, value: Any) -> None:
     """Rewrite in place so the exception keeps its type, code and traceback.
 
@@ -9231,6 +9373,84 @@ def _rewrite_error_attribute(error: BaseException, name: str, value: Any) -> Non
             object.__setattr__(error, name, value)
         except (AttributeError, TypeError, ValueError):  # pragma: no cover
             pass
+
+
+def name_marker(names: Collection[str], kept: Collection[str] = ()) -> Callable[[Any], Any]:
+    """Puts the marker over each of `names` in every text of a value, and gives back the same object when it holds none.
+
+    `names` are link targets that this caller reads as the marker. A whole link goes, its label too, as in a page. A
+    bare name goes where a text spells it alike, or cuts it short, and where a value is nothing but it or its label.
+    Keys stay, and so does a name inside one of `kept`, the paths of a plan's own pages: the release boundary judges
+    a path.
+    """
+    forms: set[str] = set()
+    labels: set[str] = set()
+    for name in names:
+        inner = name.strip().removeprefix("!").removeprefix("[[").removesuffix("]]")
+        target, _, label = inner.partition("|")
+        labels.add(label.strip().casefold())
+        for form in (inner, target, target.split("#", 1)[0]):
+            form = form.rstrip("\\ ").strip().removesuffix(obsidian_links.MARKDOWN_SUFFIX)
+            forms |= {form, repr(form)[1:-1], json.dumps(form)[1:-1]} if form else set()
+    if not forms:
+        return lambda value: value
+    alone = (labels | {form.casefold() for form in forms}) - {""}
+    longest_first = sorted(forms, key=lambda form: (-len(form), form))
+    # A link that a text cuts before its end goes up to the end of the line.
+    link = rf"(?i:!?\[\[\s*(?:{'|'.join(map(re.escape, longest_first))})(?:\.md)?\s*(?:[|#\\][^\n]*?)?(?:\]\]|$))"
+    own = "|".join(re.escape(path.removesuffix(obsidian_links.MARKDOWN_SUFFIX)) for path in kept if path) or r"(?!)"
+    whole = [rf"(?<!\w){re.escape(form)}(?:\.md)?(?!\w)" for form in longest_first]
+    cut = [rf"(?<!\w){re.escape(form[:_CUT_NAME_CHARS])}[^\n]*?(?:…|\.\.\.)"
+           for form in longest_first if len(form) > _CUT_NAME_CHARS]
+    pattern = re.compile("|".join((link, f"(?P<own>{own})", *whole, *cut)), re.MULTILINE)
+
+    def marked(value: Any) -> Any:
+        if isinstance(value, str):
+            if value.strip().casefold() in alone:
+                return UNAVAILABLE_REFERENCE
+            return pattern.sub(lambda found: found["own"] or UNAVAILABLE_REFERENCE, value)
+        if isinstance(value, Mapping):
+            shown = {key: marked(item) for key, item in value.items()}
+        elif type(value) in (list, tuple, set, frozenset):
+            shown = type(value)(map(marked, value))
+        elif is_dataclass(value) and not isinstance(value, (type, BaseException)):
+            shown = copy.copy(value)
+            for item in fields(value):
+                object.__setattr__(shown, item.name, marked(getattr(value, item.name)))
+        else:
+            return value
+        return value if shown == value else shown
+
+    return marked
+
+
+def mark_names_in_error(error: BaseException, marked: Callable[[Any], Any]) -> None:
+    """Change every text of `error` and of each error below it as a `name_marker` does, in place. Codes stay."""
+    below, seen = [error], set()
+    while below:
+        link = below.pop()
+        if link is None or id(link) in seen:
+            continue
+        seen.add(id(link))
+        below += [link.__cause__, link.__context__]
+        slots = {name for kind in type(link).__mro__ for name in vars(kind).get("__slots__", ())}
+        code = getattr(link, "code", None)
+        for name in {"args", *vars(link), *slots} - {"code"}:
+            value = getattr(link, name, None)
+            shown = tuple(arg if arg == code else marked(arg) for arg in value) if name == "args" else marked(value)
+            if shown is not value and shown != value:
+                _rewrite_error_attribute(link, name, shown)
+
+
+def _answered_errors(error: BaseException) -> Iterator[BaseException]:
+    """`error`, and each error below it that `cli_ops.semantic_validation_error_dict` can answer with, or whose
+    findings `agent_refusal` can."""
+    yield error
+    seen = {id(error)}
+    while (error := error.__cause__ or error.__context__) is not None and id(error) not in seen:
+        seen.add(id(error))
+        if callable(getattr(error, "as_semantic_validation_error", None)) or getattr(error, "validation_findings", None):
+            yield error
 
 
 def _caller_supplied_references(
@@ -9314,12 +9534,16 @@ def postfilter_error(
     itself. The gate cannot find the files of a collection that is still being
     created.
 
+    A surface answers with the semantic refusal that the error was raised from,
+    so each such refusal below it is filtered too.
+
     Mutates in place and returns the same object, so the caller re-raises with
     its original type, error code and traceback intact.
     """
     # Only a fixed internal type contains no content that needs reference scanning. The class must declare
     # it itself, so a subclass that adds content to a fixed terminal is scanned unless it declares it too.
-    if vars(type(error)).get("fixed_terminal") is True:
+    answered = [link for link in _answered_errors(error) if vars(type(link)).get("fixed_terminal") is not True]
+    if not answered:
         return error
     vault_root = Path(vault_root)
     # A file name in any argument is the caller's own word. The error shows it whether or not a file has it.
@@ -9356,19 +9580,25 @@ def postfilter_error(
         blocked = blocked or hit
         return cleaned
 
-    code = getattr(error, "code", None)
-    args = tuple(error.args or ())
-    if args:
-        rewritten = tuple(arg if arg == code else _clean(arg) for arg in args)
-        if rewritten != args:
-            _rewrite_error_attribute(error, "args", rewritten)
-    for name in (*_ERROR_TEXT_ATTRIBUTES, "details"):
-        value = getattr(error, name, None)
-        if value is None or value == code:
-            continue
-        cleaned = _clean(value)
-        if cleaned != value:
-            _rewrite_error_attribute(error, name, cleaned)
+    for link in answered:
+        code = getattr(link, "code", None)
+        args = tuple(link.args or ())
+        if args:
+            rewritten = tuple(arg if arg == code else _clean(arg) for arg in args)
+            if rewritten != args:
+                _rewrite_error_attribute(link, "args", rewritten)
+        for name in (*_ERROR_TEXT_ATTRIBUTES, "details"):
+            value = getattr(link, name, None)
+            if value is None or value == code:
+                continue
+            cleaned = _clean(value)
+            if cleaned != value:
+                _rewrite_error_attribute(link, name, cleaned)
+        if findings := getattr(link, "validation_findings", None):
+            shown = tuple(replace(item, detail=_clean(item.detail), remediation=_clean(item.remediation))
+                          for item in findings)
+            if shown != findings:
+                _rewrite_error_attribute(link, "validation_findings", shown)
     if blocked:
         _record_credential_block()
     return error
@@ -9400,6 +9630,10 @@ _METADATA_ONLY_COMMANDS: frozenset[str] = frozenset(
         "configure_memory",
         "memory_settings",
         "bootstrap",
+        # Reads a public video site and its own disposable captions, never a vault page.
+        "search_public_transcripts",
+        # Reads one public page and its own disposable replies, never a vault page.
+        "read_public_page",
         "connect_memory",
         # Governance inspection returns policy ids/counts only; authoring
         # returns receipt-backed mutation metadata, never vault content.
@@ -9448,6 +9682,9 @@ _METADATA_ONLY_COMMANDS: frozenset[str] = frozenset(
         # Owner-only face operations: the leaf refuses every caller without unrestricted
         # content authority before it reads anything, so no path it names is withheld from its caller.
         "manage_faces",
+        # Owner-only answers about a recurring voice: the leaf refuses every caller without unrestricted content
+        # authority before it changes anything, and its reply names no page.
+        "manage_voice_prints",
         # Owner-only pack operations: the leaf refuses every caller without unrestricted content authority before it reads anything.
         "manage_packs",
         "process_media",
@@ -9598,6 +9835,9 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         "set": "mutation",
         "name": "mutation",
         "delete": "mutation",
+    },
+    ("manage_voice_prints", "action"): {
+        "answer": "mutation",
     },
     ("manage_packs", "action"): {
         "list": "structure",
@@ -10282,6 +10522,21 @@ def release_among(
     ).items() if allowed)
 
 
+def release_identity(vault_root: Path) -> tuple | None:
+    """What decides `release_among` for this caller besides the snapshot, or None when it cannot be named.
+
+    An answer of `release_among` may stay under it in the memo of the snapshot that it was read from. That
+    snapshot fixes the pages and the classes they inherit, so neither is named. Without an identity, as in an
+    authorization session, whose rights can end at any moment, the caller asks again.
+    """
+    policy = policy_module.load(vault_root)
+    who = effective_principal()
+    return _release_admission_identity(
+        vault_root, policy, who, _declared_purpose(vault_root, who, None), _grants_hash(policy),
+        lifecycle.tombstoned_paths(vault_root), within_request=True, lineage=(),
+    )
+
+
 def release_strip_resolver(
     vault_root: Path,
     *,
@@ -10738,8 +10993,6 @@ _DESTINATION = re.compile(
     r"|\b(?:href|src)\s*=\s*(?:\"([^\"\n]*)(?:\"|$)|'([^'\n]*)(?:'|$)|([^\s\"'<>]+))",
     re.IGNORECASE | re.MULTILINE,
 )
-#: The title after a link destination.
-_DESTINATION_TITLE = re.compile(r"""\s+(?:"[^"]*"|'[^']*'|\([^()]*\))?\s*$""")
 #: An editor's own address of a page. It names the page in a parameter.
 _EDITOR_ADDRESS = re.compile(r"obsidian://[^\s\"'<>)\]]+", re.IGNORECASE)
 #: A scheme before a destination. `file:` holds a path, so it is not one of them.
@@ -10748,6 +11001,10 @@ _SCHEME = re.compile(r"(?!file:)[A-Za-z][\w+.-]+:", re.IGNORECASE)
 _ELLIPSIS = ("\u2026", "...")
 #: A wikilink's opening and the page after it, up to a character that no page name holds.
 _OPENED_LINK = re.compile(r"\[\[([^\[\]|#\n]*)")
+_WRITTEN = re.compile(r"\S")
+#: A run of the characters that a file name without spaces or signs is made of.
+_NAME_RUN = re.compile(r"[\w.%-]+")
+_NAME_GOES_ON = re.compile(r"[\w/%-]")
 _BRACKET_OR_CUT = re.compile(r"[\[\]\n\u2026]|\.\.\.")
 #: A character that every reference outside an ordered item key holds, whatever form it is written in.
 _REFERENCE_MARK = re.compile(rf"[\[\]/\\=]|{_ENCODED.pattern}", re.IGNORECASE)
@@ -10797,6 +11054,22 @@ def _is_file_name(name: str) -> bool:
 
 def _has_file_suffix(path: str) -> bool:
     return path.lower().endswith(obsidian_links.MARKDOWN_SUFFIX) or obsidian_links.names_attachment(path)
+
+
+def _without_link_title(written: str) -> str:
+    """What a Markdown link writes between its parentheses, without the title and the spaces that follow the destination.
+
+    A title is a last part in double quotes, single quotes or parentheses that holds no such mark itself and has a
+    space before it. A pattern for this tries each space of a long run as the start, so the end is read first.
+    """
+    written = written.rstrip()
+    closing = written[-1:]
+    opening = "(" if closing == ")" else closing
+    if closing and closing in "\"')":
+        start = written.rfind(opening, 0, -1)
+        if start > 0 and written[start - 1].isspace() and written.find(closing, start + 1) == len(written) - 1:
+            return written[:start].rstrip()
+    return written
 
 
 def _decoded(text: str, addresses: Iterable[tuple[int, int]]) -> tuple[str, list[tuple[int, int, int, int]]]:
@@ -10857,6 +11130,44 @@ def _marked(text: str, blocked: Sequence[tuple[int, int]]) -> str:
         output.extend((text[cursor:start], UNAVAILABLE_REFERENCE))
         cursor = end
     return "".join((*output, text[cursor:]))
+
+
+def _name_spans(text: str, names: Collection[str]) -> Iterator[tuple[int, int]]:
+    """Each place where `text` writes one of `names` that is no part of a longer name or path."""
+    # A name can only start where a run of these characters starts, so one walk finds each name that starts with one.
+    heads: dict[str, set[int]] = {}
+    plain, others = set(), []
+    for name in names:
+        head = _NAME_RUN.match(name)
+        if head is None:
+            others.append(name)
+        elif head.end() == len(name):
+            plain.add(len(name))
+        else:
+            heads.setdefault(head.group(), set()).add(len(name))
+    lengths = sorted(plain)
+    ends: dict[str, int] = {}
+    for run in _NAME_RUN.finditer(text) if lengths or heads else ():
+        start, end = run.span()
+        if start and text[start - 1] == "/":
+            continue
+        for length in lengths:
+            stop = start + length
+            if stop > end or stop == end and text.startswith("/", end):
+                break
+            if (stop == end or text[stop] == ".") and text[start:stop] in names:
+                yield start, stop
+        for length in heads.get(run.group(), ()):
+            stop = start + length
+            name = text[start:stop]
+            # Two places of one name do not overlap, as in a search for it.
+            if (stop <= len(text) and name in names and start >= ends.get(name, 0)
+                    and _NAME_GOES_ON.match(text, stop) is None):
+                ends[name] = stop
+                yield start, stop
+    for name in others:
+        for match in re.finditer(rf"(?<![\w./%-]){re.escape(name)}(?![\w/%-])", text):
+            yield match.span()
 
 
 class _ArtifactReferenceGate:
@@ -11729,7 +12040,7 @@ class _ArtifactReferenceGate:
             written = text[start:end]
             if match.lastindex == 2:
                 if text.startswith(")", end):
-                    written = _DESTINATION_TITLE.sub("", written)
+                    written = _without_link_title(written)
                 else:
                     # A text that ends inside the link has no closing parenthesis. A file name can hold spaces, so
                     # nothing shows where it ends unless its first word already names something.
@@ -12013,38 +12324,54 @@ class _ArtifactReferenceGate:
             return index >= 0 and at < whole[index][1]
 
         code: str | None = None
+        # What the links of one line share is found once, so that a line of many cut links is not read again for each.
+        line = stop = last = passage = marked = 0
+        in_path = False
         for match in _OPENED_LINK.finditer(text):
-            page, end = match.group(1), match.end()
-            if not page.strip() or page.startswith("`") or inside(match.start()) or self._in_visible_path(text, match.start()):
+            page, start, end = match.group(1), match.start(), match.end()
+            if not page.strip() or page.startswith("`") or inside(start):
                 continue
-            line = text.find("\n", end)
-            stop = len(text) if line == -1 else line
+            if start >= stop:
+                line = text.rfind("\n", 0, start) + 1
+                stop = len(text) if (found := text.find("\n", end)) == -1 else found
+                last = line + len(text[line:stop].rstrip())
+            if start >= passage:
+                # A code span, or the whole line. A folder's own name can hold a link's brackets.
+                before = text.rfind("`", line, start) + 1 or line
+                passage = stop if (found := text.find("`", start, stop)) == -1 else found
+                in_path = self._is_visible_path(text[before:passage].strip())
+            if in_path:
+                continue
             after = text[end:end + 1]
             if after in ("|", "#"):
                 if self._answered(page.strip(), True):
                     continue
             elif after == "]":
-                if text[end + 1:stop].strip() and not text.startswith(_ELLIPSIS, end + 1):
+                if last > end + 1 and not text.startswith(_ELLIPSIS, end + 1):
                     continue
             elif after == "[":
                 if not page[-1].isspace() and not text.startswith("[[", end):
                     continue
-                stop = end
             if page[0].isspace():
                 code = vault._mask_code_spans(text) if code is None else code
-                if code[match.start()] != "[":
+                if code[start] != "[":
                     continue  # A shell test that goes on in the next line.
-            yield match.start(), match.start() + len(text[match.start():stop].rstrip())
+            if after == "[":
+                yield start, start + len(text[start:end].rstrip())
+            elif last != marked:  # A later link of the line ends where this one ends, and names nothing else.
+                marked = last
+                yield start, last
 
         # Only the start of the text and an ellipsis can hide the brackets that open a link, both or the first of them.
         opened: int | None = 0
         cut, half, depth = 0, None, 0
+        written = _WRITTEN.search(text)  # The first character after `cut` that is no space.
         for match in _BRACKET_OR_CUT.finditer(text):
             letter = match.group()
             if letter == "\n":
                 opened, cut, half, depth = None, -1, None, 0
             elif letter == "[":
-                if (cut != -1 and not text[cut:match.start()].strip()
+                if (cut != -1 and written is not None and written.start() >= match.start()
                         and not text.startswith("[", match.end())):
                     half = match.start()
                 else:
@@ -12055,6 +12382,7 @@ class _ArtifactReferenceGate:
                             and not text.startswith("]", match.end())):
                         yield half, match.start()
                     opened, cut, half, depth = match.end() if opened is None else opened, match.end(), None, 0
+                    written = _WRITTEN.search(text, cut)
             elif half is not None and not depth and not text.startswith("]]", match.start()):
                 half = None
             elif depth:
@@ -12067,12 +12395,8 @@ class _ArtifactReferenceGate:
         if half is not None and text[half + 1:].strip():
             yield half, len(text)
 
-    def _in_visible_path(self, text: str, at: int) -> bool:
-        """Whether the code span at `at`, or its whole line, is the path of a visible artifact. A folder's own name can
-        hold a link's brackets."""
-        start = max(text.rfind("\n", 0, at), text.rfind("`", 0, at)) + 1
-        stops = [stop for mark in "\n`" if (stop := text.find(mark, at)) != -1]
-        written = text[start:min(stops, default=len(text))].strip()
+    def _is_visible_path(self, written: str) -> bool:
+        """Whether `written` is the path of a visible artifact."""
         return "/" in written and len(written) <= self._longest_path() and self._visible_path(written)
 
     def _longest_path(self) -> int:
@@ -12088,9 +12412,7 @@ class _ArtifactReferenceGate:
         hidden = {unquote(name) for start, end in blocked
                   if "/" in (path := text[start:end].replace("\\", "/").strip("[]<>`"))
                   and _is_file_name(name := path.rsplit("/", 1)[-1])}
-        for name in sorted(hidden):
-            for match in re.finditer(rf"(?<![\w./%-]){re.escape(name)}(?![\w/%-])", text):
-                yield match.span()
+        yield from _name_spans(text, hidden)
         if not self._operation_text:
             return
         from .shipped_references import shipped_file_names
@@ -12354,6 +12676,26 @@ class _ArtifactReferenceGate:
         if isinstance(value, (list, tuple, set, frozenset)):
             return _unquoted_link(value) is None and all(map(self.reads_as_stored, value))
         return True
+
+    def all_read_as_stored(self, rows: Iterable[Any]) -> bool:
+        """Whether `reads_as_stored` holds for each of `rows`, with one search over the texts of all of them.
+
+        No mark can hold a line break, so a break between two texts neither makes a mark nor hides one, and it
+        bounds a spelled key as the end of a text does.
+        """
+        texts: dict[str, None] = {}
+        for row in rows:
+            if not isinstance(row, Mapping):
+                if not self.reads_as_stored(row):
+                    return False
+                continue
+            for held in (row, row.values()):
+                for value in held:
+                    if isinstance(value, str):
+                        texts[value] = None
+                    elif not self.reads_as_stored(value):
+                        return False
+        return self.reads_as_stored("\n".join(texts))
 
     def gate_payload(self, value: Any, *, scan_strings: bool = False) -> Any:
         self.prepare_text(_artifact_texts(value, scan_strings))
@@ -12640,6 +12982,17 @@ def page_lines_by_view(vault_root: Path, path: str, lines: list[str]) -> list[st
     return gate.gate_payload(lines, scan_strings=True)
 
 
+def link_targets_by_view(vault_root: Path, path: str, targets: list[str]) -> list[str]:
+    """Targets of links in `path`, each with the marker in its place where a restricted caller reads the marker there."""
+    lines = page_lines_by_view(vault_root, path, [_as_link(target) for target in targets])
+    return [UNAVAILABLE_REFERENCE if UNAVAILABLE_REFERENCE in line else target
+            for target, line in zip(targets, lines, strict=True)]
+
+
+#: Small enough that one row with a reference sends few others to be read alone.
+_ROWS_PER_SEARCH = 32
+
+
 class StoredValuesByView:
     """How one restricted caller reads stored values: a batch of them goes in, and each comes back with its unanswered
     references marked. The store is asked once for the whole batch. With `rows`, the values are fields of rows."""
@@ -12658,6 +13011,19 @@ class StoredValuesByView:
         self._gate.prepare_text(_artifact_texts(values, True))
         # As in a page's frontmatter, the marker takes the place of a key, so that a row written back loses none unseen.
         return self._gate._gate_payload(values, scan_strings=True, frontmatter=self._rows)
+
+    def each(self, rows: list[Any]) -> list[Any]:
+        """Each of `rows` as a call with that row alone gives it. Most rows hold no reference, so one search clears
+        a batch of them, and only a batch with a mark is read row by row."""
+        marked: list[Any] = []
+        for start in range(0, len(rows), _ROWS_PER_SEARCH):
+            batch = rows[start:start + _ROWS_PER_SEARCH]
+            if not self._gate._pages and self._gate.all_read_as_stored(batch):
+                request_budget.checkpoint()
+                marked += batch
+            else:
+                marked += (self([row])[0] for row in batch)
+        return marked
 
     @property
     def policy(self) -> policy_module.Policy:
@@ -14013,8 +14379,12 @@ def edge_view(
         return released, local and release_local
 
     def decide_many(paths: list[str], publish: bool) -> dict[str, tuple[bool, bool]]:
-        answers = content.decide_many(paths, publish)
-        releases = release.decide_many([path for path in paths if answers[path][0]], publish)
+        token = _SCOPES_FROM_ROWS.set(True)
+        try:
+            answers = content.decide_many(paths, publish)
+            releases = release.decide_many([path for path in paths if answers[path][0]], publish)
+        finally:
+            _SCOPES_FROM_ROWS.reset(token)
         return {
             path: (releases[path][0], local and releases[path][1]) if allowed else (False, local)
             for path, (allowed, local) in answers.items()

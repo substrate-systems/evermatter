@@ -15,7 +15,7 @@ from typing import Any
 
 import yaml
 
-from .. import vault
+from .. import bounded_yaml, vault
 from .errors import PackError
 
 # What a YAML core document holds; a set, a binary value or any other constructed type is not pack text.
@@ -54,17 +54,11 @@ def expands(text: str, loader: type = yaml.SafeLoader, limit: int = 3000) -> str
             # The merge key is the plain scalar `<<`; a quoted one is an ordinary string. libyaml reports a plain style as '', the pure parser as None.
             if event.value == "<<":
                 return "a YAML merge key"
-            if len(event.value) > MAX_NUMBER_CHARS and _is_number(event.value):
+            if len(event.value) > MAX_NUMBER_CHARS and bounded_yaml.reads_as_number(event.value):
                 return f"a number longer than {MAX_NUMBER_CHARS} characters"
     return None
 
 
-def _is_number(value: str) -> bool:
-    return _RESOLVER.resolve(yaml.ScalarNode, value, (True, False)) in (_INT, _FLOAT)
-
-
-_RESOLVER = yaml.resolver.Resolver()
-_INT, _FLOAT = "tag:yaml.org,2002:int", "tag:yaml.org,2002:float"
 MAX_NUMBER_CHARS = 64
 
 

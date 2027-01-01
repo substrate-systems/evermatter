@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::json::J;
 use crate::protocol::Reason;
 use crate::recall::asked::Asked;
-use crate::recall::handed::AgendaLine;
+use crate::recall::handed::{AgendaLine, Unread};
 use crate::recall::map::length;
 use crate::recall::parts::{rules, Draft, Entry, Part};
 use crate::recall::Recall;
@@ -67,11 +67,13 @@ enum Cause {
     CollectionsReached,
     PlanningReached,
     IncompleteRecords,
+    NamesUnchecked,
 }
 
 /// The causes that a sentence of another cause makes room for: the ways to a collection's rows, and that the rows of the
 /// index or the catalogue can be older than the vault.
-const HELD: [Cause; 5] = [
+const HELD: [Cause; 6] = [
+    Cause::NamesUnchecked,
     Cause::CollectionsUnavailable,
     Cause::Stale,
     Cause::CollectionsReached,
@@ -90,7 +92,15 @@ impl Part for Summary {
     fn attach(&self, recall: &Recall, draft: &mut Draft) -> Result<(), Reason> {
         // The person said nothing yet that a recall could leave unanswered.
         let asked = !recall.asked.turn.is_empty();
-        let mut fired = self.causes(draft)?;
+        let mut fired = self.causes(draft, recall.names.is_some())?;
+        let empty = leads(draft).is_empty() && !self.unchanged(draft);
+        let unread = draft.held::<Unread>().is_ok_and(|rows| rows.0);
+        let unchecked =
+            recall.names.as_ref().is_some_and(|names| names.cut || unread || empty && (names.uncovered || recall.filed));
+        let weak = empty && recall.names.as_ref().is_some_and(|names| names.weak.is_some());
+        if unchecked {
+            fired.push((Cause::NamesUnchecked, self.say("_LIMIT_NAMES_UNCHECKED")?.to_owned()));
+        }
         fired.retain(|(cause, _)| asked || *cause != Cause::ProfilesUnread);
         let agenda = match draft.held::<AgendaLine>()?.0.as_str() {
             "" => String::new(),
@@ -98,10 +108,10 @@ impl Part for Summary {
         };
         let cut = fired.iter().any(|(cause, _)| matches!(cause, Cause::OutOfTime | Cause::Unavailable));
         let unfinished = asked && cut && leads(draft).is_empty() && !self.unchanged(draft);
-        let summary = if unfinished {
-            self.say("_SUMMARY_UNFINISHED")?.to_owned()
-        } else {
-            self.found(draft, !fired.is_empty())?
+        let opening = opening(unfinished, weak, unchecked && empty);
+        let summary = match opening {
+            Some(sentence) => self.say(sentence)?.to_owned(),
+            None => self.found(draft, !fired.is_empty())?,
         };
         if unfinished {
             self.search_instead(draft)?;
@@ -115,13 +125,21 @@ impl Part for Summary {
     }
 }
 
+/// The sentence that opens a reply without a find: the first that applies. A sentence on names in Records is about one
+/// part of what an unfinished search left out, so it never stands before that one.
+fn opening(unfinished: bool, weak: bool, unchecked: bool) -> Option<&'static str> {
+    [(unfinished, "_SUMMARY_UNFINISHED"), (weak, "_SUMMARY_WEAK_NAME"), (unchecked, "_LIMIT_NAMES_UNCHECKED")]
+        .into_iter()
+        .find_map(|(holds, sentence)| holds.then_some(sentence))
+}
+
 impl Summary {
     fn say(&self, name: &str) -> Result<&str, Reason> {
         self.say.get(name).map(String::as_str).ok_or(Reason::BadFrame)
     }
 
     /// `_limits`: each cause that holds, with its sentence.
-    fn causes(&self, draft: &Draft) -> Result<Vec<(Cause, String)>, Reason> {
+    fn causes(&self, draft: &Draft, names_checked: bool) -> Result<Vec<(Cause, String)>, Reason> {
         let block = |name: &str| draft.get(name);
         let missing: Vec<&J> =
             items_of(block("missing")).iter().chain(draft.values().flat_map(|value| items(Some(value), "missing"))).collect();
@@ -197,7 +215,7 @@ impl Summary {
         if reached.is_empty() && (listed || records_missing) && fired.iter().any(|(cause, _)| INCOMPLETE.contains(cause)) {
             let whole = if records_missing { Vec::new() } else { whole(draft) };
             let sentence = if whole.is_empty() {
-                self.say("_LIMIT_INCOMPLETE_RECORDS")?.to_owned()
+                self.say(if names_checked { "_LIMIT_INCOMPLETE_RECORDS_WORDS" } else { "_LIMIT_INCOMPLETE_RECORDS" })?.to_owned()
             } else {
                 self.say("_LIMIT_INCOMPLETE_BEYOND_RECORDS")?.replace("<names>", &joined(&whole))
             };
@@ -305,7 +323,15 @@ fn capped(fired: Vec<(Cause, String)>, most: usize) -> Vec<(Cause, String)> {
     let mut kept = fired;
     let rest = kept.split_off(kept.len().min(most));
     for one in rest.into_iter().filter(|(cause, _)| HELD.contains(cause)) {
-        let Some(at) = kept.iter().rposition(|(cause, _)| !HELD.contains(cause)) else { break };
+        let Some(at) = kept.iter().rposition(|(cause, _)| !HELD.contains(cause)) else {
+            if one.0 == Cause::NamesUnchecked {
+                if let Some((_, sentence)) = kept.last_mut() {
+                    sentence.push(' ');
+                    sentence.push_str(&one.1);
+                }
+            }
+            continue;
+        };
         kept.remove(at);
         kept.push(one);
     }
@@ -385,5 +411,14 @@ mod tests {
         assert!(kept(&[OutOfTime, Unavailable, RulesOff, ProfilesUnread, Stale]) == [OutOfTime, Unavailable, RulesOff, Stale]);
         let held = [OutOfTime, Unavailable, RulesOff, CollectionsUnavailable, Stale, PlanningReached, IncompleteRecords];
         assert!(kept(&held) == [CollectionsUnavailable, Stale, PlanningReached, IncompleteRecords]);
+    }
+
+    /// Catches a recall that ran out of time and speaks only of names in Records.
+    #[test]
+    fn an_unfinished_search_is_said_before_a_name() {
+        assert_eq!(opening(true, true, true), Some("_SUMMARY_UNFINISHED"));
+        assert_eq!(opening(false, true, true), Some("_SUMMARY_WEAK_NAME"));
+        assert_eq!(opening(false, false, true), Some("_LIMIT_NAMES_UNCHECKED"));
+        assert_eq!(opening(false, false, false), None);
     }
 }

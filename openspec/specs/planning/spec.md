@@ -822,6 +822,15 @@ each plan row's commitment attributes through.
 - **WHEN** the owner saves a commitment value with `agreed: "yes"`
 - **THEN** the save is refused with a message that `agreed` is true or false
 
+### Requirement: A new inbox view leaves out settled items
+
+The `inbox` view that a new Planning collection declares SHALL leave out items whose status is the shipped `completed` or `cancelled`. The other horizon views SHALL show every active-lifecycle item of their horizon. An existing collection SHALL keep the views that it declares.
+
+#### Scenario: An item is finished by its status alone
+
+- **WHEN** an inbox item is updated with status `completed` and nothing else
+- **THEN** the `inbox` view no longer returns it, and a query without a view still does
+
 ### Requirement: A committed inbox item is readable before any text asks for it
 
 A served text SHALL ask for a committed inbox item only in a release whose predecessor already accepts, queries, completes and cancels such an item. The rollback floor is the first release that also accepts a completed item with any commitment and horizon. `docs/release.md` SHALL name the floor and both kinds of item. No release SHALL rewrite stored items for a rollback.

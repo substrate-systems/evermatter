@@ -57,7 +57,7 @@ def test_a_mixed_collection_becomes_draft_notes_beside_their_sources_and_keeps_t
     tmp_path: Path,
 ) -> None:
     vault = _vault(tmp_path, FILES)
-    run_id, planned = _import(vault, path="Coll", include=[JOURNAL_RULE, "Coll/Exports"])
+    run_id, planned = _import(vault, path="Coll", include=[{**JOURNAL_RULE, "note_type": "note"}, "Coll/Exports"])
     items = {item["collection_path"]: item for item in planned["plan"]["items"]}
 
     assert planned["plan"]["notes"] == {"to_create": 2, "existing": 0, "previous": 0}
@@ -73,6 +73,7 @@ def test_a_mixed_collection_becomes_draft_notes_beside_their_sources_and_keeps_t
     trip_source = _copy(applied, "Coll/Journal/trip.md")
     trip_path = applied["outcomes"]["Coll/Journal/trip.md"]["note"]["target_path"]
     frontmatter, body = _page(vault, trip_path)
+    assert frontmatter["type"] == "insight"
     assert frontmatter["status"] == "draft"
     assert frontmatter["sources"] == [f"[[{trip_source.removesuffix('.md')}]]"]
     assert frontmatter["tags"] == ["travel"]

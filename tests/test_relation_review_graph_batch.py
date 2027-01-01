@@ -13,6 +13,7 @@ from evermatter import (
     epistemic_graph,
     freshness,
     memory_refs,
+    recall_policy,
     relation_queue,
     review_state,
     semantic_contract,
@@ -1135,3 +1136,345 @@ def test_relation_review_batch_identity_source_keeps_placeholder_path_and_filter
         if edge["origin"] == "frontmatter" and edge["source_anchor"] == "sources"
     )
     assert placeholder_edge["dst_key"] == f"file:{ghost}"
+
+
+def test_a_second_list_measures_only_the_pages_that_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when each read of the list measures every page again, or keeps a measurement that no longer holds."""
+    from evermatter import activation, relation_list_measures
+
+    root = tmp_path / "vault"
+    head = "---\ntype: insight\nstatus: active\n---\n"
+    pages = [f"{KB}/page-{number}.md" for number in range(6)]
+    for number, rel in enumerate(pages):
+        _write(root, rel, f"{head}# Page {number}\n\nSee [[{pages[(number + 1) % 6].removesuffix('.md')}]].\n")
+    monkeypatch.setattr(corpus_aware, "_best_cosine_per_file", lambda *_args, **_kwargs: {})
+    measured = []
+    measure = activation.measure_document
+
+    def counting(*args, **kwargs):
+        measured.append(1)
+        return measure(*args, **kwargs)
+
+    monkeypatch.setattr(activation, "measure_document", counting)
+    index = epistemic_graph.EpistemicGraphIndex(root)
+
+    def read() -> tuple[dict[str, Any], int]:
+        """The list, checked against one that kept nothing, and how many pages it measured."""
+        measured.clear()
+        answer = index.relation_review_batch(limit_pages=50, limit_per_page=50)
+        count = len(measured)
+        assert answer["status"] == "available"
+        kept = dict(relation_list_measures._KEPT[str(root)][1])
+        relation_list_measures.clear()
+        assert index.relation_review_batch(limit_pages=50, limit_per_page=50) == answer
+        assert relation_list_measures._KEPT[str(root)][1] == kept
+        return answer, count
+
+    _warm_identity_authority(root, monkeypatch)
+    first, count = read()
+    assert count == first["coverage"]["eligible_pages"] == 6
+    assert read()[1] == 0
+
+    _write(root, pages[0], f"{head}# Page 0\n\nIt names no other page now.\n")
+    index.refresh_paths([root / pages[0]])
+    changed, count = read()
+    assert count == 1 and changed["coverage"]["disconnected_pages"] == 1
+
+    # A page that leaves the list by its status or its folder, and one that is gone, count no more.
+    _write(root, pages[1], f"{head.replace('active', 'superseded')}# Page 1\n")
+    (root / pages[2]).unlink()
+    index.refresh_paths([root / pages[1], root / pages[2]])
+    assert read()[0]["coverage"]["eligible_pages"] == 4
+    assert set(relation_list_measures._KEPT[str(root)][1]) == set(pages) - {pages[2]}
+
+    # A kept measurement never stands in for the reader's own admission of the page.
+    admits = recall_policy.admitted_among
+    with monkeypatch.context() as closed:
+        closed.setattr(recall_policy, "admitted_among", lambda *args: admits(*args) - {pages[3]})
+        assert pages[3] in relation_list_measures._KEPT[str(root)][1]
+        withheld = index.relation_review_batch(limit_pages=50, limit_per_page=50)
+        relation_list_measures.clear()
+        assert withheld == index.relation_review_batch(limit_pages=50, limit_per_page=50)
+    assert withheld["coverage"]["eligible_pages"] < 4
+    (root / "Knowledge Base/_access.yaml").write_text("excluded:\n  - Notes/Insights/page-3.md\n", encoding="utf-8")
+    _warm_identity_authority(root, monkeypatch)
+    assert read()[0]["coverage"]["eligible_pages"] == 3
+
+    # A changed definition can change the meaning of any page, so nothing is kept over it.
+    (root / "Knowledge Base/_access.yaml").unlink()
+    _write(root, "Knowledge Base/_Schema/relation-registry.yaml", (
+        "schema_version: 1\nextensions:\n  vault.cites:\n    parent: relates_to\n"
+        "    description: Cites a specific statement.\n    direction: directed\n"
+    ))
+    _warm_identity_authority(root, monkeypatch)
+    answer, count = read()
+    assert count == answer["coverage"]["eligible_pages"] == 4
+
+
+def test_a_list_that_ran_out_of_time_goes_on_from_the_pages_it_measured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a list that its budget cuts starts at the first page again, so a large vault never gets a whole one."""
+    from evermatter import activation
+
+    root = tmp_path / "vault"
+    pages = [f"{KB}/page-{number:02d}.md" for number in range(12)]
+    for rel in pages:
+        _write(root, rel, "---\ntype: insight\nstatus: active\n---\n# Page\n\nPlain text.\n")
+    monkeypatch.setattr(corpus_aware, "_best_cosine_per_file", lambda *_args, **_kwargs: {})
+    _warm_identity_authority(root, monkeypatch)
+    index = epistemic_graph.EpistemicGraphIndex(root)
+    whole = {}
+    allowed = [0]
+    measure = activation.measure_document
+
+    def limited(*args, **kwargs):
+        allowed[0] -= 1
+        return measure(*args, **kwargs)
+
+    monkeypatch.setattr(activation, "measure_document", limited)
+
+    class Budget:
+        """Affords the candidates until this read measured five pages."""
+
+        def remaining(self):
+            return 100.0
+
+        def can_afford(self, seconds):
+            return seconds < 50 or allowed[0] > 0
+
+        def note_truncated(self, stage):
+            assert stage == "relation_list"
+
+    monkeypatch.setattr(epistemic_graph.request_budget, "current", lambda: Budget())
+    not_reached = []
+    for _ in range(3):
+        allowed[0] = 5
+        whole = index.relation_review_batch(limit_pages=50, limit_per_page=50)
+        not_reached.append(whole["coverage"].get("pages_not_reached", 0))
+    assert not_reached == [7, 2, 0]
+    assert whole["coverage"]["eligible_pages"] == 12
+
+
+def test_the_list_reads_its_pages_in_blocks_and_answers_the_same(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the list steps through its pages one row at a time, which beside busy threads used up its whole time."""
+    from evermatter import relation_list_measures
+    from evermatter.query_engine import packed
+
+    root = tmp_path / "vault"
+    pages = [f"{KB}/page-{name}.md" for name in ("a", "B", "é", "z z", "10", "9", "c", "d", "e", "f", "g")]
+    for number, rel in enumerate(pages):
+        near = pages[(number + 1) % len(pages)].removesuffix(".md")
+        _write(root, rel, f"---\ntype: insight\nstatus: active\n---\n# Page {number}\n\nSee [[{near}]].\n")
+    monkeypatch.setattr(corpus_aware, "_best_cosine_per_file", lambda *_args, **_kwargs: {})
+    _warm_identity_authority(root, monkeypatch)
+    index = epistemic_graph.EpistemicGraphIndex(root)
+    blocks = []
+    rows, too_large = packed.rows, []
+
+    def counted(conn, sql, parameters, width, **options):
+        if any(text in sql for text in _FAMILY_QUERIES):
+            return rows(conn, sql, parameters, width, **options)
+        if too_large and parameters[-1] > too_large[0]:
+            error = sqlite3.DataError("string or blob too big")
+            error.sqlite_errorcode = sqlite3.SQLITE_TOOBIG
+            raise error
+        # A block that sorts reads every page of the vault first, so a list of many blocks costs their square.
+        plan = [step[3] for step in conn.execute(f"EXPLAIN QUERY PLAN {sql}", parameters)]
+        assert not [step for step in plan if "TEMP B-TREE" in step], plan
+        found = rows(conn, sql, parameters, width, **options)
+        blocks.append(len(found))
+        return found
+
+    monkeypatch.setattr(packed, "rows", counted)
+
+    def read(size: int) -> dict[str, Any]:
+        blocks.clear()
+        relation_list_measures.clear()
+        monkeypatch.setattr(epistemic_graph, "_RELATION_PAGES_PER_STEP", size)
+        answer = index.relation_review_batch(limit_pages=50, limit_per_page=50)
+        assert answer["status"] == "available" and answer["groups"]
+        return answer
+
+    whole = read(500)
+    assert blocks == [11] and whole["coverage"]["eligible_pages"] == 11
+    assert read(4) == whole and blocks == [4, 4, 3]
+    assert read(11) == whole and blocks == [11, 0]
+    # A block that is too large for one value is read again in halves.
+    too_large.append(3)
+    assert read(8) == whole and blocks == [2, 2, 2, 2, 2, 1]
+
+
+def test_access_rules_that_change_during_the_list_end_it_without_an_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the list shows a page that the owner closed while the list was read."""
+    from evermatter import activation
+
+    root = tmp_path / "vault"
+    pages = [f"{KB}/page-{name}.md" for name in "abc"]
+    for number, rel in enumerate(pages):
+        near = pages[(number + 1) % 3].removesuffix(".md")
+        _write(root, rel, f"---\ntype: insight\nstatus: active\n---\n# Page {number}\n\nSee [[{near}]].\n")
+    monkeypatch.setattr(corpus_aware, "_best_cosine_per_file", lambda *_args, **_kwargs: {})
+    _warm_identity_authority(root, monkeypatch)
+    index = epistemic_graph.EpistemicGraphIndex(root)
+    measure, closing = activation.measure_document, [True]
+
+    def close_one(*args, **kwargs):
+        if closing:
+            closing.clear()
+            (root / "Knowledge Base/_access.yaml").write_text(
+                "excluded:\n  - Notes/Insights/page-c.md\n", encoding="utf-8"
+            )
+        return measure(*args, **kwargs)
+
+    monkeypatch.setattr(activation, "measure_document", close_one)
+    ended = index.relation_review_batch(limit_pages=50, limit_per_page=50)
+    assert (ended["status"], ended["cut_short"]) == ("warming", "rules_moved") and not ended["groups"]
+    _warm_identity_authority(root, monkeypatch)
+    after = index.relation_review_batch(limit_pages=50, limit_per_page=50)
+    assert after["status"] == "available" and after["coverage"]["eligible_pages"] == 2
+
+
+def test_a_vocabulary_file_that_cannot_be_read_leaves_the_list_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the memory of the measurements needs definitions that the list itself can do without."""
+    from evermatter import relation_list_measures
+
+    root = tmp_path / "vault"
+    _write(root, f"{KB}/page.md", "---\ntype: insight\nstatus: active\n---\n# Page\n\nPlain text.\n")
+    monkeypatch.setattr(corpus_aware, "_best_cosine_per_file", lambda *_args, **_kwargs: {})
+    _warm_identity_authority(root, monkeypatch)
+    index = epistemic_graph.EpistemicGraphIndex(root)
+    assert index.relation_review_batch(limit_pages=5, limit_per_page=5)["status"] == "available"
+    relation_list_measures.clear()
+
+    registry = root / "Knowledge Base/_Schema/relation-registry.yaml"
+    registry.parent.mkdir(parents=True, exist_ok=True)
+    registry.write_bytes(b"schema_version: 1\n# caf\xe9\nextensions: {}\n")
+    listed = index.relation_review_batch(limit_pages=5, limit_per_page=5)
+    assert (listed["status"], listed["coverage"]["definitions_unavailable_pages"]) == ("available", 1)
+    assert str(root) not in relation_list_measures._KEPT
+
+
+def _linked_vault(root: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Pages that take part in every candidate family of the list, whose names no two sort rules order alike."""
+    sources = [f"Knowledge Base/Sources/Articles/shared-{name}.md" for name in ("b", "É", "A")]
+    for rel in sources:
+        _write(root, rel, "---\ntype: source\nsource_type: article\ningested_into: []\n---\n# Shared\n\nMaterial.\n")
+    pages = [f"{KB}/page-{name}.md" for name in ("a", "B", "é", "z z", "10", "9", "c")]
+    for number, rel in enumerate(pages):
+        near = [pages[(number + step) % len(pages)].removesuffix(".md") for step in (3, 1, 2)]
+        named = "".join(f'  - "[[{source.removesuffix(".md")}]]"\n' for source in sources[number % 2 :])
+        relations = f"\n## Relations\n\n- supports [[{near[2]}]]\n" if number % 3 == 0 else ""
+        # Two pages with the same question are listed for that alone, so some pages have none.
+        question = f"## Open Question\n- id: q-{number}\n\nWhy is the queue slow?\n\n" if number > 3 else ""
+        _write(
+            root, rel,
+            f"---\ntype: insight\nstatus: active\nsources:\n{named}---\n# Page {number}\n\n"
+            f"See [[{near[0]}]], [[{near[1]}|the next]] and [[{near[0]}|again]].\n\n"
+            f"{question}## Claim\n- id: c-{number}\n- relations: resolves: [[{near[1]}]], answers: [[{pages[0].removesuffix('.md')}]]\n\n"
+            f"A claim.\n{relations}",
+        )
+    monkeypatch.setattr(corpus_aware, "_best_cosine_per_file", lambda *_args, **_kwargs: {})
+    _warm_identity_authority(root, monkeypatch)
+    return pages
+
+
+#: What each candidate family's query, and each query of the edges behind them, has in its text alone.
+_FAMILY_QUERIES = ("WITH combined", "authored(source_path", "e.dst_page_key, e.rowid", "trim(")
+
+
+def test_each_candidate_family_is_read_in_one_step(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a family returns a row at a time, for each of which a busy thread makes the list wait."""
+    root = tmp_path / "vault"
+    _linked_vault(root, monkeypatch)
+    steps: list[tuple[str, int]] = []
+
+    class Stepped:
+        def __init__(self, cursor: sqlite3.Cursor, sql: str):
+            self.rows, self.sql = cursor.fetchall(), sql
+
+        def fetchall(self) -> list[Any]:
+            steps.append((self.sql, len(self.rows)))
+            return self.rows
+
+        def fetchone(self) -> Any:
+            steps.append((self.sql, 1))
+            return self.rows[0] if self.rows else None
+
+        def __iter__(self):
+            return iter(self.fetchall())
+
+    class Stepping(_CountingConnection):
+        def execute(self, sql, *args):
+            return Stepped(self.connection.execute(sql, *args), sql)
+
+    opened = epistemic_graph.EpistemicGraphIndex._open_read_snapshot
+    monkeypatch.setattr(
+        epistemic_graph.EpistemicGraphIndex, "_open_read_snapshot", lambda self: Stepping(opened(self))
+    )
+    answer = epistemic_graph.EpistemicGraphIndex(root).relation_review_batch(limit_pages=50, limit_per_page=50)
+
+    assert answer["status"] == "available" and answer["coverage"]["relation_candidates_found"] > 20
+    for text in _FAMILY_QUERIES:
+        taken = [rows for sql, rows in steps if text in sql]
+        assert taken and set(taken) == {1}, (text, taken)
+
+
+def test_the_families_answer_the_same_whatever_way_their_rows_come(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from evermatter.query_engine import packed
+
+    root = tmp_path / "vault"
+    _linked_vault(root, monkeypatch)
+    index = epistemic_graph.EpistemicGraphIndex(root)
+    rows, ordered, families = packed.rows, packed.ordered, []
+
+    def read(limit: int) -> dict[str, Any]:
+        answer = index.relation_review_batch(limit_pages=50, limit_per_page=limit)
+        assert answer["status"] == "available"
+        return answer
+
+    def as_sqlite(conn, sql, parameters, width, *, key):
+        """The reads as they were: the cursor's own rows, in the order that SQLite gives them."""
+        if " ORDER BY source_path" not in sql:
+            sql += " ORDER BY e.rowid" if "e.rowid" in sql else " ORDER BY path, node_key"
+        found = conn.execute(sql, tuple(parameters)).fetchall()
+        families.append(len(found))
+        assert all(len(row) == width for row in found)
+        assert ordered(conn, sql, parameters, width, key=key) == found
+        return found
+
+    def too_large(conn, sql, parameters, width, **options):
+        if any(text in sql for text in _FAMILY_QUERIES):
+            families.append(0)
+            error = sqlite3.DataError("string or blob too big")
+            error.sqlite_errorcode = sqlite3.SQLITE_TOOBIG
+            raise error
+        return rows(conn, sql, parameters, width, **options)
+
+    for limit in (50, 1):  # one item a page also cuts each family at its rank
+        whole = read(limit)
+        shown = {item["method"] for group in whole["groups"] for item in group["items"]}
+        assert limit == 1 or shown == {
+            "unit_relation_lift", "shared_open_question", "shared_resolution_target",
+            "wikilink", "frontmatter_sources", "shared_sources",
+        }
+        for name, way in (
+            ("ordered", as_sqlite),
+            ("rows", too_large),
+            ("rows", lambda *args, **options: rows(*args, **options)[::-1]),
+        ):
+            families.clear()
+            with monkeypatch.context() as other:
+                other.setattr(packed, name, way)
+                assert json.dumps(read(limit)) == json.dumps(whole)
+            assert way not in (as_sqlite, too_large) or len(families) >= 7

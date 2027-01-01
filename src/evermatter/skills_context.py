@@ -21,6 +21,7 @@ from . import (
     activation_conventions,
     capabilities,
     context_catalogue,
+    request_budget,
     source_taxonomy,
     vault_skills,
     vocabulary_resolution,
@@ -59,6 +60,12 @@ def _behind_note() -> str:
         "This list may be behind: a skill added, changed, moved or removed a moment ago may be missing or out of date "
         f"here. Open a skill with {read} to read its current text before following it."
     )
+
+
+def _cut_note() -> str:
+    """Why a listing that the deadline cut may miss items. It gives no count: one could name what a caller may not see."""
+    search = capabilities.active_call_text("search_memory", {"query": "<name>"})
+    return f"Time ran out while this list was read, so items may be missing here. Find one with {search}."
 
 
 def behind_block() -> dict[str, Any]:
@@ -290,6 +297,7 @@ def compile_listing(
     generation and are sent on every turn that has them, held catalogue or not.
     With `behind`, the caller cannot confirm that the stored rows show every committed skill write: the block lists
     what they hold in state `behind`, with a `note` saying so, and is never `unchanged`, so a caller holds none of it.
+    A listing that the request's deadline cut takes the same state.
     """
     conventions = activation_conventions.load_conventions(root).conventions
     max_chars = conventions.budget("skills_max_chars")
@@ -336,6 +344,9 @@ def compile_listing(
     # page is never held, because its verdict reads more than its own page.
     held = None if caller.restricted else egress.HeldUnits(_HELD, [c.signature for c in candidates])
     verdicts = egress.classify_units(root, [candidate.unit() for candidate in candidates], purpose=caller.purpose, held=held)
+    # An undecided unit reads as refused, so a pass that the deadline cut may miss items. The clock alone says so, never
+    # which units were refused: that would tell a restricted caller of a skill that it may not see.
+    cut = request_budget.cut_at_deadline("working_set.skills")
     admitted = [candidate for candidate, verdict in zip(candidates, verdicts, strict=True) if verdict == egress.UNIT_KEPT]
     block = _empty()
     block["omitted"] = unread
@@ -364,9 +375,9 @@ def compile_listing(
     # What this generation offers, held before an unchanged block empties its items: the served-context record keeps
     # it once per generation, and an unchanged response is the first to see a generation that a release left unrecorded.
     offered = [c.item["ref"] for c in (*listed, *named) if c.item["kind"] == vault_skills.KIND_SKILL]
-    if behind:
+    if behind or cut:
         block["state"] = BEHIND
-        block["note"] = _behind_note()
+        block["note"] = " ".join(note() for note, said in ((_behind_note, behind), (_cut_note, cut)) if said)
     if block["state"] == "ready" and known_generation == block["generation"]:
         # The caller holds exactly these items: repeat none of them, and keep the count they were chosen with.
         block.update(state="unchanged", items=[])

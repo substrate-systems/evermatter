@@ -112,8 +112,10 @@ class StoreAdapter:
         if grammar is not None and grammar.note_field is not None and grammar.note_field not in fields:
             fields.append(grammar.note_field)
         records = []
+        # One parse for many rows costs less than one for each.
         every = [{name: values[name] for name in fields if name in values}
-                 for values in (json.loads(item["values_json"]) for item in items)]
+                 for start in range(0, len(items), 512)
+                 for values in json.loads(f"[{','.join(item['values_json'] for item in items[start:start + 512])}]")]
         if self.project_values is not None:
             with call_spans.span("store.project_values"):
                 every = query_data.project_rows(self.project_values, every)

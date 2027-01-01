@@ -11,6 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+import yaml
 from linkify_it import LinkifyIt
 
 from evermatter import (
@@ -27,7 +28,7 @@ from evermatter import (
     working_set_index,
 )
 from evermatter.address_spans import address_spans, addresses
-from evermatter.governance import bridges
+from evermatter.governance import bridges, egress
 
 _ADDRESS_CASES = (
     "See http://a.example/path, then https://b.example.com/q?x=1&y=2#top.",
@@ -119,6 +120,153 @@ def test_markdown_link_iteration_is_finditer() -> None:
             expected = [(match.span(), match.groups()) for match in pattern.finditer(text)]
             found = [(match.span(), match.groups()) for match in vault.iter_markdown_links(pattern, text)]
             assert found == expected, (pattern.pattern, text)
+
+
+#: A title after a link destination: the definition that `egress._without_link_title` meets in one pass.
+_LINK_TITLE = re.compile(r"""\s+(?:"[^"]*"|'[^']*'|\([^()]*\))?\s*$""")
+
+
+def test_a_destination_without_its_title_is_what_the_pattern_leaves() -> None:
+    every_short_string = ("".join(chars) for length in range(7) for chars in itertools.product(" \"'()a", repeat=length))
+    rng = random.Random(11)
+    composed = ("".join(rng.choice(" \t\r\n\x0b\x1c\x85\xa0\u2003\u3000\"'()a/.") for _ in range(rng.randrange(20)))
+                for _ in range(60_000))
+    cut = 0
+    for text in itertools.chain(every_short_string, composed):
+        expected = _LINK_TITLE.sub("", text)
+        assert egress._without_link_title(text) == expected, repr(text)
+        cut += expected != text.rstrip()
+    assert cut > 500  # the texts do hold titles
+
+
+@pytest.mark.parametrize("inside", ["page" + " " * 3000 + "x", "page" + " " * 3000 + '"x'])
+def test_a_long_link_target_is_judged_in_linear_time(tmp_path: Path, inside: str) -> None:
+    (tmp_path / "Knowledge Base" / "Notes").mkdir(parents=True)
+    gate = egress._ArtifactReferenceGate(tmp_path, principal=None, purpose=None)
+    started = time.process_time()
+    gate._unanswered_destinations(f"See [the page]({inside}) for more.")
+    assert time.process_time() - started < 2
+
+
+class _CutLinks:
+    """The gate's search for cut links, over a vault with a few visible names."""
+
+    _cut_links = egress._ArtifactReferenceGate._cut_links
+    _is_visible_path = egress._ArtifactReferenceGate._is_visible_path
+    _unanswered_names = egress._ArtifactReferenceGate._unanswered_names
+    _operation_text = False
+
+    def _answered(self, page: str, _wikilink: bool) -> bool:
+        return page in ("Ax", "a/Ax", "b")
+
+    def _visible_path(self, path: str) -> bool:
+        return path in ("a/[[b", "a/Ax", "[[b/c")
+
+    def _longest_path(self) -> int:
+        return 12
+
+
+def _opened_and_not_closed(gate: _CutLinks, text: str) -> set[tuple[int, int]]:
+    """The links that `text` opens and does not close, each read by itself: the definition."""
+    found = set()
+    for match in egress._OPENED_LINK.finditer(text):
+        page, (start, end) = match[1], match.span()
+        line = text[end:].split("\n", 1)[0]
+        passage = re.split(r"[\n`]", text[:start])[-1] + re.split(r"[\n`]", text[start:])[0]
+        if not page.strip() or page.startswith("`") or gate._is_visible_path(passage.strip()):
+            continue
+        if line[:1] in ("|", "#") and line and gate._answered(page.strip(), True):
+            continue
+        if line[:1] == "]" and line[1:].strip() and not line[1:].startswith(egress._ELLIPSIS):
+            continue
+        if line[:1] == "[" and not page[-1].isspace() and not line.startswith("[["):
+            continue
+        if page[0].isspace() and vault._mask_code_spans(text)[start] != "[":
+            continue
+        rest = "" if line[:1] == "[" else line
+        found.add((start, start + len((match[0] + rest).rstrip())))
+    return found
+
+
+def _hidden_at_one_end(text: str) -> set[tuple[int, int]]:
+    """The links whose brackets the start of `text` or an ellipsis hides, read sign by sign: the definition."""
+    found: set[tuple[int, int]] = set()
+    at, opened, cut, half, depth = 0, 0, 0, None, 0
+    while at < len(text):
+        dots = next((mark for mark in egress._ELLIPSIS if text.startswith(mark, at)), None)
+        if dots is not None:
+            end = at + len(dots)
+            if half is not None and text[half + 1:at].strip() and text[end:end + 1] != "]":
+                found.add((half, at))
+            opened, cut, half, depth, at = end if opened is None else opened, end, None, 0, end
+            continue
+        double = text[at + 1:at + 2] == text[at]
+        if text[at] == "\n":
+            opened, cut, half, depth = None, None, None, 0
+        elif text[at] == "[":
+            if cut is not None and not text[cut:at].strip() and not double:
+                half = at
+            else:
+                depth += 1
+        elif text[at] == "]":
+            if half is not None and not depth and not double:
+                half = None
+            elif depth:
+                depth -= 1
+            elif opened is not None and double:
+                lead = text[opened:at]
+                if lead.strip():
+                    found.add((at - len(lead.lstrip()), at + 2))
+                opened, cut, half = None, None, None
+        at += 1
+    if half is not None and text[half + 1:].strip():
+        found.add((half, len(text)))
+    return found
+
+
+def test_cut_links_are_marked_as_if_each_were_read_by_itself() -> None:
+    gate, rng, several, hidden = _CutLinks(), random.Random(13), 0, 0
+    merged = egress._ArtifactReferenceGate._merged
+    parts = ("[[", "[[", "[[", "[", "]", "\n", "`", "...", "|", "#", " ", "\r", "a", "Ax", "a/", "b", "/c", "x.md", "!", "\u2028")
+    for _ in range(60_000):
+        text = "".join(rng.choice(parts) for _ in range(rng.randrange(14)))
+        opened, ends = _opened_and_not_closed(gate, text), _hidden_at_one_end(text)
+        assert merged(text, list(gate._cut_links(text, []))) == merged(text, [*opened, *ends]), repr(text)
+        several += len(opened) > 1
+        hidden += bool(ends)
+    assert several > 1_000 and hidden > 1_000
+
+
+@pytest.mark.parametrize("opened", ["[[a ", "[[a] ", "`[[a", "[[ ", "[a"])
+def test_many_cut_links_in_one_line_are_found_in_linear_time(opened: str) -> None:
+    text = "a/" + opened * (1_000_000 // len(opened)) + "z"
+    started = time.process_time()
+    list(_CutLinks()._cut_links(text, []))
+    assert time.process_time() - started < 4
+
+
+def test_hidden_file_names_are_found_as_if_each_were_searched_by_itself() -> None:
+    rng, found = random.Random(17), 0
+    parts = ("a", "b", ".", ".md", "a.md", "a.md.md", "b c.md", "a a", "(a", "é.md", "-", "%20", "/", " ", "(", "\n", "[[", "_")
+    for _ in range(20_000):
+        text = "".join(rng.choice(parts) for _ in range(rng.randrange(12)))
+        names = {"".join(rng.choice(parts[:14]) for _ in range(rng.randrange(1, 4))) for _ in range(4)}
+        expected = sorted(match.span() for name in names
+                          for match in re.finditer(rf"(?<![\w./%-]){re.escape(name)}(?![\w/%-])", text))
+        assert sorted(egress._name_spans(text, names)) == expected, (text, names)
+        found += len(expected)
+    assert found > 1_000
+
+
+@pytest.mark.parametrize("name", ["n{}.md", "n {}.md"])
+def test_many_hidden_file_names_are_found_in_linear_time(name: str) -> None:
+    names = [name.format(number) for number in range(40_000)]
+    text = " ".join(f"[[a/{name}" for name in names) + "\n" + " ".join(names)
+    started = time.process_time()
+    assert sum(1 for _ in egress._name_spans(text, set(names))) == len(names)
+    links = [(match.start(), match.end()) for match in re.finditer(r"\[\[a/n ?\d+\.md", text)]
+    assert sum(1 for _ in _CutLinks()._unanswered_names(text, links, [])) == len(names) == len(links)
+    assert time.process_time() - started < 8
 
 
 def test_replacing_found_links_is_sub() -> None:
@@ -262,6 +410,23 @@ def test_scan_cost_grows_with_the_page_not_its_square(
     assert large < 8 * small, f"{small:.6f}s at 4 KB, {large:.6f}s at 16 KB"
 
 
+def test_a_long_line_of_links_takes_its_context_once() -> None:
+    line = "[[a]] " * 200
+    found = vault._scan_wikilinks(line + "\n")
+    assert len(found) == 200 and {context for _lineno, context, _target in found} == {line.strip()[:240]}
+    # The same string, not 200 copies: a copy for each link costs the square of the line.
+    assert len({id(context) for _lineno, context, _target in found}) == 1
+
+
+def test_a_header_of_open_brackets_is_scanned_quickly() -> None:
+    header = "---\nabout: '[[It''s here]]'\nnote: " + "[[a " * 1_000 + "\n---\n"
+    small = "---\nabout: '[[It''s here]]'\nnote: plain\n---\n"
+    assert [target for _lineno, _context, target in vault._scan_wikilinks(small)] == ["It's here"]
+    # The Python scanner reads each open bracket's stack again and takes about twenty times as long.
+    slow = _cost(lambda text: list(yaml.scan(text, Loader=yaml.SafeLoader)), header[4:-5])
+    assert _cost(vault._scan_wikilinks, header) < slow / 3
+
+
 def _review_vault(root: Path, body: str) -> Path:
     pages = root / "Knowledge Base" / "Notes" / "Insights"
     pages.mkdir(parents=True)
@@ -295,3 +460,18 @@ def test_the_review_audit_counts_links_as_the_pattern_does(tmp_path: Path, monke
     found = findings()
     monkeypatch.setattr(vault, "iter_wikilinks", lambda pattern, text: pattern.finditer(text))
     assert found and found == findings()
+
+
+@pytest.mark.parametrize(
+    ("text", "masked"),
+    [
+        ("no code [[A]]\n", "no code [[A]]\n"),
+        ("слово `[[A]]` [[B]]\n", "слово         [[B]]\n"),
+        ("a\n```py\n[[A]]\r\n```\n[[B]]\n", "a\n     \n      \n   \n[[B]]\n"),
+        ("~~~\n[[A]]\n```\n[[B]]", "   \n     \n   \n     "),
+        ("``a`b`` `x\ny` [[C]]", "`   b`   x\ny` [[C]]"),
+    ],
+    ids=["no-code", "inline", "fence", "open-fence", "uneven-backticks"],
+)
+def test_code_becomes_spaces_at_the_same_offsets(text: str, masked: str) -> None:
+    assert vault._mask_code_spans(text) == masked

@@ -10,7 +10,6 @@ import stat
 import tempfile
 import threading
 import time
-import unicodedata
 from collections import OrderedDict
 from collections.abc import Iterator, Mapping
 from contextlib import ExitStack, contextmanager
@@ -22,7 +21,15 @@ from typing import BinaryIO
 
 import yaml
 
-from . import archive_members, originals, recall_request, reserved_paths, state_paths, vault
+from . import (
+    archive_members,
+    originals,
+    recall_request,
+    reserved_paths,
+    state_paths,
+    unicode_forms,
+    vault,
+)
 from .vault import (
     MISSING_CONTENT_HASH,
     FrontmatterError,
@@ -189,7 +196,7 @@ def commit_payload_sizes(stream: BinaryIO) -> tuple[int, ...]:
 def in_payload_tree(path: str) -> bool:
     """The version 1 custody layout reserves this ASiC-E child subtree."""
     # The reserved layout follows generic NFKC/separator spelling even when the full candidate is invalid.
-    spelling = unicodedata.normalize("NFKC", path).replace("\\", "/")
+    spelling = unicode_forms.normalize("NFKC", path).replace("\\", "/")
     return any(part.casefold().endswith(".asice.documents") for part in PurePosixPath(spelling).parts)
 
 
@@ -698,6 +705,14 @@ def _stored_unclaimed(root: Path, path: str, digest: str | None, content: bytes 
             memo["container-announced"] = (scope, count)
     stored_digest = known[path]
     return stored_digest is not None and (content is None or digest == stored_digest)
+
+
+def stored_unclaimed_pages(root: Path) -> frozenset[str]:
+    """Every stored page that makes no container claim, by the proof that `_stored_unclaimed` takes for one page."""
+    from .vault_store import read
+
+    with read.snapshot(root) as view:
+        return frozenset(rel for rel in view.pages_without_field("container_member") if not in_payload_tree(rel))
 
 
 def parent_for_path(root: Path, path: str, *, content: bytes | None = None, artifact_copy: reserved_paths.GenericFileCopy | None = None) -> tuple[str, str] | None:

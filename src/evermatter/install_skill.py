@@ -27,7 +27,7 @@ from pathlib import Path
 
 import yaml
 
-from . import package_skills, workflow_skills
+from . import bounded_yaml, package_skills, workflow_skills
 
 # The Evermatter skill ships inside the package, the same `_Schema/` that `init` lays into a
 # vault. Resolving from `__file__` works for an installed wheel too, not just a
@@ -346,7 +346,7 @@ def skill_name(skill_md: Path) -> str | None:
     if end is None:
         return None
     try:
-        data = yaml.safe_load("\n".join(lines[1:end]))
+        data = bounded_yaml.safe_load("\n".join(lines[1:end]))
     except yaml.YAMLError:
         return None
     name = data.get("name") if isinstance(data, dict) else None

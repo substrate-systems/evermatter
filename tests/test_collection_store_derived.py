@@ -33,7 +33,7 @@ from test_collection_store_import_exports import (
     at,
     samples,
 )
-from test_collection_store_importer import manifest_text
+from test_collection_store_importer import clock_passes_while_a_batch_waits, manifest_text
 from test_collection_store_importer import run as run_jobs
 from test_collection_store_s1_gate import _until
 from test_collection_store_service import (  # noqa: F401 - the service fixture
@@ -607,6 +607,83 @@ def test_a_legacy_negation_on_a_derived_collection_keeps_the_rows_that_lack_the_
         assert sorted(row["position"] for row in found["rows"]) == expected
 
 
+def test_a_legacy_order_on_a_derived_collection_leaves_out_empty_text(derived):
+    """Defect: the typed engine sorts empty text before every text, so an ordered filter on a derived collection
+    returned the rows with empty text, which the same filter on a stored collection leaves out."""
+    document = {"days": [{"day": "2026-11-01", "values": ["", "abc", 7, "abd"]}]}
+    writer, job = derived("legacy-order", {"samples/mixed.json": document},
+                          text=_mixed_manifest(location_key=False), mapping=MIXED_MAPPING)
+    finish(writer, job)
+
+    for op, value, expected in (("lt", "abd", [1]), ("lte", "abc", [1]), ("gt", "abc", [3]), ("gte", "", [1, 3]),
+                                ("missing", None, [0, 2])):
+        found = _legacy_read(writer, filters=[{"column": "text", "op": op, "value": value}], columns=["position"])
+        assert sorted(row["position"] for row in found["rows"]) == expected, op
+
+
+@pytest.mark.parametrize(("declared", "values", "bound", "below", "above"), [
+    ("{type: enum, enum: [1, 2, 3], filterable: true}", [1, 2, 3], 2, [0], [2]),
+    ("{type: number, filterable: true}", [1, 2, 3], 2, [0], [2]),
+])
+def test_a_legacy_order_on_numbers_never_meets_the_empty_text(derived, declared, values, bound, below, above):
+    """Defect: the rule for empty text reached an enum of numbers, and the typed engine refused the bound it added."""
+    text = _mixed_manifest(location_key=False).replace("numeric: {type: number, filterable: true}", f"numeric: {declared}")
+    writer, job = derived("legacy-numbers", {"samples/mixed.json": {"days": [{"day": "2026-11-01", "values": values}]}},
+                          text=text.replace("numeric: [sum, max]", "position: [sum, max]"), mapping=MIXED_MAPPING)
+    finish(writer, job)
+
+    for op, expected in (("lt", below), ("lte", [*below, 1]), ("gt", above), ("gte", [1, *above])):
+        found = _legacy_read(writer, filters=[{"column": "numeric", "op": op, "value": bound}], columns=["position"])
+        assert sorted(row["position"] for row in found["rows"]) == expected, op
+
+
+@pytest.mark.parametrize(("column", "value", "sent"), [
+    ("text", "b", {"op": "between", "value": {"lower": "", "include_lower": False, "upper": "b", "include_upper": False}}),
+    ("word", "b", {"op": "between", "value": {"lower": "", "include_lower": False, "upper": "b", "include_upper": False}}),
+    ("text", 7, {"op": "lt", "value": 7}),
+    ("level", 2, {"op": "lt", "value": 2}),
+    ("day", "2026-11-02", {"op": "lt", "value": "2026-11-02"}),
+    ("inner", "b", {"op": "lt", "value": "b"}),
+    ("nowhere", "b", {"op": "lt", "value": "b"}),
+])
+def test_only_a_text_bound_on_a_text_field_starts_after_empty_text(column, value, sent):
+    from evermatter.collection_store import derived_query
+    from evermatter.structured_collections import FieldSpec
+
+    text = FieldSpec(type="string")
+    fields = {"text": text, "day": FieldSpec(type="date"), "word": FieldSpec(type="enum", enum=("a", "b")),
+              "level": FieldSpec(type="enum", enum=(1, 2)), "inner": FieldSpec(type="object", properties={"text": text})}
+
+    assert derived_query._leaves({"column": column, "op": "lt", "value": value}, fields) == [{"field": column, **sent}]
+
+
+def test_a_legacy_order_on_text_stays_one_seekable_condition(derived):
+    """Defect: leaving out empty text took a second condition, so the planner lost the index interval and charged the
+    whole collection, and a caller's 33 text filters passed the limit of 64 conditions."""
+    from types import SimpleNamespace
+
+    from evermatter import structured_collections as collections
+    from evermatter.collection_store import derived_query
+
+    document = {"days": [{"day": "2026-11-01", "values": ["", *(f"m{number:02d}" for number in range(40))]}]}
+    writer, job = derived("legacy-interval", {"samples/mixed.json": document},
+                          text=_mixed_manifest(location_key=False), mapping=MIXED_MAPPING)
+    finish(writer, job)
+    shape = SimpleNamespace(schema=SimpleNamespace(fields={"text": collections.FieldSpec(type="string")}))
+
+    def charge(**arguments):
+        query = derived_query.typed_query(shape, None, arguments) | {"mode": "preview", "select": ["position"]}
+        with request_scope(owner_principal(surface="mcp")), preview_store(writer.root, writer.handle):
+            return commands.op_record_memory(writer.root, action="query", collection=DERIVED, query=query)["visit_charge"]
+
+    whole = charge()
+    for op, value in (("lt", "m02"), ("lte", "m01"), ("gt", "m37"), ("gte", "m38")):
+        assert charge(filters=[{"column": "text", "op": op, "value": value}]) < whole, op
+
+    many = [{"column": "text", "op": "lt", "value": f"m{number:02d}"} for number in range(1, 34)]
+    assert [row["position"] for row in _legacy_read(writer, filters=many, columns=["position"])["rows"]] == [1]
+
+
 def test_a_legacy_continuation_pages_a_derived_collection_to_its_last_row(derived):
     """Defect: a legacy query that names a continuation on a derived collection cannot resume, so a read of more
     rows than one page holds stops at the first page or repeats it. The pages must hold every row once."""
@@ -863,6 +940,22 @@ def test_a_rebuild_leaves_the_vault_commit_generation_where_it_was(derived):
             outcomes = [derived_rows.step(root, restarted) for _ in range(8)]
         assert "done" in outcomes
         assert writer_lease.read_commit_generation(root) == generation
+
+
+def test_a_derived_batch_that_waits_past_the_hour_does_not_commit(derived, monkeypatch):
+    """Its rows go to the derived file first, so that commit needs the deadline as the store's does."""
+    writer, job = derived("late")
+    run_jobs(writer, max_batches=1)
+    rows = derived_rows.path(writer.handle.path)
+    before = _rows_file(rows)
+    with monkeypatch.context() as patched:
+        clock_passes_while_a_batch_waits(patched)
+        run_jobs(writer)
+        paused = agent(writer, mode="status", continuation=job["continuation"])
+    assert _rows_file(rows) == before
+    assert (paused["state"], paused["reason"]) == ("partial", "time_cap")
+    assert agent(writer, mode="start", continuation=job["continuation"])["state"] == "running"
+    assert finish(writer, job)["state"] == "complete"
 
 
 @pytest.mark.parametrize("replay", [False, True], ids=["import", "rebuild"])

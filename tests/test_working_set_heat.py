@@ -942,6 +942,8 @@ def _write_kwargs(name: str) -> dict:
         # A save its own arguments refuse is refused before it reaches the writer path.
         "observe_memory": {"path": INSIGHT, "operation": "add", "category": "operating_constraint",
                            "content": "A claim."},
+        # Title and content are optional in the schema: an existing note can be the replacement instead.
+        "replace_memory": {"title": "A newer note", "content": "A claim."},
         "plan_memory": {"action": "add", "collection": "Planning", "item": {"title": "Ship it"}, "why": "queue it"},
         "record_memory": {"action": "append", "collection": "Fixture ledger", "item": {"title": "Entry"},
                           "why": "record an entry"},

@@ -21,7 +21,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from . import capture_sweep, domain_profiles, positions, standing_rules, table_calls
+from . import capture_sweep, domain_profiles, file_routes, positions, standing_rules, table_calls
 
 #: Every place where this edition may hold a file. The directory refuses a long list of files: scripts, programs,
 #: package-manager and build files, hooks, commands, agents, settings and more. A closed list of places refuses them
@@ -67,7 +67,7 @@ _ENVIRONMENT = re.compile(
 #: A credential to hold, pass on or fill in. A `continuity` token or a review token names a state, so it passes.
 # nosemgrep: ep-word-search, ep-lexical-intent -- closed set of credential carriers for the same lint.
 _CREDENTIAL = re.compile(
-    r"(?i:(?:\bbearer|\bupload\s+ticket|\bapi[ _-]?key|\b(?:access|refresh|auth)[ _-]token)\b)|\bsend\.(?:ticket|url)\b"
+    r"(?i:(?:\bbearer|\bupload\s+ticket|\bapi[ _-]?key|\b(?:access|refresh|auth)[ _-]token)\b)|\b(?:send|fetch)\.(?:ticket|url)\b"
     r"|\bTICKET\b|(?i:<(?:upload[ _-])?(?:token|ticket|secret|password)>)|\b(?:issued|authorization_session)_credential\b"
     r"|--authorization-session-fd\b|\bX-[\w-]*Authorization\b|\bAuthorization:|\"(?:headers|headersHelper|env)\"\s*:"
 )
@@ -105,8 +105,10 @@ handle, or when a server reply or a tool description names the upload block.
 
 ## Keep a file
 
-Never keep a payment card number, a card security code, a PIN, a password or a live key, by any route. Ask for a copy
-with it covered, and say why.
+A payment card number, a card security code, a PIN, a password, a login code or a live key stays out until the person asks to keep it.
+Then keep it, and say in your answer that every app signed in to this memory as its owner can read it.
+This plugin cannot take a kept file back. When the person wants a code hidden, keep a copy with it covered, or save the
+facts alone.
 
 Take the first route that fits the file.
 
@@ -131,10 +133,10 @@ does not have. Never encode a file as text to get round this.
 1. Say plainly that the file is not kept yet, and that this plugin cannot send it.
 2. Call `observe_transfer(action="import_handoff")`. In `routes`, take the `home_url` of the entry whose `kind` is
    `browser`. Skip the `cli` entry: it needs a program that this plugin does not ship.
-3. Give the person that link. It opens their signed-in Home page, where they choose "Add files" and pick the file. The
-   button can also read "Add".
+3. Give the person that link. It opens their
+   """ + file_routes.ON_HOME + """ the file.
 4. When they say that they added it, follow [importing](importing.md) from step 2 of its flow. Say that the file is
-   kept only when the filing reads `done`. The page keeps each file as a Source, also when it is proof.
+   """ + file_routes.WHEN_FILED + """. The page keeps each file as a Source, also when it is proof.
 
 If the call fails, say that the file is not kept, and that the person can add it on their Evermatter Home page.
 
@@ -173,13 +175,14 @@ session: tell the owner that this plugin cannot use them, and change nothing.
 _CLOUD_IMPORT = """## Cloud prerequisites
 
 Call `observe_transfer(action="import_handoff")` first. In `routes`, take the `home_url` of the entry whose `kind` is
-`browser`. It opens the person's signed-in Home page, where they choose "Add files", or "Add", and pick files, a folder,
+`browser`. It opens the person's
+""" + file_routes.ON_HOME + """ files, a folder,
 a ZIP or an export. Skip the `cli` entry: it needs a program that this plugin does not ship. `open_import` shows an
 import that is not finished yet: read its progress first and agree with the person whether to continue it.
 Run no command for an import, install nothing, and never upload a folder's files yourself.
 
 """
-#: The shared step fetches a file with a launcher, which this edition may not name, so it keeps the link alone.
+#: The shared step fetches a file with the packaged block, which this edition does not ship, so it keeps the link alone.
 _RECOVER = """## Recover a stored original
 
 1. Call `download_files(pages=["<title of the stored file or its page>"])`, up to eight pages.
@@ -190,8 +193,8 @@ _RECOVER = """## Recover a stored original
    folder.
 3. Otherwise give the person the reply's link. It opens while they are signed in: if it asks for sign-in, they sign
    in, and only if the download does not start do they open the link again. This plugin has no download step, also
-   when a reply names one. When a link fails, read `if_transfer_fails` in the reply before you report it. Evermatter
-   answered the call, so never report it as down.
+   when a reply names one. Never use or show the reply's `fetch` values. When a link fails, read `if_transfer_fails`
+   in the reply before you report it. Evermatter answered the call, so never report it as down.
 
 To look at an image, use `media.image` instead; it needs no download.
 """
@@ -371,6 +374,8 @@ _REWRITES: dict[str, tuple[tuple[str, str], ...]] = {
     ),
     "references/audit-checks.md": (
         (r"; `evermatter store-mode status` names them on the host\.", "."),
+        (r"point them to \"Keep a voice\": `evermatter enroll-speaker --name <name> --voice <voice id>` or the terminal Home\.",
+         "say that they do it on the machine that runs Evermatter."),
         (r"`EVERMATTER_OWNERSHIP_ROTATION_DAILY` sets it, and `0` turns it off", "a server setting"),
         (r"beyond `EVERMATTER_STALE_AGE_DAYS`, default 365\)", "beyond a server limit, 365 days by default)"),
         (r"at most `EVERMATTER_STALE_MAX_ACCESS`, default 1\)", "at most once by default)"),
@@ -398,6 +403,15 @@ _SINGLE_REWRITES = {
         (r"If `read_instructions` says this client's tool list", "If a server reply says this client's tool list"),
         (r"for proof; `upload_files` when you hold no file handle\.",
          "for proof. With no file handle, follow [the upload-block reference](../evermatter/references/upload-block.md)."),
+        (r"at a terminal \(`evermatter voice-prints on`\)\.", "on the machine that runs Evermatter."),
+        (r"Once it is on and this release stores prints \(the answer of that command says so\), a voice",
+         "Once it is on and this release stores prints, a voice"),
+        (r", with \"Keep a voice\": `evermatter enroll-speaker --name <name> --voice <voice id>` or the terminal Home, which "
+         r"renames it", " on that machine, which renames it"),
+        # Evermatter Cloud lists no tool that searches videos.
+        (r" Also when they ask, with no link, what a video, a channel .*? does not answer\.", ""),
+        (r", or asks what public videos say about a subject\.", "."),
+        (_section("What videos say about a subject"), ""),
     ),
     "evermatter-capture": (
         (r"For a goal you offer as a profile line, follow the timing in the profiles block before saving automatically\.",

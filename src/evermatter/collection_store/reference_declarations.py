@@ -133,7 +133,7 @@ def require_target_shape(target: collections.CollectionManifest, declaration: co
                    "mapped by key when there are several",
                    "example": "pick a collection that keeps one natural-key field, such as a code or an id, or add "
                               "key: {<target key field>: <field of this collection>, ...} for every key field"}
-    unmatched = [name for name in key if types[name] not in collections.REFERENCE_KEY_TYPES]
+    unmatched = _unmatched(target)
     if unmatched:
         raise collections.CollectionError(
             "UNSUPPORTED_REFERENCE_TARGET",
@@ -176,6 +176,29 @@ def require_target_shape(target: collections.CollectionManifest, declaration: co
             )
 
 
+def _unmatched(target: collections.CollectionManifest) -> list[str]:
+    """The natural-key fields of the target that no reference can match, because a reference matches text."""
+    schema = target.schema
+    return [name for name in schema.natural_key if schema.fields[name].type not in collections.REFERENCE_KEY_TYPES]
+
+
+def _open_place(name: str, kind: str) -> str:
+    """The text that stands for the caller's own field where a mapping needs one for the key field ``name``."""
+    return f"<your field for {name}, type {kind}>"
+
+
+def link_to(target: collections.CollectionManifest) -> dict[str, object] | None:
+    """The value for a field in a create's or a new field's ``references`` that links it to a row of the target.
+
+    None when no reference can match the target. The caller has read the target and all of its natural key.
+    """
+    key = target.schema.natural_key
+    if target.semantic_profile != "records" or target.derived or not key or _unmatched(target):
+        return None
+    places = {name: _open_place(name, target.schema.fields[name].type) for name in key}
+    return {"collection": target.collection_id, **({"key": places} if len(key) > 1 else {})}
+
+
 def _proposal(key: Sequence[str], types: dict[str, str], declaration: collections.ReferenceDeclaration,
               source: collections.CollectionSchema) -> str:
     """The key to consider for a reference that leaves key fields unmapped, as the end of its refusal.
@@ -211,7 +234,7 @@ def _proposal(key: Sequence[str], types: dict[str, str], declaration: collection
         # The declaring field still needs a place, so no guess may take the last one.
         filled = {name: kept(name) for name in key}
     proposed = {"collection": declaration.collection,
-                "key": {name: field or f"<your field for {name}, type {types[name]}>" for name, field in filled.items()}}
+                "key": {name: field or _open_place(name, types[name]) for name, field in filled.items()}}
     guessed = [name for name in key if filled[name] and not kept(name)]
     # The reference and its place come first. Agents that read the advice on fields first sent the title again, and
     # agents that were not told the place put the reference into another argument.

@@ -136,11 +136,12 @@ def _page_findings(root: Path, paths: Iterable[str], behind: set[str]) -> dict[s
             meta = {"class": INVALID_FRONTMATTER}
             detail = "YAML cannot read this skill's front matter"
             fix = "Correct the value YAML cannot read, such as a date that does not exist."
-            if page.frontmatter_limit_hit:
-                # The common reader bounds only YAML merges; the serving reader's size text does not apply here.
+            if page.frontmatter_limit is not None:
+                # The serving reader's size text does not apply here.
                 meta["reason"] = skill_serving.FRONTMATTER_LIMIT
-                detail = "The skill's front matter needs more YAML merges than the reader allows"
-                fix = "Simplify its aliases and merged values."
+                cause, change = page.frontmatter_limit
+                detail = f"{detail}: {cause}"
+                fix = f"{change[0].upper()}{change[1:]}."
             found[INVALID_FRONTMATTER].append(AuditFinding(
                 category=CATEGORY, severity="warn", path=path,
                 detail=f"{detail}, so it is no skill: no turn offers it and the client does not list it.",

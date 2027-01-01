@@ -52,8 +52,8 @@ def _figures(line: str) -> list[float]:
 
 def test_a_long_collection_is_named_with_the_thread_that_began_it(lines: Callable[[str], list[str]]) -> None:
     """Catches a pause of a background thread that no measured call sees."""
-    def slow(phase: str, _info: Any) -> None:
-        if phase == "start":
+    def slow(phase: str, info: Any) -> None:
+        if phase == "start" and info["generation"] == 2:  # a small collection of another thread is not the one meant
             _hold(0.6)
 
     gc.callbacks.append(slow)  # after the watcher's own, so the hold falls inside the collection

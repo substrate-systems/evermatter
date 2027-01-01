@@ -495,7 +495,7 @@ def test_a_refusal_of_a_typed_note_tool_names_its_fields_as_the_tool_spells_them
     _, call = _serve(tmp_path, monkeypatch)
     page = {"title": "Retry policy", "type": "procedure", "content": "## Observations\n\n- [step] Retry twice.\n"}
     assert "error" not in call("create_note", page)
-    wrong_type = {"title": "Retry policy v2", "type": "note", "content": page["content"]}
+    wrong_type = {"title": "Retry policy v2", "type": "memo-of-no-kind", "content": page["content"]}
 
     created = call("create_note", wrong_type)["error"]
     superseded = call("supersede_note", {**wrong_type, "note": "Retry policy", "why": "The policy changed."})["error"]

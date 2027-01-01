@@ -7,14 +7,16 @@ import json
 import sqlite3
 import time
 import uuid
+from bisect import insort
 from collections import Counter, OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import date
 from itertools import islice
+from operator import itemgetter
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from . import context_refs, date_precision, relation_registry
 from .vault_store import relationships
@@ -31,13 +33,15 @@ Edge = tuple[str, str]
 class StoredPlan:
     """One governed unit's relationship intent and any anchors needed by its ends."""
 
-    digest: str
+    digest: str | None
     change: relationships.Change | None = None
     writes: tuple[vault.PlannedWrite, ...] = ()
     guards: tuple[vault.PathGuard, ...] = ()
     target_paths: tuple[str, ...] = ()
     anchor_landings: tuple[AnchorLanding, ...] = ()
     moved_unit_refs: tuple[str, ...] = ()
+    #: Links that the call left out of its full list and that stay, each as its type and target.
+    kept: tuple[tuple[str, str], ...] = ()
 
     @property
     def relocated_units(self) -> dict[str, relationships.UnitIdentity]:
@@ -64,6 +68,7 @@ class RelationshipPage:
     next_after: tuple[str, str] | None = None
     #: The dates the source unit states, and `history` once its end has passed: each listed edge takes them.
     dates: Mapping[str, object] = field(default_factory=dict)
+    targets: Mapping[str, _ReadTarget] = field(default_factory=dict)
 
     def as_dict(self) -> dict:
         if self.total is None:
@@ -76,8 +81,7 @@ class RelationshipPage:
                 {
                     "id": edge.relationship.id,
                     "kind": edge.relationship.relation_type,
-                    "target_path": edge.target_path,
-                    "target_anchor": edge.target.anchor if edge.target is not None else None,
+                    **self.targets.get(edge.relationship.id, _ReadTarget.exact(edge)).as_dict(),
                     **self.dates,
                 }
                 for edge in self.edges
@@ -99,8 +103,10 @@ def relationship_page(
         raise ValueError("relationship page limit must be between 1 and 50")
     if not mode.store_mode_for_reads(root):
         return RelationshipPage()
+    # As in `page_links`: deciding what a restricted caller may see does not count against the limit.
+    restricted = egress.caller_restricted(root)
     with (
-        request_budget.bound_to(derivation.READ_WAIT_SECONDS) as budget,
+        (request_budget.window if restricted else request_budget.bound_to)(derivation.READ_WAIT_SECONDS) as budget,
         egress.release_decision_context(root),
         read.request_snapshot(root),
     ):
@@ -115,6 +121,7 @@ def relationship_page(
         check = request_budget.ReadCheckpoint(
             budget, bound_disclosure=outer_check is not None and outer_check.bound_disclosure,
         )
+        deciding = budget.paused if restricted else nullcontext
         with closing(conn), read.snapshot(root) as snapshot, request_budget.checking(check):
             conn.set_progress_handler(lambda: int(expired()), 1000)
             try:
@@ -133,16 +140,17 @@ def relationship_page(
                 if identity is None:
                     return RelationshipPage(total=0)
                 keep = egress.reader_view(root)
-                restricted = egress.caller_restricted(root)
                 replaced = source_corrections.silence(root)
 
                 def view() -> epistemic_graph.GraphView:
-                    return epistemic_graph.GraphView(root, conn, keep=keep, check=check, replaced=replaced)
+                    return epistemic_graph.GraphView(
+                        root, conn, keep=keep, check=check, replaced=source_corrections.READS_REPLACED_PAGES,
+                    )
 
                 with snapshot.prefetch([path]):
                     source_view = view()
                     source_view.admit([path])
-                    if restricted and path not in egress.full_release_among(root, [path]):
+                    if replaced.covers(path) or (restricted and path not in egress.full_release_among(root, [path])):
                         return RelationshipPage(total=0)
                     source = _current_parent(snapshot, source_view, path)
                     unit_at = None if source is None else source.structure.resolve_fragment(anchor).index
@@ -155,41 +163,52 @@ def relationship_page(
                     dates = date_precision.record(source.structure.units[unit_at], date.today())
 
                 found: list[relationships.BoundRelationship] = []
+                targets: dict[str, _ReadTarget] = {}
                 endpoints: OrderedDict[str, _RelationshipEndpoint | None] = OrderedDict()
                 total = 0
                 more = False
                 # Seek the next page first. Count the prefix separately so the visible total
                 # still includes rows before the cursor, even if policy changed since page one.
                 ranges = ((after, None), (None, after)) if after else ((None, None),)
-                for lower, upper in ranges:
-                    cursor = lower
+
+                def released():
+                    for lower, upper in ranges:
+                        cursor = lower
+                        while rows := tuple(relationships.outgoing_unit(
+                            conn, identity, after=cursor, through=upper, limit=read.KEYS_PER_QUERY,
+                        )):
+                            check()
+                            cursor = _relationship_key(rows[-1])
+                            batch, current_targets = _released_batch(
+                                root, view(), rows, replaced, restricted=restricted, follow_corrections=True,
+                            )
+                            for edge in batch:
+                                target = current_targets.get(edge.target_path) or _ReadTarget.exact(edge)
+                                yield edge, target, upper is None
+
+                with closing(released()) as links:
                     while True:
                         check()
-                        batch = tuple(relationships.outgoing_unit(
-                            conn, identity, after=cursor, through=upper, limit=read.KEYS_PER_QUERY,
-                        ))
+                        with deciding():
+                            batch = tuple(islice(links, read.KEYS_PER_QUERY))
                         if not batch:
                             break
-                        admitted_types = tuple(
-                            edge for edge in batch
+                        judged = {edge.relationship.id: (target, listed) for edge, target, listed in batch}
+                        for edge in _visible_relationships(root, snapshot, view, tuple(
+                            edge for edge, _, _ in batch
                             if registry.definition(edge.relationship.relation_type) is not None
-                        )
-                        visible = _visible_relationships(
-                            root, snapshot, view, admitted_types, restricted, endpoints,
-                        )
-                        for edge in visible:
+                        ), restricted, endpoints):
+                            target, listed = judged[edge.relationship.id]
                             total += 1
-                            if upper is None:
+                            if listed:
                                 if len(found) < limit:
                                     found.append(edge)
+                                    targets[edge.relationship.id] = target
                                 else:
                                     more = True
-                        if len(batch) < read.KEYS_PER_QUERY:
-                            break
-                        cursor = _relationship_key(batch[-1])
                 check()
                 next_after = _relationship_key(found[-1]) if more else None
-                return RelationshipPage(tuple(found), total, next_after, dates)
+                return RelationshipPage(tuple(found), total, next_after, dates, targets)
             except (TimeoutError, request_budget.ReadBudgetExhausted, _RelationshipReadUnavailable):
                 return RelationshipPage()
             except OpError as error:
@@ -210,6 +229,11 @@ class _RelationshipReadUnavailable(Exception):
 def _current_parent(
     snapshot: read.StoreSnapshot, view: epistemic_graph.GraphView, path: str,
 ) -> semantic_index.SelectedParent | None:
+    from .vault_store import read
+
+    # The store holds pages in Trash, where recall does not derive a parent row.
+    if not read.walk_member(path):
+        return None
     meta = snapshot.page_meta(path)
     if meta is None or not view.allowed(path):
         return None
@@ -220,10 +244,11 @@ def _current_parent(
     return parent
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class _RelationshipEndpoint:
     parent_ref: str | None
     anchors: frozenset[str]
+    parent: semantic_index.SelectedParent | None = None
 
     @classmethod
     def from_units(
@@ -269,6 +294,7 @@ def _visible_relationships(
     root: Path, snapshot: read.StoreSnapshot, new_view: Callable[[], epistemic_graph.GraphView],
     batch: tuple[relationships.BoundRelationship, ...], restricted: bool,
     endpoints: OrderedDict[str, _RelationshipEndpoint | None],
+    *, end: Literal["source", "target"] = "target",
 ) -> Iterator[relationships.BoundRelationship]:
     from . import request_budget
     from .governance import egress
@@ -276,11 +302,19 @@ def _visible_relationships(
 
     if not batch:
         return
-    paths = {edge.target_path for edge in batch}
-    unit_paths = {edge.target_path for edge in batch if edge.target is not None}
+    locators = [
+        (edge.source.parent_path, edge.source, edge.source.parent_ref)
+        if end == "source" else (
+            edge.target_path, edge.target,
+            edge.target.parent_ref if edge.target is not None else edge.relationship.target_page_ref,
+        )
+        for edge in batch
+    ]
+    paths = {path for path, _, _ in locators}
+    unit_paths = {path for path, unit, _ in locators if unit is not None}
     with snapshot.prefetch(paths):
         full = egress.full_release_among(root, unit_paths) if restricted else unit_paths
-        paths = full | {edge.target_path for edge in batch if edge.target is None}
+        paths = full | {path for path, unit, _ in locators if unit is None}
         missing = paths.difference(endpoints)
         if missing:
             view = new_view()
@@ -295,25 +329,19 @@ def _visible_relationships(
                 if owned[path]:
                     parent = _current_parent(snapshot, view, path)
                     if parent is not None:
-                        endpoints[path] = _RelationshipEndpoint.from_units(
+                        endpoint = _RelationshipEndpoint.from_units(
                             parent.metadata.get("parent_ref"), parent.structure.units,
                         )
+                        endpoint.parent = parent
+                        endpoints[path] = endpoint
                 elif view.allowed(path):
                     endpoints[path] = _external_endpoint(root, path)
-        for edge in batch:
+        for edge, (path, unit, reference) in zip(batch, locators, strict=True):
             request_budget.checkpoint()
-            target_path = edge.target_path
-            target = endpoints.get(target_path) if target_path in paths else None
-            if target is None:
+            endpoint = endpoints.get(path) if path in paths else None
+            if endpoint is None or (reference is not None and endpoint.parent_ref != reference):
                 continue
-            parent_ref = target.parent_ref
-            if edge.target is not None:
-                if (target_path not in full
-                        or (edge.target.parent_ref is not None and parent_ref != edge.target.parent_ref)
-                        or edge.target.anchor not in target.anchors):
-                    continue
-            elif (edge.relationship.target_page_ref is not None
-                  and parent_ref != edge.relationship.target_page_ref):
+            if unit is not None and (path not in full or unit.anchor not in endpoint.anchors):
                 continue
             yield edge
         # Keep one batch of adjacent endpoint identities under the same pinned caller view.
@@ -324,6 +352,438 @@ def _visible_relationships(
 
 def _relationship_key(edge: relationships.BoundRelationship) -> tuple[str, str]:
     return edge.relationship.relation_type, edge.relationship.id
+
+
+@dataclass(frozen=True, slots=True)
+class _ReadTarget:
+    path: str
+    anchor: str | None
+    linked_version: str | None = None
+
+    @classmethod
+    def exact(cls, edge: relationships.BoundRelationship) -> _ReadTarget:
+        return cls(edge.target_path, edge.target.anchor if edge.target is not None else None)
+
+    def as_dict(self) -> dict:
+        return {
+            "target_path": self.path,
+            "target_anchor": self.anchor,
+            **({"linked_version": self.linked_version} if self.linked_version is not None else {}),
+        }
+
+
+def _admit_corrections(
+    root: Path, batch: tuple[relationships.BoundRelationship, ...], replaced, *, restricted: bool,
+) -> tuple[tuple[relationships.BoundRelationship, ...], dict[str, _ReadTarget]]:
+    from . import recall_policy, record_governance, request_budget, source_corrections
+
+    historical = {edge.target_path for edge in batch if replaced.covers(edge.target_path)} if replaced else set()
+    if not historical:
+        return batch, {}
+    release = record_governance.full_release_filter(root)
+
+    def authorize(candidate: str) -> bool:
+        return release(candidate) and candidate in recall_policy.admitted_among(root, (candidate,))
+
+    current_targets = {}
+    for path in sorted(historical):
+        request_budget.checkpoint()
+        try:
+            current = source_corrections.resolve_current(root, path, authorize_path=authorize)
+        except source_corrections.SourceCorrectionUnchecked:
+            # To a restricted caller the notice would tell of a link whose successor may be withheld.
+            if not restricted:
+                raise _RelationshipReadUnavailable() from None
+            continue
+        except source_corrections.SourceCorrectionUnavailable:
+            continue
+        if current.selected_path != path and current.requested_ref is not None:
+            current_targets[path] = _ReadTarget(
+                current.selected_path, None, context_refs.emitted(current.requested_ref),
+            )
+    hidden = historical - current_targets.keys()
+    return tuple(edge for edge in batch if edge.target_path not in hidden), current_targets
+
+
+def _released_batch(
+    root: Path, view: epistemic_graph.GraphView, batch: tuple[relationships.BoundRelationship, ...], replaced, *,
+    restricted: bool, follow_corrections: bool,
+) -> tuple[tuple[relationships.BoundRelationship, ...], dict[str, _ReadTarget]]:
+    """The edges of `batch` that this caller may see at both ends, and the current page of each replaced target.
+
+    It asks nothing about the parser rows of either page: a page that is visible but stale at one end must not
+    make a link that is withheld at the other end report an unavailable total.
+    """
+    from .governance import egress
+
+    view.admit({path for edge in batch for path in (edge.source.parent_path, edge.target_path)})
+    if restricted:
+        full = egress.full_release_among(root, {edge.source.parent_path for edge in batch} | {
+            edge.target_path for edge in batch if edge.target is not None
+        })
+        batch = tuple(
+            edge for edge in batch
+            if edge.source.parent_path in full and (edge.target is None or edge.target_path in full)
+        )
+    batch = tuple(
+        edge for edge in batch if view.allowed(edge.source.parent_path) and view.allowed(edge.target_path)
+    )
+    return _admit_corrections(root, batch, replaced, restricted=restricted) if follow_corrections else (batch, {})
+
+
+PAGE_LINK_LIMIT = 10
+PAGE_LINKS_UNCHECKED = "This page may have stored links that could not be checked."
+STORED_CURSOR_PREFIX = "stored:"
+
+
+def stored_cursor(continuation: str | None) -> tuple[str, str] | None:
+    if continuation is None or not continuation.startswith(STORED_CURSOR_PREFIX):
+        return None
+    from .context_views import invalid_continuation
+
+    try:
+        key = json.loads(continuation[len(STORED_CURSOR_PREFIX):])
+        if not isinstance(key, list) or len(key) != 2 or not all(
+            isinstance(value, str) and value and not any(0xD800 <= ord(char) <= 0xDFFF for char in value)
+            for value in key
+        ):
+            raise ValueError
+    except (ValueError, RecursionError):
+        raise invalid_continuation() from None
+    return key[0], key[1]
+
+
+@dataclass(slots=True)
+class _PageDirection:
+    total: int | None = None
+    items: list[dict] = field(default_factory=list)
+    next_after: tuple[str, str] | None = None
+    linked_pages: set[str] = field(default_factory=set)
+
+    def as_dict(self, *, cursor: bool) -> dict:
+        if self.total is None:
+            return {"status": "unavailable"}
+        result = {"status": "available", "total": self.total}
+        if cursor and self.next_after is not None:
+            result["next_after"] = STORED_CURSOR_PREFIX + json.dumps(
+                self.next_after, separators=(",", ":"), ensure_ascii=False,
+            )
+        return {**result, "items": self.items}
+
+
+@dataclass(slots=True)
+class PageLinks:
+    outgoing: _PageDirection | None = None
+    incoming: _PageDirection | None = None
+
+    def fields(self, *, written: int | None = None, cursor: bool = False) -> dict:
+        directions = (
+            (self.outgoing, "outgoing", "start on this page", "from this page"),
+            (self.incoming, "incoming", "end here from other pages", "to this page"),
+        )
+        if not any(direction is not None and direction.total for direction, _, _, _ in directions):
+            if any(direction is not None and direction.total is None for direction, _, _, _ in directions):
+                return {"stored_links_unchecked": PAGE_LINKS_UNCHECKED}
+            return {}
+        clauses = []
+        for direction, name, described, unchecked in directions:
+            if direction is None or direction.total == 0:
+                continue
+            if direction.total is None:
+                clauses.append(f"stored links {unchecked} could not be checked")
+            elif direction.total == 1:
+                verb = "starts on this page" if name == "outgoing" else "from another page ends here"
+                clauses.append(f"one stored link {verb}")
+            else:
+                clauses.append(f"{direction.total} stored links {described}")
+        if written is not None:
+            clauses.append(
+                "one link is written in page text" if written == 1 else f"{written} links are written in page text"
+            )
+        outcome = " and ".join(clauses) if len(clauses) <= 2 else ", and ".join((", ".join(clauses[:-1]), clauses[-1]))
+        return {"stored_links": {
+            "outcome": outcome[0].upper() + outcome[1:] + ".",
+            **{name: direction.as_dict(cursor=cursor) for direction, name, _, _ in directions if direction is not None},
+        }}
+
+
+def _counted_paths(root, snapshot, paths, *, follow_corrections):
+    """The pages whose links `paths` count, and each page that could be the Source that one of them replaced."""
+    from . import (
+        find_corpus,
+        memory_refs,
+        note_types,
+        originals,
+        recall_policy,
+        source_corrections,
+        source_coverage,
+        vault,
+    )
+    from .governance import egress
+    from .vault_store import read
+
+    keep = egress.visible_page_filter(root)
+    basis = note_types.Basis(root)
+    replaced = source_corrections.silence(root)
+    result = set(paths)
+    markdown = tuple(path for path in paths if path.lower().endswith(".md"))
+    metas = snapshot.page_metas(markdown)
+    fields = {
+        path: json.loads(metas[path].frontmatter_json or "{}") if path in metas else {}
+        for path in markdown
+    }
+    bindings = {path: originals.bound_path(fields[path]) for path in markdown}
+    possible = {
+        companion
+        for path, original in bindings.items()
+        if original is None or original.lower().endswith(".md")
+        for companion in originals.companion_paths(original or path)
+    }
+    owned = read.owned_as_pages(root, possible)
+    present = snapshot.page_metas(possible)
+    candidates = recall_policy.admitted_among(root, {
+        path for path in possible if path in present or not owned[path]
+    })
+    if keep is not None:
+        candidates = egress.admitted(keep, candidates)
+
+    def lookup(path):
+        if keep is None or keep(path):
+            return find_corpus.CACHE.get(root / path, root)
+        return None
+
+    alike = set()
+
+    def replaced_source(reference):
+        # A withheld page with the same id neither answers nor counts. Of two that the caller sees, either could be it.
+        memory_id = memory_refs.parse_memory_ref(vault.split_wikilink_target(reference)[0])
+        owners = [] if memory_id is None else memory_refs.owners_read_only(root, memory_id)
+        seen = [path for path in owners if keep is None or keep(path)]
+        if len(seen) > 1:
+            alike.update(seen)
+        return seen[0] if len(seen) == 1 else None
+
+    for path, original in bindings.items():
+        if original:
+            if original.lower().endswith(".md"):
+                companion = originals.bound_companion(root, original, visible=candidates.__contains__)
+                if companion is not None and companion[0] == path:
+                    result.add(original)
+        elif companion := originals.bound_companion(root, path, visible=candidates.__contains__):
+            result.add(companion[0])
+        if (follow_corrections and replaced and fields[path].get("supersedes")
+                and basis.selects(fields[path].get("type"), note_types.captured_source)
+                and (page := lookup(path)) is not None):
+            waiting, walked = [page], set()
+            while waiting:
+                earlier = source_coverage._corrected_paths(waiting.pop(), lookup=lookup, find=replaced_source)
+                result.update(path for path in earlier if replaced.covers(path))
+                # Each page that could be the replaced one can have replaced a Source itself.
+                waiting.extend(page for path in sorted(alike - walked) if (page := lookup(path)) is not None)
+                walked |= alike
+    return result, alike
+
+
+def page_links(
+    root: Path, paths: Iterable[str], *,
+    outgoing: bool = True, incoming: bool = True, limit: int = PAGE_LINK_LIMIT,
+    after: tuple[str, str] | None = None, follow_corrections: bool = True,
+    linked_pages: bool = False, exclude_sources: Callable[[str], bool] | None = None,
+) -> PageLinks:
+    """Read both ends from the store snapshot, retaining only an exact visible total.
+
+    A restricted caller's reply must not depend on links that it may not see. Its lookup therefore has a time limit
+    of its own, whatever the call has spent, and deciding what the caller may see does not count against it.
+    """
+    from . import epistemic_graph, request_budget, reserved_paths, source_corrections
+    from .cli_ops import OpError
+    from .governance import egress
+    from .vault_store import derivation, mode, read
+
+    if not mode.store_mode_for_reads(root) or not (paths := tuple(dict.fromkeys(paths))):
+        return PageLinks()
+    unchecked = PageLinks(_PageDirection() if outgoing else None, _PageDirection() if incoming else None)
+    empty = PageLinks(_PageDirection(0) if outgoing else None, _PageDirection(0) if incoming else None)
+    restricted = egress.caller_restricted(root)
+    with (
+        (request_budget.window if restricted else request_budget.bound_to)(derivation.READ_WAIT_SECONDS) as budget,
+        egress.release_decision_context(root),
+        read.request_snapshot(root),
+    ):
+        conn = read.lend(root)
+        if conn is None:
+            return unchecked
+        outer = request_budget.current_checkpoint()
+        check = request_budget.ReadCheckpoint(
+            budget, bound_disclosure=outer is not None and outer.bound_disclosure,
+        )
+        deciding = budget.paused if restricted else nullcontext
+        with closing(conn), read.snapshot(root) as snapshot, request_budget.checking(check):
+            conn.set_progress_handler(lambda: int(check.remaining() <= 0), 1000)
+            try:
+                if conn.execute(
+                    "SELECT 1 FROM sqlite_schema WHERE name='store_relationships'",
+                ).fetchone() is None:
+                    return empty
+                with deciding():
+                    counted, alike = (_counted_paths(root, snapshot, paths, follow_corrections=follow_corrections)
+                                      if incoming else (set(paths), set()))
+                if not restricted and not relationships.touches(conn, counted | alike):
+                    return empty
+                read.require_current_parser(conn, exact=True)
+                replaced = source_corrections.silence(root)
+                keep = egress.reader_view(root)
+            except (TimeoutError, request_budget.ReadBudgetExhausted, _RelationshipReadUnavailable,
+                    OpError, reserved_paths.ReservedPathLeafError, sqlite3.Error, OSError, ValueError):
+                return unchecked
+
+            def view() -> epistemic_graph.GraphView:
+                return epistemic_graph.GraphView(
+                    root, conn, keep=keep, check=check, replaced=source_corrections.READS_REPLACED_PAGES,
+                )
+
+            def read_direction(is_outgoing):
+                if alike and not is_outgoing:
+                    return _PageDirection()
+                try:
+                    return _page_direction(
+                        root, conn, snapshot, view, paths, counted, replaced, restricted, check, deciding,
+                        outgoing=is_outgoing, limit=limit, after=None if is_outgoing else after,
+                        follow_corrections=follow_corrections, linked_pages=linked_pages,
+                        exclude_sources=exclude_sources,
+                    )
+                except (TimeoutError, request_budget.ReadBudgetExhausted, _RelationshipReadUnavailable,
+                        OpError, sqlite3.Error, OSError, ValueError):
+                    return _PageDirection()
+
+            return PageLinks(
+                read_direction(True) if outgoing else None,
+                read_direction(False) if incoming else None,
+            )
+
+
+def _page_direction(
+    root, conn, snapshot, new_view, paths, counted, replaced, restricted, check, deciding, *,
+    outgoing, limit, after, follow_corrections, linked_pages, exclude_sources,
+) -> _PageDirection:
+    from .vault_store import read
+
+    sources: OrderedDict[str, _RelationshipEndpoint | None] = OrderedDict()
+    targets: OrderedDict[str, _RelationshipEndpoint | None] = OrderedDict()
+    identities = {}
+    if outgoing:
+        view = new_view()
+        view.admit(paths)
+        view.prefetch(paths)
+        for path in paths:
+            if replaced.covers(path):
+                continue
+            parent = _current_parent(snapshot, view, path)
+            if parent is None:
+                continue
+            endpoint = _RelationshipEndpoint.from_units(parent.metadata.get("parent_ref"), parent.structure.units)
+            identities.update({
+                identity.id: identity for identity in relationships.identities_at(
+                    conn, {(path, anchor, endpoint.parent_ref) for anchor in endpoint.anchors},
+                ).values()
+            })
+
+    released = _released_relationships(
+        root, conn, new_view, set(paths), identities, counted, replaced, restricted, check,
+        outgoing=outgoing, follow_corrections=follow_corrections, exclude_sources=exclude_sources,
+    )
+    result = _PageDirection()
+    total = 0
+    # The rows come in the order of an index, not of the reply, so the first ones of the reply are kept while counting.
+    first: list[tuple[tuple[str, ...], dict]] = []
+    with closing(released):
+        while True:
+            check()
+            with deciding():
+                found = tuple(islice(released, read.KEYS_PER_QUERY))
+            if not found:
+                break
+            view = new_view()
+            view.admit({path for edge, _ in found for path in (edge.source.parent_path, edge.target_path)})
+            target_of = {edge.relationship.id: target for edge, target in found}
+            batch = tuple(
+                edge for edge in _visible_relationships(
+                    root, snapshot, lambda view=view: view, tuple(edge for edge, _ in found), False, sources, end="source",
+                )
+                if (source := sources[edge.source.parent_path]) is not None and source.parent is not None
+                and source.parent.relations.definition(edge.relationship.relation_type) is not None
+            )
+            for edge in _visible_relationships(root, snapshot, lambda view=view: view, batch, False, targets):
+                target = target_of[edge.relationship.id]
+                total += 1
+                if linked_pages:
+                    result.linked_pages.add(target.path if outgoing else edge.source.parent_path)
+                key = _relationship_key(edge)
+                if after is not None and key <= after:
+                    continue
+                place = (edge.source.id, *key) if outgoing else key
+                if len(first) > limit and place > first[-1][0]:
+                    continue
+                source = sources[edge.source.parent_path]
+                assert source is not None and source.parent is not None
+                structure = source.parent.structure
+                index = structure.resolve_fragment(edge.source.anchor).index
+                if index is None:
+                    # The address of this line still names a line that left the page.
+                    raise _RelationshipReadUnavailable()
+                insort(first, (place, {
+                    "id": edge.relationship.id,
+                    "kind": edge.relationship.relation_type,
+                    "source_path": edge.source.parent_path,
+                    "source_anchor": edge.source.anchor,
+                    **target.as_dict(),
+                    **date_precision.record(structure.units[index], date.today()),
+                }), key=itemgetter(0))
+                del first[limit + 1:]
+    check()
+    result.total = total
+    result.items = [item for _, item in first[:limit]]
+    if len(first) > limit:
+        last = result.items[-1]
+        result.next_after = last["kind"], last["id"]
+    return result
+
+
+def _released_relationships(
+    root, conn, new_view, page_paths, identities, counted, replaced, restricted, check, *,
+    outgoing, follow_corrections, exclude_sources,
+) -> Iterator[tuple[relationships.BoundRelationship, _ReadTarget]]:
+    """The links at one end of the pages that this caller may see, each with the target that a reply names."""
+    from .vault_store import read
+
+    def seek_outgoing():
+        cursor = None
+        while rows := tuple(relationships.outgoing_unit_batch(
+            conn, identities, after=cursor, limit=read.KEYS_PER_QUERY,
+        )):
+            yield from rows
+            cursor = (rows[-1].source.id, *_relationship_key(rows[-1]))
+
+    with closing(seek_outgoing() if outgoing else relationships.incoming_at(conn, counted)) as rows:
+        while batch := tuple(islice(rows, read.KEYS_PER_QUERY)):
+            check()
+            batch = tuple(
+                edge for edge in batch
+                if not replaced.covers(edge.source.parent_path)
+                and (outgoing or edge.source.parent_path not in page_paths)
+                and (exclude_sources is None or not exclude_sources(edge.source.parent_path))
+            )
+            batch, current_targets = _released_batch(
+                root, new_view(), batch, replaced, restricted=restricted,
+                follow_corrections=outgoing or follow_corrections,
+            )
+            for edge in batch:
+                target = current_targets.get(edge.target_path) or _ReadTarget.exact(edge)
+                if not outgoing and (target.path not in counted or (
+                    replaced.covers(edge.target_path) and follow_corrections and target.path not in page_paths
+                )):
+                    continue
+                yield edge, target
 
 
 @contextmanager
@@ -430,6 +890,7 @@ def plan_change(
     active: set[relationships.RelationshipKey] = set()
     expected: set[str] = set()
     retired: list[relationships.Retirement] = []
+    kept: list[tuple[str, str]] = []
     paths = {end.path for _, end in targets}
     with _preflight_relationships(root) as (snapshot, conn):
         if replacing and current_source is not None:
@@ -442,8 +903,12 @@ def plan_change(
                 active.update(edge.relationship.key for edge in batch)
                 expected.update(edge.relationship.id for edge in batch)
                 for edge in _write_visible_edges(root, snapshot, batch, visible):
-                    if (edge.relationship.relation_type not in preserved_types
-                            and edge.relationship.key not in wanted):
+                    if edge.relationship.key in wanted:
+                        continue
+                    if edge.relationship.relation_type in preserved_types:
+                        anchor = f"#{edge.target.anchor}" if edge.target is not None else ""
+                        kept.append((edge.relationship.relation_type, edge.target_path + anchor))
+                    else:
                         retired.append(relationships.Retirement(edge.relationship.id))
                         paths.add(edge.target_path)
                 if len(batch) < read.KEYS_PER_QUERY:
@@ -469,11 +934,13 @@ def plan_change(
         (source_id, frozenset(expected)) if replacing else None,
         supersession_check=supersession_check, expected_retirement=(source_id, wanted_keys, last_retired),
     )
-    return StoredPlan(digest, change if added or retired else None, writes, guards, tuple(sorted(paths)))
+    return StoredPlan(digest, change if added or retired else None, writes, guards, tuple(sorted(paths)),
+                      kept=tuple(kept))
 
 
 def plan_retire(root: Path, location: relationships.UnitLocator, *, reason: str | None) -> StoredPlan | None:
-    """Retire this unit's own relationships in the commit that removes it."""
+    """Retire all incident edges, binding the preview to the ones the writer can see."""
+    from . import request_budget, vault
     from .governance.principal import effective_principal
     from .vault_store import read
 
@@ -482,9 +949,19 @@ def plan_retire(root: Path, location: relationships.UnitLocator, *, reason: str 
         if identity is None:
             return None
         retired = relationships.active_incident_ids(view.connection, identity.id)
-    if not retired:
-        return None
-    digest = hashlib.sha256(json.dumps(retired, separators=(",", ":")).encode()).hexdigest()
+        if not retired:
+            return None
+        reviewed = retired
+        if (visible := vault.writer_link_visibility(root)) is not None:
+            ids = set(retired)
+            visible_ids = []
+            with closing(relationships.incident(view.connection, identity.parent_path)) as incident:
+                candidates = (edge for edge in incident if edge.relationship.id in ids)
+                while batch := tuple(islice(candidates, read.KEYS_PER_QUERY)):
+                    request_budget.checkpoint()
+                    visible_ids.extend(edge.relationship.id for edge in _write_visible_edges(root, view, batch, visible))
+            reviewed = tuple(sorted(visible_ids))
+    digest = hashlib.sha256(json.dumps(reviewed, separators=(",", ":")).encode()).hexdigest() if reviewed else None
     return StoredPlan(digest, relationships.Change(
         actor=effective_principal().audience_id,
         retired=tuple(relationships.Retirement(identity) for identity in retired),

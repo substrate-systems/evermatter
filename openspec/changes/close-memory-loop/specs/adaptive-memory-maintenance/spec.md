@@ -121,7 +121,7 @@ The dreamer SHALL provide deterministic, delta-driven or idle-scheduled consolid
 
 Eligible proposals SHALL enter the existing bounded review/activation carrier at an ordinary supported lifecycle boundary without requiring an explicit review request. Delivery SHALL respect current quiet/defer settings and existing budgets. Tool-only clients SHALL expose the same proposals with best-effort initiation. Acceptance SHALL establish next-session delivery and authorized agent disposition, not only queue creation.
 
-The background worker SHALL write only its own disposable sidecar. It SHALL NOT write the vault, take the writer lease or mutation guard, enqueue graph debt, mark freshness pending, build or repair an index, or load or run a model. It SHALL start a tick only when no foreground request is live and the graph owes no work. It SHALL prefer an idle, settled vault, and SHALL wait for one at most `MAX_DEFER_SECONDS` since the last tick. It SHALL yield to any request between pages, and SHALL take its changed pages from the freshness registry's delta or a diff against its persisted page signatures, never from a filesystem walk or a whole-vault snapshot. A caller SHALL receive at most one proposal per session start.
+The background worker SHALL write only its own disposable sidecar. It SHALL NOT write the vault, take the writer lease or mutation guard, enqueue graph debt, mark freshness pending, build or repair an index, or load or run a model. It SHALL start a tick only when no foreground request is live and the graph owes no work. It SHALL prefer an idle, settled vault, and SHALL wait for one at most `MAX_DEFER_SECONDS` since the last tick. It SHALL yield to any request between pages, and SHALL take its changed pages from the freshness registry's delta, or in store mode from the vault store's record of changes, or from a diff against its persisted page signatures, never from a filesystem walk or a whole-vault snapshot. A caller SHALL receive at most one proposal per session start.
 
 #### Scenario: An idle pass finds repeated disconnected knowledge
 
@@ -156,6 +156,7 @@ The background worker SHALL write only its own disposable sidecar. It SHALL NOT 
 
 - **WHEN** the service restarts with pages changed while it was down
 - **THEN** the worker finds them by diffing the live freshness map against its recorded signatures and enumerates no directory
+- **AND** in store mode it finds them in the store's changes since its checkpoint, or by diffing the store's page signatures against its recorded ones where that checkpoint no longer applies
 
 #### Scenario: An upkeep item arrives once at a caller's session start
 
@@ -176,8 +177,9 @@ The background worker SHALL write only its own disposable sidecar. It SHALL NOT 
 
 #### Scenario: A failing dreamer is visible
 
-- **WHEN** the worker fails repeatedly
-- **THEN** a session-start packet carries a status-only upkeep block naming when it began failing, and operator status reports it
+- **WHEN** the worker fails repeatedly, or it may run and for two hours neither processes a page nor finds that nothing is left
+- **THEN** a session-start packet carries a status-only upkeep block naming since when, and operator status reports it
+- **AND** a worker that is off, paused or on standby reports no standstill
 
 #### Scenario: Ambiguity is reported, never proposed over
 
