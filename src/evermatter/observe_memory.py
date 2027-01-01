@@ -811,9 +811,6 @@ def observe_memory(
             # `relations` replaces on update, so a call that omits it removes every relation the
             # unit had. A list the caller sent, even an empty one, is its stated intent.
             dropped_relations = tuple((item.kind, item.target) for item in base_unit.relations)
-            dropped_outcome = _dropped_relations_outcome(
-                dropped_relations, compact=selected_kind in semantic_kinds.compact_kinds()
-            )
         if store_edges:
             authored = (() if base_unit is None else
                         tuple((relation.kind, relation.target) for relation in base_unit.relations))
@@ -828,9 +825,19 @@ def observe_memory(
                 edge for edge in supplied if edge not in normalized_relations
             )
             dropped_relations = tuple(edge for edge in authored if edge not in normalized_relations)
-            dropped_outcome = (_dropped_relations_outcome(
+        if dropped_relations:
+            # The reply shows each target as this caller reads it in the page, and before the write:
+            # afterwards the page no longer holds the line.
+            shown = egress.page_lines_by_view(
+                vault_root, editable.rel_path, [target for _, target in dropped_relations],
+            )
+            dropped_relations = tuple(
+                (kind, target)
+                for (kind, _), target in zip(dropped_relations, shown, strict=True)
+            )
+            dropped_outcome = _dropped_relations_outcome(
                 dropped_relations, compact=selected_kind in semantic_kinds.compact_kinds(),
-            ) if dropped_relations else None)
+            )
         preserved_metadata = _preserved_metadata(base_unit)
         governed_passed = _governed_names(
             verdict=normalized_verdict,
