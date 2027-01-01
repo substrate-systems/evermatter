@@ -40,7 +40,7 @@ No other Cloud-specific path is designed. An enabled cell runs the same worker s
 - Calibration values come from the upstream code, not from this repository: YuNet's demo uses a score threshold of 0.9 and NMS threshold 0.3; SFace's `sface.py` uses a cosine same-identity threshold of 0.363.
 - Embedding width (128) and crop size (112 × 112) are expected from SFace; the artifact build records the graph's real input and output shapes, and the manifest carries them.
 
-Per-picture cost estimate, unverified until task 9.4 measures it: one detection pass at the working resolution (about 15 ms on the benchmark CPU when scaled to 640 px), plus about 5 ms per face. At 3,383 visual rows that is a few CPU-minutes; at 100,000 rows about an hour of one core, spread over the backfill.
+Per-picture cost estimate, unverified until task 9.4 measures it: one detection pass at the working resolution, plus one short pass per face. At the planned 100,000 visual rows that is expected to be about an hour of one core, spread over the backfill.
 
 Both artifacts join `media_models.json` as `face-detect` and `face-embed`, pinned by revision and digest, with licence sources and calibration values, and are acquired through the served-model lifecycle (`media_models.ensure_media_model`). No published YuNet export has dynamic input shapes, so the artifact build makes the 2023mar graph's height and width symbolic with unchanged weights, and ONNX Runtime runs it at each picture's size.
 
