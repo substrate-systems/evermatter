@@ -1599,7 +1599,7 @@ def route_with_proof(command, vault_root, arguments, *, write=False):
     return Routed(server, proof)
 
 
-def titled_arguments(command, vault_root, arguments, *, write=False):
+def titled_arguments(command, vault_root, arguments, *, write=False, loose=False):
     """`arguments` with a collection title replaced by the manifest path of the collection it names.
 
     A title is no path, UUID or reference, so `route` cannot tell whether the store owns the
@@ -1616,6 +1616,10 @@ def titled_arguments(command, vault_root, arguments, *, write=False):
     collection, and a call that may create its collection (``creates_from_row``) leave `arguments` as they are,
     and the facade answers. The store's answer that a title names no visible collection stands only while the
     collections are the ones it was looked up under (``proven_look_up``).
+
+    A read passes ``loose``: a title that nothing carries is then looked for by folder name and in another
+    spelling, or refused with the nearest titles (``collection_refs.loosely_named``). That look-up also runs
+    here for a vault with no store, because the facade cannot tell a read that answers a caller from a write's own.
     """
     from .. import automatic_collection, collection_refs
     from ..cli_ops import OpError
@@ -1636,7 +1640,12 @@ def titled_arguments(command, vault_root, arguments, *, write=False):
     root = Path(vault_root).resolve()
     served = _unbound_server(root)
     if served is None:
-        return arguments
+        if not loose:
+            return arguments
+        path = collection_refs.resolve_collection(root, selector, profile=profile)
+        if path == selector:
+            path = collection_refs.loosely_named(root, selector, profile=profile) or selector
+        return arguments if path == selector else {**arguments, "collection": path}
     server, proof = served
 
     def resolve(unserved=None, certain=False):
@@ -1697,6 +1706,15 @@ def titled_arguments(command, vault_root, arguments, *, write=False):
             return look_up()
 
         path = resolve(unserved=resolve_once_open, certain=certain)
+    if loose and path == selector:
+        def nearest():
+            return collection_refs.loosely_named(root, selector, profile=profile)
+
+        if server.runtime is not None and not capability.records_summary_disabled(root):
+            path = server.read_beside(nearest, initial=proof, progress=False, borrow=False,
+                                      title_preflight=title_preflight) or selector
+        else:
+            path = nearest() or selector
     return arguments if path == selector else {**arguments, "collection": path}
 
 
@@ -4031,7 +4049,7 @@ class StoreServer:
         from ..governance.principal import effective_principal
 
         root = self.root
-        selector, profile, command, arguments = title_preflight
+        _selector, profile, command, arguments = title_preflight
         paths = tuple(error.details["candidates"])
         who = effective_principal()
 
@@ -4054,7 +4072,7 @@ class StoreServer:
                 return False
             with access.bind_bounded_policy(root, access_state):
                 candidates = record_governance.require_current_title_candidates(
-                    root, paths, selector=selector, profile=profile,
+                    root, {path: error.titles[path] for path in paths}, profile=profile, fewest=error.fewest,
                 )
                 egress.postfilter_error(command, error, root, request_kwargs=arguments, released=paths)
             if tuple(error.details.get("candidates", ())) != paths:

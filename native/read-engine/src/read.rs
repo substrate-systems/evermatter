@@ -45,8 +45,6 @@ use crate::stored_links;
 use crate::units::{self, Units};
 use crate::yaml::{self, Mode, Y};
 
-mod missing;
-
 /// The shipped note-type pack. The frame names the digest of the pack the worker loaded, so an
 /// engine built from another pack refuses (`registry_skew`) rather than typing a page by a stale role.
 const NOTE_TYPES_PACK: &str =
@@ -234,8 +232,6 @@ pub(crate) struct Names {
     pub identity_keys: Vec<String>,
     /// `evermatter://memory/`.
     pub(crate) ref_prefix: String,
-    /// `cli_ops.remediation_for("NOT_FOUND")`, which names the tools of the surface that asked.
-    pub(crate) not_found: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -273,8 +269,6 @@ enum Name {
     Head(String),
     /// A title, or the bare file name of a page.
     Bare(Wanted),
-    /// A name that no path can have (`missing::no_path`).
-    Nowhere,
 }
 
 /// A read the engine may serve once its window opens.
@@ -570,7 +564,7 @@ pub fn admit(request: &Request, deadline: Instant) -> Result<Admitted, Reason> {
     let mut others = spellings(&page, &state);
     match &name {
         Name::Path(path) => others.truncate(others.iter().position(|other| other == path).unwrap_or(others.len())),
-        Name::Ref(_) | Name::Nowhere => others.clear(),
+        Name::Ref(_) => others.clear(),
         Name::Head(_) | Name::Bare(_) => {}
     }
     for spelling in others {
@@ -779,8 +773,9 @@ pub(crate) fn py_strip(text: &str) -> &str {
 /// Which rule of `page_names.resolve_page` (page_names.py:509) names the page: a canonical ref, a short id, a
 /// stored page's path with or without the managed root and the extension, else a title or a bare file name.
 fn name_of(page: &str, state: &State) -> Result<Name, Reason> {
-    if missing::no_path(page) {
-        return Ok(Name::Nowhere);
+    // No path can be at an empty name or at one that climbs with `..`, and Python words the refusal.
+    if page.is_empty() || page.split('/').any(|segment| segment == "..") {
+        return Err(Reason::NameUnresolved);
     }
     if py_strip(page) != page || page.chars().any(char::is_control) {
         return Err(Reason::NameUnresolved);
@@ -1754,14 +1749,9 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     if let Part::Unit(asked) = &admitted.part {
         units::direct(&reader, asked)?;
     }
-    let named_page = !matches!(admitted.part, Part::Unit(_) | Part::Junk | Part::History);
     let resolved = match &admitted.name {
-        Name::Nowhere if named_page => return missing::refusal(request, &reader, admitted, revision),
-        Name::Nowhere => return Err(Reason::NameUnresolved),
-        Name::Path(path) => match reader.found(path) {
-            Err(Reason::NameUnresolved) if named_page => return missing::refusal(request, &reader, admitted, revision),
-            found => Resolved::Page(found?),
-        },
+        // A name that no page has is Python's: it also reads a name in another spelling, and names the nearest titles.
+        Name::Path(path) => Resolved::Page(reader.found(path)?),
         Name::Ref(id) => {
             let (owners, named) = reader.owners(id)?;
             match (owners.len(), named) {
@@ -1776,10 +1766,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         Name::Bare(wanted) => {
             reader.unspelled(&admitted.page)?;
             let files = admitted.loose.as_ref().ok_or(Reason::NameUnresolved)?;
-            let path = match reader.named(&admitted.page, wanted, files) {
-                Err(Reason::NameUnresolved) if named_page => return missing::refusal(request, &reader, admitted, revision),
-                path => path?,
-            };
+            let path = reader.named(&admitted.page, wanted, files)?;
             if !served_path(&path, state) {
                 return Err(Reason::PageUnported);
             }
@@ -1815,8 +1802,8 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         }
     };
     if admitted.part == Part::Junk {
-        let refused = state.refusals.continuation.as_ref().ok_or(Reason::ArgsUnported)?;
-        return Ok(missing::refused(request, refused.reply(), revision));
+        let junk = state.refusals.continuation.as_ref().ok_or(Reason::ArgsUnported)?;
+        return Ok(refused(request, junk.reply(), revision));
     }
     let history = admitted.part == Part::History;
     let page = match resolved {
@@ -2316,6 +2303,20 @@ fn read_intents(path: &str, header_only: bool, include_history: bool) -> Vec<J> 
     ]
 }
 
+/// The reply that says why Python reads no page.
+fn refused(request: &Request, reply: J, revision: Option<i64>) -> Reply {
+    Reply {
+        id: Some(request.id.clone()),
+        status: Status::Served,
+        reason: None,
+        reply,
+        records: Vec::new(),
+        intents: Vec::new(),
+        revision,
+        timings: Timings::default(),
+    }
+}
+
 /// The refusal Python answers for a ref no page holds: `memory_refs.ReferenceError`
 /// (memory_refs.py:2070) as the public error renders it. The parity test reads the oracle's text,
 /// so a change on either side fails it.
@@ -2489,7 +2490,7 @@ pub(crate) mod tests {
             },
             "names": {
                 "device_names": ["con", "nul"], "identity_keys": ["exomem_id", "evermatter_id"],
-                "ref_prefix": "evermatter://memory/", "not_found": "Check the path.",
+                "ref_prefix": "evermatter://memory/",
             },
             "links": {"title_refused": ["#", "/"], "picture": "image", "budget": 200},
             "sources": {"corrections": "/none", "parts": ".parts", "frames": ".frames", "protected_prefix": "__raw__",

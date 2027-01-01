@@ -12393,8 +12393,10 @@ def _collection_store_thread(func):
                 entry = time.monotonic()
                 try:
                     with _before_dispatch(not (read_only or import_status)):
-                        kwargs = store_runtime.titled_arguments(command.name, injected[0], kwargs,
-                                                                write=not (read_only or import_status))
+                        kwargs = store_runtime.titled_arguments(
+                            command.name, injected[0], kwargs, write=not (read_only or import_status),
+                            # A check of a write takes the write's own names, and nothing looser.
+                            loose=read_only and kwargs.get("action") != "validate")
                 except Exception as error:
                     if not (read_only or import_status):
                         # This refusal leaves before `invoke` runs, so a refused write records itself here.

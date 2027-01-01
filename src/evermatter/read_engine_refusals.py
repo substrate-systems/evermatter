@@ -11,7 +11,6 @@ or the collection that it rests on.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from pathlib import Path
 from typing import Any
 
 from . import agent_refusal, cli_ops, collection_refs, query_data, record_formats, record_governance
@@ -61,10 +60,10 @@ def _worded(
     return _shown(cli_ops.OpError(error.code, error.reason), args)
 
 
-def records_refusals(root: Path, args: Mapping[str, Any]) -> dict[str, dict[str, str] | None]:
+def records_refusals(args: Mapping[str, Any]) -> dict[str, dict[str, str] | None]:
     """The refusals that a lookup of a title or a query can earn, by what is wrong with it (``Refusals`` in
     ``native/read-engine/src/records.rs``)."""
-    refusals = {"collection": _unknown_collection(root, args)}
+    refusals = {"collection": _unknown_collection(args)}
     if args.get("action") != "query":
         return refusals
     if any(args.get(name) for name in ("filters", "columns", "sort_by", "date_column", "aggregate")):
@@ -84,23 +83,18 @@ def records_refusals(root: Path, args: Mapping[str, Any]) -> dict[str, dict[str,
     return refusals
 
 
-def _unknown_collection(root: Path, args: Mapping[str, Any]) -> dict[str, str] | None:
-    """The refusal of a call whose ``collection`` is a title that no collection carries, or None where the title alone
-    does not settle it.
+def _unknown_collection(args: Mapping[str, Any]) -> dict[str, str] | None:
+    """The refusal of a title lookup in a ``collection`` title that no collection carries, or None for the worker.
 
-    In the root layout a query judges such a title as a path next (`structured_collections.resolve_collection`), and the
-    judgement of a path can leave a receipt, so the worker makes it.
+    A query by such a title is the worker's: it also reads the collection by its folder or by another spelling, and its
+    refusal names the collections with the nearest titles (`collection_refs.loosely_named`).
     """
     selector = args.get("collection")
-    if not collection_refs.names_a_title(selector) or not (raw := selector.strip()):
+    if args.get("action") != "find_title" or not collection_refs.names_a_title(selector) or not selector.strip():
         return None
-    if args.get("action") == "find_title":
-        from .collection_store import title_lookup
-        from .query_engine import route
+    from .collection_store import title_lookup
+    from .query_engine import route
 
-        absent = title_lookup.no_collection()
-        found = route.details(absent)
-        return _shown(cli_ops.OpError(absent.code, absent.message, found["repair"], details=found), args)
-    if collections._reference_key(root, raw) is not None:  # noqa: SLF001
-        return None
-    return _worded(collections._spelling_reference_error(raw), args)  # noqa: SLF001
+    absent = title_lookup.no_collection()
+    found = route.details(absent)
+    return _shown(cli_ops.OpError(absent.code, absent.message, found["repair"], details=found), args)

@@ -766,7 +766,6 @@ def read_frame_state(
 
     from . import (
         capabilities,
-        cli_ops,
         commands,
         deferred_index,
         extraction_parts,
@@ -849,7 +848,6 @@ def read_frame_state(
             "device_names": sorted(vault._RESERVED_DEVICE_NAMES),  # noqa: SLF001
             "identity_keys": list(memory_refs.IDENTITY_KEYS),
             "ref_prefix": memory_refs.REF_PREFIX,
-            "not_found": cli_ops.remediation_for("NOT_FOUND"),
         },
         "links": {
             "title_refused": sorted(vault._LINK_TITLE_REFUSED),  # noqa: SLF001
@@ -1109,7 +1107,7 @@ def records_frame_state(
         "file_titles": sorted(vault.title_key(manifest.title) for manifest in files
                               if manifest.semantic_profile == collection_profiles.RECORDS_PROFILE.name),
         "browse_hint": record_governance._BROWSE_HINT,  # noqa: SLF001
-        "refusals": read_engine_refusals.records_refusals(root, args) if flat else {},
+        "refusals": read_engine_refusals.records_refusals(args) if flat else {},
         "list": None if members is None else {"members": members, "unreflected": unreflected},
         "titles": {
             # As `title_lookup.lookup` chooses. The caller grants the engine the file.
