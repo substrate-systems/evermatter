@@ -43,7 +43,7 @@ A default reply SHALL hold the owed stance and profile entries whole when they f
 #### Scenario: A stance is no find
 
 - **WHEN** the packet holds leads and a stance, and the reply has room for stance lines but for nothing that the turn reached
-- **THEN** the reply is the refusal `RECALL_NEEDS_ROOM`
+- **THEN** the size doubles until the reply holds something that the turn reached, up to 20000
 
 ### Requirement: The first half of the stance outlives the profiles
 

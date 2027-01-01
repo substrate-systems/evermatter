@@ -1212,8 +1212,8 @@ def bind_vault(
             from . import working_set
 
             kwargs = {**kwargs, "max_chars": working_set.MAX_BUDGET_CHARS}
-            if asked.get("max_chars") is not None:
-                compiled = working_set.named_size(working_set.clamp_budget(asked["max_chars"]))
+            named = asked.get("max_chars")
+            compiled = working_set.named_size(None if named is None else working_set.clamp_budget(named))
         with (context, principal_module.request_scope(principal), principal_module.invocation_scope(),
               recall_delivery.held(recalls) as owed, compiled):
             if command is None:

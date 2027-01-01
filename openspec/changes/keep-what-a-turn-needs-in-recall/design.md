@@ -17,7 +17,7 @@ A cut that finds no answer within the size first drops the notices on earlier sa
 
 - A connector call that names no size now compiles its packet at 20,000, so more is selected and the compile can take longer. The comparison of old and new measures it.
 - The command and API doors have the same default and ceiling.
-- The prompt hook names its own size and is unchanged.
+- The prompt hook's code and its bounds are unchanged. It names its own size, and nobody cuts its packet: it shows its rules whole and each list whole or not at all. So the larger bounds on rules, rows and values hold only in a packet that the connector cuts afterwards. The service decides this, not the hook, because installed hooks are older copies. A bound that the vault sets itself holds in both. What the hook does show can differ: a shortened line says that it goes on, and a list's line follows the turn.
 - The agenda is a general list, so a compile at the ceiling does not size it. It takes its share of the size that the caller named, or of 6,000 where none was named, and of at most 8,000, as it does today. Both engines read that size.
 - The bound on the positions block stays at 3,000. One page can hold dozens of positions, and a larger block gives all of them to a turn that needs one.
 

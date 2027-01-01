@@ -427,9 +427,9 @@ def engine_recall(engine_client, root: Path, args: dict) -> read_engine_client.E
     (`command_surface`). The REST door and a full reply compile at the caller's own size."""
     chars = args.get("max_chars")
     compact = args.get("response_detail", "compact") == "compact" and effective_principal().surface != "rest"
-    if not compact or type(chars) is not int:
+    if not compact or not (chars is None or type(chars) is int):
         return engine_asked(engine_client, root, args)
-    with working_set.named_size(working_set.clamp_budget(chars)):
+    with working_set.named_size(None if chars is None else working_set.clamp_budget(chars)):
         return engine_asked(engine_client, root, {**args, "max_chars": working_set.MAX_BUDGET_CHARS})
 
 

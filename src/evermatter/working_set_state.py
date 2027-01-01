@@ -570,6 +570,8 @@ def named_rows(
 
     None where no row holds one, or the list cannot be read now. A state value names nothing.
     """
+    from . import working_set
+
     if _store_held_outside_a_bound_request(vault_root, path):
         return None
     manifest = _governing_manifest(vault_root, SimpleNamespace(path=path))
@@ -598,6 +600,9 @@ def named_rows(
         if len(found) > NAMED_ROWS:
             head = f"{head}, {NAMED_ROWS} of them shown"
         statement = f"{head}: " + " | ".join(f"({number}) {line}" for number, line in enumerate(lines, 1))
+    if not working_set.cut_later():
+        # Nobody cuts this packet afterwards, so the line keeps the length of every other state.
+        statement = bounded_statement(statement)
     return statement, str(found[0].get(date_column) or "") if date_column else ""
 
 

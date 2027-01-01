@@ -33,7 +33,8 @@ envelope of `ask_memory`/`find`, and SHALL run no model other than the retrieval
 ### Requirement: A Shortened Line Says That It Goes On
 A line of prose that a recall shortens SHALL end at its last whole sentence, else its
 last whole word, followed by a mark that it goes on. It SHALL NOT read as a finished
-statement. A list value SHALL be served whole up to 400 characters.
+statement. A list value SHALL be served whole up to 400 characters in a compact connector reply, and up to 80 in every
+other packet.
 
 #### Scenario: A qualification after the cut
 - **WHEN** a value holds a statement and, past the cut, a sentence that limits it
@@ -43,7 +44,7 @@ statement. A list value SHALL be served whole up to 400 characters.
 ### Requirement: A recall reply keeps what the turn needs
 A compact connector reply for a caller that names no `max_chars` SHALL cut what the turn can do without to 6000
 characters, and SHALL grow beyond that for rows, positions, standing lines, rules in force, what falls due, choices and
-the first three leads, up to 20000 bytes of UTF-8. A named `max_chars` SHALL bound the reply. Each reply SHALL name what
+the first three leads, up to 20000 characters. A named `max_chars` SHALL bound the reply. Each reply SHALL name what
 it left out.
 
 #### Scenario: Rows are longer than the list bound
@@ -54,10 +55,28 @@ it left out.
 - **WHEN** the caller names a `max_chars` that an answer fits
 - **THEN** the reply is no longer than that
 
+### Requirement: A packet that nobody cuts keeps the smaller bounds
+The shipped bounds of the rules in force and of the record rows, 8000 characters each, SHALL hold only in a compact
+connector reply, which is cut to its size after it is compiled. In every other packet the rules SHALL take at most 2400
+characters, the record rows at most 2000, and the named rows on a list's line at most 200. A bound that the vault's own
+file sets SHALL hold in every packet.
+
+#### Scenario: The prompt hook meets many long rules
+- **WHEN** a turn reaches more long rules than the prompt hook has room for
+- **THEN** the hook shows its recall with the rules that fit, and counts the rest
+
+#### Scenario: The prompt hook meets long values
+- **WHEN** a turn reaches a list whose rows hold long values
+- **THEN** the hook shows the rows that it showed before this change
+
+#### Scenario: The vault sets its own bound
+- **WHEN** the vault's conventions file sets `standing_rules_max_chars`
+- **THEN** that value holds in the connector's reply and in the hook's packet
+
 ### Requirement: A recall is never refused for lack of room
 A recall SHALL answer at every `max_chars`. Notices on earlier saves SHALL shorten, and then go, before the reply holds
-less of what memory found. Where the size asked holds no answer, the reply SHALL take the smallest larger size that holds
-one, up to 20000.
+less of what memory found. Where the size asked holds no answer, the size SHALL be doubled until an answer fits, up to
+20000.
 
 #### Scenario: A small size beside old save notices
 - **WHEN** a login with failed saves asks for a recall at 500 characters
@@ -73,7 +92,8 @@ named value of a row other than its state. Otherwise the line SHALL keep its tit
 
 #### Scenario: Which rows the line shows
 - **WHEN** a turn names values that rows of the list hold
-- **THEN** the line shows those rows whole, newest first and at most five, and says how many there are when more than one
+- **THEN** the line of a compact connector reply shows those rows, each up to 400 characters, newest first and at most
+  five, and says how many there are when more than one
 
 #### Scenario: The cut drops the map
 - **WHEN** a reply must be cut and drops the general lines of the map
@@ -136,3 +156,10 @@ SHALL count the rows that went, and `omitted` SHALL name it. Rules by which thes
 #### Scenario: A row to raise beside a selected profile
 - **WHEN** the agenda marks a row to raise, and the selected profile fits only without that row
 - **THEN** the marked row stays
+
+## REMOVED Requirements
+
+### Requirement: A recall without room for what it found is a refusal
+**Reason**: A person whose size was too small, or whose notices on earlier saves took it, got no memory at all.
+**Migration**: "A recall is never refused for lack of room" takes its place. A caller that read the refusal's retry now gets
+the answer itself, which can be longer than the size that it named.

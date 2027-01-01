@@ -131,7 +131,7 @@ The sentence that says which of a plan's items the agenda shows gets a third wor
 
 Where the day's rows stand without their dates (decision 12), the sentence says so: "The agenda shows only item titles of <names> for today or overdue, and counts for the rest." With some of the other rows back, " Items for today or overdue stand without dates and plan." follows the sentence that stands there. The first is short on purpose, because a longer one took the room of an owed line.
 
-An owed line is not something that the turn reached. A reply that holds the stance and nothing of what the recall found stays the refusal `RECALL_NEEDS_ROOM`.
+An owed line is not something that the turn reached. A reply that holds the stance and nothing of what the recall found is no answer, so the size doubles until one is (`keep-what-a-turn-needs-in-recall`).
 
 ### 5. The short wording
 

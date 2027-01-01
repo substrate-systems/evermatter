@@ -117,7 +117,7 @@ def _standing_rules(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
     return {
         # The rules' framing goes with a turn that they may bind.
         "about": standing_rules.ABOUT if str(args.get("turn") or "").strip() else None,
-        "room": max(0, _budget(root, "standing_rules_max_chars")),
+        "room": standing_rules._limit(root),  # noqa: SLF001
         "standing": _marked(root, standing_rules.TRAIT),
         "position": _marked(root, positions.TRAIT),
         "checked": session_units.REPLACEMENTS_CHECKED,

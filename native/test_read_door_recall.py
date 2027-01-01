@@ -70,9 +70,11 @@ def filled(service) -> None:
 
 
 def little_room(service) -> int:
-    """Room for a recall that the worker cuts and does not refuse, with some to spare: a later reply can be a little longer."""
+    """Room for a recall that the worker cuts and that fits its size, with some to spare: a later reply can be a little longer."""
     for room in range(1000, 6000, 500):
-        if "RECALL_NEEDS_ROOM" not in recall(service, f"What do I know about {PERSON}?", max_chars=room)().text:
+        found = result_of(recall(service, f"What do I know about {PERSON}?", max_chars=room)())["structuredContent"]
+        # A size too small for an answer grows, so the reply is then longer than asked.
+        if len(json.dumps(found, ensure_ascii=False, separators=(",", ":"))) <= room:
             response = recall(service, f"What do I know about {PERSON}?", max_chars=room + 250)()
             assert result_of(response)["structuredContent"].get("omitted"), response.text
             return room + 250

@@ -52,7 +52,7 @@ Unless the disposition is `off`, the `capture_policy` block SHALL carry one sent
 #### Scenario: A small reply does not fail for the sentence
 
 - **WHEN** a recall names a size that holds a reply without the key `durable` but not with it
-- **THEN** the reply comes without the key and is no `RECALL_NEEDS_ROOM`
+- **THEN** the reply comes without the key and is an answer
 - **AND** `omitted` names `capture_policy`, as it does for each shorter form
 
 #### Scenario: A day with plans keeps its dates
@@ -260,4 +260,4 @@ A default reply SHALL hold the owed stance and profile entries whole when they f
 #### Scenario: A stance is no find
 
 - **WHEN** the packet holds leads and a stance, and the reply has room for stance lines but for nothing that the turn reached
-- **THEN** the reply is the refusal `RECALL_NEEDS_ROOM`
+- **THEN** the size doubles until the reply holds something that the turn reached, up to 20000

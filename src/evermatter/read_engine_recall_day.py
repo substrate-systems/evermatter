@@ -165,8 +165,12 @@ def _records_links(root: Path) -> dict[str, Any] | None:
 
 
 @kept
-def _digest(root: Path) -> dict[str, Any] | None:
-    """What ``records_digest`` is made with: its limits and texts, its calls, and the vault's units."""
+def _digest(root: Path, _cut_later: bool) -> dict[str, Any] | None:
+    """What ``records_digest`` is made with: its limits and texts, its calls, and the vault's units.
+
+    Two limits differ with ``working_set.cut_later``, which no basis holds, so it is an argument and each value is kept
+    apart.
+    """
     from . import capabilities, measurement_units, record_currency, records_digest, records_rows
     from .collection_store import row_ages
     from .query_engine import governed_sql, ir, runtime, typed_rows
@@ -176,7 +180,7 @@ def _digest(root: Path) -> dict[str, Any] | None:
     return settings and {
         "limits": {
             "rows": settings.rows, "scan_rows": settings.scan_rows, "counted": records_rows.COUNT_CAP,
-            "fields": records_rows.MAX_FIELDS, "value_chars": records_rows.VALUE_CHARS,
+            "fields": records_rows.MAX_FIELDS, "value_chars": records_rows.value_chars(),
             "key_chars": records_rows.KEY_CHARS, "visits": runtime.PROFILES["records"]["max_row_visits"],
             "bytes": typed_rows.MAX_RESULT_BYTES - typed_rows._RESPONSE_RESERVE_BYTES,  # noqa: SLF001
         },
@@ -203,9 +207,9 @@ def _digest(root: Path) -> dict[str, Any] | None:
 
 
 def _records(root: Path, _args: Mapping[str, Any]) -> dict[str, Any]:
-    from . import records_digest
+    from . import records_digest, working_set
 
-    now, rules = records_digest.dt.datetime.now(dt.UTC), _digest(root)
+    now, rules = records_digest.dt.datetime.now(dt.UTC), _digest(root, working_set.cut_later())
     return {"now": int(now.timestamp()), "rules": rules and {**rules, "zone": _zone(root, now)}}
 
 

@@ -444,25 +444,41 @@ class LaneResult(NamedTuple):
     task_truncated: bool = False
 
 
-#: The size that the caller of a compact recall named, while its packet is compiled at the ceiling; None for none.
-_NAMED_SIZE: ContextVar[int | None] = ContextVar("evermatter_named_recall_size", default=None)
+class _CutLater(NamedTuple):
+    """A packet that is compiled at the ceiling and cut to its caller's size afterwards (`recall_fit.fit`)."""
+
+    #: The size that the caller named, or None for none.
+    named: int | None
+
+
+#: Set while a packet that is cut later is compiled. Every other packet reaches its reader as it is compiled.
+_CUT_LATER: ContextVar[_CutLater | None] = ContextVar("evermatter_recall_cut_later", default=None)
 
 
 @contextmanager
 def named_size(chars: int | None):
-    """Hold the size that the caller named while the packet is compiled for more."""
-    token = _NAMED_SIZE.set(chars)
+    """Compile a packet that is cut later to the size that its caller named, or None where it named none."""
+    token = _CUT_LATER.set(_CutLater(chars))
     try:
         yield
     finally:
-        _NAMED_SIZE.reset(token)
+        _CUT_LATER.reset(token)
+
+
+def cut_later() -> bool:
+    """Whether the packet that is compiled now is cut to its caller's size afterwards.
+
+    Only the connector's compact recall is. The REST door, the command line and a full reply get the packet as it is
+    compiled, and the prompt hook then shows a block whole or not at all, so their blocks keep the smaller bounds.
+    """
+    return _CUT_LATER.get() is not None
 
 
 def lists_size() -> int:
     """The size that the general lists of a packet compiled at the ceiling are made for: the caller's own where it named
     one, else the size that they give way at."""
-    named = _NAMED_SIZE.get()
-    return LISTS_BUDGET_CHARS if named is None else named
+    cut = _CUT_LATER.get()
+    return LISTS_BUDGET_CHARS if cut is None or cut.named is None else cut.named
 
 
 def clamp_budget(value: object, *, minimum: int = MIN_BUDGET_CHARS) -> int:

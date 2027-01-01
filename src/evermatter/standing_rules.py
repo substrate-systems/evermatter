@@ -104,9 +104,13 @@ def _block(state: str, reason: str | None = None, *, supersession: str = UNCHECK
 
 
 def _limit(root: Path) -> int:
-    configured = activation_conventions.load_conventions(root).conventions.budget("standing_rules_max_chars")
+    from . import working_set
+
+    chars = activation_conventions.load_conventions(root).conventions.block_chars(
+        "standing_rules_max_chars", cut_later=working_set.cut_later()
+    )
     # The shipped conventions file always sets the budget; the range's top only caps a broken install.
-    return max(0, configured if configured is not None else activation_conventions.BUDGET_BOUNDS["standing_rules_max_chars"][1])
+    return int(activation_conventions.BUDGET_BOUNDS["standing_rules_max_chars"][1]) if chars is None else chars
 
 
 def compile_block(

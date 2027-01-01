@@ -14,7 +14,7 @@
           },
           "max_chars": {
             "type": "integer",
-            "description": "500 to 8,000."
+            "description": "500 to 20,000."
           },
           "purpose": {
             "type": "string",

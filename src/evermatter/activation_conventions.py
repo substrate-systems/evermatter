@@ -108,6 +108,8 @@ _TOP_LEVEL_FIELDS = frozenset(
         "budgets",
     }
 )
+#: The characters that a block gets in a packet that nobody cuts afterwards (`Conventions.block_chars`).
+UNCUT_BOUNDS: Mapping[str, int] = {"standing_rules_max_chars": 2400, "records_max_chars": 2000}
 #: The response budgets and selection limits a vault may set, each with the range the server accepts. Each key
 #: names a limit the server implements; a vault chooses only the number, so this closed set is not vocabulary. A
 #: float range takes an integer or a float; an integer range takes an integer only.
@@ -181,6 +183,21 @@ class Conventions:
     owner_markers: tuple[str, ...] = ()
     #: Effective response budgets and selection limits as sorted `(name, value)` pairs (`BUDGET_BOUNDS` keys).
     budgets: tuple[tuple[str, int | float], ...] = ()
+    #: The names of the budgets that the vault's own file sets.
+    own_budgets: frozenset[str] = frozenset()
+
+    def block_chars(self, name: str, *, cut_later: bool) -> int | None:
+        """The characters that the block with the budget `name` may take in one packet.
+
+        The shipped bound of a block in `UNCUT_BOUNDS` is made for a packet that is cut to its reader's size
+        afterwards. Any other packet gets the smaller bound, unless the vault set its own, which holds in both.
+        """
+        chars = self.budget(name)
+        if chars is None:
+            return None
+        if not cut_later and name not in self.own_budgets:
+            chars = min(chars, UNCUT_BOUNDS.get(name, chars))
+        return max(0, int(chars))
 
     def budget(self, name: str) -> int | float | None:
         """The effective value of one budget or selection limit, or None when the shipped file lacks it."""
@@ -1081,7 +1098,8 @@ def _merge(shipped: Conventions, data: Any) -> ConventionsRegistry:
     cues, filler, provenance = _merge_referential(
         shipped, data.get("referential"), stopwords=stopwords, findings=findings
     )
-    budgets = _merge_budgets(dict(shipped.budgets), data.get("budgets"), findings)
+    own_budgets = _merge_budgets({}, data.get("budgets"), findings)
+    budgets = {**dict(shipped.budgets), **own_budgets}
 
     conventions = Conventions(
         anchors=anchors,
@@ -1095,6 +1113,7 @@ def _merge(shipped: Conventions, data: Any) -> ConventionsRegistry:
         referential_provenance=provenance,
         owner_markers=owner_markers,
         budgets=tuple(sorted(budgets.items())),
+        own_budgets=frozenset(own_budgets),
     )
     return _registry(conventions, source="vault", findings=findings)
 

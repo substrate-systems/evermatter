@@ -2,7 +2,8 @@
 
 - [x] The fit takes a second bound for what the turn needs.
 - [x] A connector call that names no size gets it; a named size is kept.
-- [x] Raise the shipped bounds of the three blocks of found things; default and ceiling 20,000.
+- [x] Raise the shipped bounds of the rules in force and the record rows; default and ceiling 20,000.
+- [x] A packet that nobody cuts afterwards keeps the earlier bounds, shown through the prompt hook.
 - [x] The read engine takes a null `max_chars` as no size named.
 - [x] A recall is not refused for lack of room.
 - [x] A stored setting of a thing, also in a record row, comes up when a recommendation depends on it; unrelated things stay out.
