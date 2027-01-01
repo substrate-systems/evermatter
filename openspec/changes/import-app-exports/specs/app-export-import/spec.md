@@ -178,12 +178,16 @@ The cell SHALL treat an export's text as untrusted content. Expansion and filing
 
 ### Requirement: A Repeated Chat Or Mail Shares One Source
 
-The text of an item that the cell derived from an app export SHALL take the Source that an earlier import made for the same bytes, in the same import or an earlier one. Filing SHALL then store no second Source, SHALL leave that Source unchanged, and SHALL remove the staged copy as it does for a filed text. An attachment of an item and any other text file SHALL NOT share the Source that an import made for another path, also when the bytes repeat, because the name can be all that tells them apart. For such a shared text, this rule replaces the rule of `adoption-studio` that a further import path is recorded on the Source.
+The text of an item that the cell derived from an app export SHALL take the Source that an earlier import made for the same bytes, in the same import or an earlier one. Filing SHALL then store no second Source, SHALL leave that Source unchanged, and SHALL remove the staged copy as it does for a filed text. For such a shared text, this rule replaces the rule of `adoption-studio` that a further import path is recorded on the Source.
 
 #### Scenario: Two exports hold the same conversation
 
 - **WHEN** an import files two exports that hold the same conversation with the same text
 - **THEN** one session Source holds it, and neither export is listed with a file left out
+
+### Requirement: Other text files with the same bytes keep a Source each
+
+An attachment of an item and any other text file SHALL NOT share the Source that an import made for another path, also when the bytes repeat, because the name can be all that tells them apart.
 
 #### Scenario: Notes from one template
 
