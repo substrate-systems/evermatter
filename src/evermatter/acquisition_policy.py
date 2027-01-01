@@ -532,13 +532,13 @@ def classify(error: artifacts.SafeFetchError, *, cap: int | None = None) -> Fail
             return Failure("failed", "the item is gone", _CHECK_OR_KEEP)
         if status in (429, 503) and "retry-after" in headers:
             seconds = retry_after_seconds(headers)
-            return Failure("failed", "the site is throttling requests", "call save_source again after the wait",
+            return Failure("failed", "the site is throttling requests", f"call save_source again after the wait; {_KEEP_ADDRESS}",
                            None if seconds is None else seconds * 1000)
         if status == 451:
             return Failure("refused", "the site blocks this address for legal reasons", f"{_SAVE_TEXT}, or give a different address")
         if status >= 500:
             seconds = retry_after_seconds(headers)
-            return Failure("failed", "the site had an error; try again later", "call save_source again after the wait",
+            return Failure("failed", "the site had an error; try again later", f"call save_source again after the wait; {_KEEP_ADDRESS}",
                            (seconds or 60) * 1000, diagnostics={"status": status})
         return Failure("unclassified", "the site answered with an unexpected status", "check the address, or try again later",
                        diagnostics={"status": status})
@@ -550,7 +550,7 @@ def classify(error: artifacts.SafeFetchError, *, cap: int | None = None) -> Fail
     if cause == "not_public":
         return Failure("refused", "the address is not a public one", "give the item's public web address")
     if cause == "redirects":
-        return Failure("failed", "the address redirects too many times", "give the final address of the item")
+        return Failure("failed", "the address redirects too many times", f"give the final address of the item; {_KEEP_ADDRESS}")
     if cause == "downgrade":
         return Failure("refused", "the link redirects to a plain http address", "give the item's https address")
     if cause == "timeout":

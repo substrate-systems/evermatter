@@ -62,7 +62,7 @@ def _migrate_file_mode_at_first_start(vault_root: Path) -> None:
     A Cloud cell serves the mode that it has. Only its cell-init changes that mode (``cell_store``), on a key inside
     an admitted upgrade hold, after cellctl has taken the restore point.
     """
-    from . import cloud_cell, vault_backup
+    from . import cloud_cell
     from .collection_store import capability
     from .vault_store import default_migration, mode
 
@@ -90,19 +90,12 @@ def _migrate_file_mode_at_first_start(vault_root: Path) -> None:
         )
         default_migration.migrate_by_default(vault_root, why="first start after file mode retired")
     except Exception as error:
-        code = getattr(error, "code", type(error).__name__)
-        remedy = (
-            " configure a backup target for this vault first."
-            if code == vault_backup.NOT_CONFIGURED
-            else ""
-        )
-        detail = getattr(error, "message", "") or getattr(error, "detail", "") or str(error)
-        refusal = code if detail in {"", code} else f"{code}: {detail}"
+        refusal = default_migration.journal_refusal(error).rstrip(".")
         raise RuntimeError(
             "this release no longer serves file mode, and the vault could not migrate: "
-            f"{refusal}.{remedy} The last release that serves file mode is "
+            f"{refusal}. The last release that serves file mode is "
             f"{LAST_FILE_MODE_RELEASE}."
-        ) from error
+        ) from None
 
 
 #: How long the projector refresh waits before it asks for a held vault again.
@@ -672,7 +665,7 @@ class LocalRuntimeActivation:
             from . import vault_backup
 
             vault_backup.stop(worker=self.vault_backup)
-        if self.media_discovery is not None:  # `_shutdown` ends its walks between two files
+        if self.media_discovery is not None:  # `_shutdown` ends it between two files
             self.media_discovery.join(timeout=MEDIA_DISCOVERY_JOIN_SECONDS)
             if self.media_discovery.is_alive():
                 producers_stopped = False
@@ -1671,8 +1664,8 @@ def _start_media_worker(
 ) -> Any | None:
     """Start the optional off-request media extraction worker, then look for the media that still owe work.
 
-    ``stop`` is the runtime's shutdown. It ends the start-up reconcile and the start-up scan's walks, each
-    between two files, and nothing else: the worker, once started, is returned on every path.
+    ``stop`` is the runtime's shutdown. It ends the look for media between two files, or two batches of pages,
+    and nothing else: the worker, once started, is returned on every path.
     ``discover_apart`` takes that look, which grows with the vault, for the caller to run on another thread.
     """
     from . import media_store
@@ -1771,12 +1764,13 @@ def _discover_media(
                     holder_kind="background",
                 )
 
-            media_processing.mark_processing_unavailable(
-                vault_root,
-                reason=unavailable_reason,
-                next_action=unavailable_action,
-                commit_guard=unavailable_commit_guard,
-            )
+            with foreground_priority.cancellable(stop):
+                media_processing.mark_processing_unavailable(
+                    vault_root,
+                    reason=unavailable_reason,
+                    next_action=unavailable_action,
+                    commit_guard=unavailable_commit_guard,
+                )
     except foreground_priority.BulkCancelled:
         # A shutdown ended the reconcile between two files; the next start finishes it. The worker
         # started above still belongs to the runtime, which stops it.

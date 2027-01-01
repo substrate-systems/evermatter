@@ -21,8 +21,9 @@ from . import private_state
 
 _STORE = "client-tool-lists"
 _TEMP_SUFFIX = ".tmp"
-# One serving process serves one surface: the fingerprint of the list it serves, set at each listing.
-_served: str | None = None
+# One serving process serves one surface: the fingerprint of each list it serves, set at each listing. Evermatter
+# Cloud serves OpenAI's apps a list of their own, so a client is compared with the list that it gets.
+_served: dict[str, str] = {}
 _app = None
 # Set while this module lists the tools itself: that listing reaches no client, so it records nothing.
 _probing: ContextVar[bool] = ContextVar("client_tool_lists_probing", default=False)
@@ -30,18 +31,18 @@ _probing: ContextVar[bool] = ContextVar("client_tool_lists_probing", default=Fal
 
 def serve(app) -> None:
     """Remember the app whose list this process serves, so the fingerprint can be read before any listing."""
-    global _app, _served
-    _app, _served = app, None
+    global _app
+    _app = app
+    _served.clear()
 
 
 def listed(vault_root: Path, wire_tools: list[dict]) -> None:
     """Note the list just served, and record it against the caller's verified client binding."""
-    global _served
-    from . import tool_surface
+    from . import capabilities, tool_surface
     from .command_surface import mcp_caller_identity
     from .governance import principal
 
-    _served = tool_surface.discovery_contract(wire_tools)["sha256"]
+    fingerprint = _served[capabilities.current_tool_list()] = tool_surface.discovery_contract(wire_tools)["sha256"]
     if _probing.get():
         return
     try:
@@ -55,7 +56,7 @@ def listed(vault_root: Path, wire_tools: list[dict]) -> None:
         "client_id": binding.client_id,
         # The client names itself; keep a name, never a payload.
         "client_name": (mcp_caller_identity()["client_name"] or "")[:80] or None,
-        "fingerprint": _served,
+        "fingerprint": fingerprint,
         "listed_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
     try:
@@ -65,9 +66,10 @@ def listed(vault_root: Path, wire_tools: list[dict]) -> None:
 
 
 def served() -> str | None:
-    """The fingerprint of the list this release serves, or None when it cannot be read here."""
-    global _served
-    if _served is None and _app is not None:
+    """The fingerprint of the list this release serves to this caller, or None when it cannot be read here."""
+    from . import capabilities
+
+    if capabilities.current_tool_list() not in _served and _app is not None:
         from anyio import from_thread
 
         token = _probing.set(True)
@@ -79,7 +81,7 @@ def served() -> str | None:
             return None
         finally:
             _probing.reset(token)
-    return _served
+    return _served.get(capabilities.current_tool_list())
 
 
 def status(vault_root: Path) -> dict:

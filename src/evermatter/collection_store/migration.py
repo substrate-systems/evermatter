@@ -966,18 +966,26 @@ def _restore(session, manager, fence_client, raw, changed=()):
             if schema.META_REPLICA_DIVERGENCE in meta or schema.META_VIEW_DIVERGED in meta:
                 raise CollectionStoreError(takeover.DIVERGED, "the store this migration superseded records "
                                            "unresolved divergence; run adopt-local, then migrate")
-            missing = None
-            if restoring is not None and _replica_digest(root) is None and _ready_publication(migrated)[1] is not None:
-                missing = _put_back_replica(session, token)
             lineage = {entry["instance_id"] for entry in json.loads(meta[schema.META_LINEAGE])}
+            wrong_head = recorded is not None and (recorded.instance_id not in lineage or not any(
+                _contains(conn, recorded.commit_seq, recorded.head_hash) for conn in (base, migrated)))
             (published,) = migrated.execute("SELECT value FROM store_meta WHERE key=?", (
                 schema.META_LAST_PUBLISHED_REPLICA_SHA256,)).fetchone() or (None,)
             unfinished, installed = _ready_publication(migrated)
             known = {published, installed, meta.get(schema.META_LAST_PUBLISHED_REPLICA_SHA256),
                      meta.get(schema.META_ADOPTED_FOREIGN_REPLICA)} - {None}
-            if (recorded is not None and (recorded.instance_id not in lineage or not any(
-                    _contains(conn, recorded.commit_seq, recorded.head_hash) for conn in (base, migrated)))
-                    or _replica_digest(root) not in known):
+            digest = _replica_digest(root)
+            missing = None
+            if not wrong_head and restoring is not None and digest is None and installed is not None:
+                missing = _put_back_replica(session, token)
+                digest = _replica_digest(root)
+            if wrong_head or digest not in known:
+                if not wrong_head and restoring is None:
+                    _, restore_digest = _ready_publication(base)
+                    if restore_digest is not None and digest in (None, restore_digest):
+                        raise CollectionStoreError(takeover.SYNC_PENDING,
+                                                   "the restored store's replica publication stopped; start the service "
+                                                   "once to finish it, then stop the service and migrate again")
                 # Prevents continuing past a head or replica that another host wrote, whose rows
                 # the restored store lacks; a false refusal costs a retry once the replica arrives.
                 raise CollectionStoreError(takeover.SYNC_PENDING, (
@@ -999,6 +1007,10 @@ def _restore(session, manager, fence_client, raw, changed=()):
             publication = admission.continue_past(session, runtime, token, preview, why=_RESTORE_WHY)[0]
         else:
             with session.writer(token) as writer:
+                if unfinished is not None and admission._publication_custody(session, token):
+                    replica.discard_abandoned_publication(
+                        root, writer.handle, unfinished, predecessor=meta.get(schema.META_LAST_PUBLISHED_REPLICA_SHA256),
+                        authority_check=admission._publication_authority(session, token), deadline=time.monotonic() + 30)
                 publication = admission._publish_current_epoch(session, writer, token)
         if publication.status != "published":
             raise CollectionStoreError("COLLECTION_STORE_FLUSH_PENDING",
@@ -1144,9 +1156,9 @@ def _discard_empty_staging(root):
             if _require_stageable(root) is None:
                 for directory in _staging_directories(root):
                     _discard(directory, empty_only=True)
-    except (OpError, CollectionStoreError, OSError, sqlite3.Error):
-        logger.warning("the default migration left its empty staging in place; the next run stages again",
-                       exc_info=True)
+    except (OpError, CollectionStoreError, OSError, sqlite3.Error) as error:
+        logger.warning("the default migration left its empty staging in place (%s). The next run stages again.",
+                       type(error).__name__)
 
 
 def _cutover(session, manager, fence_client, *, deadline, create_empty) -> dict:

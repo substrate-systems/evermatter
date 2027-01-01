@@ -82,6 +82,10 @@ STORE_LOST = "CELL_STORE_LOST"
 UNKNOWN = "unknown"
 #: The attempt's and the readiness block's count of collections that a successful move left in files.
 COLLECTIONS_IN_FILES = "collections_in_files"
+#: The readiness block's word for a cell that serves its pages and refuses its collections.
+COLLECTIONS_REFUSED = "refused"
+#: Per vault, why this serving process could not open the store of a file-mode cell's collections; absent when it did.
+_store_not_opened: dict[Path, str] = {}
 
 
 class RecordUnreadable(Exception):
@@ -469,7 +473,9 @@ def space_shortfall(vault_root: Path) -> str | None:
 def readiness_block(vault_root: Path | None) -> dict[str, str | int | None]:
     """The readiness answer's ``vault_store`` block, as cellctl's ``cell_readiness`` reads it: ``mode``, read
     from the store, and ``last_outcome``, cell-init's last code, null before any attempt. For the operator,
-    ``collections_in_files`` says how many collections the last move left in files; it is absent when none."""
+    ``collections_in_files`` says how many collections the last move left in files; it is absent when none.
+    ``collections`` is ``refused``, with its code, while a cell that serves its pages from files refuses its
+    collections; it is absent when they answer."""
     from .vault_store import mode
 
     if vault_root is None:
@@ -487,9 +493,26 @@ def readiness_block(vault_root: Path | None) -> dict[str, str | int | None]:
         left = record["attempts"][-1].get(COLLECTIONS_IN_FILES, 0)
         if left != 0:
             block[COLLECTIONS_IN_FILES] = left if isinstance(left, int) and left > 0 else UNKNOWN
+    if current == mode.FILE_MODE and (code := _collections_refused(vault_root)):
+        block |= {"collections": COLLECTIONS_REFUSED, "collections_code": code}
     if retry := _retry_after(record, vault_root):
         block["retry_after"] = retry
     return block
+
+
+def _collections_refused(vault_root: Path) -> str | None:
+    """Why a file-mode cell refuses its collections, read from the state itself, or None when they answer.
+
+    The last outcome stays the same after a later start finished the step, so it cannot say this.
+    """
+    from .collection_store import takeover
+    from .vault_store import default_migration
+
+    try:
+        unfinished = default_migration.collections_unfinished(vault_root)
+    except Exception as error:  # noqa: BLE001 - a store that cannot be read answers for no collection
+        return getattr(error, "code", None) or type(error).__name__
+    return takeover.SYNC_PENDING if unfinished else _store_not_opened.get(Path(vault_root))
 
 
 def _finish_interrupted(vault_root: Path, host_root: Path) -> None:
@@ -681,6 +704,8 @@ def open_collections_of_files(vault_root: Path, role: str, *, operator: bool = F
     """
     from . import cell_lease
 
+    if role == "serve":
+        _store_not_opened.pop(Path(vault_root), None)
     try:
         if cell_lease.holds_store(vault_root):
             cell_lease.embed(role, vault_root, operator=operator)
@@ -689,7 +714,9 @@ def open_collections_of_files(vault_root: Path, role: str, *, operator: bool = F
         if getattr(error, "code", None) in STORE_HELD and not _lease_outlasts_a_holder():
             _log_store_event(logging.WARNING, "cell_store_held", error)
             return
-        _log_store_event(logging.ERROR, "cell_store_not_opened", error)
+        code = _log_store_event(logging.ERROR, "cell_store_not_opened", error)
+        if role == "serve":
+            _store_not_opened[Path(vault_root)] = code
         cell_lease.withdraw()
 
 

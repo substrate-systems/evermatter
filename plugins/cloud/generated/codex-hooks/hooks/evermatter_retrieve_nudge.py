@@ -2776,8 +2776,8 @@ def _owed_session_profile(data: object, max_chars: int) -> str:
         if asked is None:
             return ""
         _log_session_profile(asked.outcome, asked.counts, asked.ready_ms, when="owed profile")
-        # The start has said already that there was none to read.
-        return asked.text if asked.domains else ""
+        # A start that ended without an answer showed no warning about the access file either.
+        return asked.text if asked.domains or asked.warned else ""
     except Exception:  # noqa: BLE001 - hook must never break prompt submission
         return ""
 
@@ -2993,7 +2993,7 @@ def _upkeep_lines(packet: dict) -> list[str]:
         why = str(item.get("why") or "").strip()
         item_id = " ".join(str(item.get("id") or "").split())
         text = (
-            f"{title} — {why}. Review with inspect_memory review.item_context, then act through the "
+            f"{title} — {why}. Review with read_review_item, then act through the "
             f"route it returns or decide_review_item dismiss|snooze{f' on review_item {item_id}' if item_id else ''}."
         )
         label = str(item.get("label") or "upkeep")
@@ -3126,7 +3126,7 @@ def _relevant_due_lines(packet: dict) -> list[str]:
     return [
         f"- relevant due: {candidate}. Judge semantic relevance; raise at most one due item "
         "per maintained client conversation, remembering any mention through continuation, "
-        "compaction and OAuth renewal. Read inspect_memory review.item_context(ref, expected_fingerprint). "
+        "compaction and OAuth renewal. Read read_review_item(review_item=ref). "
         "Use one applicable authored writer with its unit/parent guards to resolve, or one "
         "decide_review_item(review_item=id, decision=dismiss, why) for presentation disposition."
     ]
@@ -4422,9 +4422,7 @@ def _format_domain_profiles_block(block: object, *, count_gaps: bool = False) ->
         noun = "definition" if dropped == 1 else "definitions"
         left_out.append(
             f"- profile definitions: {dropped} category {noun} not shown. "
-            "Use inspect_memory with operation=schema.inspect. "
-            "In arguments, pass subject=categories and the page's registry_scope. "
-            "If the scope is unknown, leave the meaning unresolved."
+            "Leave the meaning unresolved where it matters."
         )
     omitted = block.get("omitted")
     for entry in omitted if isinstance(omitted, list) else ():
@@ -4494,10 +4492,9 @@ def _format_domain_registers_block(block: object) -> str:
     for entry in omitted if isinstance(omitted, list) else ():
         if isinstance(entry, dict) and entry.get("domain"):
             label = str(entry.get("label") or entry["domain"])
-            args = json.dumps({"subject": "vocabulary-topics", "context": {"domain": entry["domain"]}})
             if entry.get("stale") is True:
                 stale.append(_packet_line(f"register {entry['domain']}", "earlier keys are stale", ""))
-            route = f'not shown. Read it with inspect_memory(operation="schema.inspect", arguments={args})'
+            route = "not shown"
             left_out.append(_packet_line(f"register {label}", route, ""))
     # The service counts ready lines against this same cap. Optional notices cannot cut a
     # ready line that the continuity token will treat as delivered.
@@ -6608,6 +6605,8 @@ class _AskedProfile(NamedTuple):
     counts: dict
     domains: list[str]
     ready_ms: int | None
+    #: Whether the text holds the service's warning that the access file cannot be read.
+    warned: bool = False
 
 
 def _ask_session_profile(data: dict, started: float, budget: float, max_chars: int) -> _AskedProfile | None:
@@ -6627,7 +6626,7 @@ def _ask_session_profile(data: dict, started: float, budget: float, max_chars: i
         return None
     ended, status, reply, answered = fetched if fetched is not None else ("timeout", 0, None, 0.0)
     ready_ms = round((answered - started) * 1000) if ended == "answered" and status else None
-    text, outcome, counts, domains = "", ended, {}, []
+    text, outcome, counts, domains, warned = "", ended, {}, [], False
     if ended == "answered":
         outcome = "no_path" if status == 404 else "failed"
         if reply is not None:
@@ -6638,10 +6637,10 @@ def _ask_session_profile(data: dict, started: float, budget: float, max_chars: i
                 warning = " ".join(str(reply.get("access_warning") or "").split())
                 above = f"- access rules: {warning}\n" if warning else ""
                 text, outcome, counts, domains = _format_session_profile(reply, max_chars - _client_size(above))
-                text = above + text
+                text, warned = above + text, bool(warning)
             except Exception:  # noqa: BLE001 - a malformed reply prints nothing
                 pass
-    return _AskedProfile(text, outcome, counts, domains, ready_ms)
+    return _AskedProfile(text, outcome, counts, domains, ready_ms, warned)
 
 
 def _print_session_profile(data: dict, started: float, deliver: Callable[[str], bool] | None = None) -> None:
@@ -6661,7 +6660,7 @@ def _print_session_profile(data: dict, started: float, deliver: Callable[[str], 
         asked = _ask_session_profile(data, started, SESSION_START_BUDGET_SECONDS, HOOK_CONTEXT_MAX_CHARS)
         if asked is None:
             return
-        text, outcome, counts, domains, ready_ms = asked
+        text, outcome, counts, domains, ready_ms, _warned = asked
         if text and not (deliver(text) if deliver else _print_context("SessionStart", text)):
             text, outcome, counts = "", "failed", {**counts, "shown": 0}
         _record_printed_profiles(str(data.get("session_id") or data.get("sessionId") or ""), domains if text else [],
