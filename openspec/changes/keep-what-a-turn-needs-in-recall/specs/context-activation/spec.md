@@ -68,9 +68,28 @@ one, up to 20000.
 - **THEN** the reply holds what the turn found
 
 ### Requirement: A list shows a row only to a turn that names it
-A recall SHALL give a collection's line the row that states it only when the turn holds the collection's title or a short
-named value of that row, as whole words. Otherwise the line SHALL keep its title and reference and no row. A state that
-could not be read SHALL stay.
+A recall SHALL give a collection's line a row only when the turn holds, as whole words, the collection's title or a short
+named value of a row other than its state. Otherwise the line SHALL keep its title and reference and no row.
+
+#### Scenario: Which rows the line shows
+- **WHEN** a turn names values that rows of the list hold
+- **THEN** the line shows those rows whole, newest first and at most five, and says how many there are when more than one
+
+#### Scenario: Only the list is named
+- **WHEN** a turn holds the list's title and no value of a row
+- **THEN** the line keeps the newest row
+
+#### Scenario: A state that could not be read
+- **WHEN** the row of a line could not be read
+- **THEN** the line says so, whatever the turn names
+
+#### Scenario: An older row is named
+- **WHEN** a turn names a value that only older rows of a list hold
+- **THEN** the line shows those rows and not the newest row
+
+#### Scenario: More named rows than the line holds
+- **WHEN** more than five rows hold a value that the turn names
+- **THEN** the line shows the five newest of them and says how many there are
 
 #### Scenario: An ask about something else
 - **WHEN** a turn names neither a served collection nor anything in its row
@@ -91,3 +110,13 @@ that field. A row that no date field orders SHALL say that it is one row of the 
 #### Scenario: Rows without a date
 - **WHEN** the rows have no date to order them
 - **THEN** the line says that it is one row of the list
+
+### Requirement: A profile that the message selected is kept before the rows of the day
+Where a reply must be cut, a form of the agenda that keeps fewer rows SHALL be preferred when it holds the whole of each
+profile that the message itself selected and a fuller form does not, also where the caller named a size. A profile that
+only a working subject or a profile below it brought SHALL NOT take a row of the day. The agenda SHALL still count the
+rows that gave way.
+
+#### Scenario: A named size with a selected profile and rows of the day
+- **WHEN** a reply of a named size cannot hold both the rows of the day and the selected profile
+- **THEN** the reply holds the profile's lines and the counts of the day's rows
