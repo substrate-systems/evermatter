@@ -16,7 +16,7 @@ from test_govern_memory_tool import (
     _proposal_documents,
 )
 
-from evermatter import doctor, reserved_paths
+from evermatter import capabilities, doctor, reserved_paths
 from evermatter.governance import cloud_rules, policy, receipts, store
 from evermatter.governance.principal import owner_principal
 from evermatter.governance.tool import GovernanceError, op_govern_memory
@@ -211,6 +211,15 @@ def test_the_first_policy_of_a_cloud_cell_may_not_name_one_app(vault: Path, monk
     with sqlite3.connect(store.sidecar_path(vault)) as connection:
         tables = connection.execute("SELECT name FROM sqlite_master WHERE name='governance_proposals'").fetchall()
         assert not tables or connection.execute("SELECT COUNT(*) FROM governance_proposals").fetchone() == (0,)
+
+
+def test_the_short_list_sends_the_steps_that_it_cannot_take_to_another_app(monkeypatch) -> None:
+    # Failure caught: an app that can only pause a rule was told to propose a scope and to revoke a grant.
+    monkeypatch.setattr(capabilities, "current_tool_list", lambda: capabilities.OPENAI_LIST)
+
+    note = cloud_rules.withdrawal_note(["rules", "grants", "default_deny"], revocable=True)
+
+    assert "suspend the rule; in another app connected to this memory, revoke the grant; in another app" in note
 
 
 def test_a_cell_with_a_published_policy_refuses_and_withdraws_the_same_way(tmp_path, monkeypatch) -> None:

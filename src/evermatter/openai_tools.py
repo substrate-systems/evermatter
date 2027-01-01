@@ -509,8 +509,9 @@ _FILES_GUIDE = (
     "file's path. The file is saved when it arrives, and the block prints the server's answer: repeat its outcome to the "
     "person. For several files call upload_files with the filename, size_bytes and expected_sha256 of each and the lane "
     "source or evidence. Send each in the same way, then call save_source or save_evidence with the returned file "
-    "handles in files. A folder goes through the skill's import steps. If your client blocks the shell, answer only: "
-    "'I couldn't save the file because this client blocked the upload.' If the outcome is unknown, read check_progress "
+    "handles in files. A folder goes through the skill's import steps. If your client blocks the shell, say: 'I couldn't "
+    "save the file because this client blocked the upload.' Name no step, send neither the file nor its text in another way, "
+    "and add that the person can add it on their own Home page. If the outcome is unknown, read check_progress "
     "of upload before you answer. The ticket is a secret: never show it to the person. "
     f"Never send {_NEVER}, or a picture that shows one."
 )
