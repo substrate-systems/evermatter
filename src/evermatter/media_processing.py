@@ -2378,6 +2378,7 @@ def mark_processing_unavailable(
     preserve = _preserve_module()
     changed = 0
     for job in jobs:
+        foreground_priority.check_stopped()
         if job.id is None or job.media_type == media_jobs.OFFLOAD_MEDIA_TYPE:
             continue
         written: list[Path] = []
