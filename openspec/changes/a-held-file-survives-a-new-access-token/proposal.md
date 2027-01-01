@@ -34,4 +34,4 @@ The stored records get one more field, a digest. An earlier release ignores it a
 
 ## Order
 
-`return-upload-values-not-commands` also modifies the requirement "The upload handoff has an import lane", and `replace-agent-tool-surface` also modifies "MCP authorization admits an exact-byte upload handoff". Both changes name the login now. Whichever is archived last must carry the text of the other.
+Three other changes modify the same requirements. `return-upload-values-not-commands` and `rename-agent-surfaces-to-evermatter` both modify "The upload handoff has an import lane", and `replace-agent-tool-surface` modifies "MCP authorization admits an exact-byte upload handoff". All three name the login now. Of the changes that modify one requirement, the one that is archived last must carry the text of the others.
