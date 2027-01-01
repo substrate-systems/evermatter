@@ -102,9 +102,14 @@ An import of records SHALL refuse a marked page as its file, in a preview and in
 - **WHEN** an app asks for a preview of an import and names a marked page that holds a table
 - **THEN** the call is refused, and the refusal holds no cell of the table
 
+#### Scenario: The front matter of a kept table cannot be read
+
+- **WHEN** the named page holds the mark in front matter that is damaged, very long or in another encoding
+- **THEN** the call is refused as for any marked page
+
 ### Requirement: The mark stays with the text
 
-A correction of a marked page SHALL carry the mark to its successor and keep the new text whole, unless the call sends `keep_secret: false`. With that value the correction SHALL cut the known shapes, leave the mark out, and say that a short password or a login code is not cut, and that the earlier page keeps the whole text. A save with the option SHALL make a page of its own, also when the same text is stored already.
+A correction of a marked page SHALL carry the mark to its successor and keep the new text whole, unless the call sends `keep_secret: false`. With that value the correction SHALL cut the known shapes, leave the mark out, and say that a short password or a login code is not cut, and that the earlier page keeps the whole text. A file sent with that value SHALL be stored as it came, and the reply SHALL say that any password, code or card number is still in it. A save with the option SHALL make a page of its own, also when the same text is stored already.
 
 #### Scenario: A marked page is corrected
 
@@ -115,6 +120,11 @@ A correction of a marked page SHALL carry the mark to its successor and keep the
 
 - **WHEN** a correction sends `keep_secret: false`
 - **THEN** the new page has them cut and carries no mark, and the reply says what the server does not know and that the earlier page keeps the text
+
+#### Scenario: A file takes the place of the text
+
+- **WHEN** a correction of a marked page sends a file and `keep_secret: false`
+- **THEN** the reply says that the file is stored as it came with any card number in it, and does not say that anything was cut
 
 #### Scenario: The text is stored already
 

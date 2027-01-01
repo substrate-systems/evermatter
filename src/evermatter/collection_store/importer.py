@@ -65,6 +65,7 @@ from .. import (
     item_keys,
     mutation_lock,
     records,
+    runtime_resources,
     vault,
     writer_lease,
 )
@@ -905,12 +906,13 @@ def resolve_source(
         prove()
         from .. import memory_refs
 
+        with _open_source(root, source) as stream:
+            if kept_secrets.marked_bytes(relative, stream.read(runtime_resources.SEMANTIC_SOURCE_MAX_BYTES)):
+                kept_on_request.append(relative)
+                return False
         try:
             with _open_source(root, source) as stream:
                 header = vault.read_frontmatter_header(stream, 64 * 1024).decode("utf-8")
-            if kept_secrets.marked_text(relative, header):
-                kept_on_request.append(relative)
-                return False
             canonical_ref = memory_refs.ref_from_markdown(header)
         except (UnicodeDecodeError, vault.FrontmatterError):
             # A legacy or binary input stays importable; it cannot supply incarnation coverage.

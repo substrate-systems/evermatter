@@ -12151,8 +12151,8 @@ def op_capture_source(
     if keeping:
         if raw_protection and content:
             raise ValueError(
-                "INVALID_KEEP_SECRET: the page that this corrects keeps its text in a protected original of its own; "
-                "correct it with the file, or send options.keep_secret: false"
+                "INVALID_KEEP_SECRET: text that is kept on request lies on its page, and a protected original lies "
+                "beside it, so a page cannot have both; send options.keep_secret: false to keep the protected original"
             )
         # A search shows these fields, so the known shapes are cut from each of them also here.
         title = kept_secrets.cut_field(title, "title", source_redaction_warnings)
@@ -12299,7 +12299,7 @@ def op_capture_source(
         out["outcome"] = kept_secrets.kept_sentence(kept_text or capture_redaction.keep(""))
     elif was_kept:
         out[kept_secrets.FIELD] = False
-        out["outcome"] = kept_secrets.MARK_DROPPED
+        out["outcome"] = kept_secrets.MARK_DROPPED_FOR_A_FILE if files else kept_secrets.MARK_DROPPED
     if stores_original:
         link_warnings += source_redaction_warnings
     if link_warnings:

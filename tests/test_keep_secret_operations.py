@@ -7,6 +7,7 @@ operation of the two general tools gets the page in every argument that can name
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -21,7 +22,7 @@ from test_keep_secret_read import RICH, saved_path, with_note
 from test_keep_secret_save import CARD, SAVE, SHORT, call, correction_of
 from test_keep_secret_save import mcp as mcp
 
-from evermatter import commands
+from evermatter import client_artifacts, commands
 from evermatter.cli_ops import OpError
 from evermatter.governance import kept_secrets
 from evermatter.public_surface import DOORS, help_for, public_surface
@@ -46,9 +47,14 @@ def calls(rel_path: str) -> list[tuple[str, str, dict[str, Any]]]:
             # The help of an operation that both tools carry has a part for each of them.
             told = next((part for part in told.get("tools", ()) if part["tool"] == door), told)
             taken = told.get("arguments") or {}
-            named = {name: rel_path for name in ONE if name in taken} | {name: [rel_path] for name in MANY if name in taken}
-            if named:
+            # One name and a list of names exclude each other in one call, so each gets a call of its own.
+            for named in ({name: rel_path for name in ONE if name in taken},
+                          {name: [rel_path] for name in MANY if name in taken}):
+                if not named:
+                    continue
                 example = {**((told.get("example") or {}).get("arguments") or {})}
+                for other in {*ONE, *MANY} - set(named):
+                    example.pop(other, None)
                 if "new_path" in example:
                     example["new_path"] = rel_path.replace(".md", "-moved.md")
                 made.append((door, operation.name, {**example, **named}))
@@ -66,6 +72,7 @@ def copies(vault: Path) -> set[str]:
     return found
 
 
+@pytest.mark.timeout(300)
 @pytest.mark.parametrize("side, part", [("read", slice(None)), ("write", slice(0, None, 2)), ("write", slice(1, None, 2))])
 def test_no_operation_that_can_name_the_page_shows_or_copies_its_text(vault, mcp, side, part):
     rel_path = saved_path(vault, call(mcp, "save_source", {**SAVE, "content": RICH}))
@@ -132,6 +139,25 @@ def test_an_import_does_not_take_the_page_as_its_file(service, monkeypatch, mode
         assert SHORT not in str(refused.value.message) + json.dumps(refused.value.details, default=str)
 
 
+@pytest.mark.parametrize("spoil", [
+    pytest.param(lambda raw: raw.replace(b"tags: []", b"tags: [" + b"locker, " * 9000 + b"shed]"), id="very long"),
+    pytest.param(lambda raw: raw.replace(b"\n", b"\r"), id="line ends"),
+    pytest.param(lambda raw: raw.replace(b"Harbour locker", b"Harbour l\xf6cker", 1), id="encoding"),
+    pytest.param(lambda raw: raw.replace(b"tags: []", b"tags: ["), id="damaged"),
+])
+def test_an_import_refuses_the_page_when_its_front_matter_is_unusual(service, spoil):
+    # Failure caught: a header that the check could not read counted as an ordinary file, and its cells were shown.
+    path = written(service.root, TABLE, marked=True)
+    (service.root / path).write_bytes(spoil((service.root / path).read_bytes()))
+
+    with pytest.raises(OpError) as refused:
+        served_call(service.root, "record_memory", action="import", collection=CID,
+                    import_request={"mode": "preview", "source_ref": path, "format": "markdown-table",
+                                    "mapping": {"fields": {"title": "place"}}})
+
+    assert kept_secrets.NOT_IMPORTED in str(refused.value.message), refused.value
+
+
 def test_the_same_text_on_an_ordinary_page_is_previewed(service):
     # The control: only the mark keeps the import out.
     ordinary = written(service.root, TABLE, marked=False)
@@ -152,3 +178,22 @@ def test_a_file_cannot_correct_the_page(vault, mcp):
                                         "options": {"correction": correction_of(vault, first)}})
 
     assert "a file cannot keep one" in json.dumps(refused)
+
+
+def test_a_file_in_place_of_the_text_is_not_said_to_be_cut(vault, mcp, monkeypatch, tmp_path):
+    # Failure caught: the reply said that card numbers are cut, and the stored file and its page showed the whole number.
+    first = saved_path(vault, call(mcp, "save_source", SAVE))
+    kept = tmp_path / "locker.txt"
+    kept.write_text(TABLE, encoding="utf-8")
+    monkeypatch.setattr(client_artifacts, "stage_artifact", lambda *_args, **_kwargs: client_artifacts.StagedArtifact(
+        file_id="file-1", path=kept, filename="locker.txt", content_type="text/plain", size=kept.stat().st_size,
+        sha256=hashlib.sha256(kept.read_bytes()).hexdigest()))
+
+    reply = call(mcp, "save_source", {
+        "title": "Harbour locker", "source_kind": "note",
+        "files": [{"file_id": "file-1", "file_name": "locker.txt", "download_url": "https://files.invalid/1"}],
+        "options": {"keep_secret": False, "correction": correction_of(vault, first)}})
+
+    assert "stored as it came, with any password, code or card number in it" in json.dumps(reply)
+    assert "are cut" not in json.dumps(reply)
+    assert any(CARD in path.read_text(encoding="utf-8") for path in vault.rglob("*locker*.txt"))

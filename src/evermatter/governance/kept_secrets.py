@@ -108,6 +108,23 @@ def marked_text(rel_path: str | Path, markdown: str) -> bool:
     return marked(rel_path, vault.parse_frontmatter(vault.markdown_lf(markdown))[0])
 
 
+def marked_bytes(rel_path: str | Path, raw: bytes) -> bool:
+    """`marked`, from the first bytes of a file whose front matter may be long, damaged or in another encoding.
+
+    Bytes that hold the field in front matter that cannot be read count as marked: the text must not be shown while
+    nobody can tell.
+    """
+    if FIELD.encode() not in raw:
+        return False
+    from .. import vault
+
+    text = vault.markdown_lf(raw.decode("utf-8", errors="replace").lstrip("\ufeff"))
+    try:
+        return marked(rel_path, vault.parse_frontmatter(text, custody=True)[0])
+    except vault.FrontmatterError:
+        return text.startswith("---")
+
+
 def without_text(rel_path: str | Path, markdown: str) -> str:
     """A page's own Markdown for a reader that scans it raw: a marked page has its front matter alone."""
     if not marked_text(rel_path, markdown):
@@ -293,6 +310,11 @@ MARK_DROPPED = (
     "The new page is an ordinary page, so a search shows its text. Card numbers and long keys are cut from it; "
     "a short password or a login code is not, because nothing tells it apart from other text. The earlier page "
     "still keeps the whole text"
+)
+#: The same for a correction whose new original is a file: a file's bytes never change, so nothing is cut from it.
+MARK_DROPPED_FOR_A_FILE = (
+    "The file is stored as it came, with any password, code or card number in it, and a search shows the text that is "
+    "read from it. The earlier page still keeps its whole text"
 )
 MARK_DROPPED_NEXT = "To show the text of the earlier page, call read_page with options.follow_corrections: false."
 
