@@ -35,8 +35,13 @@ The account holder SHALL name the item, the recipients and the answers in a note
 
 #### Scenario: Two pages have the item's reference
 
-- **WHEN** the reference of the request opens two pages
-- **THEN** the plan refuses, names both and says that nothing ends this yet
+- **WHEN** the reference of the item, or of a page that goes with it, opens two pages
+- **THEN** the plan refuses and names both, and it names the step that ends this or says that there is none yet
+
+#### Scenario: The request stands on a page with other content
+
+- **WHEN** the request note, or an entry of its history, holds anything but the request and the answers
+- **THEN** the plan refuses and asks for a note of its own, and that page stays
 
 #### Scenario: A group gains a place
 
@@ -48,9 +53,23 @@ The account holder SHALL name the item, the recipients and the answers in a note
 - **WHEN** an approval names the account's address, and neither DMARC nor, for a domain without a policy, an aligned DKIM or SPF check passed
 - **THEN** it does not count, and the operator tells the address in the control database how to go on
 
+### Requirement: A list names everything that goes
+
+Each plan SHALL list each page, file, record, voice profile and kept copy of the account that the removal drops or takes words out of. It SHALL name in words what else goes: the request note, saved replies and served context, and state that is temporary or built again.
+
+#### Scenario: A recording loses copied words
+
+- **WHEN** the removal clears a transcript that another recording page copied from the item
+- **THEN** the list names that page
+
+#### Scenario: A temporary file appears between two plans
+
+- **WHEN** a job of the cell leaves a temporary file after the first approval
+- **THEN** the list does not change, and no second wait starts
+
 ### Requirement: An approval waits before the item goes
 
-Apply SHALL wait after an approval: 24 hours with a second factor that is at least seven days older than the request, and otherwise seven days. The wait SHALL cover everything that goes, except the request note, the saved replies and served context, and state that is built again. When a later plan removes anything that the approved list lacks, the wait SHALL run again from the approval of that plan. The account's address SHALL hear of each approval.
+Apply SHALL wait after an approval: 24 hours with a second factor that is at least seven days older than the request, and otherwise seven days. The wait SHALL cover each entry of the list of what goes. When a later plan removes anything that the approved list lacks, the wait SHALL run again from the approval of that plan. The account's address SHALL hear of each approval.
 
 #### Scenario: Somebody who holds the mailbox signs in too
 
@@ -74,7 +93,7 @@ Apply SHALL wait after an approval: 24 hours with a second factor that is at lea
 
 #### Scenario: The request note names another item
 
-- **WHEN** the item or the recipients in the note changed after the first approval
+- **WHEN** the item or the recipients in the note changed after the first approval, or another note carries the request
 - **THEN** a new case starts with its own wait
 
 ### Requirement: Only the account holder can read the words of the plan
@@ -167,12 +186,17 @@ The Job SHALL support one live note, Source or evidence file in either storage m
 
 ### Requirement: One definition decides what copied text is
 
-A searched phrase SHALL be a run of eight words of the item's text after normalisation, or of 24 characters where a script writes no spaces. In a text that mixes both, a word SHALL count as three such characters. An item that is shorter than a phrase SHALL be one phrase when it has at least four words, or twelve characters where a script writes no spaces. The plan and the last message SHALL say what this search does not find.
+A searched phrase SHALL be a run of eight words of the item's text after normalisation, or of 24 characters where a script writes no spaces. In a text that mixes both, a word SHALL count as three such characters. Each text of the item SHALL be searched for itself. A text that is shorter than a phrase SHALL be one phrase when it has at least four words, or twelve characters where a script writes no spaces. The plan and the last message SHALL say what this search does not find.
 
 #### Scenario: A page repeats the thought in other words
 
 - **WHEN** a page tells what the item says without eight of its words in a row
 - **THEN** the plan does not list the page, and it says that such places are not found
+
+#### Scenario: A recording with a short transcript
+
+- **WHEN** the item is a recording with a long page and a transcript of six words, and another page holds those six words
+- **THEN** the plan lists that page
 
 #### Scenario: A short note was copied
 
