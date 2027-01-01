@@ -140,7 +140,9 @@ def _page_raw(vault_root: Path, rel_path: str, expected_hash: str) -> str | None
         return None
     if vault_module.content_hash(raw) != expected_hash:
         return None
-    return raw
+    from .governance import kept_secrets
+
+    return kept_secrets.without_text(rel_path, raw)
 
 
 def _body_lines(vault_root: Path, page: _GraphPage) -> list[str] | None:

@@ -1177,10 +1177,17 @@ def ensure_canonical_h1(content: str, title: str) -> str:
 
 
 def authored_title(frontmatter: Any, body: str) -> str | None:
-    """The title that a page's own bytes give: frontmatter `title`, else the first H1, else None."""
+    """The title that a page's own bytes give: frontmatter `title`, else the first H1, else None.
+
+    A page that keeps its text on request never lends a line of it to its title, which every reader sees.
+    """
+    from .governance import kept_secrets
+
     title = frontmatter.get("title") if isinstance(frontmatter, Mapping) else None
     if title is not None and str(title).strip():
         return str(title).strip()
+    if kept_secrets.holds_mark(frontmatter):
+        return None
     h1 = _H1_PATTERN.search(body or "")
     if h1 and h1.group(1).strip():
         return h1.group(1).strip()
@@ -9750,6 +9757,13 @@ def frontmatter_line_break(text: str, match: re.Match[str]) -> str:
     return next((line_break for line_break in breaks if text.startswith(line_break, end)), "")
 
 
+def with_kept_mark(frontmatter: Any, front: str | None, text: str) -> Any:
+    """Parsed front matter with the mark of a text that stays hidden, where the parse did not see it."""
+    from .governance import kept_secrets
+
+    return kept_secrets.with_mark(frontmatter, front, text) if kept_secrets.FIELD in text else frontmatter
+
+
 def parse_frontmatter(
     text: str,
     *,
@@ -9779,7 +9793,7 @@ def parse_frontmatter(
         # These delimiters are the fixed frontmatter format, not a rule about prose meaning.
         if custody and opens_frontmatter_fence(text, custody=True):
             raise _unreadable_custody_frontmatter(text)
-        return {}, text, None
+        return with_kept_mark({}, None, text), text, None
     fm_text = m.group(1)
     body = m.group(2)
     # A CRLF page leaves the blank line after `---` at the head of the body,
@@ -9833,7 +9847,7 @@ def parse_frontmatter(
         if strict:
             raise FrontmatterError("INVALID_FRONTMATTER", "frontmatter root must be a mapping")
         fm = {}
-    return fm, body, fm_text
+    return with_kept_mark(fm, fm_text, text), body, fm_text
 
 
 def refused_header(text: str) -> str | None:
@@ -10445,11 +10459,14 @@ def inbound_rows(rel: str, text: str) -> tuple[str, list[tuple[int, str, str, st
     ``(line_number, context, raw_target, bucket_key)``, in scan order.
 
     The one rule of what the inbound-link index holds for a page: the file-mode build and patch and
-    the store's ``inbound_links`` rows all take it, so the two modes cannot drift.
+    the store's ``inbound_links`` rows all take it, so the two modes cannot drift. A page that keeps a
+    text on request counts with the links of its front matter alone: a context is a line of the text.
     """
+    from .governance import kept_secrets
+
     return PurePosixPath(rel).stem, [
         (lineno, context, raw, _inbound_bucket_key(raw))
-        for lineno, context, raw in _scan_wikilinks(text)
+        for lineno, context, raw in _scan_wikilinks(kept_secrets.without_text(rel, text))
     ]
 
 

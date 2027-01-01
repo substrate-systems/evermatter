@@ -22,6 +22,10 @@ guidance covers: keep one only when the person asks for it.
 The egress scrubber's high-entropy heuristic is left out on purpose: evidence
 often quotes hashes, serial numbers and identifiers, which that heuristic
 would mangle. It still runs on every reply that leaves the server.
+
+A save that the person asked to keep whole passes through `keep` instead: it
+names the same shapes and leaves them in, and only a sign-in token of
+Evermatter itself is still removed (`kept_secrets`).
 """
 
 from __future__ import annotations
@@ -125,9 +129,31 @@ def redact(text: str) -> Redaction:
     return Redaction(cleaned, removed)
 
 
+@dataclass(frozen=True)
+class Kept:
+    """A text kept whole on request, and what `redact` would have removed from it."""
+
+    text: str
+    cards: int
+    credentials: int
+    #: Evermatter's own sign-in tokens, removed from the text: one opens the memory itself.
+    bearers: int
+
+
+def keep(text: str) -> Kept:
+    """Return `text` with only Evermatter's own sign-in tokens removed, and count the shapes that stay in it."""
+    kept, bearers = scrubber.scrub_bearers(text, notice=CREDENTIAL_NOTICE)
+    masked, cards = _mask_cards(kept)
+    _cut, credentials = scrubber.scrub_labelled(masked, notice=CREDENTIAL_NOTICE)
+    return Kept(kept, cards, credentials, bearers)
+
+
 def warning(field: str, removed: tuple[str, ...]) -> str:
     """The plain sentence a capture result carries for one redacted field."""
     names = {"payment_card": "a card number", "credential": "a password or key"}
     what = " and ".join(names[kind] for kind in removed)
-    return (f"Removed {what} from the {field} before saving. Tell the person; "
-            "the kept text shows where it was.")
+    said = f"Removed {what} from the {field} before saving. Tell the person; the kept text shows where it was."
+    from . import kept_secrets
+
+    # An app of OpenAI's may not keep one, so it is not sent there.
+    return said if field != "text" or not kept_secrets.may_ask_to_keep() else f"{said} {kept_secrets.ROUTE}"

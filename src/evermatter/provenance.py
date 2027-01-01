@@ -59,13 +59,16 @@ def _canonical_value(value: object) -> list:
 
 def evidence_version(content: str, *, excluding: Collection[str] = ()) -> str:
     """Bind retained body and typed YAML metadata, excluding backlinks and the `excluding` keys."""
+    from .governance import kept_secrets
+
     try:
         frontmatter, body, _ = parse_frontmatter(content, strict=True)
         material = {
             key: value for key, value in frontmatter.items() if key != "ingested_into" and key not in excluding
         }
+        salt = kept_secrets.version_salt(content, frontmatter)
         # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
-        encoded = _canonical_json(["exomem-evidence-v1", _canonical_value(material), body])
+        encoded = _canonical_json(["exomem-evidence-v1", _canonical_value(material), body, *([salt] if salt else [])])
     except (
         FrontmatterError, TypeError, ValueError, OverflowError, RecursionError,
         AttributeError, KeyError,  # PyYAML constructors reject malformed explicit scalars with these errors.

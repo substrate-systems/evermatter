@@ -47,6 +47,14 @@ def test_no_text_of_a_package_names_a_general_tool_or_an_operation_of_one(built:
         assert not {name for name in unlisted if re.search(rf"\b{name}\b", text)}, path
 
 
+@pytest.mark.parametrize("edition", EDITIONS)
+def test_no_text_of_a_package_says_how_to_keep_a_secret(built: Path, edition: str) -> None:
+    # OpenAI forbids it, and the list has no such option. The full text of the skill explains it.
+    told = [path for path in (built / edition).rglob("*.md") if "keep_secret" in path.read_text(encoding="utf-8")]
+    assert not told
+    assert "keep_secret" in (built / "claude-hooks/skills/evermatter/references/page-types.md").read_text(encoding="utf-8")
+
+
 def test_the_other_packages_keep_the_general_tools(built: Path) -> None:
     text = (built / "claude-hooks/skills/evermatter/references/tools.md").read_text(encoding="utf-8")
     assert "manage_memory(" in text and "inspect_memory(" in text

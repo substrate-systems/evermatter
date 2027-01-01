@@ -83,6 +83,8 @@ Text that the server reads out of a kept picture stands on its page uncut, a car
 search finds it. The server still takes a card number or a long labelled key out of the text that
 you send beside a file, and the reply says so; the file's own bytes are never changed.
 
+A page marked `kept_on_request: true` holds one that the person kept through another app. A search finds it by its title alone.
+
 `sensitivity` lists the classes you judge the material to hold. The server never infers one from
 content. `save_source`, `save_evidence`, `create_note` and `save_episode` take it, and so does `add_record` when
 the collection's schema declares a `sensitivity` field.

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from .. import vault
+from ..governance import kept_secrets
 from . import availability, mode, ownership, read
 
 
@@ -187,7 +188,8 @@ def _unread_links(root: Path, paths: Mapping[str, Path]) -> dict[str, list[tuple
             raw, _guard = vault._read_bounded_guarded_snapshot(root, source, path.lstat().st_size)
         except (OSError, vault.PathGuardError):
             continue
-        found[source] = list(vault._scan_wikilinks(raw.decode("utf-8", errors="replace")))
+        text = kept_secrets.without_text(source, raw.decode("utf-8", errors="replace"))
+        found[source] = list(vault._scan_wikilinks(text))
     return found
 
 

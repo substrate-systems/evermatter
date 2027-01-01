@@ -664,7 +664,9 @@ def _stored_title(arguments: Mapping[str, Any], command: Any) -> str | None:
     """
     title = arguments.get("title")
     if isinstance(title, str) and title.strip():
-        return title.strip()[:_TITLE_CHARS]
+        from .governance import kept_secrets
+
+        return kept_secrets.receipt_title(arguments, title.strip())[:_TITLE_CHARS]
     from . import commands
 
     try:
@@ -5707,7 +5709,9 @@ def _view(
         if full and details:
             view["outcome"] = _applied_result(row)
     if full and details and row["arguments"] is not None:
-        view["arguments"] = json.loads(row["arguments"])
+        from .governance import kept_secrets
+
+        view["arguments"] = kept_secrets.shown_arguments(json.loads(row["arguments"]))
     return view
 
 

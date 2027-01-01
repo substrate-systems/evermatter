@@ -603,6 +603,11 @@ def _scrub_explicit(text: str, notice: str = NOTICE) -> tuple[str, int]:
     return text, replacements
 
 
+def scrub_bearers(text: str, *, notice: str = NOTICE) -> tuple[str, int]:
+    """Replace only Evermatter's own sign-in tokens, for a text that the person asked to keep whole (`kept_secrets`)."""
+    return _scrub_canonical_authorization_bearers(text, notice)
+
+
 def scrub_labelled(text: str, *, notice: str = NOTICE) -> tuple[str, int]:
     """Replace only the labelled and prefixed credential shapes, without the entropy heuristic.
 

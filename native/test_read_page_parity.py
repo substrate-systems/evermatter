@@ -432,7 +432,17 @@ def test_the_engine_serves_the_owners_page_reads_exactly_as_python_does(vault_ro
             for extra in ({}, HEADER):
                 assert (await python_read(client, {"page": living, **extra}))["age"].startswith("about ")
 
+            # A text kept on request is Python's to release: only the owner's whole read shows it.
+            kept = "Knowledge Base/Sources/Notes/Harbour locker.md"
+            await asyncio.to_thread(save, vault_root, kept, (
+                "---\ntype: source\nsource_type: note\nexomem_id: 5d1f0c7e-3a5b-4c6d-8e7f-9a0b1c2d3e4f\ntitle: Harbour locker\n"
+                "kept_on_request: true\n---\n\nThe door word is tern-42.\n"))
+            await derived(vault_root, kept)
+            assert "tern-42" in (await python_read(client, {"page": kept}))["body"]
+
             refused = {
+                "a text kept on request": ({"page": kept}, {}, "page_unported"),
+                "a text kept on request in a header read": ({"page": kept, **HEADER}, {}, "page_unported"),
                 "life dates": ({"page": living}, {}, "page_unported"),
                 "life dates in a header read": ({"page": living, **HEADER}, {}, "page_unported"),
                 "malformed ref": ({"page": "evermatter://memory/not-a-uuid"}, {}, "name_unresolved"),

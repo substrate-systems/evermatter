@@ -1459,6 +1459,8 @@ def _parse_page_after_checkpoint(
     fm_match = FRONTMATTER_PATTERN.match(text)
     frontmatter_valid = True
     frontmatter_limit = None
+    from .vault import with_kept_mark
+
     if fm_match:
         # Hot path: every page-cache miss parses here (warm-up walks the
         # whole vault through it). libyaml loader via the vault seam.
@@ -1493,6 +1495,7 @@ def _parse_page_after_checkpoint(
             # grammar allows one byte-order mark, so a fence behind several is
             # ambiguous too.
             frontmatter_valid = False
+    frontmatter = with_kept_mark(frontmatter, fm_match.group(1) if fm_match else None, text)
 
     if resolved_relative is not None:
         rel_path = resolved_relative
@@ -1500,8 +1503,11 @@ def _parse_page_after_checkpoint(
         rel_path = page_relative_path(path, vault_root)
 
     from . import provenance
+    from .governance import kept_secrets
     from .vault import resolve_display_title
 
+    if kept_secrets.marked(rel_path, frontmatter):
+        body = ""  # no reader but the owner's `read_page` shows this text, so none gets it from here
     display_frontmatter = frontmatter
     authored_title = frontmatter.get("title")
     if authored_title is not None:

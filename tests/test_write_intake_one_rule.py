@@ -93,7 +93,7 @@ _CAPTURE = {
     "expected_sha256": HASH, "passages": [{"key": "1", "text": "north"}, {"key": "2", "text": "south"}],
     "capture_reservation": {"id": "r-1", "token": "t-1"}, "document_form": "letter", "custody_only": True,
     "sensitivity": CLASSES, "link": {"provider": "maps", "url": "https://maps.invalid/1"}, "discussion": "Evidence/1.md",
-    "transcriptions": WORDS, "fetch_link": True, "response_detail": "full",
+    "transcriptions": WORDS, "fetch_link": True, "response_detail": "full", "keep_secret": True,
 }
 _FOUND = {
     "adoption": {"handle": "h-1", "role": "source"}, "import_identity": "import-1",

@@ -378,13 +378,14 @@ def _read(vault_root: Path, rel: str) -> _Page | None:
     None when it cannot be read, or when its text is longer than `READ_CHARACTERS`, which is read no further.
     """
     from . import extraction_parts
+    from .governance import kept_secrets
 
     path = vault_root / rel
     try:
         # No size check on the disk copy: in store mode the guarded read serves the stored page, and the
         # disk copy can be absent. The guarded read bounds the page; the parts are capped as they are read.
         content, _guard = read_guarded_text(vault_root, path)
-        frontmatter, body, _block = parse_frontmatter(content)
+        frontmatter, body, _block = parse_frontmatter(kept_secrets.without_text(rel, content))
         text = body
         if frontmatter.get("media_type"):
             text = ""

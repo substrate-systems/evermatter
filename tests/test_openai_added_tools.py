@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 
 import pytest
@@ -118,6 +119,36 @@ def test_a_step_written_for_the_short_list_names_a_tool_that_it_has(served):
     assert (step["tool"], step["arguments"]) == ("check_progress", {"of": "upload", "id": "upload-0123456789abcdef"})
     assert "another app" not in text and "an app that can do it" in text and "run-1" in text
     assert full[0]["tool"] == DOORS["read"] and "submit structured proposals via" in full[1]
+
+
+def test_codex_on_cloud_is_offered_no_way_to_keep_a_secret_and_leaves_no_copy(cell):
+    """Defect: the reply named an option that this list does not have, and the refused call kept the whole text."""
+    key, app, vault = cell
+    headers = _mcp_origin(key, LOGIN_A) | {cloud_cell.GATEWAY_CLIENT_HEADER: "Codex"}
+    sent = {"title": "Harbour locker", "source_kind": "note"}
+
+    async def scenario(client):
+        async def call(**more):
+            arguments = {"name": "save_source", "arguments": {**sent, **more}}
+            return json.dumps((await _ask(client, "tools/call", arguments, headers))["result"])
+
+        cut = await call(content="The harbour card is 4111 1111 1111 1111.")
+        assert "Removed a card number" in cut and "keep_secret" not in cut
+
+        refused = await call(content="The locker opens with brontosaur-lantern.", options={"keep_secret": True})
+        assert "error" in refused and "kept" not in json.loads(json.loads(refused)["content"][0]["text"])["error"]
+        rows = b"".join(path.read_bytes() for path in vault.rglob("*write-intake*") if path.is_file())
+        assert b"brontosaur-lantern" not in rows
+
+        page = vault / "Knowledge Base/Sources/Notes/2027-01-01-locker.md"
+        page.parent.mkdir(parents=True, exist_ok=True)
+        page.write_text("---\ntype: source\nkept_on_request: true\n---\n\n# Locker\n\nfirst-word\n", encoding="utf-8")
+        corrected = await call(content="The locker opens with brontosaur-lantern.", options={"correction": {
+            "supersedes": "Knowledge Base/Sources/Notes/2027-01-01-locker.md", "reason": "the word changed",
+            "expected_hash": hashlib.sha256(page.read_bytes()).hexdigest()}})
+        assert "KEEP_SECRET_NOT_ALLOWED" in corrected, corrected
+
+    _run(app, scenario)
 
 
 def test_either_list_finds_and_finishes_a_kept_save_and_an_unlisted_one_stays_kept(cell):
