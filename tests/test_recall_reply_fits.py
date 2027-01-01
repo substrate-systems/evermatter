@@ -1065,8 +1065,9 @@ class _InOneForm:
     def __init__(self, notices: write_intake_recall.RecallNotices, level: int) -> None:
         self.notices, self.level = notices, level
 
-    def room(self, _level: int) -> int:
-        return self.notices.room(self.level)
+    def room(self, level: int) -> int:
+        # A size that holds no answer beside the form is no size for it. Without this, the reply grows until both fit.
+        return 0 if level == write_intake_recall.GONE else self.notices.room(self.level)
 
     def send(self, reply: dict[str, Any], _level: int) -> dict[str, Any]:
         return self.notices.send(reply, self.level)
@@ -1167,8 +1168,9 @@ def test_a_larger_reply_keeps_the_first_lead_of_a_smaller_one(vault: Path, besid
 
     def kept(size: int, form: int) -> _Kept:
         reply = beside_saves(packet, notices, size, form)
-        # A size that holds no answer beside a form gets a longer reply, which holds none of that size's parts.
-        return _kept(reply, half) if recall_fit.text_chars(reply) + _line(vault) <= size else _Kept()
+        # A size that holds no answer beside a form gets a longer reply or one without notices, and neither is compared.
+        fits = recall_fit.text_chars(reply) + _line(vault) <= size and "save_notice" in reply
+        return _kept(reply, half) if fits else _Kept()
 
     for size in range(2000, 3001, 50):
         held = kept(size, LADDER)

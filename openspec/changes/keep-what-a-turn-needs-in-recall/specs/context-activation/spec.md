@@ -74,8 +74,8 @@ shows. A bound that the vault's own file sets SHALL hold in every packet.
 - **THEN** that value holds in the connector's reply and in the hook's packet
 
 ### Requirement: A recall is never refused for lack of room
-A recall SHALL answer at every `max_chars`. Notices on earlier saves SHALL shorten, and then go, before the reply holds
-less of what memory found. Where the size asked holds no answer, the size SHALL be doubled until an answer fits, up to
+A recall SHALL answer at every `max_chars`. Notices on earlier saves SHALL shorten before the reply holds less of what
+memory found, and SHALL go before it is no answer, except for a line that says that a save stored something wrong. Where the size asked holds no answer, the size SHALL be doubled until an answer fits, up to
 20000.
 
 #### Scenario: A small size beside old save notices

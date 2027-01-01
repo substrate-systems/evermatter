@@ -8,6 +8,7 @@ tests/test_benchmark_capabilities.py
 tests/test_capture_carrier.py
 tests/test_capture_sweep_journey.py
 tests/test_cjk_readiness.py
+tests/test_cloud_kept_save.py
 tests/test_context_activation_audit.py
 tests/test_context_activation_continuity.py
 tests/test_context_activation_conversation_acceptance.py
@@ -54,6 +55,7 @@ tests/test_equivalence_selection.py
 tests/test_harness_capture_caching.py
 tests/test_hcp_backend_verifier.py
 tests/test_hook_activation_mode.py
+tests/test_hook_recall_bounds.py
 tests/test_hook_touched_repositories.py
 tests/test_hosted_ansible_secret_runner.py
 tests/test_hosted_bws_source.py

@@ -11,7 +11,7 @@ No second ranking and no model call. What decides that a thing is needed is the 
 
 ## No refusal
 
-A cut that finds no answer within the size first drops the notices on earlier saves, and then doubles the size until an answer fits, up to 20,000. A size too small for any answer is a request for a compact one, not for none.
+A cut that finds no answer within the size first drops the notices on earlier saves, but for a line on a save that stored something wrong, and then doubles the size until an answer fits, up to 20,000. A size too small for any answer is a request for a compact one, not for none.
 
 ## What changes beside the cut
 

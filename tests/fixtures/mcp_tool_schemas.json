@@ -1316,7 +1316,7 @@
         },
         "max_chars": {
           "type": "integer",
-          "description": "Your limit, 500 or more; unset, the reply grows as needed."
+          "description": "Limit, 500 or more; unset, the reply grows as needed."
         },
         "purpose": {
           "type": "string",
