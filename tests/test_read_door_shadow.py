@@ -252,12 +252,15 @@ def saves(*titles: str | None, form: int = write_intake_recall.WHOLE, named: boo
                for ref, title in zip(refs, titles, strict=False)]
     waiting = [{"ref": ref, "state": write_intake.QUEUED, "command": "create_note"} for ref in refs[len(titles):]]
     names = [title or "untitled (create_note)" for title in titles]
-    own = [*(() if kept else names[later:]), *["untitled (create_note)"] * queued]
+    # A failed save whose outcome is known is not saved; the others are not confirmed.
+    lost_names = [] if kept or unsure else names[later:]
+    own = [*(names[later:] if unsure else ()), *["untitled (create_note)"] * queued]
     held = names if kept else []
     block = {
         "state": "ready", "summary": "", write_intake._SPOKEN: "",
         write_intake._FACTS: write_intake.UnsettledFacts(
-            wording={"names": own, "own": len(own), "kept_names": held, "kept": len(held),
+            wording={"names": own, "own": len(own), "refused_names": lost_names,
+                     "refused": len(lost_names), "kept_names": held, "kept": len(held),
                      "later_names": names[:later], "later": later, "cloud": cloud}, current=len(refs), past=past,
             cloud=cloud, offers=not unsure and not cloud, retired=False, landed=frozenset(),
             refusals={ref: write_intake_notice.refusal_text("No date.", reason) for ref in refs[:len(titles)]
@@ -455,7 +458,7 @@ def test_a_wrong_word_beside_what_a_summary_says_of_saves_is_a_difference(wrong,
 
 UNLIKE_ITS_BLOCK = [
     lambda said: said.replace("Fog log", "Hidden moorings"),
-    lambda said: said.replace("2 saves", "3 saves"),
+    lambda said: said.replace("2 earlier saves", "3 earlier saves"),
     lambda said: "Memory found one lead.",
 ]
 
