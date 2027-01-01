@@ -254,11 +254,10 @@ def remembered_turn_readings(turn: str, focus: str = "") -> tuple[Any, ...]:
     return tuple(reading for reading in (first, own, *others) if reading is not None)
 
 
-def turn_partly_read(turn: str, focus: str = "") -> bool:
-    """Did this activation read some of a long `turn` by meaning, and not all of it?"""
-    pieces = turn_pieces.of_message(turn, focus)
+def turn_read_part(turn: str, focus: str = "") -> str:
+    """Which part of a long `turn` this activation read by meaning (`turn_pieces.read_part`), "" when all or none."""
     read = len((_TURN_VECTOR.get() or {}).get((turn,), ()))
-    return read > 0 and not (pieces.whole and read >= len(pieces.texts))
+    return turn_pieces.read_part(turn, turn_pieces.of_message(turn, focus), read)
 
 
 #: The vaults whose lexical catalogue a pinned request asked to repair (`pin_lexical_checkpoint`).

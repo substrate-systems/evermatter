@@ -3639,10 +3639,6 @@ def band_audience_allowed(vault_root: Path) -> bool:
         return False
 
 
-#: The states in which this server or this caller has no reading by meaning at all, so none of a message is singled out.
-_NOTHING_READ_BY_MEANING = frozenset({"disabled", "absent", "audience_restricted"})  # nosemgrep: ep-word-set -- closed states.
-
-
 def _piece_vectors(texts: Sequence[str]) -> list[Any]:
     """The vectors of the pieces of a long message, in order, each encoded once per request.
 
@@ -5811,10 +5807,10 @@ def _compile_packet(
         else:
             bands, semantic_state, turn_vector = signature_evidence(index, turn, pieces.texts)
     generation["semantic_evidence"] = semantic_state
-    if semantic_state not in _NOTHING_READ_BY_MEANING and len(pieces.texts) > 1 and (
-        not pieces.whole or (turn_vector is not None and len(turn_vector) < len(pieces.texts))
+    if turn_vector is not None and len(pieces.texts) > 1 and (
+        turn_read := turn_pieces.read_part(turn, pieces, len(turn_vector))
     ):
-        generation["turn_read"] = "partial"
+        generation["turn_read"] = turn_read
 
     row_lexicons = None
     if budget_exhausted("working_set.resolve"):

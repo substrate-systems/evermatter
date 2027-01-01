@@ -131,3 +131,19 @@ def of_message(turn: str, focus: str = "") -> Pieces:
     its own, so the message then gets one reading less. A short message is read as it is, with or without one."""
     pieces = split(turn)
     return split(turn, MAX_PIECES - 1) if focus.strip() and len(pieces.texts) > 1 else pieces
+
+
+def read_part(turn: str, pieces: Pieces, read: int) -> str:
+    """Which characters of `turn` the first `read` of its `pieces` hold, as a reply names them, or "" when that is the
+    whole message or nothing. The pieces read are always one run from the start and one up to the end."""
+    if not read or (pieces.whole and read >= len(pieces.texts)):
+        return ""
+    text = turn.strip()
+    stop, first = len(text), 0
+    for at, piece in enumerate(pieces.texts[:read]):
+        if at == 1 and text.startswith(piece):
+            first = len(piece)
+        else:
+            stop = text.rindex(piece, 0, stop)
+    last = len(text) - stop
+    return f"first {first} and last {last} characters" if first else f"last {last} characters"
