@@ -221,9 +221,11 @@
     "no_room": "there is no room for it right now",
     "other": "Evermatter did not take this file"
   },
+  "gateway_max_bytes": 104857600,
   "gateway_answers": {
     "send": {
       "pass_or_login_ended": "ended",
+      "declared_size_above_the_gateways_limit": "too_large",
       "before_a_byte_was_relayed": "busy",
       "after_a_byte_was_relayed": "the cell's answer, else unknown"
     },
@@ -233,6 +235,7 @@
     }
   },
   "page_sentences": {
+    "whose": "The file goes into the Evermatter memory of the person whose assistant made this link. If that is not you, send it only if you trust them.",
     "sensitive": "Cover any card number, security code or password before you send.",
     "give_up": "Whether it was saved is not known yet. Ask the assistant to check.",
     "unknown_before_send": "Evermatter can't be reached right now. This page tries again by itself.",

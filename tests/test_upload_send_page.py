@@ -153,7 +153,7 @@ def test_every_sentence_of_the_page_is_the_contracts():
     text = {part.strip() for part in re.split(r"<[^>]*>", shown) if part.strip()}
 
     assert text == {"Evermatter", *(WORDS[key].replace("'", "&#x27;") for key in (
-        "sensitive", "pick", "send", "no_picker", "copy"))}
+        "whose", "sensitive", "pick", "send", "no_picker", "copy"))}
 
 
 @needs_node

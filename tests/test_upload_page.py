@@ -20,6 +20,15 @@ def test_the_package_copy_equals_the_contract_file() -> None:
     assert upload_page.CONTRACT_FILE.read_bytes() == (ROOT / "infra/contracts/upload-page-v1.json").read_bytes()
 
 
+def test_the_gateway_answers_a_file_above_its_limit_like_a_cell() -> None:
+    # Catches an answer that the gateway's page has no text for.
+    send = CONTRACT["gateway_answers"]["send"]
+    answer = upload_page.answer(send["declared_size_above_the_gateways_limit"], on="send", max_bytes=CONTRACT["gateway_max_bytes"])
+
+    assert (answer.http, answer.body()["max_bytes"]) == (413, 104_857_600)
+    assert "104 MB" in answer.body()["text"]
+
+
 @pytest.mark.parametrize(("state", "row", "on"), ROWS, ids=[f"{s}-{r['again']}-{on}" for s, r, on in ROWS])
 def test_every_row_of_the_contract_has_its_answer(state, row, on) -> None:
     answer = upload_page.answer(state, on=on, again=row["again"], code="SOURCE_HASH_MISMATCH", max_bytes=5_000_000,

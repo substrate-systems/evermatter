@@ -775,6 +775,7 @@
         },
         "uploadAllCells": {"type": "boolean", "description": "Select every cell for uploads and downloads; the uploadCellIds list is then ignored."},
         "uploadCellIds": {"type": "array", "uniqueItems": true, "maxItems": 1024, "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}},
+        "uploadPagePass": {"type": "string", "pattern": "^(?:off|all|[a-z2-7]{16}(?:,[a-z2-7]{16}){0,1023})$", "description": "The cells for which the gateway gives the link that takes one file from a person's browser: off, all, or cell IDs with a comma between them."},
         "uploadSessions": {
           "type": "object",
           "additionalProperties": false,

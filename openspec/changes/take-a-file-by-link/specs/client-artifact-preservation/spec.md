@@ -261,6 +261,15 @@ The page SHALL remove the token from the address, and SHALL keep it in the tab's
 - **WHEN** the browser loads the page again in the same tab before the send
 - **THEN** the link still takes the file
 
+### Requirement: The page says whose memory gets the file
+
+Before a send the page SHALL say that the file goes into the memory of the person whose assistant made the link, and that another person sends it only if they trust that person. This SHALL hold for the personal page and for the gateway's page.
+
+#### Scenario: A stranger passes on a link of their own
+
+- **WHEN** a person opens a link that somebody else's assistant made
+- **THEN** the page says whose memory gets the file before the person can send one
+
 ### Requirement: The listed edition gives the person a link
 
 The plugin edition that ships text alone SHALL tell the agent to keep a file without a handle through `save_source` or `save_evidence` with an empty `upload`, and to give the person the reply's `page` link in the same answer. Where the reply has no link, it SHALL give the person's Home page. It SHALL tell the agent never to pass a path in `upload` and never to call `upload_files`. No edition's skill SHALL say that a send without a destination is saved as it arrives.

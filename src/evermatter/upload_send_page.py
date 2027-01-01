@@ -203,6 +203,7 @@ def render(max_bytes: int) -> SendPage:
 <h1>Evermatter</h1>
 <p id=out role=status></p>
 <form id=form hidden>
+<p>{words["whose"]}</p>
 <p>{words["sensitive"]}</p>
 <input id=file type=file><label class=pick for=file>{words["pick"]}</label>
 <p id=picked></p>

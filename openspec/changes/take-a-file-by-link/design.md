@@ -103,6 +103,7 @@ No refusal text of today is passed on. Some of them name a tool, the number of f
 **The gateway's own answers** use the same form:
 
 - A pass that it cannot open, or that has ended, or whose login has ended before the send: `ended`.
+- On a send whose declared size is above the gateway's own limit: `too_large`, with `gateway_max_bytes` of the contract file.
 - On a send, too many requests, or a cell that does not answer, before a byte was relayed: `busy`.
 - On a read, the same: `unknown`.
 - Once bytes were relayed: what the cell says, also when the login ended meanwhile. Without a readable answer from the cell: `unknown`. Never `ended`, `busy` or `not_saved`.
@@ -174,6 +175,7 @@ A send that the client or the person refused stays refused. The assistant offers
 
 - A link is a bearer secret. Who holds it can add one file to the memory and read nothing of it. It works once, for an hour at most, and ends with the login.
 - A stranger with the link can use it up, or save a wrong file under the assistant's title. The assistant sees the saved file's name in the receipt of the status read, and the person can remove the file. `cancel_uploads` ends a link that got no file.
+- Somebody can pass on a link of their own to collect a document from a stranger. The page therefore says, above the file picker, whose memory gets the file. It names nobody, because an answer to a page token shows nothing of the memory.
 - A model can copy a long link wrongly. The page then says that the link has ended. The pass is limited to 320 characters for this reason, and the outcome check counts such links.
 - Whether the browser inside each chat app opens the camera and the file list is not tested yet. The "Copy link" button is the way out.
 - A file above the size of one request has no way by link. The page names the limit, and the assistant names what takes a larger file. On Cloud that is the person's Home page, which files a file of any size that the server has room for, so no text gives a number for it. There the assistant's title, kind and reason are lost. On a personal server only an app with a shell and the skill sends such a file, so the goal is not reached there.
@@ -184,7 +186,7 @@ A send that the client or the person refused stays refused. The assistant offers
 
 1. The server: page secret, answers, status read, the personal page. On a personal server this is live with the release.
 2. The chart's routes for `GET /upload/send` and `GET /upload/send/status`. They are live before the gateway sends its first pass. Without them the edge answers 404, and a person would hold a link that opens nothing. Until the gateway has its page, it answers these paths with 404 itself.
-3. The gateway and its page, with the pass switched on for a canary cell.
+3. The gateway and its page, with the pass switched on for a canary cell. The chart value `cloudGateway.uploadPagePass` names the cells, is `off` by default, and asks for an edge read timeout of at least 3720 seconds, because a send may take 3600.
 4. The gateway sends the pass to every cell. There is no switch in the server.
 
 Undo on Cloud: the gateway stops sending the pass, and replies give the Home link again. The gateway keeps opening passes until the last one has ended, so a link that was given out still works.

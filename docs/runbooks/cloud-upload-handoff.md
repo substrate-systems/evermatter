@@ -90,6 +90,12 @@ The chart refuses to render a non-empty list, or `uploadAllCells`, unless these 
   body, and its default is `60s`. The setting covers every route on the edge
   because Traefik has no timeout for one route. Changing it restarts the Traefik
   pod, which causes a short edge outage.
+- `cloudGateway.uploadPagePass` is `off`, or that read timeout is at least `3720s` and at least one cell is selected
+  for uploads.
+
+`cloudGateway.uploadPagePass` names the cells whose replies hold a link for a person's browser: `off` (the default),
+`all`, or cell IDs with a comma between them. Name one test cell first, and only after the gateway serves the page. To
+undo it, set `off`: the gateway gives no new link, and the links that it gave keep working until they end.
 
 The read-timeout check runs only when `cloudIngress.enabled` is true. With any
 other ingress, set the same timeout there: the chart cannot check it.
@@ -170,7 +176,9 @@ The 900 s read timeout applies to the whole `websecure` entrypoint, not to
 `POST /upload`. Traefik maps it to the Go server `ReadTimeout` and sets no
 `ReadHeaderTimeout`. So a client that sends request headers slowly probably can
 hold an edge connection for up to 900 s on any route, not only on the upload
-route. We have not measured this. We accept the availability risk for now.
+route. With `cloudGateway.uploadPagePass` the value is 3720 s, so such a client
+can hold it for about an hour. We have not measured this. We accept the
+availability risk for now.
 
 The exit is a dedicated upload entrypoint with its own timeout. That needs a
 gateway change, because the gateway must build `upload_url` on another origin.
