@@ -531,9 +531,10 @@ def init_vault(
     layout.bind(vault_root)
     kb = managed_root(vault_root)
     if not fresh_vault and not force:
+        finish = embedded_lease.unfinished_move(vault_root) if own_coordinator else None
         raise FileExistsError(
-            f"{vault_root} already holds a vault. Use --force to replace its scaffold files, "
-            "or choose an empty vault."
+            f"{vault_root} already holds a vault. {f'{finish} ' if finish else ''}Use --force to replace its "
+            "scaffold files, or choose an empty vault."
         )
 
     created: list[str] = []

@@ -56,9 +56,11 @@ _KEEP_FILES_OFF = frozenset({"", "0", "false", "no", "off"})  # nosemgrep: ep-wo
 OWNER_COMMAND = "evermatter store-mode migrate --apply --why 'the owner moves this vault'"
 SETTINGS_OF_ANOTHER_VAULT = "VAULT_STORE_SETTINGS_OF_ANOTHER_VAULT"
 OWNER_MOVE_STEPS = f"stop the service, run `evermatter backup run`, then run `{OWNER_COMMAND}`"
+_COLLECTIONS_UNFINISHED = (
+    "The step that moves the collections did not finish, and until it does, collections can refuse to be read or saved."
+)
 COLLECTIONS_UNFINISHED_MESSAGE = (
-    "The step that moves the collections did not finish, and until it does, collections can refuse to be read or saved. "
-    "Stop the service and run `evermatter collections migrate --apply` with the operator credential. "
+    f"{_COLLECTIONS_UNFINISHED} Stop the service and run `evermatter collections migrate --apply` with the operator credential. "
     'See "A pending migration" in docs/managed-service-upgrades.md.'
 )
 
@@ -290,7 +292,11 @@ def unfinished_collections_notice(vault_root: Path) -> str | None:
             unfinished = collections_unfinished(vault_root)
     except Exception:  # noqa: BLE001 - an unreadable outcome must never replace the command's own error
         return None
-    return COLLECTIONS_UNFINISHED_MESSAGE if unfinished else None
+    if not unfinished:
+        return None
+    if finish := embedded_lease.unfinished_move(vault_root):  # its own coordinator needs no operator credential
+        return f"{_COLLECTIONS_UNFINISHED} {finish}"
+    return COLLECTIONS_UNFINISHED_MESSAGE
 
 
 def _move_collections(root: Path) -> dict:

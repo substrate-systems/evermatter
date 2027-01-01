@@ -29,6 +29,7 @@ import json
 import logging
 import os
 import secrets
+import shlex
 import sqlite3
 import sys
 import threading
@@ -414,6 +415,19 @@ def require_free_for_new_vault(vault_root: Path) -> None:
             "If you moved or renamed that vault's folder, open it in its new place first with "
             "`EVERMATTER_VAULT_PATH=NEW_FOLDER evermatter read_memory index.md`, and then create this one. Otherwise "
             f"choose another folder for the new vault, or first move {database.parent} away, which holds those pages.")
+
+
+def unfinished_move(vault_root: Path) -> str | None:
+    """How to finish an ``init`` that ended after it made the vault's coordinator and before its store was used.
+
+    A vault that went back to files reads the same, and the same command moves it again.
+    """
+    from .vault_store import mode
+
+    if own_vault(database_path(vault_root)) is None or mode.store_mode_active(vault_root):
+        return None
+    return ("Its pages are in files, not in the store. To move them there, run `evermatter store-mode migrate --apply "
+            f"--why 'finish the setup' --vault {shlex.quote(str(vault_root))}`.")
 
 
 @contextmanager

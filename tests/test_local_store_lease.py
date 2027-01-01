@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import shlex
 import shutil
 import signal
 import sqlite3
@@ -520,6 +521,38 @@ def test_init_refuses_a_folder_whose_earlier_vault_left_its_store(clean, tmp_pat
     state.rename(state.with_name("kept-by-the-owner"))
     assert cli._init_main(["--vault", str(clean)]) == 0
     assert mode.store_mode_active(clean)
+
+
+#: Each ends `init` as a power cut does, at the named step.
+_KILLED_INIT = {
+    "before the store": "default_migration.migrate_new_vault = die",
+    "before the store's fence": "writer_lease.LeaseCoordinatorClient.transition_collection_store_fence = die",
+    "after the collections":
+        "move = default_migration._move_collections; default_migration._move_collections = lambda root: die(move(root))",
+}
+
+
+@pytest.mark.parametrize("moment", list(_KILLED_INIT))
+def test_an_init_that_was_killed_is_finished_by_the_command_that_the_next_one_names(install, moment):
+    """Defect: the next `init` said only that the folder "already holds a vault", and the vault stayed in files."""
+    killed = subprocess.run(
+        [sys.executable, "-c", "import os, sys\nfrom evermatter import writer_lease\n"
+         "from evermatter.vault_store import default_migration\ndef die(*_, **__): os._exit(137)\n"
+         f"{_KILLED_INIT[moment]}\nfrom evermatter.__main__ import main\nsys.argv[0] = 'evermatter'\nmain()", "init"],
+        env=install.environment("killed"), cwd=install.root, capture_output=True, text=True, timeout=180)
+    assert killed.returncode == 137, killed.stderr
+
+    said = install.command("init").stderr
+    command = shlex.split(said.split("run `", 1)[1].split("`", 1)[0])
+    assert command[0] == "evermatter" and command[-1] == str(install.vault), said
+    deadline = time.monotonic() + 90
+    while (finished := install.command(*command[1:])).returncode:
+        assert time.monotonic() < deadline, finished.stderr
+        assert "retry" in finished.stderr.lower(), finished.stderr  # the killed process's lease still runs
+        time.sleep(2)
+
+    assert '"mode": "store"' in install.command("store-mode", "status").stdout
+    install.save_by_command("lamp")
 
 
 def test_the_process_that_asked_first_takes_the_lease_first_and_a_dead_one_stops_asking(tmp_path, monkeypatch):
