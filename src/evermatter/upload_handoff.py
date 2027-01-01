@@ -101,7 +101,7 @@ def _no_web_session(save_command: str | None) -> ValueError:
     else:
         inline = "with save_source `content`, or with save_evidence `text` and `name`"
     return ValueError(
-        "UPLOAD_HANDOFF_UNAVAILABLE: this connection cannot take a file by its path. "
+        "UPLOAD_HANDOFF_UNAVAILABLE: this connection cannot take a file by its path or by a link. "
         f"For a text file, read it and send its whole text now {inline}. "
         "A PDF, image or other binary file cannot be kept over this connection: "
         "tell the user it is not saved, and that Evermatter's HTTP connection can keep it")

@@ -1083,8 +1083,9 @@ def _supersede_note(wire: dict[str, Any], ctx: Context) -> Translated:
 
 
 class UploadFile(Wire):
-    """One file on the caller's disk, named by its absolute path."""
-    path: str = Field(min_length=1, description="Absolute path, starting with /.")
+    """One file to keep: on the caller's disk, or with the person alone."""
+    path: str | None = Field(default=None, min_length=1, description=(
+        "Absolute path, starting with /. Omit it for a file that only the person has."))
     filename: str | None = Field(default=None, min_length=1, description="Name to keep; default the path's last segment.")
 
 
@@ -1095,8 +1096,8 @@ class SaveSource(Wire):
     url: str | None = None
     files: list[FileHandle] | None = Field(default=None, description="Attached files, up to eight.")
     upload: UploadFile | None = Field(default=None, description=(
-        "One file on your disk to keep with this save: {path[, filename]}. Evermatter measures and hashes "
-        "it, so you do not. Send it with the upload block and the reply's `send` values; it saves on arrival. "
+        "One file to keep with this save, saved on arrival. On your disk: {path[, filename]}, sent with the upload "
+        "block and the reply's `send` values. Only the person has it: {}, and they send it by the reply's `page` link. "
         "Excludes files, content and the options passages, "
         "adoption, archive and transcriptions."))
     domain: str | None = None
@@ -1160,8 +1161,8 @@ class SaveEvidence(Wire):
     text: str | None = Field(default=None, description="The text to keep, unchanged.")
     files: list[FileHandle] | None = Field(default=None, description="Attached files, up to eight.")
     upload: UploadFile | None = Field(default=None, description=(
-        "One file on your disk to keep with this save: {path[, filename]}. Evermatter measures and hashes "
-        "it, so you do not. Send it with the upload block and the reply's `send` values; it saves on arrival. "
+        "One file to keep with this save, saved on arrival. On your disk: {path[, filename]}, sent with the upload "
+        "block and the reply's `send` values. Only the person has it: {}, and they send it by the reply's `page` link. "
         "Excludes files, text and the options passages, "
         "adoption, archive and transcriptions."))
     description: str | None = None

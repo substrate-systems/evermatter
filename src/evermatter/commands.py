@@ -11904,26 +11904,32 @@ def validate_fetched_source_admission(arguments: Mapping[str, Any]) -> None:
 
 #: The stand-in the `upload` declaration validates against; the save's own checks see a declared file.
 _DECLARED_UPLOAD_FILE: dict[str, str] = {"file_id": "declared-upload"}
+#: The name that the checks at issue read for a file that the person still has to pick; its own name is stored.
+_UNNAMED_UPLOAD = "file"
 
 
 def _upload_declaration(upload: object) -> dict:
-    """The `{path[, filename]}` declaration a save's `upload` field takes, checked at issue.
+    """The `{path, filename}` declaration a save's `upload` field takes, checked at issue; either one may be left out.
 
     The upload block runs in the caller's shell, which the server cannot see, so only an absolute path names one
-    file there: `~`, `$` and a relative path would resolve against whatever that shell holds.
+    file there: `~`, `$` and a relative path would resolve against whatever that shell holds. Without a `path` only
+    the person can reach the file, and they send it by a link.
     """
     from . import held_uploads
 
-    if not isinstance(upload, dict) or not isinstance(upload.get("path"), str) or not upload["path"].strip():
-        raise ValueError("INVALID_UPLOAD: `upload` needs `path`, the file's absolute path")
+    if not isinstance(upload, dict):
+        raise ValueError("INVALID_UPLOAD: `upload` is an object: give it the file's absolute `path`, or leave it empty "
+                         "for a file that only the person has")
     stray = sorted(set(upload) - {"path", "filename"})
     if stray:
         raise ValueError(f"INVALID_UPLOAD: `upload` takes no `{stray[0]}`; give `path` and, if needed, `filename`")
-    path = upload["path"]
-    if not path.startswith("/"):
+    path = upload.get("path")
+    if path is None and upload.get("filename") is None:
+        return {"path": None, "filename": None}
+    if path is not None and (not isinstance(path, str) or not path.startswith("/")):
         raise ValueError("INVALID_UPLOAD: `upload.path` must be absolute, starting with /. Expand ~ or $ "
-                         "yourself and pass the absolute path")
-    if path.splitlines() != [path] or "\0" in path:
+                         "yourself and pass the absolute path, or leave `path` out when only the person has the file")
+    if path is not None and (path.splitlines() != [path] or "\0" in path):
         raise ValueError("INVALID_UPLOAD: `upload.path` must be one line")
     given = upload.get("filename")
     if given is not None and not isinstance(given, str):
@@ -11948,7 +11954,7 @@ def _refuse_upload_extras(sent: Mapping[str, Any], *inputs: str) -> None:
     for field in (*inputs, *held_uploads.UPLOAD_EXCLUDED_FIELDS):
         # An empty list or tuple is a parameter's default, not a field sent.
         if sent.get(field) not in (None, (), []):
-            raise ValueError(f"INVALID_UPLOAD: `upload` keeps one file on your disk and takes no `{field}`; remove it")
+            raise ValueError(f"INVALID_UPLOAD: `upload` keeps one file and takes no `{field}`; remove it")
 
 
 def _bind_source_correction(vault_root: Path, *_injected: object, **arguments: Any) -> dict[str, Any]:
@@ -12038,8 +12044,9 @@ def op_capture_source(
             files it. The Source records it as its `discussion` pointer.
         derivative: With one attached image, copy the derivative that an image view returned for a region or tile.
         transcriptions: With files, {file_id, text} for a file whose text you already hold.
-        upload: Keep one file on your disk in one call: {path[, filename]}, path absolute. The reply's `send` values
-            go to the skill's upload block, which moves it once; the file is saved with these arguments as it arrives. Excludes files, content,
+        upload: Keep one file in one call, saved with these arguments as it arrives. {path[, filename]}, path
+            absolute, for a file on your disk: the reply's `send` values go to the skill's upload block. {} for a
+            file that only the person has: they send it by the reply's `page` link. Excludes files, content,
             passages, adoption and transcriptions.
         fetch_link: Derived: url with no content, files or options. Evermatter fetches the link and saves what it finds.
     """
@@ -12182,7 +12189,7 @@ def op_capture_source(
         from . import document_forms, upload_handoff
 
         try:
-            safe_name = add_module.source_artifact_name(upload["filename"])
+            safe_name = add_module.source_artifact_name(upload["filename"] or _UNNAMED_UPLOAD)
             if import_key is not None:
                 source_imports.require_single_original(safe_name)
             # Arrival generates a body from the file. The validated name satisfies the nonempty body check at issue.
@@ -12891,8 +12898,9 @@ def op_preserve_artifacts(
         archive: Keep a held zip as members; path is an import source_ref.
         description: One caption for every file, kept on each new original's page.
         sensitivity: Sensitivity classes for every file, kept on each new original's page; the bytes stay whole.
-        upload: Keep one file on your disk in one call: {path[, filename]}, path absolute. The reply's `send` values
-            go to the skill's upload block, which moves it once; the file is saved with these arguments as it arrives. Excludes files, adoption,
+        upload: Keep one file in one call, saved with these arguments as it arrives. {path[, filename]}, path
+            absolute, for a file on your disk: the reply's `send` values go to the skill's upload block. {} for a
+            file that only the person has: they send it by the reply's `page` link. Excludes files, adoption,
             archive and transcriptions.
         title: The page title for a one-file call, one line of at most <MAX_TITLE_CHARS> characters; else the first
             sentence of the description. Several files keep their file names.
@@ -12904,7 +12912,7 @@ def op_preserve_artifacts(
     if upload is None and not files and adoption is None and not transcriptions and archive is None:
         raise ValueError(
             "INVALID_PRESERVE: name `files` or `upload` — `files` for a file already in hand, `upload` "
-            "for a file still on your disk")
+            "for a file still on your disk, or an empty `upload` for one that only the person has")
     if upload is not None:
         _refuse_upload_extras(locals(), "files")
         declaration = _upload_declaration(upload)
@@ -12931,7 +12939,8 @@ def op_preserve_artifacts(
         if type(raw_protection) is not bool:
             raise ValueError("INVALID_PRESERVE: raw_protection must be true or false")
         artifact, _ = preserve_module.evidence_artifact(
-            vault_root, scope=scope, category=category, filename=declaration["filename"], raw_protection=raw_protection,
+            vault_root, scope=scope, category=category, filename=declaration["filename"] or _UNNAMED_UPLOAD,
+            raw_protection=raw_protection,
         )
         preserve_module.admit_destination(vault_root, artifact)
         from . import upload_handoff
