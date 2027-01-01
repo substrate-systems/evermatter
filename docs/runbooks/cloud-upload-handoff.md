@@ -97,9 +97,11 @@ The chart refuses to render a non-empty list, or `uploadAllCells`, unless these 
 `all`, or a list of cell IDs. Name one test cell first, and only after the gateway serves the page. One named cell is
 enough to need the longer read timeout, which then holds for every route of the edge (see "Accepted risk" below).
 
-To undo it, set `off`. The gateway gives no new link, and the links that it gave keep working until they end. Leave the
+To undo it, set `"off"` with the quotes: a bare `off` is a boolean in YAML, and the chart refuses it. The gateway gives no new link, and the links that it gave keep working until they end. Leave the
 read timeout at `3720s` for 140 minutes after that: a shorter one cuts a long send by an earlier link. `off` does not
 stop a link that was given. To stop every upload of a cell at once, take the cell out of `cloudGateway.uploadCellIds`.
+With `uploadAllCells` on, that list is ignored: turn it off and list the cells that stay, in the same upgrade. When no
+upload cell stays, set `uploadPagePass` to `"off"` in the same upgrade, or the chart refuses the empty list.
 
 The read-timeout check runs only when `cloudIngress.enabled` is true. With any
 other ingress, set the same timeout there: the chart cannot check it.
