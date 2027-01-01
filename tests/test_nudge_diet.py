@@ -148,7 +148,7 @@ def test_the_short_capture_check_keeps_the_incident_rules_by_name():
         memory_settings.DOMAIN_SETTING,
         "memory_settings",
         "no chat transcripts",
-        "edit_note or supersede_note what the user corrects or says failed",
+        "what the user corrects or says failed, at once: add_observation with replaces, or supersede_note",
         "intent->Planning",
         "outcome->Records",
         "transient code/test/CI",

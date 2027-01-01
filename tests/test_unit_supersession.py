@@ -492,6 +492,49 @@ def test_a_kept_correction_finds_its_line_as_a_direct_call_does(tmp_path: Path) 
     assert found is not None and found.unit.anchor == "claim-3"
 
 
+def test_a_kept_correction_of_a_word_without_a_label_sends_it_as_text(tmp_path: Path) -> None:
+    """Defect: the guard of a kept save took the word away with the field for an id, so the line had no name left."""
+    from evermatter import write_intake_bound_target
+
+    page = _compact_entity_page(tmp_path)
+    page.write_text(page.read_text(encoding="utf-8") + "- Shut\n", encoding="utf-8")
+    leaf = {"operation": "supersede", "path": ENTITY_PAGE, "unit": "Shut", "content": "Open again."}
+
+    with request_scope(owner_principal(surface="cli")):
+        found = write_intake_bound_target._observation(tmp_path, ENTITY_PAGE, leaf)
+
+    assert found is not None and found.leaf["span"] == "Shut" and "unit" not in found.leaf
+
+
+def test_a_word_that_names_one_line_and_is_another_replaces_neither(tmp_path: Path) -> None:
+    """Defect: the line that carries the word as its name was replaced, and the line that says it was meant."""
+    page = _compact_entity_page(tmp_path)
+    page.write_text(page.read_text(encoding="utf-8") + "- [vendors] claim-1 ^claim-3\n", encoding="utf-8")
+    before = page.read_bytes()
+
+    with pytest.raises(ValueError, match="SUPERSEDE_TARGET_AMBIGUOUS.*quote its whole text"):
+        _corrections(tmp_path, ("claim-1", "Juniper takes no preorders."))
+    assert page.read_bytes() == before
+
+    (by_text,) = _corrections(tmp_path, ("Juniper takes preorders in November.", "Juniper takes no preorders."))
+    assert "#claim-1" in _targets(by_text)[0]
+
+
+@pytest.mark.parametrize("old", ["The shop is closed in July.", "Only on weekdays."])
+def test_a_text_that_is_no_line_of_its_own_says_where_it_stands(tmp_path: Path, old: str) -> None:
+    """Defect: a sentence of a paragraph and a nested item were answered with "no line says this text"."""
+    page = _compact_entity_page(tmp_path)
+    page.write_text(
+        page.read_text(encoding="utf-8") + "- [vendors] Juniper delivers. ^claim-3\n  - Only on weekdays.\n\n"
+        "Juniper is a family shop. The shop is closed in July. It has one door.\n", encoding="utf-8",
+    )
+    before = page.read_bytes()
+
+    with pytest.raises(ValueError, match="SUPERSEDE_TARGET_NOT_A_CLAIM.*no line of its own.*change the text of the note"):
+        _corrections(tmp_path, (old, "The shop is closed in August."))
+    assert page.read_bytes() == before
+
+
 @pytest.mark.parametrize("line", ["Discontinued.", "Closed", "月曜日は休みです。"])
 def test_a_line_without_a_space_is_found_by_its_text(tmp_path: Path, line: str) -> None:
     """Defect: a value without a space was only read as a unit id."""

@@ -356,7 +356,9 @@ def _observation(root: Path, path: str, leaf: Mapping[str, Any]) -> Target | Non
             unit = claim.unit
             if unit is None:
                 # An unanchored claim has no independent stable ID. Its whole parent is the target.
-                return Target((page.path, ""), {**leaf, "path": page.path}, page.content_hash)
+                # A word in `unit` is the line's text: the guard takes ids from there, so it goes where texts go.
+                named = {name: value for name, value in leaf.items() if name != "unit"}
+                return Target((page.path, ""), {**named, "span": span, "path": page.path}, page.content_hash)
         else:
             return None
     if unit is None or not unit.unit_ref:

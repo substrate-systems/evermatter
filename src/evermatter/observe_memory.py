@@ -1592,14 +1592,30 @@ def _bind_claim_id_or_text(
 
     A line can be one word, or a sentence of a script that writes no spaces, so it arrives where an id is expected.
     """
-    try:
-        return _bind_claim_id(vault_root, document, unit, definitions_unavailable=definitions_unavailable)
-    except ObserveMemoryError as error:
-        text = str(unit).strip()
+    text = str(unit).strip()
+
+    def saying() -> list[_ClaimText]:
         claims = _claim_texts(body, document, egress.stored_values_by_view(vault_root))
-        if error.code != "UNIT_NOT_FOUND" or not any(_said_by(claim, text) for claim in claims):
+        return [claim for claim in claims if _said_by(claim, text)]
+
+    try:
+        bound = _bind_claim_id(vault_root, document, unit, definitions_unavailable=definitions_unavailable)
+    except ObserveMemoryError as error:
+        if error.code != "UNIT_NOT_FOUND" or not saying():
             raise
         return None
+    named = document.resolve_unit(bound[0]).unit
+    # Only an anchor can also be a line's own word; an id of the reader never is.
+    if named is not None and named.anchor == text and any(
+        claim.unit is None or claim.unit.anchor != text for claim in saying()
+    ):
+        raise ObserveMemoryError(
+            "SUPERSEDE_TARGET_AMBIGUOUS",
+            "this is the text of one line and the name of another",
+            "To change the line with that name, quote its whole text. To change the other line, give the id that "
+            "read_page lists for it.",
+        )
+    return bound
 
 
 @dataclass(frozen=True, slots=True)
@@ -1767,6 +1783,14 @@ def _span_claim_target(
         # A hand-written anchor can hold a space, so it arrives here as a text.
         named = document.resolve_fragment(span.strip()).unit
         matches = [_ClaimText(span, None, named)] if named is not None else []
+    if not matches and by_view is None and span.strip() and span.strip() in body:
+        # Only a caller that reads the whole note is told that the text stands there.
+        raise ObserveMemoryError(
+            "SUPERSEDE_TARGET_NOT_A_CLAIM",
+            "this text stands in a paragraph, a heading or a list inside another list item, which is no line of its own",
+            "To correct it, change the text of the note. To keep the old text as well, send the call again without "
+            "naming an old line: that adds the corrected one.",
+        )
     if not matches:
         raise ObserveMemoryError(
             "SUPERSEDE_TARGET_NOT_FOUND",
