@@ -1184,13 +1184,17 @@ After a completed `store-mode rollback`, no default step on the same state root 
 - **THEN** it takes no backup and moves nothing
 - **AND** the reason names `store-mode migrate`
 
-### Requirement: A vault that needs source erasure does not enter store mode
-While store mode cannot erase a captured Source, every migration into store mode SHALL refuse with `VAULT_STORE_SOURCE_ERASURE_IN_USE` when the erasure policy in its environment enables a system or cannot be read, or when an admitted erasure is unfinished or its record cannot be read. The refusal SHALL come before anything moves.
+### Requirement: A vault with an unfinished source erasure does not enter store mode
+Store mode holds no record of an erasure that file mode began. So every migration into store mode SHALL refuse with `VAULT_STORE_SOURCE_ERASURE_IN_USE` while an admitted erasure is unfinished or its record cannot be read. The refusal SHALL come before anything moves. An erasure policy that enables a system SHALL NOT refuse the move, because store mode erases a captured Source itself.
 
-#### Scenario: Enabled erasure keeps the files
-- **WHEN** the environment's policy enables a system and the owner's command, `init`, an upgrade or a Cloud cell's start step starts the move
+#### Scenario: An unfinished erasure keeps the files
+- **WHEN** an admitted erasure is unfinished and the owner's command, `init`, an upgrade or a Cloud cell's start step starts the move
 - **THEN** it refuses with `VAULT_STORE_SOURCE_ERASURE_IN_USE`
 - **AND** neither pages nor collections move
+
+#### Scenario: Enabled erasure does not keep the files
+- **WHEN** the environment's policy enables a system and no admitted erasure is unfinished
+- **THEN** the migration goes on
 
 ### Requirement: An outside-edit import gets name advice, not a hold
 When an outside-edit import runs, Exomem SHALL run the vocabulary and folder steps on it as advice. After the file's bytes have been stable for 2 s, a folder name those steps would steer, or a term that needs a vocabulary decision, SHALL raise one review item per path and suggested spelling, naming the registered spelling. The import SHALL keep the person's bytes. Exomem SHALL NOT hold an outside edit only for a name.

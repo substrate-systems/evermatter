@@ -1449,9 +1449,9 @@ upgrade tries again. The move needs:
 - An expected time of at most 3600 s, which is a vault of up to 59,500 pages. To move a larger
   vault, run `evermatter backup run`, then follow "Store mode for vault pages" in
   `docs/deployment.md`.
-- No source erasure. Store mode cannot erase a captured Source yet, so
-  `VAULT_STORE_SOURCE_ERASURE_IN_USE` refuses while `EVERMATTER_SOURCE_ERASURE_POLICY`
-  enables a system or cannot be read, or while an admitted erasure is unfinished.
+- No unfinished source erasure. Store mode cannot finish an erasure that file mode began, so
+  `VAULT_STORE_SOURCE_ERASURE_IN_USE` refuses until the system that started it has completed it.
+  An enabled `EVERMATTER_SOURCE_ERASURE_POLICY` does not stop the move.
 - No earlier `evermatter store-mode rollback`. A vault that went back to files refuses with
   `VAULT_STORE_ROLLED_BACK` until its owner stops the service, runs `evermatter backup run` and then runs
   `evermatter store-mode migrate --apply --why 'the owner moves this vault'`.

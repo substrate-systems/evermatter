@@ -1386,9 +1386,9 @@ service until it has taken the rename in, then stop it.
 
 Check for `mode=file` before starting the service again.
 
-Migration refuses with `VAULT_STORE_SOURCE_ERASURE_IN_USE` while
-`EVERMATTER_SOURCE_ERASURE_POLICY` in its environment enables source erasure, or an
-admitted erasure is unfinished, because store mode cannot erase a captured Source yet.
+Migration refuses with `VAULT_STORE_SOURCE_ERASURE_IN_USE` while an admitted source erasure is
+unfinished or its record cannot be read, because store mode cannot finish an erasure that file mode
+began. An enabled `EVERMATTER_SOURCE_ERASURE_POLICY` does not stop the move: store mode erases too.
 
 A rollback also stops later managed upgrades on the same state root from moving the vault. Your own
 `store-mode migrate --apply` ends that. `docs/managed-service-upgrades.md` describes the managed move,

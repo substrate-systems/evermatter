@@ -43,15 +43,12 @@ def admission_refusal(policy: SourceErasurePolicy, system: str) -> str | None:
 
 
 def still_needed(root: Path) -> str | None:
-    """Why this vault still needs source erasure, or None. It is the reason not to enter store mode, which has none."""
+    """Why file mode still has to finish a source erasure here, or None. It is the reason not to enter store mode yet.
+
+    Store mode erases a captured Source itself, but it holds no record of an erasure that file mode began.
+    """
     from . import source_custody
 
-    try:
-        policy = SourceErasurePolicy.from_env()
-    except OpError:
-        return "this host's source erasure policy cannot be read"
-    if policy.enabled_systems:
-        return "this host enables source erasure"
     if source_custody.unfinished_retirement(root):
         return "a source erasure is not finished, or its record cannot be read"
     return None

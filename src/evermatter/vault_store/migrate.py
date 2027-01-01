@@ -656,9 +656,8 @@ def preflight(
     if reason := source_erasure.still_needed(vault_root):
         raise OpError(
             "VAULT_STORE_SOURCE_ERASURE_IN_USE",
-            f"{reason}, and store mode cannot erase a captured Source yet, so the vault stays in file mode",
-            "Finish each started erasure and leave EVERMATTER_SOURCE_ERASURE_POLICY without enabled systems, "
-            "or keep this vault in file mode.",
+            f"{reason}, and store mode cannot finish an erasure that file mode began, so the vault stays in file mode",
+            "Let the system that started the erasure repeat its call until it is complete, then move the vault.",
         )
     if not creates_store and not connection.store_path(vault_root).is_file():
         raise OpError(

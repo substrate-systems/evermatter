@@ -1085,16 +1085,6 @@ def _governance_catalog(root, monkeypatch):
     monkeypatch.setattr(governance_store, "authorization_session_schema_version", lambda vault: 4)
 
 
-def _erasure_enabled(root, monkeypatch):
-    _ready_backup(monkeypatch)
-    monkeypatch.setenv("EVERMATTER_SOURCE_ERASURE_POLICY", '{"enabled_systems":["archive"]}')
-
-
-def _erasure_policy_unreadable(root, monkeypatch):
-    _ready_backup(monkeypatch)
-    monkeypatch.setenv("EVERMATTER_SOURCE_ERASURE_POLICY", "not json")
-
-
 def _custody(root, *, complete):
     reference = memory_refs.memory_ref(memory_refs.new_id())
     path = source_custody.manifest_path(root, reference)
@@ -1116,7 +1106,7 @@ def _custody_unreadable(root, monkeypatch):
     _custody(root, complete=True).write_text("{", encoding="utf-8")
 
 
-ERASURE_CASES = [_erasure_enabled, _erasure_policy_unreadable, _erasure_unfinished, _custody_unreadable]
+ERASURE_CASES = [_erasure_unfinished, _custody_unreadable]
 
 
 @pytest.mark.parametrize(("prepare", "code"), [
@@ -1176,11 +1166,20 @@ def test_the_plan_of_a_vault_that_can_move_is_its_estimate(vault_root, monkeypat
     assert default_migration.downtime_estimate(vault_root)["store_mode"] is True
 
 
+def test_a_host_that_enables_source_erasure_moves_into_the_store(vault_root, monkeypatch):
+    """Defect: the move refused although the store erases a captured Source itself, so such a host stayed on files."""
+    init_vault(vault_root)
+    _recording_backup(monkeypatch, [])
+    monkeypatch.setenv("EVERMATTER_SOURCE_ERASURE_POLICY", '{"enabled_systems":["archive"]}')
+
+    assert default_migration.migrate_by_default(vault_root, why="planned")["status"] == "migrated"
+
+
 @pytest.mark.parametrize("prepare", ERASURE_CASES)
 @pytest.mark.parametrize("move", ["explicit", "cell", "init", "default"])
-def test_no_route_moves_a_vault_that_still_needs_source_erasure(vault_root, monkeypatch, prepare, move):
-    """Store mode refuses every erasure, so a move would take away a privacy function that the host enabled or
-    strand an erasure that it admitted. Nothing moves, the collections included."""
+def test_no_route_moves_a_vault_with_an_unfinished_source_erasure(vault_root, monkeypatch, prepare, move):
+    """Store mode holds no record of an erasure that file mode began, so a move would strand it. Nothing moves,
+    the collections included."""
     root = legacy_vault(vault_root)
     if move == "explicit":
         assert collection_admission.migrate_route(root, step="apply")["status"] == "marker_admitted"
@@ -1355,7 +1354,7 @@ def test_the_safety_copy_is_the_only_backup_work_in_the_outage(vault_root, monke
     assert asked == [{"wait": 0, "only_backup": True}]
 
 
-@pytest.mark.parametrize("prepare", [_coordinator_down, _erasure_enabled])
+@pytest.mark.parametrize("prepare", [_coordinator_down, _erasure_unfinished])
 def test_init_that_cannot_move_leaves_a_working_file_mode_vault(vault_root, monkeypatch, capsys, prepare):
     """Defect: `init` created the vault, then failed with an error when its coordinator did not answer."""
     from evermatter import __main__ as cli
