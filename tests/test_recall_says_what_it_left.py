@@ -168,7 +168,11 @@ def test_every_page_that_a_turn_names_apart_is_carried(subjects_vault: Path) -> 
     packet = _compiled(subjects_vault, _turn(SUBJECTS[:5]))
 
     assert set(_by_status(packet, "retrieval_carried")) == pages
-    assert {unit["provenance"]["path"] for unit in packet["units"]} == pages
+    # One lens serves three statements. The pages past them stand as pointers, which say how to read them.
+    told = {unit["provenance"]["path"] for unit in packet["units"]} | {
+        pointer["anchor"] for pointer in packet["pointers"] if pointer["reason"] == "role_cap"
+    }
+    assert told == pages
     assert UNLISTED not in packet["missing"]
 
 
