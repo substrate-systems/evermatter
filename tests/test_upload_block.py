@@ -822,7 +822,7 @@ def test_a_save_reply_names_where_the_block_lives_and_asks_for_no_lane(upload_en
     with _personal(upload_env, monkeypatch, tmp_path, server_one=64 * KIB, block_one=16 * KIB, part=16 * KIB):
         reply = _ask(upload_env, monkeypatch, tmp_path, tool, {**arguments, "upload": {"path": str(file)}})
 
-    [step] = reply["next"]
+    step = reply["next"][0]
     assert step["step"] == "send" and "upload-block reference" in step["text"], step
     assert "no lane" in step["text"] and "that you asked for in this call" not in step["text"], step
     assert set(reply["send"]) == {"url", "ticket"}, reply
@@ -839,7 +839,7 @@ def test_a_picture_save_reply_says_what_a_client_that_cannot_send_does(upload_en
 
     send, other = reply["next"]
     assert send["step"] == "send", send
-    assert "save what the picture means" in other["text"] and "was not kept" in other["text"], other
+    assert "Save what the picture means" in other["text"] and "is not kept" in other["text"], other
 
 
 # A held lane ends committed, with the receipt of the bytes that arrived.
@@ -1210,11 +1210,12 @@ def test_the_block_reads_a_drive_path_as_absolute(shell, given, opened):
 def test_every_kind_of_picture_gets_the_step_on_its_meaning(name, picture):
     """Defect: the ticket and the answer to its send each had a rule of their own for what a picture is."""
     asked = upload_handoff._bound_reply("source", "https://memory.example/upload", name, "upload-0123456789abcdef", 8, 60,
-                                        credential="t", cloud=False)
+                                        credential="t", home=None)
     answered = server_transfer._saved_answer({"outcome": "Saved.", "diagnostics": {
         "status": "upload-0123456789abcdef", "receipt": {"page": f"Knowledge Base/Sources/{name}.md"}}})
 
-    assert (upload_handoff._NO_SEND_STEP in asked["next"]) == picture
+    [way_on] = [step for step in asked["next"] if step["step"] == "no_send"]
+    assert ("Save what the picture means" in way_on["text"]) == picture
     assert ("next" in answered) == picture
     # The server cannot see whether the agent saved the meaning before it sent the picture.
     assert not picture or "Unless you saved what it says" in answered["next"][0]["text"]

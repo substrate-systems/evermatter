@@ -270,13 +270,17 @@ _PASSAGES: dict[str, tuple[tuple[str, str] | tuple[str, str, bool], ...]] = {  #
          "| `show_sharing(show=\"rules\")`, `show_sharing(show=\"one_page\", pages=[...])`, "
          "`show_sharing(show=\"several_pages\", pages=[...])` |"),
         _whole("| Grant bounded access with a token that Evermatter issued |", ""),
-        _whole("| Grant a durable standing access, or withdraw it |", ""),
+        _whole("| Propose a durable standing access, or withdraw one |", ""),
         _whole("| Withdraw a session grant |", ""),
         _whole("| Declare a purpose |", ""),
         _whole("| Preview or commit a governance backfill |", ""),
-        _whole("With `propose`, explain the interpretation, scope, consequences, duration and reversal path.",
+        _whole("With `propose` and `grant_standing`, explain the interpretation, scope, consequences, duration and reversal path.",
                "Undo takes back the latest change only. To end one certain rule, pause it. Change a rule only when the person "
                "says so,\nand say first what it opens or closes."),
+        ("`governance.propose` refuses a new rule or grant for another audience and a new `default_deny`, and "
+         "`governance.list` marks stored ones under `without_effect`.",
+         "`show_sharing(show=\"rules\")`\n  marks a stored rule for another audience under `without_effect`."),
+        _whole("- On a server that the person runs, an app that signs in with an account bound as the owner", ""),
         ("## Authorization sessions", ""),
         ("Use the `governance.*` operations for policy inspection and lifecycle changes.",
          "Use `show_sharing` and `change_sharing` for the policy."),

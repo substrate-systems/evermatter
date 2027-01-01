@@ -3764,6 +3764,41 @@ def _check_remote_owner_former_audience(vault_root: Path | None) -> list[DoctorC
     )]
 
 
+def _check_cloud_rules_without_effect(vault_root: Path | None) -> DoctorCheck | None:
+    """Policy that a Cloud cell stores for one app or for `default_deny`: no caller there ever matches it.
+
+    Counts by kind only: the operator who runs doctor learns no rule, audience or scope.
+    """
+    from . import cloud_cell
+
+    if vault_root is None or not cloud_cell.cloud_mode_enabled():
+        return None
+    from .governance import cloud_rules
+    from .governance import policy as policy_module
+
+    check_id = "governance.cloud_rules_without_effect"
+    try:
+        pol = policy_module.load(vault_root)
+        found = None if pol.blocked else cloud_rules.without_effect(pol)
+    except Exception:  # noqa: BLE001 - doctor reports, it never breaks
+        found = None
+    if found is None:
+        return _check(check_id, "warn", "The rules without effect on Evermatter Cloud are not counted: "
+                                        "the governance policy cannot be read.",
+                      "Repair the policy under _Governance/, then run doctor again.")
+    if not found:
+        return None
+    details = {kind: len(ids) for kind, ids in found.items()}
+    return _check(
+        check_id, "warn",
+        f"{sum(details.values())} stored rules, grants or `default_deny` settings have no effect on Evermatter Cloud, "
+        "where every connected app signs in as the owner.",
+        "Tell the owner: `governance.list` names them and says how to withdraw them, "
+        "and disconnecting an app on Home is what stops it.",
+        details=details,
+    )
+
+
 def _check_ha_env() -> list[DoctorCheck]:
     from .remote_oauth_storage import storage_endpoint
     from .writer_lease import LeaseConfig
@@ -5108,6 +5143,9 @@ def _doctor_report(
     sensitivity_lineage = _check_sensitivity_lineage(vault_root)
     if sensitivity_lineage is not None:
         checks.append(sensitivity_lineage)
+    cloud_rules = _check_cloud_rules_without_effect(vault_root)
+    if cloud_rules is not None:
+        checks.append(cloud_rules)
     runtime_processes = _check_runtime_processes()
     if runtime_processes is not None:
         checks.append(runtime_processes)
