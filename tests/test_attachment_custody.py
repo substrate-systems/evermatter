@@ -625,6 +625,23 @@ def test_a_failed_preserve_leaves_the_claimed_hold_redeemable(
     assert (vault / again["files"][0]["stored_path"]).read_bytes() == _png()
 
 
+def test_a_refused_file_gives_its_whole_reason(vault: Path, lease, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The way out stands at the end of a refusal, so a cut there left the assistant with no next step."""
+    from evermatter import client_artifacts
+    from evermatter.preserve import PreserveError
+
+    reason = "a different file already has this name. " * 10 + "Save it again under another name."
+
+    def refuse(*args: Any, **kwargs: Any):
+        raise PreserveError("TARGET_EXISTS", [], reason)
+
+    monkeypatch.setattr(client_artifacts, "preserve_stream", refuse)
+    with _local_session("session-home"):
+        failed = _preserve(lease, vault, [_hold(vault, _png())["file"]], "refused-with-a-long-reason")
+
+    assert len(reason) > 300 and failed["files"][0]["reason"] == reason, failed
+
+
 def test_a_held_file_that_is_no_zip_is_refused_as_members_and_stays_redeemable(vault: Path, lease) -> None:
     with _local_session("session-home"):
         handle = _hold(vault, _png())["file"]

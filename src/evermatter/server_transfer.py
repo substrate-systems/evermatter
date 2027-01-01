@@ -2140,7 +2140,8 @@ def _save_failure(exc: Exception) -> dict:
     """The refusal row a failed save-on-arrival reports; both arrival saves map their errors through it.
 
     A save error that the vault's one reader of a refusal (`commit_answer`) proves committed is no refusal: the row
-    reads `committed`, and the send answers saved. A coded refusal that it cannot settle reads `unknown`.
+    reads `committed`, and the send answers saved. A coded refusal that it cannot settle reads `unknown`. A coded
+    refusal goes out whole, because its way out stands at its end; only the text of a fault is bounded.
     """
     from .cli_ops import OpError, public_refusal
     from .write_intake_kept import commit_answer
@@ -2160,16 +2161,16 @@ def _save_failure(exc: Exception) -> dict:
         code, reason = ((exc.code, exc.message) if isinstance(exc, OpError) else
                         ((refusal or {}).get("code") or type(exc).__name__,
                          str((refusal or {}).get("message") or "the save refused the file")))
-        return {"state": "kept", "code": code, "reason": reason[:300],
+        return {"state": "kept", "code": code, "reason": reason,
                 "kept_as": kept["ref"], "redeem": kept.get("redeem")}
     if isinstance(exc, OpError):
         # An unknown outcome, a committed failure or a commit that may have left parts unapplied: none is saved.
         unknown = answer is None or (exc.details or {}).get("status") == "uncertain"
-        return {"state": "unknown" if unknown else "failed", "code": exc.code, "reason": exc.message[:300]}
+        return {"state": "unknown" if unknown else "failed", "code": exc.code, "reason": exc.message}
     if refusal is not None:
         # A coded refusal ("CODE: reason") keeps its code apart, so the reason reads as a sentence.
         return {"state": "unknown" if answer is None else "failed", "code": refusal.get("code"),
-                "reason": str(refusal.get("message") or "the save refused the file")[:300]}
+                "reason": str(refusal.get("message") or "the save refused the file")}
     # A fault here came before any commit: the keyed command path answers a fault after a commit with a committed
     # refusal. Its text can hold paths and internals: it stays in the row, out of the sentence a person hears.
     return {"state": "failed", "code": type(exc).__name__, "reason": "the save could not finish",

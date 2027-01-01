@@ -1197,6 +1197,41 @@ def test_a_refused_arrival_save_whose_input_was_kept_names_one_redeem_path(
     assert status["next"] == "the call in `redeem` saves the kept file", status
 
 
+#: Longer than 300 characters, with the way out in its last sentence.
+_LONG_REASON = "the save refused the file, because the folder is closed. " * 7 + "Name another folder and save it again."
+
+
+def test_a_kept_arrival_save_gives_the_whole_reason_of_its_refusal(upload_env, monkeypatch):  # noqa: F811
+    """The way out stands at the end of a refusal, so a cut there left the assistant with no next step."""
+    from evermatter import client_artifacts
+
+    def refuse(*_args, **_kwargs):
+        raise ValueError(f"SAVE_REFUSED: {_LONG_REASON}")
+
+    reply = _save_evidence(upload_env, upload={"path": "/data/recording.bin"})
+    monkeypatch.setattr(client_artifacts, "preserve_artifacts", refuse)
+    sent = _send(upload_env, _ticket(reply), b"the kept bytes")
+
+    save = sent.json()["diagnostics"]["save"]
+    assert save["state"] == "kept" and save["reason"].endswith(_LONG_REASON), save
+
+
+@pytest.mark.parametrize("error", [OpError("SAVE_REFUSED", _LONG_REASON), ValueError(f"SAVE_REFUSED: {_LONG_REASON}")],
+                         ids=["coded error", "coded value error"])
+def test_a_failed_arrival_save_gives_the_whole_reason_of_its_refusal(error):
+    """The two refusals that kept no row of their own; each was cut in a place of its own."""
+    row = server_transfer._save_failure(error)  # noqa: SLF001
+
+    assert row["state"] == "failed" and row["code"] == "SAVE_REFUSED" and row["reason"].endswith(_LONG_REASON), row
+
+
+def test_a_fault_of_an_arrival_save_stays_bounded_and_out_of_the_reason():
+    """The text of a fault can hold internals, so it keeps its bound and never becomes the reason."""
+    row = server_transfer._save_failure(RuntimeError("internal " * 200))  # noqa: SLF001
+
+    assert row["reason"] == "the save could not finish" and len(row["error"]) == 300, row
+
+
 def test_a_session_whose_digest_differs_from_the_bound_one_is_refused_before_the_spend(
         upload_env, source_schema):  # noqa: F811
     """A save bound to a digest refuses a parts send of other bytes at open, as `/upload` does, not after every part."""

@@ -21,7 +21,11 @@ import pytest
 
 from evermatter import extraction_parts, import_stage
 from evermatter.cli_progress import Progress
-from evermatter.cloud_import_client import CloudImportClientConfig, CloudImportError, _report_failure
+from evermatter.cloud_import_client import (
+    CloudImportClientConfig,
+    CloudImportError,
+    _report_failure,
+)
 from evermatter.cloud_import_windows import Cell, FilingUnavailable, import_folder
 
 CONFIG = CloudImportClientConfig("https://cloud.example/mcp", "https://cloud.example")
@@ -1934,3 +1938,18 @@ def test_a_window_that_stops_for_space_is_filed_again_from_its_continuation_on_t
     assert first[2] is None and second[:1] == first[:1] and second[2] == "run-1:file-0001-ab"
     assert result["filing"]["windows_waiting"] == 0
     assert "INSUFFICIENT_SPACE" in rig.said() and "Free space on the cell" in rig.said()
+
+
+def test_a_stopped_window_gives_the_whole_reason_of_the_cell(rig):
+    """The way out stands at the end of the cell's reason, so a cut there hid the next step from the person."""
+    reason = "the folder of this import is closed for new files. " * 9 + "Open the folder again in Home."
+    nine(rig)
+    _staged_copies_hold_the_room_until_filed(rig)
+    rig.cell.file_replies = [
+        {"filing": "stopped", "continuation": "run-1:file-0001-ab", "stop": {"code": "FOLDER_CLOSED", "reason": reason},
+         "progress": {"filed": 1, "skipped_duplicates": 0, "failed": 0, "remaining": 2, "pages_done": 0}},
+        FILED]
+
+    rig.run(file=True)
+
+    assert len(reason) > 400 and f"stopped (FOLDER_CLOSED): {reason}" in rig.said()

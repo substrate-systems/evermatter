@@ -691,7 +691,6 @@ def _stage_pinned(
     )
 
 
-#: A refused file's reason is cut at 300 characters (`_failed`), so this one fits.
 _NO_ADDRESS = (
     "the app sent no web address for this file, so its bytes did not arrive. If you run shell commands on the computer that "
     "holds it, save again with upload={path} in place of files. Else save again with upload={}, and in the same answer say "
@@ -1011,7 +1010,8 @@ def stage_direct_artifact(
 
 
 def _failed(file_id: str, error: SafeFetchError | PreserveError) -> dict[str, str]:
-    reason = "artifact already exists" if error.code == "ARTIFACT_EXISTS" else error.reason[:300]
+    # Whole: these reasons are our own texts, and the way out stands at their end.
+    reason = "artifact already exists" if error.code == "ARTIFACT_EXISTS" else error.reason
     return {"file_id": file_id, "outcome": "failed", "code": error.code, "reason": reason}
 
 
