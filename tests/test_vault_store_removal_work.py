@@ -234,7 +234,9 @@ def test_the_other_pages_keep_their_rows_and_their_place_in_a_search(stored, ser
     """Defect: the store is rebuilt without the Source, and the rows of every other page get new numbers."""
     def others():
         rows = [row for row in store_rows(stored, "SELECT rowid, path FROM store_pages ORDER BY rowid") if row[1] != SOURCE]
-        found = [hit[0] for hit in lexstore.search_bm25(stored, "harbour review lighthouse", 20) if hit[0] != SOURCE]
+        # The list pages name each page, so they change with the Source and may change their place.
+        found = [hit[0] for hit in lexstore.search_bm25(stored, "harbour review lighthouse", 20)
+                 if hit[0] != SOURCE and not hit[0].endswith(("/index.md", "/log.md"))]
         return rows, found
 
     settle(stored, writer)

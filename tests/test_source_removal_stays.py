@@ -327,10 +327,11 @@ def test_a_copy_that_removal_leaves_alone_is_on_the_list_until_it_is_deleted(ser
 
 
 @pytest.mark.parametrize("name", ["superseded-20260101T000000Z", "before-the-new-layout"])
-def test_no_day_is_given_for_backups_while_an_earlier_store_lies_in_the_state_folder(
+def test_the_day_for_backups_counts_an_earlier_store_only_when_a_backup_takes_it_along(
     service, browser, configured, tmp_path, monkeypatch, name,  # noqa: F811
 ):
-    """Defect: each new backup takes the earlier store along, and the reply names a day on which no backup holds the text."""
+    """Defect: each new backup takes the earlier store along, and the reply still names a day by which no backup holds
+    the text. The step that stages a backup says here what it takes."""
     (tmp_path / "bin").mkdir()
     (tmp_path / "bin" / "restic").write_text("#!/bin/sh\n")
     (tmp_path / "bin" / "restic").chmod(0o755)
@@ -345,12 +346,12 @@ def test_no_day_is_given_for_backups_while_an_earlier_store_lies_in_the_state_fo
         [entry] = [place for place in still(service, backups)["left"] if place["place"] == backups]
         return entry
 
-    label = state_registry.STATE[state_registry.entry_of(copy.name)].label
-    assert of_backups()["ends"] == "not checked" and label in of_backups()["reason"]
+    vault_backup.stage_state(service, tmp_path / "stage")
+    taken_along = any(copy.name in str(path) for path in (tmp_path / "stage").rglob("*"))
+    a_day = re.search(r"drop it by \d{4}-\d\d-\d\d", of_backups()["ends"])
 
-    copy.unlink()
-
-    assert re.search(r"drop it by \d{4}-\d\d-\d\d", of_backups()["ends"])
+    assert any((tmp_path / "stage").rglob("*")), "the step must stage something for this check to mean anything"
+    assert bool(a_day) is not taken_along
 
 
 @pytest.mark.parametrize("extra", [WITH_TWIN], indirect=True)
