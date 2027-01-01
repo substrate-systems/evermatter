@@ -610,8 +610,8 @@ whatever the turn resolved.
 #### Scenario: Several pages named apart are each carried
 - **WHEN** a turn that resolved no anchor names two pages by two phrases, each phrase
   answering to exactly one page
-- **THEN** both pages are carried, bounded at three by score, and a phrase two pages
-  answer to is not carried and is never guessed between
+- **THEN** both pages are carried, and where a third phrase answers to two pages, both
+  are listed as named and not carried, and nothing chooses between them
 
 ### Requirement: Implicit carry respects an explicitly scoped subject request
 For bounded unambiguous possessive subject/property constructions, activation SHALL
@@ -951,7 +951,7 @@ Current disclosure checks SHALL apply to reused packets after an access change.
 ### Requirement: An unresolved turn MAY list related pages where lexical and semantic evidence agree
 
 A turn that resolves nothing, names no page, and is not a pointing-back turn, but
-has at least one content word, MAY list up to three pages under a `related` block
+has at least one content word, MAY list up to twelve pages under a `related` block
 of its `unresolved` abstention. A page SHALL be listed only where two independent
 readings agree. The lexical reading SHALL be that the page is a current,
 caller-visible row of the bounded full-subject window that the title listing
@@ -1022,8 +1022,8 @@ that check, the lane SHALL decline immediately without changing ordinary recall.
   mismatched matrix is not compared, reports `space_mismatch` and lists nothing
 
 #### Scenario: The list is capped and ordered without exposing a score
-- **WHEN** more than three pages agree
-- **THEN** the three with the highest best-chunk similarity are listed in that order
+- **WHEN** more pages agree than the list may hold
+- **THEN** those with the highest best-chunk similarity are listed in that order
   and `missing` gains `related` with `lane_truncated`; no float appears in the block
 
 #### Scenario: The packet cache follows the resident matrix

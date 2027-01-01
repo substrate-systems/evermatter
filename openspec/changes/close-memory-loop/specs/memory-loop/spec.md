@@ -761,7 +761,7 @@ number of pages, the carry SHALL NOT run at all: rarity is only as sharp as
 the corpus it is measured against, and below that size there is no corpus to
 measure against. An absolute score threshold SHALL NOT be used to decide contact:
 the ranking score is comparable only between hits drawn from one corpus. The
-query SHALL run once against the maintained full-page catalogue over the
+queries SHALL run against the maintained full-page catalogue over the
 knowledge-base scope, without the anchor path restriction, applying the same
 no-foreground-delta and no-corpus-scan rules, and reporting rather than
 repairing an incomplete catalogue. Pages in the knowledge base's raw-material
@@ -769,9 +769,15 @@ folders — captured sources and preserved evidence, the same folders the anchor
 catalogue already refuses to build an anchor from — SHALL NOT be candidates, and
 neither SHALL navigation pages, identified by the same navigation-page rule the
 recall corpus uses, since they repeat the titles of the pages they list. The
-query SHALL run within the request deadline
+queries SHALL run within the request deadline
 under its own timing span and SHALL be skipped when that deadline can no longer
 afford a stage.
+
+Each phrase of the turn SHALL be searched on its own, so that no phrase's pages
+compete with another's for a place in one ranked list. A phrase whose pair of
+words no eligible page holds SHALL NOT be searched. A bound of twelve searches
+SHALL only stop a runaway: the phrases past it SHALL share the last search, whose
+row limit grows with their number.
 
 Retired pages SHALL NOT be candidates, and lifecycle SHALL be decided before
 candidates are counted. Retirement SHALL be the system's own inactive page
@@ -784,7 +790,13 @@ inside the ranking query, before its row limit applies, so that the limit
 counts only rows that can be candidates. A page SHALL be carried only when it is the ONLY surviving
 candidate of the phrase that named it. A turn that names several things by
 several phrases, each answered to by exactly one page, names several domains
-and SHALL carry each such page (at most three, by score). Where two or more
+and SHALL carry each such page; a bound of twelve, by score, SHALL only stop a
+runaway. A page that was found and not carried, because another page answers to
+its phrase too or the bound left it out, SHALL be listed beside the carried pages
+and resolved anchors at the named-not-carried status below. Every phrase's best
+page SHALL be listed before any phrase's second. Such a page SHALL supply no unit,
+pointer, current state or continuity, and where every anchor that supplies material
+is withheld the packet SHALL abstain `withheld` though listed pages remain. Where two or more
 pages survive for ONE phrase and no other phrase names a page, the turn SHALL
 abstain `unresolved`, SHALL NOT select between them by ranking score, and SHALL
 report them under `anchors[]` at a distinct status meaning "named, not carried"
@@ -802,7 +814,7 @@ window in one sentence, with no distinctiveness or function-word exclusion.
 An unspaced run SHALL match through a strict majority of its content bigrams
 and SHALL count once. Repeated normalized units SHALL NOT supply a second
 contact. A one-unit title SHALL never be named this
-way. At most three pages SHALL be listed, in rank order, counted after the
+way. At most twelve pages SHALL be listed, in rank order, counted after the
 pages the caller may not see are removed, so that a withheld page neither takes
 a place nor moves another and the listing equals that of a vault without it.
 Each entry SHALL carry the evidence `[lexical_overlap, retrieval]` and the
@@ -822,6 +834,21 @@ referential turn can resume it; continuity SHALL still qualify only an anchor a
 later turn reached. The carried page SHALL cross the same release plane
 guard as any other packet reference, and a carried page the current audience may
 not see SHALL abstain `withheld` rather than substitute another candidate.
+
+Any list of named pages that its bound cut SHALL add
+`{"role": "anchors", "reason": "not_listed"}` to `missing`, and the turn slice
+built from it SHALL carry `more_named`. The gap SHALL name no page and no number.
+The reply's `limits` SHALL then say that more pages match and how to search for them.
+
+#### Scenario: A turn names more subjects than one search can rank
+- **WHEN** a turn names eight subjects by phrases of their own, one with a single
+  page and the others with many pages each
+- **THEN** the single page is found and carried, and a page of every other subject
+  is listed
+
+#### Scenario: A listed page does not stand for withheld material
+- **WHEN** the only carried page is withheld from the caller and a listed page is not
+- **THEN** the packet abstains `withheld`, and no count or gap tells of the withheld page
 
 #### Scenario: A decision living in a research note is reachable
 

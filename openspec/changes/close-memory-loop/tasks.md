@@ -267,6 +267,8 @@ The accepted 2026-10-05 refinement adds the following work to the episode slice;
 
 - [ ] 9.10 Prevent numeric-only carry from incidental clock components while preserving complete numeric titles, concurrent text domains and alphanumeric names. Reuse bounded title qualification and admitted occurrence contacts; verify the public activation regression, existing carry/resolver/audience/lifecycle/work controls, independent review, containing release and installed outcome. This later repair follows a completed source batch and needs its own rollout.
 
+- [x] 9.11 Search every phrase of a turn on its own, list what was found and not carried, and say when a list was cut; verify in `tests/test_recall_says_what_it_left.py`.
+
 ## 10. Follow-on: cross-client live activity after the existing compiler tranches
 
 These tasks are deferred behind the existing compiler, client acceptance, adaptation and dreamer work. They do not gate delivery of those tranches or hosted launch. Track their implementation honestly before eventual umbrella closure; this roadmap entry is not live enablement.
