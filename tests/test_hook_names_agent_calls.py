@@ -150,7 +150,7 @@ def test_a_hooks_recall_over_rest_names_calls_the_agent_has(rest, tmp_path, turn
     headers = None if turn else hook._SESSION_FETCH_HEADERS
 
     packet = hook._fetch_packet_via_rest(
-        turn, lane, timeout=60, attribution=hook.attribution("a-session", str(tmp_path)), base_url="http://service", max_chars=4000, headers=headers)
+        turn, lane, timeout=60, attribution=hook.attribution("a-session", str(tmp_path)), base_url="http://service", max_chars=5000, headers=headers)
 
     assert lane.urls == ["http://service/api/recall_context"]
     _assert_agents_packet(packet)
@@ -166,7 +166,7 @@ def test_a_hooks_recall_over_the_cli_names_calls_the_agent_has(served_vault, tmp
     monkeypatch.setattr(hook.subprocess, "run", run)
 
     _assert_agents_packet(hook._fetch_packet_via_cli(
-        TURN, timeout=60, attribution=hook.attribution("a-session", str(tmp_path)), max_chars=4000))
+        TURN, timeout=60, attribution=hook.attribution("a-session", str(tmp_path)), max_chars=5000))
 
 
 @pytest.mark.parametrize("door", ["rest", "cli"])
