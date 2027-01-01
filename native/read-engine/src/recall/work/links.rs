@@ -8,6 +8,7 @@ use std::rc::Rc;
 use rusqlite::Connection as Store;
 use serde::Deserialize;
 
+use crate::derive::units::words_beside_a_link;
 use crate::fold;
 use crate::protocol::Reason;
 use crate::read::Reader;
@@ -324,7 +325,7 @@ impl<'a> Reasons<'a> {
         let (author, other) = if *direction == "outbound" { (lead, path.as_str()) } else { (path.as_str(), lead) };
         let body = self.body(author)?;
         let (mut words, mut named) = match self.line(&body, other)? {
-            Some(line) => self.said(line, relation)?,
+            Some(line) => self.said(&line, relation)?,
             None => Default::default(),
         };
         if words.is_empty() {
@@ -360,8 +361,9 @@ impl<'a> Reasons<'a> {
         self.leads.contains(path) || self.basis.carriers.contains_key(path)
     }
 
-    /// `_connection_context`: the first line that links `other`, unless it links a page that the catalogue lacks.
-    fn line<'b>(&mut self, body: &'b str, other: &str) -> Result<Option<&'b str>, Reason> {
+    /// `_connection_context`: the first line that links `other`, unless it links a page that the catalogue lacks. For the
+    /// `relations:` row of a unit, the unit's own first paragraph.
+    fn line<'b>(&mut self, body: &'b str, other: &str) -> Result<Option<Cow<'b, str>>, Reason> {
         let shown = masked(body);
         let mut past = 0;
         for (start, end, _) in links(&shown) {
@@ -385,8 +387,14 @@ impl<'a> Reasons<'a> {
             if hit && unsure && !withheld {
                 return Err(Reason::PageUnported);
             }
+            if hit && withheld {
+                return Ok(None);
+            }
             if hit {
-                return Ok((!withheld).then_some(line));
+                return match words_beside_a_link(body, start).map_err(|_| Reason::PageUnported)? {
+                    None => Ok(Some(Cow::Borrowed(line))),
+                    Some(words) => Ok(self.shows(&words)?.then_some(Cow::Owned(words))),
+                };
             }
         }
         Ok(None)
