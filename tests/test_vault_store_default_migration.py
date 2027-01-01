@@ -69,6 +69,16 @@ def _lease_environment(tmp_path, url):
 
 
 @pytest.fixture
+def own_children(monkeypatch):
+    """A child that another test left in this process is not one that this test's runtime started."""
+    if sys.platform != "linux":
+        return  # the scan reads /proc
+    scan, left_over = service_manager._scan_descendants, service_manager._descendants()
+    monkeypatch.setattr(service_manager, "_scan_descendants", lambda sessions: {
+        pid: row for pid, row in scan(sessions).items() if pid not in left_over})
+
+
+@pytest.fixture
 def vault_root(tmp_path, monkeypatch, coordinator_url):  # noqa: F811
     """A vault path under a real loopback coordinator, with the offline owner's credential."""
     monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
@@ -852,6 +862,7 @@ def _ready_backup_in_target(runtime):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="The test runs the Linux upgrade supervisor")
+@pytest.mark.usefixtures("own_children")
 def test_store_move_refusals_keep_page_names_out_of_managed_output(vault_root, monkeypatch, tmp_path, capfd):
     from evermatter import server_runtime
 
@@ -907,6 +918,7 @@ def test_store_move_refusals_keep_page_names_out_of_managed_output(vault_root, m
 
 @pytest.mark.skipif(sys.platform != "linux", reason="The test runs the Linux upgrade supervisor")
 @pytest.mark.parametrize("collections", [False, True], ids=["state", "state-and-collections"])
+@pytest.mark.usefixtures("own_children")
 def test_a_failed_offline_preparation_leaves_its_cause_in_the_journal(tmp_path, monkeypatch, capfd, collections):
     """Defect: the service stayed stopped, and neither the journal nor the upgrade's answer said why."""
     monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(tmp_path))
@@ -928,6 +940,7 @@ def test_a_failed_offline_preparation_leaves_its_cause_in_the_journal(tmp_path, 
     assert "the report names the cause" in shown.out and "and so does the error stream" in shown.err
 
 
+@pytest.mark.usefixtures("own_children")
 def test_a_rejected_operator_token_refuses_the_move_before_the_second_stop(vault_root, monkeypatch, tmp_path):
     from evermatter import writer_lease
 
@@ -1265,6 +1278,7 @@ def test_deployment_guide_explains_which_collections_the_owner_move_imports():
     assert "moves each collection it can" in move_step
 
 
+@pytest.mark.usefixtures("own_children")
 def test_a_vault_in_the_store_needs_no_credential_to_be_reported_as_such(vault_root, monkeypatch, tmp_path):
     """Defect: without `operator.env` its owner read at every upgrade that the vault stays in files."""
     init_vault(vault_root)
