@@ -2263,26 +2263,30 @@ class OperationAuthorization:
             encoded = row["values_json"] = _json(values)
             row["body"] = ""
             # The bytes of `_json([cid, item_key, values])`, without encoding the values a second time.
-            row["public_version"] = whole.get(row["row_id"]) or hashlib.sha256(
+            row["public_version"] = (whole or {}).get(row["row_id"]) or hashlib.sha256(
                 f"[{head},{_json(row['item_key'])},{encoded}]".encode()).hexdigest()
-        if all(row["row_id"] in whole for row in rows):
+        if whole is not None and all(row["row_id"] in whole for row in rows):
             return rows, snapshot
         visible = hashlib.sha256(_json(sorted((row["item_key"], row["public_version"]) for row in rows)).encode()).hexdigest()
         return rows, visible
 
-    def _whole_row_versions(self, cid, manifest, plan, row_ids) -> dict[int, str]:
+    def _whole_row_versions(self, cid, manifest, plan, row_ids) -> dict[int, str] | None:
         """The stored version of each of ``row_ids`` whose stored values this caller is shown whole.
 
-        A save accepts only stored versions, and they tell a caller nothing about a row it already
-        reads in full. A row with a body, or a value the caller does not read, is left out.
+        A save accepts only stored versions. With no policy and no connector limit, as for the
+        collection snapshot in ``visible_snapshot``, a row's stored version tells such a caller
+        nothing it does not read. A limited caller keeps versions made from what it is shown, and so
+        does a row with a body, which is not shown. None means this caller keeps them for every row.
         """
         from .. import record_formats
 
+        if not (self.policy.empty and connector_boundary.unrestricted(self.root, self.who)):
+            return None
         grammar = record_formats.log_grammar_tokens(manifest)
         if not plan.holds_every_field(manifest) or (
                 grammar is not None and grammar.note_field is not None
                 and grammar.note_field not in manifest.schema.fields):
-            return {}
+            return None
         return {row_id: tokens.item_version(cid, key, row_version, payload_hash)
                 for row_id, key, row_version, payload_hash in self.conn.execute(
                     "SELECT row_id,item_key,row_version,payload_hash FROM items "

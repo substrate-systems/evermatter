@@ -1071,10 +1071,15 @@ def test_a_caller_who_reads_every_field_edits_with_the_versions_a_query_gave(sto
     text = manifest_text()
     store.create_collection(manifest_path(), summary_text(text) if summary else text,
                             why="declare invented rows", scaffold=False)
-    store.append_record(CID, item={"title": "hand saw", "count": 1}, item_key=KEY, why="record invented values")
-    with request_scope(GUEST), preview_store(store.root, store.handle):
-        with store.read_collection(CID) as manifest:
-            seen = StoreAdapter(store, manifest, None).read()
+
+    def read():
+        with request_scope(GUEST), preview_store(store.root, store.handle):
+            with store.read_collection(CID) as manifest:
+                return StoreAdapter(store, manifest, None).read()
+
+    store.append_record(CID, item={"title": "hand saw", "count": 1}, item_key=KEY, why="record invented values",
+                        expected_container_hash=read().snapshot)
+    seen = read()
     (row,) = seen.records
     changed = store.update_record(CID, item_key=KEY, changes={"count": 2}, why="use what the read gave",
                                   expected_item_version=row.source.hash, expected_container_hash=seen.snapshot)
