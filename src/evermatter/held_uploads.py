@@ -30,6 +30,7 @@ import datetime as dt
 import hashlib
 import hmac
 import json
+import logging
 import math
 import os
 import re
@@ -50,6 +51,8 @@ from filelock import Timeout as FileLockTimeout
 
 from . import local_uploads, media_capacity, private_state
 from .governance import principal
+
+log = logging.getLogger(__name__)
 
 #: The `download_url` scheme of a held handle. Never fetched.
 HELD_SCHEME = "evermatter-held:"
@@ -73,6 +76,7 @@ UPLOAD_BATCH_MAX = 8
 #: tools refuse them in `options` and the save commands as their own arguments.
 UPLOAD_EXCLUDED_FIELDS = ("passages", "adoption", "archive", "transcriptions", "capture_reservation")  # nosemgrep: ep-word-set -- closed save argument names.
 
+_DISCARD_WAIT_SECONDS = 5
 _SECRET = re.compile(r"[A-Za-z0-9_-]{43}")
 _CHUNK = 1024 * 1024
 UNAVAILABLE_REASON = "no redeemable held upload for this handle"
@@ -795,11 +799,24 @@ def _owned(store: Path, key: str, bindings: tuple[str, ...]) -> tuple[Path, Path
     return metadata, marker, size
 
 
-def _cancel(vault_root: Path, reference: str) -> int:
+def discard(vault_root: Path, reference: str) -> bool:
+    """Delete the held file of a save that wrote nothing, for an answer that says so; whether it is gone now.
+
+    A hold that could not be deleted is not redeemable once its marker is written, and the store's sweep removes it.
+    """
+    try:
+        _cancel(vault_root, reference, wait=_DISCARD_WAIT_SECONDS)
+    except HeldUploadError as error:
+        log.warning("a refused file's held copy could not be deleted now: %s", error.code)
+        return False
+    return True
+
+
+def _cancel(vault_root: Path, reference: str, *, wait: float = 0) -> int:
     """Cancel one owned unclaimed hold; the lifecycle-admitted leaf owns exposure.
 
     Return only its confirmed quota charge. Never inspect unrelated uploads or
-    wait for the claim lock. Unavailable and failed operations claim no release.
+    wait for the claim lock longer than `wait`. Unavailable and failed operations claim no release.
     """
     bindings = _bindings()
     if not bindings or not is_cancellable_reference(reference):
@@ -807,7 +824,7 @@ def _cancel(vault_root: Path, reference: str) -> int:
     key = _key(_reference_secret(reference))
     try:
         store = _store(vault_root)
-        with FileLock(store / ".lock", timeout=0):
+        with FileLock(store / ".lock", timeout=wait):
             metadata, marker, size = _owned(store, key, bindings)
             if metadata != marker:
                 # Windows requires a writable handle to flush the record; its contents stay unchanged.

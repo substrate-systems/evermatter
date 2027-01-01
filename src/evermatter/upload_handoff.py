@@ -96,6 +96,26 @@ def _only_with_a_save(lane: str) -> ValueError:
         "save_evidence for proof, with `upload` set to the file's absolute `path`")
 
 
+_STORE_OPEN_SECONDS = 15
+
+
+def _require_commit_here(vault_root: Path) -> None:
+    """Refuse an upload of a stdio server whose own process cannot commit its save.
+
+    The bytes of such an upload reach this process only. A call that only issues an upload skips the check that every
+    other save meets, so without this one the file would arrive and then be refused.
+    """
+    from .collection_store import runtime as store_runtime
+    from .vault_store import mode as store_mode
+    from .writer_lease import get_manager
+
+    if store_mode.store_mode_active(vault_root):
+        store_runtime.require_open(vault_root, seconds=_STORE_OPEN_SECONDS)
+    manager = get_manager()
+    if manager.config.enabled:
+        manager.ensure_writer(cause="upload")
+
+
 def _no_web_session(save_command: str | None) -> ValueError:
     """The refusal for a caller that cannot send a file's bytes over HTTP, written for the agent that receives it.
 
@@ -641,6 +661,8 @@ def _status_outcome(status: Mapping[str, Any], title: str | None) -> str:
     if state == "arriving":
         return "Not kept yet: the file is still arriving."
     if state == "not_received":
+        if status.get("last_refusal"):
+            return "Not kept yet: the last send did not keep the file."
         return "Not kept yet: no file has arrived."
     if state == "expired":
         return "Not kept: this upload expired before a file arrived."
@@ -1321,7 +1343,11 @@ def prepare_upload(
     server, in parts through `/upload/sessions`, which accepts the same ticket. A Cloud cell takes one request.
     """
     async def prepare():
-        from . import source_imports
+        with contextlib.ExitStack() as opened:
+            return await issue(opened)
+
+    async def issue(opened: contextlib.ExitStack):
+        from . import source_imports, stdio_uploads
         from .source_capture import validate_sha256
 
         saved_to, destination_warnings = _destination(lane, destination)
@@ -1430,8 +1456,18 @@ def prepare_upload(
                 raise _unavailable()
             endpoint = upload_endpoint(route.upload_url)
         else:
-            # A loopback server without a sign-in has no base URL by definition, so it names its own address.
-            base = personal_base(base_url) or local_uploads.http_address()
+            if local == local_uploads.STDIO:
+                # The bytes must reach this process, so a base URL of another server on this computer does not count.
+                _require_commit_here(vault_root)
+                try:
+                    base = opened.enter_context(stdio_uploads.reserved()).address
+                except stdio_uploads.PortUnavailable as error:
+                    raise ValueError(
+                        f"UPLOAD_NO_PORT: this computer gave Evermatter no port to take the file at ({error}). "
+                        "No upload was issued and the file is not kept") from None
+            else:
+                # A loopback server without a sign-in has no base URL by definition, so it names its own address.
+                base = personal_base(base_url) or local_uploads.http_address()
             if not base:
                 raise _no_web_session(bound_save["command"] if bound_save else None)
             endpoint = upload_endpoint(base + "/upload")
@@ -1556,6 +1592,8 @@ def prepare_upload(
                 **({"save": bound_save} if bound_save is not None else {}),
                 **({"status": name} if name is not None else {}),
             }, temp_suffix=".part")
+        if local == local_uploads.STDIO:
+            stdio_uploads.issued(vault_root, key, expires)
         # A bound ticket records a status wherever it was issued.
         if name is not None:
             _write_status(vault_root, name, {
@@ -1710,6 +1748,14 @@ def _batch_reply(issued: list[dict], lane: str) -> dict:
         "upload_url": first["upload_url"], "tickets": tickets, "next": steps,
         "if_transfer_fails": TRANSFER_FAILURE,
     }
+
+
+def ticket_recorded(vault_root: Path, key: str) -> bool:
+    """Whether the one-request ticket whose record is named `key` can still be used. An unreadable store says yes."""
+    try:
+        return (private_state.store(vault_root, STORE_DIRNAME) / f"{key}.json").exists()
+    except OSError:
+        return True
 
 
 def revoke_ticket(vault_root: Path, token: str) -> None:

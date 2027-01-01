@@ -1675,6 +1675,21 @@ class _OriginalDownloadResponse(Response):
             await refusal(scope, receive, send)
 
 
+async def receive_ticket(vault_root: Path, request: Request, presented: str) -> JSONResponse:
+    """Answer one send with the one-request ticket `presented`, on the upload route or a stdio server's listener."""
+    # Refused before the claim, so a read-only window leaves the ticket usable, as on a Cloud cell.
+    if (read_only := _read_only_answer(vault_root, verified=False)) is not None:
+        return read_only
+    try:
+        ticket = await upload_handoff.claim_upload(
+            vault_root, presented, admit_ticket=functools.partial(_ticket_admission, vault_root, request))
+    except _AllowanceStop as stop:  # answered before the claim, so the ticket stays usable
+        return stop.answer.response(unused_ticket=True)
+    except ValueError:
+        return await _handoff_spent(vault_root, presented)
+    return await _receive_ticket_upload(vault_root, request, ticket)
+
+
 async def _receive_ticket_upload(vault_root: Path, request: Request, ticket: dict) -> JSONResponse:
     """Receive one claimed ticket's file into a held upload; the ticket fixes lane and limit.
 
@@ -1707,13 +1722,14 @@ async def _receive_ticket_upload(vault_root: Path, request: Request, ticket: dic
             if recovered := await run_in_threadpool(
                     _record_send_outcome, vault_root, name, status, body):
                 status, body, headers = 201, recovered, {}
+    diagnostics = body.get("diagnostics") if isinstance(body.get("diagnostics"), Mapping) else {}
+    save = diagnostics.get("save")
     if status != 201:
         # A save-bound ticket's remedy is the save call again; a `destination` ticket's is upload_files.
         reason = upload_handoff.say_ticket(body["reason"], usable=restored, bound="save" in ticket)
-        body = {"outcome": upload_handoff.outcome_sentence(f"Not sent: {upload_handoff.person_reason(reason)}"),
+        verdict = "Not saved" if save is not None else "Not sent"
+        body = {"outcome": upload_handoff.outcome_sentence(f"{verdict}: {upload_handoff.person_reason(reason)}"),
                 **body, "reason": reason}
-    diagnostics = body.get("diagnostics") if isinstance(body.get("diagnostics"), Mapping) else {}
-    save = diagnostics.get("save")
     if status == 201 and "save" in ticket and isinstance(save, Mapping) and save.get("state") != "committed":
         # The HTTP status is the sender's exit signal, which a gateway relays unchanged: 201 only for a
         # committed save, 202 for a file held, kept or of unknown outcome.
@@ -1994,6 +2010,9 @@ async def _hold_ticket_upload(
                     return 201, await run_in_threadpool(functools.partial(
                         _save_on_arrival, vault_root, held, ticket["destination"], key=_arrival_key(ticket_key),
                         remember=_remembering(vault_root, name))), False, {}
+                if save_bound and local_uploads.kind(ticket["principal"]) == local_uploads.STDIO:
+                    return await run_in_threadpool(
+                        _save_or_keep_nothing, vault_root, held, ticket, name, ticket_key=ticket_key)
                 if save_bound:
                     saved = await run_in_threadpool(
                         upload_sessions.admit_arrival, vault_root, held, ticket, _admitted_committer(vault_root))
@@ -2002,7 +2021,10 @@ async def _hold_ticket_upload(
                             _save_bound_on_arrival, vault_root, held, ticket["save"], name, ticket_key=ticket_key))
                     return 201, saved, False, {}
         return 201, held, False, {}
-    except (MultiPartException, HTTPException, ClientDisconnect):
+    except ClientDisconnect:
+        # Never 408, which a browser answers by sending the file again by itself.
+        return 400, {"code": "UPLOAD_BROKEN_OFF", "reason": "the send ended before the whole file arrived"}, True, {}
+    except (MultiPartException, HTTPException):
         if cut:
             return 413, too_large, True, {}
         return 413, {"code": "TOO_LARGE", "reason": "upload exceeds the handoff limit or is malformed"}, True, {}
@@ -2394,6 +2416,28 @@ def _save_bound_on_arrival(vault_root: Path, held: dict, save: dict, name: str, 
             "diagnostics": {"receipt": row, "status": name}}
 
 
+def _save_or_keep_nothing(
+    vault_root: Path, held: dict, ticket: Mapping[str, Any], name: str, *, ticket_key: str,
+) -> tuple[int, dict, bool, dict[str, str]]:
+    """The send of a stdio server: saved, not saved with the bytes deleted, or not known with the file held.
+
+    The server can end with its client at any moment and nobody would retry a waiting file, so none waits.
+    """
+    from . import held_uploads, write_intake_kept
+
+    # The save of a send after a refused one is a new call with another held file, so it gets its own key.
+    sends = int(ticket["issued"].get("sends", 0))
+    with write_intake_kept.keeping_nothing():
+        saved = _save_bound_on_arrival(
+            vault_root, held, ticket["save"], name, ticket_key=f"{ticket_key}:{sends}" if sends else ticket_key)
+    save = saved["diagnostics"].get("save")
+    if not isinstance(save, Mapping) or save.get("state") != "failed":
+        return 201, saved, False, {}
+    held_uploads.discard(vault_root, held["file"]["download_url"])
+    return 409, {"code": save.get("code"), "reason": str(save.get("reason") or "the save refused the file"),
+                 "diagnostics": {"save": save, "status": name}}, True, {}
+
+
 def _reused_upload_answer(vault_root: Path, receipt: Mapping[str, Any], status: str, *,
                           title_requested: bool) -> dict:
     """Name the earlier save using its own title and receipt."""
@@ -2404,7 +2448,7 @@ def _reused_upload_answer(vault_root: Path, receipt: Mapping[str, Any], status: 
             "diagnostics": {"receipt": visible, "status": status}}
 
 
-def _handoff_unavailable() -> JSONResponse:
+def handoff_unavailable() -> JSONResponse:
     return JSONResponse({
         "outcome": upload_handoff.outcome_sentence(
             "Not sent: no usable upload handoff; this upload can no longer be used."),
@@ -2457,10 +2501,10 @@ def register_cloud_upload_route(mcp_app: FastMCP, *, vault_root: Path) -> None:
         # later release.
         ticket = wire_headers.read(request.headers.get, cloud_origin.TICKET_HEADER) or ""
         if upload_handoff.parse_ticket(ticket) is None:
-            return _handoff_unavailable()
+            return handoff_unavailable()
         request_origin = cloud_origin.verify_request(request.headers, ticket=ticket)
         if request_origin is None:
-            return _handoff_unavailable()
+            return handoff_unavailable()
         # Refused before the claim, so a read-only window leaves the ticket usable.
         if (read_only := _read_only_answer(vault_root, verified=True)) is not None:
             return read_only
@@ -3151,10 +3195,10 @@ def register_cloud_upload_session_routes(mcp_app: FastMCP, *, vault_root: Path) 
         ticket = wire_headers.read(request.headers.get, cloud_origin.TICKET_HEADER) or ""
         bound_ticket = _session_ticket(ticket)
         if bound_ticket is None:
-            return _handoff_unavailable()
+            return handoff_unavailable()
         request_origin = cloud_origin.verify_request(request.headers, ticket=ticket)
         if request_origin is None:
-            return _handoff_unavailable()
+            return handoff_unavailable()
         # Refused before the claim, so a read-only window leaves the ticket usable.
         if (read_only := _read_only_answer(vault_root, verified=True)) is not None:
             return read_only
@@ -3172,7 +3216,7 @@ def register_cloud_upload_session_routes(mcp_app: FastMCP, *, vault_root: Path) 
     async def _cloud_upload_sender(request: Request) -> Response:
         """The sender in its Cloud form; the gateway admitted the login, and no ticket reaches a read."""
         if cloud_origin.verify_request(request.headers, sender=True) is None:
-            return _handoff_unavailable()
+            return handoff_unavailable()
         script = await run_in_threadpool(upload_handoff.render_sender, cloud=True)
         return PlainTextResponse(script, headers={"Cache-Control": "no-store"})
 
@@ -3186,7 +3230,7 @@ def register_cloud_upload_session_routes(mcp_app: FastMCP, *, vault_root: Path) 
         session_id = request.path_params["session_id"]
         request_origin = cloud_origin.verify_request(request.headers, session_id=session_id)
         if request_origin is None:
-            return _handoff_unavailable()
+            return handoff_unavailable()
         # The read-only answer comes inside, after the session's secret and login checks (D10, D12).
         with cloud_origin.bound(request_origin):
             return await _serve_upload_session(
@@ -3274,17 +3318,7 @@ def register_transfer_routes(
         header = request.headers.get("authorization", "")
         presented = header[len("Bearer "):].strip() if header.startswith("Bearer ") else ""
         if presented.startswith(upload_handoff.TOKEN_PREFIX):
-            # Refused before the claim, so a read-only window leaves the ticket usable, as on a Cloud cell.
-            if (read_only := _read_only_answer(vault_root, verified=False)) is not None:
-                return read_only
-            try:
-                ticket = await upload_handoff.claim_upload(
-                    vault_root, presented, admit_ticket=functools.partial(_ticket_admission, vault_root, request))
-            except _AllowanceStop as stop:  # answered before the claim, so the ticket stays usable
-                return stop.answer.response(unused_ticket=True)
-            except ValueError:
-                return await _handoff_spent(vault_root, presented)
-            return await _receive_ticket_upload(vault_root, request, ticket)
+            return await receive_ticket(vault_root, request, presented)
         if not config.enabled and local_ingress.current_grant() is None:
             return JSONResponse(
                 {

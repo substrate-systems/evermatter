@@ -1,0 +1,428 @@
+"""A stdio server takes a file from the client that started it, at a port that is open only while an upload is.
+
+The client has no login and the server no address. So the upload is bound to the pipe, and its bytes go to a port of
+the serving process. Nobody retries after the client closes, so each send is saved, not saved, or not known.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import socket
+import time
+
+import httpx
+import pytest
+from _local_install import call, environment, kept_bytes, stdio_client
+from _upload_block import Sandbox
+from fastmcp.server.dependencies import get_http_request
+from fastmcp.server.http import set_http_request
+from starlette.responses import JSONResponse
+from test_local_install_upload import PDF, PICTURE, needs_shell
+from test_write_intake import _Hold, managers  # noqa: F401 - managers is a fixture
+
+from evermatter import (
+    commands,
+    held_uploads,
+    local_uploads,
+    private_state,
+    server_transfer,
+    stdio_uploads,
+    upload_handoff,
+    upload_sessions,
+    write_intake_kept,
+    writer_lease,
+)
+from evermatter.cli_ops import OpError
+from evermatter.governance import principal
+from evermatter.governance.authorization_transport import _StdioAuthorizationRequest, is_stdio_request
+from evermatter.vault_store import mode
+
+OWNER = principal.owner_principal(surface="mcp")
+
+
+def _wait(condition, seconds=20) -> bool:
+    deadline = time.monotonic() + seconds
+    while not condition():
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.05)
+    return True
+
+
+def _answers(port: int) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=5):
+            return True
+    except OSError:
+        return False
+
+
+@pytest.fixture
+def pipe(vault, monkeypatch):
+    """This process as a stdio server: no base URL, no sign-in and no port."""
+    for name in ("EVERMATTER_BASE_URL", "EVERMATTER_UPLOAD_TOKEN", "EVERMATTER_HOST", "EVERMATTER_REST_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0.3")
+    assert stdio_uploads.address() is None
+    yield vault
+    for upload in stdio_uploads._uploads.values():
+        upload.expires = 0
+    assert _wait(lambda: stdio_uploads.address() is None)
+    stdio_uploads._uploads.clear()
+
+
+def _save(vault, source_schema, *, proven=True, **arguments):
+    """`save_source` as it runs over the pipe, or as the same principal without a transport."""
+    request = _StdioAuthorizationRequest(None)
+    with principal.request_scope(OWNER):
+        if not proven:
+            return _capture(vault, source_schema, **arguments)
+        with set_http_request(request):
+            return _capture(vault, source_schema, **arguments)
+
+
+def _capture(vault, source_schema, **arguments):
+    return commands.op_capture_source(
+        vault, source_schema=source_schema, title="Invented voucher", source_kind="document", **arguments)
+
+
+def _upload(vault, source_schema):
+    return _save(vault, source_schema, upload={"path": "/work/voucher.pdf"})
+
+
+def _post(reply, payload=PDF, *, url=None, token=None, **headers) -> httpx.Response:
+    token = reply["send"]["ticket"] if token is None else token
+    return httpx.post(url or reply["send"]["url"], headers={"Authorization": "Bearer " + token, **headers},
+                      files={"file": ("voucher.pdf", payload, "application/pdf")}, timeout=60)
+
+
+def _status(vault, reply) -> dict:
+    with principal.request_scope(OWNER):
+        return commands.op_transfer_artifact(vault, operation="status", status=reply["diagnostics"]["status"])
+
+
+def _held(vault) -> list:
+    return list(private_state.store(vault, held_uploads.STORE_DIRNAME).glob("*.bin"))
+
+
+def _closed() -> bool:
+    return stdio_uploads.address() is None
+
+
+# --- a real process
+
+
+def _port(reply) -> int:
+    return httpx.URL(reply["send"]["url"]).port
+
+
+async def _issue(client, tool, arguments) -> dict:
+    """An upload of a server that may still be starting."""
+    for _ in range(90):
+        reply = await call(client, tool, arguments)
+        if "MUTATION_WARMING" not in reply["text"]:
+            break
+        await asyncio.sleep(1)
+    return reply
+
+
+async def _save_two_files(env, shell, picture, document) -> None:
+    async with stdio_client(env) as client:
+        first = await _issue(client, "save_source", {
+            "title": "Invented voucher", "source_kind": "document", "upload": {"path": str(document)}})
+        assert not first["is_error"], first["text"]
+        second = await _issue(client, "save_evidence", {
+            "scope": "Test", "category": "Vouchers", "title": "Receipt photo", "upload": {"path": str(picture)}})
+        assert not second["is_error"], second["text"]
+        assert _port(first) == _port(second), "both uploads share the one port"
+
+        rc, output = await asyncio.to_thread(shell.send, first, document)
+        assert rc == 0, output
+        assert json.loads(output)["outcome"] == "Saved Invented voucher."
+        assert _answers(_port(second)), "the port is open while an upload is"
+        rc, output = await asyncio.to_thread(shell.send, second, picture)
+        assert rc == 0, output
+        assert json.loads(output)["outcome"] == "Saved Receipt photo."
+        assert await asyncio.to_thread(_wait, lambda: not _answers(_port(second))), "the last upload closes the port"
+
+
+@needs_shell
+@pytest.mark.timeout(600)
+def test_a_real_stdio_server_keeps_a_pdf_and_a_picture(vault, tmp_path, caplog):
+    picture, document = tmp_path / "receipt photo.png", tmp_path / "voucher.pdf"
+    picture.write_bytes(PICTURE)
+    document.write_bytes(PDF)
+
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(_save_two_files(environment(tmp_path), Sandbox(tmp_path), picture, document))
+
+    assert kept_bytes(vault, PICTURE) and kept_bytes(vault, PDF)
+    assert "JSONRPC" not in caplog.text, "nothing but the protocol reaches standard output"
+
+
+# --- the port
+
+
+def test_the_port_is_open_only_while_an_upload_is(pipe, source_schema):
+    first, second = _upload(pipe, source_schema), _upload(pipe, source_schema)
+    assert first["send"]["url"] == second["send"]["url"] == stdio_uploads.address() + "/upload"
+    assert first["send"]["url"].startswith("http://127.0.0.1:")
+
+    assert _post(first).status_code == 201
+    time.sleep(1.2)
+    assert stdio_uploads.address() is not None, "the second upload is still open"
+    assert _post(second, b"%PDF another").status_code == 201
+    port = _port(second)
+    assert _wait(_closed) and _wait(lambda: not _answers(port))
+
+    later = _upload(pipe, source_schema)
+    assert _post(later, b"%PDF a third").status_code == 201, "the next upload opens a port again"
+
+
+def test_an_upload_that_ends_unused_closes_the_port(pipe, source_schema):
+    _upload(pipe, source_schema)
+    time.sleep(1.2)
+    assert not _closed()
+    for upload in stdio_uploads._uploads.values():
+        upload.expires = time.time() - 1
+    assert _wait(_closed)
+
+
+def test_a_base_url_of_another_server_does_not_take_the_bytes(pipe, source_schema, monkeypatch):
+    monkeypatch.setenv("EVERMATTER_BASE_URL", "https://memory.example.com")
+    assert _upload(pipe, source_schema)["send"]["url"].startswith("http://127.0.0.1:")
+
+
+def test_no_port_means_no_upload(pipe, source_schema, monkeypatch):
+    def refused(*_args, **_kwargs):
+        raise OSError("no address is free")
+
+    monkeypatch.setattr(stdio_uploads.socket, "create_server", refused)
+    with pytest.raises(ValueError, match="UPLOAD_NO_PORT: .*no address is free.*the file is not kept"):
+        _upload(pipe, source_schema)
+    assert _closed() and not stdio_uploads._uploads
+
+
+def test_a_refused_call_leaves_no_port_open(pipe, source_schema, monkeypatch):
+    def full(*_args, **_kwargs):
+        raise ValueError("UPLOAD_HANDOFF_QUOTA: redeem or let previous handoffs expire")
+
+    monkeypatch.setattr(upload_handoff, "_admit_issue", full)
+    with pytest.raises(ValueError, match="QUOTA"):
+        _upload(pipe, source_schema)
+    assert _wait(_closed)
+
+
+# --- who may send
+
+
+def test_only_the_pipe_gets_an_upload(pipe, source_schema):
+    """The owner without a transport has the same principal, and proves no client of this process."""
+    with pytest.raises(ValueError, match="this connection cannot take a file by its path"):
+        _save(pipe, source_schema, proven=False, upload={"path": "/work/voucher.pdf"})
+    assert _closed()
+
+
+@pytest.mark.parametrize("change, status", [
+    ({"Host": "memory.example.com"}, 403),
+    ({"Host": "localhost:{port}"}, 403),
+    ({"Host": "127.0.0.1"}, 403),
+    ({"Origin": "http://memory.example.com"}, 403),
+    ({"Origin": "null"}, 403),
+    ({"Origin": "http://localhost:{port}"}, 403),
+    ({"Authorization": ""}, 401),
+    ({"Authorization": "Bearer general-upload-key"}, 401),
+    ({"Authorization": "Bearer exomem-upload:" + "0" * 64}, 401),
+])
+def test_a_request_that_is_not_its_own_senders_is_refused(pipe, source_schema, monkeypatch, change, status):
+    monkeypatch.setenv("EVERMATTER_UPLOAD_TOKEN", "general-upload-key")
+    reply = _upload(pipe, source_schema)
+    headers = {name: value.replace("{port}", str(_port(reply))) for name, value in change.items()}
+
+    refused = _post(reply, **headers)
+
+    assert refused.status_code == status, refused.text
+    assert str(pipe) not in refused.text and "voucher" not in refused.text
+    assert not kept_bytes(pipe, PDF) and not _held(pipe)
+    own = {"Origin": reply["send"]["url"].removesuffix("/upload")}
+    assert _post(reply, **own).status_code == 201, "the refusal leaves the upload usable, also for its own page"
+
+
+def test_the_port_serves_the_send_and_nothing_else(pipe, source_schema):
+    reply = _upload(pipe, source_schema)
+    base = reply["send"]["url"].removesuffix("/upload")
+    for path in ("/mcp", "/api", "/api/save_source", "/health", "/", "/upload/", "/upload/sessions", "/upload/send"):
+        assert _post(reply, url=base + path).status_code == 404, path
+    for method in ("GET", "HEAD", "OPTIONS", "PUT"):
+        assert httpx.request(method, base + "/upload").status_code == 404, method
+
+
+def test_a_request_to_the_port_is_no_stdio_request(pipe, source_schema, monkeypatch):
+    """The listener starts inside a tool call, whose context would make any program the proven client."""
+    seen = {}
+
+    async def answer(_vault, _request, _ticket):
+        try:
+            seen["stdio"] = is_stdio_request(get_http_request())
+        except RuntimeError:
+            seen["stdio"] = False
+        with principal.request_scope(OWNER):
+            seen["caller"] = local_uploads.caller(principal.effective_principal())
+        return JSONResponse({})
+
+    monkeypatch.setattr(server_transfer, "receive_ticket", answer)
+    assert _post(_upload(pipe, source_schema)).status_code == 200
+    assert seen == {"stdio": False, "caller": None}
+
+
+def test_a_ticket_of_another_process_is_refused_and_stays_usable(pipe, source_schema):
+    other, own = _upload(pipe, source_schema), _upload(pipe, source_schema)
+    key = hashlib.sha256(upload_handoff.parse_ticket(other["send"]["ticket"]).encode()).hexdigest()
+    record = stdio_uploads._uploads.pop(key)
+
+    assert _post(other).status_code == 401
+    assert upload_handoff.ticket_recorded(pipe, key) and not kept_bytes(pipe, PDF)
+    stdio_uploads._uploads[key] = record
+    assert _post(other).status_code == 201
+    assert _post(own, b"%PDF another").status_code == 201
+
+
+# --- what a send answers
+
+
+def test_a_busy_store_keeps_nothing_and_the_upload_works_again(pipe, source_schema, managers, monkeypatch):  # noqa: F811
+    kept = []
+    monkeypatch.setattr(write_intake_kept, "keep_with_files", lambda *args, **_kwargs: kept.append(args))
+    monkeypatch.setattr(upload_sessions, "admit_arrival", lambda *args, **_kwargs: kept.append(args))
+    reply = _upload(pipe, source_schema)
+    with _Hold(managers[1], pipe):
+        answer = _post(reply)
+
+    assert answer.status_code == 409, answer.text
+    body = answer.json()
+    assert body["outcome"].startswith("Not saved: ") and "send the file again" in body["outcome"], body
+    assert "held" not in body["outcome"] and "later" not in body["outcome"]
+    assert not kept and not _held(pipe) and not kept_bytes(pipe, PDF)
+    status = _status(pipe, reply)
+    assert (status["state"], status["outcome"]) == (
+        "not_received", "Not kept yet: the last send did not keep the file.")
+
+    again = _post(reply)
+    assert again.status_code == 201, again.text
+    assert len(kept_bytes(pipe, PDF)) == 1
+    assert _status(pipe, reply)["state"] == "saved"
+
+
+def test_the_sends_of_an_upload_end(pipe, source_schema, managers):  # noqa: F811
+    reply = _upload(pipe, source_schema)
+    with _Hold(managers[1], pipe):
+        answers = [_post(reply) for _ in range(upload_handoff.MAX_SENDS)]
+
+    assert {answer.status_code for answer in answers} == {409}
+    assert "call the save again" in answers[-1].json()["reason"]
+    assert _wait(_closed) and not _held(pipe)
+    assert _status(pipe, reply)["state"] == "refused"
+
+
+def test_an_outcome_that_is_not_known_holds_the_file_and_settles_later(pipe, source_schema, monkeypatch):
+    def lost(*_args, **_kwargs):
+        raise OpError("MUTATION_OUTCOME_UNKNOWN", "the outcome is not known")
+
+    reply, other = _upload(pipe, source_schema), _upload(pipe, source_schema)
+    with monkeypatch.context() as patched:
+        patched.setattr(writer_lease, "invoke_command", lost)
+        answer = _post(reply)
+
+    assert answer.status_code == 202, answer.text
+    assert answer.json()["outcome"] == upload_handoff.SENT_UNKNOWN
+    assert len(_held(pipe)) == 1
+    second = _post(reply)
+    assert second.status_code == 401 and second.json()["outcome"] == upload_handoff.SENT_SPENT
+    status = _status(pipe, reply)
+    assert status["state"] == "held" and status["next"] == upload_handoff.redeem_step("source"), status
+    saved = _save(pipe, source_schema, files=[status["file"]])
+    assert "error" not in saved and len(kept_bytes(pipe, PDF)) == 1, saved
+    assert _post(other, b"%PDF another").status_code == 201
+
+
+def _half_a_send(reply) -> bytes:
+    """A send that stops in the middle of its file, and what the server answers."""
+    url = httpx.URL(reply["send"]["url"])
+    with socket.create_connection((url.host, url.port), timeout=30) as sender:
+        sender.sendall((
+            f"POST /upload HTTP/1.1\r\nHost: {url.host}:{url.port}\r\n"
+            f"Authorization: Bearer {reply['send']['ticket']}\r\nContent-Length: 4000\r\n"
+            "Content-Type: multipart/form-data; boundary=b\r\n\r\n"
+            '--b\r\nContent-Disposition: form-data; name="file"; filename="voucher.pdf"\r\n\r\n%PDF half').encode())
+        answer = b""
+        while chunk := sender.recv(65536):
+            answer += chunk
+        return answer
+
+
+def test_a_send_that_stands_still_ends_and_keeps_nothing(pipe, source_schema, monkeypatch):
+    monkeypatch.setattr(stdio_uploads, "IDLE_SECONDS", 0.5)
+    reply = _upload(pipe, source_schema)
+
+    answer = _half_a_send(reply)
+
+    assert answer.startswith(b"HTTP/1.1 400 "), answer
+    assert b"UPLOAD_BROKEN_OFF" in answer and b"this upload still works" in answer
+    assert _status(pipe, reply)["last_refusal"] == "UPLOAD_BROKEN_OFF" and not _held(pipe)
+    monkeypatch.undo()
+    assert _post(reply).status_code == 201
+
+
+def test_a_connection_without_a_request_ends(pipe, source_schema, monkeypatch):
+    monkeypatch.setattr(stdio_uploads, "IDLE_SECONDS", 0.5)
+    reply = _upload(pipe, source_schema)
+    with socket.create_connection(("127.0.0.1", _port(reply)), timeout=20) as silent:
+        silent.sendall(b"POST /upload HTTP/1.1\r\n")
+        with pytest.raises(ConnectionError):
+            if silent.recv(1) == b"":
+                raise ConnectionError("closed")
+
+
+def test_too_many_sends_at_once_are_asked_to_come_again(pipe, source_schema, monkeypatch):
+    reply = _upload(pipe, source_schema)
+    with monkeypatch.context() as patched:
+        patched.setattr(stdio_uploads, "SENDS", 0)
+        busy = _post(reply)
+    assert busy.status_code == 503 and "Send the file again in a moment" in busy.json()["outcome"]
+    assert _post(reply).status_code == 201
+
+
+def test_a_file_above_one_request_is_refused_with_its_limit(pipe, source_schema, monkeypatch):
+    monkeypatch.setattr(upload_sessions, "ticket_request_max_bytes", lambda: 64)
+    reply = _upload(pipe, source_schema)
+    refused = _post(reply, b"%PDF" + b"x" * 200_000)
+    assert refused.status_code == 413, refused.text
+    assert "one request takes a file of at most 64 bytes" in refused.text and "in parts" not in refused.text
+
+
+# --- a process that cannot commit
+
+
+@pytest.mark.parametrize("held_elsewhere", [False, True])
+def test_a_process_that_cannot_commit_issues_no_upload(pipe, source_schema, monkeypatch, held_elsewhere):
+    from evermatter.collection_store import runtime
+
+    class Beside:
+        def await_open(self, *, until):
+            return False
+
+        def unserved(self):
+            return OpError("COLLECTION_STORE_UNAVAILABLE", "another process holds the store")
+
+    monkeypatch.setattr(mode, "store_mode_active", lambda _root: True)
+    if held_elsewhere:
+        monkeypatch.setattr(runtime, "_server", lambda _root: Beside())
+    with pytest.raises(OpError) as refused:
+        _upload(pipe, source_schema)
+    assert refused.value.code == (
+        "COLLECTION_STORE_UNAVAILABLE" if held_elsewhere else "VAULT_STORE_SERVICE_REQUIRED")
+    assert _closed()
+    assert not list(private_state.store(pipe, upload_handoff.STORE_DIRNAME).glob("*.json"))

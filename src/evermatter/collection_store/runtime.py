@@ -2204,6 +2204,16 @@ def store_open(root):
         return _serving_manager(resolved) is not None and server is not None and server.runtime is not None
 
 
+def require_open(root, *, seconds):
+    """Refuse a store-mode vault whose store this process does not serve, or cannot open within ``seconds``.
+
+    Another process that runs the store keeps it from opening here.
+    """
+    server = _store_mode_server(Path(root).resolve())
+    if not server.await_open(until=time.monotonic() + seconds):
+        raise server.unserved()
+
+
 def opening_refusal(root):
     """Why a running service in this process that serves ``root`` has no open store, else None.
 

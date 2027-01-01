@@ -1028,6 +1028,17 @@ INPUT_HELD_UNKNOWN = "Your input is kept: Evermatter holds a copy while the outc
 
 _WIRE_CALL: ContextVar[tuple[str, str, dict[str, Any]] | None] = ContextVar("exomem_kept_wire_call", default=None)
 arrival_session: ContextVar[Session | None] = ContextVar("arrival_session", default=None)
+_KEEPS_NOTHING: ContextVar[bool] = ContextVar("exomem_kept_nothing", default=False)
+
+
+@contextmanager
+def keeping_nothing() -> Iterator[None]:
+    """Keep no input of the saves inside: a stdio server may end with its client, so nobody would redeem it."""
+    token = _KEEPS_NOTHING.set(True)
+    try:
+        yield
+    finally:
+        _KEEPS_NOTHING.reset(token)
 
 
 @contextmanager
@@ -1477,7 +1488,7 @@ def _written_key(vault_root: Path, attempt: Attempt,
 def capture(vault_root: Any, command: Any, leaf: Mapping[str, Any], *, settling: bool = False) -> Capture | None:
     """The input of a covered save that the intake may keep, or None where it keeps nothing.
 
-    None for a call inside an intake replay or a redeem (its own row is the entry), a caller whose
+    None inside `keeping_nothing`, for a call inside an intake replay or a redeem (its own row is the entry), a caller whose
     authority the intake may not replay (a delegated session has no stored principal, so no scope),
     a read-only vault, and a call that is no covered save. `settling` reads a committed save's identity to
     settle the rows it answers: a replay runs under the login that sent it, so its commit settles like an inline one.
@@ -1487,6 +1498,8 @@ def capture(vault_root: Any, command: Any, leaf: Mapping[str, Any], *, settling:
     from .governance import principal as principal_module
     from .governance.egress import is_vault_root
 
+    if _KEEPS_NOTHING.get():
+        return None
     if (write_intake._REPLAY.get() is not None and not settling) or serving_vault.read_only(vault_root):  # noqa: SLF001
         return None
     if write_intake._REDEEM.get() is not None:  # noqa: SLF001

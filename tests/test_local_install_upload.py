@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import json
 import shutil
 import sys
 from dataclasses import replace
@@ -98,8 +99,10 @@ def test_a_real_local_server_keeps_files_from_a_real_shell(vault, tmp_path):
             return await call(client, tool, arguments)
 
     def kept(base, reply):
-        return asyncio.run(issue(base, "inspect_memory", {
+        status = asyncio.run(issue(base, "inspect_memory", {
             "operation": "uploads.status", "options": {"status": reply["diagnostics"]["status"]}}))
+        assert not status["is_error"], status["text"]
+        return status["text"]
 
     with http_server(tmp_path, KEY, port) as base:
         first = asyncio.run(issue(base, "save_source", {
@@ -108,7 +111,7 @@ def test_a_real_local_server_keeps_files_from_a_real_shell(vault, tmp_path):
         assert first["send"]["url"] == f"http://127.0.0.1:{port}/upload"
         rc, output = shell.send(first, picture)
         assert rc == 0, output
-        assert output.splitlines()[0] == "Saved Receipt photo."
+        assert json.loads(output)["outcome"] == "Saved Receipt photo."
         waiting = asyncio.run(issue(base, "save_evidence", {
             "scope": "Test", "category": "Vouchers", "title": "Invented voucher", "upload": {"path": str(document)}}))
         assert not waiting["is_error"], waiting["text"]
@@ -116,9 +119,9 @@ def test_a_real_local_server_keeps_files_from_a_real_shell(vault, tmp_path):
     with http_server(tmp_path, KEY, port) as base:
         rc, output = shell.send(waiting, document)
         assert rc == 0, output
-        assert output.splitlines()[0] == "Saved Invented voucher."
-        assert kept(base, waiting)["state"] == "saved"
-        assert kept(base, first)["state"] == "saved"
+        assert json.loads(output)["outcome"] == "Saved Invented voucher."
+        assert "Kept as Invented voucher." in kept(base, waiting)
+        assert "Kept as Receipt photo." in kept(base, first)
 
     assert kept_bytes(vault, PICTURE) and kept_bytes(vault, PDF)
 
@@ -191,10 +194,9 @@ def test_another_key_reads_neither_the_status_nor_the_held_file(local_http, sour
         held = _post(local_http, reply, PDF).json()["diagnostics"]["file"]
 
     stranger = _key_holder("another-long-synthetic-service-key")
-    with pytest.raises(ValueError):
-        _status(local_http, reply, stranger)
-    with pytest.raises(ValueError):
-        _save(local_http, source_schema, stranger, files=[held])
+    assert _status(local_http, reply, stranger)["state"] == "not_found"
+    refused = _save(local_http, source_schema, stranger, files=[held])
+    assert {row.get("outcome") or row.get("state") for row in refused["files"]} == {"refused"}, refused
     assert not kept_bytes(local_http[0], PDF)
 
 

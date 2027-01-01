@@ -48,9 +48,25 @@ def binding(who: principal.RequestPrincipal) -> str | None:
 
 def caller(who: principal.RequestPrincipal) -> str | None:
     """Which local caller asks for an upload in this request, proven now; None for anyone else."""
-    if kind(who) == SERVICE_KEY and _http_address is not None and stands(who):
-        return SERVICE_KEY
-    return None
+    found = kind(who)
+    if found == SERVICE_KEY:
+        return SERVICE_KEY if _http_address is not None and stands(who) else None
+    return STDIO if found == STDIO and _over_stdio() else None
+
+
+def _over_stdio() -> bool:
+    """Whether this call came over the pipe of a stdio server.
+
+    The principal alone does not prove it: a call with no transport at all gets the same one.
+    """
+    from fastmcp.server.dependencies import get_http_request
+
+    from .governance.authorization_transport import is_stdio_request
+
+    try:
+        return is_stdio_request(get_http_request())
+    except (LookupError, RuntimeError):
+        return False
 
 
 def stands(who: principal.RequestPrincipal) -> bool:
