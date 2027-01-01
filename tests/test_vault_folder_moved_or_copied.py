@@ -24,8 +24,10 @@ from test_local_store_lease import OPERATOR, Install, _new_vault, clean, install
 
 from evermatter import embedded_lease, state_paths
 from evermatter.cli_ops import OpError
+from evermatter.collection_store import custody
 from evermatter.collection_store.connection import CollectionStoreError
 from evermatter.governance.principal import library_scope
+from evermatter.lease_coordinator import start_embedded
 from evermatter.vault_store import availability, marker, mode, moved_folder, release
 
 pytestmark = [pytest.mark.timeout(400),
@@ -294,7 +296,8 @@ def test_init_in_a_synced_folder_makes_a_vault_on_files_and_no_store(install):  
     (install.vault / ".stfolder").mkdir(parents=True)
     told = _done(install.command("init", "--vault", str(install.vault)))
 
-    assert "while a sync tool has this folder" in told and "store-mode migrate" not in told
+    assert "outside every synced folder" in told and "store-mode migrate" not in told
+    assert not list(install.home.rglob(embedded_lease.DATABASE_NAME)), "a vault on files needs no lease database"
     assert not _states(install) and not list(install.vault.rglob("collections.sqlite"))
     on_files = MANIFEST.replace("strategy: sqlite", "strategy: markdown-items")
     install.save_by_command("copper kettle")
@@ -303,6 +306,37 @@ def test_init_in_a_synced_folder_makes_a_vault_on_files_and_no_store(install):  
     _add_record(install, "tomato bed")
     assert "tomato bed" in _records(install)
     assert any("tomato bed" in path.read_text() for path in install.vault.rglob("*.md"))
+
+
+def test_a_vault_that_stays_on_files_works_under_a_configured_coordinator(install):  # noqa: F811
+    """Defect: `init` left a lease database beside a vault on files, and the owner's own coordinator was then refused."""
+    (install.vault / ".stfolder").mkdir(parents=True)
+    _done(install.command("init", "--vault", str(install.vault)))
+    other = start_embedded(install.root / "other.sqlite", bearer_token="writer", operator_token=None)
+    configured = {"URL": other.url, "TOPOLOGY": "single-host", "VAULT_ID": "shared", "REPLICA_ID": "this-computer",
+                  "TOKEN": "writer"}
+    environment = install.environment
+    install.environment = lambda role: environment(role) | {
+        f"EVERMATTER_WRITER_LEASE_{name}": value for name, value in configured.items()}
+    try:
+        install.save_by_command("copper kettle")
+        _page(install, "copper kettle")
+    finally:
+        other.close()
+
+
+@pytest.mark.parametrize(("table", "verified"), [
+    ("/dev/sda / ext4 rw 0 0\nhost:/home {home} nfs4 rw 0 0\n", False),
+    ("/dev/sda / ext4 rw 0 0\nhost:/other /srv/other nfs4 rw 0 0\n", True),
+    ("host:/all / nfs4 rw 0 0\n/dev/sdb {home} ext4 rw 0 0\n", True),
+], ids=["home on the network", "another folder on the network", "home on a local drive"])
+def test_a_store_never_starts_on_a_network_drive(tmp_path, monkeypatch, table, verified):
+    """Prevents: two computers that share a home and open one SQLite store."""
+    path = tmp_path / "home"
+    mounts = tmp_path / "mounts"
+    mounts.write_text(table.format(home=path))
+    monkeypatch.setattr(custody, "open", lambda _path, **kwargs: mounts.open(**kwargs), raising=False)
+    assert (custody._network_mount(path / "state" / "evermatter") is None) is verified
 
 
 def test_a_replica_from_before_the_first_record_is_written_again(install):  # noqa: F811
@@ -322,7 +356,7 @@ def test_a_replica_from_before_the_first_record_is_written_again(install):  # no
     assert "tomato bed" in shown and "herb bed" in shown
 
 
-def _go_on(install: Install, page: str) -> None:
+def _go_on(install: Install, page: str) -> None:  # noqa: F811
     """Choose this computer's records in a chat, then save a page there."""
     async def exercise() -> None:
         async with install.chat("owner") as chat:

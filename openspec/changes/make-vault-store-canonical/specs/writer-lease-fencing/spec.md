@@ -240,9 +240,23 @@ The coordinator database SHALL record the folder that the vault was last opened 
 - **THEN** it opens, and it takes the edits in as any edit by hand
 - **AND** an edited log page, or a page put back to an earlier saved version, is refused as an older copy is, and the refusal says how to open the folder
 
+### Requirement: A new vault that stays on files gets no coordinator
+
+`init` SHALL ask every reason to keep a new vault on files before it makes a lease database: the owner's setting, a sync tool on the folder, and saved state on a network drive. The container images other than the Cloud image SHALL set the owner's setting, because their home goes away with the container.
+
+#### Scenario: The owner configures a coordinator later
+
+- **WHEN** `init` leaves a vault in a synced folder on files, and its owner then starts Evermatter with a configured coordinator
+- **THEN** it opens and saves under that coordinator
+
+#### Scenario: A home that two computers mount
+
+- **WHEN** the saved state of a new vault would be on a network drive
+- **THEN** the vault stays on files, and `init` names the drive
+
 ### Requirement: The vault's folder and its store agree without a server
 
-Each process SHALL write the pages that it saves into the folder soon after each save, and a command or the terminal UI before it ends. The next process SHALL write what a killed one left. Before a process reads or saves, it SHALL take in what a person edited by hand while no process ran; a server's first request waits at most ten seconds for that, and the server takes in the rest beside its requests.
+Each process SHALL write the pages that it saves into the folder soon after each save, and a command or the terminal UI before it ends. The next process SHALL write what a killed one left. Before a process reads or saves, it SHALL take in what a person edited by hand while no process ran; a server's first request spends at most ten seconds on reading and settling files, and the server takes in the rest beside its requests.
 
 #### Scenario: A command saves and ends
 

@@ -804,12 +804,15 @@ def _require_no_service(config, operation):
             raise CollectionStoreError(
                 "COLLECTION_STORE_SERVICE_ACTIVE",
                 f"{holder} holds this vault's writer lease; retry once it finishes or its lease expires")
+        from .. import embedded_lease
+
+        chats = " (an open chat is such a service: close every chat on this vault)" if embedded_lease.shares_lease() else ""
         served = ("apply through its maintain_memory(mode=\"collections-store-adopt-local\") or "
                   if operation == "adopt-local" else "")
         raise CollectionStoreError(
             "COLLECTION_STORE_SERVICE_ACTIVE",
             f"a service ({holder}) holds this vault's writer lease, which expires in "
-            f"{max(1, round(record.expires_at - time.time()))} s unless the service renews it; {served}stop it first")
+            f"{max(1, round(record.expires_at - time.time()))} s unless the service renews it; {served}stop it first{chats}")
 
 
 def _apply_step(session, manager, fence_client, step, *, why, preview_id, acknowledge_skipped=False):

@@ -222,7 +222,28 @@ def _clean_env(home: Path, vault: Path) -> dict[str, str]:
         env["USERPROFILE"] = str(home)
     if _STORE_RIG is not None:
         env.update(_store_mode_env(home, _STORE_RIG))
+    else:
+        # These journeys drive a vault on files. `_check_new_vault_default` proves what `init` makes without this.
+        env["EVERMATTER_KEEP_VAULT_IN_FILES"] = "1"
     return env
+
+
+def _check_new_vault_default(executable: Path, vault: Path, run_phase, *, env: dict[str, str], cwd: Path) -> None:
+    """The installed wheel's `init` puts a new vault in the store, and a command saves a page there and reads it back."""
+    env = {**env, "EVERMATTER_VAULT_PATH": str(vault)}
+
+    def command(name: str, *arguments: str) -> str:
+        return run_phase(name, [str(executable), *arguments], env=env, cwd=cwd, timeout=60).stdout
+
+    status = json.loads(command("new vault's mode", "store-mode", "status", "--vault", str(vault)))
+    if status.get("mode") != "store":
+        raise RuntimeError(f"installed init left a new vault out of the store: {status!r}")
+    command("save in a new vault", "capture_source", "--title", "Copper kettle", "--content",
+            "The copper kettle is in the hall.", "--source-kind", "note")
+    found = command("read from a new vault", "search_memory", "Where is the copper kettle?")
+    written = [path for path in vault.rglob("*.md") if "copper-kettle" in path.name]
+    if "hall" not in found or not written:
+        raise RuntimeError(f"a new vault lost the page that a command saved: files={written} answer={found[-800:]}")
 
 
 def _write_records_fixture(_vault: Path) -> dict[str, str]:
@@ -3490,13 +3511,16 @@ def _orchestrate(args: argparse.Namespace) -> int:
         # The product default: `init` with no layout flag makes a root vault,
         # which the nested journeys above never reach.
         root_vault = tmp / "root-vault"
+        default_env = {name: value for name, value in env.items() if name != "EVERMATTER_KEEP_VAULT_IN_FILES"}
         run_phase(
             "default layout initialization",
             [str(executable), "init", "--vault", str(root_vault)],
-            env=env,
+            env=default_env,
             cwd=work,
-            timeout=30,
+            timeout=60,
         )
+        if _STORE_RIG is None and sys.platform == "linux" and not args.store_mode:
+            _check_new_vault_default(executable, root_vault, run_phase, env=default_env, cwd=work)
         record = (root_vault / "_Schema" / "vault-layout.yaml").read_text(encoding="utf-8")
         if record.splitlines()[0] != "layout: root" or (root_vault / "Knowledge Base").exists():
             raise RuntimeError(f"installed init made no root vault by default: {record!r}")

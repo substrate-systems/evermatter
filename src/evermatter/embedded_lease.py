@@ -106,7 +106,8 @@ def fenced_vault(database: Path, *, configured: str | None = None, for_export: b
     except sqlite3.Error as error:
         if for_export and isinstance(error, sqlite3.OperationalError):
             return None
-        raise _refusal(OTHER_AUTHORITY, f"Could not read the vault's lease database at {database}.") from error
+        raise _refusal(OTHER_AUTHORITY, f"Could not read the vault's lease database at {database}. Move that file out of the way, then run "
+                       "`evermatter store-mode release --dry-run`: it names the command that makes a new one.") from error
     if own is not None:
         return own.vault_id
     if len(rows) < 2:

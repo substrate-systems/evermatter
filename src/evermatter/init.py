@@ -611,6 +611,10 @@ def init_vault(
         from .vault_store import default_migration
 
         if capability.vault_store_default_enabled():
+            if (refusal := default_migration.new_vault_stays_in_files(vault_root)) is not None:
+                report["store_mode"] = False
+                report["store_mode_reason"] = refusal
+                return report
             with embedded_lease.new_vault_lease(vault_root) if own_coordinator else nullcontext() as failed:
                 if (refusal := failed or default_migration.new_vault_refusal(vault_root)) is not None:
                     report["store_mode"] = False
@@ -653,7 +657,8 @@ def file_mode_note(report: dict) -> str | None:
     from . import embedded_lease
 
     return " ".join(filter(None, (
-        "This vault is in file mode and ready to use. It is not in store mode because:", report["store_mode_reason"],
+        "This vault is in file mode and ready to use. It is not in store mode because:",
+        report["store_mode_reason"].rstrip(".") + ".",
         embedded_lease.unfinished_move(Path(report["vault"])))))
 
 

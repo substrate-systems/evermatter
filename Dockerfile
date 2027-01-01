@@ -421,6 +421,7 @@ RUN --network=none \
     HOME=/tmp /app/.venv/bin/python -B /heif-gate.py /heif-sample.heic /opt/heif-lgpl/lib
 
 ENV PATH=/app/.venv/bin:$PATH \
+    EVERMATTER_KEEP_VAULT_IN_FILES=1 \
     EVERMATTER_HOST=0.0.0.0 \
     EVERMATTER_LOG_DIR=/data/logs \
     HF_HOME=/data/hf \
@@ -458,6 +459,7 @@ RUN --network=none \
     HOME=/tmp /app/.venv/bin/python -B /heif-gate.py /heif-sample.heic /opt/heif-lgpl/lib
 
 ENV PATH=/app/.venv/bin:$PATH \
+    EVERMATTER_KEEP_VAULT_IN_FILES=1 \
     EVERMATTER_HOST=0.0.0.0 \
     EVERMATTER_LOG_DIR=/data/logs \
     HF_HOME=/data/hf \
@@ -796,6 +798,7 @@ COPY --from=builder-lean /app/.venv /app/.venv
 COPY LICENSE /LICENSE
 
 ENV PATH=/app/.venv/bin:$PATH \
+    EVERMATTER_KEEP_VAULT_IN_FILES=1 \
     EVERMATTER_HOST=0.0.0.0 \
     EVERMATTER_LOG_DIR=/data/logs \
     EVERMATTER_DISABLE_EMBEDDINGS=1 \

@@ -24,6 +24,7 @@ from ..collection_store import (
     authority,
     capability,
     connection,
+    custody,
     handoff_state,
     preflight,
     served_import,
@@ -248,8 +249,12 @@ def _lease_of_another_vault(root: Path) -> str | None:
     return None
 
 
-def new_vault_refusal(vault_root: Path) -> str | None:
-    """Why this process cannot put the new vault ``vault_root`` in the store, or None when it can."""
+def new_vault_stays_in_files(vault_root: Path) -> str | None:
+    """Why the new vault ``vault_root`` stays on files whatever coordinator it has, or None.
+
+    ``init`` asks this before it makes a coordinator: a vault on files that had a lease database of its own would be
+    refused under the coordinator that its owner configures later.
+    """
     if not capability.vault_store_enabled():
         return f"this release has not enabled {capability.VAULT_STORE_V1}"
     if capability.vault_store_migration_platform_refusal() is not None:
@@ -258,6 +263,15 @@ def new_vault_refusal(vault_root: Path) -> str | None:
         return "a Cloud cell moves only when its operator starts the move"
     if _kept_in_files():
         return f"{KEEP_FILES_ENV} keeps vaults in files"
+    with library_scope():
+        placed = custody.verify(vault_root, entering=True)
+    return None if placed.verified else f"{placed.reason}. Only a vault outside every synced folder, with its saved state on a local drive, moves into the store"
+
+
+def new_vault_refusal(vault_root: Path) -> str | None:
+    """Why this process cannot put the new vault ``vault_root`` in the store, or None when it can."""
+    if (reason := new_vault_stays_in_files(vault_root)) is not None:
+        return reason
     try:
         availability.require_supported_lease()
         # Creating the store sets the coordinator's fence, which only the operator credential may do.

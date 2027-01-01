@@ -326,6 +326,19 @@ def test_a_sweep_compacts_resolved_name_advice_and_keeps_unresolved_advice(
     assert [finding.path for finding in findings] == [ALPHA]
 
 
+def test_a_bounded_sweep_reads_no_file_after_its_time(stored, importing, monkeypatch):
+    """Prevents: a first request that waits while every large original in the vault is read."""
+    with monkeypatch.context() as patched:
+        patched.setattr(importing, "_observe", lambda *_args, **_kwargs: pytest.fail("a file was read"))
+        patched.setattr(importing, "_sweep_unowned", lambda *_args: None)
+        bounded = importing.sweep(upkeep=False, settle_until=time.monotonic())
+    assert bounded.unjudged and set(bounded.unjudged.values()) == {importer.BOUNDARY_BUSY}
+    assert not bounded.settled
+
+    (stored / ALPHA).unlink()
+    assert importing.sweep().settled, "the next sweep must read every file again and see the deletion"
+
+
 def test_a_bounded_sweep_leaves_the_rest_of_many_changes_to_the_next_one(stored, importing):
     """Prevents: a first request that waits for minutes while a bulk copy of pages is taken in."""
     written = [f"{NOTES}/Copied{number}.md" for number in range(3)]

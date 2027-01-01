@@ -400,7 +400,8 @@ class Importer:
         (``ownership.iter_owned``), which the listing cache compares with what it holds.
         Without ``upkeep`` it only settles what a person changed, so a vault with no change costs no commit: the
         media text, the name advice and the record of the sweep are left to the next service. From ``settle_until``
-        (``time.monotonic``) on it starts no further hold, and reports what is left as ``BOUNDARY_BUSY``.
+        (``time.monotonic``) on it reads no further file and starts no further hold, and reports what is left as
+        ``BOUNDARY_BUSY``.
         """
         report = ImportReport()
         skipped: list[ownership.Skipped] = []
@@ -424,6 +425,12 @@ class Importer:
                 seen.add(rel)
                 kept = None if full else self._hashed.get(rel)
                 if kept is None or not _walk_matches(owned.stat, kept[0]):
+                    if settle_until is not None and time.monotonic() >= settle_until:
+                        # Not read, so neither judged nor missing. Nothing settles from here on either, so no file
+                        # that is gone counts as deleted while its new name may be among these.
+                        report.unjudged[rel] = BOUNDARY_BUSY
+                        full = False
+                        continue
                     binary = owned.ownership is ownership.Ownership.BINARY
                     hashed_at = time.time_ns()
                     disk = self._observe(filesystem, rel, report, trusted=kept if binary else None)

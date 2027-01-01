@@ -27,6 +27,8 @@ SYNC_ROOTS_ENV = "EVERMATTER_COLLECTION_STORE_SYNC_ROOTS"
 # registry. A sync client's metadata marks the root it synchronizes; per-user client
 # configuration (for example a home-directory ``.dropbox`` directory) is not a root.
 _WINDOWS_FILESYSTEMS = frozenset({"9p", "drvfs"})
+# Another computer can mount these too. SQLite's write-ahead log is shared memory, so two computers must not open one store.
+_NETWORK_FILESYSTEMS = frozenset({"nfs", "nfs4", "cifs", "smb3", "fuse.sshfs", "ceph", "fuse.ceph", "fuse.glusterfs", "afs"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +91,20 @@ def _windows_mounts() -> list[Path] | None:
         return []
     return [Path(entry[1].replace("\\040", " ")) for entry in fields
             if len(entry) > 2 and entry[2] in _WINDOWS_FILESYSTEMS]  # nosemgrep: ep-lexical-intent -- /proc/self/mounts fstype tokens are kernel names.
+
+
+def _network_mount(path: Path) -> Path | None:
+    """The network mount that holds ``path``, read from the same table as `_windows_mounts`."""
+    try:
+        with open("/proc/self/mounts", encoding="utf-8") as mounts:
+            fields = [line.split() for line in mounts]
+    except OSError:
+        return None
+    holding = [(Path(entry[1].replace("\\040", " ")), entry[2]) for entry in fields if len(entry) > 2]
+    holding = [entry for entry in holding if path.is_relative_to(entry[0])]
+    # The last of the deepest mounts is the one that the path is on: a later mount hides an earlier one.
+    mount, kind = max(reversed(holding), key=lambda entry: len(entry[0].parts), default=(None, ""))
+    return mount if kind in _NETWORK_FILESYSTEMS else None  # nosemgrep: ep-lexical-intent -- /proc/self/mounts fstype tokens are kernel names.
 
 
 def _windows_sync_folder(path: Path, mounts: list[Path] | None, evidence) -> str | None:
@@ -168,6 +184,8 @@ def verify(vault_root, *, entering=False) -> Custody:
                      or _windows_sync_folder(path, mounts, evidence))
             if found is not None:
                 return Custody(False, found)
+        if entering and (mount := _network_mount(store_directory)) is not None:
+            return Custody(False, f"the live store would be on the network drive {mount}")
         found = None if sole or inert is not None else _vault_application_sync(vault, evidence)
         if found is not None:
             return Custody(False, found)
