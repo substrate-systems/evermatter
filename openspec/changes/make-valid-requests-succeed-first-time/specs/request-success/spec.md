@@ -24,24 +24,33 @@ A query SHALL answer when a column name in it leads to exactly one column that t
 - **WHEN** a query filters on the column "contact" and the collection has only "contract"
 - **THEN** the query is refused and the reply names "contract" as the nearest column
 
-### Requirement: An unknown column to return does not refuse the query
+### Requirement: An unknown column to return does not refuse a plain query
 
-When a name among the columns to return has no reading, the query SHALL answer with the other columns. The first line of the reply SHALL say which name the collection does not have and which columns it has. The query SHALL be refused when no name among the columns to return has a reading, or when the unknown name stands in a filter, a sort, a date range or an aggregate. A withheld column SHALL read exactly as an unknown one.
+When a name in the `columns` of a plain query has no reading, the query SHALL answer with the other columns. The first line of each page of the reply SHALL say which name is no column that the caller can read, and SHALL list only columns that the caller can read. A withheld column SHALL read exactly as an unknown one.
 
 #### Scenario: One of three columns is unknown
 
 - **WHEN** a query asks for the columns "status", "title" and "severity" and the collection has no "title"
-- **THEN** each row carries "status" and "severity", and the first line says that the collection has no column "title" and names the columns that it has
+- **THEN** each row carries "status" and "severity", and the first line says that "title" is no column that the caller can read and lists the columns that are
 
-#### Scenario: The unknown name stands in a filter
+#### Scenario: The answer has a second page
 
-- **WHEN** a query filters on "title" and the collection has no "title"
-- **THEN** the query is refused and the reply names the columns that the collection has
+- **WHEN** the caller asks for the next page of that answer
+- **THEN** the first line of that page says the same about "title"
 
 #### Scenario: A column to return is withheld
 
 - **WHEN** a query asks for a column that the caller may not see
 - **THEN** the reply is the same as for a column that does not exist
+
+### Requirement: An unknown column in any other position refuses the query
+
+A query SHALL be refused when no name in its `columns` has a reading, or when an unknown name stands in any other position, such as a filter, a sort, a date range, a grouping or an aggregate. Typed queries, SQL and reference paths SHALL keep the refusals that their own specifications state.
+
+#### Scenario: The unknown name stands in a filter
+
+- **WHEN** a query filters on "title" and the collection has no "title"
+- **THEN** the query is refused and the reply names the columns that the caller can read
 
 ### Requirement: A typing slip in a column name has a narrow definition
 
@@ -73,7 +82,7 @@ A query SHALL accept the id of a row as a column to return and to filter on, und
 
 ### Requirement: A call is counted by the outcome that its result states
 
-The service SHALL count each tool call once as `done`, `partial`, `preview`, `accepted`, `not_done` or `unknown`, read from the result of this call's own work before the reply is shortened. A read that returns a part of its answer and a committed save whose acknowledgement is uncertain count as `done`. The count SHALL hold the tool and the outcome and no content.
+The service SHALL count each tool call once as `done`, `partial`, `preview`, `accepted`, `not_done` or `unknown`, read from the result of this call's own work before the reply is shortened. A read that leaves out a column that the caller asked for SHALL count as `partial`. A read that returns one page of its answer and a committed save whose acknowledgement is uncertain SHALL count as `done`. The count SHALL hold the tool and the outcome and no content.
 
 #### Scenario: A reply reports a failed save
 

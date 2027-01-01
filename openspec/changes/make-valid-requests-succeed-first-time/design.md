@@ -8,7 +8,7 @@ A column is safer: a wrong reading changes nothing and the reply names it. A cha
 
 The time of a row's last change stays out, because sorting by it can show that a withheld field changed.
 
-An unknown name among the columns to return leaves the rows and their order as they are, so the query answers without it and says so first. In a filter, a sort, a date range or an aggregate the same name would change which rows or totals come back, so the query is refused there.
+An unknown name among the columns to return leaves the rows and their order as they are, so a plain query answers without it and says so first. Each page says it, because a later page would otherwise look complete. In every other position the same name would change which rows or totals come back, so the query is refused there.
 
 ### 2. No data file with a ground for each refusal code
 
