@@ -7,6 +7,7 @@ verified vault-store migration; it owns no storage format of its own.
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 from collections import Counter
@@ -17,7 +18,7 @@ from filelock import FileLock
 from filelock import Timeout as FileLockTimeout
 
 from .. import cloud_cell, state_paths, vault_backup, writer_lease
-from ..cli_ops import OpError
+from ..cli_ops import OpError, remediation_for
 from ..collection_store import admission as collection_admission
 from ..collection_store import (
     authority,
@@ -53,6 +54,13 @@ KEEP_FILES_ENV = "EVERMATTER_KEEP_VAULT_IN_FILES"
 _KEEP_FILES_OFF = frozenset({"", "0", "false", "no", "off"})  # nosemgrep: ep-word-set -- the closed off values of one flag
 #: What each refusal names. It runs as printed, also on a vault that has no collection store yet.
 OWNER_COMMAND = "evermatter store-mode migrate --apply --why 'the owner moves this vault'"
+SETTINGS_OF_ANOTHER_VAULT = "VAULT_STORE_SETTINGS_OF_ANOTHER_VAULT"
+OWNER_MOVE_STEPS = f"stop the service, run `evermatter backup run`, then run `{OWNER_COMMAND}`"
+COLLECTIONS_UNFINISHED_MESSAGE = (
+    "The step that moves the collections did not finish, and until it does, collections can refuse to be read or saved. "
+    "Stop the service and run `evermatter collections migrate --apply` with the operator credential. "
+    'See "A pending migration" in docs/managed-service-upgrades.md.'
+)
 
 
 def _page_count(vault_root: Path) -> int:
@@ -81,7 +89,7 @@ def refuse_against_the_owner(root: Path) -> None:
         raise OpError(
             KEPT_IN_FILES,
             f"{KEEP_FILES_ENV} keeps this vault in files, so no upgrade moves it; "
-            f"when you want that, run `evermatter backup run` and then `{OWNER_COMMAND}`",
+            f"when you want that, {OWNER_MOVE_STEPS}",
         )
     with library_scope():
         went_back = mode.rolled_back(root)
@@ -89,8 +97,38 @@ def refuse_against_the_owner(root: Path) -> None:
         raise OpError(
             ROLLED_BACK,
             "this vault went back to files with `store-mode rollback`, so no upgrade moves it again; "
-            f"when you want that, run `evermatter backup run` and then `{OWNER_COMMAND}`",
+            f"when you want that, {OWNER_MOVE_STEPS}",
         )
+
+
+def journal_refusal(error: Exception) -> str:
+    """Return a store-move refusal that can go into a unit's journal."""
+    code = getattr(error, "code", None)
+    if not isinstance(code, str) or not code.isascii() or not code.isidentifier():
+        code = type(error).__name__
+    if isinstance(error, vault_migrate.MigrationRefusal):
+        return f"{error.code}: {error.journal_reason}"
+    # These codes are raised with fixed text by owner-choice checks, governance admission and the operator probe.
+    if code in (KEPT_IN_FILES, ROLLED_BACK, availability.GOVERNANCE_CATALOG, availability.GOVERNANCE_BUSY,  # nosemgrep: ep-word-membership -- closed refusal codes
+                "SCHEMA_FENCE_OPERATOR_UNAVAILABLE"):
+        return " ".join(filter(None, (str(error), getattr(error, "remediation", None))))
+    if code == vault_backup.NOT_CONFIGURED:
+        return f"{code}: configure a backup target for this vault first."
+    if code in (vault_backup.BACKUP_NOT_RECENT, BACKUP_INCOMPLETE):
+        return f"{code}: take a complete backup with `evermatter backup run`, then try again."
+    if isinstance(error, vault_backup.BackupError):
+        return f"{code}: run `evermatter backup status` in a private terminal for details."
+    if code == MIGRATION_IN_PROGRESS:
+        return f"{code}: wait for the other migration to finish, then try again."
+    if code == "COLLECTION_MARKER_MALFORMED":
+        return f"{code}: the collection marker cannot be read. {vault_migrate.PRIVATE_MOVE_PREFLIGHT}"
+    if isinstance(error, OSError) and error.errno == errno.ENOSPC:
+        return "ENOSPC: free space for the move, then try again."
+    # The table's remedies are fixed text for a code. The refusal's own words can name a page.
+    if remedy := remediation_for(code):
+        return f"{code}: {remedy}"
+    return (f"{code}: {vault_migrate.PRIVATE_MOVE_PREFLIGHT} If it finds nothing, {OWNER_MOVE_STEPS}, "
+            "which shows the whole reason.")
 
 
 def downtime_estimate(vault_root: Path) -> dict:
@@ -167,21 +205,44 @@ def migration_plan(vault_root: Path) -> dict:
     }
 
 
+def _settings_name_another_vault(root: Path) -> bool:
+    """Whether this process's environment, and so its lease settings, is another vault's."""
+    named = os.environ.get("EVERMATTER_VAULT_PATH", "").strip()
+    if not named:
+        return False
+    path = Path(named).expanduser()
+    try:
+        return not os.path.samefile(path, root)  # one folder can have several spellings
+    except OSError:
+        return path.resolve() != root
+
+
+def require_own_settings(root: Path) -> None:
+    """Refuse a move that would take the fence of the vault that the settings name; that vault then refuses every save."""
+    if _settings_name_another_vault(root):
+        raise OpError(
+            SETTINGS_OF_ANOTHER_VAULT,
+            "EVERMATTER_VAULT_PATH names another vault, whose saves use these lease settings",
+            "Set EVERMATTER_VAULT_PATH and EVERMATTER_WRITER_LEASE_VAULT_ID to this vault's own values, then run the "
+            "command again.",
+        )
+
+
 def _lease_of_another_vault(root: Path) -> str | None:
     """Why this process's lease settings belong to a vault other than the new one, or None when they are unused.
 
-    A new store takes the coordinator's fence for its lease id. A file-mode vault that saves under the same id
-    could then never save again, and no command gives it the id back. A false refusal leaves the new vault in files.
+    A new store takes the coordinator's fence for its lease id. A file-mode vault that saves under the same id then
+    refuses every save, until it gets another lease id or the new vault goes back to files and exports its
+    collections. A false refusal leaves the new vault in files.
     """
-    named = os.environ.get("EVERMATTER_VAULT_PATH", "").strip()
-    if named and Path(named).expanduser().resolve() != root:
+    if _settings_name_another_vault(root):
         return ("EVERMATTER_VAULT_PATH names another vault, whose saves use these lease settings; "
-                "run init with the new vault's own settings")
+                f"to move the new vault later, set its own settings, then run `{OWNER_COMMAND}`")
     # A lease id that no vault ever saved under has no fencing token.
     lease = writer_lease.LeaseCoordinatorClient(writer_lease.LeaseConfig.from_env()).status()
     if lease.fencing_token or lease.collection_store_fence_generation is not None:
         return ("a vault already saves under this EVERMATTER_WRITER_LEASE_VAULT_ID; "
-                "give the new vault an id of its own")
+                f"to move the new vault later, give it an id of its own, then run `{OWNER_COMMAND}`")
     return None
 
 
@@ -203,7 +264,7 @@ def new_vault_refusal(vault_root: Path) -> str | None:
     except connection.CollectionStoreError as error:
         return error.reason
     except OpError as error:
-        return str(error)
+        return " ".join(filter(None, (str(error), error.remediation)))
 
 
 def _unfinished_import(root: Path) -> dict | None:
@@ -215,6 +276,16 @@ def _unfinished_import(root: Path) -> dict | None:
 def collections_unfinished(vault_root: Path) -> bool:
     """Whether a file-mode vault refuses its collections because the step that moves them did not finish."""
     return not mode.store_mode_active(vault_root) and _unfinished_import(Path(vault_root).resolve()) is not None
+
+
+def unfinished_collections_notice(vault_root: Path) -> str | None:
+    """Explain a verified pending transfer without masking the refusal that led to the check."""
+    try:
+        with library_scope():
+            unfinished = collections_unfinished(vault_root)
+    except Exception:  # noqa: BLE001 - an unreadable outcome must never replace the command's own error
+        return None
+    return COLLECTIONS_UNFINISHED_MESSAGE if unfinished else None
 
 
 def _move_collections(root: Path) -> dict:
@@ -258,8 +329,8 @@ def _collections_answer_after_a_failure(root: Path):
 
                 cell_lease.wait_for_predecessor(writer_lease.LeaseConfig.from_env())
                 _move_collections(root)
-        except Exception:  # noqa: BLE001 - the move's own error is the one to report
-            log.warning("the collections step of a failed move did not finish", exc_info=True)
+        except Exception as error:  # noqa: BLE001 - the move's own error is the one to report
+            log.warning("the collections step of a failed move did not finish (%s)", type(error).__name__)
         raise
 
 
@@ -337,9 +408,14 @@ def migrate_for_owner(vault_root: Path, *, why: str, aliases_from: Path | None =
 
     A vault without collections has no collection store, and ``collections migrate`` has nothing to move there and
     creates none. So this step creates it, as the default move does, and the result then holds that step's report,
-    with each collection that stays in files. It takes no backup and asks no setting.
+    with each collection that stays in files. It takes no backup, and it ignores the setting that keeps a vault in files.
+
+    It refuses under the settings of another vault: the move takes the fence of their lease id, and the vault that
+    they name then refuses every save. It cannot see a lease id that two vaults share, because this vault has saved
+    under its own.
     """
     root = Path(vault_root).resolve()
+    require_own_settings(root)
     moved = {}
     with _migration_owner(root):
         if not connection.store_path(root).is_file() or _unfinished_import(root) is not None:
@@ -375,6 +451,7 @@ def migrate_by_default(vault_root: Path, *, why: str) -> dict:
         if mode.store_mode_active(root):
             return _already_store(root)
         refuse_against_the_owner(root)
+        require_own_settings(root)
         plan = migration_plan(root)
         # The migration runs with the worker stopped under its own deadline, so it never waits for another flight
         # and leaves the backup's upkeep to the service.

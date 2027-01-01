@@ -93,6 +93,20 @@ const MOST_FIELD_NAME: usize = 19;
 /// `page_citations._HIT_ITEM`: what a hit says of each.
 const CITATION: [&str; 4] = ["ref", "label", "collection_title", "field"];
 
+/// A sentence that states a number: the one for 1, and the one for more, cut at its number.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NumberedSentence {
+    one: String,
+    more: Vec<String>,
+}
+
+impl NumberedSentence {
+    fn of(&self, count: usize) -> String {
+        if count == 1 { self.one.clone() } else { self.more.join(&count.to_string()) }
+    }
+}
+
 /// The `search` part of a request's `state`, as `read_engine_search_state.search_frame_state` builds it.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -106,6 +120,8 @@ pub struct State {
     derived: Derived,
     /// What a reply says while the rows of a page are behind its bytes (`vault_store.read.registry_notice`).
     behind: String,
+    /// What a reply says of the pages that wait for their vector (`commands._pages_waiting_notice`).
+    waiting: NumberedSentence,
     pages: pages::Config,
     pictures: pointers::Pictures,
     passages: passage::Passages,
@@ -826,7 +842,13 @@ fn rank(request: &Request, admitted: &Ranked, window: &mut Window, resident: &Ar
                     }
                 }
             }
-            Some((Meaning { sidecar, matrix, query: vector, withheld }, matrix::decisive(near, most)))
+            let mut waiting = vectors.sidecar.waiting(&withheld, conn, sidecar, &control)?;
+            for path in &withheld {
+                if waiting.contains(path) && !held(path)? {
+                    waiting.remove(path);
+                }
+            }
+            Some((Meaning { sidecar, matrix, query: vector, waiting, withheld }, matrix::decisive(near, most)))
         }
     };
     let index = if kept { Some(window.opened(values)?) } else { None };
@@ -1128,6 +1150,8 @@ struct Field {
     /// The lanes that match words, without the votes that are withheld.
     bm25: Vec<String>,
     keyword: Vec<String>,
+    /// The places that pages without a vector yet take in the first lane.
+    stand_ins: rank::StandIns,
     /// The Sources that a page of theirs brought into a lane.
     joined: HashMap<String, Joined>,
     reach: graph::Reach,
@@ -1235,12 +1259,17 @@ impl Run<'_> {
         let Run { reader, search, query, pages, only_visual, depth, .. } = *self;
         let config = &search.ranking;
         let weights = config.weights(&search.policy, &query.text, only_visual)?;
+        let mut stand_ins = self.stand_ins(&lane, [&bm25, &keyword], &joined)?;
+        let words = [&bm25[..], &keyword[..]];
         let withheld =
-            semantic::withheld(query, &lane, [&bm25, &keyword], &weights, config, depth, &search.function_stems, pages)?;
+            semantic::withheld(query, &lane, words, &stand_ins, &weights, config, depth, &search.function_stems, pages)?;
         let voting = |lane: Vec<String>| -> Vec<String> {
             lane.into_iter().filter(|path| !withheld.contains(path)).collect()
         };
         let (bm25, keyword) = (voting(bm25), voting(keyword));
+        if !withheld.is_empty() {
+            stand_ins = self.stand_ins(&lane, [&bm25, &keyword], &joined)?;
+        }
 
         let shared = lane.shared(config.graph_seed_cap).ok_or(Reason::VectorLane)?;
         let seats = lane.ranking.len().min(config.graph_seed_cap);
@@ -1290,7 +1319,40 @@ impl Run<'_> {
         } else {
             Vec::new()
         };
-        Ok(Field { lane, clip, bm25, keyword, joined, reach, seats, recent, weights })
+        Ok(Field { lane, clip, bm25, keyword, stand_ins, joined, reach, seats, recent, weights })
+    }
+
+    /// The place that each page which waits for its vector takes in the lane by meaning: its place by words, BM25's
+    /// first (`find_candidates._word_ranks`). A Source waits when the page that ranked for it does.
+    fn stand_ins(
+        &self,
+        lane: &Lane,
+        words: [&[String]; 2],
+        joined: &HashMap<String, Joined>,
+    ) -> Result<rank::StandIns, Reason> {
+        let mut stand_ins = rank::StandIns::new();
+        let Some(waiting) = self.meaning.map(|meaning| &meaning.waiting).filter(|waiting| !waiting.is_empty()) else {
+            return Ok(stand_ins);
+        };
+        // Python lends nothing beside a lane that is empty.
+        if lane.ranking.is_empty() {
+            return Ok(stand_ins);
+        }
+        for (at, path) in words.iter().flat_map(|lane| lane.iter().enumerate()) {
+            if stand_ins.contains_key(path) || (lane.best.contains_key(path) && !lane.unsure(path)) {
+                continue;
+            }
+            let brought = joined.get(path);
+            let waits = waiting.contains(path) || brought.is_some_and(|brought| waiting.contains(&brought.page));
+            // Whether the lane holds the page, or which page brought it, can depend on the order of the lane.
+            if (waits && lane.unsure(path)) || (!waiting.contains(path) && brought.is_some_and(|brought| !brought.sure)) {
+                return Err(Reason::VectorLane);
+            }
+            if waits {
+                stand_ins.insert(path.clone(), at);
+            }
+        }
+        Ok(stand_ins)
     }
 
     /// Whether the query's own words support a page that no lane ranks by meaning.
@@ -1303,11 +1365,11 @@ impl Run<'_> {
     /// rows that score alike.
     fn select(&self, field: &Field, expansion: graph::Expansion) -> Result<(Vec<Selected>, Ranks), Reason> {
         let Run { search, query, pages, depth, .. } = *self;
-        let Field { lane, clip, bm25, keyword, recent, weights, .. } = field;
+        let Field { lane, clip, bm25, keyword, stand_ins, recent, weights, .. } = field;
         let config = &search.ranking;
         // `rank::LANES`.
         let lanes = [&lane.ranking[..], bm25, keyword, &clip.ranking, &expansion.ranking, recent];
-        let fused = rank::fuse(&lanes, weights, config);
+        let fused = rank::fuse(&lanes, weights, stand_ins, config);
         let facts = |path: &str| pages.facts(path);
         // A filter makes the lanes deep, and few pages of them are read, so the order is settled as far as it is read.
         let mut settled = config.depth(query.pool).max(1);
@@ -1364,6 +1426,7 @@ impl Run<'_> {
                 Held::fixed(&expansion.ranking),
                 Held::fixed(recent),
             ],
+            stand_ins,
             weights,
             config,
         };
@@ -2024,12 +2087,19 @@ impl Run<'_> {
                 records.push(entity.record(pages)?);
             }
         }
+        // Like the total of a list, the counts name no page. The engine serves only an owner from whom nothing is
+        // withheld, and the door checks that again before the reply leaves.
+        let mut notices = Vec::new();
+        if let Some(meaning) = self.meaning.filter(|meaning| !meaning.waiting.is_empty()) {
+            notices.push(search.waiting.of(meaning.waiting.len()));
+        }
         if !pages.behind()?.is_empty() {
-            reply.push(("notice".to_owned(), J::str(&search.behind)));
+            notices.push(search.behind.clone());
         } else if !self.unfiled.is_empty() {
-            // Like the total of a list, the count names no page. The engine serves only an owner from whom nothing is
-            // withheld, and the door checks that again before the reply leaves.
-            reply.push(("notice".to_owned(), J::Str(unfiled::notice(self.unfiled.len()))));
+            notices.push(unfiled::notice(self.unfiled.len()));
+        }
+        if !notices.is_empty() {
+            reply.push(("notice".to_owned(), J::Str(notices.join(" "))));
         }
         // `read_next_action.state`: a file to look at comes before the next page, and an empty page behind others missed
         // nothing.

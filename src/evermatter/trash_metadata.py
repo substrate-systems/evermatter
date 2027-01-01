@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
-from . import held_fs, originals, reserved_paths
+from . import held_fs, originals, reserved_paths, unicode_forms
 from .kbdir import Layout, managed_join, managed_split, managed_split_parts
 
 if TYPE_CHECKING:
@@ -240,7 +240,6 @@ def _binding_changes(vault: Path, writes: list[PlannedWrite]) -> tuple[dict[str,
     """The metadata writes that carry or invalidate each witness, and the incoming pages whose backlink ends."""
     import json
     import os
-    import unicodedata
 
     from .vault import MALFORMED_FRONTMATTER_ERRORS, PlannedWrite, content_hash, read_guarded_bytes
     from .vault_store import read as store_read
@@ -258,7 +257,7 @@ def _binding_changes(vault: Path, writes: list[PlannedWrite]) -> tuple[dict[str,
     # witness to carry or invalidate, and the batch reads nothing.
     updates: dict[str, PlannedWrite] = {}
     ended: set[str] = set()
-    if not os.path.lexists(vault / unicodedata.normalize("NFKC", managed_join(TRASH_SUBPATH))):
+    if not os.path.lexists(vault / unicode_forms.normalize("NFKC", managed_join(TRASH_SUBPATH))):
         return updates, ended
     # One store snapshot reads every prior companion in a few queries, so a batch's cost does not grow per page.
     with store_read.request_snapshot(vault):

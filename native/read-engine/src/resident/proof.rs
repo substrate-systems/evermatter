@@ -28,6 +28,10 @@ pub struct Sidecar {
     /// What a picture's stamp adds to the digest (`embedding_index.stamp_basis`).
     picture_basis: String,
     picture_kind: String,
+    /// The names of the pages that never get a vector (`index_paths.SKIP_MARKDOWN_NAMES`).
+    skipped: Vec<String>,
+    /// After how many failed attempts on the same bytes a page no longer waits (`vector_coverage.FAILED_ATTEMPTS`).
+    failed_attempts: i64,
 }
 
 impl Sidecar {
@@ -82,20 +86,55 @@ impl Sidecar {
                 .prepare_cached("SELECT sha256 FROM store_page_vectors WHERE file_path = ? AND owed = 0")
                 .and_then(|mut statement| statement.query_row([&path], |row| row.get(0)).optional())
                 .map_err(fail)?;
-            let page: Option<(String, Option<String>)> = store
-                .prepare_cached("SELECT sha256, frontmatter_json FROM store_pages WHERE path = ?")
-                .and_then(|mut statement| {
-                    statement.query_row([&path], |row| Ok((row.get(0)?, row.get(1)?))).optional()
-                })
-                .map_err(fail)?;
-            let basis = page.map(|(digest, frontmatter)| {
-                if self.pictured(frontmatter.as_deref()) { digest + &self.picture_basis } else { digest }
-            });
-            if stamp.is_none() || stamp != basis {
+            if stamp.is_none() || stamp != self.basis(store, &path).map_err(fail)? {
                 withheld.insert(path);
             }
         }
         Ok(withheld)
+    }
+
+    /// The pages among `withheld` that will still get a vector (`vector_coverage.unready`): not a deleted page, one
+    /// that never gets a vector, or one whose stored bytes failed too often.
+    pub fn waiting(
+        &self,
+        withheld: &HashSet<String>,
+        store: &Connection,
+        sidecar: &Connection,
+        control: &Control,
+    ) -> Result<HashSet<String>, Reason> {
+        let fail = |_| control.stop_reason().unwrap_or(Reason::StoreError);
+        let mut waiting = HashSet::new();
+        for path in withheld {
+            let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
+            if !name.ends_with(".md") || self.skipped.contains(&name) {
+                continue;
+            }
+            let Some(basis) = self.basis(store, path).map_err(fail)? else { continue };
+            let failed: bool = sidecar
+                .prepare_cached(
+                    "SELECT EXISTS(SELECT 1 FROM store_page_vectors \
+                     WHERE file_path = ? AND owed = 1 AND attempts >= ? AND sha256 = ?)",
+                )
+                .and_then(|mut statement| {
+                    statement.query_row(rusqlite::params![path, self.failed_attempts, basis], |row| row.get(0))
+                })
+                .map_err(fail)?;
+            if !failed {
+                waiting.insert(path.clone());
+            }
+        }
+        Ok(waiting)
+    }
+
+    /// The digest that a current stamp of the stored page has, or None when the store holds no such page.
+    fn basis(&self, store: &Connection, path: &str) -> rusqlite::Result<Option<String>> {
+        let page: Option<(String, Option<String>)> = store
+            .prepare_cached("SELECT sha256, frontmatter_json FROM store_pages WHERE path = ?")?
+            .query_row([path], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?;
+        Ok(page.map(|(digest, frontmatter)| {
+            if self.pictured(frontmatter.as_deref()) { digest + &self.picture_basis } else { digest }
+        }))
     }
 
     /// `picture_terms.is_picture`.
@@ -138,10 +177,10 @@ mod tests {
         sidecar
             .execute_batch(
                 "CREATE TABLE meta(key TEXT, value);
-                 CREATE TABLE store_page_vectors(file_path TEXT, sha256 TEXT, owed INTEGER);
+                 CREATE TABLE store_page_vectors(file_path TEXT, sha256 TEXT, owed INTEGER, attempts INTEGER);
                  INSERT INTO meta VALUES ('rev',9),('seq',1),('terms',1),('m','model'),('f','print'),('d',8);
-                 INSERT INTO store_page_vectors VALUES ('old.md','a',0),('same.md','b',0),('new.md','c1',0),
-                     ('photo.md','d',0),('gone.md','e',0),('owed.md','x',1);",
+                 INSERT INTO store_page_vectors VALUES ('old.md','a',0,0),('same.md','b',0,0),('new.md','c1',0,0),
+                     ('photo.md','d',0,0),('gone.md','e',0,0),('owed.md','x',1,0);",
             )
             .unwrap();
         (store, sidecar)
@@ -158,6 +197,8 @@ mod tests {
             terms: ("terms".to_owned(), 1),
             picture_basis: "+terms-1".to_owned(),
             picture_kind: "image".to_owned(),
+            skipped: vec!["index.md".to_owned()],
+            failed_attempts: 3,
         }
     }
 
@@ -174,6 +215,29 @@ mod tests {
         // A migration leaves a row without a path: the trail no longer names what changed.
         store.execute("INSERT INTO store_audit VALUES (6, NULL)", []).unwrap();
         assert_eq!(named().withheld(&store, &sidecar, &control), Err(Reason::VectorsBehind));
+    }
+
+    /// A page that will get no vector would otherwise take a rank for one, and be reported as waiting for good.
+    #[test]
+    fn a_page_waits_only_when_its_stored_bytes_will_still_get_a_vector() {
+        let (store, sidecar) = databases();
+        store.execute("INSERT INTO store_pages VALUES ('failed.md','f',NULL),('a/Index.md','i',NULL)", []).unwrap();
+        sidecar
+            .execute("INSERT INTO store_page_vectors VALUES ('failed.md','f',1,3),('a/Index.md','',1,0)", [])
+            .unwrap();
+        let control = Control::until(Instant::now() + Duration::from_secs(5));
+        let waiting = || {
+            let withheld = named().withheld(&store, &sidecar, &control).unwrap();
+            let mut found: Vec<_> =
+                named().waiting(&withheld, &store, &sidecar, &control).unwrap().into_iter().collect();
+            found.sort();
+            found
+        };
+        // The store holds no page `owed.md` or `gone.md`.
+        assert_eq!(waiting(), ["new.md", "photo.md"]);
+        // New bytes get new attempts.
+        store.execute("UPDATE store_pages SET sha256 = 'f2' WHERE path = 'failed.md'", []).unwrap();
+        assert_eq!(waiting(), ["failed.md", "new.md", "photo.md"]);
     }
 
     /// Vectors of two encoders have the same width and compare without an error, but mean nothing together.

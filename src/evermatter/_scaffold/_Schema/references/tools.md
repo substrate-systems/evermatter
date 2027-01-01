@@ -105,8 +105,10 @@ import keep the `upload_files` sequence below.
    yourself, and leave the file's hash and size out of the answer.
 
 A reply with no `send.ticket` comes from a server that needs an update: tell the person so and send
-nothing. When the client blocks the shell, answer only that you could not save the file because the
-client blocked the upload, and name no step.
+nothing. When the client blocks the shell, say that you could not save the file because the client
+blocked the upload, and name no step of the upload. Send neither the file nor its text in another way
+yourself; add only that the person can add it on their own: through `home_url` where the reply has it, or by a
+page link if they ask for one.
 
 For one file, use the sequence below only when an older server refuses the `upload` argument.
 A held upload works on a personal server and on Evermatter Cloud.
@@ -150,9 +152,11 @@ or link. Evermatter answered the call, so it is up; never report it as down.
 
 A client with no shell and no networked sandbox cannot send bytes. On a personal server, give the
 person the `page` link from the evidence call of step 3; they pick the file on the device that holds
-it. Otherwise tell the person the original was not kept. Only an attached file reaches a sandbox; an
-image pasted inline does not. A local client with a local token can run
-`evermatter attach <file> --lane source` (CLI only) and pass the printed handle in `files`.
+it. On Evermatter Cloud, give the `home_url` of the reply's `no_send` step: they choose "Add files"
+there, and the file is kept only when the filing reads `done`. Otherwise tell the person the original
+was not kept. Only an attached file reaches a sandbox; an image pasted inline does not. A local client
+with a local token can run `evermatter attach <file> --lane source` (CLI only) and pass the printed
+handle in `files`.
 
 A chat app often sends a re-encoded copy of a photo without its camera metadata. Send the original
 file when the capture time or place matters.

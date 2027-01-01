@@ -3000,7 +3000,9 @@ def _is_adoption_leaf(leaf: Any) -> bool:
 #: installs, upgrades or switches parts whose pages the reply lists itself, so its own sentence leads.
 #: `saving_without_asking` is a domain's saving value, which `memory_settings` writes to the domain registry.
 #: `create_skill` (`skill_notes.OPERATION`) says that the page is a skill and how to add its reference files.
-_STATED_OUTCOME_OPERATIONS = frozenset({"approve_procedure", "project_binding", "manage_packs", "create_skill", "saving_without_asking", "save_view"})  # nosemgrep: ep-word-set -- leaf operation names that this module and commands define.
+#: `grant_standing`, `propose_policy` and `preview_companions` store a proposal, and "Saved" would tell the person that
+#: the change is already in force.
+_STATED_OUTCOME_OPERATIONS = frozenset({"approve_procedure", "project_binding", "manage_packs", "create_skill", "saving_without_asking", "save_view", "grant_standing", "propose_policy", "preview_companions"})  # nosemgrep: ep-word-set -- leaf operation names that this module and commands define.
 
 
 def _stated_outcome(leaf: Any) -> str | None:

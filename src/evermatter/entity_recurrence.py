@@ -50,7 +50,7 @@ from pathlib import Path, PurePosixPath
 from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
-from . import audit_pages, foreground_priority, markdown_relations, note_types
+from . import audit_pages, foreground_priority, markdown_relations, note_types, unicode_forms
 from .entity_candidates import _aliases as alias_values
 from .entity_candidates import identity_key
 from .entity_types import EntityTypeRegistry
@@ -770,7 +770,7 @@ def _markdown_text(body: str) -> str:
     text = re.sub(r"\[\[([^\[\]\n]+)\]\]", _wikilink, text)
     # The visible label is ordinary prose; the Markdown target is never a span.
     text = replace_matches(text, iter_markdown_links(_MARKDOWN_LINK, text), lambda link: link.group(1))
-    return unicodedata.normalize("NFKC", text)
+    return unicode_forms.normalize("NFKC", text)
 
 
 @dataclass(frozen=True, slots=True)
@@ -788,7 +788,7 @@ class _CasefoldView:
 
 def _casefold_view(value: str) -> _CasefoldView:
     """NFKC-casefold text while retaining exact display-span boundaries."""
-    original = unicodedata.normalize("NFKC", value)
+    original = unicode_forms.normalize("NFKC", value)
     folded = original.casefold()
     if len(folded) == len(original):
         # Case folding maps each character to one or more characters and never
@@ -820,7 +820,7 @@ def _span_tokens(value: str) -> tuple[str, ...]:
 
 def _valid_span(value: str, *, cue_nouns: frozenset[str]) -> str | None:
     """Return the exact v1 candidate display span, or reject it categorically."""
-    normalized = unicodedata.normalize("NFKC", value).strip()
+    normalized = unicode_forms.normalize("NFKC", value).strip()
     if not normalized or len(normalized.encode("utf-8")) not in range(2, 129):
         return None
     if "  " in normalized or any(char.isspace() and char != " " for char in normalized):

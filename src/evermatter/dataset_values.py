@@ -25,7 +25,6 @@ import json
 import logging
 import math
 import sqlite3
-import unicodedata
 from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -45,6 +44,7 @@ from . import (
     reserved_paths,
     source_inspection,
     state_paths,
+    unicode_forms,
 )
 from .kbdir import managed_join, managed_split
 
@@ -167,7 +167,7 @@ class _Needles:
 
 def _compact(text: str) -> str:
     """`text` NFKC-casefolded with everything but letters and digits removed."""
-    return "".join(ch for ch in unicodedata.normalize("NFKC", text).casefold() if ch.isalnum())
+    return "".join(ch for ch in unicode_forms.normalize("NFKC", text).casefold() if ch.isalnum())
 
 
 def _needles(query: str) -> _Needles | None:

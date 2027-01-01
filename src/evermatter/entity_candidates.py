@@ -5,11 +5,10 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
 
-from . import access, memory_refs, note_types
+from . import access, memory_refs, note_types, unicode_forms
 from .entity_types import load_entity_types
 from .kbdir import managed_join
 from .vault import PathGuardError, kb_root, parse_frontmatter, read_guarded_text
@@ -18,7 +17,7 @@ log = logging.getLogger(__name__)
 
 
 def identity_key(value: object) -> str:
-    normalized = unicodedata.normalize("NFKC", str(value or ""))
+    normalized = unicode_forms.normalize("NFKC", str(value or ""))
     return " ".join(normalized.casefold().split())
 
 

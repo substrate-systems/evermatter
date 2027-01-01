@@ -49,7 +49,7 @@ Most Evermatter tools only read your memory. These tools change something in you
 - `add_plan_item` (Add plan item): Add to a plan.
 - `edit_plan_item` (Edit plan item): Edit a plan item; can overwrite, supersede or delete content.
 - `decide_review_item` (Decide review item): Decide a review item.
-- `memory_settings` (Memory settings): See and change how Evermatter works for the person, and what it is doing for them now.
+- `memory_settings` (Memory settings): See and change how Evermatter works for the person, and what it is doing for them now; can overwrite, supersede or delete content.
 - `manage_memory` (Manage memory): Change files (a skill's page and its reference files), schema, sharing, imports, repairs, connections, media, or collection and plan structure when no other tool fits; can overwrite, supersede or delete content; can send data to or fetch data from outside your memory; also starts exports.
 - `transfer_memory` (Cancel or discard an import, or request an export): Cancel or discard an import, or request an export of this Evermatter Cloud memory; can overwrite, supersede or delete content.
 

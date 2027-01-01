@@ -17,7 +17,6 @@ import hashlib
 import json
 import os
 import time
-import unicodedata
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
@@ -41,6 +40,7 @@ from .. import (
     project_membership,
     reserved_paths,
     sensitivity_classes,
+    unicode_forms,
     vault,
 )
 from ..find_types import ParsedPage
@@ -1146,7 +1146,7 @@ def has_page_beside(root: Path, rel_path: str) -> bool:
 
     if not is_captured_text(rel_path):
         return False
-    names = dict.fromkeys((rel_path, reserved_paths.open_spelling(rel_path), unicodedata.normalize("NFD", rel_path)))
+    names = dict.fromkeys((rel_path, reserved_paths.open_spelling(rel_path), unicode_forms.normalize("NFD", rel_path)))
     return any(
         read.page_exists(root, place) if find_corpus.stores_page(root, place) else _may_be_there(Path(root) / place)
         for name in names for place in page_places(name))
