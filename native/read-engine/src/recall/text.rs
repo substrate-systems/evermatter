@@ -52,3 +52,25 @@ mod tests {
         assert_eq!(unlinked("[[]] [[open"), "[[]] [[open");
     }
 }
+
+/// `working_set_state.bounded_statement`: at most `limit` characters, a shortened line says that it goes on, and it is
+/// never a part of a link.
+pub(crate) fn bounded_statement(text: &str, limit: usize) -> String {
+    if text.chars().nth(limit).is_none() {
+        return text.to_owned();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let (room, floor) = (limit.saturating_sub(2), limit / 2);
+    let end = (floor..room)
+        .rev()
+        .find(|&at| matches!(chars[at], '.' | '!' | '?') && crate::fold::is_space(chars[at + 1]))
+        .map(|at| at + 1)
+        .or_else(|| (floor..=room).rev().find(|&at| crate::fold::is_space(chars[at])))
+        .unwrap_or(room);
+    let cut: String = chars[..end].iter().collect();
+    let kept = match cut.rfind("[[") {
+        Some(opened) if !cut[opened..].contains("]]") => &cut[..opened],
+        _ => cut.as_str(),
+    };
+    format!("{} …", kept.trim_end_matches(crate::fold::is_space))
+}

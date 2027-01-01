@@ -8955,7 +8955,7 @@ def op_activate_context(
 
     Args:
         turn: The current request to find context for, not the conversation.
-        max_chars: Your limit on the text, from 500 characters; left out, the reply grows with what the turn needs.
+        max_chars: Your limit, 500 or more; unset, the reply grows as needed.
         purpose: Why you recall, when the user's sharing rules depend on it.
         continuity: Your last recall's continuity value, unchanged; omit in a new conversation.
         anchor: Ref of a subject already settled here, to keep recall on it.

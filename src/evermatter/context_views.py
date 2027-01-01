@@ -2198,7 +2198,7 @@ def _activation_packet(
             if not view.state_available:
                 block["state_available"] = False
         block["items"] = served_items(
-            root, view, rows, prepared.caller, block=block, limit=packet["budget"]["limit_chars"]
+            root, view, rows, prepared.caller, block=block, limit=packet["budget"]["limit_chars"], turn=turn
         )
         packet["map"] = block
         if stance_block is not None:
@@ -2319,7 +2319,7 @@ def _activation_packet(
             # Preserve the complete guarded slice; tasks use only its actual remainder.
             slice_block = _turn_slice(
                 prepared, leads_once, world=compiled.world, stale=compiled.view.stale,
-                limit=packet["budget"]["limit_chars"], reserve=reserve, timings=timings,
+                limit=packet["budget"]["limit_chars"], reserve=reserve, timings=timings, turn=turn,
             )
             if standing_rules is not None:
                 # Here, inside the hold that keeps discovery's reserve, so a deadline that cuts discovery still serves
@@ -2592,7 +2592,7 @@ def _slice_empty_description() -> str:
 
 def _turn_slice(
     prepared: _Prepared, turn_leads: Callable[[CallerView], TurnLeads], *, world: _World | None, stale: bool, limit: int,
-    reserve: int, timings: find_types.FindTimings | None,
+    reserve: int, timings: find_types.FindTimings | None, turn: str,
 ) -> dict[str, Any]:
     """The turn slice for this caller, in the `reserve` that the map left. It never raises and never touches the map."""
     state, chosen, overflow, evidence = UNAVAILABLE, [], 0, ()
@@ -2636,7 +2636,7 @@ def _turn_slice(
     ))
     view = View(SLICE_REF, READY, block["generation"], False, tuple(chosen), None, states)
     block["items"] = served_items(
-        prepared.root, view, chosen, prepared.caller, block=block, limit=limit, extras=shown
+        prepared.root, view, chosen, prepared.caller, block=block, limit=limit, extras=shown, turn=turn
     )
     return block
 
@@ -2864,6 +2864,40 @@ def _signed_state(
     return state, None
 
 
+#: The most words of a value that still reads as a name.
+_NAME_WORDS = 4
+
+
+def _named_list_states(items: Sequence[dict[str, Any]], turn: str) -> list[dict[str, Any]]:
+    """`items`, without the row on a list's line when the turn names neither the list nor anything in that row.
+
+    A list's line carries one row of the list, and the row was chosen without the turn. On an ask about something
+    else it reads as an answer to it.
+    """
+    words = working_set_index.tokens_of(turn)
+    return [
+        {key: value for key, value in item.items() if key != "state"}
+        if item.get("kind") == KIND_COLLECTION and (item.get("state") or {}).get("source") == working_set_state.RECORDS
+        and not _turn_names(words, str(item.get("title") or ""), item["state"]["statement"])
+        else item
+        for item in items
+    ]
+
+
+def _turn_names(words: tuple[str, ...], title: str, statement: str) -> bool:
+    """Whether `words` hold the list's title, or a short value of the row in `statement` other than its state."""
+    names = [working_set_index.tokens_of(title)]
+    for part in statement.split(" · "):
+        field, found, value = part.partition(": ")
+        if not found or field in working_set_state._STATE_FIELDS:  # noqa: SLF001
+            continue
+        name = working_set_index.tokens_of(value.removesuffix(working_set_state.GOES_ON))
+        if len(name) <= _NAME_WORDS and sum(map(len, name)) >= 3 and any(c.isalpha() for word in name for c in word):
+            names.append(name)
+    return any(name and any(words[at:at + len(name)] == name for at in range(len(words) - len(name) + 1))
+               for name in names)
+
+
 def _served_state(entry: Mapping[str, Any]) -> dict[str, Any]:
     """A current state as a view serves it, its statement without wikilinks.
 
@@ -2993,7 +3027,7 @@ def _items(served: _Served) -> list[dict[str, Any]]:
 def served_items(
     vault_root: Path, view: View, rows: Sequence[Row | ProfileLine], caller: CallerView, *,
     continuation: str | None = None, block: Mapping[str, Any] | None = None, limit: int | None = None,
-    extras: Mapping[str, Mapping[str, Any]] | None = None,
+    extras: Mapping[str, Mapping[str, Any]] | None = None, turn: str | None = None,
 ) -> list[dict[str, Any]]:
     """The items `rows` are served as. The invocation that compiled them keeps them for the terminal guard.
 
@@ -3001,7 +3035,8 @@ def served_items(
     continuation the response carries) in the invocation's own store (`principal.invocation_served`),
     so nothing another invocation does can change or evict it, and it ends with the invocation. Outside
     any invocation nothing is kept, and the guard then serves no item. An activation map's record also
-    names each packet character `limit` that its block was budgeted for.
+    names each packet character `limit` that its block was budgeted for. Where a `turn` chose the rows, a
+    list's line keeps its row only when the turn names it (`_named_list_states`).
     """
     served = _Served(
         tuple(rows),
@@ -3012,6 +3047,12 @@ def served_items(
         frozenset() if limit is None else frozenset((limit,)),
         None if extras is None else copy.deepcopy({key: dict(value) for key, value in extras.items()}),
     )
+    if turn is not None and served.states is not None:
+        # Before the record is kept: the guard serves the record's items, not the caller's.
+        items = _items(served)
+        for row, item, kept in zip(served.rows, items, _named_list_states(items, turn), strict=True):
+            if "state" in item and "state" not in kept:
+                served.states[row.entry_id] = None
     store = principal_module.invocation_served()
     if store is not None and view.generation is not None:
         key = _served_key(vault_root, view.ref, caller, view.generation, continuation)

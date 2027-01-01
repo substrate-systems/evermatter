@@ -578,13 +578,13 @@ fn served(
         let mut told = Vec::with_capacity(shown.len());
         for (_, name, value) in values.into_iter().filter(|(at, ..)| *at >= key.len()) {
             told.push((name, match value {
-                J::Str(text) => J::Str(bounded(&text, limits.value_chars)),
+                J::Str(text) => J::Str(crate::recall::text::bounded_statement(&text, limits.value_chars)),
                 J::Bool(_) | J::Int(_) | J::Big(_) | J::Float(_) => value,
                 J::Null | J::Arr(_) | J::Obj(_) => return Err(Reason::PageUnported),
             }));
         }
         let served = Row {
-            key: (!label.is_empty()).then(|| bounded(&label, limits.key_chars)),
+            key: (!label.is_empty()).then(|| cut_key(&label, limits.key_chars)),
             reference: links::row_ref("records", id, &item),
             changed: row.get(4).map_err(&fail)?,
             bound: held(5).map_err(&fail)?,
@@ -610,8 +610,8 @@ pub fn compact(value: &J) -> String {
     out
 }
 
-/// `working_set_state.bounded_statement`: at most `limit` characters, and never a part of a link.
-fn bounded(text: &str, limit: usize) -> String {
+/// A key names the row to a later call, so it is cut plain, with no mark that it goes on, and never inside a link.
+fn cut_key(text: &str, limit: usize) -> String {
     let Some((end, _)) = text.char_indices().nth(limit) else {
         return text.to_owned();
     };

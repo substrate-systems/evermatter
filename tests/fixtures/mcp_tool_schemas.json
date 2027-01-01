@@ -1315,7 +1315,7 @@
         },
         "max_chars": {
           "type": "integer",
-          "description": "Your limit on the text, from 500 characters; left out, the reply grows with what the turn needs."
+          "description": "Your limit, 500 or more; unset, the reply grows as needed."
         },
         "purpose": {
           "type": "string",

@@ -308,4 +308,31 @@ def test_current_state_reports_an_all_link_schema_when_its_link_resolves(tmp_pat
     entries = working_set_state.current_state_for(tmp_path, anchors=(_anchor(manifest),))
 
     assert entries and entries[0]["source"] == "records"
-    assert entries[0]["statement"] == "asset: [[Assets/Vehicle]]"
+    assert entries[0]["statement"] == "one row of the list · asset: [[Assets/Vehicle]]"
+
+
+@pytest.mark.parametrize(("day_type", "statement"), [
+    # One date field in the schema is the list's day, whatever its name: the newest row is read.
+    ("date", "code: a · day: 2026-05-09"),
+    # No date field: the row read is one of the list's, not its newest.
+    ("string", f"{working_set_state.UNORDERED_ROW} · code: "),
+])
+def test_a_list_takes_its_day_from_its_own_schema(tmp_path: Path, day_type: str, statement: str) -> None:
+    coll = _write_collection(
+        tmp_path, "Log", "12345678-1234-4234-8234-123456789012",
+        "  natural_key: [code]\n"
+        "  fields:\n"
+        "    code: {type: string, required: true}\n"
+        f"    day: {{type: {day_type}}}\n",
+    )
+    for number, (code, day) in enumerate((("z", "2026-05-01"), ("a", "2026-05-09"))):
+        _write_item(
+            coll / "Items" / f"{code}.md", type="record", collection_id="12345678-1234-4234-8234-123456789012",
+            record_id=f"aaaaaaaa-aaaa-4aaa-8aaa-00000000000{number}", schema_version=1, code=code, day=day,
+        )
+    manifest = collections.load_manifest(tmp_path, coll / "_collection.md")
+
+    entry = working_set_state._from_records(tmp_path, _anchor(manifest), [manifest], purpose=None)
+
+    assert entry is not None
+    assert entry["statement"].startswith(statement)

@@ -30,6 +30,16 @@ envelope of `ask_memory`/`find`, and SHALL run no model other than the retrieval
 
 ## ADDED Requirements
 
+### Requirement: A Shortened Line Says That It Goes On
+A line of prose that a recall shortens SHALL end at its last whole sentence, else its
+last whole word, followed by a mark that it goes on. It SHALL NOT read as a finished
+statement. A list value SHALL be served whole up to 400 characters.
+
+#### Scenario: A qualification after the cut
+- **WHEN** a value holds a statement and, past the cut, a sentence that limits it
+- **THEN** the served value shows that it goes on
+
+
 ### Requirement: A recall reply keeps what the turn needs
 A compact connector reply for a caller that names no `max_chars` SHALL cut what the turn can do without to 6000
 characters, and SHALL grow beyond that for rows, positions, standing lines, rules in force, what falls due, choices and
@@ -56,3 +66,28 @@ one, up to 20000.
 #### Scenario: Room for one of the two
 - **WHEN** the size holds the notices or what the turn found, and not both
 - **THEN** the reply holds what the turn found
+
+### Requirement: A list shows a row only to a turn that names it
+A recall SHALL give a collection's line the row that states it only when the turn holds the collection's title or a short
+named value of that row, as whole words. Otherwise the line SHALL keep its title and reference and no row. A state that
+could not be read SHALL stay.
+
+#### Scenario: An ask about something else
+- **WHEN** a turn names neither a served collection nor anything in its row
+- **THEN** the collection's line carries no row
+
+#### Scenario: The list is named
+- **WHEN** a turn holds the collection's whole title
+- **THEN** its line carries the row
+
+### Requirement: A list's row is dated by the field its schema declares
+Where a collection's schema declares one date or date-time field, the row that states the collection SHALL be chosen by
+that field. A row that no date field orders SHALL say that it is one row of the list.
+
+#### Scenario: A date under the owner's own field name
+- **WHEN** a schema's single date field has a name of the owner's choice
+- **THEN** the line states the latest row by that field
+
+#### Scenario: Rows without a date
+- **WHEN** the rows have no date to order them
+- **THEN** the line says that it is one row of the list

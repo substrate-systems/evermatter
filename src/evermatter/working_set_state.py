@@ -66,16 +66,25 @@ CANONICAL_CATEGORIES = ("fact", "config")
 CANONICAL_UNIT_LIMIT = 64
 
 
-def bounded_statement(text: str, limit: int = STATEMENT_MAX_CHARS) -> str:
-    """`text` cut to at most `limit` characters, never inside a `[[link]]`.
+#: What a shortened line ends with.
+GOES_ON = " …"
 
-    A cut inside a link leaves part of a page name with no closing brackets,
-    which the egress guard cannot read as a link any more, so a withheld page's
-    name would be served. The cut moves back to before the link instead.
+
+def bounded_statement(text: str, limit: int = STATEMENT_MAX_CHARS) -> str:
+    """`text` in at most `limit` characters, and a shortened line says that it goes on.
+
+    A cut line ends at its last whole sentence, else its last whole word, followed by ` …`, so it never reads as a
+    finished statement with its qualification gone. It is never cut inside a `[[link]]`: that leaves part of a page
+    name with no closing brackets, which the egress guard cannot read as a link any more, so a withheld page's name
+    would be served. The cut moves back to before the link instead.
     """
     if len(text) <= limit:
         return text
-    return without_open_link(text[:limit])
+    # A boundary early in the room would keep too little: below half of it, the line is cut where the room ends.
+    room, floor = limit - len(GOES_ON), limit // 2
+    end = next((at + 1 for at in range(room - 1, floor - 1, -1) if text[at] in ".!?" and text[at + 1].isspace()), 0)
+    end = end or next((at for at in range(room, floor - 1, -1) if text[at].isspace()), room)
+    return without_open_link(text[:end]).rstrip() + GOES_ON
 
 
 def without_open_link(text: str) -> str:
@@ -506,6 +515,10 @@ def _claiming_manifest(anchor: Any, manifests: Sequence[Any]) -> Any | None:
     return None
 
 
+#: Said before a row of a list that states no day.
+UNORDERED_ROW = "one row of the list"
+
+
 def _from_records(
     vault_root: Path,
     anchor: Any,
@@ -526,8 +539,11 @@ def _from_records(
         return None
     from . import record_governance
 
-    fields = tuple(getattr(getattr(manifest, "schema", None), "fields", {}) or ())
-    date_column = next((name for name in date_fields if name in fields), None)
+    specs = getattr(getattr(manifest, "schema", None), "fields", {}) or {}
+    fields = tuple(specs)
+    # The list's own schema says which field is its day; the usual names decide only when it does not say just one.
+    dated = [name for name, spec in specs.items() if getattr(spec, "type", "") in ("date", "datetime")]
+    date_column = dated[0] if len(dated) == 1 else next((name for name in date_fields if name in fields), None)
     try:
         result = record_governance.query_collection(
             vault_root,
@@ -559,6 +575,9 @@ def _from_records(
     statement = _statement_from(row, fields, state_fields=state_fields)
     if not statement:
         return None
+    if not date_column:
+        # Without a day the rows have no order, so the one read is neither the newest nor the current one.
+        statement = bounded_statement(f"{UNORDERED_ROW} · {statement}")
     return {
         "anchor": _anchor_ref(anchor),
         "source": RECORDS,
