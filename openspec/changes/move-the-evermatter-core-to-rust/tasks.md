@@ -137,15 +137,16 @@ Each task closes when its piece's own change archives. That change holds the pie
 
 ## Cloud cells (design D19)
 
-- [x] C1 Build the matching engine and notices into the Cloud image. Check an offline start under the pod restrictions.
+- [x] C1 Build the matching engine and notices into the Cloud image. The build of the image starts the engine without a network.
 - [x] C2 Share the worker's sign-in, gate, release checks and save queue for page reads and row queries. Prove Python fallback.
 - [x] C3 Exercise child failure, readiness, shutdown during a save and rollback. Measure the worker, engine and whole cell under load.
 - [ ] C4 Before rollout, wire the setting through the platform and qualify both commands on the serving image under D10.
-  - Run both commands in shadow in the first cells and read `read_engine.comparison` there. Set a command to `on` only when nothing forbids it.
-  - Bound the engine's memory with a limit that the kernel enforces, such as `RLIMIT_AS` with room for its mapped files. Today the supervisor only compares the resident memory with the grant at each probe.
-  - The engine's temporary SQLite files share the cell's in-memory `/tmp` with the gate. `PRAGMA temp_store=MEMORY` is left out: a sort would then hold all its rows in the engine's memory, and nothing keeps that within the grant. Decide it together with the limit above, or give those files a small volume of their own.
+  - Conditions of the first shadow: the image gives the engine its kernel limit (C6). The cell's own peak and that limit fit into the pod's memory grant together, or the grant grows by the limit. The controller and the image that keep the comparison's file out of the backups are both out.
+  - Add the three settings to the controller, first for named cells and then for all alike, because each cell opens its commands by its own comparisons. Write the operator's steps with them: how to set a command to `off`, what the restart interrupts, and where to see the result.
+  - Run both commands in shadow in the first cells and read `read_engine` on their health-only port. Before a command is set to `on`, a person reads its warnings, `if_on_ms` and `late_if_on`.
   - Before `record_memory` is `on` in any cell, measure it at saturation with overlapping queries and saves, and measure there what a native try costs when Python answers in the end.
-- [x] C5 Compare both programs inside a cell, in the shadow and for a sample of the served replies. Give a command back when a served reply is confirmed wrong, and say the counts in the readiness reply.
+- [x] C5 Compare both programs inside a cell, in the shadow and for a sample of the served replies. Give a command back when a served reply is confirmed wrong, and say the counts on the health-only port.
+- [ ] C6 Start the engine in the container test, with a read-only root and no capabilities. Lower its memory limit there, and see it end alone while the container serves on. Tick this once that test has passed in CI.
 
 ## 6. Closure
 

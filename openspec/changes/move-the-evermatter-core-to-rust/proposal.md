@@ -31,5 +31,5 @@ This change moves whole commands. One Rust core serves each core command from it
   - `move-store-hot-paths-to-rust` D1 stays true: no native module in the serving process opens a SQLite file. The core is a separate process.
   - `move-store-writer-out-of-process` loses three decisions (design D5).
   - `keep-saves-off-the-store-thread` does not start its S2, because the core replaces the code that S2 would split.
-- **Platforms.** This release has wheels for Linux only. macOS and Windows follow later, and until then Python answers there. Hosted cells stay on Python until the core and the extension, measured together, fit the cell's memory grant.
+- **Platforms.** This release has wheels for Linux only. macOS and Windows follow later, and until then Python answers there. A Cloud cell stays on Python until its own peak and the engine's kernel limit fit the cell's memory grant together (design D19).
 - **Stored data.** The store schema, the vault files and the sidecars stay the same for both implementations until the last step.

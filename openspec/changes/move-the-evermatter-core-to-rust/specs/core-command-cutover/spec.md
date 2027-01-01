@@ -423,7 +423,7 @@ A command that went back to Python, by itself or by the owner, SHALL stay there 
 
 ### Requirement: The owner can withdraw a command, and the status names each withdrawn one
 
-The service's owner SHALL be able to give a command back to Python without a restart of the service, and SHALL be told when a restart of the core's door would undo that. The status SHALL name each command that went back, the release that gave it back and what still forbids it. When the door cannot read which commands these are, Python SHALL answer every command.
+Outside a Cloud cell, the service's owner SHALL be able to give a command back to Python without a restart of the service, and SHALL be told when a restart of the core's door would undo that. The status SHALL name each command that went back, the release that gave it back and what still forbids it. When the door cannot read which commands these are, Python SHALL answer every command.
 
 #### Scenario: The owner sees a wrong reply first
 
@@ -1781,14 +1781,14 @@ The HTTP worker SHALL retain authentication, the writer lease, the terminal filt
 #### Scenario: A running child fails
 
 - **WHEN** the installed engine exits or stops answering
-- **THEN** readiness says that the engine is not attached and why, the worker restarts it and Python answers reads
+- **THEN** the health-only port says that the engine is not attached and why, the worker restarts it and Python answers reads
 - **AND** a worker able to read and save stays ready during recovery
 - **AND** a normal stop ends both processes and drains saves within the pod's termination grace period
 
 #### Scenario: A setting has no effect
 
 - **WHEN** a setting names the engine or one of its commands, and the engine does not run
-- **THEN** the readiness reply names the reason and the mode that each command has
+- **THEN** the health-only port's reply names the reason and the mode that each command has
 - **AND** a read that the engine did not finish leaves its reason in the call ledger, without a word of the request
 
 #### Scenario: A cell returns to Python
@@ -1796,6 +1796,30 @@ The HTTP worker SHALL retain authentication, the writer lease, the terminal filt
 - **WHEN** a cell starts with the setting absent, off or unrecognised, or the image lacks the binary
 - **THEN** Python serves the same store without a child, a download or a readiness dependency on the engine
 - **AND** the cell setting alone has no effect outside Cloud
+
+#### Scenario: A person takes one command back
+
+- **WHEN** an operator sets one command of a cell to off and the cell restarts
+- **THEN** the old worker drains its saves, and the new one answers that command with Python
+- **AND** the other command follows its own setting
+
+### Requirement: The engine cannot take a Cloud cell down
+
+The worker SHALL give the engine a limit of memory that the kernel enforces, before the engine gets any work. It SHALL end an
+engine that it cannot limit. No fault of the optional engine or of its comparison SHALL stop the worker's start, and Python
+SHALL answer every read then.
+
+#### Scenario: The engine takes too much memory
+
+- **WHEN** the engine reaches its limit
+- **THEN** it ends alone, and the worker goes on with its saves and reads
+- **AND** the worker starts another engine, and the health-only port counts the restart and its reason
+
+#### Scenario: The engine cannot start
+
+- **WHEN** a step of the start of the engine or of the comparison fails
+- **THEN** the worker becomes ready and serves, and the health-only port says that the start failed
+- **AND** the log names the step and the kind of error, without a text of the error
 
 ### Requirement: A Cloud cell offers the engine only an owner's reads
 
@@ -1824,8 +1848,7 @@ Search, recall, writes and unsupported requests SHALL stay in Python.
 
 A cell SHALL compare the engine's reply with Python's on the owner's verified reads of a command in shadow, and on a sample
 of the replies that it serves natively. The rules of the personal service's door SHALL judge them. No caller SHALL wait for
-a comparison. The readiness reply SHALL say for each command how many pairs were compared, equal and different, what
-forbids a switch, and since when and why the command is withdrawn.
+a comparison. No backup SHALL hold what the comparison keeps.
 
 #### Scenario: A command in the shadow
 
@@ -1849,14 +1872,60 @@ forbids a switch, and since when and why the command is withdrawn.
 
 #### Scenario: What a comparison keeps
 
-- **WHEN** a pair is compared and the cell's setting for the words of a request is absent
-- **THEN** the store holds a digest of the request, and neither the store nor the log holds a word of the request or of a reply
+- **WHEN** a pair is compared
+- **THEN** the store holds a digest of the request, and under no setting does the store or the log hold a word of the request or of a reply
+- **AND** a read that only the comparison asks for writes no receipt
+- **AND** a serving cell deletes a row after 14 days
 - **AND** once no command is compared any more the rows are deleted, and the counts and the withdrawn commands stay
 
 #### Scenario: The cell is busy, short of memory or about to stop
 
 - **WHEN** the worker serves other requests, is short of memory, loses the engine or stops
 - **THEN** it ends or leaves out the comparison, counts why, and serves every caller as it would without one
+
+### Requirement: A Cloud cell's own comparisons open each command
+
+A command of a cell whose setting is on SHALL run in shadow until the cell's own comparisons in the running release allow it. They
+allow it after at least 20 full comparisons, while no difference forbids a switch and no possible page too many is undecided.
+A warning that the evidence is small SHALL keep no command back.
+
+#### Scenario: A cell starts with a command on
+
+- **WHEN** a command is on and the cell has too few comparisons of it in the running release
+- **THEN** Python answers its callers, and the command is compared as in shadow
+- **AND** the engine answers them once the comparisons allow it, without a restart
+
+#### Scenario: A served reply differs and nothing confirms it
+
+- **WHEN** a sampled native reply differs in a way that forbids a switch, and the second read does not confirm it
+- **THEN** the command runs in shadow for the rest of the release
+
+#### Scenario: The comparisons cannot be read or are gone
+
+- **WHEN** the worker cannot read the cell's comparisons, or the cell was restored from a backup, which holds none
+- **THEN** Python answers every read until the cell has comparisons again that allow the command
+
+#### Scenario: The engine is late again and again
+
+- **WHEN** the engine was late for three replies of a command in a row
+- **THEN** Python answers the next callers at once, and the engine is tried again after a rest
+
+### Requirement: The health-only port says how the engine of a Cloud cell does
+
+The readiness reply of the health-only port SHALL give the engine's memory, limit and restarts by reason. For each command it
+SHALL give the mode, what keeps it from the callers, and apart from that the warnings. It SHALL give the pairs that were
+compared, equal, different and undecided, the waits with the command on, and since when and why it is withdrawn. The main port
+SHALL say none of this.
+
+#### Scenario: An operator decides about a command
+
+- **WHEN** an operator asks the health-only port of a cell that compares a command
+- **THEN** the reply holds all of these parts, and no word of a request or of a reply
+
+#### Scenario: Somebody asks the main port
+
+- **WHEN** a readiness request reaches the cell's main port
+- **THEN** the reply does not name the engine
 
 ### Requirement: A save opening records where both writers stand
 
