@@ -17,10 +17,12 @@ import httpx
 import pytest
 from test_agent_upload_handoff import upload_env  # noqa: F401 - the fixture
 from test_one_step_upload import (
+    _over_mcp,
     _released_status,
     _save_evidence,
     _save_source,
     _send,
+    _serve_at,
     _status,
     _stored,
     _ticket,
@@ -157,13 +159,18 @@ def test_an_empty_upload_gives_the_link_and_takes_the_persons_file(upload_env, s
     assert [step["step"] for step in status["next"]] == ["meaning"]
 
 
-def test_a_new_file_and_an_earlier_copy_get_one_answer(upload_env, source_schema):  # noqa: F811
-    first, second = (_save_source(upload_env, source_schema, upload={}) for _ in range(2))
+def test_a_new_file_and_an_earlier_copy_get_one_answer(upload_env, monkeypatch, tmp_path):  # noqa: F811
+    _serve_at(monkeypatch, "https://capture.example")
+    save = {"title": "Held photo", "source_kind": "session", "upload": {}}
 
-    answers = [_page_send(upload_env, _token(reply), name=name)
-               for reply, name in ((first, "one.jpg"), (second, "two.jpg"))]
+    def keep(name):
+        # Over the whole server, whose start reads the earlier save into the index of copies.
+        reply = _over_mcp(upload_env, monkeypatch, tmp_path, "save_source", save)
+        return reply, _page_send(upload_env, _token(reply), name=name)
 
-    assert answers == [_row("saved"), _row("saved")]
+    (first, one), (second, two) = keep("one.jpg"), keep("two.jpg")
+
+    assert one == two == _row("saved")
     assert _read(upload_env, _token(first)) == _read(upload_env, _token(second)) == _row("saved", on="read")
     # Only the agent's own read tells the two apart.
     assert len(_stored(upload_env[0], PHOTO)) == 1
