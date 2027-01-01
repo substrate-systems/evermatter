@@ -1529,7 +1529,7 @@ def test_an_operator_can_finish_cancellations_without_a_launcher_deadline(upload
 
 
 @pytest.mark.parametrize("tool, arguments, held", [
-    ("save_source", {"title": "Trip photo", "source_kind": "other"}, None),
+    ("save_source", {"title": "Trip photo", "source_kind": "image"}, None),
     ("save_evidence", {"scope": "Trip", "category": "Photos"}, None),
     ("upload_files", {"lane": "evidence", "scope": "Trip", "category": "Photos"}, False),
     ("upload_files", {"lane": "source"}, True),
@@ -1552,6 +1552,7 @@ def test_the_described_upload_request_is_the_one_that_each_ticket_takes(
     async def run():
         async with Client(server.build_server(require_auth=False)) as client:
             reply = (await client.call_tool(tool, arguments)).structured_content
+            assert "next" in reply, reply
             [send] = [step for step in reply["next"] if step["step"] == "send"]
             topic = re.search(r"read_instructions\(topic='([^']+)'\)", send["text"]).group(1)
             described = (await client.call_tool("read_instructions", {"topic": topic})).structured_content["request"]
