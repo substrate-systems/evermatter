@@ -87,6 +87,8 @@ _REACHED = frozenset({  # nosemgrep: ep-word-set -- closed wire fields of the ac
 _APPROACHES = ("methods", 0)
 #: The blocks of rows, which a page search never finds.
 _ROWS = ("records", "subject_records")
+#: How many collections, and how many rows of each, make the short form of the rows that a reached collection keeps.
+_FEW = 2
 #: The fields that no step cuts: they carry identity, permissions, recovery and exact status. `later_turns` comes with
 #: the first reply of a conversation alone, and the token of that reply tells the engine not to send it again.
 _STATUS = frozenset({  # nosemgrep: ep-word-set -- closed wire fields of the activation reply.
@@ -287,7 +289,20 @@ class _Cutting:
         ordered = {part for part, _ in _STEPS}
         self.steps: list[tuple[str, str | int]] = [(name, _GONE) for name in self.named if name not in ordered] + [
             step for step in _STEPS if step[0] in self.full]
-        if "records" in self.forms:
+        #: Whether the rows show one that the message names by its title.
+        named = self.named_rows = "records" in self.forms and bool(_found_by_name(packet["records"]))
+        #: The highest level of the rows that holds only a few of them; 0 where the packet has no such form.
+        self.few = 0 if named or "records" not in self.forms else len(_few_rows(packet["records"]))
+        if self.few:
+            # The first rows of a reached collection are what the turn asked about. The other rows go where the whole
+            # block went, and these stay until the general lists, the agenda's unmarked rows, the agreed follow-ups, the
+            # later leads and the second lead have gone.
+            place = self.steps.index(("records", _GONE))
+            self.steps[place] = ("records", self.few)
+            after = (_LEADS, 2) if (_LEADS, 2) in self.steps else None
+            place = self.steps.index(after) + 1 if after else len(self.steps)
+            self.steps[place:place] = [("records", 1), ("records", _GONE)]
+        if named:
             # A row that the message names by its title is worth every owed line and every lead but the first, and
             # its call goes last of all.
             self.steps[self.steps.index(("records", _GONE))] = ("records", _NAMED)
@@ -300,12 +315,12 @@ class _Cutting:
         #: The steps of the shortest status, where the first lead yields last: no shorter form is left to make it room.
         gone = (_LEADS, _GONE)
         self.last = [(_LEADS, _LEAD) if step == gone else step for step in self.steps] + [gone] if self.leads else self.steps
-        if "records" in self.forms:
+        if named:
             self.steps = [*self.steps, ("records", _GONE)]
             self.last = [*self.last, ("records", _GONE)]
         #: Whether a row was found by its name: a form of the rows above their first, which is the call that reads them,
         #: shows it.
-        self.by_name = "records" in self.forms and bool(_found_by_name(packet["records"])[0].get("rows"))
+        self.by_name = named and bool(_found_by_name(packet["records"])[0].get("rows"))
         self.wants = self._held(self.full)
 
     def _fullest(self, part: str) -> int:
@@ -365,7 +380,10 @@ class _Cutting:
         lead = self.leads and _LEADS in reached
         # The call that reads the row is not the row: the turn named it, so the longer words of the status do not take its room.
         named = self.by_name and levels["records"] > 1
-        return bool(reached) + lead + (_RULES in reached) + named, lead, named
+        # The same holds for the first rows of a collection that the words reached: a form of the status that keeps them
+        # holds more than one that gives them up for its agenda.
+        few = bool(self.few) and levels["records"] > 0
+        return bool(reached) + lead + (_RULES in reached) + named + few, lead, named
 
     def _floor(self, part: str, how: str | int) -> int:
         """The level to which a step cuts its part."""
@@ -644,7 +662,7 @@ class _Cutting:
 
     def _unread(self, trimmed: Mapping[str, Any]) -> Mapping[str, Any] | None:
         """The collection to read next for a name of the turn: the reply opens with its heading, or lost its rows."""
-        if "records" not in self.forms:
+        if not self.named_rows:
             return None
         entries = (trimmed.get("records") or {}).get("entries") or ()
         if entries and entries[0]["state"] != "header":
@@ -741,7 +759,40 @@ def _forms(name: str, block: Any, rest: str) -> list[dict[str, Any]]:
         # field stays, an empty one too, because "none" and "not checked" must not look like a missing field.
         short = {key: value for key, value in block.items() if key != "about"}
         return [short, block] if short != block else [block]
+    if name == "records" and (few := _few_rows(block)):
+        entries = block["entries"]
+        # The short forms, then one collection more in each, up to the block itself.
+        return [*few, *({**block, "entries": entries[:count], "state": "partial",
+                         "omitted": block.get("omitted", 0) + len(entries) - count}
+                        for count in range(1, len(entries))), block]
     return []
+
+
+def _few_rows(block: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The short forms of a block of rows, the shortest first: one row of the first collection that has rows, then the
+    first `_FEW` rows of the first `_FEW` such collections. A form that is no shorter than the block is left out, and a
+    block that no row stands in has none."""
+    entries = [entry for entry in block.get("entries", []) if entry.get("rows") and entry.get("collection")]
+    forms = []
+    for collections, rows in ((1, 1), (_FEW, _FEW)):
+        held = [_first_rows(entry, rows) for entry in entries[:collections]]
+        left = len(block.get("entries", [])) - len(held)
+        form = {"entries": held, "state": "partial", "omitted": block.get("omitted", 0) + left}
+        if held and form not in forms and text_chars(form) < text_chars(block):
+            forms.append(form)
+    return forms
+
+
+def _first_rows(entry: Mapping[str, Any], count: int) -> Mapping[str, Any]:
+    """`entry` with the first `count` rows of its own order, and a summary that says so and how to read the rest."""
+    if len(entry["rows"]) <= count:
+        return entry
+    title, ref = entry["collection"].get("title"), entry["collection"].get("ref")
+    call = capabilities.active_call_text("record_memory", {"action": "query", "collection": ref})
+    left = (entry.get("left_out") or {}).get("rows", 0) + len(entry["rows"]) - count
+    return {**entry, "rows": entry["rows"][:count], "truncated": True,
+            "left_out": {**(entry.get("left_out") or {}), "rows": left},
+            "summary": f"{title}: only the first {count} of its rows are here. Read the rest with {call}."}
 
 
 def _found_by_name(block: Mapping[str, Any]) -> list[dict[str, Any]]:

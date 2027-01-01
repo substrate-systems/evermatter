@@ -1545,3 +1545,42 @@ def test_a_cut_agenda_with_a_row_to_raise_says_what_it_lost(
 
     assert all(part in sentence for part in said), sentence
     assert not any(part in sentence for part in unsaid), sentence
+
+
+def _tastings(*sizes: int) -> dict[str, Any]:
+    """A block of rows with so many collections, each with so many rows, reached by the words of the message."""
+    entries = []
+    for place, size in enumerate(sizes):
+        rows = [{"id": f"cup-{place}-{n}", "values": {"roaster": "North Mill", "verdict": "Bright, a little sour. " * 6}}
+                for n in range(size)]
+        entries.append({"summary": f"Tastings {place}: {size} rows by date.", "reached_by": "words", "state": "ready",
+                        "collection": {"title": f"Tastings {place}", "ref": f"evermatter://memory/{place}" + "a" * 30},
+                        "order": "tasted_on", "total": size, "truncated": False, "rows": rows})
+    return {"entries": entries}
+
+
+def _row_ids(reply: dict[str, Any]) -> list[str]:
+    return [row["id"] for entry in reply.get("records", {}).get("entries", ()) for row in entry.get("rows", ())]
+
+
+def test_a_full_reply_keeps_the_first_rows_of_a_reached_collection() -> None:
+    """The rows that the turn asked about outlast the agenda's unmarked rows and the later leads."""
+    packet = _packet(records=_tastings(6), agenda=_agenda(today=5, overdue=4, waiting=6, next_days=8),
+                     stance=_stance(*(f"Keeps answers short, rule {n}." for n in range(12))))
+
+    for size, reply in _cuts(packet, range(3500, 8001, 250)):
+        shown = _row_ids(reply)
+        assert shown[:1] == ["cup-0-0"], size
+        if len(shown) < 6:
+            entry = reply["records"]["entries"][0]
+            assert entry["state"] == "ready" and "Read the rest with" in entry["summary"], size
+            assert entry["left_out"]["rows"] == 6 - len(shown), size
+
+
+def test_the_short_forms_of_rows_hold_one_row_then_two_of_two_collections() -> None:
+    forms = recall_fit._few_rows(_tastings(5, 4, 3))
+
+    assert [[len(entry["rows"]) for entry in form["entries"]] for form in forms] == [[1], [2, 2]]
+    assert [form["omitted"] for form in forms] == [2, 1]
+    assert recall_fit._few_rows({"entries": [{"summary": "Read it with a call.", "state": "header",
+                                              "collection": {"title": "Empty", "ref": "x"}}]}) == []

@@ -275,11 +275,21 @@ The fit SHALL take the steps in their order and SHALL stop at the first one afte
 - **WHEN** the only owed line is "Be brief.", and the size asked for rises one character at a time around the size at which the line fits
 - **THEN** each reply fits its size, and holds the line whenever the reply with it fits in the same form of the status
 
+### Requirement: The first rows of a reached collection stay longer
+
+Where no row was found by its name, a cut reply SHALL keep the first two rows of each of its first two collections with rows, then one row of the first, until the third lead has gone. The rows keep the block's own order. A cut entry SHALL say that only its first rows stand, how many are left out and the call that reads them.
+
+#### Scenario: Rows beside a long agenda and stance
+
+- **WHEN** the words of the turn reach a collection with six rows, and the agenda and the stance leave no room for them all
+- **THEN** the reply holds the first rows of the collection before it holds the agenda's unmarked rows or a later lead
+- **AND** the entry says that only these rows are here and gives the call that reads the rest
+
 ## MODIFIED Requirements
 
 ### Requirement: What the turn reached outlives what rides on every call
 
-A reply that is too long SHALL give up its parts in the order of the scenario "The complete order", each only when the reply is still too long without all parts before it. A list SHALL shorten from its end, never inside an item, rows by whole collections, a stance line and a profile entry whole. Freed room SHALL go back in the reverse order, a block's items from the front, a lead's second reference never. Only the shortest status and the day's dates SHALL depart from that.
+A reply that is too long SHALL give up its parts in the order of the scenario "The complete order", each only when the reply is still too long without all parts before it. A list SHALL shorten from its end, never inside an item, rows by whole collections or to their first rows, a stance line and a profile entry whole. Freed room SHALL go back in the reverse order, a block's items from the front, a lead's second reference never. Only the shortest status and the day's dates SHALL depart from that.
 
 #### Scenario: The complete order
 
@@ -301,7 +311,7 @@ A reply that is too long SHALL give up its parts in the order of the scenario "T
   14. `relevant_due_refs`;
   15. the turn's own `skills`;
   16. the text that explains every other rules block, which beside a rule becomes one sentence;
-  17. `records`;
+  17. `records`, but for the first rows that "The first rows of a reached collection stay longer" keeps;
   18. `subject_records`;
   19. `positions`;
   20. the leads after the third;
@@ -310,16 +320,17 @@ A reply that is too long SHALL give up its parts in the order of the scenario "T
   23. what the rows of `agenda` for `today` and `overdue` say beside `title`, `state` and `id`, only as "The day's items shorten for an owed line" says;
   24. the owed stance lines beyond the first half;
   25. the third lead;
-  26. the owed profile entries;
-  27. the first half of the owed stance;
-  28. the second lead;
-  29. a rules block that holds no rule;
-  30. the owner's approaches for the task, then the first lead;
-  31. the rules in force;
-  32. `anchors`;
-  33. `ambiguity`;
-  34. `turn_slice`;
-  35. in the shortest status, the first lead, which then does not go at 30
+  26. those first rows of `records`: two rows of each of two collections, then one row, then the block;
+  27. the owed profile entries;
+  28. the first half of the owed stance;
+  29. the second lead;
+  30. a rules block that holds no rule;
+  31. the owner's approaches for the task, then the first lead;
+  32. the rules in force;
+  33. `anchors`;
+  34. `ambiguity`;
+  35. `turn_slice`;
+  36. in the shortest status, the first lead, which then does not go at 31
 
 #### Scenario: A short reply holds the turn's material
 
