@@ -83,12 +83,12 @@ The approaches keep their place between the first and the second lead, and they 
 
 **Putting back.** The freed room goes back in the reverse order. A block's items come back from the front, and a block stops at its first item that does not fit. So after the second lead come the first half of the stance, the owed profile entries, the third lead, the rest of the stance, the definitions, the agenda's other rows, the count of the agreed follow-ups where none of their rows fits, the leads after the third, the positions, the rows, and so on up the list. The agenda's other rows leave together and come back one by one: the awaited items, the next days, what ended, then the agreed follow-ups, the first of them with their rule. So a lead after the third never takes the room of the next row. One long row holds back the shorter rows behind it, as in every block, and later leads can take that room. A part can come back where the one before it is too long for the room: a reply without room for a whole profile entry may hold the third lead, or more of the stance. One thing departs from the reverse order on purpose: the dates of the day's items come back before anything else (decision 12). Two things do not come back: the second reference of a lead, and the whole form of the sentence on missing lines once it took its short form (decision 6). The room of that form goes to the lines that it is about.
 
-**In the shortest status two things come back earlier.** A reply takes that status to make room for a find, a lead or a rule. The plain reverse order gave this room to the owed lines first: in the comparison of proof 7 a small size could then become a refusal, or lose a rule that the old version held. So in that status only:
+**Two things come back earlier.** A reply takes the shortest status to make room for a find, a lead or a rule. The plain reverse order gave this room to the owed lines first: in the comparison of proof 7 a small size could then become a refusal, or lose a rule that the old version held. So:
 
-- A block of rows comes back first when the reply with it is no longer than the reply without it. A cut block of rows costs the sentence that sends the agent to `query_records`, and a short block can be shorter than that.
-- When the reply would still hold nothing that the turn reached, all that the turn reached comes back before any owed line.
+- In every form of the status, a block of rows comes back first when the reply with it is no longer than the reply without it. A cut block of rows costs the sentence that sends the agent to `query_records`, and a short block can be shorter than that.
+- In the shortest status, when the reply would still hold nothing that the turn reached, all that the turn reached comes back before any owed line. A form that is tried again for a row to raise (decision 4) does the same until it holds as much as the form that it replaces.
 
-The two longer forms of the status keep the plain reverse order, which is the order that was measured.
+Otherwise the longer forms of the status keep the plain reverse order, which is the order that was measured.
 
 **The search** takes the first step after which the reply fits, and tries the steps in their order. Today it halves the range, which is right only while each step makes the reply shorter. The sentence of decision 6 can be longer than the line that it reports, so a reply can grow by one step. The list is short, so trying the steps in order costs little.
 
@@ -117,11 +117,13 @@ If the first reply gave up a profile entry too, the room of that entry can bring
 
 The person may ask nothing but "What do I have on today?". Then the leads are noise and the day's rows are the answer. So the rows for `today` and `overdue` are part of the status: they outlive the owed lines and the second and third lead. The other rows, for awaited items, the next days and the agreed follow-ups, are step 21. They come back row by row while the room lasts (decision 2), and the counts cover the rest. The count of the agreed follow-ups needs a rule beside it, so without their rows it stays with a short one, while there is room (decision 11). So "What is on this week?" can get a number where it gets rows today, in a reply that must be cut. The scenario "An untopical question gets the agenda" says so from now on.
 
-The status has three forms, as today:
+The status has three forms, and two more for an agenda that marks rows to raise:
 
 1. **whole**;
 2. **without the day's rows**: the agenda is down to its counts, the number of rows not shown, and its unchecked coverage;
 3. **the shortest**: also `user_summary`, `limits` and `next_action` are one short sentence each.
+
+The two further forms stand between 1 and 2: the agenda without the dated rows that carry no mark, then without the agreed follow-ups too. A row to raise outlives the owed lines: where a form without rows would win, a form with them takes its place when it holds as much once the owed lines give way (requirement "A row to raise outlives the owed lines").
 
 The fit takes the longest form with which the reply holds the most of three things: something that the turn reached, the first lead, a rule in force. With `find-rows-by-their-name` a row found by its name is a fourth. Where the numbers are equal, the first lead counts before that row, and that row before a rule. No owed line joins that comparison, because step 21 already gives owed lines the room of the other rows. One thing leaves it: today one of the turn's own skills can also cost the agenda its rows. That would let a skill, which goes at step 15, take the day's items, so it no longer counts here.
 
@@ -178,7 +180,7 @@ An entry that is given up joins the block's `omitted` list as `{domain, label, r
 
 ### 6. The count of what is missing
 
-A stance line can be missing for two reasons: the cut gave it up, or the stance's own bound left it out. A recall with more room brings back only the first kind. The packet already holds the number of the second, `stance.omitted`, and the default reply drops it. From now on it keeps it when it is above zero, also in a reply that fits. In a cut reply the number covers both causes.
+The shortest status never says this sentence. A longer form with rows drops it too where it would cost the agenda rows. A stance line can be missing for two reasons: the cut gave it up, or the stance's own bound left it out. A recall with more room brings back only the first kind. The packet already holds the number of the second, `stance.omitted`, and the default reply drops it. From now on it keeps it when it is above zero, also in a reply that fits. In a cut reply the number covers both causes.
 
 In a cut reply `limits` carries one sentence. It names only the causes that apply, in a whole form:
 
@@ -296,7 +298,7 @@ Where the count has no room there, it leaves too, because no count of the follow
 
 ### 12. On a day with plans the items give up their dates, and some limits stay missed
 
-The rows for `today` and `overdue` take room before every owed line (decision 4). On a day with plans they take so much of it that a wish for every chat can be missing. So before the first owed line goes, these rows say less: each keeps its title, state and id, and gives up the rest, which is its date or time and the name of its plan. That is step 23.
+The rows for `today` and `overdue` take room before every owed line (decision 4). On a day with plans they take so much of it that a wish for every chat can be missing. So before the first owed line goes, these rows say less: each keeps its title, state and id, and gives up the rest, which is its date or time and the name of its plan. That is step 23. Rows marked to raise keep their dates.
 
 **When.** The fit cuts the reply without this step first. Where that reply holds every owed line, the items keep their dates. So a person who owes nothing and asks what is on today gets the hours, also where the second or third lead goes for them. Where an owed line is missing, the fit cuts the reply once more, now with the step. It takes this second reply when it holds more in the order of decision 2, compared from the end of that order: first what goes last, down to the second lead, then the first half of the stance, the owed profile entries, the third lead and the rest of the stance. So a whole profile that fits only without the dates comes in, also where it takes the place of the third lead and of the rest of the stance, as it does in every other reply. Dates that would bring nothing of this stay. They go for owed lines, so the second reply must also not fall behind the first one in the first half of the stance and the owed profile entries. These two are compared in that order, so one line more of the first half outweighs a profile entry less. Without this rule a second lead that fits only without the dates could take the room of the wishes too, and the reply lacked both. The form of the status, the first lead and a rule in force are compared before all this, as decision 4 says.
 
@@ -319,16 +321,18 @@ The second half of proof 1 is missed by the order itself: asked again with the t
 
 ### What the four rejected rounds were about
 
-1. At some small sizes the owed lines turned an answer into a refusal, and one sentence of the request text was wrong.
-2. The long text of a rules block without a rule came back before the wishes.
-3. After a join with `main`: the plugin version was set back, the joined saving rules passed their own length bound, standing lines could cost the rows to raise, and a second test was red with them.
-4. After the next join with `main`: one test still asked for a map row at a size that no longer holds one. The other points of that round were not about the product code.
+The request carries three changes: this one, `keep-an-idea-said-in-passing` and `make-room-in-cut-recalls`.
 
-Each point of rounds 1 to 3 was repaired and approved. Round 4 asks for one value in one test.
+1. The owed lines turned an answer into a refusal at some small sizes, and with touched profiles also at the default size; one sentence of the request text was wrong.
+2. The long text of a rules block without a rule came back before the wishes.
+3. After a join with `main`: the plugin version was set back; the joined saving rules passed their length bound; standing lines could cost the rows to raise; `limits` did not say that dates had left, and claimed follow-ups and counts that had left; a native test called a removed function.
+4. After the next join with `main`: one test still asked for a map row at a size that no longer holds one.
+
+The points of rounds 1 to 3 were repaired and approved. Round 4 asks for a new value in one test.
 
 ### What the change still does
 
-The behaviour that the decisions above describe, unchanged: a cut reply keeps the owed lines and the rows to raise before later leads. It makes no further product edit.
+What the decisions above describe. It makes no further product edit.
 
 ### The five tests that failed after the join
 
@@ -336,11 +340,20 @@ The behaviour that the decisions above describe, unchanged: a cut reply keeps th
 |---|---|---|
 | `test_facts_about_a_subject_reach_its_reader.py`, the compact reply carries the fact about a lead | It looked a lead up by `read_ref`. A cut reply now names a lead once. | The test finds the lead by its title. |
 | the same file, a withheld page stays out of the compact reply | The same. | The same. |
-| `test_cloud_home_recall_counts.py`, a cut map packet counts as unknown | The default reply now has room for the map, so nothing was cut. | The cut case asks for a smaller size. |
-| `test_vault_store_lexical_cut.py`, a restricted activation decides no withheld stored page | The sentence that says where durable material is found takes the room of the one map row at the old size. What the test guards, no withheld page decided and the same reply with and without those pages, holds at every larger size. | The test asks for a larger size. |
-| `test_collection_title_while_creating.py`, a refusal records its release, owner append | Not this change. A lookup of another open change resolves a collection title in a served read and records one more release, depending on whether a pending create has just ended. | Nothing here. The repair belongs to that change. |
+| `test_cloud_home_recall_counts.py`, a cut map packet counts as unknown | The sentence that `keep-an-idea-said-in-passing` adds under `durable` makes a first reply of the default size too long for the longer saving rules in this test's store. The fit gives those up and the map takes their room, so nothing of the map was cut. | The cut case asks for a smaller size. The request text states the cost. |
+| `test_vault_store_lexical_cut.py`, a restricted activation decides no withheld stored page | The same sentence takes the room of the one map row at the old size. What the test guards, no withheld page decided and the same reply with and without those pages, holds at the larger size. | The test asks for a larger size. |
+| `test_collection_title_while_creating.py`, a refusal records its release, owner append | Not this request. A lookup of another open change resolves a collection title in a served read and records one more release, depending on whether a pending create has just ended. | Nothing here. The repair belongs to that change. |
 
-A defect that a later check finds in the product code goes to its own change. It does not grow this one.
+A sixth test, `test_vocabulary_delta.py`, a recall that had no time for the words, failed once in CI on this request, which edits that test. Its cause is not established: in a local run none of its replies was cut. It has to pass in CI on the next head; a second failure holds the merge and is diagnosed here.
+
+### What is left open
+
+- Two things that the last approval noted as not blocking, both taken over by the follow-up on reply limits: `limits` can still name agreed follow-ups that left as a count alone, and at small sizes a form with rows can lose a marked row that `main` shows. The same runs show marked rows that this change keeps and `main` drops, and more of those.
+- Tasks 3.3, 3.4, 5.7, 5.8 and the measurement of 5.10 are proofs not yet run. None names a harm, so none holds the merge; they stay open tasks of this change. 5.10 asks that the change is not released alone, and the request carries the change to the save notices.
+
+### What still holds the merge
+
+A harm that this change causes holds the merge and is repaired here: lost or wrong data, weaker access or privacy, no way back, a part that does not work, or something clearly worse for people. A defect without such harm goes to its own change. Where another join with `main` needs an edit in product code, the edit only carries the behaviour of both sides, and the reviewer rechecks the joined files before the merge.
 
 ## Rejected alternatives
 
