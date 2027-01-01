@@ -2,7 +2,7 @@
 
 ### Requirement: A client without the skill learns the upload request
 
-`read_instructions` with topic `uploads.request` SHALL describe the request that a Source or Evidence ticket for one file in one request takes: its method, its authorization header, its form fields and the meaning of its answers. The send step of a reply that issues such a ticket SHALL name the topic for a client without the skill. A reply for an import, or for a file whose declared size needs parts, SHALL NOT name it. Where a call declares no size, the topic itself SHALL say what holds for a file above the limit of one request.
+`read_instructions` with topic `uploads.request` SHALL describe the request that a Source or Evidence ticket for one file in one request takes: its method, its authorization header, its form fields and the meaning of its answers. The send step of a reply that issues such a ticket SHALL name the topic for a client without the skill.
 
 #### Scenario: A picture from a client without the skill
 
@@ -23,6 +23,15 @@
 
 - **WHEN** the same happens with an Evidence ticket with a place on Exomem Cloud, whose refusal begins with "Not sent"
 - **THEN** the topic tells the client to look for the file before it passes that sentence on
+
+### Requirement: An upload that one request cannot take does not name the topic
+
+A reply for an import, or for a file whose declared size needs parts, SHALL NOT name the topic. Where a call declares no size, the topic itself SHALL say what holds for a file above the limit of one request.
+
+#### Scenario: A file that goes in parts
+
+- **WHEN** a client declares a size above the limit of one request in `upload_files`
+- **THEN** no step of the reply names the topic
 
 ### Requirement: The two steps of an upload address different apps
 
