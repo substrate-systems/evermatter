@@ -194,7 +194,7 @@ _DECLARED: dict[str, tuple[str, str, str, str]] = {
 _UNDECLARED = ("", "", _POOLING_CLS, "[PAD]")
 #: The cosine from which a page may concern a turn, and how far the best page must lie above the middle one. Each
 #: encoder spreads its scores in its own way, so both belong to the model that they were set on.
-_MAY_CONCERN: dict[str, tuple[float, float | None]] = {"BAAI/bge-m3": (0.48, 0.10)}
+_MAY_CONCERN: dict[str, tuple[float, float | None]] = {"BAAI/bge-m3": (0.46, 0.10)}
 #: The same for a model that they were never set on. It has no second value: nothing says how far its scores spread.
 _MAY_CONCERN_UNSET: tuple[float, float | None] = (0.5, None)
 #: Models with a sentencepiece (XLM-R) tokenizer, whose own normaliser strips and
