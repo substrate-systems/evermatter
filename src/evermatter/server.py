@@ -181,6 +181,7 @@ class PublicCommandNameMiddleware(Middleware):
         from .governance.authorization_transport import (
             MCP_CREDENTIAL_PARAMETER,
             refuse_unverified_credential,
+            take_presented_carrier,
         )
         from .public_surface import DOORS, public_surface
 
@@ -208,10 +209,11 @@ class PublicCommandNameMiddleware(Middleware):
             )
             refusal = None
         except OpError as error:
+            # A credential over HTTP verifies once, so a read that fails would spend it before the refusal that follows.
             read = surface.read_by_its_one_field(
                 name, arguments, self.commands, passthrough=passthrough,
                 strict=context.fastmcp_context.fastmcp.strict_input_validation,
-            )
+            ) if take_presented_carrier(context, dict(arguments)).is_absent else None
             if read is not None and (reply := await self._read_as(context, call_next, name, *read)) is not None:
                 return reply
             command = getattr(error, "command", None)

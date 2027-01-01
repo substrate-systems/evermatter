@@ -2246,7 +2246,7 @@ def _apply_in_context(
     vault_root: Path, claim: _Claim, stop: threading.Event | None = None, head_wait: _HeadWait | None = None,
 ) -> None:
     from . import write_intake_kept, write_intake_redeem
-    from .mutation_terminal import planning_left_out, whole_landing
+    from .mutation_terminal import whole_landing
 
     outcome = _replay(vault_root, claim, stop=stop)
     requeued = False
@@ -2259,7 +2259,7 @@ def _apply_in_context(
     elif outcome[0] == APPLIED:
         result = outcome[1]
         custody, files = write_intake_kept.save_requirements(command_named(claim.command), claim.arguments)
-        if whole_landing(custody, result, committed=True, full_reply=True, files=files) and not planning_left_out(result):
+        if whole_landing(custody, result, committed=True, full_reply=True, files=files):
             _with_store_retry(lambda: _finish_applied(vault_root, claim, result))
             _prune_applied(vault_root)
         else:
@@ -3093,7 +3093,7 @@ class OpenReceipt:
         writes twice. A plan item that landed without a planning value is such an end once the caller has left.
         """
         from . import write_intake_kept
-        from .mutation_terminal import planning_left_out, whole_landing
+        from .mutation_terminal import whole_landing
         from .writer_lease import late_reply
 
         if error is None:
@@ -3102,10 +3102,9 @@ class OpenReceipt:
             if result is None:
                 # No reply to store: the replay settles the save through its claim and never writes it twice.
                 return self._mark_commit_unconfirmed()
-            if not answered and planning_left_out(result):
-                return self._mark_commit_unconfirmed()
         verdict = None if error is None else write_intake_kept.commit_answer(error)
-        if error is None and whole_landing(self.custody, result, committed=True, full_reply=True, files=self.files):
+        if error is None and whole_landing(self.custody, result, committed=True, full_reply=True, files=self.files,
+                                          heard=answered):
             self._settle_applied(result)
         elif verdict is True and whole_landing(self.custody, committed=True, files=self.files):
             self._settle_applied(saved_without_reply())

@@ -13,6 +13,8 @@ from test_agent_tool_surface import build as build
 
 from evermatter import commands, public_surface
 from evermatter import server as server_module
+from evermatter.governance import authorization_transport
+from evermatter.governance.credential_carrier import CredentialCarrier
 
 READ, WRITE = public_surface.DOORS["read"], public_surface.DOORS["write"]
 
@@ -93,6 +95,26 @@ def test_a_client_is_told_the_reading_and_gets_the_ordinary_refusal_when_the_val
     assert nothing["error"]["code"] == unread["error"]["code"] == "INVALID_OPERATION_ARGUMENTS"
     assert "Unexpected for item: item_ref" in nothing["error"]["message"]
     assert "requires ref" in nothing["error"]["message"] and "argument_note" not in nothing
+
+
+@pytest.mark.parametrize("presented", [False, True])
+def test_a_call_with_a_credential_is_not_read_under_another_name(build, vault, monkeypatch, presented) -> None:
+    """A session credential over HTTP verifies once, so a read that fails would leave none for the ordinary refusal."""
+    reads = []
+
+    async def read_as(*_args):
+        reads.append("read")
+
+    monkeypatch.setattr(server_module.PublicCommandNameMiddleware, "_read_as", read_as)
+    if presented:
+        monkeypatch.setattr(authorization_transport, "take_presented_carrier",
+                            lambda *_args: CredentialCarrier.from_value("not-a-credential"))
+
+    async def scenario(client):
+        return await _call(client, READ, {"operation": "review.item", "arguments": {"item_ref": "abc"}})
+
+    reply = _session(build(), scenario)
+    assert reads == ([] if presented else ["read"]) and "error" in reply
 
 
 @pytest.mark.parametrize("failure", [ToolResult(content=[], is_error=True), RuntimeError("the read stopped")])

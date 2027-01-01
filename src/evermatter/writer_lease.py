@@ -10124,7 +10124,7 @@ class LeaseManager:
 
         custody, files = write_intake_kept.save_requirements(command, kwargs)
         whole = whole_landing(custody, stored_result, committed=effect is WriteEffect.COMPLETE,
-                              files=files, full_reply=True)
+                              files=files, full_reply=True, heard=True)
         already_stored = files_already_stored(stored_result) if whole and effect is WriteEffect.NO_WRITE else None
         if resend_commit is not None:
             resend_commit.complete = whole and already_stored is None
@@ -12168,7 +12168,8 @@ def _busy_write_intake(
         if isinstance(queued, Mapping) and not committed and admission is not None:
             custody, files = write_intake_kept.save_requirements(command, _leaf_arguments(kwargs))
             committed = queued.get("status") == write_intake.COMMITTED and whole_landing(
-                custody, result, committed=result.get("committed", True) is True, files=files, receipt=True)
+                custody, result, committed=result.get("committed", True) is True, files=files, receipt=True,
+                heard=True)
         if injected and (committed or proof.already_stored is not None):
             closed = write_intake_kept.settle_resend(injected[0], command, _leaf_arguments(kwargs),
                                                      result if isinstance(result, Mapping) else None,
