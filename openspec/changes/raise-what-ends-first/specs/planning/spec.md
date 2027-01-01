@@ -34,11 +34,11 @@ When a write gives an item its second day, or changes one of two, the reply SHAL
 - **THEN** the reply says that 16 November is now the day to act by and the last day
 
 ### Requirement: The day to act by goes where the plan reads it
-On a plan whose `dated` names its own end, a write with `last_day` SHALL put the day of `window_end` into that end and say so. Where `dated` names a start and no end, or names one field for both days, a write that sends both days SHALL be refused, and the message SHALL name what to add to the plan.
+On a plan whose `dated` names its own end, a write that sets `window_end` and not that end SHALL put the day into that end and say so. Where `dated` names a start and no end, or names one field for both days, a write that sends `window_end` and the last day, under either name, SHALL be refused, and the message SHALL name what to add to the plan. There, a write of `window_end` alone SHALL be saved, and the reply SHALL say that the day gives no warning.
 
 #### Scenario: A plan with a start, an end and a due day of its own
 - **GIVEN** a plan whose `dated` names `begins`, `finishes` and `deadline`
-- **WHEN** an agent saves a voucher with `window_end` 16 November and `last_day` 30 November
+- **WHEN** an agent saves a voucher with `window_end` 16 November and `deadline` 30 November
 - **THEN** `finishes` holds the 16th and `deadline` the 30th, the reply says so, and the agenda warns before the 16th
 
 #### Scenario: A plan that names a start and no end
@@ -49,23 +49,18 @@ On a plan whose `dated` names its own end, a write with `last_day` SHALL put the
 - **WHEN** an agent sends both days to a plan whose `dated.due` is `window_end`
 - **THEN** the write is refused, neither day is lost from the message, and it says to name another due field
 
-### Requirement: The day to act by is not after the last day
-Where the plan's due field is `last_day`, a write that sets the end or the due day of an item that holds both and no start SHALL be refused when the end would stand after the due day, and the message SHALL name both days. In any other plan that write SHALL be saved, and the reply SHALL name both days. Equal days SHALL be accepted. A write that sets neither day SHALL NOT be refused for their order.
-
-#### Scenario: The work ends after its deadline
-- **GIVEN** a plan whose due field is `deadline`, and a task due on 30 November
-- **WHEN** the person says that they will finish on 5 December
-- **THEN** the item is saved with both days, and the reply names them
+### Requirement: The order of the two days refuses no save
+A write that leaves an item with its end after its due day SHALL be saved, and when it sets one of the two days the reply SHALL name both. Equal days need no remark of their own.
 
 #### Scenario: Only the day to act by moves
 - **GIVEN** an item with `window_end` 16 November and `last_day` 30 November
 - **WHEN** a write sets `window_end` to 17 January alone
-- **THEN** it is refused, and the message names 17 January and 30 November
+- **THEN** the item is saved, and the reply says that the day to act by, 17 January, is after the last day, 30 November
 
-#### Scenario: Used, though the days stand in the wrong order
-- **GIVEN** an item that an earlier release left with an end after its due day
-- **WHEN** the person says that they used it
-- **THEN** the item is closed
+#### Scenario: The work ends after its deadline
+- **GIVEN** a task due on 30 November
+- **WHEN** the person says that they will finish on 5 December
+- **THEN** the item is saved with both days, and the reply names them
 
 ## MODIFIED Requirements
 
@@ -94,3 +89,25 @@ When a write puts an item off to a day after its end or its due day, and that da
 - **GIVEN** a voucher to book by the 16th that ends on the 30th
 - **WHEN** an agent puts it off to the 20th
 - **THEN** the item is put off, and the reply says that the 20th is after the 16th, the day to act by, and that the voucher ends on the 30th
+
+### Requirement: Planning manifests support guarded validation, revision, and rebaseline
+Planning SHALL expose read-only create-mode and revision-mode manifest validation and guarded mutating revision and rebaseline. Both mutations SHALL preserve collection and Planning identity, append the profile-appropriate audit event, establish the required reader floor, and publish all affected canonical files atomically. Under its own authority, a write that sets a window or `last_day`, or puts an item off, adds the fields that the plan lacks and appends `plan_revise`.
+
+#### Scenario: Revision preflight returns exact guards
+
+- **WHEN** revision-mode validation accepts a complete replacement Planning manifest
+- **THEN** it returns exactly the current expected manifest and container hashes needed by guarded revision and performs no write
+
+#### Scenario: Stale Planning revision refuses
+
+- **WHEN** the manifest or collection container changes after validation
+- **THEN** revision refuses with the stable stale lifecycle error and changes no canonical or audit file
+
+#### Scenario: Rebaseline acknowledges only measured gaps
+
+- **WHEN** a caller supplies missing, extra, or stale audit gap codes to Planning rebaseline
+- **THEN** it refuses rather than blessing unmeasured history or silently discarding a gap
+
+#### Scenario: A windowed write revises the plan's schema
+- **WHEN** a permitted write sets `window_start` on a plan whose schema lacks the window fields
+- **THEN** the schema gains `window_start` and `window_end`, one `plan_revise` audit event records it, and the reply names the added fields
