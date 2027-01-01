@@ -32,7 +32,7 @@ const SEPARATOR: &str = "; ";
 const LEAST: i64 = 160;
 /// `domain_profiles.SHORTENED_MARK`.
 const MARK: &str = " \u{2026}";
-/// `domain_profiles._CLOSING_PART`.
+/// The pattern of `domain_profiles._CLOSING_PART`.
 static CLOSING: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:\s+(?:#[^\s#]+|\([^()]*(?:\([^()]*\)[^()]*)*\)))+$").expect("a fixed expression"));
 

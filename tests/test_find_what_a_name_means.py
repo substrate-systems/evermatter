@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import shutil
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -43,11 +44,18 @@ def ask(tool: str, arguments: dict[str, Any], *, times: int = 1) -> dict[str, An
 
 def ask_each(tool: str, *calls: dict[str, Any]) -> list[dict[str, Any]]:
     """The replies to `calls` from one server, as a connected client gets them."""
+    return converse(*((tool, lambda _replies, arguments=arguments: arguments) for arguments in calls))
+
+
+def converse(*steps: tuple[str, Callable[[list[dict[str, Any]]], dict[str, Any]]]) -> list[dict[str, Any]]:
+    """The replies to calls of several tools from one server; the arguments of each may use the replies before it."""
 
     async def scenario() -> list[dict[str, Any]]:
         async with Client(server_module.build_server(require_auth=False)) as client:
-            return [(await client.call_tool(tool, arguments, raise_on_error=False)).structured_content
-                    for arguments in calls]
+            replies: list[dict[str, Any]] = []
+            for tool, arguments in steps:
+                replies.append((await client.call_tool(tool, arguments(replies), raise_on_error=False)).structured_content)
+            return replies
 
     # A server refuses to start while the graph workers of the one before it still run.
     deadline = time.monotonic() + 30
@@ -347,11 +355,13 @@ def test_a_row_link_that_names_no_row_gives_the_exact_query_and_a_withheld_one_r
 
 
 def test_a_served_row_link_reads_the_row(served) -> None:  # noqa: F811
-    row = ask("query_records", {"collection": X3})["rows"][0]
-    cid = ask("query_records", {"collection": X3})["collection_id"]
+    def link(replies: list[dict[str, Any]]) -> dict[str, Any]:
+        row = replies[0]["rows"][0]
+        return {"page": f"evermatter://record/{row['collection_id']}/{row['record_id']}"}
 
-    reply = ask("read_page", {"page": f"evermatter://record/{cid}/{row['record_id']}"})
+    found, reply = converse(("query_records", lambda _replies: {"collection": X3}), ("read_page", link))
 
+    row = found["rows"][0]
     assert reply["row"]["record_id"] == row["record_id"], reply
 
 
