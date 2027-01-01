@@ -14277,30 +14277,24 @@ def _operation_log_newest_first(text: str, parser: MarkdownIt) -> list[dict[str,
 
 def _operation_log_sections(text: str, parser: MarkdownIt) -> list[tuple[int, dict[str, Any]]]:
     """Each activity section of one log file with the line of its heading, in the order of the file."""
-    tokens = parser.parse(text)
     lines = markdown_lf(text).split("\n")
-    sections = [i for i, token in enumerate(tokens)
-                if token.type == "heading_open" and token.tag == "h2" and token.level == 0]
+    found = _written_log_sections(lines)
+    if found is None:
+        found = _parsed_log_sections(text, lines, parser)
     entries: list[tuple[int, dict[str, Any]]] = []
-    for index, at in enumerate(sections):
-        header = tokens[at + 1].content
+    for line, header, fences, end in found:
         stamp, separator, rest = header.removeprefix("[").partition("] ")
         op, bar, title = rest.partition(" | ")
         if not header.startswith("[") or not separator or not bar:
             continue
-        stop = sections[index + 1] if index + 1 < len(sections) else len(tokens)
-        end = tokens[stop].map[0] if stop < len(tokens) else len(lines)
         entry: dict[str, Any] = {"date": stamp, "op": op, "path": title}
         if title.startswith("./"):
             entry["vault_path"] = title[2:]
             entry["path"] = managed_relative(title[2:])
-        for token in tokens[at:stop]:
-            # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
-            if token.type != "fence" or token.info != "exomem-operation-v1" or token.level != 0:
-                continue
-            end = min(end, token.map[0])
+        for at, content in fences:
+            end = min(end, at)
             try:
-                value = json.loads(token.content)
+                value = json.loads(content)
             except (ValueError, TypeError):
                 entry["provenance_invalid"] = True
                 continue
@@ -14308,9 +14302,70 @@ def _operation_log_sections(text: str, parser: MarkdownIt) -> list[tuple[int, di
                 entry["provenance"] = value
             else:
                 entry["provenance_invalid"] = True
-        entry["body"] = _unquoted_log_body(lines[tokens[at].map[1]:end])
-        entries.append((tokens[at].map[0], entry))
+        entry["body"] = _unquoted_log_body(lines[line + 1:end])
+        entries.append((line, entry))
     return entries
+
+
+#: One section of a log file: the line of its heading, the text of the heading, each provenance fence with its line,
+#: and the line after the section.
+_LogSection = tuple[int, str, list[tuple[int, str]], int]
+
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
+_LOG_FENCE_INFO = "exomem-operation-v1"
+#: A line that can open or close a block which `prepend_log_entry` never writes: a fence, HTML, a heading, an underline.
+_LOG_OTHER_STRUCTURE_RE = re.compile(r"[ \t]*(?:`{3}|~{3}|<|##|=+[ \t]*$|-+[ \t]*$)")
+
+
+def _written_log_sections(lines: list[str]) -> list[_LogSection] | None:
+    """The sections of a log in the shape that `prepend_log_entry` writes, or None for any other text.
+
+    It gives what `_parsed_log_sections` gives, in a small part of the time: a long log has tens of thousands of
+    lines. A line whose meaning depends on more Markdown than that shape leaves the whole text to the parser.
+    """
+    if any("\0" in line for line in lines):
+        return None  # The parser replaces that character.
+    sections: list[_LogSection] = []
+    fence: list[str] | None = None
+    at, before = 0, ""
+    for index, line in enumerate(lines):
+        if fence is not None:
+            if line == "```":
+                sections[-1][2].append((at, "".join(f"{held}\n" for held in fence)))
+                fence = None
+            elif line.lstrip().startswith("```"):
+                return None
+            else:
+                fence.append(line)
+        elif not line or line[0] == ">":
+            pass
+        elif line.startswith("## ") and not line.rstrip().endswith("#"):
+            sections.append((index, line[3:].strip(), [], len(lines)))
+            if len(sections) > 1:
+                sections[-2] = (*sections[-2][:3], index)
+        elif line == f"```{_LOG_FENCE_INFO}" and sections:
+            fence, at = [], index
+        elif line == "---" and (not before or before.startswith("# ")):
+            pass
+        elif _LOG_OTHER_STRUCTURE_RE.match(line):
+            return None
+        before = line
+    return None if fence is not None else sections
+
+
+def _parsed_log_sections(text: str, lines: list[str], parser: MarkdownIt) -> list[_LogSection]:
+    """The sections of a log file as Markdown reads them."""
+    tokens = parser.parse(text)
+    sections = [i for i, token in enumerate(tokens)
+                if token.type == "heading_open" and token.tag == "h2" and token.level == 0]
+    found: list[_LogSection] = []
+    for index, at in enumerate(sections):
+        stop = sections[index + 1] if index + 1 < len(sections) else len(tokens)
+        end = tokens[stop].map[0] if stop < len(tokens) else len(lines)
+        fences = [(token.map[0], token.content) for token in tokens[at:stop]
+                  if token.type == "fence" and token.info == _LOG_FENCE_INFO and token.level == 0]
+        found.append((tokens[at].map[0], tokens[at + 1].content, fences, end))
+    return found
 
 
 def operation_log_files(vault_root: Path) -> Iterator[list[dict[str, Any]] | None]:

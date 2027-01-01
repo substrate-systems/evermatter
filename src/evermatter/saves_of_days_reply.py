@@ -445,7 +445,7 @@ def _read_pages(pages: _Pages, found: Iterable[Page]) -> tuple[Counter, Counter,
             items.append(Item(page.stamp, lambda page=page, path=path, uncertain=uncertain:
                               _page_fields(pages, page, path, uncertain),
                               ["page", REMOVED if page.removed else _did(page), path or page.key, uncertain]))
-        for fact in page.facts.values() if pages.whole(place) else ():
+        for fact in page.facts.values() if page.facts and pages.whole(place) else ():
             gone = page.removed or fact.removed and not _still_there(pages, fact, path)
             if gone:
                 removed += 1

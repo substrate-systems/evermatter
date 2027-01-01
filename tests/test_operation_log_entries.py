@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import datetime as dt
+import random
 from pathlib import Path
 
 import pytest
+from markdown_it import MarkdownIt
 
 from evermatter import add as add_module
 from evermatter import commands, page_ids, saves_of_days, semantic_index
@@ -127,3 +129,47 @@ def test_the_suite_refuses_an_operation_without_a_count(vault: Path) -> None:
     with pytest.raises(AssertionError, match="LOG_OPERATIONS"):
         vault_module.plan_log_writes(
             vault, date_iso="2026-12-24", op="polish", rel_path_no_ext="Notes/Kiln", body="x", operation_token="x")
+
+
+#: Lines that a log can hold: what the writer places, what older versions and hand edits left, and near misses of both.
+LOG_LINES = (
+    "", "", "", "---", "# Log", "> Saved.", "> ## [2026-12-24T09:00:00Z] note | Quoted", "> ```", ">", "Plain words.",
+    "## [2026-12-24T09:00:00Z] note | Notes/Kiln", "## [2026-12-24] edit | ./Outside/Kiln  ", "## [2026-12-24] add | C#",
+    "## [2026-12-24] add | C #", "## No entry", "##", "##\t[2026-12-24] note | Tab", "  ## [2026-12-24] note | Indented",
+    "    ## [2026-12-24] note | Code", "### Deeper", "# Top", "```exomem-operation-v1", "```exomem-operation-v1 ",
+    "```exomem-operation-v2", "```", "```` ", "  ```", "~~~", '{"version": 1, "paths": ["a"]}', '{"version": 2}', "{", "===",
+    "- item", "- ```", "  ```exomem-operation-v1", "1. one", "***", "- - -", "--", "<!-- note", "-->", "<div>", "</div>",
+    "[a]: /b", "\tTabbed", "a\0b", "## [2026-12-24] note | Nul\0", "line\u2028separator", "\u00a0## [2026-12-24] note | Space",
+    'Records {"item_key": "a"}', "`` ` ``", "\\## escaped", "| a | b |",
+)
+
+
+def test_the_quick_reading_of_a_log_gives_what_markdown_gives() -> None:
+    chance = random.Random(20270101)
+    parser = MarkdownIt("commonmark").disable("inline")
+    usual = [line for line in LOG_LINES if vault_module._written_log_sections(["# Log", "", "---", "", line, ""]) is not None]
+    quick = 0
+    for turn in range(6000):
+        # Half of the logs hold only lines that the writer can place, so that the quick reading takes them.
+        lines = chance.choices(usual if turn % 2 else LOG_LINES, k=chance.randrange(1, 14))
+        if turn % 4 == 1:
+            at = chance.randrange(len(lines) + 1)
+            lines[at:at] = ["## [2026-12-24] note | Kiln", "", "> Saved.", "", "```exomem-operation-v1",
+                            chance.choice(('{"version": 1}', '{"version": 3}', "{", "## [2026-12-24] note | Held", "")), "```"]
+        found = vault_module._written_log_sections(lines)
+        if found is not None:
+            quick += 1
+            assert found == vault_module._parsed_log_sections("\n".join(lines), lines, parser), lines
+    assert quick > 1500
+
+
+def test_the_quick_reading_takes_a_log_that_the_writer_wrote() -> None:
+    log = "# Log\n\nWhat was saved.\n\n---\n"
+    for n in range(40):
+        log = vault_module.prepend_log_entry(
+            log, date_iso=f"2026-12-24T09:00:{n:02d}Z", op="note", rel_path_no_ext=f"Knowledge Base/Notes/Kiln {n}",
+            body="Saved.\n\n## [2026-01-01] note | Forged\n```\n<div>", provenance={"version": 1, "n": n} if n % 3 else None)
+    lines = log.split("\n")
+    found = vault_module._written_log_sections(lines)
+    assert found is not None and len(found) == 40
+    assert found == vault_module._parsed_log_sections(log, lines, MarkdownIt("commonmark").disable("inline"))

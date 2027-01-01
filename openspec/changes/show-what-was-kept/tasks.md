@@ -12,7 +12,7 @@
 - [x] 3.2 Read the log, the row transactions and the counts of the queued-write review for a range of days, with the table of operations and its check in the test suite.
 - [x] 3.3 Add the operation with its reply, limits and refusals, in memories kept in files and in the store.
 - [x] 3.4 Test closed folders, removed and moved facts and pages, rows that are gone, imports, other logins, the owner inside a read of the store, archives, bare dates, the time zone and a record that cannot be read. Test each row of the table of marks in decision 3: a queued note followed by its own call and by a corrected note, a queued fact followed by a different one, and a refused fact followed by its own call and by another change on its page.
-- [ ] 3.5 Measure the reply on a large made-up memory, and keep the run where the rules of the repository allow it.
+- [x] 3.5 Measure the reply on a large made-up memory, and keep the run where the rules of the repository allow it.
 - [ ] 3.6 Real assistant: the proof of the design. The marks for saved items are met. Still open: an assistant with the connector alone finds the operation after a search miss.
 - [x] 3.7 Check each row's admission in both storage kinds and count only readable import destinations.
 - [x] 3.8 Record duplicate merges as changes and state which saves the list can miss.
@@ -32,7 +32,7 @@
 - [x] 3.22 Test a store transaction of an unknown operation with an open and a closed row.
 - [x] 3.23 Accept a heading that names the whole vault path in the checks of the tool-selection benchmark.
 - [x] 3.24 Leave the log and its archives out of the largest files of the folder report, because their size tells of saves that are withheld.
-- [ ] 3.25 Set a latency threshold for the operation in `request_latency_contract.json` from the run of task 3.5.
+- [x] 3.25 Set a latency threshold for the operation in `request_latency_contract.json` from the run of task 3.5.
 - [x] 3.26 Read each file of the log in the order of its writing, with a draft that is committed after later saves and a capture that commits with its allocation time.
 - [x] 3.27 Read, look up and decide nothing for a Source of another day, and build the names of the listed items only, with a test that counts what a reply asks about pages in both storage kinds.
 - [x] 3.28 Log each revision of a Source, also two of one second, and a repeated write of one revision once.

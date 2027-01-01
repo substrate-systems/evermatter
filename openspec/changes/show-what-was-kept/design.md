@@ -100,14 +100,14 @@ A reply reads, looks up and decides only the pages that an entry of the asked da
 
 These parts still grow:
 
-- The log and its archives are read and parsed whole on each call.
+- The log and its archives are read whole on each call. A file that holds only what `prepend_log_entry` writes is split line by line, which costs a small part of a Markdown parse. Any other file goes to the parser, and a test compares both readings on random logs.
 - A folder that was moved or deleted is compared with the key of every remembered Source, in memory.
 - The transactions of the store have no index on the time of the commit. The reader walks back from the newest one to the first asked day, so an earlier day costs more.
 - For a collection that the store took over from files, every row of the collection is read to find the keys that the log names.
 - The count of failed and waiting saves reads the receipts of the calling app without an index on the time of acceptance.
 - Every page that the asked days name is decided and read once, also when only 50 are listed. The 31 days bound the range, not the number of saves in it.
 
-No threshold judges the operation yet: `request_latency_contract.json` lists it among the commands that are measured without one. Tasks 3.5 and 3.25 are open for the measurement and the threshold.
+The operation is in the class of reads that answer within a second (`programme-public-warm` in `request_latency_contract.json`). A large made-up memory with a log of tens of thousands of entries stays under it on a usual day. A day of several hundred saves is near it, because each page of that day is decided and read.
 
 ## Risks / Trade-offs
 
