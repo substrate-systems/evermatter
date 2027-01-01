@@ -1,4 +1,4 @@
 ---
 title: Files that wait can still be saved
 ---
-When your library was busy and an uploaded file had to wait, your app can now save it later too. Before, the app could lose sight of that file within an hour.
+On your own Evermatter server, your app can now still save a file that had to wait while your library was busy. Before, the app could lose sight of that file within an hour.
