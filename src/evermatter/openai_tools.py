@@ -329,7 +329,7 @@ _TYPED: tuple[WireTool, ...] = (
         "plan item, dated the day to act by: title what it is, from whom and its last day, body its value. Never retype a file. No file to "
         "attach? Save the facts and say that the picture was not kept. For a web page, document or video send only "
         f"title and its https url. {_WHICH_MEMORY}",
-        {"source_kind": "Such as contract.", "content": "The original text; not with files.", "files": _ATTACHED,
+        {"source_kind": "Required, except for a link alone: what it is, such as contract or recipe.", "content": "The original text; not with files.", "files": _ATTACHED,
          "files[].diarize": "Label the speakers.", "files[].tracks": "Separate microphones.",
          "upload": f"{_UPLOAD} Not with files or content.", "upload.path": _UPLOAD_PATH, "upload.filename": None,
          "document_form": "Such as abstract.", "sensitivity": "Such as identity or health.",

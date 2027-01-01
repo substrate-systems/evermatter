@@ -1002,7 +1002,7 @@
           },
           "source_kind": {
             "type": "string",
-            "description": "Such as contract."
+            "description": "Required, except for a link alone: what it is, such as contract or recipe."
           },
           "content": {
             "type": "string",
