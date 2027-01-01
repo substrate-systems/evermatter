@@ -87,11 +87,13 @@ def _call(server, vault: Path, who, tool: str, **arguments: Any) -> dict[str, An
 
 def _recall(server, vault: Path, who, packet: dict[str, Any], **arguments: Any) -> dict[str, Any]:
     """The server's recall reply for a released `packet`, beside the saves of `who`."""
+    # These tests are of a recall of the default size that its caller names; an unnamed one grows.
+    arguments.setdefault("max_chars", working_set.LISTS_BUDGET_CHARS)
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(writer_lease, "invoke_command", lambda *args, **kwargs: write_intake.with_unsettled_writes(
             vault, copy.deepcopy(packet), recall=True))
         reply = _call(server, vault, who, "recall_context", turn=fits.TURN, **arguments)
-    assert recall_fit.text_chars(reply) <= arguments.get("max_chars", working_set.DEFAULT_BUDGET_CHARS), _sizes(reply)
+    assert recall_fit.text_chars(reply) <= arguments["max_chars"], _sizes(reply)
     _assert_saves_cut_out(reply)
     return reply
 
@@ -328,7 +330,7 @@ def test_kept_saves_whose_refusals_yielded_keep_each_title_beside_the_reference_
     _end_every_grace(vault)
 
     seen = set()
-    for size in range(working_set.DEFAULT_BUDGET_CHARS + 2000, 2400, -100):
+    for size in range(working_set.LISTS_BUDGET_CHARS + 2000, 2400, -100):
         reply = _recall(server, vault, who, _leads(), max_chars=size)
         if "error" in reply or "Cone notes" not in str(reply):
             break
@@ -381,7 +383,7 @@ def test_the_notices_yield_step_by_step_and_never_their_status(
     _end_every_grace(vault)
 
     seen = []
-    for size in range(working_set.DEFAULT_BUDGET_CHARS + 2000, 2400, -100):
+    for size in range(working_set.LISTS_BUDGET_CHARS + 2000, 2400, -100):
         reply = _recall(server, vault, who, _leads(), max_chars=size)
         if "error" in reply:
             break
@@ -524,7 +526,7 @@ def test_a_cloud_recall_without_a_notice_names_its_saves_in_the_block(
     monkeypatch.setattr(cloud_cell, "cloud_mode_enabled", lambda *_args: True)
     monkeypatch.setattr(write_intake_notice, "caller_counts", lambda *_args: None)
 
-    room = working_set.DEFAULT_BUDGET_CHARS + 500  # a full budget leaves the refusals out first
+    room = working_set.LISTS_BUDGET_CHARS + 500  # a full budget leaves the refusals out first
     roomy = _recall(server, vault, who, fits._small(), max_chars=room)  # noqa: SLF001
     for number in range(5):
         _keep_as(vault, who, LONG.format(number), unknown=True)
@@ -604,7 +606,7 @@ def test_a_compiled_recall_beside_kept_and_older_failed_saves_returns_what_the_t
 
     assert "error" not in reply, reply["error"]
     assert reply["task_context"]["candidates"]
-    assert recall_fit.text_chars(reply) <= working_set.DEFAULT_BUDGET_CHARS
+    assert recall_fit.text_chars(reply) <= working_set.LISTS_BUDGET_CHARS
     assert reply["unsettled_writes"]["kept"] == 4 and reply["save_notice"].startswith("7 saves failed; ")
 
 

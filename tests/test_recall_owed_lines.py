@@ -1309,7 +1309,7 @@ def test_every_size_counts_exactly_what_its_reply_lacks(text: str, grows: bool) 
         numbers = [int(word) for word in said.replace(";", " ").replace(".", " ").split() if word.isdigit()]
         assert numbers[0] == cut + 3 and "the list for every chat is full." in said, size
         assert not (cut and grows) or cut in numbers, size
-        assert ("max_chars 8000" in said) == (grows and cut > 0), size
+        assert ("max_chars 20000" in said) == (grows and cut > 0), size
         assert (f"{HOUSE}" in said or COOKING in said or GARDEN in said) == (not grows and cut > 0), size
         if _is_whole(said) and cut:
             assert all(label in said for label in gone) and ("every chat" in said.partition(")")[0]) == bool(lost), size
@@ -1324,21 +1324,21 @@ RECALL, READ = "activate_context", "read_memory"
 
 @pytest.mark.parametrize("cut, bound, whole, short", (
     (4, 3, "7 of the person's standing lines are not in this reply. Before you write or decide for them, call {recall} again "
-     "with max_chars 8000 for 4 of them (Cooking, every chat). The other 3 have no room: the list for every chat is full.",
-     "7 standing lines missing: recall 4 with max_chars 8000; for 3 the list for every chat is full."),
+     "with max_chars 20000 for 4 of them (Cooking, every chat). The other 3 have no room: the list for every chat is full.",
+     "7 standing lines missing: recall 4 with max_chars 20000; for 3 the list for every chat is full."),
     (4, 0, "4 of the person's standing lines are not in this reply. Before you write or decide for them, call {recall} again "
-     "with max_chars 8000 (Cooking, every chat).",
-     "4 standing lines missing: recall again with max_chars 8000."),
+     "with max_chars 20000 (Cooking, every chat).",
+     "4 standing lines missing: recall again with max_chars 20000."),
     (0, 3, "3 of the person's standing lines are not in this reply. They have no room: the list for every chat is full.",
      "3 standing lines missing: the list for every chat is full."),
     (1, 0, "1 of the person's standing lines is not in this reply. Before you write or decide for it, call {recall} again "
-     "with max_chars 8000 (Cooking, every chat).",
-     "1 standing line missing: recall again with max_chars 8000."),
+     "with max_chars 20000 (Cooking, every chat).",
+     "1 standing line missing: recall again with max_chars 20000."),
     (0, 1, "1 of the person's standing lines is not in this reply. It has no room: the list for every chat is full.",
      "1 standing line missing: the list for every chat is full."),
     (1, 1, "2 of the person's standing lines are not in this reply. Before you write or decide for them, call {recall} again "
-     "with max_chars 8000 for 1 of them (Cooking, every chat). The other has no room: the list for every chat is full.",
-     "2 standing lines missing: recall 1 with max_chars 8000; for 1 the list for every chat is full."),
+     "with max_chars 20000 for 1 of them (Cooking, every chat). The other has no room: the list for every chat is full.",
+     "2 standing lines missing: recall 1 with max_chars 20000; for 1 the list for every chat is full."),
 ))
 def test_the_sentence_names_only_the_causes_that_apply(cut: int, bound: int, whole: str, short: str) -> None:
     recall = capabilities.active_spell_call(RECALL, {})[0]
@@ -1636,3 +1636,28 @@ def test_a_full_reply_keeps_the_first_rows_of_every_shape(shape: str) -> None:
         assert _row_ids(reply)[:1] == ["cup-0-0"], size
         if shape == "two lists of five" and size >= 6000:
             assert {"cup-0-1", "cup-1-0", "cup-1-1"} <= set(_row_ids(reply)), size
+
+
+def test_an_unnamed_size_grows_for_the_rows_and_takes_nothing_else_along() -> None:
+    """What answers the turn is not cut to fit the default size; the general lists are."""
+    packet = _packet(records=_tastings(6), agenda=_agenda(today=5, overdue=4, waiting=6, next_days=8),
+                     map={"description": "Where things are.", "items": [
+                         {"title": f"Notebook {n}", "ref": f"map-{n}"} for n in range(60)]})
+    named = _fit(packet, 2500)
+    grown = recall_fit.fit(packet, {}, 2500, turn=TURN, opens=_refs_open(packet), carry=20_000)
+
+    assert named is not None and grown is not None
+    assert len(_row_ids(named.reply)) < 6
+    assert len(_row_ids(grown.reply)) == 6
+    assert "map" not in grown.reply and "map" in grown.reply["omitted"]
+    assert recall_fit.text_chars(grown.reply) > 2500
+
+
+def test_an_unnamed_size_still_stops_at_what_the_client_carries() -> None:
+    """Past the client's own ceiling the needed parts are cut too, and the reply says what it left out."""
+    packet = _packet(records=_tastings(6), task_context=_leads(3))
+    grown = recall_fit.fit(packet, {}, 1500, turn=TURN, opens=_refs_open(packet), carry=2600)
+
+    assert grown is not None
+    assert len(json.dumps(grown.reply, ensure_ascii=False, separators=(",", ":")).encode()) <= 2600
+    assert "records" in grown.reply["omitted"] or "task_context" in grown.reply["omitted"]

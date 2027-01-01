@@ -77,6 +77,23 @@ _STEPS: tuple[tuple[str, str | int], ...] = (
 )
 #: The steps that take a find or an owed line: the notices on earlier saves take a shorter form for these.
 _WANTED = (*_STEPS[_STEPS.index((_STANCE, _HALF)):], ("records", _LEAD))
+#: The parts that answer the turn or change its answer: rows, positions, owed lines, what falls due, the choices and the
+#: dates of the day. Beside them stand every lead but the fourth on and a rule block that holds a rule (`_needed`).
+_NEEDED = frozenset({  # nosemgrep: ep-word-set -- closed wire fields of the activation reply.
+    "records", "subject_records", "positions", "relevant_due_refs", "anchors", "ambiguity", "turn_slice",
+    _STANCE, _PROFILES, _DETAILS, _COUNTED,
+})
+
+
+def _needed(part: str, how: str | int) -> bool:
+    """Whether the step takes something that the turn needs: where the caller named no size, the reply grows for it."""
+    if part == _LEADS:
+        return how != 3
+    if part == _RULES:
+        return how == _GONE
+    return part in _NEEDED
+
+
 #: The sentence that counts the missing lines: its long form, above its short one and none.
 _LONG = 2
 #: The blocks that hold what this turn reached.
@@ -209,7 +226,7 @@ def added_chars(add: Callable[[dict[str, Any]], Any]) -> int:
 def fit(
     packet: dict[str, Any], appended: Mapping[str, Any], limit: int, *,
     turn: str = "", own_chars: int = 0, stance_half: int = 0, opens: Callable[[], Collection[str]] = frozenset,
-    grows: bool = True, policy_in_full: bool = True,
+    grows: bool = True, policy_in_full: bool = True, carry: int | None = None,
 ) -> Fitted | None:
     """The compact reply of the released `packet` with the seam's `appended` fields, within `limit` characters.
 
@@ -217,7 +234,8 @@ def fit(
     stance. `opens` finds the leads whose `ref` opens their page, and a reply that fits never asks. `grows` says whether
     the caller could ask for more characters, and `policy_in_full` whether this call in full detail returns the saving
     policy. None means that the reply needs more room: its status alone does not fit, or it would hold nothing that the
-    turn reached although something was found.
+    turn reached although something was found. `carry` is given where the caller named no size: `limit` then bounds only
+    what the turn can do without, and the reply grows for what it needs, up to `carry` characters.
     """
     if grows and _found_no_room(packet):
         return None
@@ -229,7 +247,7 @@ def fit(
     # The names of lists are the first to go, before a limit, a row or a lead. They return where the room is left.
     bare = recall_summary.without_lists(packet)
     work = _Cutting(bare, reply, dict(appended), limit, turn=turn, own_chars=own_chars, stance_half=stance_half,
-                    opens=opens(), grows=grows, policy_in_full=policy_in_full)
+                    opens=opens(), grows=grows, policy_in_full=policy_in_full, carry=carry)
     best: Fitted | None = None
     held, kept = (0 if work.reached else -1, False, False), {}
     for form in _FORMS:
@@ -259,7 +277,7 @@ def fit(
     if best is not None and bare is not packet:
         for sentence in (recall_summary._LIMIT_WORDS_UNSHOWN, recall_summary._SUMMARY_WORDS_UNSHOWN):  # noqa: SLF001
             named = recall_summary.reworded(best.reply, sentence, bare, packet)
-            best = best._replace(reply=named) if text_chars(named) <= limit else best
+            best = best._replace(reply=named) if text_chars(named) <= max(limit, text_chars(best.reply)) else best
     return best
 
 
@@ -269,8 +287,10 @@ class _Cutting:
     def __init__(
         self, packet: dict[str, Any], uncut: Mapping[str, Any], appended: dict[str, Any], limit: int, *,
         turn: str, own_chars: int, stance_half: int, opens: Collection[str], grows: bool, policy_in_full: bool,
+        carry: int | None = None,
     ) -> None:
         self.packet, self.appended, self.limit, self.opens, self.grows = packet, appended, limit, opens, grows
+        self.carry = carry
         self.own = _own_skills(packet, turn, own_chars) if "skills" in uncut else []
         # Only blocks that the reply carries: one that the projection already left out is not a cut.
         self.named = [name for name in uncut if name in packet and name not in _STATUS]
@@ -460,9 +480,14 @@ class _Cutting:
             levels[_COUNTED] = 0
         steps = iter(step for step in (self.last if form == _SHORT else self.steps) if short or step[0] != _DETAILS)
         # One step at a time: the sentence on a missing line can be longer than the line, so a step may add characters.
-        while self._chars(levels, form) > self.limit:
-            step = next(((part, how) for part, how in steps if self._floor(part, how) < levels[part]), None)
+        while not self._fits(levels, form, needed=False):
+            # A step that takes something needed waits until the reply is longer than `carry`.
+            spared = self.carry is not None and self._fits(levels, form, needed=True)
+            step = next(((part, how) for part, how in steps
+                         if self._floor(part, how) < levels[part] and not (spared and _needed(part, how))), None)
             if step is None:
+                if self._fits(levels, form, needed=True):
+                    break
                 return None
             part, how = step
             if how != _BRIEF:  # the long form of the sentence does not come back: its room goes to the lines it is about
@@ -487,7 +512,7 @@ class _Cutting:
                 (_STANCE, stance)) if to]
             for base, more in ((levels, []), (levels | {part: 0 for part, _ in standing}, standing)):
                 found = self._put_back(base, sorted([*more, *back], key=lambda step: step[0] not in self.reached), form)
-                if self._held(found) >= wanted and self._chars(found, form) <= self.limit:
+                if self._held(found) >= wanted and self._fits(found, form, needed=True):
                     full = found
                     break
         reply = self._compose(full, form)
@@ -506,7 +531,8 @@ class _Cutting:
     def _raised(self, levels: Mapping[str, int], part: str, to: int, form: int) -> int:
         """The most of `part` that fits beside `levels`, up to `to`: it stops at the first item that does not fit."""
         def fits(level: int) -> bool:
-            return self._chars({**levels, part: level}, form) <= self.limit
+            # Only a needed part may take the room above `limit`, so nothing else comes back into a reply that grew.
+            return self._fits({**levels, part: level}, form, needed=_needed(part, level))
 
         level = levels[part]
         if level < to and fits(to):
@@ -517,6 +543,11 @@ class _Cutting:
 
     def _chars(self, levels: Mapping[str, int], form: int) -> int:
         return text_chars(self._compose(levels, form).reply, self.limit)
+
+    def _fits(self, levels: Mapping[str, int], form: int, *, needed: bool) -> bool:
+        """Whether the reply of these levels is within `limit`, or for a `needed` part within `carry`."""
+        most = self.carry if needed and self.carry is not None else self.limit
+        return text_chars(self._compose(levels, form).reply, most) <= most
 
     def _compose(self, levels: Mapping[str, int], form: int) -> Fitted:
         # The text that a rules block explains itself with is not something left out; a rule or the block itself is.

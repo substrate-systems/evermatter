@@ -38,11 +38,11 @@ from evermatter import (
     prominence,
     recall_fit,
     recall_summary,
+    working_set,
     working_set_currency,
     working_set_index,
     working_set_runtime,
 )
-from evermatter.cli_ops import RECALL_NEEDS_ROOM
 from evermatter.governance import principal
 
 KILN = "when was the kiln glaze fired"
@@ -68,11 +68,14 @@ def _recall(root: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..., dict[s
     command = command_surface.resolve_command("activate_context", commands.PRODUCT_COMMANDS)
     bound = command_surface.bind_vault(command.leaf, root, command=command)
 
-    def call(turn: str, size: int, **arguments: Any) -> dict[str, Any]:
+    def call(turn: str, size: int | None, *, grows: bool = False, **arguments: Any) -> dict[str, Any]:
+        """`grows` says that this size holds no answer to this turn, so the reply is longer than asked."""
         with principal.request_scope(principal.owner_principal(surface="mcp")):
             text = default_serializer(bound(turn=turn, max_chars=size, **arguments))
         reply = json.loads(text)
-        assert "error" in reply or arguments.get("response_detail") == "full" or len(text) <= size
+        # A size that holds no answer gets a larger one, and no size named bounds nothing below the ceiling.
+        small = grows or size is None or size < 1000
+        assert "error" in reply or arguments.get("response_detail") == "full" or small or len(text) <= size
         return reply
 
     return call
@@ -126,9 +129,7 @@ def test_a_larger_reply_never_gives_its_leads_for_a_skill(recall) -> None:
     lost, unsaid, held_one = [], [], False
     for size in range(1650, 2501, 25):
         reply = recall(KILN, size)
-        if "error" in reply:
-            assert reply["error"]["code"] == RECALL_NEEDS_ROOM and not held_one, size
-            continue
+        assert "error" not in reply, size
         if held_one and not _leads(reply):
             lost.append((size, reply.get("omitted"), sorted(reply)))
         held_one = held_one or bool(_leads(reply))
@@ -213,7 +214,7 @@ def test_advice_that_was_cut_is_offered_at_the_next_miss(vault: Path, recall, mo
     missed = {"turn": "wie geht es dem Schlitten", "anchor": "Knowledge Base/Products/Cargo Sled.md"}
 
     assert recall(size=8000, **missed)["learning"]["observed"]["misses"] == 1
-    assert "learning" not in recall(size=1500, **missed)
+    assert "learning" not in recall(size=1500, grows=True, **missed)
     assert recall(size=8000, **missed)["learning"]["observed"]["misses"] == 3
 
 
@@ -232,14 +233,15 @@ def test_every_reply_says_what_may_be_saved_unasked(recall) -> None:
         lead, _, rest = held["say"].partition(" Rest: ")
         assert lead and policy["say"].startswith(lead), size
         # What was left out has a place, in words, where that place holds it: the same recall in full.
-        full = recall(KILN, size, response_detail="full").get("capture_policy")
+        full = recall(KILN, None, response_detail="full").get("capture_policy")
         assert ("response_detail='full'" in rest) is (held != policy and full == policy), size
         placed.add(full == policy)
         # What the owner lowered for a subject outranks the policy, so it never stays behind.
         assert reply["capture_scopes"] == quieted, size
         assert ("capture_policy" in reply.get("omitted", ())) is (held != policy), size
         assert ("capture_policy" in _digests(reply)) is (held == policy), size
-    assert placed == {True, False}
+    # A recall in full that names no size holds the whole policy.
+    assert placed == {True}
 
 
 def test_a_caller_that_got_a_short_policy_gets_the_rest_when_there_is_room(recall) -> None:
@@ -279,7 +281,7 @@ def test_rows_that_were_cut_are_asked_for_by_the_tool_that_finds_them(recall) ->
     """A page search never finds a row, so an empty one after a cut read as "you have none"."""
     cut = 0
     for size in (1500, 2500, 3000, 6000, 8000):
-        reply = recall(ROWS, size)
+        reply = recall(ROWS, size, grows=size == 1500)
         if "records" in reply.get("omitted", ()):
             cut += 1
             assert any("query_records" in sentence and "search_memory" in sentence for sentence in reply["limits"]), size
@@ -305,7 +307,7 @@ def test_a_reply_that_cuts_the_agenda_keeps_what_the_agent_must_raise(agenda_rec
     assert marked and len(marked) < whole["counts"]["today"]
 
     # The marked rows stay whole at each size. The others give up their dates first, and then leave.
-    for size in (6000, 5000, 4300, 3500):
+    for size in (6000, 5000, 4300, 3500, 3200):
         reply = agenda_recall(KILN, size)
         block = reply["agenda"]
         rows = [row for part in agenda.PARTS for row in block.get(part, ())]
@@ -332,12 +334,14 @@ def test_the_limit_on_a_plan_says_which_of_its_rows_a_cut_agenda_shows() -> None
     assert "only counts for Work" in said({"counts": {}}, recall_fit._COUNTS)
 
 
-def test_a_reply_with_no_room_for_what_the_turn_reached_is_a_refusal(recall, agenda_recall) -> None:
-    """An empty reply to a recall that found leads read as a memory that holds nothing."""
+def test_a_size_too_small_for_any_answer_still_answers(recall, agenda_recall) -> None:
+    """The search has run: a refusal read to the agent as a memory that holds nothing."""
     for call in (recall, agenda_recall):
-        refused = call(KILN, 500)
-        assert refused["error"]["code"] == RECALL_NEEDS_ROOM
-        wider = refused["error"]["retry"]["arguments"]
-        assert wider == {"max_chars": 6000}
+        reply = call(KILN, 500)
+        assert "error" not in reply and _leads(reply)
 
-    assert recall(KILN, wider["max_chars"])["task_context"]["candidates"]
+
+def test_a_packet_compiled_above_the_lists_size_holds_no_more_agenda() -> None:
+    """Catches an agenda that takes a share of the safety net, so that a busy day pushes the leads out of an ordinary reply."""
+    assert agenda._cap(working_set.MAX_BUDGET_CHARS) == agenda._cap(working_set.LISTS_BUDGET_CHARS) == 1500  # noqa: SLF001
+    assert (agenda._cap(3000), agenda._cap(12000)) == (750, 2000)  # noqa: SLF001

@@ -53,6 +53,8 @@ KEY = "agenda"
 MAX_ROWS = 12
 #: The block's share of the packet's `limit_chars`: one quarter.
 RESERVE_SHARE = 4
+#: The most characters that the share is taken of.
+SHARE_OF_AT_MOST = 8000
 #: The undated part never takes a dated row's room. When the dated rows leave less than these tenths of the agenda's
 #: reserve, the part gets them on top of it, so a busy day neither hides its rows nor drops every follow-up. They
 #: hold `move`, one row and the owner ask for one plan at the default budget, in the block and in the hook's lines.
@@ -1127,7 +1129,7 @@ def prepare(vault_root: Path, requested_chars: int) -> dict[str, Any] | None:
             return unavailable_block(_UNAVAILABLE_CEILING if why_not == CEILING else _UNAVAILABLE_BOUNDARY)
         if not store_exists:
             return unavailable_block(_UNAVAILABLE_STORE)
-        cap = max(requested_chars // RESERVE_SHARE, 0)
+        cap = _cap(requested_chars)
         day = local_day(root, _now())
         with (
             call_spans.span("activation.agenda.read"),
@@ -1142,6 +1144,15 @@ def prepare(vault_root: Path, requested_chars: int) -> dict[str, Any] | None:
         # A warning, not debug: the block already tells the reader, and an unexpected failure must reach the operator.
         log.warning("agenda: unavailable for this packet", exc_info=True)
         return unavailable_block(_UNAVAILABLE_STORE)
+
+
+def _cap(requested_chars: int) -> int:
+    """The block's share of the packet. It is a general list, so a packet compiled at the ceiling, which no caller's size
+    asked for, takes its share of the size that general lists give way at."""
+    from . import working_set
+
+    chars = requested_chars if requested_chars < working_set.MAX_BUDGET_CHARS else working_set.LISTS_BUDGET_CHARS
+    return max(min(chars, SHARE_OF_AT_MOST) // RESERVE_SHARE, 0)
 
 
 def reserve(block: dict[str, Any] | None) -> int:

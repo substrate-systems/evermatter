@@ -293,13 +293,13 @@ def test_new_vocabulary_is_claimed_only_by_a_reply_that_carries_it(ask, connecto
     assert ask.attempts[-1].served and "vocabulary_delta" not in reply and len(claimed) == 2
 
 
-def test_a_recall_that_needs_more_room_is_the_workers(ask, connector, monkeypatch):  # noqa: F811
-    """Catches a refusal that the door words, and that no log and no count of the worker ever sees."""
+def test_a_recall_that_needs_more_room_than_asked_is_answered(ask, connector, monkeypatch):  # noqa: F811
+    """Catches a door that still refuses, or hands back, a recall asked for in less room than any answer takes."""
     monkeypatch.setattr(command_surface, "gateway_service_notice",
                         lambda: {"say": "Evermatter Cloud restarts tonight for an upgrade. " * 12})
-    connector(large_packet(), arguments={"max_chars": 500})
-    attempt = ask.attempts[-1]
-    assert not attempt.served and attempt.reason == "refused"
+    way, reply, _ = connector(large_packet(), arguments={"max_chars": 500})
+    assert way == "served" and ask.attempts[-1].served
+    assert "error" not in reply and "omitted" in reply
 
 
 def test_a_copy_of_a_recall_tells_and_counts_nothing(ask, recall, vault, monkeypatch):  # noqa: F811

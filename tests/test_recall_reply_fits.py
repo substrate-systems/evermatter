@@ -307,6 +307,16 @@ def _found(reply: dict[str, Any]) -> int:
     return len((reply.get("task_context") or {}).get("candidates", ()))
 
 
+def _fitting(vault: Path, reply_text, packet: dict[str, Any], sizes) -> dict[int, dict[str, Any]]:
+    """The replies of the sizes that hold an answer. A smaller size gets one that is longer than it asked, and no size
+    above one that fits does."""
+    texts = {size: reply_text(packet, max_chars=size) for size in sizes}
+    fitting = {size: text for size, text in texts.items()
+               if max(len(text), recall_fit.text_chars(json.loads(text))) + _line(vault) <= size}
+    assert fitting and all(size in fitting for size in texts if size >= min(fitting)), sorted(set(texts) - set(fitting))
+    return {size: json.loads(text) for size, text in fitting.items()}
+
+
 def _first_lead_needs(vault: Path, replies: dict[int, dict[str, Any]]) -> int:
     """The size of the shortest status with the first lead and nothing else that the turn reached."""
     smallest, whole = replies[min(replies)], replies[max(replies)]
@@ -336,14 +346,7 @@ def test_a_rule_in_force_is_shown_or_the_reply_says_that_one_may_exist(vault: Pa
     rules = [_rule(n, words) for n, words in enumerate(texts)]
     packet = _packet(records=None, stance=None, standing_rules={
         "about": standing_rules.ABOUT, "state": "ready", "supersession": "checked", "items": rules, "overflow_refs": [], "omitted": 0})
-    replies = {}
-    for size in (*range(1000, 4001, 125), 5000, 6000, 7000, 8000):
-        text = reply_text(packet, max_chars=size)
-        reply = json.loads(text)
-        if "error" in reply:
-            continue
-        assert max(len(text), recall_fit.text_chars(reply)) + _line(vault) <= size
-        replies[size] = reply
+    replies = _fitting(vault, reply_text, packet, (*range(1000, 4001, 125), 5000, 6000, 7000, 8000))
     needs = _first_lead_needs(vault, replies)
     shown, held = set(), False
     for size, reply in replies.items():
@@ -404,8 +407,7 @@ def test_the_first_lead_is_held_wherever_it_fits_beside_the_short_status(vault: 
     packet["next_action"] = read_next_action.move(packet)
     follow = "contract in the returned methods"
     assert (follow in packet["next_action"]["say"]) is bool(contract)
-    replies = {size: json.loads(reply_text(packet, max_chars=size)) for size in range(1000, 5501, 125)}
-    replies = {size: reply for size, reply in replies.items() if "error" not in reply}
+    replies = _fitting(vault, reply_text, packet, range(1000, 5501, 125))
     needs = _first_lead_needs(vault, replies)
 
     assert min(replies) < 1750 < needs + 500
@@ -723,7 +725,7 @@ def test_rows_shorten_to_their_first_and_the_entry_counts_what_is_left(vault: Pa
     large["rows"] *= 20
     packet["records"]["entries"].append(large)
 
-    reply = json.loads(reply_text(packet))
+    reply = json.loads(reply_text(packet, max_chars=working_set.LISTS_BUDGET_CHARS))
 
     # Both lists stay, each with its first rows, and each entry says so.
     for entry, whole in zip(reply["records"]["entries"], (small, large), strict=True):
@@ -733,6 +735,21 @@ def test_rows_shorten_to_their_first_and_the_entry_counts_what_is_left(vault: Pa
         assert entry["left_out"]["rows"] == len(whole["rows"]) - shown
         assert entry["summary"].startswith(f"Cut to fit: only the first {shown} of these rows are here.")
     assert "records" in reply["omitted"]
+
+
+def test_a_recall_that_names_no_size_keeps_every_row_it_found(vault: Path, reply_text) -> None:
+    """The connector passes no size on, so what answers the turn is not cut to the default."""
+    packet = _packet()
+    large = copy.deepcopy(packet["records"]["entries"][0])
+    large["collection"] = {"title": "Clay deliveries", "ref": "evermatter://memory/clay"}
+    large["rows"] *= 20
+    packet["records"]["entries"].append(large)
+
+    text = reply_text(packet)
+    reply = json.loads(text)
+
+    assert reply["records"]["entries"] == packet["records"]["entries"]
+    assert working_set.LISTS_BUDGET_CHARS < len(text.encode()) <= working_set.MAX_BUDGET_CHARS
 
 
 @pytest.mark.parametrize("state, name", (("skill_check", "skills"), ("task_read", "task_context"), ("review_due", "stance")))
@@ -792,36 +809,30 @@ def test_an_update_notice_counts_as_told_only_when_the_reply_carries_it(
     monkeypatch.setattr(command_surface, "gateway_app_id", lambda: "app-one")
     release_notes._record(vault, "app-one", release_notes.parse_version("1.0.0"), "1.0.0")
 
-    assert "error" in json.loads(reply_text(_packet(), max_chars=500))
+    assert "error" not in json.loads(reply_text(_packet(), max_chars=500))
     assert "update_notice" not in json.loads(reply_text(_packet(), max_chars=1500))
     assert json.loads(reply_text(_packet(), max_chars=8000))["update_notice"]["version"] == "9.9.9"
     assert "update_notice" not in json.loads(reply_text(_packet(), max_chars=8000))
 
 
-def test_a_status_that_cannot_fit_is_a_refusal_that_says_what_to_change(
+def test_a_status_that_does_not_fit_is_answered_at_a_size_that_holds_it(
     vault: Path, reply_text, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A reply that dropped its status to fit would still have looked like a finished recall."""
+    """Neither a refusal nor a reply that dropped its status: the size grows until both are there."""
     notice = {"say": "Evermatter Cloud restarts tonight for an upgrade. " * 12}
     monkeypatch.setattr(command_surface, "gateway_service_notice", lambda: notice)
 
     reply = json.loads(reply_text(
         _packet(), lambda packet: served_context.finalize(vault, packet), max_chars=500))
 
-    assert "RECALL_NEEDS_ROOM" in json.dumps(reply)
-    assert "max_chars" in json.dumps(reply["error"] if isinstance(reply["error"], str) else reply)
+    assert "error" not in reply and reply["service_notice"] == notice
     assert reply["store"] == serving_vault.block(vault)
-    assert "task_context" not in reply and "omitted" not in reply
-    # Nothing was delivered, so nothing is recorded as served.
-    assert not served_context.sidecar_path(vault).exists()
+    assert reply["task_context"]["candidates"]
 
 
-@pytest.mark.parametrize("size, wider", (
-    (2500, {"max_chars": 6000}), (6000, {"max_chars": 8000, "response_detail": "full"}), (8000, None)))
-def test_a_recall_that_found_leads_and_had_room_for_none_is_a_refusal(
-    vault: Path, reply_text, size: int, wider: dict[str, Any] | None,
-) -> None:
-    """The empty reply fitted, so nothing but one limit told it from a memory that holds nothing for the turn."""
+@pytest.mark.parametrize("size", (500, 2500, 6000, working_set.MAX_BUDGET_CHARS))
+def test_a_recall_that_found_leads_and_had_room_for_none_says_so(vault: Path, reply_text, size: int) -> None:
+    """The search has run, so no size is a reason to answer nothing: the reply says what it could not hold."""
     packet = _packet(
         positions=None, standing_rules=None, records=None, turn_slice=None, map=None, skills=None,
         task_context={"state": "partial", "candidates": [], "methods": {"items": []},
@@ -829,10 +840,7 @@ def test_a_recall_that_found_leads_and_had_room_for_none_is_a_refusal(
 
     reply = json.loads(reply_text(packet, max_chars=size))
 
-    if wider:
-        assert reply["error"]["code"] == "RECALL_NEEDS_ROOM" and reply["error"]["retry"]["arguments"] == wider
-    else:  # no request has more room, so the reply says what the engine reported
-        assert "error" not in reply and "More leads matched" in " ".join(reply["limits"])
+    assert "error" not in reply and "More leads matched" in " ".join(reply["limits"])
 
 
 def test_a_reply_that_fits_is_the_reply_of_today(vault: Path, reply_text) -> None:
@@ -992,7 +1000,7 @@ def test_a_connector_recall_of_a_real_memory_fits_with_its_reporting_line(
         monkeypatch.setenv(name, "1")
     mcp = server_module.build_server(require_auth=False)
 
-    for size in (1500, 2500, working_set.DEFAULT_BUDGET_CHARS):
+    for size in (1500, 2500, working_set.LISTS_BUDGET_CHARS):
         sent = asyncio.run(mcp.call_tool(
             "recall_context", {"turn": 'when was the kiln "glaze" fired', "max_chars": size}, run_middleware=True))
         text = sent.content[0].text
@@ -1157,9 +1165,14 @@ def test_a_larger_reply_keeps_the_first_lead_of_a_smaller_one(vault: Path, besid
     packet = _packet(stance=_wishes(2, 60))
     notices, half, best, crossed = _saves("Kiln glaze notes", "Shelf notes"), _half_of(packet, vault), -1, 0
 
+    def kept(size: int, form: int) -> _Kept:
+        reply = beside_saves(packet, notices, size, form)
+        # A size that holds no answer beside a form gets a longer reply, which holds none of that size's parts.
+        return _kept(reply, half) if recall_fit.text_chars(reply) + _line(vault) <= size else _Kept()
+
     for size in range(2000, 3001, 50):
-        held = _kept(beside_saves(packet, notices, size, LADDER), half)
-        forms = [_kept(beside_saves(packet, notices, size, form), half) for form in write_intake_recall.LEVELS]
+        held = kept(size, LADDER)
+        forms = [kept(size, form) for form in write_intake_recall.LEVELS]
         assert held >= max(forms), size
         assert held.first_lead >= best, size
         best = held.first_lead
@@ -1192,8 +1205,9 @@ def test_the_longer_words_of_the_status_never_cost_a_row_found_by_its_name(
     recall_summary.attach(packet)
 
     def shown(size: int) -> bool:
-        reply = json.loads(reply_text(packet, max_chars=size))
-        return "error" not in reply and row in [
+        text = reply_text(packet, max_chars=size)
+        reply = json.loads(text)
+        return len(text) + _line(vault) <= size and row in [
             found for entry in (reply.get("records") or {}).get("entries", ()) for found in entry.get("rows", ())]
 
     cost = 0

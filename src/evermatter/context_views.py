@@ -1137,7 +1137,7 @@ def _compile_profile(prepared: _Prepared) -> View:
         items=tuple(replace(item, title=_unlinked(item.title), why=egress.without_wikilinks(item.why),
                             text="" if item.level == "page" else egress.without_wikilinks(item.text)) for item in items),
         anchors=(), roles=roles, current_state=state, ambiguity=(), missing=missing,
-        max_chars=working_set.MAX_BUDGET_CHARS, generation={}, status="resolved",
+        max_chars=working_set.PROFILE_BUDGET_CHARS, generation={}, status="resolved",
         status_basis=basis, visible=visible,
     )
     missing = packet["missing"]

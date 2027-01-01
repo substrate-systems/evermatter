@@ -40,6 +40,8 @@ from . import (
 #: Each form leaves out what its name says, and all that the forms before it leave out.
 WHOLE, NO_REFUSALS, NO_STEPS, NO_NAMES = LEVELS = range(4)
 SHORT = len(LEVELS)
+#: Neither notice: a recall whose size holds no answer beside them.
+GONE = SHORT + 1
 
 _LANDED = "Saved, but its follow-up failed."
 #: The unknown block as a reply carries it: `render_unsettled_writes` takes the sentence for the person out of it.
@@ -72,7 +74,7 @@ class RecallNotices:
             save.ref for save in self.counts.named)
 
     def _notice(self, level: int, *, released: bool = True) -> str | None:
-        if self.counts is None:
+        if self.counts is None or level == GONE:
             return None
         if level == SHORT:
             return self._short_notice(released)
@@ -103,7 +105,7 @@ class RecallNotices:
         return "\n".join(said) or None
 
     def _block(self, level: int) -> dict[str, Any] | None:
-        if self.block is None:
+        if self.block is None or level == GONE:
             return None
         notice = self._notice(level)
         if level == SHORT:

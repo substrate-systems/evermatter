@@ -1,0 +1,58 @@
+## MODIFIED Requirements
+
+### Requirement: Read-only activation operation
+The product SHALL expose a read-only `activate_context` that takes a non-empty `turn`, an optional `max_chars` (clamped to
+500..20000), `purpose` and `include_timings`, and returns a working-memory packet. MCP, the CLI and REST
+(`/api/activate_context`) SHALL reach one leaf function. It SHALL perform no vault write, SHALL NOT change the hits, order or
+envelope of `ask_memory`/`find`, and SHALL run no model other than the retrieval scorers that ordinary recall runs.
+
+#### Scenario: Same packet on every door
+- **WHEN** the same turn is submitted through MCP, the CLI and the REST facade against
+  the same vault state and index generation
+- **THEN** the three responses carry the same anchors, roles, units, pointers and
+  budget accounting
+
+#### Scenario: Ordinary recall is untouched
+- **WHEN** `ask_memory` is called with any arguments before and after this change is
+  installed and the activation index exists
+- **THEN** its hits, ordering and envelope are byte-identical
+
+#### Scenario: Kill switch abstains without building
+- **WHEN** `EXOMEM_DISABLE_WORKING_SET` is set in the server process
+- **THEN** `activate_context` returns a packet with `abstained: true` and
+  `abstention.reason = "disabled"`, no activation index is created or opened, and the
+  tool remains on the surface so the tool-surface digest is independent of the switch
+
+#### Scenario: No size named
+- **WHEN** a command or API caller names no `max_chars`
+- **THEN** the packet is compiled for 20000 characters, and a compact connector reply is bounded as
+  "A recall reply keeps what the turn needs" says
+
+## ADDED Requirements
+
+### Requirement: A recall reply keeps what the turn needs
+A compact connector reply for a caller that names no `max_chars` SHALL cut what the turn can do without to 6000
+characters, and SHALL grow beyond that for rows, positions, standing lines, rules in force, what falls due, choices and
+the first three leads, up to 20000 bytes of UTF-8. A named `max_chars` SHALL bound the reply. Each reply SHALL name what
+it left out.
+
+#### Scenario: Rows are longer than the list bound
+- **WHEN** the rows found for a turn do not fit 6000 characters with the rest
+- **THEN** every row the block holds is in the reply, and general lists are named in `omitted`
+
+#### Scenario: A named size
+- **WHEN** the caller names a `max_chars` that an answer fits
+- **THEN** the reply is no longer than that
+
+### Requirement: A recall is never refused for lack of room
+A recall SHALL answer at every `max_chars`. Notices on earlier saves SHALL shorten, and then go, before the reply holds
+less of what memory found. Where the size asked holds no answer, the reply SHALL take the smallest larger size that holds
+one, up to 20000.
+
+#### Scenario: A small size beside old save notices
+- **WHEN** a login with failed saves asks for a recall at 500 characters
+- **THEN** the reply is an answer and no error
+
+#### Scenario: Room for one of the two
+- **WHEN** the size holds the notices or what the turn found, and not both
+- **THEN** the reply holds what the turn found

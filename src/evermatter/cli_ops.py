@@ -95,8 +95,6 @@ def _closed_media_folder_remediation() -> str:
 #: A search the request's deadline stopped inside a read that its answer needs (`find.SearchDeadlineReached`).
 SEARCH_DEADLINE_REACHED = "SEARCH_DEADLINE_REACHED"
 
-#: A recall whose shortest status is longer than the caller's `max_chars` (`recall_fit.fit`).
-RECALL_NEEDS_ROOM = "RECALL_NEEDS_ROOM"
 
 # Stable, machine-readable codes → a one-line remediation. Only the codes worth a
 # pointer are listed; everything else carries `remediation: null`. An entry that
@@ -108,7 +106,6 @@ _REMEDIATION: dict[str, str | Callable[[], str]] = {
         "accepted params."
     ),
     "MISSING_ARGUMENT": "Provide the required argument; run the subcommand with --help.",
-    RECALL_NEEDS_ROOM: "Ask again with a larger max_chars, or leave it out.",
     "WRITE_REFUSED": "Read the page again and resend; if it still refuses, this connection cannot edit it.",
     "BAD_INT": "Pass an integer.",
     "BAD_BOOL": "Pass a boolean (true/false).",

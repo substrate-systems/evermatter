@@ -14,12 +14,14 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
+from fastmcp.tools.base import default_serializer
 from test_collection_store_writer import store as store  # noqa: F401
 from test_record_words import COLLECTIONS, filled, identity, path
 from test_record_words import world as world  # noqa: F401
 from test_records_digest import lead, packet_of
 
 from evermatter import (
+    command_surface,
     commands,
     memory_refs,
     read_next_action,
@@ -839,3 +841,25 @@ def test_a_value_that_the_index_does_not_cover_is_not_found(store, monkeypatch):
         packet, _cuts = recalled(root, f"where is the {asked}?")
         assert "records" not in packet and "record_words_unshown" not in packet["generation"], (asked, packet)
         assert packet["user_summary"].startswith(recall_summary._SUMMARY_NONE), (asked, packet)
+
+
+@pytest.mark.parametrize("size", (None, 2500, 500))
+def test_a_connector_recall_brings_the_stored_setting_of_the_thing_that_advice_is_asked_for(
+    store, monkeypatch, size,  # noqa: F811
+):
+    """The setting stands only in a row about the thing, and advice on the thing depends on it."""
+    gear = {"title": "Brew gear", "key": ["item"], "fields": {"item": "string", "setting": "string"},
+            "rows": [{"item": "Halvard grinder", "setting": "dial 18 for washed beans"},
+                     {"item": "Copper kettle", "setting": "93 degrees"}]}
+    reading = {"title": "Reading", "key": ["book"], "fields": {"book": "string"}, "rows": [{"book": "The Glass Harbor"}]}
+    root = filled(store, monkeypatch, {"gear": gear, "reading": reading})
+    command = command_surface.resolve_command("activate_context", commands.PRODUCT_COMMANDS)
+    bound = command_surface.bind_vault(command.leaf, root, command=command)
+
+    with request_scope(owner_principal(surface="mcp")):
+        reply = json.loads(default_serializer(bound(turn="What dial do you recommend on my Halvard grinder?", max_chars=size)))
+
+    assert "error" not in reply
+    if size != 500:
+        assert "dial 18 for washed beans" in json.dumps(reply.get("records", {}))
+        assert "The Glass Harbor" not in json.dumps(reply)

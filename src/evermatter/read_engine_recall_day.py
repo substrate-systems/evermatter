@@ -45,7 +45,7 @@ def _plans(root: Path) -> dict[str, Any] | None:
 
     None when that vocabulary cannot be read: the agenda then names each plan as unread.
     """
-    from . import agenda, capabilities, planning, planning_values
+    from . import agenda, capabilities, planning, planning_values, working_set
     from .collection_store import date_index
 
     known = planning_values.PlanningValues(root)
@@ -59,6 +59,9 @@ def _plans(root: Path) -> dict[str, Any] | None:
     return {
         "horizon": agenda.HORIZON_DAYS,
         "share": agenda.RESERVE_SHARE,
+        "ceiling": working_set.MAX_BUDGET_CHARS,
+        "lists": working_set.LISTS_BUDGET_CHARS,
+        "most": agenda.SHARE_OF_AT_MOST,
         "kept": {"rows": agenda.MAX_ROWS, "ended": agenda.ENDED_TITLES, "agreed": agenda.AGREED_ROWS,
                  "raised_nearest": agenda.RAISED_NEAREST, "raised_drawn": agenda.RAISED_DRAWN},
         "values": values,
