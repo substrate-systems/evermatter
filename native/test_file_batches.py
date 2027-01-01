@@ -767,6 +767,7 @@ def test_a_call_that_stops_and_is_swept_ends_with_each_file_once(service: Servic
     ):
         call = _interrupted(service, command, how, is_swept=True)
         assert service.run(RECEIPT) == receipt
+        service.until(lambda call=call, rows=stopped[1]: _left(service, call.mark, call.keys)["rows"] == rows, 120)
         before = _left(service, call.mark, call.keys)
         assert ([before[kind] for kind in KINDS], before["claims"]) == (stopped, []), how
         answers = [call.send(), call.send()]

@@ -518,6 +518,7 @@ def hunt(world: World, seed: int, seconds: float, rounds: int, tally: Counter, p
     writers = [Writer(world.root, out, seed * 100 + at) for at in range(4)]
     draw = random.Random(seed)
     try:
+        world.compare_with_python(kept, tally, f"seed {seed}, before any change")  # the links are sure to be served here
         for turn in range(rounds):
             if time.monotonic() > ends:
                 break

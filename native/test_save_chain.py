@@ -174,6 +174,9 @@ def test_a_queued_save_over_two_crashes_is_made_once(core_dies, service, once, k
     while {"queued", "applying"} & set(running.ask("states")) and time.monotonic() < ends:
         time.sleep(0.5)
     assert held(running, kind, token) == (once, ["saved"])
-    assert running.ask("states") == [*earlier, ends_as(kind, step)]
+    *before, last = running.ask("states")
+    assert last == ends_as(kind, step)
+    # The start also closes a save of the set-up that it finds in the store.
+    assert all(now in (was, "applied") for was, now in zip(earlier, before, strict=True)), (earlier, before)
     assert refusal(running.ask("call", *call)) in (None, LOST_REPLY)
     assert held(running, kind, token) == (once, ["saved"])
