@@ -2217,7 +2217,8 @@ def fitted_recall(
     room = notices.room(form)
     fitted = fit(size_left - room)
     # A reply that grew past the default size for what the turn needs spends none of that growth on the notices.
-    grew = bool(unnamed and room and fitted and recall_fit.text_chars(fitted.reply) > size_left - room)
+    grew = bool(unnamed and room and fitted and recall_fit.text_chars(fitted.reply)
+                > size_left - room + recall_fit.lines_chars(fitted.reply))
     if room and (fitted is None or fitted.cut or grew) and notices.takes_short():
         # One sentence in a cut reply: the notices take no room from what the turn reached.
         form = write_intake_recall.SHORT

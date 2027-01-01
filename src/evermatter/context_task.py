@@ -376,6 +376,10 @@ class Reach:
 
     paths: set[str] = field(default_factory=set)
     stopped: str | None = None
+    #: The pages of the served leads alone, best first, without the link targets that they list.
+    leads: dict[str, None] = field(default_factory=dict)
+    #: What discovery learnt of the message, for the lines of the reached pages (`fitting_lines`).
+    message: working_set.MessageReading = field(default_factory=working_set.MessageReading)
     # The call's own budget, taken when the call builds its Reach: a stage hold (`request_budget.leaving`) binds a
     # child budget with its own record, and the positions stage runs inside one, so `current()` would miss a cut.
     budget: request_budget.RequestBudget | None = field(default_factory=request_budget.current)
@@ -1078,7 +1082,7 @@ def compile_context(
                     root, catalogue=catalogue, caller=caller, turn=turn,
                     focus=conversation.focus, snapshot=snapshot, limit=MAX_CANDIDATES,
                     index_token=index_token, projections=sources, timings=timings, turn_terms=turn_terms,
-                    covered=covered, cited=cited,
+                    covered=covered, cited=cited, message=None if reach is None else reach.message,
                 )
         except TaskDeadline:
             # The released corpus ran out of time before it ranked anything; a prefix would bias the ranking, so
@@ -1423,6 +1427,8 @@ def compile_context(
                 _add_missing(block, "budget")
         if reach is not None:
             _record_reach(reach.paths, candidates, block["candidates"], covered, target_paths)
+            served = {id(item) for item in block["candidates"]}
+            reach.leads.update(dict.fromkeys(item["source_ref"] for item in candidates if id(item) in served))
             if carrier is not None:
                 reach.paths.add(cited.recording)
         if cited.outcome is not None:

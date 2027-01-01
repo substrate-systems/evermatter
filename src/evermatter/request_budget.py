@@ -133,6 +133,19 @@ def standing_rules_seconds() -> float:
     return min(STANDING_RULES_MAX_SECONDS, budget.request.seconds * STANDING_RULES_SHARE)
 
 
+#: The same for the block of fitting lines, which runs after every other block of lines: the 6 s door gives it 0.3 s.
+FITTING_LINES_SHARE = 0.05
+FITTING_LINES_MAX_SECONDS = 0.5
+
+
+def fitting_lines_seconds() -> float:
+    """Seconds that the block of fitting lines may spend, as `standing_rules_seconds` counts them."""
+    budget = current()
+    if budget is None:
+        return FITTING_LINES_MAX_SECONDS
+    return min(FITTING_LINES_MAX_SECONDS, budget.request.seconds * FITTING_LINES_SHARE)
+
+
 def task_projection_reserve(leads: int) -> float:
     """Seconds the task method search leaves for projecting `leads` found leads; none when there are none."""
     return task_context_reserve() if leads > 0 else 0.0
@@ -512,6 +525,27 @@ def capped(seconds: float) -> Iterator[None]:
     deadline = min(parent.deadline - ACTIVATION_STAGE_RESERVE_SECONDS, now + float(seconds))
     with _running_until(parent, deadline, now):
         yield
+
+
+@contextmanager
+def apart(seconds: float) -> Iterator[RequestBudget]:
+    """`capped`, for a part whose cut is its own business: what it skips or cuts is recorded on its own budget alone.
+
+    The call's record of cuts changes what the whole reply says of itself. A part that states its own gaps, and that
+    must change nothing else, runs here. It is bound without a request's budget too, so its cap always holds.
+    """
+    parent, now = current(), time.monotonic()
+    deadline = now + max(0.0, float(seconds))
+    if parent is not None:
+        deadline = min(deadline, parent.deadline - ACTIVATION_STAGE_RESERVE_SECONDS)
+    own = RequestBudget(seconds=max(0.0, deadline - now), entry=now)
+    if parent is not None:
+        own.request = parent.request
+    token = set_current(own)
+    try:
+        yield own
+    finally:
+        reset_current(token)
 
 
 @contextmanager

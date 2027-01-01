@@ -47,6 +47,7 @@ OMITTED = "omitted"
 _ABOUT, _USE, _OWN, _HALF, _BRIEF, _NO_RULE = "about", "use", "own", "half", "brief", "no_rule"
 _NAMED, _LEAD, _GONE = "named", "lead", "gone"
 _POLICY, _RULES, _LEADS, _STANCE, _PROFILES = "capture_policy", "standing_rules", "task_context", "stance", "domain_profiles"
+_LINES = "fitting_lines"
 #: The parts of a block that have a place of their own in the order, each named by its block: the profiles that the caller
 #: holds, with the block when it owes none; the meanings of the categories; the agenda's rows beyond the day; the count of
 #: its agreed follow-ups where it has no row of them; what its rows for the day say beside title, state and id; the
@@ -69,8 +70,10 @@ _STEPS: tuple[tuple[str, str | int], ...] = (
     # An own skill only shares words or a page with the turn, so it costs nothing that the turn reached.
     ("skills", _GONE), (_RULES, _USE),
     # The count of the follow-ups is worth a later lead, and no row of the agenda, no owed line and no third lead.
-    ("records", _GONE), ("subject_records", _GONE), (_FOUND, _GONE), ("positions", _GONE), (_LEADS, 3), (_AGREED, _GONE),
-    (_LATER, _GONE),
+    # A line found by likeness may not bear on the turn, so its block goes before the rows that the turn names and the
+    # person's own positions.
+    (_LINES, 3), ("records", _GONE), ("subject_records", _GONE), (_LINES, _GONE), (_FOUND, _GONE), ("positions", _GONE),
+    (_LEADS, 3), (_AGREED, _GONE), (_LATER, _GONE),
     # A profile is of this very subject, and the first lines of the stance are for every chat. So the half of the stance
     # that gives way to the profile comes on the next call, which owes no profile. A line reads without its meaning, and
     # an item for the day without its dates and its plan. Where durable material is found is a hint for the agent.
@@ -85,7 +88,7 @@ _WANTED = (*_STEPS[_STEPS.index((_STANCE, _HALF)):], ("records", _LEAD))
 #: The parts that answer the turn or change its answer: rows, positions, owed lines, what falls due, the choices and the
 #: dates of the day. Beside them stand every lead but the fourth on and a rule block that holds a rule (`_needed`).
 _NEEDED = frozenset({  # nosemgrep: ep-word-set -- closed wire fields of the activation reply.
-    "records", "subject_records", "positions", "relevant_due_refs", "anchors", "ambiguity", "turn_slice",
+    "records", "subject_records", _LINES, "positions", "relevant_due_refs", "anchors", "ambiguity", "turn_slice",
     _STANCE, _PROFILES, _DETAILS, _COUNTED, _FOUND,
 })
 
@@ -103,7 +106,8 @@ def _needed(part: str, how: str | int) -> bool:
 _LONG = 2
 #: The blocks that hold what this turn reached.
 _REACHED = frozenset({  # nosemgrep: ep-word-set -- closed wire fields of the activation reply.
-    "records", "subject_records", "positions", "task_context", "standing_rules", "anchors", "ambiguity", "turn_slice",
+    "records", "subject_records", _LINES, "positions", "task_context", "standing_rules", "anchors", "ambiguity",
+    "turn_slice",
 })
 #: The owner's approaches for the task, all as one item of `task_context`.
 _APPROACHES = ("methods", 0)
@@ -223,6 +227,16 @@ def text_chars(reply: Any, most: float = math.inf) -> int:
     return rewritten if rewritten > most else max(len(default_serializer(reply)), rewritten)
 
 
+def lines_chars(reply: Mapping[str, Any]) -> int:
+    """Characters that the fitting lines take in `reply`.
+
+    Where the caller named no size, the room that is held back for general parts rises by them, so that the block pushes
+    no other part out.
+    """
+    # The braces are not the block's, and the comma that joins it to the reply is.
+    return text_chars({_LINES: reply[_LINES]}) - 1 if _LINES in reply else 0
+
+
 def added_chars(add: Callable[[dict[str, Any]], Any]) -> int:
     """Characters that `add` puts on a recall reply after the fit."""
     # A fitted summary ends with the vault in brackets, so a line that is added to it brings its own full stop.
@@ -242,14 +256,15 @@ def fit(
     the caller could ask for more characters, and `policy_in_full` whether this call in full detail returns the saving
     policy. None means that the reply needs more room: its status alone does not fit, or it would hold nothing that the
     turn reached although something was found. `carry` is given where the caller named no size: `limit` then bounds only
-    what the turn can do without, and the reply grows for what it needs, up to `carry` characters.
+    what the turn can do without, beside what the fitting lines take (`lines_chars`), and the reply grows for what it
+    needs, up to `carry` characters.
     """
     if grows and _found_no_room(packet):
         return None
     # The short words lose nothing, so they come before any step, and a reply that they make fit was not cut.
     for form in (packet, _worded(packet)):
         reply = recall_summary.project(form) | dict(appended)
-        if text_chars(reply) <= limit:
+        if text_chars(reply) <= _most(limit, carry, reply):
             return Fitted(packet, reply, shortened=form is not packet)
     # The names of lists are the first to go, before a limit, a row or a lead. They return where the room is left.
     bare = recall_summary.without_lists(packet)
@@ -285,8 +300,14 @@ def fit(
     if best is not None and bare is not packet:
         for sentence in (recall_summary._LIMIT_WORDS_UNSHOWN, recall_summary._SUMMARY_WORDS_UNSHOWN):  # noqa: SLF001
             named = recall_summary.reworded(best.reply, sentence, bare, packet)
-            best = best._replace(reply=named) if text_chars(named) <= max(limit, text_chars(best.reply)) else best
+            if text_chars(named) <= max(_most(limit, carry, named), text_chars(best.reply)):
+                best = best._replace(reply=named)
     return best
+
+
+def _most(limit: float, carry: int | None, reply: Mapping[str, Any]) -> float:
+    """How long a reply may be with parts that the turn can do without."""
+    return limit if carry is None else min(limit + lines_chars(reply), carry)
 
 
 class _Cutting:
@@ -599,8 +620,9 @@ class _Cutting:
 
     def _fits(self, levels: Mapping[str, int], form: int, *, needed: bool) -> bool:
         """Whether the reply of these levels is within `limit`, or for a `needed` part within `carry`."""
-        most = self.carry if needed and self.carry is not None else self.limit
-        return text_chars(self._compose(levels, form).reply, most) <= most
+        reply = self._compose(levels, form).reply
+        most = self.carry if needed and self.carry is not None else _most(self.limit, self.carry, reply)
+        return text_chars(reply, most) <= most
 
     def _compose(self, levels: Mapping[str, int], form: int) -> Fitted:
         # The text that a rules block explains itself with is not something left out; a rule or the block itself is.

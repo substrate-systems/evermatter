@@ -2023,6 +2023,7 @@ def activation_packet(
     known_profiles: Mapping[str, str] | None = None, turn: str = "", focus: str = "", snapshot: Any = None,
     positions: Callable[[CallerView], dict[str, Any]] | None = None,
     standing_rules: Callable[[CallerView, Mapping[str, Any]], dict[str, Any]] | None = None,
+    fitting_lines: Callable[[CallerView, Mapping[str, Any], Collection[str]], dict[str, Any] | None] | None = None,
     reached: Callable[[], Collection[str]] | None = None,
     repository: str | None = None, workspace: str | None = None, repositories: Sequence[str] = (),
     warm_wait: Callable[[], float] | None = None,
@@ -2067,6 +2068,10 @@ def activation_packet(
     `standing_rules` compiles the rules-in-force block from the caller view and the turn slice, right after the
     slice, inside the hold that keeps task discovery's reserve, so a deadline that cuts discovery still serves it.
     It has its own bound and takes nothing from `max_chars`. With the slice turned off it is `unavailable`.
+
+    `fitting_lines` compiles the block of saved lines that fit the message, from the caller view, the turn slice and the
+    refs of the lines that the packet already shows. It runs after every other block, so it costs none of them time,
+    and it takes nothing from `max_chars`. It returns None for a caller that gets no such block.
     """
     with working_set_runtime.turn_vector_scope():
         if purpose is not None:
@@ -2076,16 +2081,16 @@ def activation_packet(
                     packet_limit=packet_limit, task_context=task_context, spent_after=spent_after,
                     native_skills=native_skills, known_skills=known_skills, known_stance=known_stance,
                     known_profiles=known_profiles, turn=turn, focus=focus, snapshot=snapshot, positions=positions,
-                    standing_rules=standing_rules, reached=reached, repository=repository, workspace=workspace,
-                    repositories=repositories, warm_wait=warm_wait,
+                    standing_rules=standing_rules, fitting_lines=fitting_lines, reached=reached, repository=repository,
+                    workspace=workspace, repositories=repositories, warm_wait=warm_wait,
                 )
         return _activation_packet(
             vault_root, max_chars, purpose, generation, timings, turn_leads, known_generation,
             packet_limit=packet_limit, task_context=task_context, spent_after=spent_after,
             native_skills=native_skills, known_skills=known_skills, known_stance=known_stance,
             known_profiles=known_profiles, turn=turn, focus=focus, snapshot=snapshot, positions=positions,
-            standing_rules=standing_rules, reached=reached, repository=repository, workspace=workspace,
-            repositories=repositories, warm_wait=warm_wait,
+            standing_rules=standing_rules, fitting_lines=fitting_lines, reached=reached, repository=repository,
+            workspace=workspace, repositories=repositories, warm_wait=warm_wait,
         )
 
 
@@ -2116,6 +2121,7 @@ def _activation_packet(
     known_profiles: Mapping[str, str] | None = None, turn: str = "", focus: str = "", snapshot: Any = None,
     positions: Callable[[CallerView], dict[str, Any]] | None = None,
     standing_rules: Callable[[CallerView, Mapping[str, Any]], dict[str, Any]] | None = None,
+    fitting_lines: Callable[[CallerView, Mapping[str, Any], Collection[str]], dict[str, Any] | None] | None = None,
     reached: Callable[[], Collection[str]] | None = None,
     repository: str | None = None, workspace: str | None = None, repositories: Sequence[str] = (),
     warm_wait: Callable[[], float] | None = None,
@@ -2411,6 +2417,19 @@ def _activation_packet(
                 except Exception:  # noqa: BLE001 - optional skills must leave the map, stance and turn context available
                     log.warning("skills unavailable", exc_info=True)
                     packet["skills"] = skills_context._empty("unavailable")  # noqa: SLF001
+        if fitting_lines is not None:
+            from . import fitting_lines as fitting_lines_block
+
+            # Last: it leaves out what the blocks above show, and the time it takes is time that they left.
+            with find_types.timing_span(timings, fitting_lines_block.STAGE):
+                try:
+                    lines = fitting_lines(
+                        prepared.caller, slice_block or {"items": []}, fitting_lines_block.shown_refs(packet),
+                    )
+                    if lines is not None:
+                        packet[fitting_lines_block.NAME] = lines
+                except Exception:  # noqa: BLE001 - optional lines must leave every other block as it is
+                    log.warning("fitting lines unavailable", exc_info=True)
         packet["abstained"] = False
         packet.pop("abstention", None)
         return packet

@@ -70,6 +70,7 @@ from .runtime_resources import SEMANTIC_PREPARATION_BYTES as TASK_CORPUS_MAX_BYT
 
 if TYPE_CHECKING:
     from .find import UnitParentReads
+    from .lexstore import QueryTermCounts
 
 log = logging.getLogger(__name__)
 
@@ -1616,13 +1617,32 @@ def warm_owner_method_units(vault_root: Path) -> MethodUnitWarm:
     return MethodUnitWarm(f"built over {len(allowed)} pages", retry=False)
 
 
+@dataclass(slots=True)
+class MessageReading:
+    """What the page search learnt of one message, for a later stage that ranks lines of the pages it reached.
+
+    The message is the turn, or the agent's focus when there is no turn. Filled only for a caller with full source
+    access, whose reading covers every catalogue page (`task_candidates`).
+    """
+
+    text: str = ""
+    #: On how many pages each of its stems stands; None while the keyword reading has not completed.
+    terms: QueryTermCounts | None = None
+    #: The reading by meaning as `_resident_vector_paths` names it: `ready`, `off` or `lane_failed`; None when it never ran.
+    meaning: str | None = None
+    #: The message's unit vector, and the similarity that the best of a number of unrelated rows exceeds only by chance
+    #: (`chance_band.chance_level`), calibrated on the chunk scores of this message.
+    vector: Any = None
+    floor: Callable[[int], float | None] | None = None
+
+
 @governance_policy.request_policy_snapshot()
 def task_candidates(
     vault_root: Path, *, catalogue: Any, caller: Any, turn: str, focus: str,
     snapshot: Any, limit: int,
     index_token: tuple[int, int, int] | None = None, projections: dict | None = None,
     timings: Any = None, turn_terms: set[str] | None = None, covered: Collection[str] = frozenset(),
-    cited: Any = None,
+    cited: Any = None, message: MessageReading | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, str]], Mapping[str, Any]]:
     """Independent bounded recall over catalogue carriers, never anchor evidence.
 
@@ -1643,6 +1663,8 @@ def task_candidates(
     `cited`, a `recall_recording.Choice`, runs recall's cited-recording step after the fusion: a page that cites a
     recording which the dense reading ranks within the lead limit may join the leads to carry its passage. `covered`
     holds the refs and paths that the turn slice serves, whose pages carry no passage. The step fills `cited`.
+
+    `message`, when given, receives what the two readings learnt of the message itself (`MessageReading`).
     """
     from . import (
         bm25,
@@ -1777,6 +1799,11 @@ def task_candidates(
                 add(path, origin)
             continue
         kept_units: list = []
+        # The first of the two inputs that is given is the message.
+        learnt = message if message is not None and (not message.text or message.text == query) else None
+        counts = lexstore.QueryTermCounts() if learnt is not None else None
+        if learnt is not None:
+            learnt.text = query
         # A lead the route already found must still be projected, so the query may spend only what that leaves.
         with (
             find_types.timing_span(timings, "working_set.task_context_text"),
@@ -1787,7 +1814,7 @@ def task_candidates(
                 vault_root, query_text, depth + 1, freshness=fresh, recall_checkpoint=checkpoint,
                 allowed_paths=allowed, admitted_paths=allowed, allow_delta=False,
                 exclude_navigation=True, term_budget=working_set_runtime.material_term_budget(),
-                retained_query_units=kept_units,
+                retained_query_units=kept_units, query_term_counts=counts,
             )
         if result.readiness.status == lexstore.DEADLINE_STATUS:
             missing.append({"role": "task_context", "reason": "budget"})
@@ -1799,6 +1826,8 @@ def task_candidates(
         else:
             if origin == "turn" and turn_terms is not None:
                 turn_terms.update(stem for unit in kept_units for stem in unit.stems)
+            if learnt is not None:
+                learnt.terms = counts
             hits = result.value or []
             if len(hits) > depth:
                 missing.append({"role": "task_context", "reason": "lane_truncated"})
@@ -1816,7 +1845,10 @@ def task_candidates(
         with find_types.timing_span(timings, "working_set.task_context_vector"):
             vector_paths, vector_state = _resident_vector_paths(
                 vault_root, query, allowed, depth, reading=reading if cited is not None and dense is None else None,
+                message=learnt,
             )
+        if learnt is not None:
+            learnt.meaning = vector_state
         if dense is None:
             dense = origin, reading
         if vector_state == "lane_failed":
@@ -4335,6 +4367,7 @@ def _indexed_title(index: working_set_index.WorkingSetIndex | None, path: str) -
 
 def _resident_vector_paths(
     vault_root: Path, text: str, allowed: AbstractSet[str], limit: int, *, reading: dict[str, Any] | None = None,
+    message: MessageReading | None = None,
 ) -> tuple[list[str], str]:
     """`(paths, state)`: the `allowed` pages whose recall chunks clear the chance band for `text`, best first.
 
@@ -4350,7 +4383,8 @@ def _resident_vector_paths(
     `reading`, when given, receives what the scores show beyond `allowed` once the reading has scores, for recall's
     cited recording (`recall_recording.Reading`): the band's `threshold`, the best score of each cleared allowed page
     (`ranked`), each fresh page outside `allowed` whose best row clears the threshold (`outside`, with that row's
-    `ChunkRef`), and `best_of`, which reads the best score of given allowed pages.
+    `ChunkRef`), and `best_of`, which reads the best score of given allowed pages. `message`, when given, receives the
+    message's vector and the chance floor.
     """
     import numpy as np
 
@@ -4418,6 +4452,12 @@ def _resident_vector_paths(
             for position in np.flatnonzero(np.asarray(similarities, dtype=np.float64) >= threshold):
                 path = resident.metadata[int(rows[position])][0]
                 best[path] = max(float(similarities[position]), best.get(path, float("-inf")))
+        # Every row the reading scored calibrates chance, as search's lane population does: the catalogue rows alone
+        # leave out the recordings' own kind of row and can sit higher. Both takers have full source access (D11) and
+        # may read every row. The level is computed once, on first use.
+        floor = _lazy_chance_floor(scores, config)
+        if message is not None:
+            message.vector, message.floor = query / norm, floor
         if reading is not None:
             proof = ChunkProof(embedding_index, (resident.epoch, resident.generation, resident.instance), resident.space)
             reading.update(
@@ -4428,10 +4468,7 @@ def _resident_vector_paths(
                 # The matrix is sorted by path, so the scorer finds each page's rows by bisection, never by a walk.
                 best_of=lambda pages: PageScorer(resident, frozenset()).best_scores(query / norm, pages),
                 best_rows=lambda pages: PageScorer(resident, frozenset()).best_refs(query / norm, pages, proof),
-                # Every row the reading scored calibrates chance, as search's lane population does: the catalogue rows
-                # alone leave out the recordings' own kind of row and can sit higher. The step serves only a caller
-                # with full source access (D11), which may read every row. The level is computed once, on first use.
-                floor=_lazy_chance_floor(scores, config),
+                floor=floor,
             )
         # With no threshold, too few admitted rows calibrate one; with no cleared row, the lane lists nothing.
         return sorted(best, key=lambda page: (-best[page], page))[:limit], state
