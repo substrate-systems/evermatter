@@ -5928,10 +5928,14 @@ def _validate_held_reference(held: object) -> str | None:
 
 
 def _held_not_found() -> collections.CollectionError:
+    from . import capabilities
+
+    listed = ("inspect_memory lists it in records.inspect" if capabilities.has_doors()
+              else f"{capabilities.active_call_text('record_memory', {'action': 'inspect', 'collection': '<collection>'})} lists it")
     return collections.CollectionError(
         "HELD_NOT_FOUND", "held candidate does not exist",
         {"argument": "held",
-         "remediation": "Pass the full held id, as inspect_memory lists it in records.inspect under coverage.held_refs[].held_id."},
+         "remediation": f"Pass the full held id, as {listed} under coverage.held_refs[].held_id."},
     )
 
 

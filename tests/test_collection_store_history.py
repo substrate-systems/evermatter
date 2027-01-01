@@ -342,9 +342,52 @@ def test_history_page_partition_grows_only_at_its_tail_and_policy_repairs_old_pa
     assert KEY not in (store.root / history.main_path(manifest)).read_text()
 
 
-def _import_history(tmp_path, store, *, unknown=False, missing_key=None):
+def _status(store):
+    with preview_store(store.root, store.handle):
+        return record_history.read(store.root, CID, item_key=KEY, semantic_profile="records")["status"]
+
+
+def test_an_imported_collection_vouches_for_a_rows_history_only_after_a_change_in_the_store(tmp_path, store):
+    """Defect: a collection that was never changed through the product answered `complete` once it was imported."""
+    root, path = _items(tmp_path, values={"title": "First", "count": 3})
+    in_files = record_history.read(root, path, item_key=KEY, semantic_profile="records")
+    assert _import(tmp_path, store, root, path)["status"] == "baseline"
+    assert _status(store) == in_files["status"] == "unverified"
+    _correct(store, 4)
+    assert _status(store) == "complete"
+    assert store.inspect_collection(CID)["audit"]["status"] == "baseline"
+
+
+def test_a_withheld_change_does_not_show_in_the_history_status(tmp_path, store):
+    root, path = _items(tmp_path, values={"title": "First", "count": 3})
+    _import(tmp_path, store, root, path)
+    write_scope(root, paths=f"Records/**/{OTHER}.md")
+    write_rule(root, ceiling=0)
+    container, _ = store.current_guards(CID)
+    store.append_record(CID, item={"title": "Withheld"}, item_key=OTHER, expected_container_hash=container,
+                        why="capture")
+    assert _status(store) == "complete"
+    with request_scope(_external()):
+        assert _status(store) == "unverified"
+    _correct(store, 4)
+    with request_scope(_external()):
+        assert _status(store) == "complete"
+
+
+def _import(tmp_path, store, root, path, *, unknown=False):
     from evermatter.collection_store import legacy_import
 
+    with _capture(tmp_path, root, path) as (audit, captured):
+        if unknown:
+            # Unknown bounded provenance remains unknown even when exhaustive material verifies.
+            captured = replace(captured, legacy_inspection={"status": "history_incomplete", "gaps": []})
+        with store.connection:
+            store.connection.execute("BEGIN")
+            legacy_import.import_legacy_collection(store.connection, captured, audit=audit, context=CONTEXT)
+    return captured.legacy_inspection
+
+
+def _import_history(tmp_path, store, *, unknown=False, missing_key=None):
     root, path = _items(tmp_path, values={"title": "First", "count": 3})
     path.write_text(record_formats.render_manifest_audit_head(path.read_text(), f"{3:024x}", semantic_profile="records"))
     manifest = collections.load_manifest(root, path)
@@ -360,14 +403,7 @@ def _import_history(tmp_path, store, *, unknown=False, missing_key=None):
         before_item_hash="1" * 64, after_item_hash="2" * 64)
     kept.path.parent.mkdir(parents=True)
     kept.path.write_text(kept.content)
-    with _capture(tmp_path, root, path) as (audit, captured):
-        if unknown:
-            # Unknown bounded provenance remains unknown even when exhaustive material verifies.
-            captured = replace(captured, legacy_inspection={"status": "history_incomplete", "gaps": []})
-        with store.connection:
-            store.connection.execute("BEGIN")
-            legacy_import.import_legacy_collection(store.connection, captured, audit=audit, context=CONTEXT)
-    return captured.legacy_inspection
+    return _import(tmp_path, store, root, path, unknown=unknown)
 
 
 def test_imported_kept_content_and_missing_content_survive_a_native_correction(tmp_path, store):
@@ -410,7 +446,9 @@ def test_rebaseline_acknowledges_only_an_imported_positive_gap_and_survives_late
     receipt = store.rebaseline_collection(CID, **inspection["lifecycle_guards"],
         acknowledged_gap_codes=assessment["gaps"], why="acknowledge the imported mismatch")
     assert mutation_terminal.valid_collection_receipt(receipt)
+    assert _status(store) == "unverified"
     _correct(store, 4)
+    assert _status(store) == "unverified"  # An acknowledged gap stays a gap in what the chain can vouch for.
     path, root = store.handle.path, store.root
     store.handle.close()
     with connection.open_writer(path, lease_check=lambda: True) as handle:

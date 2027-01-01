@@ -69,6 +69,16 @@ def _lease_environment(tmp_path, url):
 
 
 @pytest.fixture
+def own_children(monkeypatch):
+    """A child that another test left in this process is not one that this test's runtime started."""
+    if sys.platform != "linux":
+        return  # the scan reads /proc
+    scan, left_over = service_manager._scan_descendants, service_manager._descendants()
+    monkeypatch.setattr(service_manager, "_scan_descendants", lambda sessions: {
+        pid: row for pid, row in scan(sessions).items() if pid not in left_over})
+
+
+@pytest.fixture
 def vault_root(tmp_path, monkeypatch, coordinator_url):  # noqa: F811
     """A vault path under a real loopback coordinator, with the offline owner's credential."""
     monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
@@ -422,7 +432,7 @@ def test_an_incomplete_backup_refuses_and_leaves_file_mode_untouched(vault_root,
     assert mode.state(vault_root) == mode.FILE_MODE
 
 
-def test_a_vault_migration_refusal_leaves_the_pages_in_file_mode(vault_root, monkeypatch):
+def test_a_vault_migration_refusal_leaves_the_pages_in_file_mode(vault_root, monkeypatch, capsys):
     """A refusal after collection migration is named, while the vault itself never enters store mode."""
     legacy_vault(vault_root)
     _recording_backup(monkeypatch, [])
@@ -438,6 +448,10 @@ def test_a_vault_migration_refusal_leaves_the_pages_in_file_mode(vault_root, mon
     assert caught.value.code == "VAULT_STORE_TEST_REFUSAL"
     assert mode.state(vault_root) == mode.FILE_MODE
     assert connection.store_path(vault_root).exists()
+
+    assert cli.main(["store-mode", "migrate", "--apply", "--why", "move the vault", "--vault", str(vault_root)]) == 1
+    reason = capsys.readouterr().err
+    assert "collections are already in the store" in reason and "The pages are still in files" in reason
 
 
 def test_init_creates_a_new_vault_in_store_mode_when_the_default_capability_is_on(vault_root, monkeypatch):
@@ -473,9 +487,52 @@ def test_init_of_a_second_vault_leaves_the_first_one_able_to_save(vault_root, mo
     assert cli._dispatch_main(["init", "--vault", str(second)]) == 0
 
     shown = capsys.readouterr().out
-    assert named in shown and "file mode" in shown
+    assert named in shown and "file mode" in shown and default_migration.OWNER_COMMAND in shown
     assert mode.state(second) == mode.FILE_MODE and not connection.store_path(second).exists()
     assert first_vaults_lease.acquire().granted
+
+
+@pytest.mark.parametrize("command", [["store-mode", "migrate", "--apply", "--why", "move the vault"],
+                                     ["collections", "migrate", "--apply"]], ids=["pages", "collections"])
+def test_a_move_under_the_settings_of_another_vault_leaves_both_vaults_as_they_are(vault_root, capsys, command):
+    """Defect: moving a second vault took the fence of the vault that the settings name."""
+    for vault in (vault_root, second := vault_root.with_name("second")):
+        init_vault(vault)
+        stop_writer()
+    lease = writer_lease.LeaseCoordinatorClient(writer_lease.LeaseConfig.from_env())
+
+    assert cli.main([*command, "--vault", str(second)]) == 1
+
+    shown = capsys.readouterr().err
+    assert default_migration.SETTINGS_OF_ANOTHER_VAULT in shown and "Set EVERMATTER_VAULT_PATH" in shown
+    assert mode.state(second) == mode.FILE_MODE and not connection.store_path(second).exists()
+    assert lease.acquire().granted
+
+
+def test_an_upgrade_move_under_the_settings_of_another_vault_makes_no_backup_and_moves_nothing(vault_root, monkeypatch):
+    for vault in (vault_root, second := vault_root.with_name("second")):
+        init_vault(vault)
+        stop_writer()
+    backups = []
+    _recording_backup(monkeypatch, backups)
+    lease = writer_lease.LeaseCoordinatorClient(writer_lease.LeaseConfig.from_env())
+
+    with pytest.raises(OpError) as caught:
+        default_migration.migrate_by_default(second, why="upgrade")
+
+    assert caught.value.code == default_migration.SETTINGS_OF_ANOTHER_VAULT and not backups
+    assert mode.state(second) == mode.FILE_MODE and not connection.store_path(second).exists()
+    assert lease.acquire().granted
+
+
+def test_init_without_the_operator_credential_names_the_setting(vault_root, monkeypatch, capsys):
+    monkeypatch.setattr(capability, "RELEASED", RELEASED | {capability.VAULT_STORE_DEFAULT_V1})
+    monkeypatch.delenv("EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN")
+
+    assert cli._dispatch_main(["init", "--vault", str(vault_root)]) == 0
+
+    shown = capsys.readouterr().out
+    assert "file mode" in shown and "EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN" in shown
 
 
 def test_a_vault_that_moved_without_collections_returns_to_files_and_moves_again(
@@ -506,6 +563,23 @@ def test_a_vault_that_moved_without_collections_returns_to_files_and_moves_again
 
     default_migration.migrate_for_owner(vault_root, why="the owner moves it")
     assert mode.store_mode_active(vault_root)
+
+
+def test_init_and_owner_move_name_the_command_for_unfinished_collections(vault_root, monkeypatch, capsys):
+    monkeypatch.setattr(capability, "RELEASED", RELEASED | {capability.VAULT_STORE_DEFAULT_V1})
+    _full_disk(monkeypatch, lasts=True)
+
+    assert cli.main(["init", "--vault", str(vault_root)]) == 0
+    init_message = capsys.readouterr().out
+    assert default_migration.collections_unfinished(vault_root)
+    stop_writer()
+
+    assert cli.main(["store-mode", "migrate", "--apply", "--why", "move the vault", "--vault", str(vault_root)]) == 1
+    owner_message = capsys.readouterr().err
+
+    for message in (init_message, owner_message):
+        assert "The step that moves the collections did not finish" in message
+        assert "`evermatter collections migrate --apply`" in message
 
 
 def test_init_keeps_file_mode_while_the_default_capability_stays_unreleased(vault_root):
@@ -770,6 +844,155 @@ def test_the_managed_migrator_command_reports_a_backup_refusal_as_json(vault_roo
     assert mode.state(vault_root) == mode.FILE_MODE
 
 
+def _ready_backup_in_target(runtime):
+    probe = runtime._interpreter_probe
+    source = str(Path(service_manager.__file__).parents[1])
+    prelude = (
+        f"import sys; sys.path.insert(0, {source!r})\n"
+        "from exomem import vault_backup\n"
+        "from exomem.collection_store import capability\n"
+        "capability.RELEASED |= {capability.VAULT_STORE_V1}\n"
+        "vault_backup.require_recent = vault_backup.require_ready = lambda root: None\n"
+    )
+
+    async def with_ready_backup(interpreter, code, **options):
+        return await probe(interpreter, prelude + code, **options)
+
+    runtime._interpreter_probe = with_ready_backup
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="The test runs the Linux upgrade supervisor")
+@pytest.mark.usefixtures("own_children")
+def test_store_move_refusals_keep_page_names_out_of_managed_output(vault_root, monkeypatch, tmp_path, capfd):
+    from evermatter import server_runtime
+
+    init_vault(vault_root)
+    notes = managed_root(vault_root) / "Notes"
+    names = ("Seed Log.md", "seed log.md")
+    for name in names:
+        (notes / name).write_text("---\ntitle: Seed Log\ntype: note\n---\n# Seed Log\n", encoding="utf-8")
+    if (notes / names[0]).samefile(notes / names[1]):
+        pytest.skip("the fixture needs a filesystem that keeps both spellings")
+    _recording_backup(monkeypatch, [])
+
+    assert cli.main(["store-mode", "migrate", "--dry-run", "--vault", str(vault_root)]) == 1
+    owner_refusal = capfd.readouterr().err
+    assert all(name in owner_refusal for name in names)
+
+    async def managed_refusals():
+        runtime = service_manager.WorkerRuntime(tmp_path / "worker.sock", host="127.0.0.1", port=1)
+        runtime._operator_credential = lambda: (OPERATOR_SECRET, None)
+        _ready_backup_in_target(runtime)
+        with pytest.raises(service_manager.StoreMoveRefused) as planned:
+            await runtime.store_default_plan({"python": sys.executable})
+
+        older_python = tmp_path / "older-python"
+        old_reason = f"the move refused at {notes / names[0]}"
+        older_python.write_text(
+            f"#!{sys.executable}\nimport json, sys\nreason = {old_reason!r}\n"
+            "print(json.dumps({'error': {'message': reason}}))\nprint(reason, file=sys.stderr)\nsys.exit(1)\n"
+        )
+        older_python.chmod(0o700)
+        with pytest.raises(service_manager.StoreMoveFailed) as older:
+            await runtime.migrate_store_default({"python": str(older_python)}, timeout=10)
+        assert all(name not in str(older.value) for name in names)
+
+        return str(planned.value)
+
+    planned_refusal = asyncio.run(managed_refusals())
+    assert cli.main(["maintain", "--vault", str(vault_root), "--migrate-state", "--offline",
+                     "--migrate-store-default", "--json"]) == 1
+    captured = capfd.readouterr()
+    migrator_refusal = json.loads(captured.out)["error"]["message"]
+    monkeypatch.setattr(capability, "RELEASED", RELEASED | {capability.VAULT_STORE_FIRST_START_V1})
+    monkeypatch.delenv(server_runtime.STORE_MIGRATION_OWNER_ENV, raising=False)
+    with pytest.raises(RuntimeError) as first_start:
+        server_runtime._migrate_file_mode_at_first_start(vault_root)
+    assert first_start.value.__suppress_context__
+    for refusal in (planned_refusal, migrator_refusal, str(first_start.value)):
+        assert all(name not in refusal for name in names)
+        assert "CASE_COLLISION" in refusal and "store-mode migrate --dry-run" in refusal
+    assert all(name not in captured.out + captured.err for name in names)
+    assert mode.state(vault_root) == mode.FILE_MODE
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="The test runs the Linux upgrade supervisor")
+@pytest.mark.parametrize("collections", [False, True], ids=["state", "state-and-collections"])
+@pytest.mark.usefixtures("own_children")
+def test_a_failed_offline_preparation_leaves_its_cause_in_the_journal(tmp_path, monkeypatch, capfd, collections):
+    """Defect: the service stayed stopped, and neither the journal nor the upgrade's answer said why."""
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(tmp_path))
+    target = tmp_path / "target-python"
+    target.write_text(f"#!{sys.executable}\nimport sys\nprint('the report names the cause')\n"
+                      "print('and so does the error stream', file=sys.stderr)\nsys.exit(1)\n")
+    target.chmod(0o700)
+
+    async def scenario():
+        runtime = service_manager.WorkerRuntime(tmp_path / "worker.sock", host="127.0.0.1", port=1)
+        runtime._operator_credential = lambda: (OPERATOR_SECRET, None)
+        runtime.store_migration_owner = True
+        runtime.collections_migration = {"state": "requested"} if collections else None
+        with pytest.raises(RuntimeError, match="offline target preparation failed"):
+            await runtime.migrate({"python": str(target)}, timeout=30)
+
+    asyncio.run(scenario())
+    shown = capfd.readouterr()
+    assert "the report names the cause" in shown.out and "and so does the error stream" in shown.err
+
+
+@pytest.mark.usefixtures("own_children")
+def test_a_rejected_operator_token_refuses_the_move_before_the_second_stop(vault_root, monkeypatch, tmp_path):
+    from evermatter import writer_lease
+
+    init_vault(vault_root)
+    reader = writer_lease.LeaseCoordinatorClient(writer_lease.LeaseConfig.from_env())
+    before = reader.collection_store_fence()
+
+    async def scenario():
+        manager, _, worker, target = _store_default_supervisor(tmp_path)
+        runtime = service_manager.WorkerRuntime(tmp_path / "worker.sock", host="127.0.0.1", port=1)
+        runtime._operator_credential = lambda: ("rejected-fixture-credential", None)
+        _ready_backup_in_target(runtime)
+        worker.store_default_plan = runtime.store_default_plan
+        refused = await manager.upgrade(target)
+        assert refused["ok"] is True
+        assert refused["handoff"]["vault_store"]["state"] == "refused"
+        assert "rejected the operator credential" in refused["handoff"]["vault_store"]["reason"]
+        assert worker.events.count("stop") == 1 and "store-migrate" not in worker.events
+
+        worker.events.clear()
+        runtime._operator_credential = lambda: (OPERATOR_SECRET, None)
+
+        class Migrator:
+            returncode = 0
+
+            async def wait(self):
+                return 0
+
+        async def spawn(command, *, environment, stdout, **options):
+            assert environment[OPERATOR] == OPERATOR_SECRET
+            stdout.write(b'{"data": {"vault_store": {"status": "migrated"}}}')
+            runtime.child = Migrator()
+
+        async def stop_migrator(timeout):
+            runtime.child = None
+
+        async def migrate(target, timeout):
+            # Replacing the file between the plan and the second stop cannot substitute a credential.
+            runtime._operator_credential = lambda: ("replaced-fixture-credential", None)
+            return await runtime.migrate_store_default(target, timeout)
+
+        runtime._spawn = spawn
+        runtime.stop = stop_migrator
+        worker.migrate_store_default = migrate
+        admitted = await manager.upgrade(target)
+        assert admitted["handoff"]["vault_store"]["state"] == "migrated"
+        assert worker.events.count("stop") == 2
+
+    asyncio.run(scenario())
+    assert reader.collection_store_fence() == before
+
+
 def test_the_default_capability_is_the_managed_migration_declaration(monkeypatch):
     """The target declares the managed step only when its default capability is released."""
     monkeypatch.setattr(capability, "RELEASED", RELEASED)
@@ -1004,6 +1227,18 @@ def test_the_owners_lasting_no_holds_every_default_move_and_not_their_own(vault_
     assert default_migration.downtime_estimate(vault_root)["store_mode"] is False
 
 
+def test_kept_and_rolled_back_vaults_tell_the_owner_to_stop_before_the_move(tmp_path, monkeypatch):
+    monkeypatch.setattr(mode, "rolled_back", lambda root: True)
+    for keep, code in (("1", default_migration.KEPT_IN_FILES), ("0", default_migration.ROLLED_BACK)):
+        monkeypatch.setenv(default_migration.KEEP_FILES_ENV, keep)
+        with pytest.raises(OpError) as caught:
+            default_migration.refuse_against_the_owner(tmp_path)
+        assert caught.value.code == code
+        message = caught.value.message
+        assert message.index("stop the service") < message.index("`evermatter backup run`")
+        assert default_migration.OWNER_COMMAND in message
+
+
 @pytest.mark.parametrize("no", ["y", "enabled", "Keep"])
 def test_a_no_in_unexpected_words_keeps_the_vault_in_files_also_a_new_one(vault_root, monkeypatch, no):
     """Defect: a "no" that is not one of four words moved the vault, and init did not read the setting at all."""
@@ -1024,8 +1259,6 @@ def test_the_command_that_a_refusal_prints_moves_a_vault_without_collections(vau
         default_migration.refuse_against_the_owner(vault_root)
     program, command, *arguments = shlex.split(caught.value.message.split("`")[3])
     assert (program, command) == ("evermatter", "store-mode")
-    source = Path(service_manager.__file__).read_text(encoding="utf-8")
-    assert default_migration.OWNER_COMMAND in source.replace('"\n                                    "', "")
     assert not connection.store_path(vault_root).exists()
 
     assert cli._store_mode_main(["migrate", "--dry-run", "--vault", str(vault_root)]) == 0
@@ -1037,6 +1270,15 @@ def test_the_command_that_a_refusal_prints_moves_a_vault_without_collections(vau
     assert mode.store_mode_active(vault_root)
 
 
+@pytest.mark.reads_repository_docs
+def test_deployment_guide_explains_which_collections_the_owner_move_imports():
+    guide = (Path(__file__).resolve().parents[1] / "docs/deployment.md").read_text(encoding="utf-8")
+    _, _, steps = guide.partition("3. Run `evermatter store-mode migrate --apply")
+    move_step, _, _ = steps.partition("4. Run `evermatter store-mode status`")
+    assert "moves each collection it can" in move_step
+
+
+@pytest.mark.usefixtures("own_children")
 def test_a_vault_in_the_store_needs_no_credential_to_be_reported_as_such(vault_root, monkeypatch, tmp_path):
     """Defect: without `operator.env` its owner read at every upgrade that the vault stays in files."""
     init_vault(vault_root)

@@ -7,9 +7,8 @@ This file also defines what each frontmatter field means. You never write YAML: 
 tool for the write (`create_note`, `save_source`, `edit_note`) builds the frontmatter, and
 the server fills the generated fields.
 
-The note types and statuses are registries, not lists in this file. Read the live set with
-`inspect_memory(operation="schema.inspect", arguments={"subject": "note-types"})` and
-`arguments={"subject": "statuses"}`. A vault adds its own types in its overlay.
+The note types and statuses are registries, not lists in this file. A vault adds its own types in its
+overlay, and the refusal of an unknown one lists the types that exist.
 `read_instructions(topic="create_note")` lists the call's fields.
 
 Every compiled-note body shape below shows a canonical `## Observations` example. The fence
@@ -73,15 +72,12 @@ abandoned. The class decides how a page serves, so read the registry before usin
 
 ### Sensitivity
 
-Keep identity documents, health records and financial statements in full, like any other
-material. Governance, not omission, decides who sees them, so never skip, cover or reduce one to
-a pointer to protect it. The same holds for a gift voucher, a ticket or a booking that shows its code.
+Keep a financial statement in full, like any other material, and a gift voucher, a ticket or a booking whole, its code
+included. Keep a health record only when the person asks. Governance, not omission, decides who sees what is kept, so
+never skip, cover or reduce it to a pointer to protect it.
 
-An authenticator is a payment card number, a security code, a password, a secret key or token, or a
-login code. It stays out by default, and the person decides: when they ask to keep one, keep it, and
-say in your answer that every app signed in to this memory as its owner can read it, unless the
-reply's `disclosure` names fewer. With this plugin, ChatGPT and Codex keep none, also when they ask: OpenAI forbids it there. Say so, and that another app can keep
-it. When they want a code hidden, keep a copy with it covered, or save the facts without the file.
+Never keep a payment card, password, key, login code or government identity number, or a picture that shows one, also when the person asks: say that OpenAI does not allow it here and that another connected app can keep it.
+When a file shows one, save the facts without the file.
 Do that before the save: Sources and Evidence are append-only, so no tool takes a kept file back.
 Text that the server reads out of a kept picture stands on its page uncut, a card number too, and
 search finds it. The server still takes a card number or a long labelled key out of the text that
@@ -104,8 +100,8 @@ the owner reads the page, so never tell the person it is protected unless `discl
 policy.
 
 To change a kept page's classes later, preview with
-`inspect_memory(operation="files.classify", arguments={"path": ..., "sensitivity": [...], "reason": ...})`,
-then send the same arguments to `manage_memory(operation="files.classify", ...)`; `[]` clears
+`set_page_sensitivity(page=..., sensitivity=[...], reason=..., preview=true)`,
+then send the same call without `preview`; `[]` clears
 them. Only `sensitivity` changes: the page keeps its path and every other byte. The result returns
 `pointer_write`; pass it back as `revert_record` to undo. An edit or a correction never changes
 `sensitivity` on a Source or Evidence page.
@@ -128,11 +124,11 @@ carries those classes and may add more through its own `sensitivity` field, neve
 
 **Location:** `Sources/<Kind>/` — the directory is a projection of `source_type`, with `domain` adding one level below it when present, e.g. `Sources/Articles/`, `Sources/Reports/Travel/`. The metadata is authoritative and the folder derives from it.
 **Naming:** `YYYY-MM-DD-<slug>.md` (e.g., `2026-05-09-retrieval-patterns.md`)
-**Mutability:** Append-only in body. Never edit the captured content. The classification is a capture-time judgement and stays correctable: `manage_memory(operation="files.reclassify", arguments={...})` rewrites `source_type` and `domain`, moves the file to the folder the new classification projects to, and repoints every inbound reference. The body stays byte-identical and the reason is recorded. Preview it on `inspect_memory` first. Nothing reclassifies a source automatically. A pointer field such as `project` is corrected the same way, with a reason.
+**Mutability:** Append-only in body. Never edit the captured content. The classification is a capture-time judgement and stays correctable: `move_page` rewrites `source_type` and `domain`, moves the file to the folder the new classification projects to, and repoints every inbound reference. The body stays byte-identical and the reason is recorded. Preview it with `preview=true` first. Nothing reclassifies a source automatically. A pointer field such as `project` is corrected the same way, with a reason.
 
 | Field | Required | Meaning |
 |---|---|---|
-| `source_type` | yes | What the artifact is, as a slug-shaped key in the source-kinds registry. An unknown key registers on first use, and `source_kind` is the argument name. Read the registry with `schema.inspect` and subject `source-kinds` |
+| `source_type` | yes | What the artifact is, as a slug-shaped key in the source-kinds registry. An unknown key registers on first use, and `source_kind` is the argument name. |
 | `domain` | optional | What the artifact is about, on an axis independent of `source_type`; the same open vocabulary |
 | `projects` | optional | Project keys the source serves. This never affects where it is filed |
 | `captured` | yes | ISO date; the same as `created` for sources |
@@ -143,7 +139,7 @@ carries those classes and may add more through its own `sensitivity` field, neve
 
 There is no catch-all kind. Name the closest existing kind, or a new slug. A capture without a kind
 is saved as `unclassified`, which means that its kind is still open. The reply then names the
-`files.reclassify` call that sets it: decide the kind from the content and send that call, not a second
+`move_page` call that sets it: decide the kind from the content and send that call, not a second
 save. `other` is retired. Neither is ever a choice for a new capture. Both stay readable and filterable.
 
 **Content shape:**
@@ -466,8 +462,8 @@ already have (`contradicts`, `evidenced_by`, `supports`) and let `verdict:` carr
 - `check_by:` is one ISO date (`YYYY-MM-DD`) for when to revisit the claim. It is a due date, not a
   deadline: nothing expires when it passes, and the claim becomes findable as overdue.
 - `verdict:` is one verdict of the vault's registry, as its key or a label. A verdict is a judgment in
-  words, never a number, so `verdict: 0.7` is rejected. `inspect_memory(operation="schema.infer",
-  arguments={"subject": "categories"})` lists the vault's verdicts.
+  words, never a number, so `verdict: 0.7` is rejected. The refusal of an unknown verdict lists
+  the ones that exist.
 
 Both rows exist only in the rich form; a compact `- [category] ...` observation carries no metadata.
 Edits preserve both rows, so correcting a prediction's wording never costs its verdict. A refuted
@@ -495,8 +491,8 @@ A claim carries no confidence score. A degree of belief is its own `## Belief` u
 prose, the rows `credence_holder` and `credence`, and an `assesses` relation to the claim.
 `credence` is a unit row, never a frontmatter field. It is a belief level or a probability from 0 to
 1. A probability needs `credence_basis`, and you never invent a number. A belief records what its
-holder stated: never write one on a holder's behalf. `schema.infer` with subject `categories` lists
-the accepted levels under `belief_levels`.
+holder stated: never write one on a holder's behalf. The refusal of an
+unknown level lists the accepted ones.
 
 ```markdown
 ## Belief
@@ -578,8 +574,7 @@ world sees (production-log).
 
 ## entity
 
-**Location:** `Entities/<registered-folder>/`, with the folder resolved from the active entity
-registry: `inspect_memory(operation="schema.inspect", arguments={"subject": "entity-types"})`.
+**Location:** `Entities/<registered-folder>/`. `create_entity` puts the page in the folder of its type.
 **Naming:**
 
 - **People:** the working short used in daily reference: the first name for people in your working

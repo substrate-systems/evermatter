@@ -1045,6 +1045,14 @@ def write_refusal(basis: Basis, value: object, definition: NoteType | None) -> s
     entity_type, dated = _entity_type(basis, value) if definition is None and category is None else (None, True)
     if entity_type or (definition is not None and entity_role(definition)):
         # The type list alone sent an agent to `profile`, the owner's own page, for a fact about another person.
+        if not capabilities.has_doors():
+            find = capabilities.active_tool("connect_memory", {"operation": "resolve-entity"})
+            create = capabilities.active_tool("connect_memory", {"operation": "create-entity"})
+            return (
+                f"{field} {value!r} is an entity page, which create_note does not write. Find the entity with {find}; add "
+                f"the fact to it with {capabilities.active_tools_text('observe_memory')}, or create it with {create} when no "
+                f"entity matches.{_life_date_rule(basis) if dated else ''}"
+            )
         return (
             f"{field} {value!r} is an entity page, which create_note does not write. Find the entity with "
             "inspect_memory operation=\"connections.resolve_entity\"; add the fact to it with "

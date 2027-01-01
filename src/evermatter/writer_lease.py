@@ -3370,16 +3370,20 @@ class LeaseCoordinatorClient:
         except ValueError as exc:
             raise _coordinator_unavailable_error(exc) from None
 
-    def probe_collection_store_fence_retire(self) -> None:
-        """Prove that the coordinator serves the fence retire and accepts this operator credential.
+    def probe_collection_store_fence_move(self) -> None:
+        """Check operator authentication on the migration's fence route without moving the fence."""
+        self._probe_collection_store_operator("PUT", "")
 
-        The probe sends no field: the coordinator checks the operator credential, then
-        answers 400 before it reads any fence, so the probe changes nothing. Only that
-        400 proves both; any other answer refuses.
-        """
-        contract_route = "/v1/vaults/<id>/collection-store-fence/retire"
+    def probe_collection_store_fence_retire(self) -> None:
+        """Check operator authentication on the export's fence route without retiring the fence."""
+        self._probe_collection_store_operator("POST", "/retire")
+
+    def _probe_collection_store_operator(self, method: str, suffix: str) -> None:
+        # The coordinator authenticates before validating the empty body. The missing fields
+        # make it return 400 before either handler reads or writes a fence.
+        contract_route = f"/v1/vaults/<id>/collection-store-fence{suffix}"
         vault = urllib.parse.quote(str(self.config.vault_id), safe="")
-        request = self._json_request("POST", f"/v1/vaults/{vault}/collection-store-fence/retire", {})
+        request = self._json_request(method, f"/v1/vaults/{vault}/collection-store-fence{suffix}", {})
         try:
             with self._open_request(request):
                 pass
@@ -3398,7 +3402,7 @@ class LeaseCoordinatorClient:
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise _coordinator_unavailable_error(exc) from None
         raise _coordinator_unavailable_error(
-            ValueError("the coordinator accepted a fence retire that names no fence")
+            ValueError("the coordinator accepted a fence request missing required fields")
         )
 
     def schema_admission(self, schema_version: int) -> SchemaAdmission:

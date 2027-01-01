@@ -27,8 +27,9 @@ def arguments(error: BaseException, tool: str | None = None) -> frozenset[str]:
 
     `tool` is the typed tool that received the call: its own validation names the fields as the tool spells them.
     """
-    from .public_tools import TOOLS
+    from .public_surface import typed_tool
 
+    typed = typed_tool(tool)
     names: set[str] = set()
     for each in _chain(error):
         names.update(_texts(getattr(each, "missing", None)))
@@ -46,7 +47,7 @@ def arguments(error: BaseException, tool: str | None = None) -> frozenset[str]:
         # Some writers raise a plain error whose text begins with its code, and the reply reads the code there too.
         names |= of_code(getattr(each, "code", None) or cli_ops.leaf_contract_code(each))
         spelled = _texts(getattr(each, "refused_fields", None))
-        names |= {*spelled, *_leaf_names(TOOLS.get(tool or ""), spelled)}
+        names |= {*spelled, *_leaf_names(typed, spelled)}
     return frozenset(names)
 
 
