@@ -168,6 +168,11 @@ class Pack:
 
 def read_zip(data: bytes) -> Pack:
     """Read a pack from the bytes of a zip, under the shared archive checks and the pack bounds."""
+    return parse(files_of_zip(data))
+
+
+def files_of_zip(data: bytes) -> dict[str, bytes]:
+    """The files of a pack's zip by their names, under the same checks and bounds, whatever they hold."""
     if len(data) > MAX_ZIP_BYTES:
         raise PackError("PACK_TOO_LARGE", f"the zip is larger than {MAX_ZIP_BYTES:,} bytes.",
                         f"Remove files from the pack so its content stays within {_TOTAL_MIB}.")
@@ -182,12 +187,11 @@ def read_zip(data: bytes) -> Pack:
                     raise _too_large(entry.path)
                 if total > MAX_TOTAL_BYTES:
                     raise PackError("PACK_TOO_LARGE", f"the pack holds more than {_TOTAL_MIB}.", "Remove files from the pack.")
-            files = {entry.path: b"".join(archive_members.member_chunks(archive, entry)) for entry in entries}
+            return {entry.path: b"".join(archive_members.member_chunks(archive, entry)) for entry in entries}
     except archive_members.ArchiveError as error:
         raise PackError("PACK_SOURCE_INVALID", f"the zip is refused: {error.reason}.",
                         "Rebuild the zip from the pack folder with ordinary zip tools, with no links and no absolute paths.",
                         member=getattr(error, "member", None)) from error
-    return parse(files)
 
 
 def read_folder(folder: Path) -> Pack:

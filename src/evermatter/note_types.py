@@ -56,6 +56,8 @@ SOURCES_VALUES = frozenset({"required", "optional"})
 PARTITIONS = frozenset({"project", "domain", "medium", "none"})
 # nosemgrep: ep-word-set -- The typed writer implements these stem kinds; a pack entry picks one.
 STEMS = frozenset({"slug", "dated", "started"})
+#: The type that a new note gets when the request names none.
+DEFAULT_TYPE = "insight"
 #: The parent folder that a compiled area sits in under the `nested` layout.
 NOTES_FOLDER = "Notes"
 #: The `nested` layout's generated hub page, below the managed root.
