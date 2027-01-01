@@ -74,10 +74,10 @@ _LIKELY_TESTS = {"shard": 0, "splits": 1, "selection": "likely tests"}
 _DOCS_TREES = ("docs", "openspec")
 # A change here can alter the native read engine, the frame it reads by, the files it shares with the worker, what it is
 # scored against, the door that serves its replies, the route of its saves with the history, tokens and times that Python
-# stores and verifies for a collection, which it writes too, the modules that decide what a read may show, or this list
-# itself, so it builds the engine. The workflow and the modules that only supply a value of the frame are left out: they
-# change in too many pull requests for a Rust build in each. Full on main and before a release builds the engine after any
-# change.
+# stores and verifies for a collection, which it writes too, the modules that decide what a read may show, the words of
+# the calls that a save returns, or this list itself, so it builds the engine. The workflow and the modules that only
+# supply a value of the frame are left out: they change in too many pull requests for a Rust build in each. Full on main
+# and before a release builds the engine after any change.
 # `test_a_change_to_what_the_engine_embeds_or_its_frame_is_built_from_builds_the_engine` and
 # `test_a_change_to_an_access_rule_that_the_engines_tests_use_builds_the_engine` name a path that is missing. The modules
 # whose rules the engine repeats for a save are not in the list: `builds_the_engine` finds them.
@@ -99,6 +99,8 @@ NATIVE_PATHS = (
     "src/evermatter/session_emission.py", "src/evermatter/approvals_frame.py", "src/evermatter/procedure_approval.py", "src/evermatter/review_state.py",
     "src/evermatter/vocabulary/packs/core/note-types.yaml", "src/evermatter/vocabulary/packs/core/recall-grammar.json",
     "tests/fixtures/row_name_spellings.json", "tests/fixtures/row_names.json",
+    # Words each call that a save returns as a next step, which the engine returns too.
+    "src/evermatter/operation_entries.py",
     # The two readers of links in a preview, and the cases that both must read alike.
     "src/evermatter/preview_links.py", "tests/fixtures/preview_links.json",
 )

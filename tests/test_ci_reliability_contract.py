@@ -1086,6 +1086,14 @@ def test_a_change_to_a_rule_that_the_engine_repeats_for_a_save_builds_the_engine
     assert not scope.builds_the_engine(["src/evermatter/context_views.py", "src/evermatter/edit.md", "tests/test_edit.py"], ROOT)
 
 
+def test_a_change_to_the_words_of_a_saves_next_step_builds_the_engine() -> None:
+    """Catches a new spelling of the call that a save names next, which the engine's reply then gives in the old words."""
+    scope = _load_change_scope()
+    spellers = ("capabilities", "note", "operation_entries", "public_surface", "public_tools")
+    assert [name for name in spellers if not (ROOT / f"src/evermatter/{name}.py").is_file()] == []
+    assert [name for name in spellers if not scope.builds_the_engine([f"src/evermatter/{name}.py"], ROOT)] == []
+
+
 def _imported_modules(path: Path) -> set[str]:
     """Each module of the package that the file at ``path`` imports anywhere, by its place in the repository."""
     found = set()
