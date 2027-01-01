@@ -229,8 +229,9 @@ says, administrator access to the server that runs your cell can reach your data
   the cluster administrator included.
 - The role and the policy act only on requests to the cluster API.
 
-**Operator's statement.** Operators and their agents do everyday work with the routine reader's token. The
-operator revokes that token when it deletes the token's Secret. The role above limits what the token can do.
+**Operator's statement.** The role above limits what the routine reader's token can do. It does not limit a
+cluster administrator, and nothing in the chart makes an operator use the routine reader. This page therefore
+does not claim that everyday work goes through it.
 
 **Check.** Read the role, the binding and the admission policy.
 
