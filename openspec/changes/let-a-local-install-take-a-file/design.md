@@ -30,7 +30,7 @@ An earlier draft bound the ticket to a random value of the running process. Reje
 
 ### D2. The local HTTP server names its own address
 
-Such a server has no base URL by definition. The endpoint is `http://127.0.0.1:<port>/upload`, or `http://[::1]:<port>/upload` when it is bound there, from the address that it listens on. `upload_endpoint` accepts literal loopback HTTP already. 
+Such a server has no base URL by definition. The endpoint is `http://127.0.0.1:<port>/upload`, or `http://[::1]:<port>/upload` when it is bound there, from the address that it listens on. `upload_endpoint` accepts literal loopback HTTP already.
 When the store stays busy, the file is held for one hour and the reply gives its handle. The assistant calls the save again with that handle, also after a restart. The server does not retry by itself: that needs the owner, and the holder of the service key is not the owner.
 
 ### D2a. Neither server takes a file in parts
