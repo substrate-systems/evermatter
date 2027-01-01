@@ -23,6 +23,7 @@ from . import (
     kbdir,
     planning,
     read_engine_client,
+    relation_review,
     save_state_create,
     save_state_fields,
     save_state_links,
@@ -110,14 +111,23 @@ def standing(vault_root: Path, files: Iterable[str]) -> dict[str, tuple[int, int
         return None
 
 
+def _reviews() -> str:
+    """The folder of the relation reviews. It lies beside the registries and holds none, and each review of a page adds a
+    folder there, so a look that entered it would take longer with each one."""
+    return kbdir.managed_join("/".join(relation_review.REVIEW_FOLDER))
+
+
 def registry_files(listing: artifact_census.VaultListing) -> list[str]:
-    return [name for name in listing.files_under(kbdir.managed_join("_Schema")) if name.endswith(".yaml")]
+    others = f"{_reviews()}/"
+    return [name for name in listing.files_under(kbdir.managed_join("_Schema"))
+            if name.endswith(".yaml") and not name.startswith(others)]
 
 
 def registry_folders(listing: artifact_census.VaultListing) -> list[str]:
     """The folders in which a new registry shows by their stamps. The first one counts also before it is there."""
-    top = kbdir.managed_join("_Schema")
-    return [top, *(name for name in listing.listings if name.startswith(f"{top}/"))]
+    top, reviews = kbdir.managed_join("_Schema"), _reviews()
+    return [top, *(name for name in listing.listings
+                   if name.startswith(f"{top}/") and name != reviews and not name.startswith(f"{reviews}/"))]
 
 
 def watch(vault_root: Path, call: Mapping[str, Any] | None = None) -> save_watch.Watch:
@@ -138,7 +148,8 @@ def watch(vault_root: Path, call: Mapping[str, Any] | None = None) -> save_watch
     first: list[artifact_census.VaultListing] = []
 
     def look() -> dict[str, tuple[int, int, int]]:
-        listing = artifact_census.vault_listing(vault_root, kbdir.managed_join("_Schema") if is_short else None)
+        listing = artifact_census.vault_listing(vault_root, kbdir.managed_join("_Schema"), without=(_reviews(),)) \
+            if is_short else artifact_census.vault_listing(vault_root)
         first[:] = first or [listing]
         found = registry_files(listing)
         if not is_short:

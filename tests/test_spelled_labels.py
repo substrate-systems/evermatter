@@ -20,8 +20,10 @@ from test_download_files_is_a_read import _server
 from test_records_receipt_names_the_row import served as served  # noqa: F401
 
 from evermatter import (
+    add,
     adoption_run,
     document_forms,
+    note,
     observe_memory,
     project_keys,
     relation_registry,
@@ -29,6 +31,7 @@ from evermatter import (
     semantic_language_registry,
     semantic_units,
     sensitivity_classes,
+    set_frontmatter_field,
     source_taxonomy,
     word_match,
     write_intake,
@@ -373,6 +376,55 @@ def test_a_project_near_another_one_stays_its_own_project(vault) -> None:
     with word_match.notes() as said:
         assert project_keys.meant_keys(vault, ["williams", "William"]) == ["williams", "william"]
     assert "the new williams, close to the known william" in said[0] and len(said) == 1
+
+
+def _rule(vault, selector: str) -> None:
+    scopes = vault / KB / "_Governance/scopes"
+    scopes.mkdir(parents=True, exist_ok=True)
+    (scopes / "harbour.yaml").write_text(
+        f"governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\n{selector}\n", encoding="utf-8")
+
+
+def _closed_folder(vault, folder: str) -> None:
+    (vault / KB / "_access.yaml").write_text(f"excluded:\n  - {folder}\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("selector", [
+    "projects: [harbour]", "exclude: {projects: [harbour]}\npaths: ['**']", "paths: ['Notes/Research/Harbour/**']", None])
+def test_a_slip_of_a_project_under_an_access_rule_is_refused_by_every_save(vault, owner_scope, selector) -> None:
+    """Defect: `harbor` beside `harbour` became a project of its own, so the rule on `harbour` did not hold for the page."""
+    project_keys.register_project_key(vault, "harbour")
+    known = note.note(vault, content="# The tide\n\n- [fact] It came in.", title="The tide", note_type="insight", project="harbour")
+    _closed_folder(vault, "Notes/Research/Harbour") if selector is None else _rule(vault, selector)
+    before = (vault / known.path).read_bytes()
+
+    with pytest.raises(note.NoteError, match="'harbour'") as refused:
+        note.note(vault, content="# The ebb\n\n- [fact] It went out.", title="The ebb", note_type="insight", project="harbor")
+    assert refused.value.code == "PROJECT_KEY_TYPO"
+    with pytest.raises(add.AddError) as source:
+        add.plan_projects(vault, ["harbor"])
+    with pytest.raises(set_frontmatter_field.SetFrontmatterError) as edit:
+        set_frontmatter_field.set_frontmatter_field(vault, path=known.path, field="project", value="harbor", why="a slip")
+    assert edit.value.code == "PROJECT_KEY_TYPO" and "'harbour'" in edit.value.reason and "'harbour'" in source.value.reason
+    assert (vault / known.path).read_bytes() == before
+    assert "harbor" not in project_keys.load_project_registry(vault).project_to_folder
+
+
+def test_a_rule_that_judges_both_projects_alike_stops_no_new_project(vault) -> None:
+    project_keys.register_project_key(vault, "harbour")
+    _rule(vault, "projects: [quay]\npaths: ['Notes/**']")
+    _closed_folder(vault, "Notes/Private")
+    assert project_keys.meant_keys(vault, ["harbor"]) == ["harbor"]
+
+
+def test_a_slip_of_a_source_kind_under_a_folder_rule_is_refused(vault) -> None:
+    taxonomy = source_taxonomy.load_taxonomy(vault)
+    assert taxonomy.resolve_kind_for_write("recipe", vault).key == "recipe"
+    known = taxonomy.resolve_kind("receipt")
+    _closed_folder(vault, f"Sources/{known.path_label}")
+    with pytest.raises(source_taxonomy.KindTypoError, match=repr(known.key)):
+        taxonomy.resolve_kind_for_write("recipe", vault)
+    assert taxonomy.resolve_kind_for_write("receipt", vault).key == known.key
 
 
 def test_a_verdict_that_nobody_gave_leaves_a_new_line_open(vault, monkeypatch) -> None:

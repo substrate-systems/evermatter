@@ -901,8 +901,8 @@ def test_the_status_says_what_the_serving_process_counted(
                           (("memory_settings", {"operation": "notice", "by": "python", "reason": "differs"}), 1),
                           (("a_later_command", {"operation": "a_later_command", "by": "core"}), 9)):
         metrics.inc_counter(save_route.SAVES_METRIC, {"command": labels[0], **labels[1]}, saves)
-    for found, files in (("equal", 2), ("different", 1)):
-        metrics.inc_counter(save_route.READ_BACK_METRIC, {"command": "memory_settings", "operation": "notice", "found": found}, files)
+    for operation, found, files in (("notice", "equal", 2), ("notice", "different", 1), ("timezone", "equal", 5)):
+        metrics.inc_counter(save_route.READ_BACK_METRIC, {"command": "memory_settings", "operation": operation, "found": found}, files)
     for took in (8, 30, 40):
         metrics.observe_duration_ms(save_route.TURN_METRIC, took, {"command": "save_episode"})
     metrics.observe_duration_ms(save_route.HANDED_BACK_METRIC, 12, {"command": "save_episode"})
@@ -915,7 +915,7 @@ def test_the_status_says_what_the_serving_process_counted(
         **dict.fromkeys(PORTED, unused),
         "configure_memory": {**unused, "read_back": {}},
         "memory_settings": {**unused, "core": 2, "python": {"differs": 1}, "operations": {"notice": {"core": 2, "python": {"differs": 1}}},
-                            "read_back": {"equal": 2, "different": 1}},
+                            "read_back": {"notice": {"equal": 2, "different": 1}, "timezone": {"equal": 5}}},
         "edit_note": {**unused, "core": 6, "python": {"no_lease": 1}, "operations": {
             "edit_note set_tags": {"core": 2, "python": {}}, "edit_note replace_text": {"core": 4, "python": {"no_lease": 1}}}},
         "save_episode": {**on, "core": 3, "python": {"no_lease": 1}, "operations": {"save_episode": {"core": 3, "python": {"no_lease": 1}}},
@@ -926,7 +926,7 @@ def test_the_status_says_what_the_serving_process_counted(
     edits = ("edit_note: off, 6 saves by the core, 1 by Python (no_lease 1); edit_note replace_text 4 by the core, 1 by Python; "
              "edit_note set_tags 2 by the core, 0 by Python")
     settings = ("memory_settings: off, 2 saves by the core, 1 by Python (differs 1); notice 2 by the core, 1 by Python; "
-                "read back 1 different, 2 equal")
+                "read back notice 1 different, 2 equal; timezone 5 equal")
     lines = save_route.lines(said)
     assert sorted(lines) == [edits, settings, f"save_episode: on, {counts}"]
     # After its switch went off, the owner still sees that the core saved here.

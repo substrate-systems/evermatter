@@ -125,10 +125,11 @@ def _walk_listings(
     relist: Collection[str] = (),
     between: Callable[[], object] | None = None,
     start: str = "",
+    without: Collection[str] = (),
 ) -> dict[str, _Listing]:
     """List every directory under the vault `root`, or under its relative `start`, reading again only those that changed.
 
-    A directory in `relist` is read again whatever its stamp says. `between`
+    No directory in `without` is entered. A directory in `relist` is read again whatever its stamp says. `between`
     runs before each directory, so a background owner can yield to requests.
     While this process's cache for the vault is `off`, every directory is read again.
     """
@@ -154,7 +155,8 @@ def _walk_listings(
         if listing is None:
             listing = _list_directory(path, racy_after)
         listings[relative] = listing
-        pending.extend(f"{relative}/{name}" if relative else name for name in listing.directories)
+        below = (f"{relative}/{name}" if relative else name for name in listing.directories)
+        pending.extend(path for path in below if path not in without)
     return listings
 
 

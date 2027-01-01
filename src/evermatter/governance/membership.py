@@ -413,6 +413,38 @@ def _excluded(scope: Scope, subject: MetadataSubject, reading: layout.Reading | 
     )
 
 
+def told_apart(vault_root: Path, folders: tuple[str, str], projects: tuple[str, str] | None = None) -> bool:
+    """Whether an access rule may judge a page of one name otherwise than a page of the other.
+
+    `folders` are the two folders that the names give, each ending with ``/``; `projects` are the two project keys. The
+    answer is True in doubt: a policy that cannot be trusted, or a pattern that covers only a part of one folder.
+    """
+    from .. import access
+    from . import policy as policy_module
+
+    fingerprint, tiers, closed = access._policy_state(vault_root)
+    policy = policy_module.load(vault_root)
+    if closed or policy.blocked:
+        return True
+    left, right = folders
+    if any(access.matches_below(tiers[tier], left) != access.matches_below(tiers[tier], right)
+           for tier in (access.TIER_EXCLUDED, access.TIER_READONLY)):
+        return True
+    for scope in policy.scopes.values():
+        if projects is not None and any(
+            _named(values, projects[:1]) != _named(values, projects[1:])
+            for values in (scope.projects, scope.exclude_projects)
+        ):
+            return True
+        if any(path_selector_below(values, left) != path_selector_below(values, right)
+               for values in (scope.paths, scope.exclude_paths)):
+            return True
+        if any(ref_selector_below(values, left) != ref_selector_below(values, right)
+               for values in (scope.refs, scope.exclude_refs)):
+            return True
+    return False
+
+
 def class_scopes_of(scope: Scope, classes: tuple[str, ...] | None) -> frozenset[str]:
     """`{scope.id}` when the class scope `scope` selects an item with effective `classes`, else empty."""
     if classes is None or sensitivity_classes.UNKNOWN in classes:

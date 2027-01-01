@@ -458,7 +458,15 @@ def test_an_edit_that_damages_the_pages_own_id_is_never_saved(served, linked: bo
     assert "error" in reply, reply
     assert page.read_text(encoding="utf-8") == text
     assert reply["error"]["code"] == "RELATION_REVIEW_STABLE_ID_REQUIRED"
-    assert "`exomem_id`" in reply["error"]["message"] and "without that field" in reply["error"]["message"]
+    assert "`exomem_id: 5b0c1f0e-6a51-4f0e-9a55-0c5b7f1e7701`" in reply["error"]["message"]
+    assert "files.create" in reply["error"]["message"] and "overwrite" in reply["error"]["message"]
+
+    # The way that the refusal names saves the change.
+    whole = text.replace("folded: >\n  two\n  words\n", "folded: one\n")
+    saved = call("manage_memory", {"operation": "files.create", "arguments": {
+        "path": page.relative_to(vault).as_posix(), "content": whole, "overwrite": True}})
+    assert "error" not in saved, saved
+    assert page.read_text(encoding="utf-8") == whole
 
 
 @pytest.mark.parametrize("new_id", ["", "evermatter_id: 5b0c1f0e-6a51-4f0e-9a55-0c5b7f1e7702\n"], ids=["no-id", "another-id"])

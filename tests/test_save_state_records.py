@@ -24,7 +24,9 @@ from test_vault_store_served import call, stored  # noqa: F401
 
 from evermatter import (
     kbdir,
+    listing_cache,
     read_engine_client,
+    relation_review,
     save_rebuild,
     save_route,
     save_state_notes,
@@ -196,6 +198,26 @@ def test_the_short_look_finds_each_change_that_no_commit_moves_with(route, door,
 
         monkeypatch.setattr(save_state_records.automatic_collection, "allows_automatic", lambda _level: "another answer")
         assert not stands()
+
+
+def test_no_look_at_the_registries_enters_the_reviews(route, door, monkeypatch):  # noqa: F811
+    """Catches a save that takes longer with each page whose links somebody reviewed: each has a folder there."""
+    reviews = kbdir.managed_join("/".join(relation_review.REVIEW_FOLDER))
+    (door.root / reviews / "lifecycle" / "one-page").mkdir(parents=True)
+    looked, stamp, lstat = [], listing_cache._directory_stamp, Path.lstat
+    monkeypatch.setattr(listing_cache, "_directory_stamp", lambda path: looked.append(Path(path)) or stamp(path))
+    monkeypatch.setattr(Path, "lstat", lambda path: looked.append(path) or lstat(path))
+    with request_scope(OWNER):
+        short = save_state_records.watch(door.root, {"collection": NAMED["path"]["collection"]})
+        assert short.look_again() and short()
+        within = [path for path in looked if path.is_relative_to(door.root / reviews)]
+        whole = save_state_notes.watch(door.root)
+        folders = whole._folders()
+        within += [name for name in folders if name.startswith(reviews)]
+
+    assert looked, "control: the folder of the registries is looked at"
+    assert not within
+    assert kbdir.managed_join("_Schema") in folders, "control: the look for a page has them too"
 
 
 def test_the_files_that_a_link_may_name_are_added_to_a_state_that_stays(route, door):  # noqa: F811

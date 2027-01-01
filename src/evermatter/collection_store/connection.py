@@ -1625,7 +1625,7 @@ class _Idle(NamedTuple):
 class ReaderPool:
     """Read-only connections that one writer tenure lends to any thread, one borrower at a time.
 
-    A fresh open pays a connect and a schema parse (about 3.5 ms) on every read, and the cached writer
+    A fresh open pays a connect, a schema parse and its governed views on every read, and the cached writer
     already outlives those reads. The pool belongs to its ``WriterConnection`` and closes with it: an idle
     reader outliving the writer would keep the last commits in the WAL, block ``journal_mode=DELETE``
     and, on Windows, a replacement of the file. A lend that finds no idle reader opens one, and a lend
@@ -1638,8 +1638,10 @@ class ReaderPool:
     Lock order: manager locks, then this lock; this lock is a leaf.
     """
 
-    #: Idle readers kept per protection class; extra concurrent demand opens one more for its call.
-    IDLE_PER_CLASS = 2
+    #: Idle readers kept per protection class; extra concurrent demand opens one more for its call. A reader with governed
+    #: views takes longer to open than most reads take, and beside one save the work that follows it reads on several
+    #: threads. One is kept only once it was needed, holds no snapshot, and takes at most its page cache of memory.
+    IDLE_PER_CLASS = 6
 
     def __init__(self, path: Path) -> None:
         self.path = path

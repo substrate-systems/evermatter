@@ -923,7 +923,7 @@ def _check_kind(vault_root: Path, supplied: str | None) -> None:
     if supplied is None or not supplied.strip():
         return
     try:
-        key = source_taxonomy.load_taxonomy(vault_root).resolve_kind_for_write(supplied).key
+        key = source_taxonomy.load_taxonomy(vault_root).resolve_kind_for_write(supplied, vault_root).key
     except source_taxonomy.TaxonomyError as error:
         raise ValueError(f"INVALID_SOURCE: {error}") from error
     try:

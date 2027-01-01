@@ -25,8 +25,8 @@ space. The agent then sent the same material twice, or lost it.
 - A new line sent with a word that says that nobody knows yet, such as `untested`, is saved without a verdict. The
   shipped verdict vocabulary lists these words.
 - A save that waited in the queue says the same in its receipt.
-- **BREAKING** for callers that waited for the near-miss refusal: `SOURCE_KIND_NEAR_MISS` and the near-miss
-  refusal of a source kind are gone, and a save no longer answers `PROJECT_KEY_TYPO`.
+- **BREAKING** for callers that waited for the near-miss refusal: `SOURCE_KIND_NEAR_MISS` is gone. A save refuses a near
+  source kind, or a near project with `PROJECT_KEY_TYPO`, only where an access rule tells the two apart.
 
 ## What stays a question
 
@@ -34,6 +34,9 @@ space. The agent then sent the same material twice, or lost it.
   one there, so the caller's word stands.
 - An operation, a setting and a fixed option of a tool choose what the call does. They take another spelling, never a
   near word.
+- A new project or source kind that is close to a known one still asks when an access rule tells the two apart, by the
+  project or by the folder, also when an edit sets the project of a page. Without this a slip would take a private page
+  out of its rule.
 - A move of pages to a project that is nearly another one still asks, because one wrong word moves every page.
 - A topic near a subject that has a folder of its own still asks for the vocabulary decision.
 - A note type, a status or an option of a record field that matches no entry is refused with the list: the type decides

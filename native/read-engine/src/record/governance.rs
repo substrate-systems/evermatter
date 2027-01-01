@@ -39,7 +39,7 @@ fn own(value: Option<&J>) -> Option<Vec<String>> {
 }
 
 /// `governance.require_registered`: each class of its own that a row names is one that the registry gives out, or one
-/// that the row had. Python says who may take one away.
+/// that the row had, as the registry spells it. Python says who may take one away.
 pub fn require_registered(
     rules: &Rules, name: &str, spec: &Spec, value: Option<&J>, before: Option<&J>,
 ) -> Result<(), Refusal> {
@@ -52,7 +52,18 @@ pub fn require_registered(
     let is_known = |class: &String| {
         rules.classes.contains(class) || (held.contains(class) && rules.kept_classes.contains(class))
     };
-    require(now.iter().all(is_known) && held.iter().all(|class| now.contains(class)), CollectionShape)
+    require(now.iter().all(is_known) && held.iter().all(|class| now.contains(class)), CollectionShape)?;
+    require(is_spelled(value, &now), CollectionShape)
+}
+
+/// Whether a list names each of its classes once and as the registry spells it. Python stores it in that form, so a row
+/// that says it otherwise goes to Python.
+fn is_spelled(value: Option<&J>, classes: &[String]) -> bool {
+    let Some(J::Arr(items)) = value else { return true };
+    let says = |(at, item): (usize, &J)| {
+        matches!(item, J::Str(text) if classes.get(at) == Some(text)) && !classes[..at].contains(&classes[at])
+    };
+    items.iter().enumerate().all(says)
 }
 
 /// The classes of a row, and whether it names any itself: a field of that name counts only as a list of texts.

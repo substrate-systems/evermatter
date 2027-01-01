@@ -149,7 +149,7 @@ class Settings:
     def source(self, args: Mapping[str, Any], content: str) -> add.PreparedSourceMetadata | None:
         """The kind, the domain, the folder and the name that the writer of a source gives it, or None where that is not known."""
         def prepared(domain: str | None) -> add.PreparedSourceMetadata:
-            kind = add.capture_kind(self.root, args.get("source_kind"), unattended=True)
+            kind = add.capture_kind(self.root, args.get("source_kind"))
             return add.prepare_source_metadata(
                 self.root, schema.load_source_schema(self.root), content=content, title=args["title"], source_type=kind,
                 domain=domain, url=args.get("url"))

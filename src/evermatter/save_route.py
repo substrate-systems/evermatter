@@ -1181,8 +1181,8 @@ def status() -> dict[str, Any]:
     """For each command: whether it is on here, and the saves by writer, also of each of its ``operations``, that the serving
     process kept at ``as_of``. The
     reason of ``not_open`` says that no setting switches the command on. ``not_ready`` names what the audit has no rule for
-    (`not_ready`). ``read_back`` says what Python found in a settings file after the core changed it (`save_settings.found`),
-    because no audit judges those. ``turn_ms`` says how long the core held the
+    (`not_ready`). ``read_back`` says for each operation what Python found in a settings file after the core changed it
+    (`save_settings.found`), because no audit judges those. ``turn_ms`` says how long the core held the
     store's turn, and ``handed_back_ms`` how much later Python began the saves that the core did not make.
 
     The serving process keeps its counts every minute, over its restarts. ``as_of`` is None when it kept none.
@@ -1209,7 +1209,8 @@ def status() -> dict[str, Any]:
         for entry in ours:
             found, labels = shown[entry["labels"]["command"]], entry["labels"]
             if entry["name"] == READ_BACK_METRIC:
-                found["read_back"][labels["found"]] = found["read_back"].get(labels["found"], 0) + entry["value"]
+                counts = found["read_back"].setdefault(labels["operation"], {})
+                counts[labels["found"]] = counts.get(labels["found"], 0) + entry["value"]
                 continue
             if entry["name"] != SAVES_METRIC:
                 shares = entry["buckets"], kept["bucket_bounds_ms"]
@@ -1241,7 +1242,8 @@ def lines(status: Mapping[str, Any]) -> list[str]:
         each = "; ".join(f"{operation} {counts['core']} by the core, {sum(counts['python'].values())} by Python"
                          for operation, counts in sorted(found.get("operations", {}).items()) if operation != command)
         lacking = ", ".join(status["not_ready"].get(command, ()))
-        read_back = ", ".join(f"{count} {what}" for what, count in sorted(found.get("read_back", {}).items()))
+        read_back = "; ".join(f"{operation} " + ", ".join(f"{count} {what}" for what, count in sorted(counts.items()))
+                              for operation, counts in sorted(found.get("read_back", {}).items()))
         said.append(f"{command}: {state}, {counts}" + (f" ({why})" if why else "") + (f"; {each}" if each else "") + later
                     + (f"; read back {read_back}" if read_back else "")
                     + (f"; the service makes {lacking} itself, because the daily audit has no rule for it" if lacking else ""))

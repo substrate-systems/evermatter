@@ -480,7 +480,7 @@ def prepare_source_metadata(
             domain_resolution: source_taxonomy.Resolution | None = domain_binding.domain
         else:
             taxonomy = source_taxonomy.load_taxonomy(vault_root)
-            kind = taxonomy.resolve_kind_for_write(requested_kind)
+            kind = taxonomy.resolve_kind_for_write(requested_kind, vault_root)
             domain_resolution = None
     except source_taxonomy.TaxonomyError as e:
         axis = getattr(e, "axis", "source_kind")
@@ -532,8 +532,8 @@ def plan_projects(vault_root: Path, projects: Sequence[str] | None) -> tuple[lis
 
     The save and the step that issues its upload both ask here, so no file is sent for a key that the save refuses.
     """
-    keys = list(dict.fromkeys(project_keys.meant_keys(vault_root, projects or ())))
     try:
+        keys = list(dict.fromkeys(project_keys.meant_keys(vault_root, projects or ())))
         return keys, project_keys.plan_project_keys(vault_root, keys)
     except project_keys.InvalidProjectKeyError as error:
         raise AddError(code="INVALID_SOURCE", missing=["projects"], reason=str(error)) from error
@@ -1558,7 +1558,7 @@ def fields_left_out(
             binding = vocabulary_resolution.resolve_source_domain(vault_root, kind=source_type, domain=domain)
             kind, topic = binding.kind.key, binding.domain.key
         else:
-            kind = source_taxonomy.load_taxonomy(vault_root).resolve_kind_for_write(source_type).key
+            kind = source_taxonomy.load_taxonomy(vault_root).resolve_kind_for_write(source_type, vault_root).key
         if sensitivity is not None:
             classes = sensitivity_classes.classify_capture(vault_root, sensitivity).classes
     except (source_taxonomy.TaxonomyError, vocabulary_resolution.VocabularyResolutionError,

@@ -2512,11 +2512,14 @@ def _require_kept_page_id(
     """Refuse an edit that damages the page's own id: every link, decision and receipt names the page by it."""
     if before.identity_kind != "exomem_id" or (after.identity_kind, after.identity) == (before.identity_kind, before.identity):
         return
-    key = _id_line(before_source)[0]
+    key, value = _id_line(before_source)
+    whole = capabilities.active_call_text("manage_memory_file", {
+        "operation": "create", "path": before.path, "content": "<the whole page>", "overwrite": True,
+    })
     raise SemanticWriteError(
         "RELATION_REVIEW_STABLE_ID_REQUIRED",
-        "a field in this edit has an old value of several lines, and what is left of it would damage the page's own id "
-        f"(`{key}`), so nothing was saved; send the edit without that field",
+        "a field in this edit has an old value of several lines, and what is left of it would damage the page's own id, "
+        f"so nothing was saved; change that field in the whole page, keep the line `{key}: {value}`, and send it with {whole}",
     )
 
 

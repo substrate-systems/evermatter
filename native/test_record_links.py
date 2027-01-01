@@ -189,8 +189,11 @@ CASES = [
     pilot("classes", "Osprey", classes=["Paper", "PAPER", "Ink"], tags=[]),
     pilot("no_tags", "Plover", tags=None, classes=None, sensitivity=None),
     pilot("no_class", "Pintail", sensitivity=[]),
-    pilot("a_class", "Petrel", sensitivity=["Health"]),
-    pilot("classes_in_other_letters", "Petrel II", sensitivity=["Financial", "HEALTH", "financial"], home="Gone"),
+    pilot("a_class", "Petrel", sensitivity=["health"]),
+    pilot("two_classes", "Petrel II", sensitivity=["financial", "health"], home="Gone"),
+    # Python stores a class once and as the registry spells it.
+    pilot("a_class_in_other_letters", "Petrel III", SHAPE, sensitivity=["Health"]),
+    pilot("a_class_twice", "Petrel IV", SHAPE, sensitivity=["health", "health"]),
     pilot("no_such_class", "Puffin", SHAPE, sensitivity=["a class nobody registered"]),
     pilot("marks_and_links", "Ruff", tags=["Tide"], classes=["Ink"], home=QUAY, routes=[PIER]),
     repilot("other_tags", "Merlin", tags=["Ebb"]),

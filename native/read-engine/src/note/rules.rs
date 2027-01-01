@@ -342,6 +342,11 @@ impl Rules {
         self.types.get(&casefold(strip(written)))
     }
 
+    /// Whether `written` is a lifecycle status as the registry spells it.
+    pub fn is_status(&self, written: &str) -> bool {
+        self.statuses.contains_key(written)
+    }
+
     /// The class of a page with this status. A page without one is live. None where a vocabulary of the vault decides.
     pub fn class(&self, status: Option<&str>) -> Option<Class> {
         let written = status.map(|status| casefold(strip(status))).unwrap_or_default();

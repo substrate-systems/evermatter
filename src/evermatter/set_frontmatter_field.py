@@ -761,7 +761,7 @@ def _plan_project_keys(
 def plan_field_project_keys(
     vault_root: Path, changes: Mapping[str, Any], *, folders: Mapping[str, str] | None = None
 ) -> tuple[PlannedWrite, ...]:
-    """The registrations that a patch of a field carrying project keys needs, for the keys as `_meant_projects` reads them.
+    """If the patched field carries project keys (page-field registry), validate via the registry.
 
     Mirrors note.py's behaviour: slug-shaped new keys auto-register. Other fields are unaffected.
     """
@@ -810,10 +810,13 @@ def _meant_projects(root: Path, field: str, value: Any) -> Any:
     """`value` with its project keys as the vault spells them, when `field` carries project keys."""
     if field not in page_fields.fields_carrying(root, page_fields.CARRIES_PROJECT_KEY):
         return value
-    if isinstance(value, str) and value:
-        return project_keys.meant_keys(root, [value])[0]
-    if isinstance(value, list) and value and all(isinstance(key, str) and key for key in value):
-        return list(dict.fromkeys(project_keys.meant_keys(root, value)))
+    try:
+        if isinstance(value, str) and value:
+            return project_keys.meant_keys(root, [value])[0]
+        if isinstance(value, list) and value and all(isinstance(key, str) and key for key in value):
+            return list(dict.fromkeys(project_keys.meant_keys(root, value)))
+    except project_keys.ProjectKeyTypoError as error:
+        raise SetFrontmatterError("PROJECT_KEY_TYPO", str(error)) from error
     return value
 
 

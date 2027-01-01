@@ -110,6 +110,20 @@ class InvalidTaxonomyValue(TaxonomyError):
         super().__init__(f"{axis} {raw!r} is not usable: {reason}")
 
 
+class KindTypoError(TaxonomyError):
+    """A new source kind is close to a known one whose folder an access rule tells from the new one."""
+
+    axis = "source_kind"
+
+    def __init__(self, key: str, close_match: str) -> None:
+        self.key = key
+        self.close_match = close_match
+        super().__init__(
+            f"source kind {key!r} looks like a typo of existing kind {close_match!r}. Send {close_match!r} if you mean "
+            f"that kind. For a new kind, send a word that is spelled more differently, such as {key!r} with one more word."
+        )
+
+
 class TaxonomyCollisionError(TaxonomyError):
     """Two distinct keys would project to the same directory."""
 
@@ -493,9 +507,25 @@ class SourceTaxonomy:
                 return replace(resolution, close_match=near[0])
         return resolution
 
-    def resolve_kind_for_write(self, raw: object, held: str | None = None) -> Resolution:
-        """`resolve_kind` for a writer: it never files a source under a deprecated kind."""
-        return self._for_write(self.resolve_kind(raw, held), self.kinds, self.kind_aliases)
+    def resolve_kind_for_write(self, raw: object, vault_root: Path, held: str | None = None) -> Resolution:
+        """`resolve_kind` for a writer: it never files a source under a deprecated kind.
+
+        A new kind is refused when an access rule tells its folder from that of a known kind that is close: a slip must
+        not file a source outside its rule (`KindTypoError`).
+        """
+        resolution = self._for_write(self.resolve_kind(raw, held), self.kinds, self.kind_aliases)
+        if resolution.status == "unregistered":
+            from .governance import membership
+
+            above = (managed_root(vault_root) / SOURCES_ROOT).relative_to(vault_root).as_posix()
+            spellings = word_match.known(self.kinds, self.kind_aliases)
+            for close in word_match.near_words(resolution.key, spellings, widely=True):
+                if close not in self.kinds:
+                    continue
+                folders = (f"{above}/{self.kinds[close].path_label}/", f"{above}/{resolution.path_label}/")
+                if membership.told_apart(vault_root, folders):
+                    raise KindTypoError(resolution.key, close)
+        return resolution
 
     def resolve_domain_for_write(self, raw: object) -> Resolution:
         """`resolve_domain` for a writer: it never files a source under a deprecated domain."""

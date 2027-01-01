@@ -142,8 +142,10 @@ CASES: tuple[Case, ...] = (
         _keep("Barrel health", "A sore back.", sensitivity=["health"]),
         _keep("Barrel address", "At the quay.", url="https://[::1]/quay"),
     ), python=_PYTHONS),
+    Case("save_source/unchosen_kind", (  # Python saves the text and asks for its kind
+        _keep("Barrel hoop", "Ten hoops.", kind=None), _keep("Barrel stave", "Eleven staves.", kind="other"),
+    ), python=_PYTHONS),
     Case("save_source/refused", (
-        _keep("Barrel count", "Nine.", "SOURCE_KIND_REQUIRED", kind=None), _keep("Barrel count", "Nine.", "SOURCE_KIND_REQUIRED", kind="other"),
         _keep("Barrel count", "Nine.", "INVALID_SOURCE", kind="article"), _keep("Barrel count", " \n", "INVALID_SOURCE"),
     ), python=_REFUSED),
     Case("save_source/governed", (  # an access policy decides for each page what the answer says of it
