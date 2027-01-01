@@ -255,23 +255,24 @@ def test_a_withheld_row_is_neither_shown_nor_a_reason_to_read_the_list(
 ) -> None:
     """The names are kept for every caller, so a caller who may not read the row must not learn of it."""
     folder = (vault / line["state"]["path"]).parent.relative_to(vault / "Knowledge Base").as_posix()
-    _write_scope_and_ceiling_rule(vault, f'paths: ["{folder}/Items/d.md"]')
+    _write_scope_and_ceiling_rule(vault, f'paths: ["{folder}/Items/p.md"]')
     with request_scope(owner_principal(surface="mcp")):
-        assert "spine was rounded" in _state(vault, "how did walnut go?", line)["statement"]
+        assert "waxed twice" in _state(vault, "how did Pine go?", line)["statement"]
     queried: list[object] = []
     real = record_governance.query_collection
     monkeypatch.setattr(
         record_governance, "query_collection", lambda *args, **kw: queried.append(args) or real(*args, **kw)
     )
     with request_scope(_external()):
-        assert _state(vault, "how did walnut go?", line) is None
+        assert _state(vault, "how did Pine go?", line) is None
         assert queried == []
-        mixed = _state(vault, "how did Walnut and Pine go?", line)["statement"]
-        assert "waxed twice" in mixed and "spine" not in mixed
-    # The rule goes away, and the row is there for this caller in the same turn.
-    (vault / "Knowledge Base/_Governance/rules/external.yaml").unlink()
+        mixed = _state(vault, "how did Pine and Juniper go?", line)["statement"]
+        assert mixed.startswith("3 rows") and "waxed" not in mixed
+    # The rule changes, and the row is there for this caller at once.
+    rule = vault / "Knowledge Base/_Governance/rules/external.yaml"
+    rule.write_text(rule.read_text(encoding="utf-8").replace("ceiling: 0", "ceiling: 6"), encoding="utf-8")
     with request_scope(_external()):
-        assert "spine was rounded" in _state(vault, "how did walnut go?", line)["statement"]
+        assert "waxed twice" in _state(vault, "how did Pine go?", line)["statement"]
 
 
 @pytest.mark.parametrize("seconds", [0.0, request_budget.ACTIVATION_STAGE_RESERVE_SECONDS])
