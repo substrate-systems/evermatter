@@ -58,6 +58,7 @@ from . import (
     save_answer,
     save_settle,
     sidecar_store,
+    unicode_forms,
     write_advice,
 )
 from . import capabilities as capabilities_module
@@ -6706,7 +6707,7 @@ def _receipt_tag(key: str) -> str:
 def _nfc(value: Any) -> Any:
     """Normalise every string in an argument tree, so one text composed two ways is one request."""
     if isinstance(value, str):
-        return unicodedata.normalize("NFC", value)
+        return unicode_forms.normalize("NFC", value)
     if isinstance(value, Mapping):
         return {_nfc(key): _nfc(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
@@ -9775,6 +9776,11 @@ class LeaseManager:
                 nonlocal kwargs
                 wide_hold["timing"] = None
                 prepare = getattr(command, "prepare_arguments", None)
+                if intake_replay is not None:
+                    from .write_intake_bound_target import refuse_another_page
+
+                    claim = intake_replay.claim
+                    refuse_another_page(mutation_subject, command, claim.arguments, claim.page_keys, claim.id)
                 if prepare is None:
                     with admitted_operation():
                         yield

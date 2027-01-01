@@ -304,6 +304,14 @@ class StoreRecord:
             )
         ]
 
+    def failed_bytes(self, attempts: int) -> dict[str, str]:
+        """The owed pages that failed at least `attempts` times on the same bytes, each with the basis that failed."""
+        if self._conn is None or not self._stamped:
+            return {}
+        return dict(self._conn.execute(
+            "SELECT file_path, sha256 FROM store_page_vectors WHERE owed = 1 AND attempts >= ?", (attempts,),
+        ))
+
     def outdated_pages(
         self, parser_version: int, after: str, records: int
     ) -> tuple[list[tuple[str, str]], str | None]:
