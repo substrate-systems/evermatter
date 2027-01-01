@@ -377,7 +377,7 @@ def verify_request(
             return None
         return RequestOrigin(_origin(proof), None)
     if ticket is not None:
-        digest = hashlib.sha256(ticket.encode("ascii")).hexdigest()
+        digest = hashlib.sha256(ticket.encode("utf-8")).hexdigest()
         if proof["purpose"] != ticket_purpose or proof["ticket_sha256"] != digest:
             return None
         return RequestOrigin(_origin(proof), None)
