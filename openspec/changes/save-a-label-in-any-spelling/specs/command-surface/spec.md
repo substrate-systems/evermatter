@@ -34,13 +34,6 @@ A kind that can only be a slip of one shipped kind SHALL be filed as that kind. 
 
 A new kind SHALL take the default sensitivity of every known kind within two edits of it, a digit counted as a letter, for the capture and in the registry. This holds also when the first letter differs and when several known kinds are close.
 
-A new kind within that measure of a known one SHALL be refused when an access rule can judge the folder of the one otherwise than the folder of the other. The refusal SHALL name the known kind and say how to send a new one.
-
-#### Scenario: A kind beside one whose folder is closed asks
-
-- **WHEN** an access rule closes the folder of a known kind and a source is captured with a new kind two letters from it
-- **THEN** the capture is refused, the known kind is named, and nothing is filed in an open folder
-
 #### Scenario: A slip of a known kind is filed as that kind
 
 - **WHEN** a source is captured with `artcile`, which is `article` with two neighbouring letters swapped
@@ -63,6 +56,15 @@ A new kind within that measure of a known one SHALL be refused when an access ru
 - **WHEN** a source is captured with the kind `medical-recort` and the vault has `medical-report` and `medical-record`, both with a default sensitivity
 - **THEN** the source and the new kind carry that sensitivity
 - **AND** the reply's summary names a known kind and the label
+
+### Requirement: A source kind near one whose folder an access rule judges otherwise is asked about
+
+A new kind within two edits of a known one, a digit counted as a letter, SHALL be refused when an access rule can judge the folder of the one otherwise than the folder of the other. The refusal SHALL name the known kind and say how to send a new one.
+
+#### Scenario: A kind beside one whose folder is closed asks
+
+- **WHEN** an access rule closes the folder of a known kind and a source is captured with a new kind two letters from it
+- **THEN** the capture is refused, the known kind is named, and nothing is filed in an open folder
 
 ### Requirement: A project near one that an access rule tells apart is asked about
 
