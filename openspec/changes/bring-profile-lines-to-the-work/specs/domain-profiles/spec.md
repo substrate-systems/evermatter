@@ -187,7 +187,7 @@ The hook SHALL keep held profiles through the continuity token and SHALL keep no
 
 - **WHEN** the recalled context and its whole profiles are together longer than the client shows
 - **THEN** the map and the turn context are printed, and the last profiles lose their closing lines, which the hook counts, or are named with their page
-- **AND** the same holds for the text of a session start
+- **AND** the same holds for the text of a session start, where profiles of up to 4,000 characters give way last and longer ones keep at least that much
 
 ### Requirement: Served profile lines carry their categories
 A served profile line that is a semantic unit SHALL carry `categories`, and every renderer of the line SHALL show them before its text. The `domain_profiles` block SHALL carry `category_definitions`: for each category that a served line uses, its `teach` line or else its `description`, and its `skill` when set. Lines SHALL take `budgets.profiles_max_chars` first, and definitions SHALL fill what is left. A definition that does not fit SHALL be counted in `definitions_omitted`.

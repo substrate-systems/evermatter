@@ -2784,13 +2784,13 @@ def _without_profiles(block: object, printed: dict[str, frozenset[str]]) -> obje
         for line in entry.get("lines") or () if isinstance(line, dict)
     ]
     used = {str(key) for line in lines for key in line.get("categories") or ()}
-    refs = {str(line.get("ref") or "") for line in lines}
+    pages = {_page_of(line) for line in lines}
     definitions = []
     for item in block.get("category_definitions") or ():
         if not isinstance(item, dict) or str(item.get("category")) not in used:
             continue
         if item.get("refs"):
-            item = {**item, "refs": [ref for ref in item["refs"] if ref in refs]}
+            item = {**item, "refs": [ref for ref in item["refs"] if _page_of({"ref": ref}) in pages]}
             if not item["refs"]:
                 continue
         definitions.append(item)
@@ -4219,7 +4219,13 @@ def _format_stance_block(block: object, last_generation: str = "", max_chars: in
             break
         kept.append(line)
         used += len(line) + (1 if len(kept) > 1 else 0)
-    return "\n".join([*kept, *([tail] if tail else [])]) if len(kept) == len(lines) else ""
+    return "\n".join([*kept, *([tail] if tail else []), *_unchecked_line("stance", block)]) if len(kept) == len(lines) else ""
+
+
+def _unchecked_line(kind: str, block: dict) -> list[str]:
+    """What a block says about its lines when Evermatter could not check them for a later change."""
+    said = " ".join(str(block.get("unchecked") or "").split())
+    return [f"- {kind}: {said}"] if said else []
 
 
 #: The service already bounds the block to the vault's `budgets.skills_max_chars`; this is the most a vault may set
@@ -4364,7 +4370,10 @@ def _format_skills_block(block: object) -> str:
 #: set (`activation_conventions.BUDGET_BOUNDS`, which a standalone hook cannot import; a test pins the two together),
 #: so the hook never cuts a well-formed block and still caps a malformed one. A held profile is recorded only in the
 #: continuity token, so a line cut here would never be offered again: the cap must never bite a service block.
-_PROFILES_MAX_CHARS = 8000
+_PROFILES_MAX_CHARS = 20_000
+#: What the profiles keep of a session context that is over the client's limit, before they take what the other parts
+#: leave. Shorter profiles give way last, in `_SHED_ORDER`.
+_PROFILES_SHARE_CHARS = 4000
 
 
 def _whole_lines(lines: list[str], max_chars: int) -> list[str]:
@@ -4377,43 +4386,82 @@ def _whole_lines(lines: list[str], max_chars: int) -> list[str]:
     return kept
 
 
+def _page_of(line: dict) -> str:
+    """The reference of the page that a line stands on."""
+    return str(line.get("ref") or "").partition("#")[0]
+
+
+def _ready_profiles(block: object) -> list[dict]:
+    """The profiles whose lines the packet serves; a held profile (`unchanged`) is none of them."""
+    if not isinstance(block, dict) or block.get("state") != "ready":
+        return []
+    return [entry for entry in block.get("profiles") or () if isinstance(entry, dict) and entry.get("state") == "ready"]
+
+
 def _profile_lines(block: object) -> list[str]:
-    """Each profile line that the packet serves, as the agent reads it; a held profile (`unchanged`) has none."""
-    return [
-        item_line(str(entry.get("label") or entry.get("domain") or ""), item)
-        for entry in ((block.get("profiles") or ()) if isinstance(block, dict) and block.get("state") == "ready" else ())
-        if isinstance(entry, dict) and entry.get("state") == "ready" for item in entry.get("lines") or ()
-    ]
+    """Each profile line that the packet serves, as the agent reads it. The first line of a page names the page for all."""
+    lines = []
+    for entry in _ready_profiles(block):
+        page = ""
+        for item in entry.get("lines") or ():
+            named, page = page, _page_of(item)
+            label = str(entry.get("label") or entry.get("domain") or "")
+            lines.append(item_line(label, {**item, "ref": "" if page == named else page}))
+    return lines
 
 
 def _profile_gap_line(entry: dict) -> str:
-    """How many lines of a profile the recall packet left out, with the pages that hold them; `""` when none is missing."""
-    missing = entry.get("omitted")
-    if type(missing) is not int or missing <= 0:
-        return ""
+    """What a profile lacks here, with the pages that hold it; `""` for a whole one."""
     shown = [line for line in entry.get("lines") or () if isinstance(line, dict)]
-    pages = dict.fromkeys(str(line.get("ref") or "").partition("#")[0] for line in shown)
+    missing = entry.get("omitted")
+    gaps = []
+    if type(missing) is int and missing > 0:
+        gaps.append(f"{len(shown)} of {len(shown) + missing} lines are shown here; read_page has the other {missing}")
+    if any(line.get("shortened") for line in shown):
+        gaps.append("a line with \u201c\u2026\u201d is cut; read_page has it whole")
+    if not gaps:
+        return ""
+    pages = dict.fromkeys(_page_of(line) for line in shown)
     label = str(entry.get("label") or entry.get("domain") or "")
-    text = f"{len(shown)} of {len(shown) + missing} lines are shown here; read_page has the other {missing}"
-    return " ".join([_packet_line(f"profile {label}", text, ""), *(f"[{page}]" for page in pages if page)])
+    return " ".join([_packet_line(f"profile {label}", "; ".join(gaps), ""), *(f"[{page}]" for page in pages if page)])
 
 
-def _format_domain_profiles_block(block: object, *, count_gaps: bool = False) -> str:
+def _profiles_within(block: dict, room: int) -> dict:
+    """The profiles block with the lines that fit `room`, as the client counts it.
+
+    The last line of the last profile goes first. Each profile counts the lines it lost, and one that lost them all is
+    named with its page.
+    """
+    profiles = [dict(entry) if isinstance(entry, dict) else entry for entry in block.get("profiles") or ()]
+    block = {**block, "profiles": profiles, "omitted": list(block.get("omitted") or ())}
+    while _client_size(_format_domain_profiles_block(block)) > room:
+        last = next((entry for entry in reversed(_ready_profiles(block)) if entry.get("lines")), None)
+        if last is None:
+            break
+        if len(last["lines"]) > 1:
+            last.update(lines=last["lines"][:-1], omitted=(last.get("omitted") or 0) + 1)
+        else:
+            profiles.remove(last)
+            block["omitted"].insert(0, {**last, "ref": _page_of(last["lines"][0])})
+    return block
+
+
+def _format_domain_profiles_block(block: object) -> str:
     """The profiles the service sends this turn, whole lines under the block's own framing, then those it left out.
 
     The framing is the block's `about`, as the positions block's is; an older service sends none, and the label
     stands bare. A profile the caller holds (`unchanged`) renders nothing. A profile that did not fit is named with its read
     route so the agent can pull it on demand. The block has its own bound beside the working set's, so it takes
-    nothing from the map's room. `count_gaps` leads each profile that lost lines with how many are missing and where
-    they are: the session start asks for it, because nothing else there says that a profile is not whole.
+    nothing from the map's room. A profile that is not whole leads with what it lacks and where that is. The names of
+    the profiles that were not sent come last, also where no profile was.
     """
-    if not isinstance(block, dict) or block.get("state") != "ready":
+    if not isinstance(block, dict):
         return ""
+    others = [_packet_line("profiles", str(block["others"]), "")] if block.get("others") else []
+    if block.get("state") != "ready":
+        return "\n".join(others)
     lines, left_out = _profile_lines(block), []
-    gaps = [
-        gap for entry in ((block.get("profiles") or ()) if count_gaps else ())
-        if isinstance(entry, dict) and entry.get("state") == "ready" and (gap := _profile_gap_line(entry))
-    ]
+    gaps = [gap for entry in _ready_profiles(block) if (gap := _profile_gap_line(entry))]
     pieces = [
         definition_text(item) for item in block.get("category_definitions") or ()
         if isinstance(item, dict) and item.get("category") and item.get("definition")
@@ -4432,8 +4480,10 @@ def _format_domain_profiles_block(block: object, *, count_gaps: bool = False) ->
     for entry in omitted if isinstance(omitted, list) else ():
         if isinstance(entry, dict) and entry.get("ref"):
             label = str(entry.get("label") or entry.get("domain") or "")
-            left_out.append(_packet_line(f"profile {label}", "not shown; read it with read_page", str(entry["ref"])))
-    body = [*gaps, *_whole_lines(lines, _PROFILES_MAX_CHARS), *_whole_lines(left_out, _PROFILES_MAX_CHARS)]
+            left_out.append(_packet_line(f"profile {label}", "not shown; where it fits this turn, read it with read_page", str(entry["ref"])))
+    if lines:
+        gaps += _unchecked_line("profiles", block)
+    body = [*gaps, *_whole_lines(lines, _PROFILES_MAX_CHARS), *_whole_lines(left_out, _PROFILES_MAX_CHARS), *others]
     about = " ".join(str(block.get("about") or "").split())
     return "\n".join([f"- profiles: {about}" if about else "- profiles:", *body]) if body else ""
 
@@ -4476,7 +4526,7 @@ def item_line(label: str, item: Mapping[str, Any]) -> str:
 
 
 def definition_text(item: Mapping[str, Any]) -> str:
-    """Show which lines use a page-specific definition."""
+    """Show which pages use a page-specific definition."""
     skill = f" (skill {item['skill']})" if item.get("skill") else ""
     refs = " ".join(f"[{ref}]" for ref in item.get("refs") or ())
     return " ".join(f"{item['category']}: {item['definition']}{skill} {refs}".split())
@@ -4761,7 +4811,6 @@ def _map_is_held(block: dict, last_generation: str) -> bool:
 
 def _format_session_context(
     packet: dict, max_chars: int, last_generation: str, last_stance: str = "", *, client_max_chars: int | None = None,
-    count_profile_gaps: bool = False,
 ) -> tuple[str, bool, bool, bool]:
     """The blocks of an empty-turn packet that the caller does not already hold, under the session-context header.
 
@@ -4789,7 +4838,7 @@ def _format_session_context(
     stance_text = "" if _stance_is_held(stance, last_stance) else _format_stance_block(stance, last_stance)
     held = _map_is_held(block, last_generation)
     map_text, complete = ("", True) if held else _format_map_block(block, room - 1, last_generation, turn_activated=False)
-    profiles_text = _format_domain_profiles_block(packet.get("domain_profiles"), count_gaps=count_profile_gaps)
+    profiles_text = _format_domain_profiles_block(packet.get("domain_profiles"))
     registers_text = _format_domain_registers_block(packet.get("domain_registers"))
     # The goals lead and the skills close: the client shows only a short preview of a context over its limit, so
     # what the agent must see comes first. Over the limit the parts give way in a fixed order (`_SHED_ORDER`): the
@@ -4810,6 +4859,10 @@ def _format_session_context(
             return sum(_client_size(text) + 1 for name, text in (("", _SESSION_CONTEXT_HEADER), *parts.items()) if text and name != without)
 
         if shown() > client_max_chars:
+            if _client_size(profiles_text) > _PROFILES_SHARE_CHARS:
+                # A profile comes whole however long it is, so without a share of its own it would displace every other part.
+                profiles_room = max(_PROFILES_SHARE_CHARS, budget - shown(without="profiles") - 1)
+                parts["profiles"] = _format_domain_profiles_block(_profiles_within(packet["domain_profiles"], profiles_room))
             parts["skills"] = _skill_names_only(packet.get("skills"))
             for name in _SHED_ORDER:
                 if shown() <= budget:
@@ -6332,7 +6385,6 @@ def _fetch_context(
                 block, complete, map_shown, skills_named = _format_session_context(
                     packet, render_cap, last_generation, last_stance,
                     client_max_chars=room_for_body(),
-                    count_profile_gaps=start_budget is not None,
                 )
             else:
                 block, complete, map_shown = _format_map_with_slice(
@@ -6345,6 +6397,16 @@ def _fetch_context(
         if _client_size(block) > room_for_body(block) and rules_text and rules_text != _CAPTURE_RULES_READ_DIRECTION:
             rules_text = _CAPTURE_RULES_READ_DIRECTION
             policy_text = "\n".join(filter(None, (say_text, rules_text, scopes_text)))
+        rendered = packet
+        over = _client_size(block) - room_for_body(block)
+        if over > 0 and not session_only and isinstance(map_block, dict) and _profile_lines(packet.get("domain_profiles")):
+            # A long profile does not cost the turn the rest of its context.
+            size = _client_size(_format_domain_profiles_block(packet["domain_profiles"]))
+            rendered = {**packet, "domain_profiles": _profiles_within(packet["domain_profiles"], size - over)}
+            block, complete, map_shown = _format_map_with_slice(rendered, render_cap, last_generation, last_stance)
+            if size <= client_room:
+                # The whole profile can fit a later turn, so the token does not say that the agent holds it.
+                rendered = packet
         overflowed = _client_size(block) > room_for_body(block)
         methods_reset = ((packet.get("task_context") or {}).get("methods") or {}).get("reset")
         if overflowed:
@@ -6404,7 +6466,7 @@ def _fetch_context(
                     pass
         # The token names what the agent holds, so it is saved without a standing block that was shown in part: the
         # service serves that block again. The hook's own record of the stance follows the same rule.
-        cut = [] if overflowed else [*_standing_cut(packet, block, last_stance), *(() if skills_named else ("skills",))]
+        cut = [] if overflowed else [*_standing_cut(rendered, block, last_stance), *(() if skills_named else ("skills",))]
         if not overflowed and stance_path is not None and block and (packet.get("stance") or {}).get("state") == "ready":
             try:
                 if "stance" in cut:
@@ -6717,9 +6779,12 @@ def _format_session_profile(reply: dict, max_chars: int) -> tuple[str, str, dict
         if entry["live"] is None or (entry["live"] and not shown):
             return _session_profile_pages(entry, "no line is shown; read it with read_page")
         broken = entry.get("unreadable") or 0
-        if shown == entry["live"] and not broken:
+        shortened = sum(1 for line in entry["lines"][:shown] if line.get("shortened"))
+        if shown == entry["live"] and not broken and not shortened:
             return _session_profile_pages(entry, "its page is")
         parts = [f"{shown} of {entry['live']} lines are shown"]
+        if shortened:
+            parts.append(f"{shortened} of them cut short at the mark …")
         if broken:
             parts.append(f"{broken} could not be read in full")
         return _session_profile_pages(entry, ", ".join(parts) + "; read the page with read_page")
