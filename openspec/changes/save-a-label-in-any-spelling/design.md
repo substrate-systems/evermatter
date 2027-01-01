@@ -27,9 +27,9 @@ No release turns the engine on for new notes. A person who operates an installat
 - **No reading in the engine.** Ordinary notes whose labels differ only in capitals would then go to Python, which is the work that the engine exists to take over.
 - **No engine for a save with labels.** Nearly every save has labels, so the engine would make almost none.
 
-## How this is proven before the branch is pushed again
+## How this is proven
 
-All of it runs on a copy, before the push. The same checks in CI then confirm it.
+Steps 1 and 3 run before a push. CI runs step 2 on the pushed commit, because its twelve parts then run side by side. Nothing is approved or merged before all twelve pass on exactly that commit.
 
 1. The engine's lint step and its own unit tests (`bash native/lint.sh`, then `cargo test` in `native/read-engine`). CI starts no engine suite before both pass.
 2. The suites of all twelve parts of the `engine saves` check in `ci.yml`. They send each kind of call through both engines and compare what each one stored and answered. The engine is built from the commit under test, and `EVERMATTER_READ_ENGINE_BINARY` names it. Without it many suites skip, and a skipped suite counts as not run.
