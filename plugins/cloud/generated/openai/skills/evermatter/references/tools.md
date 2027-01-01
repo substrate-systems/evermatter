@@ -26,9 +26,10 @@ use of a tool, `read_instructions(topic="<tool>")` lists its fields and one exam
 
 ## Keep a file that has no file handle
 
-When the client hands you a file handle, pass it in `files` of `save_source` or `save_evidence` and
-skip this section. Keep one file on your disk in two steps. Several files at once and an archive
-import keep the `upload_files` sequence below.
+When the client hands you a file handle, such as a chat attachment, pass it in `files` of `save_source`
+or `save_evidence` and skip this section. With a shell, keep one file on your disk in the two steps below.
+For a file that only the person has, or with no shell, use "Give the person a link". Several files at once
+and an archive import keep the `upload_files` sequence below.
 
 1. Call `save_source` or `save_evidence` with `upload={path}` and the save arguments you would pass
    for a kept file: `title` and `source_kind` for `save_source`, `scope` and `category` for
@@ -43,7 +44,7 @@ import keep the `upload_files` sequence below.
    attempt may have saved the file, read `check_progress(of="upload", id="<diagnostics.status>")` before you answer. Do not measure or hash the file
    yourself, and leave the file's hash and size out of the answer.
 
-A reply with no `send.ticket` comes from a server that needs an update: tell the person so and send
+A `send` with no `ticket` comes from a server that needs an update: tell the person so and send
 nothing. When the client blocks the shell, say that you could not save the file because the client
 blocked the upload, and name no step of the upload. Send neither the file nor its text in another way
 yourself; add only that the person can add it on their own: through `home_url` where the reply has it, or by a
@@ -89,13 +90,26 @@ A held upload works on a personal server and on Evermatter Cloud.
 Every upload and download reply carries `if_transfer_fails`: read it before you report a failed send
 or link. Evermatter answered the call, so it is up; never report it as down.
 
-A client with no shell and no networked sandbox cannot send bytes. On a personal server, give the
-person the `page` link from the evidence call of step 3; they pick the file on the device that holds
-it. On Evermatter Cloud, give the `home_url` of the reply's `no_send` step: they choose "Add files"
-there, and the file is kept only when the filing reads `done`. Otherwise tell the person the original
-was not kept. Only an attached file reaches a sandbox; an image pasted inline does not. A local client
-with a local token can run `evermatter attach <file> --lane source` (CLI only) and pass the printed
-handle in `files`.
+### Give the person a link
+
+Use this when only the person has the file, or when this app has no shell and no networked sandbox to
+send it. Pass a file that the app holds in `files`, and a text file that you read as text, whole. Those need no link.
+
+1. Call `save_source` or `save_evidence` with `upload={}` and the save's usual arguments. If an older server
+   refuses that, call `upload_files` with the lane `evidence`, `scope` and `category`, which keeps the file as proof.
+2. Say that the file is not kept yet, and give the person the reply's `page` link. They open it on the
+   device that has the file, and pick the file there. The link takes one file, and it works for a limited time.
+3. When the person says that the file is sent, do the reply's `status` step. The file is kept only when that
+   step reads `saved`. When its answer holds `next`, do that step too: a picture's meaning is part of the save.
+
+When the reply holds a `home_url` and no `page`, no upload was opened. Give the person that Home page: they choose
+"Add files" there, and the file is kept only when the filing reads `done`. A file that is too large for one
+request has no link, and the reply's step says what takes it.
+
+Offer no link by yourself for a send that the client or the person refused. Say at most that the person can add
+the file, and how. When no way fits, tell the person that the original was not kept. Only an attached
+file reaches a sandbox; an image pasted inline does not. A local client with a local token can run
+`evermatter attach <file> --lane source` (CLI only) and pass the printed handle in `files`.
 
 A chat app often sends a re-encoded copy of a photo without its camera metadata. Send the original
 file when the capture time or place matters.

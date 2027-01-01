@@ -1081,11 +1081,8 @@
                 "type": "string"
               }
             },
-            "required": [
-              "path"
-            ],
             "type": "object",
-            "description": "One file on your disk. The server measures it. Send it with the skill's upload block and the reply's send values. Not with files or content."
+            "description": "One file on your disk, by its path. Send it with the skill's upload block and the reply's send values. Only the person has it: {}, and give them the link in the reply. Not with files or content."
           },
           "domain": {
             "type": "string"
@@ -1318,11 +1315,8 @@
                 "type": "string"
               }
             },
-            "required": [
-              "path"
-            ],
             "type": "object",
-            "description": "One file on your disk. The server measures it. Send it with the skill's upload block and the reply's send values. Not with files or text."
+            "description": "One file on your disk, by its path. Send it with the skill's upload block and the reply's send values. Only the person has it: {}, and give them the link in the reply. Not with files or text."
           },
           "description": {
             "type": "string"

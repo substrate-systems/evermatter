@@ -1,7 +1,7 @@
 # The upload block
 
 Use this block for every file that Evermatter asks you to send: a reply from `save_source` or `save_evidence` with
-`upload`, or `upload_files`. Each such reply holds a `send` object with
+a `path` in `upload`, or from `upload_files`. Each such reply holds a `send` object with
 two values, `url` and `ticket`. The upload reply names a file by its path on this machine. The block moves the file
 in one request, or in parts when it is large, and prints the server's answer.
 
@@ -9,7 +9,8 @@ The same block fetches a saved file from Evermatter Cloud, when a `download_file
 "Fetch a saved file" below.
 
 Evermatter returns values, never commands. This text is the only place that holds the two commands.
-A reply with no `send.ticket` comes from a server that needs an update. Say so to the person and run nothing.
+A reply with no `send` is for the person: run nothing and do its `next` step, which holds their link.
+A `send` with no `ticket` comes from a server that needs an update. Say so to the person and run nothing.
 A skill that looks for `send.shell` is out of date: the plugin needs an update.
 
 ## Set up once

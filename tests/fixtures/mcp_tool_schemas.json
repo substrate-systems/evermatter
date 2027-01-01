@@ -1587,12 +1587,12 @@
         },
         "upload": {
           "additionalProperties": false,
-          "description": "One file on your disk to keep with this save: {path[, filename]}. Evermatter measures and hashes it, so you do not. Send it with the upload block and the reply's `send` values; it saves on arrival. Excludes files, text and the options passages, adoption, archive and transcriptions.",
+          "description": "One file to keep with this save, saved on arrival. On your disk: {path[, filename]}, sent with the upload block and the reply's `send` values. Only the person has it: {}, and they send it by the reply's `page` link. Excludes files, text and the options passages, adoption, archive and transcriptions.",
           "properties": {
             "path": {
-              "description": "Absolute path, starting with /.",
               "minLength": 1,
-              "type": "string"
+              "type": "string",
+              "description": "Absolute path, starting with /."
             },
             "filename": {
               "minLength": 1,
@@ -1600,9 +1600,6 @@
               "description": "Name to keep; default the path's last segment."
             }
           },
-          "required": [
-            "path"
-          ],
           "type": "object"
         },
         "description": {
@@ -1705,12 +1702,12 @@
         },
         "upload": {
           "additionalProperties": false,
-          "description": "One file on your disk to keep with this save: {path[, filename]}. Evermatter measures and hashes it, so you do not. Send it with the upload block and the reply's `send` values; it saves on arrival. Excludes files, content and the options passages, adoption, archive and transcriptions.",
+          "description": "One file to keep with this save, saved on arrival. On your disk: {path[, filename]}, sent with the upload block and the reply's `send` values. Only the person has it: {}, and they send it by the reply's `page` link. Excludes files, content and the options passages, adoption, archive and transcriptions.",
           "properties": {
             "path": {
-              "description": "Absolute path, starting with /.",
               "minLength": 1,
-              "type": "string"
+              "type": "string",
+              "description": "Absolute path, starting with /."
             },
             "filename": {
               "minLength": 1,
@@ -1718,9 +1715,6 @@
               "description": "Name to keep; default the path's last segment."
             }
           },
-          "required": [
-            "path"
-          ],
           "type": "object"
         },
         "domain": {
