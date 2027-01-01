@@ -299,7 +299,16 @@ fn projects(
     Ok(match (made.projects, one, many) {
         (_, None, None) => (Vec::new(), None),
         (Some(Projects::Single), Some(one), None) => (vec![one], None),
-        (Some(Projects::List), None, Some(many)) => (many, None),
+        (Some(Projects::List), None, Some(many)) => {
+            // A key that the call repeats counts once, where it came first (`note._meant_projects`).
+            let mut once: Vec<String> = Vec::new();
+            for key in many {
+                if !once.contains(&key) {
+                    once.push(key);
+                }
+            }
+            (once, None)
+        }
         (Some(Projects::List), Some(one), None) => {
             let told = format!("{key} takes plural `projects`; `project` was applied as projects: [{one}]");
             (vec![one], Some(told))
@@ -470,6 +479,13 @@ mod tests {
 
     fn many(keys: &[&str]) -> Option<Vec<String>> {
         Some(keys.iter().map(|key| (*key).to_owned()).collect())
+    }
+
+    #[test]
+    fn a_repeated_project_counts_once_where_it_came_first() {
+        let list = made("none", Value::from("list"));
+        let once = Ok((vec!["tides".to_owned(), "moorings".to_owned()], None));
+        assert_eq!(projects("trial", &list, &known(), None, many(&["tides", "moorings", "tides"])), once);
     }
 
     /// Python registers a key before it finds that the type has no place for it, so only a registered one is passed

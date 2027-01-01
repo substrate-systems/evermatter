@@ -21,7 +21,7 @@ const CONNECT: &str = "connect this page now: cite the `Sources/` page it draws 
 const CITE: &str = "cite the `Sources/` page this drew from in `sources:` — each entry appends this note's wikilink \
     to that source's `ingested_into:`. A live citing derivative clears the citation backlog; semantic compilation \
     remains unassessed";
-/// The call as the public tools spell it: no other door gives its saves to the engine.
+/// The call as the public tools spell it. Another door spells it otherwise, and its saves differ here.
 const RELATE: &str = "review relation debt with `inspect_memory(operation='connections.suggest_relations')`";
 const NOTHING: &str = "no immediate structural follow-up";
 
