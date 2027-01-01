@@ -1940,7 +1940,7 @@ fn with_id(part: &Shown) -> Vec<(String, J)> {
     // `page_ids.ROW_ID_SLOTS`; a row that holds both names gets no id.
     let free = ["id", "row_id"].into_iter().find(|slot| row.iter().all(|(key, _)| key != slot));
     if let Some(free) = free {
-        row.push((free.to_owned(), J::Str(id)));
+        row.insert(0, (free.to_owned(), J::Str(id)));
     }
     row
 }
