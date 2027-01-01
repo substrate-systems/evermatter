@@ -326,6 +326,33 @@ def test_a_copy_that_removal_leaves_alone_is_on_the_list_until_it_is_deleted(ser
     nothing_stays(service)
 
 
+@pytest.mark.parametrize("name", ["superseded-20260101T000000Z", "before-the-new-layout"])
+def test_no_day_is_given_for_backups_while_an_earlier_store_lies_in_the_state_folder(
+    service, browser, configured, tmp_path, monkeypatch, name,  # noqa: F811
+):
+    """Defect: each new backup takes the earlier store along, and the reply names a day on which no backup holds the text."""
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "restic").write_text("#!/bin/sh\n")
+    (tmp_path / "bin" / "restic").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    configured()
+    copy = state_paths.vault_state_dir(service) / f"collections.sqlite.{name}"
+    copy.write_bytes(b"the store before a change of its layout")
+    backups = "the backups of this vault"
+    stays(browser, service, backups)
+
+    def of_backups():
+        [entry] = [place for place in still(service, backups)["left"] if place["place"] == backups]
+        return entry
+
+    label = state_registry.STATE[state_registry.entry_of(copy.name)].label
+    assert of_backups()["ends"] == "not checked" and label in of_backups()["reason"]
+
+    copy.unlink()
+
+    assert re.search(r"drop it by \d{4}-\d\d-\d\d", of_backups()["ends"])
+
+
 @pytest.mark.parametrize("extra", [WITH_TWIN], indirect=True)
 def test_a_new_backup_stage_is_outside_the_finished_removal(service, browser):  # noqa: F811
     """Defect: a backup stage made from the cleaned vault replaces an old retained copy in the reply."""
