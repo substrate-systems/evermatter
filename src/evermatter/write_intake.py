@@ -68,6 +68,7 @@ from .cli_ops import OpError
 from .governance.principal import RequestPrincipal
 
 if TYPE_CHECKING:
+    from .governance.policy import Policy
     from .writer_lease import ClaimState, ReplayOrigin
 
 log = logging.getLogger(__name__)
@@ -5473,7 +5474,8 @@ def _stored_details_admitted(
 
     `record` marks the reply's delivery as carrying stored details, so its final login check follows. A caller
     that only decides what it may clear passes False: it puts no stored text in the reply.
-    `is_strict` asks the rules of the vault for a caller without a login session too.
+    `is_strict` asks the rules of the vault for a caller without a login session too, and answers alike on the store's
+    thread and beside it (`no_rule_limits`).
     """
     if not is_strict and (who is None or who.administrative_ingress or who.origin_session is None):
         return True
@@ -5481,7 +5483,7 @@ def _stored_details_admitted(
     from .governance import policy
 
     with state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot():
-        admitted = stored_receipt_details_admitted(root, who)
+        admitted = (no_rule_limits if is_strict else stored_receipt_details_admitted)(root, who)
     delivery = _RECEIPT_DELIVERY.get()
     if record and admitted and delivery is not None and write_intake_access.needs_authoritative_release(who):
         delivery.stored_details = True
@@ -5498,15 +5500,38 @@ def _registration_reach(who: RequestPrincipal | None, details: bool) -> tuple[st
     return write_intake_access.registration_range(scopes[0]) if scopes and details else None
 
 
-def stored_receipt_details_admitted(root: Path, who: RequestPrincipal) -> bool:
-    """Opaque stored details need a current unrestricted disclosure basis."""
+def _policy_without_rules(root: Path) -> Policy | None:
+    """The policy of a vault in which no rule closes a page: no entry of the access file closes a path, the policy is empty,
+    and no marker of a page that left under a rule stands. None where there is such a rule, or one that cannot be read."""
     from . import access
-    from .governance import egress, lifecycle, policy
+    from .governance import lifecycle, policy
 
     exclusions = access.publication_policy_exclusions(root)
     if exclusions is None or exclusions[1] or not lifecycle.receipt_markers_absent(root, request_budget.checkpoint):
-        return False
+        return None
     loaded = policy.load(root)
+    return loaded if loaded.empty else None
+
+
+def no_rule_limits(root: Path, who: RequestPrincipal) -> bool:
+    """Whether nothing keeps any page of the vault from `who`: no rule of the vault, and no limit of its own.
+
+    The same answer with and without a bound writer, so a write on the store's thread may close what a read beside it shows.
+    The collections of the store are not asked: under an empty policy the store withholds a page of a collection from such an
+    owner only for the state of that page or of the store, as when the file is not what the rows render to. That limits no reader.
+    """
+    from .governance import egress
+
+    return _policy_without_rules(root) is not None and egress.unrestricted_content_access(root, who)
+
+
+def stored_receipt_details_admitted(root: Path, who: RequestPrincipal) -> bool:
+    """Opaque stored details need a current unrestricted disclosure basis."""
+    from .governance import egress
+
+    loaded = _policy_without_rules(root)
+    if loaded is None:
+        return False
     # The writer-free answer ignores collection routing, which an owner's file-mode vault keeps after its
     # collections move to the store; the whole-vault gate adds the store-mode case, where the service binds a writer.
     return ((egress.policy_empty_without_writer(root, loaded)
