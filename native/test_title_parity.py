@@ -73,9 +73,7 @@ def test_a_page_is_found_by_its_name_exactly_when_python_finds_that_one_page(vau
                 "Tide", "Tide.md", "Moon table", "Ho\u0308he der Mole",
             )
             await refused("Twin", "AMBIGUOUS_REFERENCE")
-            missing, served = await both("Harbour")
-            assert missing["error"]["code"] == "NOT_FOUND", missing
-            same_reply(missing, served, "Harbour")
+            await refused("Harbour", "NOT_FOUND")
 
             # A page saved a moment ago answers to the title it has now, before its derivation ran.
             with monkeypatch.context() as parked:
