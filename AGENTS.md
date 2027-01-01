@@ -41,6 +41,17 @@ When an agent misuses Evermatter output or tells the user too much, fix Evermatt
 - Make validation reject every input that commit rejects.
 - Prove the change on real models: the misuse must become less likely.
 
+## A valid request succeeds the first time
+
+The contract is the `request-success` specification. Each line names the check that can fail.
+
+- Refuse only on a declared ground: an unseen change, weaker privacy, two meanings, a decision of the person, a fact that only the caller has, something that does not exist, or a temporary fault. Check: `tests/test_refusal_grounds.py`.
+- Accept an input that has one meaning, and say which reading you used. Never choose a weaker privacy class, a date, a verdict or a person. Check: each accepted reading has a test beside one with two meanings.
+- Answer a read with what fits and name the rest. Check: a test with a limit that is too small.
+- Say done, not done, accepted or not known after a save. Check: a test in which the commit cannot be proved.
+- Repair the cause for all its messages, not the one message that was reported. Check: the test covers another tool or field with the same cause.
+- Close a kind of failure after seven days of use without a new case. Open it again with the first one. Check: the daily count.
+
 ## Editing the skill scaffold (hand-authored — keep it generic)
 
 The skill shipped to new users lives at `src/evermatter/_scaffold/_Schema/`
