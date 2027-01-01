@@ -167,6 +167,7 @@ impl Listing {
     }
 
     /// Whether a walk now reads only the folders that changed since the last one.
+    #[cfg(test)]
     pub fn is_kept(&self) -> bool {
         self.state() == "kept"
     }

@@ -10999,6 +10999,75 @@ def read_memory_stored(
     return _read_with_parser_notice(vault_root, result)
 
 
+def _read_row_link(vault_root: Path, profile_name: str, collection_id: str, key: str) -> dict:
+    """The row that an `evermatter://record/` or `evermatter://plan/` link names, as its own query answers it.
+
+    It is the public query of one row by its key, so a row, a field or a collection that the caller may not read is
+    withheld here as it is there. A collection or a row that is not there and one that is withheld get one refusal.
+    """
+    from . import collection_profiles, structured_collections, write_intake, writer_lease
+    from .cli_ops import OpError
+
+    profile = collection_profiles.profile_for(profile_name)
+    tool, _ = capabilities_module.active_spell_call(profile.tool, {"action": "query", "collection": collection_id})
+    try:
+        reply = writer_lease.invoke_command(
+            write_intake.command_named(profile.tool), vault_root, action="query", collection=collection_id,
+            filters=[{"column": profile.item_id_property, "op": "eq", "value": key}], limit=1,
+        )
+        rows = reply["rows"]
+    except (OpError, structured_collections.CollectionError) as error:
+        if error.code != "COLLECTION_NOT_FOUND":
+            raise
+        rows = []
+    if not rows:
+        raise OpError(
+            "NOT_FOUND", "no row that you can read has this link",
+            remediation=f"Look for it with {tool}: set `collection` to {collection_id}, or leave it out to list the "
+                        "collections that you can read.",
+        )
+    return {
+        "outcome": f"This link names one row, which is below. Change it with the tools for rows; {tool} reads the others.",
+        "row": rows[0],
+        "collection_id": collection_id,
+    }
+
+
+def _page_meant(vault_root: Path, name: str, missing: ValueError) -> tuple[str, str]:
+    """The page that `name` means although it names none exactly, as what to call it and the path or ref to read.
+
+    Raises the refusal of the read where no single page is meant: `missing`, with the nearest titles when there are
+    any. It runs only after a read found no page, and that answer is the same for a page that the caller may not see.
+    """
+    from . import episode_capture, episode_memory
+    from .cli_ops import OpError
+
+    if episode_capture.EPISODE_KEY_RE.fullmatch(name.strip()):
+        try:
+            recap = episode_memory.inspect(vault_root, episode=name.strip())["latest_source_ref"]
+        except episode_memory.EpisodeError:
+            recap = None
+        if recap is not None:
+            return "the newest recap of that episode", recap
+        raise OpError(
+            "NOT_FOUND", "no recap that you can read has this episode id",
+            remediation=f"Look for it by its subject with {capabilities_module.active_tools_text('ask_memory')}.",
+        ) from missing
+    try:
+        if (found := page_names_module.loosely_named(vault_root, name)) is not None:
+            return found
+        nearest = page_names_module.nearest_to(vault_root, name)
+    except (request_budget_module.ReadBudgetExhausted, page_names_module.PageTitlesWarming,
+            page_names_module.PageLookupDeadline):
+        raise missing from None
+    if nearest is None:
+        raise missing
+    raise OpError(
+        "NOT_FOUND", str(missing).removeprefix("NOT_FOUND: "),
+        remediation=f"No note has that title or path. {nearest}",
+    ) from missing
+
+
 # The read leaf an agent calls. Its own text is `read_memory_stored`'s, so the command's published
 # fields and help are unchanged; an internal reader that never shows the page calls
 # `read_memory_stored` and pays nothing for the title view.
@@ -11016,7 +11085,20 @@ def op_read_memory(vault_root: Path, *args: Any, **kwargs: Any) -> dict:
     if context_refs.parse_ref(path, link_acquisition.NAMESPACE) is not None:
         # An acquisition ref names a fetch job, not a page: the read reports its state and never waits for it.
         return link_acquisition.read_reply(vault_root, path, principal_module.effective_principal())
-    result = read_memory_stored(vault_root, *args, **kwargs)
+    from .structured_collections import parse_row_ref
+
+    called = None
+    with principal_module.declared_purpose_scope(options.get("purpose")):
+        if (row := parse_row_ref(path)) is not None:
+            return _read_row_link(vault_root, *row)
+        try:
+            result = read_memory_stored(**options)
+        except ValueError as missing:
+            # An address of another kind, such as a skill's file, is no name.
+            if not str(missing).startswith("NOT_FOUND:") or "://" in path:
+                raise
+            called, meant = _page_meant(vault_root, path, missing)
+            result = read_memory_stored(**{**options, "path": meant})
     if not (options.get("frontmatter_only") or options.get("include_raw")):
         # Here, not in `read_memory_stored`: its internal readers, as compiled history, need the whole page's hash.
         result = _without_readings(result)
@@ -11068,7 +11150,10 @@ def op_read_memory(vault_root: Path, *args: Any, **kwargs: Any) -> dict:
     terms = speech_terms_module.beside(vault_root, result)
     if capabilities_module.shows_links_by_title():
         result = _show_links_by_title(vault_root, result)
-    return {**result, **terms}
+    result = {**result, **terms}
+    if called is not None:
+        result = {"read_as": f"No page has exactly the name \u201c{path}\u201d. This is {called}.", **result}
+    return result
 
 
 op_read_memory.__name__ = op_read_memory.__qualname__ = "op_read_memory"
@@ -19233,7 +19318,7 @@ def op_record_memory(
     committed = isinstance(result, dict) and (result.get("outcome") == "committed" or result.get("committed") is True)
     if action in _record_writes() and committed:
         _log_record_write(vault_root, collection)
-    return result
+    return page_names_module.with_read_as(result)
 
 
 def _record_writes() -> frozenset[str]:
@@ -21104,13 +21189,8 @@ def _unknown_target_page_refusal(
     if existing is not None:
         return ValueError(_leaf_error_message(existing))
     if near:
-        # The public tool shape names a page by its title everywhere, so a storage path would be the one place it leaks.
-        by_title = capabilities_module.shows_links_by_title()
-        listed = "; ".join(f"\u201c{title}\u201d" if by_title else f"\u201c{title}\u201d ({path})" for title, path in near)
-        among = "" if scanned_all else " among the titles checked in time"
-        remediation = (
-            f"No note has that title or path. The closest{among} are {listed}. Send the call again with one of them."
-        )
+        remediation = "No note has that title or path. " + page_names_module.nearest_sentence(
+            near, complete=scanned_all, with_path=not capabilities_module.shows_links_by_title())
     else:
         remediation = (
             "No note has that title or path, and no close title was found"
