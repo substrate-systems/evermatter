@@ -478,6 +478,8 @@ def rows_to_write(
             new = {"body": body, "sha256": digest, "canonical_sha256": None, "size": len(body),
                    "frontmatter_json": frontmatter_json(body), "mtime_ns": None}
             values |= {name: value for name, value in new.items() if name in values}
+        elif store and row.table == "identities" and str(values["path"]) in bodies:
+            values["source_hash"] = hashlib.sha256(bodies[str(values["path"])]).hexdigest()
         yield row, values
     for row, added in removal.added.items():
         if (row.tree, row.path) == (place.tree, place.path):
@@ -1037,15 +1039,17 @@ def _new_values(
          (vault / place.path).stat().st_mtime_ns)
         for place, body in removal.changed.items() if place.tree is Tree.VAULT])
 
-    def taken(table: str, key: str, new: str, *columns: str) -> dict[str, str]:
+    def taken(table: str, key: str, new: str, *columns: str, **named: str) -> dict[str, str]:
         row = f"live.{_quoted(table)}"
-        return {column: f"CASE WHEN {row}.{key} IN (SELECT key FROM temp.{new}) THEN (SELECT each.{column} FROM temp.{new} "
-                        f"AS each WHERE each.key = {row}.{key}) ELSE {row}.{column} END" for column in columns}
+        return {column: f"CASE WHEN {row}.{key} IN (SELECT key FROM temp.{new}) THEN (SELECT each.{value} FROM temp.{new} "
+                        f"AS each WHERE each.key = {row}.{key}) ELSE {row}.{column} END"
+                for column, value in (*zip(columns, columns, strict=True), *named.items())}
 
     return {
         "store_audit": taken("store_audit", "seq", "new_log", "path", "from_path", "sha256", "reason"),
         "store_pages": taken("store_pages", "path", "new_page", "body", "sha256", "size", "frontmatter_json", "mtime_ns"),
         "store_manifest": taken("store_manifest", "path", "new_page", "sha256", "canonical_sha256", "size", "mtime_ns"),
+        "identities": taken("identities", "path", "new_page", source_hash="sha256"),
     }
 
 

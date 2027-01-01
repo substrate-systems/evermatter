@@ -343,8 +343,10 @@ def _of_an_owner(key: str) -> bool:
 
 
 def _add(held: list[int], record: Record, place: Place, values: Mapping[str, object]) -> None:
+    # The cell writes the identity of a page again when it derives the page, so that row has its path as its only key.
+    row = "" if place.table == "identities" else place.row
     held[0] += 1
-    held[1] = (held[1] + int(record.of(place.row, sorted(values.items())), 16)) % (1 << 256)
+    held[1] = (held[1] + int(record.of(row, sorted(values.items())), 16)) % (1 << 256)
 
 
 # ------------------------------------------------------------------------------------------------------- the first proof

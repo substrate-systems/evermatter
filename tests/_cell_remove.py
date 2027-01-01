@@ -35,7 +35,7 @@ from evermatter import (
 )
 from evermatter import vault as vault_module
 from evermatter.cell_remove_carry import CarryRefused, Code, Folders, Removal
-from evermatter.collection_store import connection, preview
+from evermatter.collection_store import connection, preview, views
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.governance import store as governance_store
 from evermatter.governance.principal import request_scope
@@ -87,6 +87,7 @@ def settled(root: Path, bound: CollectionWriter) -> None:
     while scope_pass.settle(root, bound, retry) == rederive.ADVANCED:
         pass
     derivation.drain(root, bound)
+    views.drain_pending(bound)
 
 
 def scan_page(
