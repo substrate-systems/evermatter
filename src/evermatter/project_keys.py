@@ -742,9 +742,8 @@ def refuse_near_key(registry: ProjectRegistry, key: str) -> None:
 def meant_keys(vault_root: Path, keys: Iterable[str]) -> list[str]:
     """Each project key as the save stores it, in order.
 
-    A key that differs from a registered one in case, separators or a plural is that one, and so is what can only be a
-    slip of it, which the reply tells. Another new key keeps its word in the form of a key, and the reply names a
-    registered one that is close. A value that cannot be a key stays as it is, for the refusal that names the form.
+    A key that differs from a registered one only in case or separators is that one. Any other new key keeps its word in
+    the form of a key, and the reply names a registered one that is close: `william` and `williams` can be two projects. A value that cannot be a key stays as it is, for the refusal that names the form.
     """
     asked = list(keys)
     held = load_project_registry(vault_root).project_to_folder
@@ -756,12 +755,8 @@ def meant_keys(vault_root: Path, keys: Iterable[str]) -> list[str]:
         if not isinstance(key, str) or key in held:
             meant.append(key)
             continue
-        if (same := word_match.same_word(key, spellings)) is not None:
+        if (same := word_match.same_spelling(key, spellings)) is not None:
             meant.append(same)
-            continue
-        if (slip := word_match.typed_slip(key, spellings)) is not None:
-            word_match.note(f"Its project is {slip}, read from {key!r}. If that is wrong, set the project on the page")
-            meant.append(slip)
             continue
         spelled = re.sub(r"[\s_]+", "-", key.strip().lower())
         new = spelled if _SLUG_RE.fullmatch(spelled) else key

@@ -1772,6 +1772,9 @@ def reclassify(
         )
         if source_kind and (read := source_taxonomy.read_as(kind_resolution)) is not None:
             word_match.note(read)
+        if domain is not None and domain_resolution is not None and (
+                read := source_taxonomy.domain_read_as(domain_resolution)) is not None:
+            word_match.note(read)
         if current_kind in source_taxonomy.unchosen_kinds() and not sensitivity_classes.classes_of(front):
             # The source was saved before anyone named its kind, so it takes now what a capture of that kind takes.
             first_kind_default = sensitivity_classes.classify_capture(

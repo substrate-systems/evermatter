@@ -445,7 +445,7 @@ class SourceTaxonomy:
     def resolve_kind(self, raw: object) -> Resolution:
         """Resolve a source kind. A word is never refused for being close to a known key.
 
-        What can only be a slip of one known kind is that kind (`word_match.typed_slip`). Any other near word, such as
+        What can only be a slip of one shipped kind is that kind (`word_match.typed_slip`). Any other near word, such as
         `recipe` beside `receipt`, is a new kind, and the close one is on the resolution.
         """
         resolution = self._resolve(
@@ -458,7 +458,7 @@ class SourceTaxonomy:
             spelling: key for spelling, key in word_match.known(self.kinds, self.kind_aliases).items()
             if key in self.kinds and not self.kinds[key].reserved_path and not self.kinds[key].unchosen
         }
-        if (slip := word_match.typed_slip(resolution.key, spellings)) is not None:
+        if (slip := word_match.typed_slip(resolution.key, spellings, core_taxonomy().kinds)) is not None:
             read = self._resolve("source_kind", slip, self.kinds, self.kind_aliases)
             return replace(read, raw=resolution.raw, slip_from=resolution.key)
         if (close := word_match.near_word(resolution.key, spellings)) is not None:
@@ -474,7 +474,7 @@ class SourceTaxonomy:
         resolution = self._resolve("domain", raw, self.domains, self.domain_aliases)
         if resolution.status == "unregistered":
             spellings = word_match.known(self.domains, self.domain_aliases)
-            if (slip := word_match.typed_slip(resolution.key, spellings)) is not None:
+            if (slip := word_match.typed_slip(resolution.key, spellings, core_taxonomy().domains)) is not None:
                 read = self._resolve("domain", slip, self.domains, self.domain_aliases)
                 return replace(read, raw=resolution.raw, slip_from=resolution.key)
             close = word_match.near_word(resolution.key, spellings, any_start=True)

@@ -928,7 +928,7 @@ class Basis:
         spellings = word_match.known(self.keys(lambda _type: True), shipped_registry().aliases)
         if (same := word_match.same_word(value, spellings)) is not None:
             return same
-        if (near := word_match.typed_slip(value, spellings, closed=True)) is None:
+        if (near := word_match.typed_slip(value, spellings, shipped_registry().types)) is None:
             return None
         word_match.note(f"Its type is {near}, read from {value!r}")
         return near
@@ -1009,7 +1009,8 @@ def meant_status(definition: NoteType, status: str) -> str:
     spellings = word_match.known(definition.statuses)
     if (same := word_match.same_word(status, spellings)) is not None:
         return same
-    if (near := word_match.typed_slip(status, spellings, closed=True)) is None:
+    shipped_statuses = definition.statuses if definition.key in shipped_registry().types else ()
+    if (near := word_match.typed_slip(status, spellings, shipped_statuses)) is None:
         return status
     word_match.note(f"Its status is {near}, read from {status!r}")
     return near
@@ -1028,7 +1029,7 @@ def new_note_status(definition: NoteType, status: str | None) -> str:
         return meant
     word_match.note(
         f"Its status is {definition.statuses[0]}, because a note of this type has no status {status!r}, only "
-        f"{', '.join(definition.statuses)}")
+        f"{', '.join(definition.statuses)}. If another one is meant, set the status on the page")
     return definition.statuses[0]
 
 

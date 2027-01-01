@@ -375,8 +375,8 @@ not a closed enum. Pick the most specific scope first. A typical starter set:
 A pattern that applies across several projects takes `projects` (a list) instead of `project`.
 
 A write with a new `project` or `projects` slug registers the key on first use, with no manual YAML
-edit. Another spelling of an existing key (case, spaces, underscores, a plural) is that key. A clear slip of one is
-read as that key, and the reply says so. Any other near word becomes a new project, and the reply names the near key.
+edit. Another spelling of an existing key (case, spaces, underscores) is that key. Any other near word
+becomes a new project, and the reply names the near key.
 
 ## Source compilation pass
 

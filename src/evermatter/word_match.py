@@ -1,12 +1,17 @@
 """Which entry of a word list a caller means, one rule for every field that takes a word.
 
-A save is never refused for how its caller spells a known word. `same_word` reads case, spaces, hyphens,
-underscores and a regular plural as one word, so its answer needs no remark. `typed_slip` reads a slip of the
-keyboard, and a caller that acts on it says so in the reply (`note`). `near_word` only finds the entry to name.
+A save is never refused for how its caller spells a known word, and no word is taken for another one in silence.
 
-Neither guesses a meaning: two entries that fit equally well give None, a slip never changes a word's first
-letter (`confirmed` and `unconfirmed` say opposite things) and never a digit (`atlas-1` and `atlas-2` are two
-projects).
+- `same_spelling` reads only case and the kind of separator as one word. It serves a person's own lists, such as
+  projects and the options of a record field, where `Ms` and `M` or `<10` and `>10` are two entries.
+- `same_word` also reads a joined spelling and a regular plural as one word. It serves a vocabulary or the fixed words
+  of a call, and its answer needs no remark.
+- `typed_slip` reads a slip of the keyboard, only as an entry that Evermatter ships, and a caller that acts on it
+  says so in the reply (`note`).
+- `near_word` only finds the entry to name.
+
+None guesses a meaning: two entries that fit equally well give None, a slip never changes a word's first letter
+(`confirmed` and `unconfirmed` say opposite things), and a sign or a digit is never dropped or changed.
 """
 
 from __future__ import annotations
@@ -15,18 +20,21 @@ import contextlib
 import contextvars
 import functools
 import re
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Container, Iterable, Iterator, Mapping
 
 from . import unicode_forms
 
 _APART = re.compile(r"[\W_]+")
 _DIGITS = re.compile(r"\d+")
-#: A shorter word with two letters swapped or one doubled is often another word, such as `form` and `from`.
+#: What stands between two parts of a word. Before the first part or after the last one it is a sign: `-5` and `B-`.
+_BETWEEN = re.compile(r"(?<=[^\W_])[\s_-]+(?=[^\W_])")
+_JOINED = re.compile(r"(?<=[^\W\d])-(?=\w)|(?<=\d)-(?=[^\W\d])")
+#: A plural is read as its singular from this many letters of the singular on, so `as` and `a` stay two words.
+STEM_CHARS = 3
+#: A shorter part with two letters swapped or one doubled is often another word, such as `form` and `from`.
 SLIP_CHARS = 6
-#: A word this long rarely becomes another word by one letter more or less, as `contacts` becomes `contracts`.
+#: A part this long rarely becomes another word by one letter more or less, as `contacts` becomes `contracts`.
 LETTER_CHARS = 9
-#: The same for a list that takes no new word, where `plain` and `cause` would still be read as `plan` and `case`.
-CLOSED_CHARS = 5
 
 _NOTES: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar("word_match_notes", default=None)
 
@@ -37,18 +45,25 @@ def _parts(word: str) -> tuple[str, ...]:
 
 
 @functools.lru_cache(maxsize=4096)
+def _spelled(word: str) -> str:
+    """`word` with one case and one kind of separator, and every sign and digit in its place."""
+    return _BETWEEN.sub("-", unicode_forms.normalize("NFKC", word).casefold().strip())
+
+
+@functools.lru_cache(maxsize=4096)
 def _forms(word: str) -> frozenset[str]:
     """The spellings under which `word` is compared: its parts joined, each part and the whole in the singular."""
     from .working_set_index import fold_plural
 
-    parts = _parts(word)
+    # A separator between two digits stays: `1-12` and `11-2` are two entries.
+    parts = _JOINED.split(_spelled(word))
     joined = "".join(parts)
-    forms = {joined, fold_plural(joined), "".join(fold_plural(part) for part in parts)}
+    singular = {fold_plural(joined), "".join(fold_plural(part) for part in parts)}
     if joined.endswith("s") and not joined.endswith("ss"):  # `cases`, which `fold_plural` leaves alone
-        forms.add(joined[:-1])
+        singular.add(joined[:-1])
     if joined.endswith("sis"):  # `analysis` and `analyses`
-        forms.add(fold_plural(f"{joined[:-3]}ses"))
-    return frozenset(forms - {""})
+        singular.add(fold_plural(f"{joined[:-3]}ses"))
+    return frozenset({joined, *(form for form in singular if len(form) >= STEM_CHARS)} - {""})
 
 
 def known(keys: Iterable[str], aliases: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -56,12 +71,22 @@ def known(keys: Iterable[str], aliases: Mapping[str, str] | None = None) -> dict
     return {**{key: key for key in keys}, **(aliases or {})}
 
 
-def same_word(word: object, spellings: Mapping[str, str]) -> str | None:
-    """The one entry that `word` names when only its case, separators or a regular plural differ, else None."""
+def same_spelling(word: object, spellings: Mapping[str, str]) -> str | None:
+    """The one entry that `word` names when only its case or its kind of separator differ, else None."""
     if not isinstance(word, str):
         return None
     if word in spellings:
         return spellings[word]
+    found = {entry for spelling, entry in spellings.items() if _spelled(word) == _spelled(spelling)}
+    return found.pop() if len(found) == 1 else None
+
+
+def same_word(word: object, spellings: Mapping[str, str]) -> str | None:
+    """The one entry that `word` names when only its case, separators or a regular plural differ, else None."""
+    if not isinstance(word, str):
+        return None
+    if (same := same_spelling(word, spellings)) is not None:
+        return same
     forms = _forms(word)
     found = {entry for spelling, entry in spellings.items() if forms & _forms(spelling)}
     return found.pop() if len(found) == 1 else None
@@ -90,37 +115,37 @@ def near_word(word: object, spellings: Mapping[str, str], *, any_start: bool = F
     return found.pop() if len(found) == 1 else None
 
 
-def typed_slip(word: object, spellings: Mapping[str, str], *, closed: bool = False) -> str | None:
-    """The one entry that `word` can only be a slip of: two neighbours swapped, a letter doubled, or one too few or many.
+def typed_slip(word: object, spellings: Mapping[str, str], shipped: Container[str]) -> str | None:
+    """The one `shipped` entry that `word` can only be a slip of, else None.
 
-    A changed letter is no slip, because it makes another word: `report` and `record`, `funding` and `finding`. In a
-    list that takes new words a missing letter does so too, `contacts` and `contracts`, so there the word must be long.
-    A `closed` list takes no other word, so a shorter one is enough.
+    One part of the word has two neighbours swapped, a letter doubled, or one letter too few or many, and every other
+    part is the same. Each part is measured alone, so a neighbour never makes a short word long enough to be read:
+    `contact-list` and `contract-list` stay two words. A changed letter is no slip: `report` and `record`.
+
+    Only entries of `shipped` are read, because an entry that a person added can be one letter from any other word.
     """
-    if not isinstance(word, str) or len(sent := "".join(_parts(word))) < (CLOSED_CHARS if closed else SLIP_CHARS):
+    if not isinstance(word, str):
         return None
+    sent = _parts(word)
+    found = {entry for spelling, entry in spellings.items() if _slipped(sent, _parts(spelling))}
+    entry = found.pop() if len(found) == 1 else None
+    return entry if entry is not None and entry in shipped else None
+
+
+def _slipped(sent: tuple[str, ...], held: tuple[str, ...]) -> bool:
     from .project_keys import _neighbours_swapped
 
-    found = set()
-    for spelling, entry in spellings.items():
-        held = "".join(_parts(spelling))
-        if not held or held[0] != sent[0] or _DIGITS.findall(held) != _DIGITS.findall(sent):
-            continue
-        if (_neighbours_swapped(sent, held) or _doubled(sent, held) or _doubled(held, sent)
-                or _letter_more(_parts(word), _parts(spelling), closed) or _letter_more(_parts(spelling), _parts(word), closed)):
-            found.add(entry)
-    return found.pop() if len(found) == 1 else None
-
-
-def _letter_more(longer: tuple[str, ...], shorter: tuple[str, ...], closed: bool) -> bool:
-    """Whether one part of `longer` has one letter more than its counterpart and every other part is the same."""
-    if len(longer) != len(shorter) or sum(map(len, shorter)) < (CLOSED_CHARS if closed else LETTER_CHARS):
-        return False
-    differing = [(left, right) for left, right in zip(longer, shorter, strict=True) if left != right]
-    if len(differing) != 1:
+    differing = [pair for pair in zip(sent, held, strict=False) if pair[0] != pair[1]]
+    if len(sent) != len(held) or len(differing) != 1:
         return False
     ((left, right),) = differing
-    return len(right) >= CLOSED_CHARS and any(left[:at] + left[at + 1:] == right for at in range(len(left)))
+    if left[0] != right[0] or _DIGITS.findall(left) != _DIGITS.findall(right):
+        return False
+    longer, shorter = (left, right) if len(left) > len(right) else (right, left)
+    if len(shorter) >= SLIP_CHARS and (_neighbours_swapped(left, right) or _doubled(longer, shorter)):
+        return True
+    return len(shorter) >= LETTER_CHARS and len(longer) == len(shorter) + 1 and any(
+        longer[:at] + longer[at + 1:] == shorter for at in range(len(longer)))
 
 
 def _doubled(longer: str, shorter: str) -> bool:

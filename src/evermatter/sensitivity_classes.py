@@ -131,16 +131,8 @@ def validated(
 
 
 def _meant(raw: str, permitted: Iterable[str]) -> str | None:
-    """The class that `raw` names in another spelling or as a slip, which the reply then tells.
-
-    A wrong reading only ever adds a class that the caller can take off; no class at all would leave the page open.
-    """
-    spellings = word_match.known(permitted)
-    if (same := word_match.same_word(raw, spellings)) is not None:
-        return same
-    if (near := word_match.near_word(raw, spellings)) is not None:
-        word_match.note(f"Its privacy label is {near}, read from {raw!r}")
-    return near
+    """The class that `raw` names in another spelling. A near word is refused: another class has other readers."""
+    return word_match.same_word(raw, word_match.known(permitted))
 
 
 def takes_list(field: Any) -> bool:

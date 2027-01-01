@@ -6625,6 +6625,10 @@ def read(
             summary = lead or "The queued save completed without making a new change. Check its result below."
             if outcome.get("capture_outcome") == "reused":
                 summary = "This source was already saved. The queued save made no new change."
+        if lead is None and view["state"] == APPLIED and isinstance(outcome, dict) and isinstance(
+            read := outcome.get("words_read"), list
+        ):
+            summary = ". ".join((summary.rstrip("."), *(line.rstrip(".") for line in read if isinstance(line, str)))) + "."
         if view["state"] == FAILED and view.get("error", {}).get("cause") == write_intake_access.UNKNOWN_EFFECT and (
             progress is not None and progress[0]
         ):

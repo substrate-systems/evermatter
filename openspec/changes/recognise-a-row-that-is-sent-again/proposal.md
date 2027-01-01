@@ -15,7 +15,7 @@ An edit that was refused for the id it was given cost a query before the next tr
 - `edit_record` reads `delete_fields` beside `options` as the option that it is, and refuses two different values. The advertised schema does not change.
 - An edit refused for a stale id, or for the row's permanent key, still changes nothing. The refusal now names the row's current id and the current values of the fields that the edit sent, as far as the caller may read them. Planning items get the same. It says "send it again" only when it shows everything that the edit would replace. Otherwise it names the part that is not shown, such as the text, and the call that reads it.
 - `edit_record` takes a new text, as its schema already said. The command behind it refused one.
-- The typed tools no longer refuse a permanent key by its shape alone before the command runs. The command refuses it, still before anything waits in the queue, with the code `ITEM_ID_IS_KEY` in place of `INVALID_ARGUMENT`.
+- The typed tools no longer refuse a permanent key by its shape alone before the command runs. The command takes it where the sent fields have not changed since the row was added (`take-an-edit-that-names-its-row-by-key`). Any other such edit it refuses, still before anything waits in the queue, with the code `ITEM_ID_IS_KEY` in place of `INVALID_ARGUMENT`.
 
 ## Capabilities
 

@@ -723,8 +723,9 @@ def observe_memory(
             if reclassified is not None and context is None
             else _canonical_context(context)
         )
-        normalized_verdict = _resolve_verdict(
-            verdict, base_unit, language,
+        normalized_verdict = (
+            _verdict_of_new_text(verdict, language) if proposal_mode != "update"
+            else _resolve_verdict(verdict, base_unit, language)
         )
         normalized_check_by = _resolve_check_by(check_by, base_unit)
         normalized_as_of = _resolve_governed_value(
@@ -2310,7 +2311,7 @@ def _kind_of_new_text(
         return same
     if registry.resolve_category(kind, page_type=page_type).definition is not None:
         return kind  # a label beside another label: the two contradict each other, and the refusal names the kinds
-    if (near := word_match.typed_slip(kind, spellings, closed=True)) is not None:
+    if (near := word_match.typed_slip(kind, spellings, semantic_language_registry.core_registry().core_kinds)) is not None:
         word_match.note(f"The line's kind is {near}, read from {kind!r}")
         return near
     if _omitted(category):
@@ -3235,7 +3236,7 @@ def _relation_read(kind: str, registry: relation_registry.RelationRegistry) -> s
     spellings = word_match.known(registry.keys, registry.aliases)
     if (same := word_match.same_word(kind, spellings)) is not None:
         return same
-    if (slip := word_match.typed_slip(kind, spellings)) is None:
+    if (slip := word_match.typed_slip(kind, spellings, relation_registry.core_registry().keys)) is None:
         return kind
     word_match.note(f"The relation is {slip}, read from {kind!r}")
     return slip
@@ -3302,6 +3303,20 @@ def _resolve_governed_value(
     return normalize(str(supplied))
 
 
+def _verdict_of_new_text(
+    supplied: str | None, language: semantic_language_registry.SemanticLanguageRegistry,
+) -> str | None:
+    """The verdict of a new line. A word that is no verdict, such as `untested`, leaves the line open, and the reply says so."""
+    if supplied is None or not str(supplied).strip():
+        return None
+    try:
+        return _canonical_verdict(str(supplied), language)
+    except ObserveMemoryError:
+        keys = ", ".join(language.label_keys(semantic_labels.VERDICTS))
+        word_match.note(f"The line has no verdict yet, because {supplied!r} is none of {keys}")
+        return None
+
+
 def _canonical_verdict(
     value: str, language: semantic_language_registry.SemanticLanguageRegistry
 ) -> str:
@@ -3311,7 +3326,8 @@ def _canonical_verdict(
         spellings = word_match.known(keys)
         if (same := word_match.same_word(value, spellings)) is not None:
             return same
-        if (near := word_match.typed_slip(value, spellings, closed=True)) is not None:
+        if (near := word_match.typed_slip(
+                value, spellings, semantic_language_registry.core_registry().label_keys(semantic_labels.VERDICTS))) is not None:
             word_match.note(f"The verdict is {near}, read from {value!r}")
             return near
         raise ObserveMemoryError(

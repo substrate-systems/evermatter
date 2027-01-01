@@ -30,7 +30,7 @@ A registered alias SHALL resolve to its canonical key. A new key SHALL enter the
 
 ### Requirement: A source kind near a known one is filed and said
 
-A kind that can only be a slip of one known kind SHALL be filed as that kind. Any other kind close to a known one SHALL be filed as the new kind it names. The reply's summary SHALL say which kind the source got and name the call that changes it.
+A kind that can only be a slip of one shipped kind SHALL be filed as that kind. Any other kind close to a known one SHALL be filed as the new kind it names. The reply's summary SHALL say which kind the source got and name the call that changes it.
 
 A new kind close to a known kind with a default sensitivity SHALL take that sensitivity, for the capture and in the registry.
 
@@ -53,7 +53,9 @@ A new kind close to a known kind with a default sensitivity SHALL take that sens
 
 ### Requirement: A label in another spelling is the same label
 
-A word that differs from one entry of its list only in case, spaces, hyphens, underscores or a regular plural SHALL be read as that entry, without a remark. This covers source kind, subject, document form, sensitivity class, note type, status, project key, the kind, relation and verdict of a line, and an option of a record field.
+A word that differs from one entry of its vocabulary only in case, spaces, hyphens, underscores or a regular plural SHALL be read as that entry, without a remark. This covers source kind, subject, document form, sensitivity class, note type, status, and the kind, relation and verdict of a line.
+
+In a project key and an option of a record field, only case and the kind of separator SHALL be read so. No sign and no digit SHALL be dropped or changed in any list.
 
 #### Scenario: A plural in every label saves at the first call
 
@@ -61,17 +63,36 @@ A word that differs from one entry of its list only in case, spaces, hyphens, un
 - **THEN** it is saved as `research-report`, `abstract` and `financial`
 - **AND** the reply makes no remark on these words
 
+#### Scenario: Two options that differ in a sign
+
+- **WHEN** a row is saved with `<10` for a field whose options are `5-10` and `>10`
+- **THEN** the row is refused with the list of options, and no option is stored for it
+
+#### Scenario: Two projects that differ in a last letter
+
+- **WHEN** a note is saved for the project `williams` and the vault has the project `william`
+- **THEN** it is saved for the new project `williams`
+- **AND** the reply's summary names the known project
+
 ### Requirement: A slip in a label is read and said
 
-A word that can only be a slip of one entry of its list SHALL be read as that entry: two neighbouring letters swapped, one doubled, or one too few or too many in a word long enough. A changed letter SHALL NOT count as a slip. The reply's summary SHALL name each word read from a slip.
+A word that can only be a slip of one shipped entry SHALL be read as that entry: in one part of the word, two neighbouring letters swapped, one doubled, or one too few or too many where that part is long enough. A changed letter SHALL NOT count as a slip. The reply's summary, and the receipt of a save that waited, SHALL name each word read from a slip.
 
-A word SHALL NOT be read as an entry with another first letter or another digit, or when two entries are equally possible.
+#### Scenario: A slip of a shipped word is read and said
 
-#### Scenario: A slip in a closed list is read and said
+- **WHEN** a note is saved with the status `atcive`
+- **THEN** it is saved as `active`
+- **AND** the reply's summary says that the status was read from `atcive`
 
-- **WHEN** a note is saved with the status `drfat`
-- **THEN** it is saved as `draft`
-- **AND** the reply's summary says that the status was read from `drfat`
+### Requirement: Another word is never read as a slip
+
+A word SHALL NOT be read as an entry that the vault added, as an entry with another first letter or another digit, or as either of two entries that are equally possible. A sensitivity class, a project key and an option of a record field SHALL NOT be read from a slip.
+
+#### Scenario: A neighbour does not make a short word long
+
+- **WHEN** a source is saved with the kind `contact-list` and the vault has the kind `contract-list`
+- **THEN** it is saved with the new kind `contact-list`
+- **AND** the reply's summary names the known kind
 
 #### Scenario: A word between two meanings is not guessed
 
@@ -85,13 +106,19 @@ A word SHALL NOT be read as an entry with another first letter or another digit,
 
 ### Requirement: A label that matches nothing does not lose the save
 
-An observation with a category and a kind that matches no kind of claim SHALL be saved without a kind. A new note with a status that its type does not list SHALL be saved with the first status of its type. In both cases the reply's summary SHALL say so.
+An observation with a category and a kind that matches no kind of claim SHALL be saved without a kind. A new note with a status that its type does not list SHALL be saved with the first status of its type. A new line with a word that is no verdict SHALL be saved without a verdict. In each case the reply's summary, and the receipt of a save that waited, SHALL say so.
 
 #### Scenario: An unknown kind of claim
 
 - **WHEN** an observation is added with the category `fact` and the kind `panorama`
 - **THEN** the line is saved with its category and no kind
 - **AND** the reply's summary says that `panorama` is no kind of claim
+
+#### Scenario: A verdict that nobody has given yet
+
+- **WHEN** a hypothesis is added with the verdict `unconfirmed`
+- **THEN** it is saved without a verdict
+- **AND** the reply's summary names the word and the verdicts
 
 #### Scenario: An unknown status of a new note
 

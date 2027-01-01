@@ -8,7 +8,7 @@ An update that is refused because its id is stale, or because its id is the row'
 - **THEN** the edit commits without a query in between
 
 #### Scenario: The store is busy
-- **WHEN** an edit by the row's permanent key arrives while saves wait in the queue
+- **WHEN** an edit by the row's permanent key that the key alone may not name, such as one of a field that changed since the row was added, arrives while saves wait in the queue
 - **THEN** it is refused at once with the row's current id and values, and nothing waits in the queue for it
 
 ### Requirement: A refused row edit never leads to an unseen overwrite

@@ -3142,7 +3142,9 @@ def project_terminal(
             compact["user_summary"] += f". {leaf['kind_open']}"
         if isinstance(leaf, Mapping) and isinstance(read := leaf.get("words_read"), list):
             # A word that the save read from a slip, or kept beside a close known one (`word_match.note`).
-            compact["user_summary"] += "".join(f". {line}" for line in read if isinstance(line, str))
+            lines = [line for line in read if isinstance(line, str)]
+            compact["user_summary"] += "".join(f". {line}" for line in lines)
+            compact["words_read"] = lines  # a save that waited is told by its receipt, which has words of its own
         if isinstance(leaf, Mapping) and isinstance(broken := leaf.get("links_broken"), list):
             # A remove left these readable pages linking to nothing; the agent tells the person.
             compact["links_broken"] = [title for title in broken if isinstance(title, str)]

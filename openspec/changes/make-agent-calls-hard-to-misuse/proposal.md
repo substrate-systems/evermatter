@@ -11,11 +11,11 @@ Agents calling the public tools get stuck in retry loops that a better reply wou
 
 ## What Changes
 
-The decision: **a refusal names every problem in one reply and points to where a misplaced value belongs, a record key is refused before anything queues, and every Records and Planning write reply returns the id the next edit takes.**
+The decision: **a refusal names every problem in one reply and points to where a misplaced value belongs, a record key that cannot name the edit is refused before anything queues, and every Records and Planning write reply returns the id the next edit takes.**
 
 - A typed tool's argument refusal names every missing field, every unknown field and the first other error of each field, in the tool's own field names. The error code stays `MISSING_ARGUMENT` when fields are only missing and `INVALID_ARGUMENT` otherwise.
 - An unknown field gets no `retry`, because a close spelling can be the opposite field (`no_overwrite` and `overwrite`, `ascending` and `descending`). The refusal names this tool's close spellings first, then the other typed tools that declare the exact name, three at most and then a count. With neither, `candidates` lists the missing required fields, then the other fields in declared order. A value's type never picks a field.
-- `edit_record` and `edit_plan_item` refuse a `record` or `plan_item` value shaped like a record key or another memory id (any UUID-form value) before the write is queued, and say so. Where the caller may read the row, the refusal gives the row's current id and what the row has in the sent fields; a long value is cut, and the text is named but not shown. The check refuses no other string: a well-formed row id, and any form that the commit binds, go on to the store, which decides whether the row exists. The stale-edit check stays.
+- `edit_record` and `edit_plan_item` refuse a `record` or `plan_item` value shaped like a record key or another memory id (any UUID-form value) before the write is queued, and say so. The exception is an edit of fields that have not changed since the row was added, which the key alone may name (`take-an-edit-that-names-its-row-by-key`). Where the caller may read the row, the refusal gives the row's current id and what the row has in the sent fields; a long value is cut, and the text is named but not shown. The check refuses no other string: a well-formed row id, and any form that the commit binds, go on to the store, which decides whether the row exists. The stale-edit check stays.
 - `add_record`, `edit_record`, `add_plan_item` and `edit_plan_item` replies carry the row's `id` at its committed version. The stale-edit check on that id is unchanged.
 
 ## Capabilities

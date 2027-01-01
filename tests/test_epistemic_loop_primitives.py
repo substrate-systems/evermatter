@@ -25,6 +25,7 @@ from evermatter import (
     semantic_language_registry,
     semantic_units,
     set_frontmatter_field,
+    word_match,
     workflow_skills,
 )
 from evermatter import (
@@ -858,13 +859,14 @@ def test_governed_metadata_without_a_rich_kind_is_refused(tmp_path: Path) -> Non
     assert "COMPACT_METADATA_REQUIRES_RICH_KIND" in str(caught.value)
 
 
-def test_an_invalid_verdict_argument_is_refused(tmp_path: Path) -> None:
+def test_a_word_that_is_no_verdict_leaves_a_new_line_open(tmp_path: Path) -> None:
     _write_page(tmp_path, "# Loop primitives\n\nExisting prose.\n")
 
-    with pytest.raises(ValueError) as caught:
+    with word_match.notes() as said:
         _add_prediction(tmp_path, verdict="0.7")
 
-    assert "INVALID_SEMANTIC_VERDICT" in str(caught.value)
+    assert "verdict:" not in (tmp_path / PAGE).read_text(encoding="utf-8")
+    assert "no verdict yet, because '0.7'" in said[0]
 
 
 def test_a_vault_added_verdict_is_written_by_its_key(tmp_path: Path) -> None:
@@ -1331,12 +1333,11 @@ def test_a_concluded_experiment_is_accepted(vault: Path) -> None:
     assert "status: concluded" in validation.source
 
 
-def test_an_unknown_experiment_status_is_still_refused(vault: Path) -> None:
-    with pytest.raises(note.NoteError) as caught:
+def test_an_unknown_experiment_status_saves_and_the_reply_names_the_known_ones(vault: Path) -> None:
+    with word_match.notes() as said:
         _experiment_note(vault, status="finished", title="Batching review two")
 
-    assert "status" in caught.value.missing
-    assert "concluded" in caught.value.reason
+    assert "no status 'finished'" in said[0] and "concluded" in said[0] and "set the status on the page" in said[0]
 
 
 _EXPERIMENT_ID = "00000000-0000-4000-8000-0000000000f2"

@@ -20,6 +20,7 @@ from test_download_files_is_a_read import _server
 from test_records_receipt_names_the_row import served as served  # noqa: F401
 
 from evermatter import (
+    adoption_run,
     document_forms,
     observe_memory,
     project_keys,
@@ -50,18 +51,20 @@ SPELLINGS = {
     "the other separator": lambda word: word.replace("-", "_") if "-" in word else word.replace("_", "-").title(),
     "no separator": lambda word: re.sub(r"[-_]", "", word),
 }
+#: What a person's own list takes, such as projects and the options of a record field.
+OWN_SPELLINGS = {name: SPELLINGS[name] for name in ("capitals and spaces", "the other separator")}
 
 
-def _call(mcp, *calls):
-    """The replies to `calls`, each a tool name with its arguments, sent by one client in order."""
+def _call(mcp, *calls, refused: int | None = None):
+    """The replies to `calls`, each a tool name with its arguments, sent by one client in order; only `refused` may fail."""
     async def run():
         async with Client(mcp) as client:
             return [(await client.call_tool(tool, arguments, raise_on_error=False)).structured_content
                     for tool, arguments in calls]
 
     replies = asyncio.run(run())
-    for (_tool, arguments), reply in zip(calls, replies, strict=True):
-        assert "error" not in reply, (arguments, reply)
+    for at, ((_tool, arguments), reply) in enumerate(zip(calls, replies, strict=True)):
+        assert ("error" in reply) == (at == refused), (arguments, reply)
     return replies
 
 
@@ -111,7 +114,7 @@ def test_a_note_takes_the_usual_spellings_of_its_type_status_and_project(vault, 
     sent = [("research-note", "active"), ("research-note", "draft"), ("insight", "active"), ("insight", "draft")]
     replies = _call(_server(vault, monkeypatch), *(("create_note", {
         "title": f"Tide table {at}", "content": f"Tide {at} rises at noon.\n\n## Observations\n\n- [fact] Tide {at} rises at noon.",
-        "type": spell(kind), "project": spell("harbour-works"), "fields": {"status": spell(status)},
+        "type": spell(kind), "project": (spell if spell in OWN_SPELLINGS.values() else str)("harbour-works"), "fields": {"status": spell(status)},
         "unlinked_reason": "The first note about tides.",
     }) for at, (kind, status) in enumerate(sent)))
 
@@ -184,21 +187,22 @@ def test_a_new_kind_near_one_with_a_privacy_label_keeps_that_label(vault, monkey
     assert "close to the known payslip" in first["user_summary"] and "financial" in first["user_summary"]
 
 
-def test_a_slip_in_a_fixed_list_saves_and_says_what_it_was_read_as(vault, monkeypatch) -> None:
-    mcp = _server(vault, monkeypatch)
-    source, note = _call(
-        mcp,
-        ("save_source", {"title": "Harbour form", "content": "The tide came in.", "source_kind": "article",
-                         "url": "https://example.org/a", "sensitivity": ["helth"]}),
-        ("create_note", {"title": "Harbour slip", "type": "inisght", "fields": {"status": "drfat"},
+def test_a_near_word_of_a_privacy_label_is_named_and_not_taken(vault) -> None:
+    """Another class has other readers: `personal` beside `personnel` is no slip that a save may decide."""
+    with pytest.raises(sensitivity_classes.SensitivityError, match="health"):
+        sensitivity_classes.validated(vault, ["helth"])
+
+
+def test_a_slip_of_a_shipped_word_saves_and_says_what_it_was_read_as(vault, monkeypatch) -> None:
+    (note,) = _call(
+        _server(vault, monkeypatch),
+        ("create_note", {"title": "Harbour slip", "type": "inisght", "fields": {"status": "atcive"},
                          "content": "The tide rises.\n\n## Observations\n\n- [fact] The tide rises.",
                          "unlinked_reason": "The first note about tides."}))
 
-    assert _fields(vault, "Harbour form")["sensitivity"] == ["health"]
-    assert "Its privacy label is health, read from 'helth'" in source["user_summary"]
     stored = _fields(vault, "Harbour slip")
-    assert (stored["type"], stored["status"]) == ("insight", "draft")
-    assert "Its type is insight" in note["user_summary"] and "Its status is draft" in note["user_summary"]
+    assert (stored["type"], stored["status"]) == ("insight", "active")
+    assert "Its type is insight" in note["user_summary"] and "Its status is active, read from 'atcive'" in note["user_summary"]
 
 
 def test_a_word_that_is_no_kind_of_claim_does_not_stop_a_line_that_has_its_category(vault, monkeypatch) -> None:
@@ -226,27 +230,76 @@ def test_a_status_that_the_type_does_not_list_does_not_stop_a_new_note(vault, mo
 @pytest.mark.parametrize("sent, entry", [
     ("report", "record"), ("figure", "failure"), ("contacts", "contracts"), ("recoding", "recording"), ("funding", "finding"),
     ("collection", "correction"), ("product", "project"), ("cause", "case"), ("plain", "plan"), ("matrix", "metric"),
+    ("contact_list", "contract_list"), ("patient_record", "patent_record"), ("lighting-plan", "lightning-plan"),
+    ("moral_notes", "morale_notes"), ("trial", "trail"), ("phase-10", "phase-1-0"), ("unconfirmed", "confirmed"),
 ])
 def test_a_word_of_its_own_is_never_read_as_a_near_entry(sent: str, entry: str) -> None:
     """A wrong label that nobody notices is worse than a question, so nearness alone reads nothing."""
     spellings = word_match.known([entry])
 
-    assert word_match.same_word(sent, spellings) is word_match.typed_slip(sent, spellings) is None
-    if entry != "contracts" and entry != "recording":
-        assert word_match.typed_slip(sent, spellings, closed=True) is None
+    assert word_match.same_word(sent, spellings) is word_match.typed_slip(sent, spellings, [entry]) is None
+
+
+def test_a_slip_is_read_only_as_an_entry_that_evermatter_ships() -> None:
+    """Defect: a word one letter from a person's own entry took that entry, such as `marital` beside `martial`."""
+    spellings = word_match.known(["martial", "screenshot"])
+
+    assert word_match.typed_slip("screnshot", spellings, ["screenshot"]) == "screenshot"
+    assert word_match.typed_slip("marital", spellings, ["screenshot"]) is None
+
+
+@pytest.mark.parametrize("sent, options", [
+    ("<10", ["5-10", ">10"]), (">18", ["<18", "18-65"]), ("B-", ["A+", "A-", "B+"]), ("O-", ["O+"]), ("-5", ["0", "5"]),
+    ("1.5", ["1", "15"]), ("€100", ["$100"]), ("re-signed", ["resigned"]), ("C#", ["C"]), ("Ms", ["M", "F"]), ("uses", ["US"]),
+    ("williams", ["william"]), ("atlas-1-2", ["atlas-12"]), ("release-11", ["release-1-1"]), ("canvas", ["canva"]),
+])
+def test_two_entries_of_a_person_are_never_one_word(sent: str, options: list[str]) -> None:
+    """Defect: signs, decimal points and a final `s` were dropped, so a row stored the opposite of what was said."""
+    assert word_match.same_spelling(sent, word_match.known(options)) is None
+    if not sent.isalpha() and sent != "re-signed":
+        assert word_match.same_word(sent, word_match.known(options)) is None
+
+
+def test_a_project_near_another_one_stays_its_own_project(vault) -> None:
+    project_keys.register_project_key(vault, "william")
+
+    with word_match.notes() as said:
+        assert project_keys.meant_keys(vault, ["williams", "William"]) == ["williams", "william"]
+    assert "the new williams, close to the known william" in said[0] and len(said) == 1
+
+
+def test_a_verdict_that_nobody_gave_leaves_a_new_line_open(vault, monkeypatch) -> None:
+    """Defect: a hypothesis sent with the verdict `unconfirmed` was refused, although the word says that there is none."""
+    _created, reply = _call(
+        _server(vault, monkeypatch),
+        ("create_note", {"title": "Harbour gate", "type": "insight", "unlinked_reason": "The first note about the gate.",
+                         "content": "The harbour has one gate.\n\n## Observations\n\n- [fact] The harbour has one gate."}),
+        ("add_observation", {"note": "Harbour gate", "category": "fact", "kind": "hypothesis", "verdict": "unconfirmed",
+                             "text": "The gate sticks at low tide."}))
+
+    text = _page(vault, "Harbour gate")
+    assert "The gate sticks at low tide." in text and "verdict:" not in text
+    assert "The line has no verdict yet, because 'unconfirmed' is none of" in reply["user_summary"]
+
+
+@pytest.mark.parametrize("source_kind, domain", [("invioce", None), ("research-report", "helath")])
+def test_a_folder_rule_is_never_read_from_a_slip(source_kind: str, domain: str | None) -> None:
+    """A rule files a whole folder, so its caller confirms the word."""
+    with pytest.raises(adoption_run.AdoptionRunError, match="close to 'invoice-receipt'|domain 'health'"):
+        adoption_run._resolve_classification(source_taxonomy.core_taxonomy(), source_kind, domain)
 
 
 def _rows_take_every_spelling_of_an_option(mcp, collection: str) -> None:
-    sent = [(option, spell(option)) for option in ("wood", "glass-fibre") for spell in SPELLINGS.values()]
+    sent = [(option, spell(option)) for option in ("wood", "glass-fibre") for spell in OWN_SPELLINGS.values()]
     # One client sends all: the store is served while its first client is connected.
     *added, found = _call(mcp, *(("add_record", {
         "collection": collection, "item": {"title": f"Boat {at}", "hull": word}, "why": "Track boats",
-    }) for at, (_option, word) in enumerate([*sent, ("glass-fibre", "glass-fiber")])), ("query_records", {
-        "collection": collection, "columns": ["title", "hull"], "filters": [{"column": "title", "op": "CONTAINS", "value": "Boat"}]}))
+    }) for at, (_option, word) in enumerate([*sent, ("", "glass-fiber")])), ("query_records", {
+        "collection": collection, "columns": ["title", "hull"], "filters": [{"column": "title", "op": "CONTAINS", "value": "Boat"}]}), refused=len(sent))
 
     stored = {row["title"]: row["hull"] for row in found["rows"]}
-    assert stored == {f"Boat {at}": option for at, (option, _word) in enumerate([*sent, ("glass-fibre", "")])}
-    assert "hull is glass-fibre, read from 'glass-fiber'" in json.dumps(added[-1])
+    assert stored == {f"Boat {at}": option for at, (option, _word) in enumerate(sent)}
+    assert "glass-fibre" in json.dumps(added[-1]["error"])  # an option is the row's fact, so a near word is asked
 
 
 @pytest.mark.parametrize("service", [
@@ -299,4 +352,4 @@ def test_no_shipped_word_is_read_as_another_shipped_word(kind: str) -> None:
                  else word_match.known(relations.keys, relations.aliases))
     for word, entry in spellings.items():
         others = {spelling: other for spelling, other in spellings.items() if other != entry}
-        assert word_match.same_word(word, others) is word_match.typed_slip(word, others) is None, word
+        assert word_match.same_word(word, others) is word_match.typed_slip(word, others, set(others.values())) is None, word
