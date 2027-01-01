@@ -3005,7 +3005,8 @@ is. When the restore of this release or a later one publishes such an
 export, it records the
 shared-storage requirement in the restored archive's state first. An earlier
 release then refuses the restored archive, so it never serves pages without
-their originals.
+their originals. In an archive whose pages lie at the top of its folder, not in
+`Knowledge Base`, the first service start records the requirement.
 
 To restore an export:
 
