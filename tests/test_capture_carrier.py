@@ -17,10 +17,12 @@ from test_connector_boundary import configured_boundary as configured_boundary
 from evermatter import (
     capture_carrier,
     capture_scopes,
+    command_surface,
     commands,
     envelope,
     prominence,
     recall_summary,
+    serving_vault,
     source_taxonomy,
     working_set_runtime,
     writer_lease,
@@ -165,6 +167,24 @@ def test_a_sign_in_that_may_only_read_is_sent_no_rule_for_saving(served, monkeyp
     for reply in (packet, whole):
         assert ("capture_policy" in reply) is may_write
         assert ("capture_scopes" in reply) is may_write
+
+
+@pytest.mark.parametrize("max_chars", [1500, 6000])
+@pytest.mark.parametrize("may_write", [True, False])
+def test_the_connector_reply_to_a_reader_names_no_rule_for_saving(served, monkeypatch, may_write, max_chars) -> None:
+    write_domains(served, **HEALTH_ADVISORY)
+    token = EvermatterSessionAccessToken(token="synthetic", client_id="client-a", scopes=[])
+    token._may_write = may_write
+    monkeypatch.setattr(principal, "_verified_access_token", lambda: token)
+    monkeypatch.setattr(serving_vault, "_BOUND", [served.resolve()])
+    command = command_surface.resolve_command("activate_context", commands.PRODUCT_COMMANDS)
+    bound = command_surface.bind_vault(command.leaf, served, command=command)
+    with request_scope(principal.owner_principal(surface="mcp")):
+        reply = bound(turn=TURN, max_chars=max_chars)
+
+    told = {*reply, *(reply.get("omitted") or ())}
+    assert ("capture_policy" in told) is may_write
+    assert ("capture_scopes" in told) is may_write
 
 
 def test_a_saved_preference_reaches_the_next_turn_that_holds_a_token(served) -> None:
