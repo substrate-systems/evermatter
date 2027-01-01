@@ -383,9 +383,11 @@ def _finding(action: str, *tokens: str) -> int:
         if root is None:
             raise RuntimeError("name the vault in EVERMATTER_VAULT_PATH")
         if action == "seen":
+            kept = {token: save_findings.kept_text(root, token) for token in tokens}
             save_findings.close(root, tokens)
             left = [token for token in tokens if save_findings.is_held(root, token)]
-            print(f"{', '.join(tokens)}: closed")
+            for token in tokens:
+                print(f"{token}: closed" + ("" if token in left else f". {save_findings.TEXT}: {kept[token].after}."))
             if left:
                 print(f"{', '.join(left)}: the kept text stays. Look at `evermatter status`: where no finding names the save, run this "
                       "again.", file=sys.stderr)

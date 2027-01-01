@@ -212,14 +212,13 @@ def preview(vault_root: Path, link: str, *, details: bool) -> dict[str, Any]:
     if not request:
         facts.append(("Request", "Cannot be read any more"))
     return {"finding": {
-        "action": _action(seen, is_last=not save_findings.has_own_journal(vault, token)), "facts": [*facts, ("Reason", asked["why"])],
+        "action": _action(seen, is_last=save_findings.kept_text(vault, token) is save_findings.LAST), "facts": [*facts, ("Reason", asked["why"])],
         "request": json.dumps(request, ensure_ascii=False, indent=2) if request else None,
         "earlier_text": now.texts(earlier)}}
 
 
 LATER = ("Found later", "Stays open. Ask your assistant about it")
-TEXT = "Text kept for this save"
-NOT_REMOVED = (TEXT, "Could not be removed. Ask your assistant to dismiss this save again later")
+NOT_REMOVED = (save_findings.TEXT, "Could not be removed. Ask your assistant to dismiss this save again later")
 
 
 def confirm(vault_root: Path, link: str) -> dict[str, Any]:
@@ -227,7 +226,7 @@ def confirm(vault_root: Path, link: str) -> dict[str, Any]:
     vault = Path(vault_root)
     with _LOCK:
         token, asked, findings = _prepared(vault, link)
-        names = _asked_names(asked)
+        names, kept = _asked_names(asked), save_findings.kept_text(vault, token)
         try:
             save_findings.close(vault, [token], only=names)
         except save_findings.Unreadable as error:
@@ -243,10 +242,11 @@ def confirm(vault_root: Path, link: str) -> dict[str, Any]:
             log.warning("a used link could not be removed", exc_info=True)
         # The closing is written, so nothing from here on may say that it is not.
         is_more = bool(save_findings._open(vault).get(token))  # noqa: SLF001
-        is_kept = save_findings.is_held(vault, token)
+        is_held = save_findings.is_held(vault, token)
     return {
         "user_summary": "Closed",
-        "facts": _done(vault, token, _among(findings, names), LATER if is_more else NOT_REMOVED if is_kept else None),
+        "facts": _done(vault, _among(findings, names),
+                       LATER if is_more else NOT_REMOVED if is_held else (save_findings.TEXT, kept.after)),
         "dismissed": save_findings.ref_for(token),
     }
 
@@ -356,14 +356,7 @@ def _closing(vault: Path, token: str, findings: list[dict[str, Any]]) -> str:
         any(holds) and "Closing this lets one save go without a check, and Evermatter then saves in its usual way again.",
         findings and not all(holds) and "Closing this means that you looked and nothing more needs to be put right.",
         _stays(vault, findings),
-        "The request and the earlier text that Evermatter kept for this save "
-        + (f"stay {save_findings.TEXT_STAYS}." if save_findings.has_own_journal(vault, token) else "are then removed for good."),
-        "No page is changed.")))
-
-
-def _text(vault: Path, token: str, removed: str) -> str:
-    """What becomes of the kept text. ``removed`` says it where the closing takes the last copy."""
-    return f"Stays {save_findings.TEXT_STAYS}" if save_findings.has_own_journal(vault, token) else removed
+        f"{save_findings.TEXT}: {save_findings.kept_text(vault, token).before}.", "No page is changed.")))
 
 
 def _facts(vault: Path, token: str, findings: list[dict[str, Any]], *, is_more: bool) -> list[tuple[str, str]]:
@@ -381,7 +374,7 @@ def _facts(vault: Path, token: str, findings: list[dict[str, Any]], *, is_more: 
         ("You confirm", findings and not all(holds) and "You looked, and nothing more needs to be put right"),
         ("You confirm", any(holds) and "This save goes without a check"),
         ("Saves after this", any(holds) and "In the usual way again"),
-        (TEXT, not is_more and _text(vault, token, "Removed for good when you confirm")),
+        (save_findings.TEXT, not is_more and save_findings.kept_text(vault, token).before),
         ("Changes to pages", "None"),
         ("This kind of save", kind and f"Stays {kind}"),
     ) if value]
@@ -393,11 +386,11 @@ def _action(findings: list[dict[str, Any]], *, is_last: bool) -> str:
     return "Let this save go without a check" if findings and all(_is_hold(findings)) else "Close this"
 
 
-def _done(vault: Path, token: str, findings: list[dict[str, Any]], instead: tuple[str, str] | None) -> list[tuple[str, str]]:
-    """What the closing did to ``findings``, as labels and values. ``instead`` stands for the text where a finding or the disk keeps it."""
+def _done(vault: Path, findings: list[dict[str, Any]], text: tuple[str, str]) -> list[tuple[str, str]]:
+    """What the closing did to ``findings``, as labels and values. ``text`` is the row about the kept text."""
     kind = _kind(vault, findings)
     return [(label, value) for label, value in (
         ("Saves after this", any(_is_hold(findings)) and "In the usual way again"),
-        instead or (TEXT, _text(vault, token, "Removed for good")),
+        text,
         ("This kind of save", kind and f"Stays {kind}"),
     ) if value]

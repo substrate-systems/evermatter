@@ -228,6 +228,25 @@ def has_own_journal(vault: Path, token: str) -> bool:
     return _stands(save_audit.journals_of(vault) / f"{token}{KEPT}")
 
 
+class Kept(NamedTuple):
+    """What a closing does to the kept text of a save, said before it and after it."""
+
+    before: str
+    after: str
+
+
+#: The closing leaves the save's own journal, or takes the last copy, or finds none.
+STAYS = Kept(*[f"Stays {TEXT_STAYS}"] * 2)
+LAST = Kept("Removed for good when you confirm", "Removed for good")
+GONE = Kept(*["Was gone already"] * 2)
+TEXT = "Text kept for this save"
+
+
+def kept_text(vault: Path, token: str) -> Kept:
+    """What a closing now does to the kept text. Whoever says it after the closing asks before."""
+    return STAYS if has_own_journal(vault, token) else LAST if is_held(vault, token) else GONE
+
+
 def is_held(vault: Path, token: str) -> bool:
     """Whether the copy stands that was kept for a finding, or a part of one."""
     return any(_stands(_held(vault) / f"{token}{end}") for end in (KEPT, PART))

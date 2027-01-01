@@ -1509,7 +1509,7 @@ A closing SHALL remove the copy of the journal that was kept for the finding. Th
 
 ### Requirement: The page warns before a closing takes the last copy
 
-Where the save's own journal is gone, the copy that was kept for the finding is the last one. The page SHALL then say before the confirmation that confirming removes the text for good.
+Where the save's own journal is gone and the copy that was kept for the finding stands, that copy is the last one. The page SHALL then say before the confirmation that confirming removes the text for good. Where neither stands, it SHALL say that the text was gone already.
 
 #### Scenario: The closing takes the last copy
 
@@ -1520,7 +1520,17 @@ Where the save's own journal is gone, the copy that was kept for the finding is 
 
 ### Requirement: Every place says the same of the kept text
 
-The reply in the chat, the status and the command line SHALL say of the kept text what the page says. While a later finding stays open, no page SHALL say that the text goes. When the copy could not be removed, the page after the confirmation and the command line SHALL say so and how to try again. A check that runs during the closing SHALL NOT keep the journal again for a finding that is closed. The page after the confirmation SHALL speak of a kind of save only as far as its closing reached.
+The reply in the chat and `evermatter save-core seen` SHALL say of each save what the page says of its kept text. The status and the help of the command line SHALL name the rule, because they speak of several saves. While a later finding stays open, no page SHALL say that the text goes.
+
+#### Scenario: The owner closes a finding on the machine
+
+- **GIVEN** a save whose own journal is gone and whose kept copy stands
+- **WHEN** the owner runs `evermatter save-core seen` with its name
+- **THEN** it prints that the finding is closed and that the text is removed for good
+
+### Requirement: A closing that leaves something says so
+
+When the copy could not be removed, the page after the confirmation and the command line SHALL say so and how to try again. That page SHALL speak only of the findings that it closed. A check that runs during the closing SHALL NOT keep the journal again for a finding that is closed.
 
 #### Scenario: A check keeps its journals during the closing
 
@@ -1984,7 +1994,7 @@ An outcome and a journal of a save SHALL stay for at least seven days, and the s
 #### Scenario: The owner withdrew the saves
 
 - **WHEN** no save by the core followed for 30 days
-- **THEN** no journal of its saves is left
+- **THEN** no journal of a save with an outcome is left
 
 ### Requirement: A switch that is turned off stays off
 

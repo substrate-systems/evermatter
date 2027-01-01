@@ -295,6 +295,24 @@ def test_a_finding_whose_journal_was_gone_before_it_says_so(stored, writer):  # 
     assert told["findings_without_a_journal"] == [token] and "Its journal is gone" in told["summary"]
     line, = save_findings.said(stored, WHO).lines
     assert "ask the person what it was" in line
+    # No page may offer to remove a text that nobody has any more.
+    assert save_findings.kept_text(stored, token) is save_findings.GONE
+
+
+@pytest.mark.parametrize("is_stuck", [False, True], ids=["removed", "it stays"])
+def test_the_command_line_says_what_became_of_the_last_copy(stored, writer, monkeypatch, capsys, is_stuck):  # noqa: F811
+    """Catches an owner who removes the last copy of a text, or leaves it on the disk, and hears only that something is closed."""
+    token, _path = edited(stored, writer, lines=(FIRST, HEMP))
+    assert save_findings.AFTER_CLOSING in checked(stored)["summary"]
+    (save_audit.journals_of(stored) / f"{token}.jsonl").unlink()
+    monkeypatch.setattr(vault_module, "resolve_local_vault", lambda: Path(stored))
+    if is_stuck:
+        monkeypatch.setattr(save_findings.private_state, "remove", lambda *_paths: None)
+    capsys.readouterr()
+    assert save_route.main(["seen", token]) == int(is_stuck)
+    said = capsys.readouterr()
+    assert (f"{save_findings.TEXT}: Removed for good." in said.out) is not is_stuck
+    assert ("the kept text stays" in said.err) is is_stuck and save_findings.is_held(stored, token) is is_stuck
 
 
 def test_a_text_that_cannot_be_kept_costs_no_finding_and_is_tried_again(stored, writer, monkeypatch):  # noqa: F811
@@ -510,7 +528,9 @@ def test_the_owner_closes_a_finding_and_reads_its_request(stored, writer, monkey
     printed, = json.loads(capsys.readouterr().out)
     assert printed["token"] == token and printed["request"]
     assert save_route.main(["seen", "not a save"]) == 2
+    capsys.readouterr()
     assert save_route.main(["seen", token]) == 0
+    assert f"{token}: closed. {save_findings.TEXT}: {save_findings.STAYS.after}." in capsys.readouterr().out
     told = save_check.status(stored)
     assert told["differences"] == [] and token not in told["summary"] and save_findings.said(stored, WHO) == ((), ())
 

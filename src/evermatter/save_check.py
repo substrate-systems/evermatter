@@ -854,7 +854,7 @@ def _summary(
         loose and f"What the save {loose} was asked for and its earlier text are still kept, but no finding stands against it: its "
                   "finding was closed or was lost with a damaged record. Look at the text first and compare the page with it. "
                   f"{save_findings.read_by_name(is_in_apps=beside.is_in_apps)}. Then close it: {save_findings.close_by(is_in_apps=beside.is_in_apps)}.",
-        (found or loose) and save_findings.AFTER_CLOSING,
+        (found or loose or _holding(record)) and save_findings.AFTER_CLOSING,
         record["withdrawn"] and "The service turned the save core off for " + ", ".join(
             f"{command} ({at[:10]})" for command, at in sorted(record["withdrawn"].items())) + " after such a check.",
         record["owed"] and f"The switch of {', '.join(record['owed'])} could not be turned off yet. The service tries again every minute.",
