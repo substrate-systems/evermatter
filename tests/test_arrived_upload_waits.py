@@ -422,7 +422,7 @@ def _crash_send(env, issue, point):
         return result
 
     def refuse(*args, **kwargs):
-        if point in ("held", "remedy", "before_move", "retired_hold"):
+        if point in ("held", "remedy", "before_move", "retired_hold", "broken"):
             raise OSError("the save failed")
         raise OpError("INVALID_SOURCE", "refused", details={"committed": False})
 
@@ -435,8 +435,10 @@ def _crash_send(env, issue, point):
         patch.setattr(add, "add", store_source)
         if point == "retryable":
             _replace_leaf(patch, "capture_source", _busy)
-        if point in ("held", "remedy", "before_move", "retired_hold", "before_pin", "placed", "pin", "redeem"):
+        if point in ("held", "remedy", "before_move", "retired_hold", "before_pin", "placed", "pin", "redeem", "broken"):
             patch.setattr(client_artifacts, "_earlier_source", refuse)
+            if point in ("held", "remedy", "before_move", "retired_hold"):
+                patch.setattr(write_intake_kept, "keep_with_files", _keep_nothing)
             if point == "before_pin":
                 patch.setattr(write_intake_pins, "place", lambda *a, **k: stop())
             elif point == "placed":
@@ -447,9 +449,14 @@ def _crash_send(env, issue, point):
                     stop()
 
                 patch.setattr(write_intake_pins, "place", after_pin)
-            elif point in ("pin", "redeem"):
+            elif point in ("pin", "redeem", "broken"):
                 patch.setattr(write_intake_pins, "published", lambda *a, **k: stop())
         _send(env, _ticket(issue), b"sample")
+
+
+def _keep_nothing(*_args, **_kwargs):
+    """Stands in for `keep_with_files` where a save that broke cannot be kept, so its file is only held."""
+    return write_intake_kept.Keeping(None, not_kept="unavailable")
 
 
 def _crash(env, issue, point, *, target=_crash_send):
@@ -464,8 +471,8 @@ def _crash(env, issue, point, *, target=_crash_send):
 
 @pytest.mark.skipif("fork" not in multiprocessing.get_all_start_methods(), reason="needs a forked test vault")
 @pytest.mark.parametrize("point", [
-    "orphan", "verifying", "executing", "retryable", "terminal", "before_pin", "placed", "pin", "redeem", "held", "remedy",
-    "committed", "unlinked", "credit", "retired",
+    "orphan", "verifying", "executing", "retryable", "terminal", "before_pin", "placed", "pin", "redeem", "broken", "held",
+    "remedy", "committed", "unlinked", "credit", "retired",
 ])
 def test_stop_between_writes(upload_env, monkeypatch, point):  # noqa: F811
     root, who, *_ = upload_env
@@ -511,7 +518,7 @@ def test_stop_between_writes(upload_env, monkeypatch, point):  # noqa: F811
             assert status["state"] == "held", status
             saved = _save_source(upload_env, schema.load_source_schema(root), files=[status["file"]])
             assert saved["files"][0]["outcome"] == "stored", saved
-        if point == "pin":
+        if point in ("pin", "broken"):
             assert status["state"] == "kept" and status["redeem"], status
             with principal.request_scope(who):
                 write_intake_redeem.redeem(root, status["kept_as"], None)
@@ -729,6 +736,7 @@ def test_only_a_retired_session_releases_the_hold(upload_env, monkeypatch, cut):
         first.setattr(os, "replace", move)
         first.setattr(private_state, "write_record", publish)
         first.setattr(client_artifacts, "_earlier_source", refuse)
+        first.setattr(write_intake_kept, "keep_with_files", _keep_nothing)
         reply = _send(upload_env, _ticket(issue), b"sample")
     assert failed and reply.status_code == 202
     if cut in ("status", "unlink"):
