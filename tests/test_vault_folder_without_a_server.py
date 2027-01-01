@@ -123,3 +123,37 @@ def test_the_first_request_of_a_chat_shows_what_was_edited_while_no_server_ran(i
             return await chat._call("read_page", {"page": str(page.relative_to(install.vault))})
 
     assert "blue canoe" in asyncio.run(first())
+
+
+def test_an_open_chat_shows_a_hand_edit_while_another_process_holds_the_lease(install):  # noqa: F811
+    """Defect: the file watcher did not ask the holder for the lease, so the edit was dropped for as long as it held it."""
+    _done(install.command("init", "--vault", str(install.vault)))
+    install.save_by_command("copper kettle")
+    page = _file_of(install, "copper kettle")
+    code = """
+import sys
+from evermatter.tui.backend import EvermatterBackend
+backend = EvermatterBackend(); backend.resolve_vault(); backend.start_runtime()
+backend.capture_thought("The green lamp is in the hall.", title="green lamp")
+print("saved", flush=True)
+sys.stdin.read()
+"""
+
+    async def exercise() -> None:
+        async with install.chat("open") as chat:
+            await chat.save("walnut chair")
+            with subprocess.Popen([sys.executable, "-c", code], env=install.environment("idle"), cwd=install.root,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as idle:
+                try:
+                    assert "saved" in await asyncio.to_thread(idle.stdout.readline)
+                    _edit(page, "The otter sleeps in the blue canoe.")
+                    for _ in range(60):
+                        shown = await chat._call("read_page", {"page": str(page.relative_to(install.vault))})
+                        if "blue canoe" in shown:
+                            break
+                        await asyncio.sleep(0.5)
+                    assert "blue canoe" in shown and idle.poll() is None, shown[:900]
+                finally:
+                    idle.stdin.close()
+
+    asyncio.run(exercise())

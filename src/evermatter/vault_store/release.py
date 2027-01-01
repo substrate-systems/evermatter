@@ -20,6 +20,8 @@ own lease database is gone, by this root's claim.
 from __future__ import annotations
 
 import logging
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 from .. import embedded_lease
@@ -46,6 +48,29 @@ def _refuse_if_pages_here(root: Path) -> None:
             "claim does not refuse it",
             f"Run {ROLLBACK} on this root to return its pages to files.",
         )
+
+
+def _refuse_if_open(root: Path) -> None:
+    """Refuse a second coordinator while another process has this vault's store open.
+
+    That process was started with the lease settings of a coordinator, which this terminal lacks. Two coordinators
+    would each admit a writer. SQLite gives an exclusive lock only to the one process that has the store open.
+    """
+    store = connection.store_path(root)
+    if not store.is_file():
+        return
+    with closing(sqlite3.connect(f"{store.as_uri()}?mode=rw", uri=True, timeout=2.0)) as db:
+        db.execute("PRAGMA locking_mode=EXCLUSIVE")
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            db.rollback()
+        except sqlite3.OperationalError as error:
+            raise OpError(
+                "VAULT_STORE_RELEASE_IN_USE",
+                "another Evermatter process has this vault open and uses a lease coordinator that this terminal does not know",
+                "Set the lease settings of that process in this terminal. If that coordinator is gone for good, stop the "
+                "process first and run this command again.",
+            ) from error
 
 
 def _alone(root: Path) -> str | None:
@@ -112,6 +137,7 @@ def dry_run(vault_root: Path) -> dict:
     admission.require_owner(root, "store-mode release")
     alone = _alone(root)
     if alone is not None:
+        _refuse_if_open(root)
         return {
             "outcome": f"No lease database admits this vault's saved data here. `--apply --claim {alone}` makes "
             "one. If the vault has a configured coordinator, set its lease settings instead.",
@@ -187,6 +213,7 @@ def apply_route(vault_root: Path, *, claim: str, why: str) -> dict:
 
 def _make_coordinator(root: Path, *, claim: str, why: str) -> dict:
     """Give a vault that has none its own coordinator, and continue its store under it."""
+    _refuse_if_open(root)
     embedded_lease.embed_local(root, operator=True, create=True)
     if connection.store_path(root).is_file():
         preview = admission.adopt_local_route(root)

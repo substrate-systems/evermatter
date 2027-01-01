@@ -326,6 +326,18 @@ def test_a_sweep_compacts_resolved_name_advice_and_keeps_unresolved_advice(
     assert [finding.path for finding in findings] == [ALPHA]
 
 
+def test_a_bounded_sweep_leaves_the_rest_of_many_changes_to_the_next_one(stored, importing):
+    """Prevents: a first request that waits for minutes while a bulk copy of pages is taken in."""
+    written = [f"{NOTES}/Copied{number}.md" for number in range(3)]
+    for rel in written:
+        (stored / rel).write_bytes(f"# {rel}\n".encode())
+
+    bounded = importing.sweep(upkeep=False, settle_until=time.monotonic())
+    assert not bounded.imported and {bounded.unjudged[rel] for rel in written} == {importer.BOUNDARY_BUSY}
+
+    assert set(importing.sweep().imported) == set(written)
+
+
 def test_a_sweep_compacts_at_most_sixty_four_resolved_name_advice_rows(stored, writer, importing):
     keys = [
         seed_advice(writer, f"{NOTES}/Gone{number:02d}.md", "folder", f"{NOTES}/Research Food", NOTES)

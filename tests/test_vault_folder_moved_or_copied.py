@@ -6,6 +6,7 @@ the take-over of a state directory must never do.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shlex
@@ -148,8 +149,16 @@ def test_a_vault_that_lost_its_lease_database_continues_after_one_command(instal
     assert refused.returncode != 0 and "store-mode release --dry-run" in refused.stderr, refused.stderr
     named = _done(install.command("store-mode", "release", "--vault", str(install.vault), "--dry-run"))
     claim = named.split("--claim ")[1].split("`")[0]
-    _done(install.command("store-mode", "release", "--vault", str(install.vault), "--apply", "--claim", claim,
-                          "--why", "the lease database is gone"))
+    apply = ("store-mode", "release", "--vault", str(install.vault), "--apply", "--claim", claim,
+             "--why", "the lease database is gone")
+    # A process with the settings of a coordinator has the store open, and must not get a second one beside it.
+    with closing(sqlite3.connect(install.state("collections.sqlite"))) as served:
+        served.execute("SELECT 1 FROM store_meta").fetchone()
+        beside = install.command(*apply)
+    assert beside.returncode != 0 and "VAULT_STORE_RELEASE_IN_USE" in beside.stderr + beside.stdout, beside.stderr
+    assert not database.exists()
+
+    _done(install.command(*apply))
     _page(install, "copper kettle")
     install.save_by_command("green lamp")
     _add_record(install, "rose bed")
@@ -239,6 +248,21 @@ def test_a_renamed_folder_with_a_page_that_a_person_edited_opens(renamed):
     page = next(path for path in vault.rglob("*.md") if path.name == "index.md")
     page.write_text(page.read_text() + "\nA line by hand.\n")
     page.with_name("by-hand.md").write_text("# A new page by hand\n")
+
+    availability.require_servable(vault)
+
+    assert mode.state(vault) == mode.STORE_MODE and not state.exists()
+
+
+def test_a_renamed_folder_whose_log_page_waits_for_the_person_opens(renamed):
+    """Prevents: a check for older copies that refuses a log page which the store holds as the person's edit."""
+    vault, state = renamed
+    log_page = next(vault.rglob("log.md"))
+    log_page.write_text(log_page.read_text() + "\nA line by hand.\n")
+    content = log_page.read_bytes()
+    with closing(sqlite3.connect(state / "collections.sqlite")) as store, store:
+        store.execute("INSERT INTO store_held(path, kind, sha256, body, detected_at) VALUES (?, 'edit', ?, ?, ?)",
+                      (log_page.relative_to(vault).as_posix(), hashlib.sha256(content).hexdigest(), content, "2026-01-01"))
 
     availability.require_servable(vault)
 

@@ -7,10 +7,10 @@ the folder that it was last opened in, and no other process grants its lease.
 
 A copy is not a move. While the old folder still holds the vault, or anything about the move is unclear, this changes
 nothing and the start refuses as before. When the old folder is gone, a copy from an earlier day would look moved, and
-its old files would replace newer pages as if a person had just edited them. Each save of a page writes the log page,
-each save of a record publishes a replica, and the store's audit trail knows the hash of each version that it saved. So
-a folder with another log page, another replica or an earlier version of a page is refused too. A person's own edits
-after a rename have hashes that the trail does not know, and they come in as always.
+its old files would replace newer pages as if a person had just edited them. Almost each save of a page writes the log
+page, each save of a record publishes a replica, and the store's audit trail knows the hash of each version that it
+saved. So a folder with another log page, another replica or an earlier version of a page is refused too. A person's own
+edits after a rename have hashes that the trail does not know, and they come in as always.
 """
 
 from __future__ import annotations

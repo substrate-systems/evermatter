@@ -13932,7 +13932,7 @@ def serve_vault_collection_store(manager: LeaseManager) -> None:
         root = resolve_vault()
         store_runtime.serve(root, manager)
         if embedded_lease.shares_lease():
-            manager._folder_side = folder_side.of(root, manager, service=True)
+            manager._folder_side = folder_side.of(root, service=True)
     except Exception:  # noqa: BLE001 - file collections serve regardless; store routes refuse
         logger.warning("collection store serving did not start", exc_info=True)
 
@@ -13963,7 +13963,7 @@ def serve_own_store(vault_root: Path) -> None:
             try:
                 manager.start_renewer()
                 store_runtime.serve(vault_root, manager)
-                manager._folder_side = folder_side.of(vault_root, manager)
+                manager._folder_side = folder_side.of(vault_root)
             except BaseException:
                 _stop_serving(manager)
                 raise

@@ -349,6 +349,16 @@ class Importer:
         self._evicted: dict[str, frozenset[str]] = {}
         self._rename_cursor = 0
         self._name_advice_cursor = ""
+        #: When a bounded sweep settles nothing more (``time.monotonic``). Only the holder of ``_exclusive`` sets it.
+        self._settle_until: float | None = None
+
+    def _run_in_turn(self, work: Callable[[CollectionWriter], None]) -> None:
+        """Run a commit of what a person changed. It is no background work, so another local process gives this one
+        the lease for it, as it does for a save. The sweep's own records do not ask."""
+        from ..writer_lease import active_manager
+
+        with active_manager().peer_request():
+            self._run(work)
 
     @staticmethod
     def takes(rel: str) -> bool:
@@ -368,12 +378,15 @@ class Importer:
         """
         report = ImportReport()
         with self._exclusive, self._filesystem() as filesystem:
+            self._settle_until = None
             self._settle(filesystem, sorted(set(rels)), dict(moves or {}), report)
             self._refresh_noted(report)
             self._derive_media(report)
         return report
 
-    def sweep(self, *, on_listing: Callable[..., None] | None = None, upkeep: bool = True) -> ImportReport:
+    def sweep(
+        self, *, on_listing: Callable[..., None] | None = None, upkeep: bool = True, settle_until: float | None = None,
+    ) -> ImportReport:
         """Hash every file that the store owns and settle what differs from the store's records.
 
         A file whose walk shows the version that an earlier sweep hashed (identity, size,
@@ -386,13 +399,15 @@ class Importer:
         could not read leaves its paths as they are. ``on_listing`` hears of each owned folder's listing
         (``ownership.iter_owned``), which the listing cache compares with what it holds.
         Without ``upkeep`` it only settles what a person changed, so a vault with no change costs no commit: the
-        media text, the name advice and the record of the sweep are left to the next service.
+        media text, the name advice and the record of the sweep are left to the next service. From ``settle_until``
+        (``time.monotonic``) on it starts no further hold, and reports what is left as ``BOUNDARY_BUSY``.
         """
         report = ImportReport()
         skipped: list[ownership.Skipped] = []
         began = time.monotonic()
         full = self._full_hash_at is None or began - self._full_hash_at >= FULL_HASH_SECONDS
         with self._exclusive, self._filesystem() as filesystem:
+            self._settle_until = settle_until
             self._retry_renames(filesystem, report)
             known = self._known_hashes()
             settled_holds = self._settled_holds()
@@ -954,8 +969,10 @@ class Importer:
                     if time.monotonic() - began >= projector.HOLD_BUDGET_SECONDS:
                         return
 
+            if self._settle_until is not None and time.monotonic() >= self._settle_until:
+                return left
             try:
-                self._run(work)
+                self._run_in_turn(work)
             except projector.BoundaryBusy:
                 return left
             left = left[settled:]
@@ -1369,7 +1386,7 @@ class Importer:
             write.commit(writer, change)
 
         try:
-            self._run(work)
+            self._run_in_turn(work)
         except projector.BoundaryBusy:
             # Remembered again, so the next settle refreshes them.
             for rel in rels:
