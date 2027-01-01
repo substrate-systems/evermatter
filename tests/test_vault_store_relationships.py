@@ -1837,12 +1837,17 @@ def test_the_findings_of_a_review_error_below_a_refusal_are_told_by_the_same_vie
     assert shown == owned.replace("[[Quiet Ledger]]", marker).replace("[[Dusk Book]]", marker)
 
 
-def test_a_stored_plan_shows_the_links_of_an_entity_that_it_creates_as_a_page_shows_them(vault):  # noqa: F811
+def _closed_by_path(root):
+    """The linked pages as files. The place of a page that is not made yet is judged by its path, so the scope names the
+    closed page by its path."""
     for rel, text in _LINKED_PAGES.items():
-        (vault / rel).parent.mkdir(parents=True, exist_ok=True)
-        (vault / rel).write_bytes(text.encode())
-    # The place of a page that is not made yet is judged by its path, so the scope names the closed page by its path.
-    restrict_external(vault, f'paths: ["{_LEDGER.partition("/")[2]}"]')
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_bytes(text.encode())
+    restrict_external(root, f'paths: ["{_LEDGER.partition("/")[2]}"]')
+
+
+def test_a_stored_plan_shows_the_links_of_an_entity_that_it_creates_as_a_page_shows_them(vault):  # noqa: F811
+    _closed_by_path(vault)
     links = ["[[Quiet Ledger]]", f"[[{_LEDGER}]]", "Dusk Book", "[[quiet-ledger#^one|the book]]", "[[Open Chart]]"]
     steps = [{"step_id": f"entity-{number}", "kind": "create-entity", "args": {
         "entity_type": "person", "name": f"Cy Dock {number}", "summary": "Cy works at the quay.",
@@ -1871,6 +1876,92 @@ def test_a_stored_plan_shows_the_links_of_an_entity_that_it_creates_as_a_page_sh
     assert [step["args"]["relations"][0]["target"] for step in shown["actions"]] == [marker] * 4 + ["[[Open Chart]]"]
     assert shown["actions"][0]["args"]["connections"] == [marker, "Open Chart"]
     assert shown["title"] == "Record the crew" and preview_as(owner) == owned
+
+
+def test_a_stored_plan_shows_the_link_facets_that_the_registry_declares_as_a_page_shows_them(vault):  # noqa: F811
+    _closed_by_path(vault)
+    registry = vault / "Knowledge Base/_Schema/entity-types.yaml"
+    site = {"folder": "Sites", "label": "Site", "aliases": [], "capture_guidance": "A stable physical place."}
+    declared = {"operator": {"cardinality": "single", "value": "wikilink"}, "motto": {"cardinality": "single"},
+                "neighbours": {"cardinality": "multi", "value": "wikilink"}}
+
+    def declare(facets):
+        registry.parent.mkdir(parents=True, exist_ok=True)
+        types = {"site": site} if facets else {}
+        registry.write_text(json.dumps({"schema_version": 1, "entity_types": types, "facets": facets}))
+
+    declare({"site": declared})
+    # The writer passes over an empty connection.
+    facets = [{"operator": "Quiet Ledger", "neighbours": ["Dusk Book", "[[Open Chart]]"], "motto": "High and dry"},
+              {"operator": "Open Chart", "neighbours": ["[[quiet-ledger#^one|the book]]"]}]
+    steps = [{"step_id": f"entity-{number}", "kind": "create-entity", "args": {
+        "entity_type": "site", "name": f"Dock {number}", "summary": "A dock at the quay.", "facets": values,
+        "connections": [None, "", "Open Chart"],
+    }} for number, values in enumerate(facets)]
+
+    def preview_as(caller):
+        with request_scope(caller):
+            return _dispatched(vault, "maintain_memory", mode="curation", curation_action="preview", run_id=run_id)
+
+    owner, marker = owner_principal(surface="mcp"), egress.UNAVAILABLE_REFERENCE
+    with request_scope(owner):
+        run_id = curation.propose(vault, {"version": 1, "title": "Record the docks", "steps": steps})["run_id"]
+    assert preview_as(owner)["actions"] == steps
+    previewed = preview_as(EXTERNAL)
+    assert not [word for word in _CLOSED_WORDS if word in json.dumps(previewed)]
+    shown = [step["args"] for step in previewed["actions"]]
+    assert [args["facets"] for args in shown] == [
+        {"operator": marker, "neighbours": [marker, "[[Open Chart]]"], "motto": "High and dry"},
+        {"operator": "Open Chart", "neighbours": [marker]}]
+    assert shown[0]["connections"] == [None, "", "Open Chart"]
+
+    # The plan was sealed under declarations that no longer hold, so none of them says that a value is no link.
+    for later in ({"site": {**declared, "operator": {"cardinality": "single"}}}, {}):
+        declare(later)
+        shown = [step["args"]["facets"] for step in preview_as(EXTERNAL)["actions"]]
+        assert not [word for word in _CLOSED_WORDS if word in json.dumps(shown)]
+        assert shown[1]["operator"] == "Open Chart" and preview_as(owner)["actions"] == steps
+
+
+@pytest.mark.parametrize(("link", "prose"), [("[[Quiet Ledger]]", "Dusk Book"), ("Dusk Book", "Quiet Ledger")])
+def test_the_reply_to_a_plan_that_another_caller_wrote_shows_its_links_as_the_page_does(
+        vault, tmp_path, monkeypatch, link, prose):  # noqa: F811
+    from granted_writer import grant_writer
+
+    from evermatter import capture_sweep
+
+    # The advisory about a name that two pages link needs a current link index, which this vault does not keep.
+    monkeypatch.setattr(capture_sweep, "entity_candidate", lambda *_a, **_k: {"identities": [{"name": prose}]})
+    _closed_by_path(vault)
+    people = "Knowledge Base/Entities/People"
+    (vault / people).mkdir(parents=True, exist_ok=True)
+    guest = grant_writer(vault, tmp_path, monkeypatch, writable_paths=["Notes/**", "Entities/**"], capture_paths=[people],
+                         protected=["01ARZ3NDEKTSV4RRFFQ69G5FAV"], assign_public_vocabulary=True)("external")
+
+    def applied_by(caller, name):
+        steps = [{"step_id": "entity", "kind": "create-entity", "args": {
+            "registry_scope": "public", "entity_type": "person", "name": name, "summary": f"Works at [[{prose}]].",
+            "relations": [{"kind": "relates_to", "target": target} for target in (link, "[[Open Chart]]")]}}]
+        with request_scope(owner_principal(surface="mcp")):
+            sealed = curation.propose(vault, {"version": 1, "title": "Record the crew", "steps": steps})
+        with request_scope(caller):
+            return _dispatched(
+                vault, "maintain_memory", mode="curation", curation_action="apply", run_id=sealed["run_id"],
+                plan_id=sealed["plan_id"], expected_plan_fingerprint=sealed["plan_fingerprint"], why="Approved.",
+                response_detail="full")
+
+    owned, shown = applied_by(owner_principal(surface="mcp"), "Cy Dock"), applied_by(guest, "Bo Dock")
+    assert [word for word in _CLOSED_WORDS if word in json.dumps(owned)]
+    assert shown["phase"] == "completed" and (vault / people / "Bo Dock.md").exists()
+    assert not [word for word in _CLOSED_WORDS if word in json.dumps(shown)]
+    leaf, marker = shown["diagnostics"]["step"]["leaf_result"], egress.UNAVAILABLE_REFERENCE
+    # The writer orders the links that it leaves out by their identities, which differ from page to page.
+    titles = [row["title"] for row in leaf["relations_left_out"]]
+    assert sorted(titles) == sorted([marker, "Open Chart"])
+    assert leaf["outcome"] == f"It was saved without its links to {' and '.join(titles)}"
+    assert set(leaf["warnings"]) == {f"wikilink {marker!r} does not resolve to any file in the vault"}
+    # The names of links without a page are the author's words, so no advisory lists them for this caller.
+    assert "undeclared_referents" not in shown and "entity_candidate" in json.dumps(owned)
 
 
 def test_each_field_of_a_relation_fact_is_marked_or_names_no_page():

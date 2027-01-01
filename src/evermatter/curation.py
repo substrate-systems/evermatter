@@ -1439,6 +1439,10 @@ def _schema_rows(vault_root: Path) -> list[dict[str, str]]:
     return schema_rows
 
 
+def _entities_identity(entities: Any) -> str:
+    return _digest({"core_version": entities.core_version, "extension_hash": entities.extension_hash})
+
+
 def registry_identities(vault_root: Path) -> dict[str, str]:
     """Return deterministic identities for registries that affect executability."""
     from . import entity_types, relation_registry
@@ -1447,9 +1451,7 @@ def registry_identities(vault_root: Path) -> dict[str, str]:
     relations = relation_registry.load_registry(vault_root)
     schema_rows = _schema_rows(vault_root)
     return {
-        "entities": _digest(
-            {"core_version": entities.core_version, "extension_hash": entities.extension_hash}
-        ),
+        "entities": _entities_identity(entities),
         "relations": _digest(
             {"core_version": relations.core_version, "extension_hash": relations.extension_hash}
         ),
@@ -3270,33 +3272,108 @@ def _without_neighbours(item: Mapping[str, Any]) -> Mapping[str, Any]:
 
 
 def _links_by_view(
-    root: Path, step: Mapping[str, Any], item: Mapping[str, Any]
+    root: Path, plan: Mapping[str, Any], step: Mapping[str, Any], item: Mapping[str, Any]
 ) -> tuple[Mapping[str, Any], Mapping[str, Any]]:
-    """A step and its binding with each link of the entity that it creates as a restricted caller reads it in a page.
+    """A step and its binding with each link of the entity that it creates as a restricted caller reads it in a page:
+    its relations, connections, link facets and the links it leaves out.
 
     The plan was sealed from its author's view, and holds a target as plain text or as a title too. The options of a
     link left out come from the page it names, so they go with its name.
     """
     from .governance import egress
 
-    prepared = item.get("prepared")
-    left_out = prepared.get("relations_left_out") if isinstance(prepared, Mapping) else None
-    relations, connections = (step["args"].get(name) or [] for name in ("relations", "connections"))
-    if step["kind"] != "create-entity" or not (left_out or relations or connections):
+    if step["kind"] != "create-entity":
         return step, item
-    marker = egress.UNAVAILABLE_REFERENCE
-    shown = iter(egress.link_targets_by_view(root, str(item["path"]), [
-        *(row["target"] for row in (*relations, *(left_out or ()))), *connections]))
-    args = {**step["args"]}
+    args, prepared = dict(step["args"]), item.get("prepared") or {}
+    relations, connections, facets = (args.get(name) or () for name in ("relations", "connections", "facets"))
+    left_out = prepared.get("relations_left_out") or ()
+    link_facets = _link_facets(root, plan, args) if facets else {}
+    named = [*(row["target"] for row in (*relations, *left_out)), *connections]
+    for value in link_facets.values():
+        named.extend(value if isinstance(value, list) else [value])
+    # The entity writer passes over an empty connection, so a plan can hold one.
+    targets = list(dict.fromkeys(text for text in named if isinstance(text, str) and text.strip()))
+    if not targets:
+        return step, item
+    shown = dict(zip(targets, egress.link_targets_by_view(root, str(item["path"]), targets), strict=True))
+
+    def view(value: Any) -> Any:
+        if isinstance(value, list):
+            return [view(entry) for entry in value]
+        return shown.get(value, value) if isinstance(value, str) else value
+
     if relations:
-        args["relations"] = [{**row, "target": next(shown)} for row in relations]
-    if left_out:
-        item = {**item, "prepared": {**prepared, "relations_left_out": [
-            {**row, "target": marker, "title": marker, "options": []} if next(shown) == marker else row
-            for row in left_out]}}
+        args["relations"] = [{**row, "target": view(row["target"])} for row in relations]
     if connections:
-        args["connections"] = list(shown)
+        args["connections"] = view(list(connections))
+    if link_facets:
+        args["facets"] = {**facets, **{name: view(value) for name, value in link_facets.items()}}
+    if left_out:
+        marker = egress.UNAVAILABLE_REFERENCE
+        item = {**item, "prepared": {**prepared, "relations_left_out": [
+            {**row, "target": marker, "title": marker, "options": []} if view(row["target"]) == marker else row
+            for row in left_out]}}
     return {**step, "args": args}, item
+
+
+def _leaf_by_view(root: Path, path: str, leaf: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The reply of a step's writer as a restricted caller reads it.
+
+    The step wrote the words of the plan's author, not of this caller. So a warning about a link that resolves to no
+    page this caller may see names the marker, the two advisories that list the names of such links stay out, also of
+    the block that the call carries after its batch, and a link left out shows as the page shows it.
+    """
+    from . import capture_sweep, due_state, relation_barrier
+    from .governance import egress
+    from .vault import is_unresolved_link_warning, unresolved_link_warning
+
+    if not egress.caller_restricted(root):
+        return leaf
+    due_state.take_batch_referents(root)
+    marker = egress.UNAVAILABLE_REFERENCE
+
+    def view(value: Any) -> Any:
+        if isinstance(value, Mapping):
+            return {key: view(entry) for key, entry in value.items()
+                    if key != "entity_candidate" and key != capture_sweep.REFERENTS_FAMILY}
+        if isinstance(value, (list, tuple)):
+            return [view(entry) for entry in value]
+        unresolved = isinstance(value, str) and is_unresolved_link_warning(value)
+        return unresolved_link_warning(marker) if unresolved else value
+
+    shown = view(leaf)
+    if rows := shown.get("relations_left_out"):
+        targets = egress.link_targets_by_view(root, path, [row["target"] for row in rows])
+        marked = [{**row, "target": marker, "title": marker} if target == marker else row
+                  for row, target in zip(rows, targets, strict=True)]
+        told, outcome = (relation_barrier.left_out_outcome(edges, preview=False) for edges in (rows, marked))
+        shown |= {"relations_left_out": marked, "outcome": shown["outcome"].replace(told, outcome)}
+    return shown
+
+
+def _link_facets(root: Path, plan: Mapping[str, Any], args: Mapping[str, Any]) -> dict[str, Any]:
+    """The facets of a planned entity whose values are links, as the entity-type registry declares them.
+
+    Every facet counts when this caller cannot load the declarations that the plan was sealed under, or they changed.
+    """
+    from . import entity_types
+    from . import link as link_module
+    from .vocabulary.registry import RegistryError
+
+    facets = args["facets"]
+    try:
+        scope = link_module.entity_instance(
+            root, project=args.get("project"), tags=args.get("tags"), registry_scope=args.get("registry_scope"))
+        entities = entity_types.load_entity_types(root, registry_scope=scope)
+    except RegistryError:
+        return dict(facets)
+    key, now = ("entities", _entities_identity(entities)) if scope is None else (
+        f"instance@{scope}", _instance_identity(root, scope))
+    definition = entities.resolve(args["entity_type"])
+    if definition is None or plan["registry_ids"].get(key) != now:
+        return dict(facets)
+    links = {facet.name for facet in entities.facets_for(definition.id) if facet.value == "wikilink"}
+    return {name: value for name, value in facets.items() if name in links}
 
 
 def _plan_warnings(binding_manifest: Iterable[Mapping[str, Any]]) -> list[str]:
@@ -3620,7 +3697,8 @@ def _shown_steps(
                 continue
         elif item["step_id"] not in committed and _reads_binding(root, item, readable):
             place = kinds[item["step_id"]]
-            steps[place], bindings[index] = _links_by_view(root, steps[place], _without_neighbours(item))
+            steps[place], bindings[index] = _links_by_view(
+                root, plan, steps[place], _without_neighbours(item))
             continue
         named = {"step_id": item["step_id"], "kind": item["kind"]}
         steps[kinds[item["step_id"]]] = {**named, "args": marker}
@@ -6209,7 +6287,7 @@ def _execute_step(
         {
             **final,
             "mutated": True,
-            "step": {**receipt, "path": path, "leaf_result": leaf_result},
+            "step": {**receipt, "path": path, "leaf_result": _leaf_by_view(root, path, leaf_result)},
         },
         compensation=compensation,
     )

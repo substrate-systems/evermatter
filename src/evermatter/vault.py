@@ -12972,6 +12972,18 @@ def writer_link_visibility(vault_root: Path) -> Callable[[str], bool] | None:
     )
 
 
+_UNRESOLVED_LINK_LEAD, _UNRESOLVED_LINK_REST = "wikilink ", " does not resolve to any file in the vault"
+
+
+def unresolved_link_warning(target: str) -> str:
+    """The warning about a link that names no page the writer may see."""
+    return f"{_UNRESOLVED_LINK_LEAD}{target!r}{_UNRESOLVED_LINK_REST}"
+
+
+def is_unresolved_link_warning(text: str) -> bool:
+    return text.startswith(_UNRESOLVED_LINK_LEAD) and text.endswith(_UNRESOLVED_LINK_REST)
+
+
 def normalize_wikilink(
     target: str,
     vault_root: Path,
@@ -13394,9 +13406,7 @@ def _normalize_wikilink(
     # - otherwise (a bare name, or a title that holds a slash) → leave as-is: it is a
     #   forward reference to a title, which the title lookup tries later
     if strict:
-        raise UnresolvedWikilinkError(
-            f"wikilink {target!r} does not resolve to any file in the vault"
-        )
+        raise UnresolvedWikilinkError(unresolved_link_warning(target))
     if managed_split(cleaned) is not None:
         fallback = cleaned
     elif "/" in cleaned and _is_curated_top_level(vault_root, cleaned.split("/", 1)[0]):
@@ -13408,7 +13418,7 @@ def _normalize_wikilink(
         if "/" in cleaned and resolver is not None:
             if resolver_path_check(resolver, vault_root, visible)(cleaned):
                 fallback = managed_join(cleaned)
-    return fallback + anchor, (f"wikilink {target!r} does not resolve to any file in the vault"), None
+    return fallback + anchor, unresolved_link_warning(target), None
 
 
 #: The opening line of a fenced code block (``` or ~~~), with up to 3 leading spaces per CommonMark.
