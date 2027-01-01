@@ -235,11 +235,16 @@ def visible_referrers(
 #: How many linking pages a reply names by title; its count covers the rest.
 MAX_BROKEN_LINK_PAGES = 8
 
-#: How to keep a line's links: a move, not a remove and an add.
-_MOVE_KEEPS_LINKS = (
-    "To move a line to another page and keep its links, use manage_memory with operation "
-    "observations.move instead of removing and re-adding it."
-)
+
+def _move_keeps_links(line: str, instead: str = "") -> str:
+    """How to keep a line's links: a move, not a remove and an add. A tool list without the move says so."""
+    from . import capabilities
+
+    if not capabilities.has_doors():
+        return (f"This app cannot move {line} to another page and keep its links; another app that is connected to this "
+                "memory can.")
+    return (f"To move {line} to another page and keep its links, use manage_memory with operation "
+            f"observations.move{instead}.")
 
 
 def broken_links_report(
@@ -279,7 +284,8 @@ def broken_links_report(
     # A preview keeps its own next step, how to save; its outcome already tells the owner.
     if not planned:
         report["next_action"] = (
-            "Tell the owner which pages now link to nothing. " + _MOVE_KEEPS_LINKS
+            "Tell the owner which pages now link to nothing. "
+            + _move_keeps_links("a line", " instead of removing and re-adding it")
         )
     return report
 
@@ -363,10 +369,7 @@ def require_kept(
     found = None if after_source is None or not dropped else visible_referrers(
         root, path, before, dropped, after_text=after_source, limit=MAX_BROKEN_LINK_PAGES,
     )
-    move = (
-        "To move it to another page and keep its links, use manage_memory with operation "
-        "observations.move."
-    )
+    move = _move_keeps_links("it")
     if found is None or not found[1]:
         raise OpError(
             "REFERENCED_UNIT_CHANGED", f"This edit would drop a reference to {reference}.",

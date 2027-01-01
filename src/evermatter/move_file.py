@@ -19,7 +19,6 @@ import datetime as dt
 import hashlib
 import logging
 import time
-import unicodedata
 import uuid
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import ExitStack, suppress
@@ -50,6 +49,7 @@ from . import (
     source_custody,
     source_taxonomy,
     trash_metadata,
+    unicode_forms,
     working_set_heat,
     writer_lease,
 )
@@ -1406,7 +1406,7 @@ def _move_file_local(
     if not store_read.serves(vault_root, new_rel):
         # Choose the written leaf before publication. A rename within the source's folder already
         # has an exact parent, so folding that parent could send it to a different folder.
-        folded = unicodedata.normalize("NFKC", new_rel)
+        folded = unicode_forms.normalize("NFKC", new_rel)
         if reserved_paths.changes_path_boundaries(new_rel, folded):
             # A full-width solidus in a leaf would become a folder: refuse it rather than make one.
             raise MoveFileError(
@@ -1420,7 +1420,7 @@ def _move_file_local(
                 )
             keep_parent_spelling = True
         leaf = _safe_leaf(vault_root, destination, replacing=old_rel if new_rel == old_rel else None)
-        new_rel = destination.with_name(unicodedata.normalize("NFKC", leaf)).as_posix()
+        new_rel = destination.with_name(unicode_forms.normalize("NFKC", leaf)).as_posix()
         new_abs = vault_root / new_rel
     elif reserved_paths.kept_as_written(new_rel):
         # The store keeps a name as written, so only a name that NFKC turns into one no file may hold changes.
@@ -2730,6 +2730,11 @@ def _move_file_local(
             # The binary's media rows follow its new path; what file mode drops at the old one goes.
             store_media.after_removal(vault_root, [moved_binary[0]])
             store_media.derive(vault_root, [moved_binary[1]])
+
+        from . import due_state
+
+        rewritten = (write.path.relative_to(vault_root).as_posix() for write in (*writes, *extra_writes))
+        due_state.refresh_placed_pages(vault_root, [old_rel, new_rel, *(paired_binary or ()), *rewritten])
 
         if log_plan.warning:
             warnings.append(log_plan.warning)

@@ -34,6 +34,7 @@ from . import (
     semantic_kinds,
     semantic_labels,
     semantic_language_registry,
+    unicode_forms,
 )
 from .relation_registry import RelationRegistry, normalize_relation
 from .semantic_blocks import SemanticRelation
@@ -1101,7 +1102,7 @@ def canonicalize_category(raw: str) -> str:
             "category must start with a Unicode letter, contain only letters, "
             f"digits, spaces, underscores, or hyphens, and be at most {CATEGORY_MAX_CHARS} codepoints"
         )
-    normalized = unicodedata.normalize("NFKC", category).casefold()
+    normalized = unicode_forms.normalize("NFKC", category).casefold()
     return _CATEGORY_SEPARATORS_RE.sub("_", normalized).strip("_")
 
 
@@ -1904,7 +1905,7 @@ def _semantic_unit_signature(unit: SemanticUnit) -> dict[str, Any]:
     category_raw_identity = (
         unit.category_key
         if unit.form == "rich" and "category" not in unit.metadata
-        else unicodedata.normalize("NFKC", unit.category_raw.strip())
+        else unicode_forms.normalize("NFKC", unit.category_raw.strip())
     )
     return {
         "form": unit.form,
@@ -2284,7 +2285,7 @@ def _rich_tags(
     normalized: list[str] = []
     seen: set[str] = set()
     for entry in raw.split(","):
-        tag = unicodedata.normalize("NFKC", entry.strip()).casefold()
+        tag = unicode_forms.normalize("NFKC", entry.strip()).casefold()
         if not _is_valid_tag(tag):
             return (), _invalid_rich_metadata(
                 block,

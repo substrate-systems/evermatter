@@ -15,13 +15,13 @@ import secrets
 import sqlite3
 import threading
 import time
-import unicodedata
 from collections.abc import Callable, Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO
 
+from . import unicode_forms
 from .kbdir import managed_split
 
 if TYPE_CHECKING:
@@ -145,7 +145,7 @@ MAX_GRAPH_REBUILD_ATTEMPTS = 4
 _SETTLED_JOIN_TIMEOUT_SECONDS = 0.0
 
 #: `reconcile` is an internal registry name, not something a caller can run.
-#: The MCP surface is `maintain_memory(mode="reconcile")` and the CLI dispatches
+#: The grouped surface writes `maintain_memory(mode="reconcile")` and the CLI dispatches
 #: on the public product names (`evermatter maintain --reconcile`); "run reconcile"
 #: matched neither, so a user following the remediation got a usage error from
 #: the server argument parser — the same defect as the doctor strings in #479.
@@ -163,6 +163,28 @@ _LINEAGE_UNAVAILABLE_REMEDIATION = (
     'Run maintain_memory(mode="reconcile", dry_run=false, rebuild_graph=true) '
     "to recover the derived graph; a remote client adds the preview's plan_id and a why."
 )
+#: The calls that the texts above name, as the grouped surface writes them.
+_RECONCILE_ARGUMENTS: dict[str, dict[str, Any]] = {
+    'maintain_memory(mode="reconcile")': {"mode": "reconcile"},
+    'maintain_memory(mode="reconcile", dry_run=false, rebuild_graph=true)': {
+        "mode": "reconcile", "dry_run": False, "rebuild_graph": True},
+}
+
+
+def spelled_remedy(text: str) -> str:
+    """`text` with its reconcile call written the way the surface serving this call spells it.
+
+    A rebuild fails on a thread that serves no caller, and its text is kept with the write, so the call is spelled
+    where the reply goes out and not where the text is made.
+    """
+    from . import capabilities
+
+    for authored, arguments in _RECONCILE_ARGUMENTS.items():
+        if authored in text:
+            text = text.replace(authored, capabilities.active_call_text("maintain_memory", arguments))
+    return text
+
+
 _COORDINATORS: dict[str, GraphRebuildCoordinator] = {}
 _COORDINATORS_LOCK = threading.Lock()
 _LIVE_TEMPORARIES: set[Path] = set()
@@ -259,7 +281,7 @@ def relative_path_fault(value: str) -> PathFault | None:
         stem = part.split(".", 1)[0].rstrip(" .").casefold()
         if stem in _WINDOWS_RESERVED_NAMES:
             return PathFault(part, "Windows reserves this name")
-        composed = unicodedata.normalize("NFC", part)
+        composed = unicode_forms.normalize("NFC", part)
         if composed != part:
             changed = next((a for a, b in zip(part, composed, strict=False) if a != b), part[len(composed):][:1])
             return PathFault(part, "the name must be in composed Unicode form (NFC)", changed)

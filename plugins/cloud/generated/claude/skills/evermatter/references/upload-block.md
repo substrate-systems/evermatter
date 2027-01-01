@@ -33,8 +33,8 @@ does not have. Never encode a file as text to get round this.
 1. Say plainly that the file is not kept yet, and that this plugin cannot send it.
 2. Call `observe_transfer(action="import_handoff")`. In `routes`, take the `home_url` of the entry whose `kind` is
    `browser`. Skip the `cli` entry: it needs a program that this plugin does not ship.
-3. Give the person that link. It opens their signed-in Home page, where they choose "Add files" and pick the file. The
-   button can also read "Add".
+3. Give the person that link. It opens their
+   signed-in Home page, where they choose "Add files", or "Add", and pick the file.
 4. When they say that they added it, follow [importing](importing.md) from step 2 of its flow. Say that the file is
    kept only when the filing reads `done`. The page keeps each file as a Source, also when it is proof.
 

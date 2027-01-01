@@ -1814,12 +1814,10 @@ def _file_row_removal(vault_root: Path, manifest: Any, arguments: Mapping[str, A
     )
     if manifest.storage.strategy == structured_collections.MARKDOWN_ITEMS_STORAGE:
         path = _row_page(vault_root, manifest, arguments) or f"{source}/<row page>.md"
-        delete = capabilities.active_spell_call(
-            "manage_memory_file", {"operation": "delete", "path": path})[1]["operation"]
+        delete = _file_step({"operation": "delete", "path": path}, f"with path {path!r} and confirm=true")
         return (
             "this collection cannot retract a row, but deleting the row's page removes it. It keeps one page per "
-            f"row: call {capabilities.active_tools_text('manage_memory_file', 'write')} {delete} with path "
-            f"{path!r} and confirm=true. {afterwards}"
+            f"row: call {delete}. {afterwards}"
         )
     if manifest.storage.strategy == "markdown-log":
         return (
@@ -1827,20 +1825,34 @@ def _file_row_removal(vault_root: Path, manifest: Any, arguments: Mapping[str, A
             f"rows are in {source!r}, so keep that file and cut only the one entry, from its heading to the next "
             f"heading, with {capabilities.active_tools_text('edit_memory', 'write')}. {afterwards}"
         )
-    rewrite = capabilities.active_spell_call(
-        "manage_memory_file", {"operation": "create", "path": source})[1]["operation"]
+    rewrite = _file_step({"operation": "create", "path": source}, "and overwrite=true")
     return (
         "this collection cannot remove a single row, because all its rows are one data file. Keep "
-        f"{source!r}: the closest way is to write it again without that row, with "
-        f"{capabilities.active_tools_text('manage_memory_file', 'write')} {rewrite} and overwrite=true, or to "
+        f"{source!r}: the closest way is to write it again without that row, with {rewrite}, or to "
         "change it where it comes from"
     )
 
 
+def _file_step(arguments: Mapping[str, Any], fields: str) -> str:
+    """One call of the file tool, by its operation and the words `fields`, or as the whole call of the typed tool that
+    the caller has for it."""
+    try:
+        operation = capabilities.active_spell_call("manage_memory_file", arguments)[1].get("operation")
+    except operation_entries.LeftOutOperation:
+        return operation_entries.ANOTHER_APP
+    if operation is None:
+        return capabilities.active_call_text("manage_memory_file", arguments)
+    return f"{capabilities.active_tools_text('manage_memory_file', 'write')} {operation} {fields}"
+
+
 def _call_name(command: str, arguments: Mapping[str, Any]) -> str:
     """The tool and operation that the serving surface takes one grouped call by."""
-    tool, spelled = capabilities.active_spell_call(command, arguments)
-    return f"{tool} {spelled.get('operation') or spelled.get('action')}"
+    try:
+        tool, spelled = capabilities.active_spell_call(command, arguments)
+    except operation_entries.LeftOutOperation:
+        return operation_entries.ANOTHER_APP
+    operation = spelled.get("operation") or spelled.get("action")
+    return tool if operation is None else f"{tool} {operation}"
 
 
 def _row_page(vault_root: Path, manifest: Any, arguments: Mapping[str, Any]) -> str | None:

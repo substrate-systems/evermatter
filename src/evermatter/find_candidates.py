@@ -280,6 +280,9 @@ class CandidateBundle:
     #: lane gave them before it did (`WITHHELD_REASON`). The lane rankings above
     #: are the ones fusion used, so they no longer hold these pages.
     lexical_votes_withheld: dict[str, dict[str, int]] = field(default_factory=dict)
+    #: The word rank that fusion gave a page in the vector lane while the page waits for its vector. The page is
+    #: not in `vector_ranking`: it has no similarity to the query yet.
+    vector_stand_ins: dict[str, int] = field(default_factory=dict)
     frame_sources: dict[str, str] = field(default_factory=dict)
     #: The pages in which a search restricted to pictures looks for the query's words (`picture_words.pages_to_check`).
     word_pages: list[tuple[str, str]] = field(default_factory=list)
@@ -430,6 +433,7 @@ def _lexical_visibility(
     rrf_k: int,
     window: int,
     page_of: PageOf,
+    stand_ins: Mapping[str, int] | None = None,
 ) -> LexicalVisibility:
     """The dense-lead guard over admitted ranking fields or offline pages."""
     return find_policy.lexical_visibility(
@@ -440,7 +444,56 @@ def _lexical_visibility(
         rrf_k=rrf_k,
         window=window,
         view_of=page_of,
+        stand_ins=stand_ins,
     )
+
+
+#: Pages wait, and none of them may be named to the caller, not even by a sentence without a number.
+WAITING_UNTOLD = 0
+
+
+def _waiting_pages(
+    vault_root: Path, rankable: AbstractSet[str], word_pages: AbstractSet[str], *, unchecked: bool,
+    pages_waiting_out: list[int | None] | None,
+) -> frozenset[str]:
+    """The pages that wait for their vector and that the caller's vector lane may rank; their number goes out.
+
+    `unchecked` says that the sidecar cannot name every such page. Only the pages that the word lanes found are then
+    compared, and no number goes out: the reply already says that search is starting up. A caller from whom something
+    may be withheld learns that a page that it may read waits, and never how many do. When only other pages wait,
+    `WAITING_UNTOLD` goes out: the result must not be cached, and the caller must hear nothing.
+    """
+    from .governance import egress
+    from .vault_store import read as store_read
+    from .vault_store import vector_coverage
+
+    found = vector_coverage.unready(vault_root, word_pages & rankable if unchecked else rankable)
+    if found is None or not found.waiting:
+        return frozenset()
+    # The lane read its rows at this floor too: a page whose vector the caller may not use takes no rank for it.
+    cut = store_read.sidecar_cut(vault_root, "named_pages")
+    restricted = egress.caller_restricted(vault_root)
+    if cut is None and restricted:
+        return frozenset()  # nothing here says which of the pages this caller may know of
+    waiting = found.waiting if cut is None else frozenset(filter(cut.keeps, found.waiting))
+    if waiting and not unchecked and pages_waiting_out is not None:
+        if not restricted:
+            told: int | None = len(waiting)
+        else:
+            told = None if store_read.any_released(vault_root, sorted(waiting)) else WAITING_UNTOLD
+        pages_waiting_out.append(told)
+    return waiting
+
+
+def _word_ranks(paths: AbstractSet[str], lexical_rankings: tuple[list[str], ...]) -> dict[str, int]:
+    """The rank that each of `paths` takes from the word lanes: the first lane's that holds it, so BM25's first."""
+    ranks: dict[str, int] = {}
+    if paths:
+        for lane in lexical_rankings:
+            for rank, path in enumerate(lane, start=1):
+                if path in paths:
+                    ranks.setdefault(path, rank)
+    return ranks
 
 
 def bm25_lane(
@@ -534,6 +587,7 @@ def collect_candidates(
     type_basis: Any = None,
     ranking_metadata: Callable[[set[str]], Mapping[str, RankingInputs | None]] | None = None,
     bounded_ranking: bool = False,
+    pages_waiting_out: list[int | None] | None = None,
 ) -> CandidateBundle:
     """Collect vector/BM25/keyword/CLIP/graph/temporal lanes and fuse them.
 
@@ -559,6 +613,13 @@ def collect_candidates(
     emitted parent, the graph seeds, and the prefix of the fused list that the
     multiplier pass and its reader visit (`RankedCandidates`). The lanes, and the
     order a reader sees, stay those of the full pass over the filtered pool.
+
+    A page that the store marks as waiting for its vector takes its word rank in the vector lane too, as a
+    statement does (`find` ranks units so): a page that nothing has compared with the query must not rank below
+    every page that was. A page without a vector for another reason, and one that no word lane found, gain nothing.
+    `pages_waiting_out` receives one entry when such pages exist among those this search ranks: their number, None
+    for a caller who may not learn it, or `WAITING_UNTOLD` when the caller must hear nothing. While the vector index
+    is being built, no page takes a rank this way.
     """
     from . import (
         embeddings,
@@ -601,6 +662,8 @@ def collect_candidates(
     lane_statuses: dict[str, dict[str, Any]] = {}
 
     vector_ranking: list[str] = []
+    #: Whether the vector lane left out pages that may wait for their vector, and whether it can name them all.
+    vector_gap = vector_unchecked = False
     #: Scores pages the vector lane may rank, for the cited-recording step; None when the lane did not run.
     listed_scorer: Callable[[Collection[str]], ListedScores | None] | None = None
     chunk_text_by_path: dict[str, str | ChunkRef] = {}
@@ -684,6 +747,7 @@ def collect_candidates(
                         degraded_out.append("embeddings")
                 elif degraded_out is not None and recall_migration.coverage_unchecked(vault_root):
                     degraded_out.append("embeddings")
+                    vector_unchecked = True
                 def search_rows(
                     incomplete: list[str], population: list[Any] | None = None,
                 ) -> list[tuple[str, int, Any, float]]:
@@ -760,6 +824,7 @@ def collect_candidates(
                         listed_scorer = score_listed
                 # Rows that the store does not vouch for answer nothing: that is no proved miss.
                 unproved = bool(incomplete) and not chunk_hits
+                vector_gap = building is None and (bool(incomplete) or vector_unchecked)
                 if unproved and degraded_out is not None and "embeddings" not in degraded_out:
                     degraded_out.append("embeddings")
                 best_per_file: dict[str, tuple[float, str | ChunkRef]] = {}
@@ -1188,6 +1253,19 @@ def collect_candidates(
         word_pages = picture_words.pages_to_check((bm25_ranking, keyword_ranking), lexical_members, picture_release)
         if rows is not None:
             rows.ensure(page for _result, page in word_pages)
+    waiting_results: set[str] = set()
+    if vector_gap and vector_ranking:
+        with _span(timings, "fusion"):
+            word_results = {*bm25_ranking, *keyword_ranking}
+            # A frame or a part stands for its parent, so the page that brought the parent in is the one that waits.
+            brought_by = {path: frame_sources.get(path, path) for path in word_results.difference(vector_ranking)}
+            waiting_now = _waiting_pages(
+                vault_root, semantic_paths, {*brought_by, *brought_by.values()}, unchecked=vector_unchecked,
+                pages_waiting_out=pages_waiting_out,
+            )
+            waiting_results = {
+                path for path, member in brought_by.items() if path in waiting_now or member in waiting_now
+            }
     visibility = _LEXICALLY_VISIBLE
     if mode != "vector" and vector_ranking:
         guard_weights = config.intent_weights(intent or find_policy.classify_intent(query))
@@ -1219,6 +1297,7 @@ def collect_candidates(
                 rrf_k=config.rrf_k,
                 window=candidate_k,
                 page_of=guard_view,
+                stand_ins=_word_ranks(waiting_results, (bm25_ranking, keyword_ranking)),
             )
     if capture_trace and mode != "vector":
         lane_statuses["keyword"] = {
@@ -1557,8 +1636,9 @@ def collect_candidates(
             if lane:
                 active_lists.append(lane)
                 active_weights.append(w)
+        vector_stand_ins = _word_ranks(waiting_results, (bm25_ranking, keyword_ranking))
         fused = fusion.reciprocal_rank_fusion_weighted(
-            active_lists, active_weights, k=config.rrf_k
+            active_lists, active_weights, k=config.rrf_k, stand_ins=vector_stand_ins
         )
         if ranking_metadata is not None and rows is None:
             missing = {path for path, _score in fused if path not in ranking_pages}
@@ -1646,6 +1726,7 @@ def collect_candidates(
         multiplier_chain_by_path=multiplier_chain_by_path,
         lexical_crossing=visibility.crossing,
         lexical_votes_withheld=lexical_votes_withheld,
+        vector_stand_ins=vector_stand_ins,
         frame_sources=frame_sources,
         word_pages=word_pages,
         ranking_pages=rows if rows is not None else ranking_pages,

@@ -355,7 +355,7 @@ pub fn serve(
         window.read(sidecar)?;
     }
     read::recall_settled(window, state, &control)?;
-    let revision = window.revision;
+    let revision = window.commit_seq;
     window.read(Path::new(STORE_FILE))?;
     let window = &*window;
     let conn = window.opened(Path::new(STORE_FILE))?;

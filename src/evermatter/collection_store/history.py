@@ -303,6 +303,60 @@ def verify(conn, cid, *, proofs=None, pending=None, check=None, pause=None):
     return through
 
 
+def _verify_store_link(conn, txn):
+    """Verify that the store's chain leads from the transaction before ``txn`` to it."""
+    sequence, head = conn.execute("SELECT commit_seq,store_head_hash FROM txns WHERE commit_seq<? ORDER BY commit_seq DESC LIMIT 1",
+                                  (txn["commit_seq"],)).fetchone() or (0, None)
+    if txn["commit_seq"] != sequence + 1:
+        _fail(txn, "store sequence gap")
+    try:
+        follows = tokens.store_head_hash(head, txn["commit_seq"], txn["event_hash"])
+    except ValueError:
+        _fail(txn, "malformed store hash")
+    if follows != txn["store_head_hash"]:
+        _fail(txn, "store head differs")
+
+
+def verify_link(conn, txn):
+    """Verify what one transaction says of itself, and that it follows from the one before it in the store and in its
+    collection.
+
+    It reads no older entry than these two, so the cost does not grow with the history. That the older entries hold as well
+    is the question of `verify` and `verify_before`.
+    """
+    _verify_store_link(conn, txn)
+    verify_event(conn, txn)
+    cid, through = txn["collection_id"], txn["txn_id"]
+    if "timeline_version" in txn and txn["timeline_version"] is None and through in timeline.unmarked_facts(conn, cid, through - 1):
+        _fail(txn, "a timeline fact without its marker")
+    business, generation = conn.execute(
+        "SELECT event_hash,generation_after FROM txns WHERE collection_id=? AND txn_id<? AND generation_after<>generation_before "
+        "ORDER BY txn_id DESC LIMIT 1", (cid, through)).fetchone() or (None, 0)
+    if txn["prev_event_hash"] != business or txn["generation_before"] != generation:
+        _fail(txn, "collection predecessor differs")
+    if txn["generation_after"] != generation:
+        if txn["generation_after"] != generation + 1:
+            _fail(txn, "collection generation gap")
+        business, generation = txn["event_hash"], txn["generation_after"]
+    if conn.execute("SELECT 1 FROM txns WHERE collection_id=? AND txn_id>? LIMIT 1", (cid, through)).fetchone() is None:
+        current = conn.execute("SELECT audit_head,generation FROM collections WHERE collection_id=?", (cid,)).fetchone()
+        if current is None or tuple(current) != (business, generation):
+            _fail(txn, "collection head disagrees with transactions")
+
+
+def verify_before(conn, txn):
+    """Verify the store's chain and the history of the collection of ``txn``, each from its first entry up to ``txn``.
+
+    The cost grows with the store. It says whose damage it is when `verify_link` fails: an older entry that does not hold
+    was there before ``txn``.
+    """
+    for earlier in _rows(conn.execute("SELECT * FROM txns WHERE commit_seq<? ORDER BY commit_seq", (txn["commit_seq"],))):
+        if earlier["collection_id"] == txn["collection_id"]:
+            verify_link(conn, earlier)
+        else:
+            _verify_store_link(conn, earlier)
+
+
 def transactions(conn, cid, *, newest=True, after=0, ids=None, through=None):
     order = "DESC" if newest else "ASC"
     selected = " AND txn_id IN (SELECT value FROM json_each(?))" if ids is not None else ""
@@ -501,6 +555,21 @@ def _natural_key_item(writer, manifest, natural_key):
     return found[0]
 
 
+def _unverified(writer, row, assessment) -> bool:
+    """Whether the collection's chain cannot vouch for a row's history, by the rule of a collection in files.
+
+    An imported collection keeps its `baseline` assessment for ever. Files stop reporting it at the first governed
+    write, so here a change after the import ends it. Only a change whose pages are released to the caller counts.
+    """
+    if assessment["status"] != "baseline":
+        return assessment["status"] != "ok"
+    changes = writer.connection.execute(
+        "SELECT * FROM txns WHERE collection_id=? AND txn_id>? ORDER BY txn_id DESC",
+        (row["collection_id"], row["created_txn"]))
+    return not any((paths := event_paths(txn)) and all(map(writer._operation.allows_history_path, paths))
+                   for txn in _rows(changes))
+
+
 def row_history(writer, manifest, *, item_key=None, natural_key=None, limit=None, continuation=None):
     """Merge retained legacy corrections with canonical versions in the existing envelope.
 
@@ -524,7 +593,8 @@ def row_history(writer, manifest, *, item_key=None, natural_key=None, limit=None
     if item is None:
         raise collections.CollectionError("RECORD_NOT_FOUND", "record key does not exist")
     item = {"row_id": item[0]}
-    assessment = audit(writer, writer._collection_row(manifest))
+    collection = writer._collection_row(manifest)
+    unverified = _unverified(writer, collection, audit(writer, collection))
     relative = record_history.history_dir(cid, item_key)
     names = registry_history.kept_names(writer.root, relative, suffix=record_history._SUFFIX) or []
     unchanged = registry_history.kept_names(writer.root, relative, suffix=record_history._UNCHANGED) or []
@@ -636,7 +706,7 @@ def row_history(writer, manifest, *, item_key=None, natural_key=None, limit=None
         page.append(record_history.project_revision(writer.root, writer._operation.policy, writer._operation.who, revision))
     truncated = len(older) > len(page)
     result = {"collection_id": cid, "item_key": item_key,
-              "status": "unverified" if withheld or assessment["status"] in {"gap", "history_incomplete"}
+              "status": "unverified" if withheld or unverified
                         else "unavailable_legacy" if missing else "complete",
               **({"unavailable": missing} if missing else {}), "retained": len(candidates), "returned": len(page),
               "truncated": truncated, "continuation": page[-1]["version"] if truncated else None, "revisions": page}

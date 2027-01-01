@@ -12,7 +12,15 @@ from test_vault_store_served import store_thread, worker_writes
 from test_vault_store_write_path import served  # noqa: F401
 from test_write_intake import _wait_for_state
 
-from evermatter import commands, relation_review, write_intake, writer_lease
+from evermatter import (
+    commands,
+    relation_review,
+    save_door,
+    save_protocol,
+    save_settle,
+    write_intake,
+    writer_lease,
+)
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import connection
 from evermatter.governance.principal import owner_principal, request_scope
@@ -109,3 +117,29 @@ def test_a_new_page_queues_behind_a_held_store_and_lands_once(stored, monkeypatc
         finally:
             write_intake.stop(stored)
     assert rows(stored, "SELECT count(*) FROM store_pages WHERE path LIKE '%arbour%log.md'") == [(1,)]
+
+
+@pytest.mark.parametrize("held", [True, False], ids=["held", "not served"])
+def test_only_a_save_core_that_keeps_the_store_is_ended_for_it(stored, writer, monkeypatch, held):  # noqa: F811
+    """Defect: the store got a code of its own for a held lock, which the settling did not know. A stuck core then kept
+    the store, and each retry of its save heard that nothing is known yet."""
+    ended, token = [], save_protocol.new_token()
+
+    def decide(*_arguments):
+        if ended:
+            return save_settle.Settled(token, saved=False)
+        if not held:
+            raise connection.busy("the live store is still borrowed")
+        with _held(stored), writer.handle.transaction():
+            raise AssertionError("another program holds the store")
+
+    monkeypatch.setattr(save_settle, "_decide", decide)
+    monkeypatch.setattr(save_door, "kill", lambda root: ended.append(root) or True)
+    writer.connection.execute("PRAGMA busy_timeout=50")
+    if held:
+        assert not save_settle.settle(stored, token).saved
+    else:
+        with pytest.raises(OpError) as refused:
+            save_settle.settle(stored, token)
+        assert refused.value.code == "MUTATION_ACKNOWLEDGEMENT_PENDING"
+    assert bool(ended) is held

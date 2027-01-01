@@ -1386,7 +1386,7 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
         hold, unknown = None, type(error).__name__
     if hold is not None:
         # The same test as the create's refusal (`replica.standing_hold`): a folder whose entries the next
-        # attempt removes, such as a lone stage that holds no bytes, no longer holds publication.
+        # attempt removes, such as a lone stage that holds no store, no longer holds publication.
         if (names := replica.still_kept(vault_root, hold)) is not None:
             entries = [{"path": (parent / name).relative_to(vault_root).as_posix(),
                         "bytes": _entry_bytes(parent / name)} for name in names]
@@ -1418,17 +1418,24 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
             "staging folders are unknown.",
             "Check that the service user can read the vault's _Collections folder, then re-run doctor.",
         )
-    now, kept, running = time.time(), [], 0
+    now, kept, running, unfinished = time.time(), [], 0, 0
     for workspace in workspaces:
-        if not replica.keeps_entry(workspace.parent, workspace.name):
-            continue  # Publication removes a folder that holds no bytes at its next attempt (replica.kept_workspaces).
         newest, size = _workspace_age_and_size(workspace)
-        if newest is not None and now - newest < replica.KEPT_WORKSPACE_AGE_SECONDS:
+        fresh = newest is not None and now - newest < replica.KEPT_WORKSPACE_AGE_SECONDS
+        if not replica.keeps_entry(workspace.parent, workspace.name):
+            # A copy runs in it, or publication removes it at its next attempt (replica.kept_workspaces).
+            running += fresh and bool(size)
+            unfinished += not fresh and bool(size)
+            continue
+        if fresh:
             running += 1
             continue
         kept.append({"path": workspace.relative_to(vault_root).as_posix(), "bytes": size})
     details: dict[str, object] = {"kept": kept, "possibly_running": running}
     notes = []
+    if unfinished:
+        details["unfinished"] = unfinished
+        notes.append(f"Unfinished copies that hold no store: {unfinished}. The next publication removes them.")
     if hold is not None:
         details["hold_lifting"] = {"since": hold["since"], "names": hold["names"]}
         notes.append("Publication was held by leftover staging entries, and too few of them still hold it, so it "
@@ -1441,7 +1448,7 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
     if not kept and unknown is None:
         return _check(
             "collection_replica_workspaces", "pass",
-            " ".join(["No interrupted collection replica publication left a staging folder.", *notes]),
+            " ".join(["No interrupted collection replica publication left a staging folder for you to check.", *notes]),
             details=details,
         )
     if not kept:
@@ -1453,7 +1460,7 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
     return _check(
         "collection_replica_workspaces", "warn",
         " ".join([f"{len(kept)} collection replica staging folder(s) left by interrupted publications hold "
-                  f"{_bytes_text(kept)}. Publication removes only folders that hold no bytes, and it holds while "
+                  f"{_bytes_text(kept)}. Publication removes only folders that hold no store, and it holds while "
                   f"{replica.KEPT_WORKSPACE_CAP} leftover staging entries stay.", *notes]),
         "Each folder holds a copy of the collection store, or files another program put there. "
         "Check each folder that the details list and delete it when you no longer need it.",
@@ -3764,6 +3771,41 @@ def _check_remote_owner_former_audience(vault_root: Path | None) -> list[DoctorC
     )]
 
 
+def _check_cloud_rules_without_effect(vault_root: Path | None) -> DoctorCheck | None:
+    """Policy that a Cloud cell stores for one app or for `default_deny`: no caller there ever matches it.
+
+    Counts by kind only: the operator who runs doctor learns no rule, audience or scope.
+    """
+    from . import cloud_cell
+
+    if vault_root is None or not cloud_cell.cloud_mode_enabled():
+        return None
+    from .governance import cloud_rules
+    from .governance import policy as policy_module
+
+    check_id = "governance.cloud_rules_without_effect"
+    try:
+        pol = policy_module.load(vault_root)
+        found = None if pol.blocked else cloud_rules.without_effect(pol)
+    except Exception:  # noqa: BLE001 - doctor reports, it never breaks
+        found = None
+    if found is None:
+        return _check(check_id, "warn", "The rules without effect on Evermatter Cloud are not counted: "
+                                        "the governance policy cannot be read.",
+                      "Repair the policy under _Governance/, then run doctor again.")
+    if not found:
+        return None
+    details = {kind: len(ids) for kind, ids in found.items()}
+    return _check(
+        check_id, "warn",
+        f"{sum(details.values())} stored rules, grants or `default_deny` settings have no effect on Evermatter Cloud, "
+        "where every connected app signs in as the owner.",
+        "Tell the owner: `governance.list` names them and says how to withdraw them, "
+        "and disconnecting an app on Home is what stops it.",
+        details=details,
+    )
+
+
 def _check_ha_env() -> list[DoctorCheck]:
     from .remote_oauth_storage import storage_endpoint
     from .writer_lease import LeaseConfig
@@ -5108,6 +5150,9 @@ def _doctor_report(
     sensitivity_lineage = _check_sensitivity_lineage(vault_root)
     if sensitivity_lineage is not None:
         checks.append(sensitivity_lineage)
+    cloud_rules = _check_cloud_rules_without_effect(vault_root)
+    if cloud_rules is not None:
+        checks.append(cloud_rules)
     runtime_processes = _check_runtime_processes()
     if runtime_processes is not None:
         checks.append(runtime_processes)

@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import functools
 import re
-import unicodedata
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
@@ -25,7 +24,14 @@ from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 from typing import Any, NamedTuple
 
-from . import activation_result, context_refs, entity_types, request_budget, working_set_anaphora
+from . import (
+    activation_result,
+    context_refs,
+    entity_types,
+    request_budget,
+    unicode_forms,
+    working_set_anaphora,
+)
 from .chance_band import semantic_band
 from .kbdir import managed_split
 from .ranking_config import DEFAULT_RANKING, RankingConfig
@@ -986,7 +992,7 @@ def _acronyms_of(text: str, filler: frozenset[str] = frozenset()) -> frozenset[s
     referential filler are left out: "SO" or "OK" in capitals name nothing,
     and "OK continue" must not reach an anchor titled "OK Go" by its "OK".
     """
-    raw = unicodedata.normalize("NFKC", str(text or ""))
+    raw = unicode_forms.normalize("NFKC", str(text or ""))
     if not any(character.islower() for character in raw):
         return frozenset()
     return frozenset(
@@ -1165,7 +1171,7 @@ def _casing_signal(turn: str) -> bool:
     without one does. An all-lower-case turn, an all-caps turn and a headline
     whose every word is capitalised mark no word as a name.
     """
-    raw = unicodedata.normalize("NFKC", str(turn or ""))
+    raw = unicode_forms.normalize("NFKC", str(turn or ""))
     upper = lower = False
     for word in _RAW_WORD.findall(raw):
         if not _is_cased(word[:1]):
@@ -1181,7 +1187,7 @@ def _capitalised_terms(turn: str, *, anywhere: bool = False) -> frozenset[str]:
     """Words the raw turn writes with a capital other than as a sentence's
     first word, folded as lexical terms are (`TurnAnalysis.capitalised`).
     `anywhere` counts a sentence's first word too."""
-    raw = unicodedata.normalize("NFKC", str(turn or ""))
+    raw = unicode_forms.normalize("NFKC", str(turn or ""))
     if not _casing_signal(raw):
         return frozenset()
     out: set[str] = set()

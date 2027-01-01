@@ -2104,6 +2104,13 @@ def _move_state_main(argv: list[str]) -> int:
     return state_move.main(argv)
 
 
+def _save_core_main(argv: list[str]) -> int:
+    """`evermatter save-core`: which commands' saves go to the save core (see `save_route`)."""
+    from . import save_route
+
+    return save_route.main(argv)
+
+
 def _dreamer_main(argv: list[str]) -> int:
     """Show or set the dreamer (background upkeep) operator setting.
 
@@ -2194,7 +2201,7 @@ def _status_main(argv: list[str]) -> int:
     parser.add_argument("--json", action="store_true", help="emit stable JSON")
     args = parser.parse_args(argv)
 
-    from . import layout_report, resource_status, state_migration
+    from . import layout_report, resource_status, save_route, state_migration
 
     vault_root = Path(args.vault).expanduser().resolve() if args.vault else None
     if vault_root is not None:
@@ -2219,6 +2226,20 @@ def _status_main(argv: list[str]) -> int:
             from . import vault_backup_cli
 
             print(f"  vault_backup: {vault_backup_cli.summary_line(status['vault_backup'])}")
+        if status["save_audit"]["state"] != "off":
+            print(f"  save_audit: {status['save_audit']['summary']}")
+        if status["save_check"]["state"] != "off":
+            print(f"  save_check: {status['save_check']['summary']}")
+        for line in save_route.lines(status["save_core"]):
+            print(f"  save_core {line}")
+        for command, rebuild in status.get("save_rebuild", {}).items():
+            if isinstance(rebuild, dict):
+                ended = rebuild["completed_at"] or rebuild["stopped"]
+                print(f"  save_rebuild {command}: {rebuild['state']}" + (f" ({ended})" if ended else ""))
+                for name, code in rebuild["skipped"].items():
+                    print(f"    left out: {name} ({code})")
+            else:
+                print(f"  save_rebuild: {rebuild}")
         print(f"  deferred_work: {status['deferred_work']}")
         print(f"  cuda: {status['cuda']}")
         if "vault_store" in status:
@@ -2705,13 +2726,16 @@ def _enroll_speaker_main(argv: list[str]) -> int:
             "the centroid over samples. From an audio sample: evermatter enroll-speaker --name Alice --self "
             "alice-sample.wav. From a recording's Source: evermatter enroll-speaker --name Alice "
             f"--recording '{managed_join('Evidence/Audio/talk.m4a')}' --label 'Speaker A' shows the "
-            "label's lines and asks before it reads the audio."
+            "label's lines and asks before it reads the audio. From a recurring voice in the review queue: "
+            "evermatter enroll-speaker --name Alice --voice voice-1a2b3c4d shows its lines, keeps it and "
+            "renames it in every recording that holds it."
         ),
     )
     parser.add_argument("audio", nargs="?", help="path to an audio sample of the speaker's voice")
     parser.add_argument("--name", required=True, help="speaker name to attach to matched clusters")
     parser.add_argument("--recording", help="vault path of a recording whose Source page labels the speaker")
     parser.add_argument("--label", help="the speaker label as the recording's page shows it (with --recording)")
+    parser.add_argument("--voice", help="the id of a recurring voice from its review item (meta.voice)")
     parser.add_argument("--yes", action="store_true", help="confirm without asking, after the lines are shown")
     parser.add_argument(
         "--cloud", action="store_true",
@@ -2729,8 +2753,15 @@ def _enroll_speaker_main(argv: list[str]) -> int:
         "--threshold",
         type=float,
         default=None,
-        help="per-profile cosine match threshold (default 0.40). Raise for confusable voices.",
+        help="your override of the speaker policy's match floor for this profile. Raise it for confusable voices.",
     )
+    person = parser.add_mutually_exclusive_group()
+    person.add_argument(
+        "--person",
+        help="the person page this voice belongs to (title, path or ref); a search by its title or alias "
+             "then finds what the voice said. Alone, it links an enrolled profile without reading audio.",
+    )
+    person.add_argument("--no-person", action="store_true", help="remove the profile's link to a person page")
     parser.add_argument(
         "--vault",
         default=os.environ.get("EVERMATTER_VAULT_PATH"),
@@ -2740,6 +2771,14 @@ def _enroll_speaker_main(argv: list[str]) -> int:
 
     add_endpoint_arguments(parser)
     args = parser.parse_args(argv)
+    if args.voice is None and args.audio is None and args.recording is None and (args.person is not None or args.no_person):
+        return _link_person_main(args)
+    if args.no_person:
+        parser.error("--no-person takes no audio sample, recording or voice")
+    if args.voice is not None:
+        if args.audio is not None or args.recording is not None or args.cloud:
+            parser.error("--voice takes no audio sample or recording")
+        return _keep_voice_main(args)
     if (args.audio is None) == (args.recording is None):
         parser.error("give either an audio sample or --recording with --label")
     if args.recording is not None and args.label is None:
@@ -2748,13 +2787,13 @@ def _enroll_speaker_main(argv: list[str]) -> int:
         parser.error("--cloud needs --recording and --page-file")
 
     from . import enroll_speaker as enroll_module
-    from .voice_profiles import DEFAULT_THRESHOLD
 
-    threshold = args.threshold if args.threshold is not None else DEFAULT_THRESHOLD
+    threshold = args.threshold
     try:
         if args.recording is None:
             rec = enroll_module.enroll_speaker(
-                args.audio, args.name, is_self=args.is_self, threshold=threshold, vault_root=_speaker_vault(args),
+                args.audio, args.name, is_self=args.is_self, threshold=threshold, person=args.person,
+                vault_root=_speaker_vault(args),
             )
         else:
             rec = _enroll_from_recording(args, enroll_module, threshold)
@@ -2766,12 +2805,64 @@ def _enroll_speaker_main(argv: list[str]) -> int:
         return 1
     print(
         f"Enrolled {args.name!r} ({rec['samples']} sample(s), "
-        f"threshold {rec['threshold']}, is_self={rec['is_self']})."
+        f"{_threshold_words(rec.get('threshold'))}, is_self={rec['is_self']}"
+        f"{', linked to ' + args.person if rec.get('entity') and args.person else ''})."
     )
     return 0
 
 
-def _enroll_from_recording(args, enroll_module, threshold: float):
+def _keep_voice_main(args) -> int:
+    """`enroll-speaker --voice ID --name N`: show the voice's lines, confirm at a terminal, keep it and relabel."""
+    from . import enroll_speaker as enroll_module
+
+    def confirm(sample) -> bool:
+        print(f"The voice {sample.label} speaks in {len(sample.spans)} turn(s). Sample lines:")
+        for line in sample.lines:
+            print(f"  {line}")
+        if args.yes:
+            return True
+        try:
+            # nosemgrep: ep-word-set -- the answers of the prompt's own [y/N]: a closed set the prompt states, not a reading of free text.
+            return input(f"Keep this voice as {args.name!r}? [y/N] ").strip().lower() in {"y", "yes"}
+        except EOFError:
+            return False
+
+    try:
+        rec = enroll_module.keep_voice(
+            args.voice, args.name, confirm=confirm, is_self=args.is_self, threshold=args.threshold,
+            person=args.person, vault_root=_speaker_vault(args),
+        )
+    except (enroll_module.EnrollmentError, RuntimeError) as e:
+        print(f"evermatter enroll-speaker: {getattr(e, 'code', 'ENROLLMENT_FAILED')}: {e}", file=sys.stderr)
+        return 1
+    if rec is None:
+        print("Not kept: nothing was confirmed, and the voice stays in the review queue.")
+        return 1
+    print(f"Kept the voice as {args.name!r} ({rec['samples']} sample(s)); renamed it in {len(rec['relabelled'])} recording(s).")
+    for missed in rec["not_relabelled"]:
+        print(f"  Not renamed in {missed['recording']}: {missed['reason']}")
+    return 0 if not rec["not_relabelled"] else 1
+
+
+def _link_person_main(args) -> int:
+    """`enroll-speaker --name N --person P` (or `--no-person`) with no sample: change the profile's link only."""
+    from . import enroll_speaker as enroll_module
+
+    try:
+        enroll_module.link_person(args.name, None if args.no_person else args.person, _speaker_vault(args))
+    except (enroll_module.EnrollmentError, RuntimeError) as e:
+        print(f"evermatter enroll-speaker: {getattr(e, 'code', 'LINK_FAILED')}: {e}", file=sys.stderr)
+        return 1
+    print(f"Removed the person link of {args.name!r}." if args.no_person else f"Linked {args.name!r} to {args.person}.")
+    return 0
+
+
+def _threshold_words(threshold: float | None) -> str:
+    """The profile's floor as the owner reads it: their override, or the speaker policy's."""
+    return f"threshold {threshold} (your override)" if threshold is not None else "threshold from the speaker policy"
+
+
+def _enroll_from_recording(args, enroll_module, threshold: float | None):
     """The recording form of `enroll-speaker`: show the label's lines, confirm, then embed its spans."""
     root = _speaker_vault(args)
     if args.cloud:
@@ -2798,7 +2889,8 @@ def _enroll_from_recording(args, enroll_module, threshold: float):
 
     return enroll_module.enroll_from_recording(
         text, recorded, args.label, args.name,
-        original=original, confirm=confirm, is_self=args.is_self, threshold=threshold, vault_root=root,
+        original=original, confirm=confirm, is_self=args.is_self, threshold=threshold, person=args.person,
+        vault_root=root,
     )
 
 
@@ -2826,7 +2918,8 @@ def _list_speakers_main(argv: list[str]) -> int:
         return 0
     for p in profiles:
         flag = " (self)" if p["is_self"] else ""
-        print(f"  {p['name']}{flag}: {p['samples']} sample(s), threshold {p['threshold']}")
+        person = f", linked to {p['person']}" if p.get("person") else ""
+        print(f"  {p['name']}{flag}: {p['samples']} sample(s), {_threshold_words(p['threshold'])}{person}")
     return 0
 
 
@@ -3215,6 +3308,10 @@ def _collections_main(argv: list[str]) -> int:
                 result = admission.rollback_route(Path(args.vault))
             print(json.dumps(result, sort_keys=True))
         elif args.command == "migrate":
+            if not args.dry_run:
+                from .vault_store import default_migration
+
+                default_migration.require_own_settings(Path(args.vault).resolve())
             with library_scope():
                 result = admission.migrate_route(
                     Path(args.vault), step="dry-run" if args.dry_run else "prepare" if args.prepare else "apply")
@@ -3270,7 +3367,8 @@ def _collections_main(argv: list[str]) -> int:
             print(json.dumps(result, sort_keys=True))
     except (CollectionError, CollectionStoreError, OpError, OSError, writer_lease.LeaseSettingsRefused) as error:
         code, message = getattr(error, "code", type(error).__name__), str(error)
-        print(message if message.startswith(f"{code}:") else f"{code}: {message}", file=sys.stderr)
+        remedy = f" {error.remediation}" if code == "VAULT_STORE_SETTINGS_OF_ANOTHER_VAULT" else ""
+        print((message if message.startswith(f"{code}:") else f"{code}: {message}") + remedy, file=sys.stderr)
         return 1
     return 0
 
@@ -3452,6 +3550,16 @@ def _store_mode_main(argv: list[str]) -> int:
     ) as error:
         code, message = getattr(error, "code", type(error).__name__), str(error)
         print(message if message.startswith(f"{code}:") else f"{code}: {message}", file=sys.stderr)
+        if args.command == "migrate" and applying:
+            try:
+                held = default_migration.in_store(root)
+            except Exception:  # noqa: BLE001 - the move's own error still leads when its outcome is unreadable
+                pass
+            else:
+                count = held["collections"]
+                if not held["pages"] and count:
+                    subject = "1 collection is" if count == 1 else f"{count} collections are"
+                    print(f"{subject} already in the store. The pages are still in files.", file=sys.stderr)
         # An OpError carries what the owner changes next; a refusal without it leaves a dead end.
         remediation = getattr(error, "remediation", None)
         if remediation:
@@ -3459,7 +3567,11 @@ def _store_mode_main(argv: list[str]) -> int:
         details = getattr(error, "details", None)
         if details:
             print(json.dumps(details, sort_keys=True, default=str), file=sys.stderr)
+        if args.command == "migrate" and (notice := default_migration.unfinished_collections_notice(root)):
+            print(notice, file=sys.stderr)
         return 1
+    if args.command == "migrate" and not applying and (notice := default_migration.unfinished_collections_notice(root)):
+        print(notice, file=sys.stderr)
     return 0
 
 
@@ -4278,7 +4390,7 @@ def _init_main(argv: list[str]) -> int:
     from .collection_store import admission
     from .collection_store.connection import CollectionStoreError
     from .governance.principal import library_scope
-    from .vault_store import cli_fence
+    from .vault_store import cli_fence, default_migration
 
     vault = Path(args.vault or os.environ.get("EVERMATTER_VAULT_PATH") or ".").resolve()
     cli_fence.require("init", vault)
@@ -4287,6 +4399,8 @@ def _init_main(argv: list[str]) -> int:
             report = init_module.init_vault(vault, force=args.force, vault_layout=args.layout)
     except FileExistsError as e:
         print(f"evermatter init: {e}", file=sys.stderr)
+        if notice := default_migration.unfinished_collections_notice(vault):
+            print(notice, file=sys.stderr)
         return 1
     except OpError as error:
         print(f"evermatter init: {error.message}\n{error.remediation}", file=sys.stderr)
@@ -4305,10 +4419,16 @@ def _init_main(argv: list[str]) -> int:
             print("  Originals are stored once, however many filings share their bytes.")
         else:
             print(f"  {storage['action']}")
-    if (reason := report.get("store_mode_reason")) is not None:
+    unfinished = default_migration.unfinished_collections_notice(vault)
+    reason = report.get("store_mode_reason")
+    if reason is not None and unfinished:
+        print(f"  The pages are still in files. The move reported: {reason}")
+    elif reason is not None:
         print("  This vault is in "
               + ("store mode and ready to use. The move reported: " if report["store_mode"]
                  else "file mode and ready to use. It is not in store mode because: ") + reason)
+    if unfinished:
+        print(f"  {unfinished}")
     print("Next:")
     print("  1. Point Claude Code at this vault (see QUICKSTART.md).")
     print(
@@ -4803,6 +4923,101 @@ def _faces_main(argv: list[str]) -> int:
     return _core_op_main(["manage_faces", "--action", head, *rest])
 
 
+def _voice_prints_main(argv: list[str]) -> int:
+    """`evermatter voice-prints on|off|answer ...`: `on` and `off` here; `answer` through the registry command `manage_voice_prints`."""
+    # nosemgrep: ep-word-set -- the help flags this CLI's parsers register.
+    if not argv or argv[0] in {"-h", "--help"}:
+        print(
+            "usage: evermatter voice-prints {on,off,answer} ...\n\n"
+            "Recurring unknown voices. `on` shows what it stores and asks you to type the confirmation; `off`\n"
+            "stops new prints and deletes every stored print; `answer` takes --voice and --answer\n"
+            "(not_now, ignore or forget). Name a recurring voice with `evermatter enroll-speaker --voice`."
+        )
+        return 0 if argv else 2
+    head, rest = argv[0], argv[1:]
+    if head == "on":
+        return _voice_prints_on_main(rest)
+    if head == "off":
+        return _voice_prints_off_main(rest)
+    return _core_op_main(["manage_voice_prints", "--action", head, *_bind_alias_vault(rest)])
+
+
+def _voice_prints_vault(argv: list[str], prog: str, description: str) -> Path:
+    from .vault import resolve_vault
+
+    parser = argparse.ArgumentParser(prog=prog, description=description)
+    parser.add_argument("--vault", default=None, help="vault root (default: $EVERMATTER_VAULT_PATH)")
+    args = parser.parse_args(argv)
+    return Path(args.vault).expanduser().resolve() if args.vault else resolve_vault()
+
+
+def _voice_prints_on_main(argv: list[str]) -> int:
+    from . import voice_prints
+
+    root = _voice_prints_vault(
+        argv, "evermatter voice-prints on",
+        "Keep a voiceprint of each unnamed voice in your recordings, so a voice heard again can be named once. "
+        "Shows what it stores and asks you to type the confirmation.",
+    )
+    refusal = voice_prints.deployment_refusal()
+    if refusal is not None:
+        print(f"Error [VOICE_PRINTS_UNAVAILABLE]: voice prints stay off: {refusal}.", file=sys.stderr)
+        return 1
+    if voice_prints.consent_at(root) is not None:
+        print("Voice prints are already on.")
+        return 0
+    print(voice_prints.DISCLOSURE)
+    # No flag takes the confirmation: a one-line shell call by an agent would then turn prints on.
+    if not sys.stdin.isatty():
+        print(
+            "Error [CONFIRMATION_REQUIRED]: voice prints stay off, because no terminal can take the confirmation. "
+            f"The owner runs `{voice_prints.TURN_ON_COMMAND}` in a terminal and types the confirmation.",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        typed = input(f'\nType "{voice_prints.CONFIRMATION}" to turn voice prints on: ')
+    except EOFError:
+        typed = ""
+    if typed.strip() != voice_prints.CONFIRMATION:
+        print("Voice prints stay off: the confirmation did not match.", file=sys.stderr)
+        return 1
+    try:
+        storing = voice_prints.turn_on(root)
+    except PermissionError as error:
+        print(f"Error [VOICE_PRINTS_UNAVAILABLE]: voice prints stay off: {error}.", file=sys.stderr)
+        return 1
+    if storing:
+        print("Voice prints are on. Recordings processed from now on keep a print of each unnamed voice.")
+    else:
+        print(
+            "Voice prints are on, but recurring voices wait for calibrated values: the speaker policy has no "
+            "print join values yet, so no print is stored until a release adds them."
+        )
+    return 0
+
+
+def _voice_prints_off_main(argv: list[str]) -> int:
+    from . import voice_prints
+
+    root = _voice_prints_vault(
+        argv, "evermatter voice-prints off", "Stop new voice prints and delete every stored print and voice.",
+    )
+    deleted = voice_prints.turn_off(root)
+    if deleted["prints"] is None:
+        print("Voice prints are off. The store could not be read, so its files were deleted without a count.")
+    else:
+        print(f"Voice prints are off. Deleted {deleted['prints']} print(s) of {deleted['voices']} voice(s).")
+    if deleted["remaining"]:
+        print(
+            "Error [VOICE_PRINTS_LEFT]: these files in the state directory could not be deleted: "
+            f"{', '.join(deleted['remaining'])}. Delete them by hand.",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
 def _pack_main(argv: list[str]) -> int:
     """`evermatter pack list|preview|install|upgrade|disable|enable|export ...`: an alias over the registry command `manage_packs`."""
     # nosemgrep: ep-word-set -- the help flags this CLI's parsers register.
@@ -4829,7 +5044,7 @@ def _pack_main(argv: list[str]) -> int:
 
 
 def _faces_on_main(argv: list[str]) -> int:
-    from . import face_operations, face_scan, face_search, face_store
+    from . import face_operations, face_scan, face_store
     from .cli_ops import OpError
     from .vault import resolve_vault
 
@@ -4846,8 +5061,7 @@ def _faces_on_main(argv: list[str]) -> int:
     root = Path(args.vault).expanduser().resolve() if args.vault else resolve_vault()
     refusal = face_store.deployment_refusal()
     if refusal is not None:
-        error = face_search.faces_unavailable(refusal)
-        print(f"Error [{error.code}]: {error.message} {error.remediation}", file=sys.stderr)
+        print(f"Error [FACES_UNAVAILABLE]: Faces cannot be turned on here ({refusal}).", file=sys.stderr)
         return 1
     if face_store.enabled(root):
         print("Faces are already on.")
@@ -5694,8 +5908,13 @@ def _simple_maintain_main(argv: list[str]) -> int:
                 arm_connector_boundary=args.arm_connector_boundary,
             )
         except (OSError, RuntimeError, ValueError) as error:
+            refusal = {}
+            if args.migrate_store_default:
+                from .vault_store import default_migration
+
+                refusal = {"message": default_migration.journal_refusal(error), "journal_safe": True}
             if args.json:
-                print(json.dumps({"success": False, "error": {"message": str(error)}}))
+                print(json.dumps({"success": False, "error": {"message": str(error), **refusal}}))
             else:
                 print(f"Error: {error}", file=sys.stderr)
             return 1
@@ -5710,13 +5929,13 @@ def _simple_maintain_main(argv: list[str]) -> int:
                         _offline_vault_root(args.vault), why="managed upgrade to store mode"
                     )
             except Exception as error:  # noqa: BLE001 - the handoff needs the refusal's stable text
-                # The upgrade shows this text and nothing else, so it carries the remedy, as the plan's refusal does.
-                refusal = " ".join(filter(None, (
-                    str(error) or type(error).__name__, getattr(error, "remediation", None))))
+                # The service's journal gets no page name; the owner's own terminal gets the whole refusal and its remedy.
                 if args.json:
-                    print(json.dumps({"success": False, "error": {"message": refusal}}))
+                    reason = default_migration.journal_refusal(error)
+                    print(json.dumps({"success": False, "error": {"message": reason, "journal_safe": True}}))
                 else:
-                    print(f"Error: {refusal}", file=sys.stderr)
+                    remedy = getattr(error, "remediation", None)
+                    print("Error:", *filter(None, (str(error) or type(error).__name__, remedy)), file=sys.stderr)
                 return 1
         collections, unsafe = None, False
         if args.migrate_collections:
@@ -6683,6 +6902,7 @@ _COMMANDS: dict[str, Callable[[list[str]], int]] = {
     "mode": _mode_main,
     "move-state": _move_state_main,
     "dreamer": _dreamer_main,
+    "save-core": _save_core_main,
     "prominence": _prominence_main,
     "backfill-media": _backfill_media_main,
     "index": _index_main,
@@ -6716,6 +6936,7 @@ _COMMANDS: dict[str, Callable[[list[str]], int]] = {
     # `evermatter activate_context` keeps working.
     "activate": _activate_main,
     "faces": _faces_main,
+    "voice-prints": _voice_prints_main,
     "pack": _pack_main,
 }
 

@@ -4,16 +4,20 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from . import operation_entries
 
 # This vendor metadata key declares fixed service protocol features on their command owner.
 SERVICE_CAPABILITIES_META_KEY = "io.exomem/service-capabilities"
+
+#: The two public tool lists: the one that every client gets, and the one for OpenAI's apps on Evermatter Cloud.
+FULL_LIST, OPENAI_LIST = "full", "openai"
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,10 +33,15 @@ class ActiveSurfaceDescriptor:
     unavailable_reasons: tuple[tuple[str, str], ...] = ()
     compatibility_commands: tuple[str, ...] = ()
     #: How this surface spells a converted command (see `operation_entries.TOOL_SHAPES`).
-    #: Only an MCP surface lists renderings; every other surface keeps the grouped spelling.
+    #: Only an MCP surface lists renderings; every other surface keeps the grouped spelling, but for a hook's
+    #: recall, whose reader holds the MCP tools (`for_hook`).
     tool_shape: str = "grouped"
     #: The exact filtered registry used by discovery and invocation resolution.
     contributing_commands: tuple[Any, ...] = field(default=(), repr=False, compare=False, hash=False)
+    #: Which of the public tool lists this surface shows (see `public_surface.TOOL_LISTS`).
+    tool_list: str = FULL_LIST
+    #: The same surface with the list for OpenAI's apps. Only a Cloud server has one (`cloud_origin.openai_app`).
+    for_openai: ActiveSurfaceDescriptor | None = field(default=None, repr=False, compare=False, hash=False)
 
     def __post_init__(self) -> None:
         if self.tool_shape not in operation_entries.TOOL_SHAPES:
@@ -99,10 +108,11 @@ class ActiveSurfaceDescriptor:
             return {}
         from .public_surface import DOORS, public_surface
 
-        surface = public_surface()
+        surface = public_surface(self.tool_list)
         doors = {door: sorted(op.name for op in surface.door_operations(door, self.contributing_commands, listed=True))
                  for door in DOORS.values()}
         return {"tool_shape": self.tool_shape,
+                **({} if self.tool_list == FULL_LIST else {"tool_list": self.tool_list}),
                 **({"available_operations": {door: ops for door, ops in doors.items() if ops}}
                    if any(doors.values()) else {})}
 
@@ -120,13 +130,74 @@ def current_active_surface() -> ActiveSurfaceDescriptor | None:
 
 @contextmanager
 def active_surface(descriptor: ActiveSurfaceDescriptor) -> Iterator[None]:
-    """Bind one descriptor for a nested, task-local adapter invocation."""
+    """Bind one descriptor for a nested, task-local adapter invocation, with the tool list of its caller."""
 
-    token = _ACTIVE_SURFACE.set(descriptor)
+    token = _ACTIVE_SURFACE.set(for_caller(descriptor))
     try:
         yield
     finally:
         _ACTIVE_SURFACE.reset(token)
+
+
+def for_hook(descriptor: ActiveSurfaceDescriptor, command: str, arguments: Mapping[str, Any]) -> ActiveSurfaceDescriptor:
+    """The descriptor for one REST or CLI call: a hook's recall is spelled for the agent that reads it.
+
+    A hook recalls over REST or the CLI and puts the reply in front of an agent that holds the MCP tools, so a call
+    that the reply names must be one of those. Another caller of these doors follows the reply over the same door,
+    which takes the grouped calls alone.
+    """
+    return for_agent(descriptor) if command == "activate_context" and _sent_by_hook(arguments) else descriptor
+
+
+def _sent_by_hook(arguments: Mapping[str, Any]) -> bool:
+    """Whether a recall holds the two keys that the retrieve hook derives, which the help asks no caller for.
+
+    The help asks each caller for its app's name, a conversation id and a project key or a folder's path. The hook
+    sends an episode key and a folder key in place of the last two. An agent can hold an episode key that a save gave
+    it, so that key alone is no proof. A caller that sends both keys is taken for a hook.
+    """
+    session, workspace = arguments.get("session"), arguments.get("workspace")
+    if not (arguments.get("client") and isinstance(session, str) and isinstance(workspace, str)):
+        return False
+    from .episode_capture import EPISODE_KEY_RE
+    from .repository_identity import WORKSPACE_KEY_HEX
+
+    return bool(EPISODE_KEY_RE.fullmatch(session) and re.fullmatch(rf"[0-9a-f]{{{WORKSPACE_KEY_HEX}}}", workspace))
+
+
+def for_agent(descriptor: ActiveSurfaceDescriptor) -> ActiveSurfaceDescriptor:
+    """The descriptor of another door, spelled for an agent that holds the MCP tools."""
+    from .commands import product_commands_for
+    from .public_surface import public_surface
+
+    served = product_commands_for("mcp", expose_tier2=descriptor.tier2_enabled)
+    return replace(
+        descriptor, tool_shape="public", contributing_commands=served,
+        product_commands=public_surface(FULL_LIST).listed_names(served),
+    )
+
+
+def for_caller(descriptor: ActiveSurfaceDescriptor) -> ActiveSurfaceDescriptor:
+    """The descriptor with the tool list that the app that sent this request gets."""
+    if descriptor.for_openai is None:
+        return descriptor
+    from . import cloud_origin
+
+    return descriptor.for_openai if cloud_origin.openai_app() else descriptor
+
+
+def current_tool_list() -> str:
+    """The public tool list of this call: the bound surface's, else the one that the request's app gets."""
+    active = _ACTIVE_SURFACE.get()
+    if active is not None:
+        return active.tool_list
+    from . import cloud_cell
+
+    if not cloud_cell.cloud_mode_enabled():
+        return FULL_LIST
+    from . import cloud_origin
+
+    return OPENAI_LIST if cloud_origin.openai_app() else FULL_LIST
 
 
 def current_tool_shape() -> str:
@@ -134,9 +205,13 @@ def current_tool_shape() -> str:
 
     Where no surface is bound (a direct Python call, a test, a script) nothing lists a
     rendering, so the answer is the grouped spelling that the command registry executes.
+    A request from an app of the short list is the exception: middleware answers it before a
+    tool binds its surface, and no list of that app has a grouped command.
     """
     active = _ACTIVE_SURFACE.get()
-    return "grouped" if active is None else active.tool_shape
+    if active is not None:
+        return active.tool_shape
+    return "public" if current_tool_list() == OPENAI_LIST else "grouped"
 
 
 def shows_links_by_title() -> bool:
@@ -149,9 +224,30 @@ def active_spell_call(command: str, arguments: Mapping[str, Any]) -> tuple[str, 
     return operation_entries.spell_call(command, arguments, current_tool_shape())
 
 
+def has_doors() -> bool:
+    """Whether the tool list of this call's app has the two general doors, so that a text may send the agent there."""
+    return current_tool_list() == FULL_LIST
+
+
+def has_tool_for(command: str, arguments: Mapping[str, Any]) -> bool:
+    """Whether the tool list of this call's app carries this call. Only a list without the doors leaves one out."""
+    if has_doors():
+        return True  # A mix of arguments that no single tool spells is still a call that this list carries.
+    try:
+        active_spell_call(command, arguments)
+    except operation_entries.LeftOutOperation:
+        return False
+    return True
+
+
+def active_tool(command: str, arguments: Mapping[str, Any]) -> str:
+    """The name of the tool that carries this call on the list of this call's app."""
+    return active_spell_call(command, arguments)[0]
+
+
 def active_call_text(command: str, arguments: Mapping[str, Any]) -> str:
     """A grouped-command call written the way the surface serving this call spells it."""
-    return operation_entries.format_call(*active_spell_call(command, arguments))
+    return operation_entries.call_text(command, arguments, current_tool_shape())
 
 
 def active_tools(command: str, effect: operation_entries.Effect | None = None) -> tuple[str, ...]:
@@ -171,9 +267,9 @@ def active_field(leaf: str) -> str:
     field the tool lacks. Outside a typed call (CLI, REST, a door) the command's own name stands.
     """
     from .command_surface import current_rendering
-    from .public_tools import TOOLS
+    from .public_surface import typed_tool
 
-    tool = TOOLS.get(current_rendering() or "")
+    tool = typed_tool(current_rendering())
     return leaf if tool is None else tool.wire_field(leaf)
 
 
@@ -194,7 +290,8 @@ def active_tools_text(command: str, effect: operation_entries.Effect | None = No
     empty name reads broken, so the answer then is `NO_LISTED_TOOL`. Code that needs to know whether a
     tool is listed asks `active_tools`.
     """
-    return "/".join(active_tools(command, effect)) or NO_LISTED_TOOL
+    return "/".join(active_tools(command, effect)) or (
+        NO_LISTED_TOOL if current_tool_list() == FULL_LIST else operation_entries.ANOTHER_APP)
 
 
 def project_call_routes(value: Any, *, strict: bool = True) -> Any:
@@ -212,6 +309,10 @@ def project_call_routes(value: Any, *, strict: bool = True) -> Any:
     if not isinstance(value, dict):
         return value
     result = {key: project_call_routes(item, strict=strict) for key, item in value.items()}
+    if isinstance(remedy := result.get("graph_sync_remediation"), str):
+        from . import graph_sync
+
+        result["graph_sync_remediation"] = graph_sync.spelled_remedy(remedy)
     tool = result.get("tool")
     if not isinstance(tool, str):
         return result
@@ -236,6 +337,10 @@ def project_call_routes(value: Any, *, strict: bool = True) -> Any:
         return result
     try:
         name, arguments = active_spell_call(tool, arguments)
+    except operation_entries.LeftOutOperation:
+        # The words around the route stay; the tool that the caller's list lacks goes.
+        return {**{key: item for key, item in result.items() if key not in ("tool", argument_key)},
+                "use": operation_entries.ANOTHER_APP}
     except ValueError:
         if strict:
             raise

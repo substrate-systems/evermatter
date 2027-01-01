@@ -26,6 +26,11 @@ LANGUAGE_MODES = frozenset({LANGUAGE_MODE_SINGLE, LANGUAGE_MODE_MULTILINGUAL})
 DECODING_BATCHED = "batched"
 DECODING_SEQUENTIAL = "sequential"
 DECODING_PATHS = frozenset({DECODING_BATCHED, DECODING_SEQUENTIAL})
+#: Why a decode that could run batched ran sequentially: the GPU ran out of memory, or the tokens failed the check
+#: that reading on in a window needs.
+DECODING_OUT_OF_MEMORY = "out-of-memory"
+DECODING_TOKEN_CHECK = "token-check"
+DECODING_REASONS = frozenset({DECODING_OUT_OF_MEMORY, DECODING_TOKEN_CHECK})
 
 
 @dataclass
@@ -48,6 +53,8 @@ class AsrFacts:
     voting_windows: int | None = None
     #: The decoding path the backend ran; None when the backend does not say.
     decoding: str | None = None
+    #: Why a decode ran sequentially where it would have run batched (`DECODING_REASONS`); None otherwise.
+    decoding_reason: str | None = None
     #: How many stretches of detected speech carry a mark in the transcript because no sure text came of them;
     #: None when the engine did not measure it.
     unread_stretches: int | None = None
@@ -60,6 +67,10 @@ class AsrFacts:
     tracks_policy: str | None = None
     #: The declared tracks that the file does not have, each with the reason; the recording was read without them.
     tracks_skipped: str | None = None
+    #: Lines that overlapped another speaker's turn long enough to split: how many were split at the turn, and how
+    #: many stayed whole because a part gave no text or the engine cannot decode a part. None without diarization.
+    lines_split: int | None = None
+    lines_left_whole: int | None = None
 
     @property
     def reported(self) -> bool:
@@ -79,7 +90,7 @@ class AsrFacts:
             raise ValueError("ASR facts must be a mapping of the known fields")
         texts = (
             "language", "language_source", "language_requested", "language_mode", "language_rule", "decoding", "policy",
-            "tracks_policy", "tracks_skipped",
+            "tracks_policy", "tracks_skipped", "decoding_reason",
         )
         numbers = ("language_probability", "speech_seconds", "duration_seconds")
         for key in texts:
@@ -98,7 +109,7 @@ class AsrFacts:
             )
         ):
             raise ValueError("ASR fact 'languages' must map each language code to seconds")
-        for key in ("voting_windows", "unread_stretches"):
+        for key in ("voting_windows", "unread_stretches", "lines_split", "lines_left_whole"):
             count = value.get(key)
             if count is not None and (isinstance(count, bool) or not isinstance(count, int) or count < 0):
                 raise ValueError(f"ASR fact {key!r} must be a count")
@@ -111,4 +122,6 @@ class AsrFacts:
             raise ValueError("ASR fact 'language_mode' is not a known mode")
         if value.get("decoding") not in (None, *DECODING_PATHS):
             raise ValueError("ASR fact 'decoding' is not a known decoding path")
+        if value.get("decoding_reason") not in (None, *DECODING_REASONS):
+            raise ValueError("ASR fact 'decoding_reason' is not a known reason")
         return cls(**value)

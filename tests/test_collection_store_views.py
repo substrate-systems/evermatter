@@ -84,20 +84,33 @@ def test_successive_installs_accept_previous_pending_view(store):
     assert not list(store.root.rglob(".exomem-collection-aside-*"))
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX no-clobber link fault probe")
+def test_a_view_is_published_without_a_second_name(store, monkeypatch):
+    """Catches a view that has two names for a moment: a guarded read of it is refused, and so is the query that reads it."""
+    create(store)
+    with held_fs.acquire(store.root).require() as fs:
+        monkeypatch.setattr(type(fs), "link", lambda *_args, **_how: pytest.fail("a published view got a second name"))
+    first = store.append_record(CID, item={"title": "One"}, item_key=KEY, why="observe")
+    assert "projection_pending" not in store.reconcile_views().get("warnings", [])
+    update(store, first, "Two")
+    assert "projection_pending" not in store.reconcile_views().get("warnings", [])
+    page = get_page.get_page(store.root, path=first["affected_paths"][0])
+    assert page.frontmatter["title"] == "Two"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX no-clobber rename fault probe")
 def test_blocked_install_warns_without_changing_canonical_receipt(store, monkeypatch):
     # Filesystem failure after COMMIT is an advisory, with durable retry data.
     create(store)
     from evermatter._held_fs_posix import PosixHeldFilesystem
 
-    original = PosixHeldFilesystem.link
+    original = PosixHeldFilesystem.rename
 
-    def blocked(self, source, parent, leaf):
+    def blocked(self, source, parent, leaf, **how):
         if leaf.endswith(".md"):
             return held_fs.HeldResult(error=held_fs.HeldFsError("IO_REFUSED", "blocked"))
-        return original(self, source, parent, leaf)
+        return original(self, source, parent, leaf, **how)
 
-    monkeypatch.setattr(PosixHeldFilesystem, "link", blocked)
+    monkeypatch.setattr(PosixHeldFilesystem, "rename", blocked)
     receipt = store.append_record(
         CID, item={"title": "One"}, item_key=KEY, why="observe", request_id="blocked"
     )
@@ -109,7 +122,7 @@ def test_blocked_install_warns_without_changing_canonical_receipt(store, monkeyp
     )
     assert "projection_pending" not in canonical.get("warnings", [])
     assert store.connection.execute("SELECT row_version FROM items").fetchone() == (1,)
-    monkeypatch.setattr(PosixHeldFilesystem, "link", original)
+    monkeypatch.setattr(PosixHeldFilesystem, "rename", original)
     store.reconcile_views()
     assert (
         get_page.get_page(store.root, path=receipt["affected_paths"][0]).frontmatter["title"]
@@ -155,7 +168,7 @@ def test_human_edit_survives_reopen_and_is_registered_on_reconcile(store):
         )
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX no-clobber link race probe")
+@pytest.mark.skipif(os.name == "nt", reason="POSIX no-clobber rename race probe")
 @pytest.mark.parametrize("collision", ["destination", "aside"])
 def test_destination_created_in_install_gap_is_preserved(store, monkeypatch, collision):
     # Neither the public install target nor the private displacement target may clobber late bytes.
@@ -183,8 +196,7 @@ def test_destination_created_in_install_gap_is_preserved(store, monkeypatch, col
 
         return operation
 
-    monkeypatch.setattr(backend, "_link", racing(backend._link))
-    monkeypatch.setattr(backend, "_rename", racing(backend._rename))
+    monkeypatch.setattr(backend, "_rename_noreplace", racing(backend._rename_noreplace))
     update(store, first, "Two")
     assert "projection_pending" in store.reconcile_views()["warnings"]
     assert any(p.read_bytes() == human for p in path.parent.glob(".exomem-collection-aside-*"))
@@ -311,8 +323,7 @@ def test_an_aside_that_the_list_of_private_files_lacks_ends_that_list(store, mon
     update(store, first, "Two")
     with held_fs.acquire(store.root).require() as fs:
         filesystem = type(fs)
-    native = "rename" if os.name == "nt" else "link"
-    call, drop, ended = getattr(filesystem, native), reserved_paths.invalidate_identity_catalogue, []
+    call, drop, ended = filesystem.rename, reserved_paths.invalidate_identity_catalogue, []
 
     def failing(self, file, parent, leaf, **how):
         if not leaf.startswith(".exomem-collection-aside-"):
@@ -321,18 +332,18 @@ def test_an_aside_that_the_list_of_private_files_lacks_ends_that_list(store, mon
             call(self, file, parent, leaf, **how).require()
         return held_fs.HeldResult(error=held_fs.HeldFsError("IO_REFUSED", "the disk went away"))
 
-    monkeypatch.setattr(filesystem, native, failing)
+    monkeypatch.setattr(filesystem, "rename", failing)
     monkeypatch.setattr(reserved_paths, "invalidate_identity_catalogue", lambda root: (ended.append(root), drop(root)))
     store.reconcile_views()
     assert bool(list(path.parent.glob(".exomem-collection-aside-*"))) == made
     assert bool(ended) == made
 
 
-@pytest.mark.parametrize("interruption", ["before_install", "stage_unlink"])
+@pytest.mark.parametrize("interruption", ["before_install", "linked_by_an_earlier_release"])
 def test_restart_recovers_committed_stage_and_preserves_unknown_orphan_bytes(
     store, monkeypatch, interruption
 ):
-    # Both a pre-install crash and an interrupted own link pair recover without deleting unknown bytes.
+    # A pre-install crash and a link pair that an earlier release left both recover without deleting unknown bytes.
     from evermatter.collection_store import views
 
     create(store)
@@ -349,19 +360,20 @@ def test_restart_recovers_committed_stage_and_preserves_unknown_orphan_bytes(
         monkeypatch.setattr(views.PublicationBatch, "publish", original)
     else:
         if os.name == "nt":
-            pytest.skip("POSIX interrupted stage unlink probe")
+            pytest.skip("POSIX link pair of an earlier release")
         from evermatter._held_fs_posix import PosixHeldFilesystem
 
-        original = PosixHeldFilesystem.unlink
+        original = PosixHeldFilesystem.rename
 
-        def blocked(self, file):
-            if file.name.startswith(views.STAGE_PREFIX):
+        def linked(self, source, parent, leaf, **how):
+            if source.name.startswith(views.STAGE_PREFIX):
+                self.link(source, parent, leaf).require()
                 return held_fs.HeldResult(error=held_fs.HeldFsError("IO_REFUSED", "blocked"))
-            return original(self, file)
+            return original(self, source, parent, leaf, **how)
 
-        monkeypatch.setattr(PosixHeldFilesystem, "unlink", blocked)
+        monkeypatch.setattr(PosixHeldFilesystem, "rename", linked)
         assert "projection_pending" in store.reconcile_views()["warnings"]
-        monkeypatch.setattr(PosixHeldFilesystem, "unlink", original)
+        monkeypatch.setattr(PosixHeldFilesystem, "rename", original)
     path = store.connection.execute("SELECT view_path FROM items").fetchone()[0]
     parent = (store.root / path).parent
     orphan = parent / (views.STAGE_PREFIX + "f" * 32)
@@ -377,7 +389,7 @@ def test_restart_recovers_committed_stage_and_preserves_unknown_orphan_bytes(
         assert orphan.read_bytes() == b"rolled-back staged render"
         assert unknown.read_bytes() == b"unknown preserved human edit"
         assert "projection_pending" in result["warnings"]
-        if interruption == "stage_unlink":
+        if interruption == "linked_by_an_earlier_release":
             assert result["recovered_stages"][0]["provenance"] == "committed_baseline"
             second = reopened.update_record(
                 CID,
@@ -394,7 +406,7 @@ def test_restart_recovers_committed_stage_and_preserves_unknown_orphan_bytes(
             )
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX no-clobber link race probe")
+@pytest.mark.skipif(os.name == "nt", reason="POSIX no-clobber rename race probe")
 def test_repeated_install_contention_preserves_every_displaced_sequence(store, monkeypatch):
     # A second racing destination ends the retry instead of looping against an editor.
     create(store)
@@ -403,23 +415,23 @@ def test_repeated_install_contention_preserves_every_displaced_sequence(store, m
     path = store.root / first["affected_paths"][0]
     from evermatter._held_fs_posix import PosixHeldFilesystem
 
-    original = PosixHeldFilesystem.link
+    original = PosixHeldFilesystem.rename
     sequences = [b"first late edit\n", b"second late edit\n"]
     attempts = 0
 
-    def racing(self, source, parent, leaf):
+    def racing(self, source, parent, leaf, **how):
         nonlocal attempts
         if leaf == path.name:
             path.write_bytes(sequences[attempts])
             attempts += 1
-        return original(self, source, parent, leaf)
+        return original(self, source, parent, leaf, **how)
 
-    monkeypatch.setattr(PosixHeldFilesystem, "link", racing)
+    monkeypatch.setattr(PosixHeldFilesystem, "rename", racing)
     update(store, first, "Two")
     published = store.reconcile_views()
     assert attempts == 2 and path.read_bytes() == sequences[-1]
     assert "projection_pending" in published["warnings"]
-    monkeypatch.setattr(PosixHeldFilesystem, "link", original)
+    monkeypatch.setattr(PosixHeldFilesystem, "rename", original)
     store.reconcile_views()
     assert {
         raw for (raw,) in store.connection.execute("SELECT held_bytes FROM held_candidates")
@@ -744,20 +756,20 @@ def test_foreign_preflight_commits_recovery_without_requested_update(store, monk
     fm, body, _ = vault.parse_frontmatter(path.read_text(), strict=True)
     fm["exomem_view"]["i"] = "00000000-0000-4000-8000-000000000001"
     foreign = ("---\n" + vault.serialize_frontmatter(fm) + "\n---\n" + body).encode()
-    link = PosixHeldFilesystem.link
+    rename = PosixHeldFilesystem.rename
     injected = False
 
-    def late_foreign(self, source, parent, leaf):
+    def late_foreign(self, source, parent, leaf, **how):
         nonlocal injected
         if leaf == path.name and not injected:
             path.write_bytes(foreign)
             injected = True
-        return link(self, source, parent, leaf)
+        return rename(self, source, parent, leaf, **how)
 
-    monkeypatch.setattr(PosixHeldFilesystem, "link", late_foreign)
+    monkeypatch.setattr(PosixHeldFilesystem, "rename", late_foreign)
     second = update(store, first, "Two")
     published = store.reconcile_views()
-    monkeypatch.setattr(PosixHeldFilesystem, "link", link)
+    monkeypatch.setattr(PosixHeldFilesystem, "rename", rename)
     assert "projection_pending" in published["warnings"]
     before = tuple(store.connection.execute("SELECT generation,audit_head FROM collections").fetchone())
     audit_count = store.connection.execute("SELECT COUNT(*) FROM audit_effects").fetchone()[0]

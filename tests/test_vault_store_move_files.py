@@ -65,7 +65,7 @@ def loaded(root, page=ALPHA, *, stale=()):
     staged = migrate.Staged()
     with connection.staging_store(root.parent / "staged.sqlite") as conn:
         migrate._load_files(root, conn, staged, 1)
-        assert staged.stale_blocks == list(stale)
+        assert staged.stale_blocks == dict(stale)
         return conn.execute("SELECT body FROM store_pages WHERE path = ?", (page,)).fetchone()[0]
 
 
@@ -93,7 +93,7 @@ def test_a_block_that_counts_relationships_the_relations_files_lack_is_refused(v
     error = refused(vault)
     assert error.code == "VAULT_STORE_RELATIONS_MISSING"
     assert ALPHA in error.message and "stays in files" in error.message
-    assert "are not in this vault's relations files" in error.message
+    assert "cannot be accounted for from this vault's" in error.message
     assert "relations files that belong to it" in error.remediation
     assert "evermatter:relations-end" in error.remediation
 
@@ -105,8 +105,8 @@ def test_a_block_that_names_the_other_end_as_it_was_is_reported_and_loads(vault,
     """The store projects a page again when a relationship starts or ends, not when its other end is renamed."""
     (vault / ALPHA).write_bytes(relationship_files.splice_block(PAGE, LINES))
     keep_relations(vault, anchor, source=source)
-    assert migrate._refuse_unaccounted_blocks(vault, [ALPHA]) == [ALPHA]
-    assert loaded(vault, stale=[ALPHA]) == PAGE
+    assert migrate._refuse_unaccounted_blocks(vault, [ALPHA]) == {ALPHA: ALPHA}
+    assert loaded(vault, stale={ALPHA: ALPHA}) == PAGE
 
 
 @pytest.mark.parametrize("copy", [
@@ -120,8 +120,24 @@ def test_a_copy_beside_its_page_is_reported_and_loads(vault, copy):
     for page in (ALPHA, copy):
         (vault / page).write_bytes(relationship_files.splice_block(PAGE, LINES))
     keep_relations(vault, "watch")
-    assert migrate._refuse_unaccounted_blocks(vault, [ALPHA, copy]) == [copy]
-    assert loaded(vault, copy, stale=[copy]) == PAGE
+    assert migrate._refuse_unaccounted_blocks(vault, [ALPHA, copy]) == {copy: ALPHA}
+    assert loaded(vault, copy, stale={copy: ALPHA}) == PAGE
+
+
+@pytest.mark.parametrize("locators", [
+    ("another-watch",), ("another-watch", "watch"), (),
+], ids=["unrelated-locator", "one-matching-locator", "no-locators"])
+def test_a_copy_with_locators_must_match_one_of_its_pages_relationships(vault, locators):
+    keep_relations(vault, "watch")
+    lines = LINES[:2] + [LINES[2].replace("#watch", f"#{anchor}") for anchor in locators]
+    (vault / COPY).write_bytes(relationship_files.splice_block(PAGE, lines))
+    if locators and "watch" not in locators:
+        with pytest.raises(OpError, match="VAULT_STORE_RELATIONS_MISSING"):
+            migrate._refuse_unaccounted_blocks(vault, [ALPHA, COPY])
+        assert refused(vault, ALPHA, COPY).details == {"pages": [COPY], "count": 1}
+    else:
+        assert migrate._refuse_unaccounted_blocks(vault, [ALPHA, COPY]) == {COPY: ALPHA}
+        assert loaded(vault, COPY, stale={COPY: ALPHA}) == PAGE
 
 
 def keep_both_directions(root, page):
@@ -140,7 +156,7 @@ def held_ends(root, *, stale=()):
     staged = migrate.Staged()
     with connection.staging_store(root.parent / "ends.sqlite") as conn:
         migrate._load_files(root, conn, staged, 1)
-        assert staged.stale_blocks == list(stale)
+        assert staged.stale_blocks == dict(stale)
         return [(bound.source.parent_path, bound.source.anchor, bound.relationship.relation_type, bound.target_path)
                 for bound in relationships.outgoing_for_paths(conn, (ALPHA, KEEPER))]
 
@@ -163,9 +179,30 @@ def test_a_page_that_a_person_renamed_or_deleted_is_reported_and_loads(vault, mo
     (vault / ALPHA).unlink()
     (vault / moved).parent.mkdir(parents=True, exist_ok=True)
     (vault / moved).write_bytes(relationship_files.splice_block(PAGE, block))
-    assert migrate._refuse_unaccounted_blocks(vault, [moved]) == [moved]
-    assert loaded(vault, moved, stale=[moved]) == PAGE
-    assert held_ends(vault, stale=[moved]) == ENDS_OF_ALPHA
+    assert migrate._refuse_unaccounted_blocks(vault, [moved]) == {moved: ALPHA}
+    assert loaded(vault, moved, stale={moved: ALPHA}) == PAGE
+    assert held_ends(vault, stale={moved: ALPHA}) == ENDS_OF_ALPHA
+
+
+def test_one_gone_page_covers_only_one_block(vault):
+    block = keep_both_directions(vault, ALPHA)
+    (vault / ALPHA).unlink()
+    moved = RENAMED
+    extra = moved.replace(".md", " (copy).md")
+    for page in (moved, extra):
+        (vault / page).write_bytes(relationship_files.splice_block(PAGE, block))
+
+    with pytest.raises(OpError, match="VAULT_STORE_RELATIONS_MISSING"):
+        migrate._refuse_unaccounted_blocks(vault, [moved, extra])
+    error = refused(vault, moved, extra)
+    assert error.details == {"pages": [moved], "count": 1}
+    assert "one block" in error.message
+    assert "extra copy" in error.remediation
+
+    (vault / moved).write_bytes(PAGE)
+    matches = migrate._refuse_unaccounted_blocks(vault, [moved, extra])
+    assert migrate._stale_blocks_report(matches)["matched_paths"] == {extra: ALPHA}
+    assert held_ends(vault, stale={extra: ALPHA}) == ENDS_OF_ALPHA
 
 
 def test_a_page_that_is_gone_does_not_cover_a_block_that_names_none_of_its_other_ends(vault):
@@ -218,25 +255,26 @@ def test_a_copy_in_another_folder_is_refused_until_its_block_is_removed(vault):
     keep_relations(vault, "watch")
     error = refused(vault, ALPHA, copy)
     assert error.details == {"pages": [copy], "count": 1}
-    assert "A copy of another page loses nothing by that" in error.remediation
+    assert "remove the block" in error.remediation
 
     (vault / copy).write_bytes(PAGE)
-    assert migrate._refuse_unaccounted_blocks(vault, [ALPHA, copy]) == []
+    assert migrate._refuse_unaccounted_blocks(vault, [ALPHA, copy]) == {}
     assert loaded(vault, copy) == PAGE
 
 
 def test_the_report_of_blocks_that_are_out_of_date_is_a_count_and_the_first_pages():
     pages = [f"Knowledge Base/Notes/{number:03}.md" for number in range(200)]
-    report = migrate._stale_blocks_report(pages)
+    report = migrate._stale_blocks_report(dict.fromkeys(pages, ALPHA))
     assert report["count"] == 200
     assert 0 < len(report["pages"]) <= 20 and report["pages"] == pages[: len(report["pages"])]
+    assert report["matched_paths"] == dict.fromkeys(report["pages"], ALPHA)
 
 
 @pytest.mark.parametrize("held", [("watch",), ("another-watch", "watch")], ids=["same", "older-than-the-files"])
 def test_a_block_that_the_relations_files_account_for_leaves_the_page_that_a_person_wrote(vault, held):
     (vault / ALPHA).write_bytes(relationship_files.splice_block(PAGE, LINES))
     keep_relations(vault, *held)
-    assert migrate._refuse_unaccounted_blocks(vault, [ALPHA]) == []
+    assert migrate._refuse_unaccounted_blocks(vault, [ALPHA]) == {}
     assert loaded(vault) == PAGE
 
 
@@ -616,11 +654,19 @@ def test_a_file_deleted_after_the_inspection_returns_as_the_stored_page(vault, e
     assert page.read_bytes() == PAGE and done.summary["held_deletes"] == [ALPHA]
 
 
-@pytest.mark.parametrize("arguments", [["--json"], []], ids=["for-the-service", "for-a-person"])
-def test_the_managed_move_says_what_a_person_can_do_about_a_refusal(tmp_path, monkeypatch, capsys, arguments):
+@pytest.mark.parametrize(("arguments", "code", "said"), [
+    ([], "VAULT_STORE_RELATIONS_JOINED", "VAULT_STORE_RELATIONS_JOINED: the page cannot move. Put one empty line there."),
+    (["--json"], "VAULT_STORE_RELATIONS_JOINED",
+     "VAULT_STORE_RELATIONS_JOINED: Run `evermatter store-mode migrate --dry-run` in a private terminal, with the service's environment, for details. "
+     f"If it finds nothing, {default_migration.OWNER_MOVE_STEPS}, which shows the whole reason."),
+    # The dry run does not ask the coordinator, so a pointer to it alone would lead nowhere.
+    (["--json"], "WRITER_COORDINATOR_UNAVAILABLE",
+     "WRITER_COORDINATOR_UNAVAILABLE: Check the coordinator URL, credentials, and service health; reads remain available."),
+], ids=["for-a-person", "for-the-service", "for-the-service-with-a-fixed-remedy"])
+def test_the_managed_move_says_what_a_person_can_do_about_a_refusal(tmp_path, monkeypatch, capsys, arguments, code, said):
     """An upgrade shows only this text, so without the remedy a person learns the fault and not the way on."""
     def refuse(_root, *, why):
-        raise OpError("VAULT_STORE_RELATIONS_JOINED", "the page cannot move.", "Put one empty line there.")
+        raise OpError(code, "the page cannot move.", "Put one empty line there.")
 
     monkeypatch.setattr(cli, "_run_offline_state_migration", lambda **_options: SimpleNamespace(state_dir=tmp_path))
     monkeypatch.setattr(cli, "_offline_vault_root", lambda _vault: tmp_path)
@@ -630,4 +676,4 @@ def test_the_managed_move_says_what_a_person_can_do_about_a_refusal(tmp_path, mo
     ]) == 1
     shown = capsys.readouterr()
     text = json.loads(shown.out)["error"]["message"] if arguments else shown.err
-    assert text.strip().endswith("VAULT_STORE_RELATIONS_JOINED: the page cannot move. Put one empty line there.")
+    assert text.strip().removeprefix("Error: ") == said

@@ -8,8 +8,8 @@ This change moves whole commands. One Rust core serves each core command from it
 
 - **One Rust core serves the core commands.** It starts as the read engine and grows to hold the store writer, derivation, the indexes, governance, receipts and the MCP and REST protocol. `core-scope.md` assigns each public command to a piece.
 - **Python stays for extension work.** Media pipelines, model-driven curation, connector imports and the terminal interface run as an extension process. The extension writes only by calling whole core commands.
-- **Commands move one at a time, and each has an undo.** Python stays warm as the oracle and the undo for a command until that command's Python path retires.
-- **Every switch ships `off`.** A service turns a command on for itself, on its own evidence (design D10). A default of `on` for everybody needs a separate decision, which this change then records.
+- **Commands move one at a time, and each has an undo.** The undo gives the command back to Python and repairs what was derived. It does not change the text of a note, for which the earlier text is kept. Python stays warm as the oracle and the undo for a command until that command's Python path retires.
+- **A switch ships `off` only until its command is proven.** Until then a service turns a command on for itself, on its own evidence (design D10). Once a read is proven for everybody, the next release ships it `on`, and its undo stays. Every command that stays `off` or in Python has a named harm and a date (`core-scope.md`).
 - **Every public command has one latency class.** The latency contract names the commands that must answer in under a second, and the ancillary commands that are measured without a threshold. **BREAKING** for readers of the contract: `programme-public-warm` no longer covers every command.
 - **The last step cannot be undone.** After the first schema migration that only the Rust writer performs, an older release cannot open the store. That step needs an explicit approval of its own.
 
