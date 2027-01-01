@@ -791,11 +791,15 @@ _REGISTRY = (
     InternalStateDescriptor(
         "read-door-shadow", "read_door_shadow", StatePlacement.EXTERNAL_STATE,
         rebuildable=True,
+        # Which commands the service took back after a confirmed wrong reply. A door that starts again has to know it.
+        kept=(".read-door-shadow.sqlite",),
         exact=_sqlite_family(".read-door-shadow.sqlite"),
     ),
     InternalStateDescriptor(
         "brief-watermarks", "brief_watermarks", StatePlacement.EXTERNAL_STATE,
         rebuildable=True,
+        # What each reader last saw of a brief. No rebuild knows a past read.
+        kept=(".brief-watermarks.sqlite",),
         exact=_sqlite_family(".brief-watermarks.sqlite"),
     ),
     InternalStateDescriptor(
@@ -1007,6 +1011,8 @@ _REGISTRY = (
         "maintenance_jobs",
         StatePlacement.EXTERNAL_STATE,
         rebuildable=True,
+        # The receipts of finished jobs, and the evidence that a job held back.
+        kept=(".maintenance-jobs.sqlite",),
         exact=_sqlite_family(".maintenance-jobs.sqlite"),
     ),
     InternalStateDescriptor(
@@ -1106,6 +1112,8 @@ _REGISTRY = (
         StatePlacement.EXTERNAL_STATE,
         exact=(".app-update-notices.json", "..app-update-notices.json.lock"),
         rebuildable=True,
+        # What each app was already told, so that it is told once.
+        kept=(".app-update-notices.json",),
         patterns=(_APP_UPDATE_NOTICES_TEMP_RE,),
     ),
     # Born in the external state root, so it has nothing to migrate from the vault. While `_access.yaml` has a fault,
