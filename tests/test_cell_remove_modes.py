@@ -39,6 +39,7 @@ from test_vault_store_migration import build_indexes, migrate_apply, vault  # no
 from evermatter import (
     cell_remove_carry,
     cell_remove_goes,
+    cell_remove_local,
     cell_remove_places,
     cell_remove_set,
     compiled_history,
@@ -246,3 +247,7 @@ def test_a_collection_that_imported_the_item_is_one_line_and_gets_empty(cell, tm
         assert conn.execute("SELECT job_id FROM import_jobs").fetchall() == [("job-2",)]
         assert conn.execute("SELECT job_id FROM import_members").fetchall() == [("job-2",)]
         assert conn.execute("SELECT count(*) FROM collections WHERE collection_id = ?", (derived,)).fetchone() == (1,)
+
+    # The run of the plan accepts this copy, and no total or summary of the collection is left to keep a value.
+    record = cell_remove_local.recorded(folders, done.removal, KEY)
+    assert cell_remove_local.prove(folders, target, done.removal, record).rows

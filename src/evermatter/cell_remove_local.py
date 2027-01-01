@@ -2,7 +2,8 @@
 
 `apply` runs on a stopped cell. It makes the approved plan again, records what stays, copies the state without the item,
 and compares the copy with that record. `verify` runs after the cell has started on the copy and built its indexes, while
-its routes are still closed, and looks at everything that the cell made.
+its routes are still closed, and looks at everything that the cell made. `restored` compares a restore of the clean backup
+with the same record, before the older backups go.
 
 The old state is only read. What the second proof needs lies in one record on the scratch volume of the run. It holds the
 words that were searched for, so the volume must be destroyed with the run. Every place in it is a keyed digest. A run
@@ -52,9 +53,10 @@ RECORD = "record.json"
 _STORE = Place(Tree.STATE, STORE_FILENAME)
 _INDEX = Place(Tree.STATE, reserved_paths.FACE_INDEX_PATH)
 _PEOPLE = Place(Tree.STATE, reserved_paths.FACE_PEOPLE_PATH)
-#: The tables that the copy's own first start writes, each with a rule of its own in `_check_restarted`.
+_SETTINGS = "store_meta"
+#: The tables that the carry fills for the owner passes, each with a rule of its own in `_check_restarted`.
 # nosemgrep: ep-word-set -- table names that the store schema fixes.
-_RESTARTED = frozenset({"store_meta", "store_mode_objects", sensitivity_lineage.RETIRED, sensitivity_lineage.RETIRED_UNKNOWN})
+_RESTARTED = frozenset({"store_mode_objects", sensitivity_lineage.RETIRED, sensitivity_lineage.RETIRED_UNKNOWN})
 #: The tables that the cell must leave as they are while nobody can save.
 # nosemgrep: ep-word-set -- table names that the store schema fixes.
 _SETTLED = frozenset({"identities", "store_binaries", "items", "item_rows"})
@@ -110,8 +112,12 @@ class Record:
     files: dict[str, str] = field(default_factory=dict)
     #: The files among them that only the owner changes.
     owners: list[str] = field(default_factory=list)
+    #: The pages that the run changes, whose files get a new time.
+    changed: list[str] = field(default_factory=list)
     #: The count and the sum of the rows of each table that stays.
     tables: dict[str, list[str]] = field(default_factory=dict)
+    #: Whether the old store had published a replica, so that the cell must publish one again.
+    published: bool = False
     #: The last row of each log that only grows, as the copy has it.
     logs: dict[str, int] = field(default_factory=dict)
     #: The files of the item.
@@ -158,7 +164,7 @@ def _digest(key: str, parts: object) -> str:
 
 def apply(source: Folders, target: Folders, scratch: Path, request: Request, *, step: Step = _no_step) -> Proof:
     """Write the state of `source` to `target` without the item of this approved request, and prove it. `scratch` keeps
-    the record for `verify`. After any error the target must be destroyed, and the cell can start on `source` as before.
+    the record for the later proofs. After any error the target must be destroyed, and the cell can start on `source` as before.
     `step` hears the name of each step before it starts."""
     _require_empty(scratch)
     try:
@@ -183,10 +189,7 @@ def apply(source: Folders, target: Folders, scratch: Path, request: Request, *, 
 def verify(serving: Folders, scratch: Path, *, step: Step = _no_step) -> Proof:
     """Prove the state again that the cell made on the copy. The cell runs, and its routes are closed. The record stays
     for the check of the restored backup."""
-    try:
-        record = Record(**json.loads((scratch / RECORD).read_text(encoding="ascii")))
-    except FileNotFoundError:
-        raise NotProven({Fault.NO_RECORD: ()}) from None
+    record = _read(scratch)
     resting = scratch / "serving"
     _remove(resting)
     try:
@@ -197,6 +200,21 @@ def verify(serving: Folders, scratch: Path, *, step: Step = _no_step) -> Proof:
         return _prove_built(state, record)
     finally:
         _remove(resting)
+
+
+def restored(copy: Folders, scratch: Path) -> Proof:
+    """Compare a restore of the clean backup with the record, and search it. It must hold what `apply` proved."""
+    record, faults, named = _read(scratch), _Faults(), 0
+    kept = set(record.kept)
+    with cell_remove_carry.layout_of(copy.vault):
+        files, rows = _compare(copy, record, faults)
+        _check_joins(copy, faults)
+        for place, forms in _naming(copy, record.names(), faults):
+            named += 1
+            if {record.of("form", form) for form in forms} - kept:
+                faults.add(Fault.NAMES_ITEM, place)
+    faults.check()
+    return Proof(files, rows, named)
 
 
 def clear(scratch: Path) -> None:
@@ -216,6 +234,13 @@ def _remove(path: Path) -> None:
 def _require_empty(scratch: Path) -> None:
     if any(entry.name != "lost+found" for entry in scratch.iterdir()):
         raise NotProven({Fault.NOT_EMPTY: ()})
+
+
+def _read(scratch: Path) -> Record:
+    try:
+        return Record(**json.loads((scratch / RECORD).read_text(encoding="ascii")))
+    except FileNotFoundError:
+        raise NotProven({Fault.NO_RECORD: ()}) from None
 
 
 def _keep(scratch: Path, record: Record) -> None:
@@ -241,6 +266,7 @@ def recorded(source: Folders, removal: Removal, key: bytes) -> Record:
             key=secrets.token_bytes(32).hex(), paths=list(names.paths), texts=list(names.texts),
             phrases=[list(run) for run in names.phrases.runs()] if names.phrases is not None else [])
         record.gone = [record.place(Place(Tree.VAULT, path)) for path in sorted(removal.pages)]
+        record.changed = [record.place(place) for place in sorted(removal.changed) if place.tree is Tree.VAULT]
         roots = dict(source.trees())
         for place in examined.carried:
             path = roots[place.tree] / place.path
@@ -249,8 +275,20 @@ def recorded(source: Folders, removal: Removal, key: bytes) -> Record:
                 record.owners.append(record.place(place))
             if _has_rows(place, path):
                 rows = cell_remove_carry.rows_to_write(roots[place.tree], place, removal, key)
-                record.tables.update(_sums(record, rows, removal))
+                record.tables.update(_sums(record, rows))
+        record.published = _published(source) is not None
     return record
+
+
+def _published(folders: Folders) -> str | None:
+    """The digest of the replica that the store says it published."""
+    path = folders.state / _STORE.path
+    if not path.is_file() or not path.stat().st_size:
+        return None
+    with closing(sqlite3.connect(at_rest(path), uri=True)) as conn:
+        found = conn.execute(
+            "SELECT value FROM store_meta WHERE key = ?", (schema.META_LAST_PUBLISHED_REPLICA_SHA256,)).fetchone()
+    return None if found is None or found[0] is None else str(found[0])
 
 
 def _has_rows(place: Place, path: Path) -> bool:
@@ -269,17 +307,23 @@ def _file(record: Record, place: Place, path: Path, body: bytes | None = None) -
     return record.of("file", bits, cell_remove_carry.sha256_of(path) if body is None else hashlib.sha256(body).hexdigest())
 
 
-def _sums(record: Record, rows: Iterable[tuple[Place, Mapping[str, object]]], removal: Removal) -> dict[str, list[str]]:
+def _sums(record: Record, rows: Iterable[tuple[Place, Mapping[str, object]]]) -> dict[str, list[str]]:
     """The count of each table's rows, and the sum of their digests, which does not depend on their order."""
-    new = {place.path for place in removal.changed if place.tree is Tree.VAULT}
+    new = set(record.changed)
     found: dict[tuple[Tree, str, str], list[int]] = {}
     for place, values in rows:
-        if place.path == _STORE.path and place.table in _RESTARTED:
+        if place.path == _STORE.path and (
+                place.table in _RESTARTED or place.table == _SETTINGS and _of_an_owner(str(values["key"]))):
             continue
-        if place.path == _STORE.path and "mtime_ns" in values and values.get("path") in new:
+        if (new and place.path == _STORE.path and "mtime_ns" in values
+                and record.place(Place(Tree.VAULT, str(values.get("path")))) in new):
             values = {**values, "mtime_ns": None}  # the time of a page with new bytes is the time of its new file
         _add(found.setdefault((place.tree, place.path, place.table), [0, 0]), record, place, values)
     return {record.of(*table): [str(count), f"{total:x}"] for table, (count, total) in found.items()}
+
+
+def _of_an_owner(key: str) -> bool:
+    return key in _OWNER_KEYS or key.startswith(sensitivity_lineage.ROWS_STAMP)
 
 
 def _add(held: list[int], record: Record, place: Place, values: Mapping[str, object]) -> None:
@@ -307,10 +351,12 @@ def prove(source: Folders, target: Folders, removal: Removal, record: Record) ->
     """Compare the copy with the record of the old state, and search all of it. Fills in what `verify` needs."""
     faults = _Faults()
     with cell_remove_carry.layout_of(target.vault):
-        files, rows = _compare(target, removal, record, faults)
+        files, rows = _compare(target, record, faults)
         _check_restarted(source, target, faults)
         _check_joins(target, faults)
         _check_faces(source, target, removal, faults)
+        store = target.state / _STORE.path
+        record.logs = _log_ends(store) if store.is_file() and store.stat().st_size else {}
         named, kept = 0, set()
         started: list[tuple[Place, frozenset[str]]] = []
         for place, forms in _naming(target, record.names(), faults):
@@ -336,7 +382,7 @@ def _all_files(folders: Folders) -> Iterator[tuple[Place, Path]]:
                 yield Place(tree, name), Path(entry.path)
 
 
-def _compare(target: Folders, removal: Removal, record: Record, faults: _Faults) -> tuple[int, int]:
+def _compare(target: Folders, record: Record, faults: _Faults) -> tuple[int, int]:
     """Look for each recorded file and table in the copy, and for each file and table of the copy in the record."""
     seen, tables = set(), {}
     roots = dict(target.trees())
@@ -349,13 +395,11 @@ def _compare(target: Folders, removal: Removal, record: Record, faults: _Faults)
             faults.add(Fault.FILE_CHANGED, place)
         if _has_rows(place, path):
             rows = cell_remove_carry.rows_that_stay(roots[place.tree], place, Removal(pages=frozenset()))
-            found = _sums(record, rows, removal)
+            found = _sums(record, rows)
             tables.update(found)
             faults.add(Fault.ROWS_DIFFER, *(
                 Place(place.tree, place.path, table) for table, name in _tables(record, place, path)
                 if found.get(name) != record.tables.get(name)))
-            if place == _STORE:
-                record.logs = _log_ends(record, path)
     if record.files.keys() - seen:
         faults.add(Fault.FILE_MISSING, Place(Tree.VAULT, ""))
     if tables.keys() != record.tables.keys():
@@ -369,7 +413,7 @@ def _tables(record: Record, place: Place, path: Path) -> list[tuple[str, str]]:
             "SELECT name FROM sqlite_master WHERE type = 'table' AND substr(name, 1, 7) <> 'sqlite_'")]
 
 
-def _log_ends(record: Record, path: Path) -> dict[str, int]:
+def _log_ends(path: Path) -> dict[str, int]:
     """The last row id of each table of the store that only grows."""
     with closing(sqlite3.connect(at_rest(path), uri=True)) as conn:
         plain = {name for (name,) in conn.execute("SELECT name FROM pragma_table_list WHERE schema = 'main' AND NOT wr")}
@@ -378,19 +422,13 @@ def _log_ends(record: Record, path: Path) -> dict[str, int]:
 
 
 def _check_restarted(source: Folders, target: Folders, faults: _Faults) -> None:
-    """The store's settings are the old ones apart from the owners' bookkeeping, no kept class is lost, each object that the
-    store mode owns is there, and a new row gets no number that an old one had."""
+    """No kept class is lost, each object that the store mode owns is there, and a new row gets no number that an old one
+    had."""
     old, new = source.state / _STORE.path, target.state / _STORE.path
     if not old.is_file() or not old.stat().st_size:
         return
     with (closing(sqlite3.connect(at_rest(old), uri=True)) as before,
           closing(sqlite3.connect(at_rest(new), uri=True)) as after):
-        def settings(conn: sqlite3.Connection) -> dict[str, object]:
-            return {key: value for key, value in conn.execute("SELECT key, value FROM store_meta")
-                    if key not in _OWNER_KEYS and not key.startswith(sensitivity_lineage.ROWS_STAMP)}
-
-        if settings(before) != settings(after):
-            faults.add(Fault.ROWS_DIFFER, Place(_STORE.tree, _STORE.path, "store_meta"))
         present = {name for (name,) in after.execute("SELECT name FROM sqlite_master")}
         if {name for (name,) in after.execute("SELECT name FROM store_mode_objects")} - present:
             faults.add(Fault.ROWS_DIFFER, Place(_STORE.tree, _STORE.path, "store_mode_objects"))
@@ -584,11 +622,12 @@ def _check_store(state: Folders, record: Record, faults: _Faults) -> int:
             "AND NOT EXISTS(SELECT 1 FROM store_meta WHERE key = ? AND value = '1')",
             (mode.STORE_MODE, sensitivity_lineage.READY),
         ).fetchone()[0]:
-            waits.append("store_meta")
-        faults.add(Fault.WORK_WAITS, *(Place(_STORE.tree, _STORE.path, table) for table in waits))
-        published = conn.execute("SELECT value FROM store_meta WHERE key = ?",
-                                 (schema.META_LAST_PUBLISHED_REPLICA_SHA256,)).fetchone()
-    if published is not None and not _holds(replica.replica_path(state.vault), str(published[0])):
+            waits.append(_SETTINGS)
+    published = _published(state)
+    if published is None and record.published:
+        waits.append(_SETTINGS)
+    faults.add(Fault.WORK_WAITS, *(Place(_STORE.tree, _STORE.path, table) for table in waits))
+    if published is not None and not _holds(replica.replica_path(state.vault), published):
         faults.add(Fault.REPLICA_DIFFERS, _STORE)
     found: dict[str, list[int]] = {}
     for place, values in cell_remove_carry.rows_that_stay(state.state, _STORE, Removal(pages=frozenset())):

@@ -106,6 +106,16 @@ def test_an_approved_plan_gives_a_proven_copy_twice(folders, tmp_path, scratch):
     assert on(scratch) == [cell_remove_local.RECORD], "the check of the restored backup needs the record"
 
 
+def test_a_restore_of_the_clean_backup_must_be_the_proven_copy(folders, tmp_path, scratch):  # noqa: F811
+    target = fresh(tmp_path)
+    first = cell_remove_local.apply(folders, target, scratch, approve(settled_plan(folders)))
+    assert cell_remove_local.restored(target, scratch) == first
+    (target.vault / NOTES).unlink()
+    assert list(faults_of(lambda: cell_remove_local.restored(target, scratch))) == [Fault.FILE_MISSING]
+    # A backup from before the removal is the worst one to keep.
+    assert Fault.ITEM_BACK in faults_of(lambda: cell_remove_local.restored(folders, scratch))
+
+
 def test_another_plan_than_the_approved_one_writes_nothing(folders, tmp_path, scratch):  # noqa: F811
     request = approve(settled_plan(folders))
     put(folders, "Sources/Clinic Letter.md", 1, "", f"{WORDS} Another line.")

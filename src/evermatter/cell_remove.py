@@ -518,6 +518,8 @@ def _run(args: argparse.Namespace, folders: Folders) -> dict[str, Any]:
 
     if args.phase == "verify":
         return asdict(cell_remove_local.verify(folders, args.scratch))
+    if args.phase == "restored":
+        return asdict(cell_remove_local.restored(folders, args.scratch))
     target = Folders(args.new_vault, args.new_state, args.new_host, args.new_init)
     return asdict(cell_remove_local.apply(folders, target, args.scratch, read_request(args.request_dir)))
 
@@ -526,9 +528,9 @@ def main(argv: list[str]) -> int:
     from . import cell_remove_local
 
     parser = argparse.ArgumentParser(prog="evermatter cell-remove", allow_abbrev=False)
-    parser.add_argument("phase", choices=("plan", "apply", "verify"), help=(
+    parser.add_argument("phase", choices=("plan", "apply", "verify", "restored"), help=(
         "plan: list what goes. apply: write the clean copy of a stopped cell and prove it. verify: prove what the cell "
-        "built on that copy"))
+        "built on that copy. restored: compare a restore of the clean backup with the copy"))
     parser.add_argument("--request-dir", type=Path, default=REQUEST_DIR)
     parser.add_argument("--vault", type=Path, required=True)
     parser.add_argument("--state", type=Path, required=True)
