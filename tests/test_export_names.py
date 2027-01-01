@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import io
 import json
@@ -259,6 +260,24 @@ def test_an_archive_with_names_stays_inside_its_planned_size(tmp_path, filings) 
 
     assert size <= planned
     assert archived & {stored, *names} == (set(names) if filings == 2 else {stored})
+
+
+def test_names_never_push_the_manifest_over_its_limit(tmp_path, monkeypatch) -> None:
+    """A vault with very many files is near this limit, and a check after the upload refuses a longer manifest."""
+    names = ["Knowledge Base/Evidence/a.txt", "Knowledge Base/Evidence/b.txt"]
+    pages = {STORED: RECORDING} | {f"{name}.md": _filing_page(name, RECORDING) for name in names}
+    (tmp_path / "roomy").mkdir()
+    archived, _size, _planned = _staged_export(tmp_path / "roomy", pages)
+    assert archived & {STORED, *names} == set(names)
+    with zipfile.ZipFile(tmp_path / "roomy" / "export.zip") as archive:
+        longest = archive.getinfo(vault_portability.MANIFEST_NAME).file_size
+
+    monkeypatch.setattr(vault_portability, "PortabilityLimits", functools.partial(
+        vault_portability.PortabilityLimits, max_manifest_bytes=longest - 1))
+    (tmp_path / "tight").mkdir()
+    archived, _size, _planned = _staged_export(tmp_path / "tight", pages)
+
+    assert archived & {STORED, *names} == {STORED}
 
 
 @pytest.mark.parametrize("fill", [b"R", b"S", b"T", b"U"])
