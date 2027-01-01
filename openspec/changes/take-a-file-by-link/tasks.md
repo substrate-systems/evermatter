@@ -1,13 +1,13 @@
 ## 1. Contract
 
 - [ ] 1.1 Pass the strict gate and an independent critic.
-- [ ] 1.2 Add `infra/contracts/upload-page-v1.json` with the tables, the routes, the header, the token's form and every sentence that a page shows.
+- [ ] 1.2 Add `infra/contracts/upload-page-v1.json` with the tables, the routes, the header, the token's form, the pass, the proof of each route and every sentence that a page shows.
 
 ## 2. Server
 
-- [ ] 2.1 Let `upload` omit `path` on both save calls; its reply holds the link and no send step.
-- [ ] 2.2 Issue a page secret for each upload that is saved on arrival; keep its digest, login and both ends with the status record; give every such upload a status name; spend both secrets with one claim.
-- [ ] 2.3 Answer a page token from the tables only, on the send and on `GET /upload/send/status`; record when the last byte has come; give a broken connection its own code.
+- [ ] 2.1 Let `upload` omit `path` on both save calls; its reply holds the link and no send step, and without a link the call opens nothing.
+- [ ] 2.2 Issue a page secret for each upload that is saved on arrival; keep its digest, login and both ends with the status record; keep the upload's own record until the later end; give every such upload a status name; spend both secrets with one claim.
+- [ ] 2.3 Answer a page token from the tables only, on the send and on `GET /upload/send/status`; record when the last byte has come; give a broken connection its own code; end a send that brings no byte for 60 seconds.
 - [ ] 2.4 Keep the picked file's name and type for a page send, with the ticket's digest check.
 - [ ] 2.5 Give `page` on a Cloud cell when the gateway sends a pass; relay-facing routes need the gateway's proof.
 - [ ] 2.6 Count open links apart from open tickets, and end the oldest unused link at the limit.

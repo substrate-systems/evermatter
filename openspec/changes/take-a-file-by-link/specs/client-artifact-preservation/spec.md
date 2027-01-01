@@ -2,7 +2,7 @@
 
 ### Requirement: A person can send one file from a page
 
-The reply to an upload of one file that is saved as it arrives SHALL include a `page` link: for `save_source` and `save_evidence` with `upload`, and for an Evidence upload with a destination. The link SHALL open `/upload/send`, on the origin of the upload's endpoint, with a page token in the URL fragment. The page SHALL tell the person to cover any card number, security code or password before sending.
+The reply to an upload of one file that is saved as it arrives SHALL include a `page` link: for `save_source` and `save_evidence` with `upload`, and for an Evidence upload with a destination, also in a batch. The link SHALL open `/upload/send`, on the origin of the upload's endpoint, with a page token in the URL fragment. The page SHALL tell the person to cover any card number, security code or password before sending.
 
 #### Scenario: A client with no shell keeps the file
 
@@ -23,7 +23,7 @@ The reply to an upload of one file that is saved as it arrives SHALL include a `
 
 ### Requirement: A Cloud cell gives the link that its gateway serves
 
-A Cloud cell SHALL give the `page` link only when its gateway sends a pass with the request, and SHALL copy the pass into the link unchanged. The pass SHALL be encrypted, so that its holder reads no id of an account, a cell or a login in it. The gateway SHALL remove the header of the pass from what a client sends.
+A Cloud cell SHALL give the `page` link only when its gateway sends a pass with the request, and SHALL copy the pass into the link unchanged. A pass SHALL last at least 125 minutes, and only the cell SHALL judge when the link stops taking a file. The pass SHALL be encrypted, so that its holder reads no id of an account, a cell or a login in it. The gateway SHALL remove the header of the pass from what a client sends.
 
 #### Scenario: The gateway does not serve the page yet
 
@@ -50,7 +50,7 @@ An upload whose file goes in parts SHALL have no link, and its reply SHALL say t
 
 ### Requirement: A save opens an upload for a file without a path
 
-`upload` on `save_source` and `save_evidence` SHALL be valid without `path`, for a file that only the person can reach. Its reply SHALL hold the link and the status read, and no send step.
+`upload` on `save_source` and `save_evidence` SHALL be valid without `path`, for a file that only the person can reach. Its reply SHALL hold the link and the status read, and no send step. Where no link can be given, the call SHALL open no upload and SHALL name the person's Home page instead.
 
 #### Scenario: The photo is on the person's phone
 
@@ -59,7 +59,7 @@ An upload whose file goes in parts SHALL have no link, and its reply SHALL say t
 
 ### Requirement: An open link blocks no upload
 
-Open links SHALL be counted apart from open tickets. At the limit for one login, a new upload SHALL end the oldest link that received nothing.
+A link whose ticket has ended and that received nothing SHALL be counted apart from open tickets. At the limit for one login, the next such link SHALL end the oldest.
 
 #### Scenario: Nobody opened the earlier links
 
@@ -111,7 +111,7 @@ The reason in a page's text SHALL come from a closed list, and SHALL name no too
 
 ### Requirement: The page reads what became of its file
 
-`GET /upload/send/status` with the page token SHALL answer with the same table, without changing the upload, until an hour after the link's end. An unknown, a malformed and an ended token SHALL get one answer. After an answer that was lost, the page SHALL read the status again for a bounded time, and SHALL then say that it is not known yet.
+`GET /upload/send/status` with the page token SHALL answer with the same table, without changing the upload, until an hour after the link's end. A read that cannot be answered now SHALL say `unknown`, never that the file is not saved. An unknown, a malformed and an ended token SHALL get one answer. After an answer that was lost, the page SHALL read the status again for a bounded time, and SHALL then say that it is not known yet.
 
 #### Scenario: The answer of the send is lost
 
