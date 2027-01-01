@@ -158,37 +158,6 @@ soft-fail and continue where CPU fallback is possible.
 - **THEN** Exomem declines CUDA for policy-gated model work
 - **AND** it falls back to CPU instead of attempting a GPU allocation
 
-### Requirement: Auto-Quiet Is Optional And Soft-Fail
-
-The system SHALL keep automatic quiet-mode switching disabled by default. When
-enabled, auto-quiet SHALL observe local machine pressure signals such as GPU
-pressure or memory pressure without importing torch or allocating CUDA solely for
-the probe. If probes are unavailable, fail, or are unsupported on the platform,
-auto-quiet SHALL log or report the unavailable signal and continue with manual
-mode behavior. Auto-quiet MUST NOT override an explicit `EXOMEM_MODE` environment
-pin.
-
-#### Scenario: Auto-quiet is disabled by default
-
-- **WHEN** no auto-quiet configuration is enabled
-- **THEN** Exomem changes modes only through the existing manual mode controls
-
-#### Scenario: Pressure enters and leaves quiet
-
-- **WHEN** auto-quiet is enabled
-- **AND** the configured pressure signal remains active past the hysteresis window
-- **THEN** Exomem switches the config-file mode to `quiet` and records the prior
-  config-file mode
-- **AND** when pressure clears past the restore window, Exomem restores the prior
-  mode unless the user changed modes manually while pressure was active
-
-#### Scenario: Probe failure does not change mode
-
-- **WHEN** auto-quiet is enabled but every configured pressure probe is unavailable
-  or fails
-- **THEN** Exomem does not crash
-- **AND** Exomem does not change the current mode based on the failed probe
-
 ### Requirement: Active compute remains host-cooperative
 Every Exomem service and disposable worker SHALL apply a conservative native CPU concurrency budget before model or numeric runtimes initialize. The common budget SHALL replace inherited library-specific thread counts unless the operator explicitly enables an unsafe compatibility escape hatch. The long-lived server SHALL also bound synchronous request-worker concurrency and derive model-compute admission from it so at least half of the effective workers, and never fewer than one, remain outside the model queue. The default budgets SHALL keep foreground work schedulable on a CPU-only host, SHALL be operator-overridable without violating that reserve, and SHALL report their source plus any unsafe escape. Background media work SHALL run with lower scheduling priority than interactive work on platforms that expose such a facility.
 

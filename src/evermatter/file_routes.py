@@ -21,7 +21,7 @@ _AS_TEXT = {"source": "`content` of save_source, with a title",
 _PAGE_CALL = "upload_files with lane `evidence`, `scope` and `category`"
 _ON_THE_PAGE = "They open it on the device that holds the file and pick the file there."
 #: The names that a reader of a reply asks `read_instructions` about, in the spelling that `asks_about_sending` compares.
-_TOPICS = ("upload-block", "send-a-file")
+_TOPICS = ("upload-block", "references/upload-block.md", "send-a-file")
 
 
 def home_url() -> str:

@@ -31,6 +31,7 @@ Tests come before the code they cover. All fixtures use invented products and li
 
 ## 6. Delivery
 
+- [x] 6.0 A start whose request failed, came too late or found the profile unreadable leaves a record, and the next prompt asks once more.
 - [x] 6.1 Add one file under `user-notes/`.
 - [ ] 6.2 Run the OpenSpec strict gate, the public-artifact gate and the changed test modules, and get the blind review.
 - [ ] 6.3 After the release, read the last 20 `session profile` rows per client whose outcome is not `none`. Report the complete starts under one second, the misses by outcome, and the number of `none` rows beside them. In the client's transcripts, compare the printed product with the folder of each of these starts.

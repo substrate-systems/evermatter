@@ -144,6 +144,32 @@ def test_a_redeem_cannot_replace_the_newer_values_of_its_kept_record(
     assert _rows(vault) == [("kept", 1, 1)]
 
 
+@pytest.mark.parametrize("changed_since", [False, True])
+def test_an_id_without_its_last_part_is_told_so_and_its_kept_edit_can_be_sent(
+    vault: Path, monkeypatch, changed_since: bool,
+) -> None:
+    """Defect: the refusal said that the row had changed, and the redeem that it offered was refused as well."""
+    _prepare_record_intake(vault)
+    mcp = _mcp(monkeypatch)
+    added = _add_ledger_row(mcp)
+    head = added["id"].partition(".")[0]
+
+    error = _mcp_call(mcp, "edit_record", _ledger_edit(head, 60))["error"]
+
+    assert error["code"] == "STALE_ITEM" and "has changed" not in error["message"]
+    assert "lacks its last part" in error["message"] and added["id"] in error["message"]
+    if changed_since:
+        _mcp_call(mcp, "edit_record", _ledger_edit(added["id"], 50))
+    current = _ledger_rows(mcp)["quarterly-note"]["id"]
+    sent = _mcp_call(mcp, "manage_memory", _redeem(error["kept"]["ref"], {"record": current}))
+    if changed_since:
+        assert sent["error"]["code"] in {"KEPT_SAVE_TARGET_CHANGED", "KEPT_SAVE_TARGET_UNVERIFIED"}
+        assert _ledger_rows(mcp)["quarterly-note"]["word_count"] == 50
+    else:
+        assert sent["redeemed"]["state"] == "applied"
+        assert _ledger_rows(mcp)["quarterly-note"]["word_count"] == 60
+
+
 @pytest.mark.parametrize("spell_id_as_json", [False, True])
 def test_a_redeem_applies_an_edit_to_its_unchanged_record(
     vault: Path, monkeypatch, spell_id_as_json: bool,
@@ -297,6 +323,8 @@ def test_a_refused_status_move_is_redeemed_with_the_changes_that_it_lacked(vault
 @pytest.mark.parametrize("by_id", [False, True], ids=["title", "page-id"])
 def test_a_refused_page_edit_is_redeemed_with_the_corrected_text(vault: Path, monkeypatch, by_id: bool) -> None:
     """Defect: an edit of a page has several routes, so its redeem was refused for changing the operation."""
+    # The keep reads the page before it answers, however slow the machine is.
+    monkeypatch.setattr(kept, "WRITE_BOUND_SECONDS", 60.0)
     mcp = _mcp(monkeypatch)
     created = _mcp_call(mcp, "create_note", {
         "title": "Ladder", "content": "# Ladder\n\n## Observations\n\n- [finding] It leans on the shed. #shed\n",

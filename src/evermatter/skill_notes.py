@@ -18,11 +18,15 @@ from .kbdir import managed_join
 OPERATION = "create_skill"
 
 #: The `op_note` arguments a skill takes. The rest shape a compiled note (projects, sources, a type's own fields), so
-#: a skill refuses them instead of dropping them unseen.
+#: a skill refuses them instead of dropping them unseen, but for the labels of `_LEFT_OUT`.
 _TAKEN = frozenset({  # nosemgrep: ep-word-set -- op_note's own parameter names that this writer implements.
     "note_type", "title", "content", "slug", "summary", "validate_only", "draft_id", "draft_hash", "draft_token",
     "relation_disposition", "relation_review_hash", "relation_review_reason",
 })
+
+#: Labels that callers put on every note. The skill format has no place for them and the skill loses nothing without
+#: them, so the save goes through and its reply says that they were not kept.
+_LEFT_OUT = ("tags", "topics")  # nosemgrep: ep-word-set -- op_note's own parameter names that this writer leaves out.
 
 
 def refusal(arguments: Mapping[str, Any]) -> create_file.CreateFileError | None:
@@ -30,25 +34,21 @@ def refusal(arguments: Mapping[str, Any]) -> create_file.CreateFileError | None:
 
     The busy check before a save is queued calls this too, so a skill the commit would refuse is refused at once.
     """
-    if not " ".join(str(arguments.get("summary") or "").split()):
-        return create_file.CreateFileError(
-            "INVALID_NOTE",
+    needs_summary = not " ".join(str(arguments.get("summary") or "").split())
+    stray = sorted(name for name in arguments if name not in _TAKEN and name not in _LEFT_OUT and _sent(arguments, name))
+    # Both faults in one refusal: a caller that fixes one must not meet the other on its next try.
+    told = []
+    if needs_summary:
+        told.append(
             "A skill needs its description, and none was sent: put what it does and when to use it, in one or two "
-            "sentences, in `summary` (on create_note, `fields.summary`) and save again.",
-            ["summary"],
-        )
-    # An empty list or text is the wire's way of sending nothing (an honest empty `sources`), so only a value counts.
-    stray = sorted(
-        name for name, value in arguments.items()
-        if name not in _TAKEN and value is not None and value is not False and value not in ([], "")
-    )
+            "sentences, in `summary` (on create_note, `fields.summary`).")
     if stray:
+        told.append(
+            f"A skill takes a title, content and a summary (its description), so remove what does not apply to it: "
+            f"{', '.join(stray)}.")
+    if told:
         return create_file.CreateFileError(
-            "INVALID_NOTE",
-            f"A skill takes a title, content and a summary (its description); {', '.join(stray)} "
-            "does not apply to it. Remove them and save again.",
-            stray,
-        )
+            "INVALID_NOTE", " ".join([*told, "Then save again."]), ["summary"] if needs_summary else [])
     name = _name(arguments)
     if not vault_skills.name_fits_format(name):
         return create_file.CreateFileError(
@@ -58,6 +58,18 @@ def refusal(arguments: Mapping[str, Any]) -> create_file.CreateFileError | None:
             ["title"],
         )
     return None
+
+
+def _sent(arguments: Mapping[str, Any], name: str) -> bool:
+    """Whether the caller sent a value: an empty list or text is the wire's way of sending nothing."""
+    value = arguments.get(name)
+    return value is not None and value is not False and value not in ([], "")
+
+
+def _left_out_warnings(arguments: Mapping[str, Any]) -> list[str]:
+    """The one warning a saved skill's reply carries for the labels it has no place for."""
+    sent = [name for name in _LEFT_OUT if _sent(arguments, name)]
+    return [f"A skill has no {' or '.join(sent)}, so these were not kept; its description says when to use it."] if sent else []
 
 
 def _name(arguments: Mapping[str, Any]) -> str:
@@ -87,6 +99,7 @@ def create(vault_root: Path, definition: note_types.NoteType, arguments: Mapping
     )
     if not isinstance(result, create_file.CreateFileResult):
         return result.as_dict()
+    result.warnings.extend(_left_out_warnings(arguments))
     reference = capabilities.active_call_text("manage_memory_file", {
         "operation": "create", "path": f"{folder}/references/<file>.md", "content": "<the reference text>",
     })

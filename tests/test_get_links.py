@@ -62,15 +62,18 @@ def _client(vault, monkeypatch: pytest.MonkeyPatch, **env: str) -> TestClient:
     return TestClient(mcp.http_app())
 
 
-def test_outbound_links_populated(vault, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("frontmatter_only", [False, True])
+def test_outbound_links_populated(vault, monkeypatch: pytest.MonkeyPatch, frontmatter_only: bool) -> None:
+    # Failure caught: a read of the frontmatter alone said that the page links nowhere.
     _seed(vault)
     client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     r = client.post(
         "/api/read_memory",
-        json={"path": SOURCE_REL, "links": True},
+        json={"path": SOURCE_REL, "links": True, "frontmatter_only": frontmatter_only},
         headers={"Authorization": "Bearer sekret"},
     )
     assert r.status_code == 200, r.text
+    assert ("body" in r.json()["data"]) is not frontmatter_only
     links = r.json()["data"]["links"]
     assert "Knowledge Base/Notes/Insights/link-target" in links["outbound"]
 

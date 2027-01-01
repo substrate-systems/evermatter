@@ -80,6 +80,14 @@ step.
 - **THEN** the operation refuses with `SUPERSEDE_TARGET_NOT_FOUND`, says how to read unit ids, and
   the page is unchanged
 
+#### Scenario: A text that is no line of its own
+- **WHEN** a caller that reads the whole note names a text that stands only in a paragraph, a heading or a list inside another list item
+- **THEN** the operation refuses with `SUPERSEDE_TARGET_NOT_A_CLAIM`, says where such a text stands and how to correct it, and the page is unchanged
+
+#### Scenario: A word that names one line and is another
+- **WHEN** the word is the anchor of one line and all that another line says
+- **THEN** the operation refuses with `SUPERSEDE_TARGET_AMBIGUOUS`, says how to name each of the two, and the page is unchanged
+
 #### Scenario: An already superseded target points to its successor
 - **WHEN** a unit on the page already supersedes the target
 - **THEN** the operation refuses with `SUPERSEDE_TARGET_ALREADY_SUPERSEDED` and names that

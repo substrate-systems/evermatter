@@ -181,7 +181,7 @@ def test_a_personal_import_reply_says_that_nothing_is_imported(upload_env, monke
     assert "nothing is imported yet" in _way_on(reply)["text"] and not _command_findings(reply), reply
 
 
-TOPICS = ["upload-block", "upload block", "Send a file"]
+TOPICS = ["upload-block", "upload block", "references/upload-block.md", "Send a file"]
 
 
 def test_read_instructions_answers_for_the_block_on_cloud(cell):  # noqa: F811

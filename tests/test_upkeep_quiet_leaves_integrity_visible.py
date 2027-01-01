@@ -31,7 +31,6 @@ from evermatter import (
     freshness,
     mode,
     relation_queue,
-    resource_status,
     review_state,
     upkeep,
     writer_lease,
@@ -224,10 +223,7 @@ def test_pressure_holds_upkeep_while_capture_recall_and_integrity_remain_availab
     vault = _vault(tmp_path)
     ticks = dreamer.status()["ticks"]
     monkeypatch.setenv("EVERMATTER_MODE", "normal")
-    monkeypatch.setenv("EVERMATTER_AUTO_QUIET", "1")
-    monkeypatch.setattr(
-        resource_status, "gpu_headroom", lambda: {"status": "marginal", "usable": False}
-    )
+    monkeypatch.setattr(dreamer.CpuLedger, "used", lambda self, now: dreamer_policy.HOURLY_CPU_SECONDS)
     monkeypatch.setattr(dreamer_policy, "POLL_SECONDS", 0.01)
     assert mode.resolve_mode() == "normal"
 
@@ -247,13 +243,8 @@ def test_pressure_holds_upkeep_while_capture_recall_and_integrity_remain_availab
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:
             offset[0] += dreamer_policy.IDLE_SECONDS + dreamer_policy.SETTLE_FLOOR_SECONDS + 1.0
-            signals = dreamer.gather_signals(vault)
             status = dreamer.status()
-            if (
-                signals.pressure is True
-                and status["running"]
-                and status["waiting_reason"] == "pressure"
-            ):
+            if status["running"] and status["waiting_reason"] == "budget_exhausted":
                 return status
             time.sleep(0.01)
         pytest.fail(f"worker did not hold for pressure: {dreamer.status()}")

@@ -2089,6 +2089,8 @@ def test_a_principal_on_a_released_view_cannot_bind_a_unit_id(tmp_path: Path) ->
     stale = current.partition(".")[0] + ".zzzz"
     with pytest.raises(observe_memory.ObserveMemoryError, match="STALE_UNIT_REFERENCE"):
         observe_memory._bind_unit_id(tmp_path, document, stale)
+    with pytest.raises(observe_memory.ObserveMemoryError, match="lacks its last part"):
+        observe_memory._bind_unit_id(tmp_path, document, current.partition(".")[0])
 
     # A released view is a restricted caller's.
     with request_scope(RequestPrincipal(audience_id="external", surface="mcp", resolved=True)):

@@ -226,6 +226,14 @@ impl Claim {
             };
             require(!units.iter().any(is_said), NameUnresolved)?;
         }
+        if let Asked::Unit(asked) = &self.asked {
+            // A line's name can also be all that another line says. Python then asks which of the two is meant.
+            let is_other = |unit: &&Unit| {
+                unit.anchor.as_ref() != Some(asked) && (strip(&unit.content) == asked || recalled(unit) == *asked)
+            };
+            let is_named = old.unit.anchor.as_ref() == Some(asked);
+            require(!is_named || !(units.iter().any(is_other) || is_a_line(body, asked)), NameUnresolved)?;
+        }
         let is_alone = |anchor| units.iter().filter(|unit| unit.anchor.as_ref() == Some(anchor)).count() == 1;
         require(old.unit.anchor.as_ref().is_none_or(is_alone), PageUnported)?;
         Ok(old)
@@ -411,6 +419,12 @@ impl Old<'_> {
         let own = format!("unit-{}", fingerprint(self.unit)?);
         Ok([&self.name, &own].map(|name| reference(STORED_MEMORY, &note.id, Some(name))).into())
     }
+}
+
+/// Whether a line of the page says just these words, after the mark of a list or a task.
+fn is_a_line(body: &str, words: &str) -> bool {
+    let is_mark = |c: char| c.is_whitespace() || c.is_ascii_digit() || "-*+.)[]xX".contains(c);
+    lines(body).iter().any(|line| strip(line.text()).strip_suffix(words).is_some_and(|mark| mark.chars().all(is_mark)))
 }
 
 /// What a unit with a heading says, with its context (`session_units.authored_text`).

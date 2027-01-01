@@ -20,7 +20,6 @@ def _ready(**overrides) -> policy.TickSignals:
     base = policy.TickSignals(
         setting="on",
         standby=False,
-        pressure=False,
         idle_seconds=3600.0,
         vault_quiet_seconds=3600.0,
         last_whole_vault_pass=None,
@@ -62,7 +61,6 @@ def test_env_overrides_config_and_paused_keeps_state() -> None:
     ("overrides", "reason"),
     [
         ({"standby": True}, "standby"),
-        ({"pressure": True}, "pressure"),
         ({"idle_seconds": 0.0}, "foreground"),
         ({"idle_seconds": policy.IDLE_SECONDS - 1}, "foreground"),
         ({"vault_quiet_seconds": policy.SETTLE_FLOOR_SECONDS - 1}, "settling"),
@@ -198,7 +196,6 @@ def test_graph_debt_and_the_other_hard_gates_hold_past_the_bound() -> None:
         {"freshness_live": False},
         {"hour_cpu_used": policy.HOURLY_CPU_SECONDS},
         {"consecutive_failures": 3, "seconds_since_failure": 1.0},
-        {"pressure": True},
     ],
     ids=[
         "live_request",
@@ -208,12 +205,11 @@ def test_graph_debt_and_the_other_hard_gates_hold_past_the_bound() -> None:
         "freshness_unavailable",
         "tick_cpu_budget",
         "backoff",
-        "gpu_pressure",
     ],
 )
 def test_the_sensor_child_runs_whatever_holds_a_tick(overrides) -> None:
     # The child is its own process with its own budgets, and CPU only: nothing
-    # the tick waits for stops it, and GPU pressure does not apply to it.
+    # the tick waits for stops it.
     assert policy.sensor_gate(_ready(**overrides)).run is True
 
 

@@ -18,7 +18,7 @@ LLMs are welcome as instruments. The matrix's deterministic measurements keep th
 - **R2 — Readings may originate sensed families.** They never suppress, reorder or alter structural families. They never enter canon except through a write the agent authors (the existing relation writer, citing the reading id). This replaces close-memory-loop `design.md:212` condition 4 and its scenario "Verifier labels do not reach upkeep" (`specs/adaptive-memory-maintenance/spec.md:250-253`).
 - **R3 — The ledger is durable.** It is an append-only, per-vault readings ledger in the state root. It is not in the vault and not in the disposable `dreamer.sqlite`, and it is included in backup and export.
 - **R4 — Cloud runs the dreamer.** The dreamer runs in cells, reversing close-memory-loop `design.md:705`. Each cell senses with its own local instruments on shared read-only model weights. No third-party API sees vault text by default. `docs/hosted-inference-boundary.md` keeps its thresholds, rewritten as acceptance measures rather than permission gates. In the owner's words: "i dont see why we need to compromise". This slice specifies the Cloud placement and does not build it. Cells now start the Dreamer (`run-upkeep-on-a-busy-vault`); cell sensing still waits for the Cloud placement.
-- **R5 — Local GPU waits.** The LLM instrument senses on CPU at idle until `detect-co-tenant-gpu-pressure` ships. That change is not reordered.
+- **R5 — Local sensing uses the CPU.** The LLM instrument senses on CPU at idle. GPU placement needs separate evidence that it can share the device.
 - **R6 — Authored pairs stay unlabelled.** "Asserted pairs carry no model label" (`openspec/specs/contradiction-queue/spec.md:343`) holds for v1.
 - **R7 — Local models are preferred.** Local models are the default. An API instrument is an allowed opt-in placement per vault. Its identity is provider + model id + version or snapshot date, and it is flagged `unpinned_weights`; a vendor retirement triggers the normal instrument-migration re-sense. Personal vaults opt in by the owner. Cloud tenants opt in explicitly per tenant, and are off by default. The same closed-label contract applies. In the owner's words: "i prefer using local models instead of api but whatever works. api can be very cheap … saves on resources".
 
@@ -375,7 +375,7 @@ What slice 1 serves (review of slice 1, 2026-09-28):
 ## Slices
 
 1. Ledger and reading record; invalidation and migration; the sensor worker with its gate, budgets and memory admission; `pair.relation` on the admitted NLI pin; the proposers; contradiction components and refinement/supersession chains; the status line on read and activation; egress twins, replay reproducibility and fixtures. Close close-memory-loop 8.4.
-2. `mention.same_referent` on an instruct model chosen by a fixture spike; the generative template runtime (R1); local GPU placement after co-tenant pressure detection ships (R5).
+2. `mention.same_referent` on an instruct model chosen by a fixture spike; the generative template runtime (R1); local CPU placement (R5).
 3. Tensions through the upkeep block as sensed families (R2), with reading-id citation in the relation writer; the audit's NLI enrichment moves onto the ledger.
 4. `recap.covered_by`; supersession direction, relation typing, `term.same_meaning`; convergence and emerging-connection projections.
 5. The Cloud placement (R4), the API placement (R7) and the ledger's export and restore registration.
