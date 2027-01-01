@@ -11,6 +11,9 @@ use crate::fold;
 use crate::json::J;
 use crate::protocol::{Reason, Record};
 
+#[path = "aggregate_numbers.rs"]
+mod numbers;
+
 /// `state.records.aggregate`: what a reply with an aggregate depends on beside the store.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -43,6 +46,45 @@ fn reduce(function: &str, numbers: &[f64], compensated: bool) -> f64 {
     if function == "avg" { total / numbers.len() as f64 } else { total }
 }
 
+/// `json.dumps(value, ensure_ascii=False)`; the spaces matter when a string can be a distinct key too.
+fn dump(value: &J, sorted: bool, out: &mut String) {
+    match value {
+        J::Arr(items) => {
+            out.push('[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push_str(", ");
+                }
+                dump(item, sorted, out);
+            }
+            out.push(']');
+        }
+        J::Obj(entries) => {
+            let mut entries: Vec<_> = entries.iter().collect();
+            if sorted {
+                entries.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+            }
+            out.push('{');
+            for (index, (key, value)) in entries.into_iter().enumerate() {
+                if index > 0 {
+                    out.push_str(", ");
+                }
+                J::str(key.as_str()).write_compact(out, false);
+                out.push_str(": ");
+                dump(value, sorted, out);
+            }
+            out.push('}');
+        }
+        _ => value.write_compact(out, false),
+    }
+}
+
+fn dumped(value: &J, sorted: bool) -> String {
+    let mut out = String::new();
+    dump(value, sorted, &mut out);
+    out
+}
+
 /// `repeated`: the call as Python repeats it. `refused`: the refusal that is due when Python knows no such function.
 /// `date_column`: the one that the call names, which a `latest` answer orders by.
 pub(super) fn serve(
@@ -57,21 +99,31 @@ pub(super) fn serve(
     };
     // Values that are listed or counted apart, by what a row shows for a link.
     let listed = matches!(function.as_str(), "distinct" | "group");
+    // The whole-read selector sees containers unchanged only without link projection or child presentation.
+    let has_links = collection.fields.iter().any(|(_, spec)| spec.links());
+    let plain_containers = collection.tables.is_empty() && !has_links;
     let spec = match (function.as_str(), &column) {
         ("count", None) => None,
         ("min" | "max" | "sum" | "avg", Some(name)) => {
             Some(collection.field(name).filter(|spec| spec.selects()).ok_or(Reason::ArgsUnported)?)
         }
         ("distinct" | "group", Some(name)) => {
-            let spec = collection.field(name).filter(|spec| spec.orders()).ok_or(Reason::ArgsUnported)?;
+            let spec = collection.field(name).filter(|spec| spec.orders() || plain_containers)
+                .ok_or(Reason::ArgsUnported)?;
+            // The public descriptor does not release a path through a compound field.
+            if name.contains('.') {
+                return Err(Reason::ArgsUnported);
+            }
             // As for a filter on a link: another caller reads no value for one with no page.
             if spec.kind == Kind::Link && !query.state.link_text {
                 return Err(Reason::ArgsUnported);
             }
             Some(spec)
         }
-        // Python looks for the latest row of a collection with child tables in the whole read.
-        ("latest", Some(name)) if collection.tables.is_empty() => {
+        // Child rows are projected by `query.row`. Link projection in the whole read needs additional proof.
+        ("latest", Some(name)) if collection.tables.is_empty() || (!has_links && collection.tables.iter()
+            .all(|table| table.columns.iter().all(|(_, spec)| !spec.links()))) =>
+        {
             Some(collection.field(name).filter(|spec| spec.selects()).ok_or(Reason::ArgsUnported)?)
         }
         ("latest" | "profile", _) => return Err(Reason::ArgsUnported),
@@ -87,10 +139,18 @@ pub(super) fn serve(
     };
     // `latest` is by the date column where there is one, whichever column it names.
     let column = match date_column {
-        _ if function != "latest" => column,
-        Some(named) => Some(named.to_owned()),
-        None if collection.field("date").is_some() => Some(query.dated(collection)?.to_owned()),
-        None => column,
+        _ if function != "latest" => column.as_deref(),
+        Some(named) => Some(named),
+        None if collection.field("date").is_some() => {
+            if !collection.field("date").is_some_and(Spec::selects) {
+                return Err(Reason::ArgsUnported);
+            }
+            let leading = query.select(collection, &[], None, false, 0..0, query.state.limits.inference_rows)?;
+            let fields: Vec<&str> = std::iter::once("date").chain(collection.linked()).collect();
+            let inferred = query.held(collection, &fields, &leading.leading)?[0].is_some();
+            if inferred { Some("date") } else { column.as_deref() }
+        }
+        None => column.as_deref(),
     };
     if function == "latest" {
         // Python reads the columns from the leading rows, and its note names the links in them.
@@ -101,13 +161,16 @@ pub(super) fn serve(
         }
     }
     // Python can add a note when a listed value is the text of a link with no page, in any row.
-    let every_link = listed && collection.fields.iter().any(|(_, spec)| spec.links());
     let mut selected: Vec<(Place<String>, i64, J)> = Vec::new();
     let mut matched = 0;
-    query.scan(collection, filters, column.as_deref(), true, every_link, |row_id, (file, key, added, row), value| {
+    query.scan(collection, filters, column, true, listed, |row_id, (file, key, added, row), value| {
         if let Some(value) = value {
             matched += 1;
             if spec.is_some() {
+                let value = match value {
+                    J::Arr(items) if items.is_empty() => J::Null,
+                    value => value,
+                };
                 selected.push(((file.to_owned(), key.to_owned(), added, row), row_id, value));
             }
         }
@@ -116,18 +179,21 @@ pub(super) fn serve(
     // Float sums, first occurrences and ties depend on the order.
     selected.sort_unstable_by(|left, right| left.0.cmp(&right.0));
     let values = selected.iter().map(|(_, _, value)| value);
-    let undecided = |_| Reason::ArgsUnported;
     let count = |count: usize| J::Int(count as i64);
     // As for a row: a reply holds no whole number outside `i64`, and Python does.
     let sent = |value: &J| if bounded_json(value) { Ok(value.clone()) } else { Err(Reason::PageUnported) };
     // The one row that a `latest` answer returns, outside the page.
     let mut latest: Option<Shown> = None;
-    let answer = match (function.as_str(), column.as_deref()) {
+    let answer = match (function.as_str(), column) {
         ("distinct", Some(_)) => {
             let mut seen = std::collections::HashSet::new();
             let mut shown = Vec::new();
             for value in values {
-                if seen.insert(filters::python_str(value).map_err(undecided)?) && shown.len() < reduction.max_distinct {
+                let key = match value {
+                    J::Arr(_) | J::Obj(_) => dumped(value, true),
+                    _ => filters::python_str(value).map_err(|_| Reason::ArgsUnported)?,
+                };
+                if seen.insert(key) && shown.len() < reduction.max_distinct {
                     shown.push(sent(value)?);
                 }
             }
@@ -135,13 +201,16 @@ pub(super) fn serve(
             J::obj([("distinct", J::Arr(shown)), ("n", count(seen.len())), ("truncated", truncated)])
         }
         ("group", Some(_)) => {
-            // The JSON text of a value is both its key and what orders the groups.
-            let mut groups = std::collections::BTreeMap::<String, (&J, usize)>::new();
+            // Equality sorts the object keys. Presentation keeps the last value and orders by its own key order.
+            let mut groups = std::collections::HashMap::<String, (&J, usize)>::new();
             for value in values {
-                groups.entry(value.canonical()).or_insert((value, 0)).1 += 1;
+                let entry = groups.entry(value.canonical()).or_insert((value, 0));
+                *entry = (value, entry.1 + 1);
             }
-            let shown = groups
-                .values()
+            let mut ordered: Vec<_> = groups.values().copied().collect();
+            ordered.sort_by_cached_key(|(value, _)| dumped(value, false));
+            let shown = ordered
+                .iter()
                 .take(reduction.max_distinct)
                 .map(|&(value, rows)| Ok(J::obj([("value", sent(value)?), ("count", count(rows))])))
                 .collect::<Result<Vec<J>, Reason>>()?;
@@ -175,11 +244,7 @@ pub(super) fn serve(
         (name, Some(column)) => {
             let mut totalled = Totalled::default();
             for value in values {
-                if matches!(name, "min" | "max") {
-                    totalled.numbers.extend(filters::number(value).map_err(undecided)?);
-                } else {
-                    totalled.add(value).map_err(undecided)?;
-                }
+                numbers::add(&mut totalled, value, matches!(name, "min" | "max"))?;
             }
             let Totalled { numbers, left_out, in_part } = totalled;
             let value = if numbers.is_empty() { None } else { Some(reduce(name, &numbers, reduction.compensated)) };
@@ -187,24 +252,22 @@ pub(super) fn serve(
                 return Err(Reason::ArgsUnported);
             }
             let note = match value {
-                None => Some(format!("no numeric values in '{column}'")),
+                None => Some(format!("no numeric values in {}", numbers::quoted(column)?)),
                 Some(_) if left_out + in_part > 0 => Some(format!(
-                    "not every value in '{column}' is a plain number: {left_out} left out, {in_part} read only \
-                     in part, as 5 from '<5', 45 from '45 min' or 1.234 from '1,234'"
+                    "not every value in {} is a plain number: {left_out} left out, {in_part} read only \
+                     in part, as 5 from '<5', 45 from '45 min' or 1.234 from '1,234'", numbers::quoted(column)?
                 )),
                 Some(_) => None,
             };
-            // Python prints the name as a literal, which adds nothing but quotes to a plain name.
-            let plain = column.bytes().all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'\'' | b'\\'));
-            if note.is_some() && !plain {
-                return Err(Reason::ArgsUnported);
-            }
             let answer = [(name, value.map_or(J::Null, J::Float)), ("n", count(numbers.len()))];
             J::obj(answer.into_iter().chain(note.map(|note| ("note", J::Str(note)))))
         }
         (_, None) => J::obj([("count", count(matched))]),
     };
     if listed {
+        if !bounded_json(&answer) {
+            return Err(Reason::PageUnported);
+        }
         query.proved_values(std::iter::once(&answer))?;
     }
 
@@ -229,7 +292,7 @@ pub(super) fn serve(
         Some(shown) => {
             let mut row = with_id(shown);
             query.mark(collection, shown, &mut row)?;
-            latest_of(column.as_deref().unwrap_or_default(), Some(row))
+            latest_of(column.unwrap_or_default(), Some(row))
         }
         None => answer,
     };

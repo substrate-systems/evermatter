@@ -1695,8 +1695,16 @@ def test_a_title_finds_rows_of_every_format_that_a_store_may_hold(ask, vault_roo
 
         await older(client, "typed-v1", PILOTS, LINKS, [{"pilot": "Quay"}])
         await read_names(vault_root)
-        found = await asker.left({"title": "Quay"}, "title_names")
-        assert found["coverage"] == "complete" and len(found["matches"]) == 4, found
+        # The index of names finds an older row whether or not a projection of its collection stands ready.
+        for state in ("ready", "building", "failed", None):
+            with contextlib.closing(sqlite3.connect(connection.store_path(vault_root), timeout=20)) as store, store:
+                [(older_id,)] = store.execute("SELECT collection_id FROM collections WHERE manifest_path=?", (PILOTS,))
+                if state is None:
+                    store.execute("DELETE FROM query_projection_mappings WHERE collection_id=?", (older_id,))
+                else:
+                    store.execute("UPDATE query_projection_mappings SET state=? WHERE collection_id=?", (state, older_id))
+            found = await asker.left({"title": "Quay"}, "title_names")
+            assert found["coverage"] == "complete" and len(found["matches"]) == 4, (state, found)
 
     ask(scenario)
 

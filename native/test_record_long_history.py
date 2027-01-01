@@ -157,12 +157,15 @@ class History(Both):
 
     def overtaken(self, name: str) -> bool:
         """Whether the service had begun to write a page before the copy after Python's save was made. The engine's copy
-        has no service, so the row of that page is taken from it."""
+        has no service, so the row of that page is taken from it. A save only marks a history page as waiting, so a text for
+        it that waits to be written is the service's."""
         moved = """UPDATE projection_state AS p SET (published_row_version,published_sha256,pending_row_version,pending_sha256,state,install_json)=(
             SELECT e.published_row_version,e.published_sha256,e.pending_row_version,e.pending_sha256,e.state,e.install_json
             FROM engine.projection_state e WHERE e.path=p.path)
             WHERE kind IN ('summary','view') AND EXISTS(SELECT 1 FROM engine.projection_state e WHERE e.path=p.path AND e.pending_sha256 IS NULL
-            AND e.pending_row_version IN (p.pending_row_version,p.published_row_version) AND e.install_json IS NOT p.install_json)"""
+            AND e.pending_row_version IN (p.pending_row_version,p.published_row_version) AND e.install_json IS NOT p.install_json)
+            OR kind='history' AND state='pending' AND pending_sha256 IS NOT NULL AND EXISTS(SELECT 1 FROM engine.projection_state e
+            WHERE e.path=p.path AND e.state='pending' AND e.pending_sha256 IS NULL AND e.published_sha256 IS p.published_sha256)"""
         with contextlib.closing(sqlite3.connect(self.held / f"{name}.after")) as conn:
             conn.execute("ATTACH ? AS engine", (str(self.held / f"{name}.sqlite"),))
             changed = conn.execute(moved).rowcount

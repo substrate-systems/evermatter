@@ -394,9 +394,11 @@ def test_owner_off_during_a_save_and_restart_during_its_rebuild(tmp_path, built_
 
         lost = "The engine's answer dropped after it saved."
         (service.root / "fault").write_text("lost")
-        _observe(service, page, lost, key="lost-answer")
+        answer = _observe(service, page, lost, key="lost-answer")
         sent.append(("lost-answer", page, lost))
-        assert _times(service, page, lost) == 1
+        if answer.get("state") == "queued":  # a busy service said that it makes the save later
+            service.until(lambda: _times(service, page, lost) > 0, 45)
+        assert _times(service, page, lost) == 1, answer
         service.until(core_accepted, 120)
 
         held = service.root / "hold-repair"
@@ -420,8 +422,10 @@ def test_owner_off_during_a_save_and_restart_during_its_rebuild(tmp_path, built_
                     pass
         assert elapsed < 5, f"Python's next save took {elapsed:.3f}s from off"
         assert _made(service)["core"] == core_before_off
-        _observe(service, page, statement, key="withdrawn-save")
+        answer = _observe(service, page, statement, key="withdrawn-save")
         sent.extend((("withdrawn-save", page, statement), ("python-next", chart, next_text)))
+        if answer.get("state") == "queued":
+            service.until(lambda: _times(service, page, statement) > 0, 45)
         assert _times(service, page, statement) == 1
         assert _times(service, chart, next_text) == 1
         _until_store(service, "rebuilding", 30)

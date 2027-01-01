@@ -86,6 +86,8 @@ UNTIL_HEADER = b"x-evermatter-internal-until"
 
 #: The one class of a command that its owner withdrew. One that the door withdrew has the classes of the wrong reply.
 OWNER = "owner"
+#: The one class of a command in the shadow whose comparison the owner stopped. It counts for that release alone.
+STOPPED = "comparison_stopped"
 
 #: What a request may take in the door. Past it, and ``SILENCE_MS`` more, the ingress stops waiting. A caller whose engine
 #: is late waits for both and then for the worker's whole answer, so a longer budget makes the slowest reads slower.
