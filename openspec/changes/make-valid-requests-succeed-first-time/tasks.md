@@ -11,4 +11,5 @@
 
 - [ ] 3.1 Add one test that queries a column with another case, a hyphen, a plural and one slip, and expects the answer and, for the slip, the name of the column used.
 - [ ] 3.2 Add to the same test a changed letter, a changed digit, `contact` beside `contract`, two near columns and a withheld column, and expect a refusal that shows no withheld name.
-- [ ] 3.3 Add a test that queries the id of a row under the name that the reply shows.
+- [ ] 3.3 Add a test for an unknown name among the columns to return, as the only column, and in a filter, a sort, a date range and an aggregate.
+- [ ] 3.4 Add a test that queries the id of a row under the name that the reply shows.

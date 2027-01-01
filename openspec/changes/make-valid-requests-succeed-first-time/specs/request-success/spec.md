@@ -11,7 +11,7 @@ A query SHALL answer when a column name in it leads to exactly one column that t
 
 #### Scenario: Two columns are equally near
 
-- **WHEN** a query names a column that is one slip away from two columns
+- **WHEN** a query filters on a column name that is one slip away from two columns
 - **THEN** the query is refused and the reply names both columns
 
 #### Scenario: The only other candidate is withheld
@@ -21,8 +21,27 @@ A query SHALL answer when a column name in it leads to exactly one column that t
 
 #### Scenario: Two real names are one letter apart
 
-- **WHEN** a query names the column "contact" and the collection has only "contract"
+- **WHEN** a query filters on the column "contact" and the collection has only "contract"
 - **THEN** the query is refused and the reply names "contract" as the nearest column
+
+### Requirement: An unknown column to return does not refuse the query
+
+When a name among the columns to return has no reading, the query SHALL answer with the other columns. The first line of the reply SHALL say which name the collection does not have and which columns it has. The query SHALL be refused when no name among the columns to return has a reading, or when the unknown name stands in a filter, a sort, a date range or an aggregate. A withheld column SHALL read exactly as an unknown one.
+
+#### Scenario: One of three columns is unknown
+
+- **WHEN** a query asks for the columns "status", "title" and "severity" and the collection has no "title"
+- **THEN** each row carries "status" and "severity", and the first line says that the collection has no column "title" and names the columns that it has
+
+#### Scenario: The unknown name stands in a filter
+
+- **WHEN** a query filters on "title" and the collection has no "title"
+- **THEN** the query is refused and the reply names the columns that the collection has
+
+#### Scenario: A column to return is withheld
+
+- **WHEN** a query asks for a column that the caller may not see
+- **THEN** the reply is the same as for a column that does not exist
 
 ### Requirement: A typing slip in a column name has a narrow definition
 
@@ -35,7 +54,7 @@ Two neighbouring letters exchanged SHALL count as a slip only in a word of at le
 
 #### Scenario: A digit differs
 
-- **WHEN** a query names the column "quarter_1" and the collection has only "quarter_2"
+- **WHEN** a query filters on the column "quarter_1" and the collection has only "quarter_2"
 - **THEN** the query is refused
 
 ### Requirement: A query accepts the id that its replies show

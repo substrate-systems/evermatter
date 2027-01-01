@@ -11,6 +11,7 @@ Three gaps let this return after each repair:
 ## What Changes
 
 - Define when a column name in a query has exactly one meaning, and answer with that column.
+- Answer a query without a column that the collection does not have, and say so first, when the name only asks for a column to return.
 - Let a query use the id of a row that the replies of its collection show.
 - Count each tool call by the outcome that its result states, in a new counter without content.
 - Define when a kind of failure closes and when it opens again.
