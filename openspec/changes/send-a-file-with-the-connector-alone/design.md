@@ -22,7 +22,7 @@ Each ticket of such a call takes the same request as a ticket of its own. So the
 
 ## D5. What can go wrong
 
-- **A directory refuses the connector for this text.** The reviewer may judge the purpose and not the wording. The text then goes, and a client with no skill has the page link again. Nothing else depends on it.
+- **A directory refuses the connector for this text.** The reviewer may judge the purpose and not the wording. The text then goes, and a client with no skill has only the next step again: the Home link on Cloud, or the page link on a personal server. Nothing else depends on it.
 - **An assistant with the skill writes its own send.** The topic's own first sentence and its place outside the tool topics make that unlikely. The real-model check counts it.
 - **The ticket stands in a program's arguments.** The skill's block keeps it out of them; an assistant that writes its own request often does not. Another user of the same computer could read it there for a moment. This is an accepted cost: the ticket takes one file, for a short time, and only into the save or the hold that the call asked for.
 - **A send without an answer, or a ticket used twice.** The file may be saved. The description says to read the upload's status, and to tell the person the answer's `outcome` and never its `reason`. An Evidence ticket with a place has no status on Exomem Cloud and still saves on arrival. The refusal of its second use begins with "Not sent", because the server cannot tell it from a ticket that it never issued. So the description says to settle a used ticket before the `outcome` is passed on. A status for that ticket would be the better repair; it is a change of its own.
