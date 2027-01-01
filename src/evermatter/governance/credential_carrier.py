@@ -47,9 +47,9 @@ class CredentialCarrier:
 
     def consume(self) -> object:
         state = self._state
-        self._state = "consumed"
         if state == "absent":
-            return ABSENT_CREDENTIAL
+            return ABSENT_CREDENTIAL  # Nothing was presented, so nothing is spent: a second read of the same call is absent too.
+        self._state = "consumed"
         if state != "present" or self._payload is None:
             return INVALID_CREDENTIAL
         try:

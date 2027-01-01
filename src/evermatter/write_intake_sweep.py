@@ -193,7 +193,7 @@ def _keep_claim(vault_root: Path, key: str, stored: str, committed: bool, *,
         named = write_intake_redeem.incomplete_save(captured.leaf(), result) if planning_left_out(result) else None
         attempt = captured.attempted(named or write_intake_redeem.lost_reply(), told=False, claim_key=key,
                                      state=write_intake.FAILED, outcome={"swept": True, "committed": True})
-    elif target == "match" and whole:
+    elif target == "match" and (whole or whole_landing(custody, committed=True, files=files, matched=True)):
         attempt = captured.attempted(ended, told=False, claim_key=key, state=write_intake.APPLIED,
                                      outcome={"swept": True, "inferred": True})
     elif cancelled or target == "absent" and within_window():
