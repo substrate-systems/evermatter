@@ -310,6 +310,8 @@ def test_the_guard_serves_the_compiled_slice_and_not_a_forged_one(vault: Path, f
         packet = _activate(vault, _external(), turn=SLED_TURN)
         original = copy.deepcopy(packet["turn_slice"])
         assert original["state"] == "ready" and original["items"]
+        for item in original["items"]:
+            item.pop("because", None)  # a reason is added to what the guard released, and is no part of the compiled slice
         block = packet["turn_slice"]
         if forgery == "item path":
             block["items"].append({"kind": "note", "path": secret, "ref": secret, "title": "Restricted fixture", "match": "resolved", "evidence": []})

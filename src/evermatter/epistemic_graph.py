@@ -534,6 +534,12 @@ def edge_is_history(edge: Mapping[str, Any]) -> bool:
     return (edge.get("metadata") or {}).get("history") is True
 
 
+def _unit_row_line(edge: Mapping[str, Any]) -> int | None:
+    """The line of the `relations:` row that holds the edge. A note's own relation keeps its text there, and no number."""
+    line = (edge.get("metadata") or {}).get("line")
+    return line if type(line) is int and edge.get("origin") == "semantic_relation" else None
+
+
 @dataclass(frozen=True)
 class GraphNeighbor:
     """One typed edge touching a find-lane seed, resolved to file endpoints.
@@ -553,6 +559,8 @@ class GraphNeighbor:
     origin: str | None = None
     #: The authoring unit has ended: a reader marks the edge history, not current.
     history: bool = False
+    #: The line of its page's body that holds the relation row of the unit that wrote the edge; None for any other edge.
+    line: int | None = None
 
     @property
     def typed(self) -> bool:
@@ -11600,6 +11608,7 @@ class EpistemicGraphIndex:
                                 ),
                                 origin=edge.get("origin"),
                                 history=edge_is_history(edge),
+                                line=_unit_row_line(edge),
                             ),
                         )
                     )

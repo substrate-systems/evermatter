@@ -119,6 +119,8 @@ struct Edge {
     status: String,
     origin: String,
     history: bool,
+    /// The line of the unit's row that holds it (`GraphNeighbor.line`).
+    line: Option<usize>,
     /// What the page wrote, of an edge whose meaning is decided when it is read.
     written: Option<Written>,
 }
@@ -143,6 +145,8 @@ struct Metadata {
     bound_source_parent: Option<String>,
     #[serde(default)]
     target_fragment: Value,
+    #[serde(default)]
+    line: Value,
 }
 
 /// Python's truth of a stored value.
@@ -209,6 +213,7 @@ impl Proposed<'_> {
             return Ok(false);
         }
         edge.relation = self.config.meaning(&raw)?.unwrap_or_default();
+        edge.line = written.line.as_u64().and_then(|line| usize::try_from(line).ok());
         edge.history |= unit.is_some_and(|unit| self.units.ended(&unit.rows, self.today));
         Ok(true)
     }
@@ -249,6 +254,7 @@ pub struct Drawn<'a> {
     pub rowid: i64,
     pub origin: &'a str,
     pub ended: bool,
+    pub line: Option<usize>,
 }
 
 /// An edge from a seed to a page that recall may return.
@@ -339,6 +345,7 @@ impl Reach {
             rowid: edge.rowid,
             origin: &edge.origin,
             ended: edge.history,
+            line: edge.line,
         })
     }
 
@@ -523,6 +530,7 @@ fn edges(
                         status: row.get::<_, Option<String>>(5)?.unwrap_or_default(),
                         origin: row.get::<_, Option<String>>(9)?.unwrap_or_default(),
                         history: row.get(6)?,
+                        line: None,
                         written: match row.get::<_, Option<String>>(8)? {
                             Some(metadata) => Some(Written { raw: row.get(7)?, metadata }),
                             None => None,
@@ -576,6 +584,7 @@ mod tests {
                 status: String::new(),
                 origin: String::new(),
                 history: false,
+                line: None,
                 written: None,
             },
         };

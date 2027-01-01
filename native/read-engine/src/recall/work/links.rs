@@ -8,6 +8,7 @@ use std::rc::Rc;
 use rusqlite::Connection as Store;
 use serde::Deserialize;
 
+use crate::derive::units::{line_start, words_beside_a_link};
 use crate::fold;
 use crate::protocol::Reason;
 use crate::read::Reader;
@@ -39,6 +40,10 @@ pub struct Rules {
     /// The most characters of a reason, and what stands between the relation and its words.
     most: usize,
     separator: String,
+    /// The units whose relations to one page share its reason, the fewest characters of each, and what stands between them.
+    units: usize,
+    unit_least: usize,
+    between: String,
     /// The most characters of a page's first paragraph (`working_set_index.LEDE_MAX_CHARS`).
     lede: usize,
 }
@@ -62,6 +67,17 @@ pub struct Connection {
     pub title: String,
     pub rank: i64,
     pub ended: bool,
+    /// The line of the unit's row that holds it, and the other units that link the same two pages.
+    row: Option<usize>,
+    more: Vec<Row>,
+}
+
+/// A relation that a unit's row holds.
+#[derive(Clone, Debug, PartialEq)]
+struct Row {
+    relation: String,
+    direction: &'static str,
+    line: usize,
 }
 
 /// The connections of one lead that it lists, how many more were read, and whether there are more than were read.
@@ -94,6 +110,7 @@ struct Neighbour {
     typed: bool,
     origin: String,
     ended: bool,
+    line: Option<usize>,
 }
 
 impl Basis<'_> {
@@ -121,6 +138,7 @@ impl Basis<'_> {
                 typed: edge.tie.typed,
                 origin: edge.origin.to_owned(),
                 ended: edge.ended,
+                line: edge.line,
             })
             .collect();
         let mut found: HashMap<String, Connected> = HashMap::new();
@@ -143,7 +161,8 @@ impl Basis<'_> {
         Ok(Some(found))
     }
 
-    /// Each lead's connections, best first: of the edges to one page, the best speaks for it.
+    /// Each lead's connections, best first: of the edges to one page, the best speaks for it, and its reason also quotes
+    /// the other units that link the page.
     fn ranked(&self, neighbours: Vec<Neighbour>) -> HashMap<String, Vec<Connection>> {
         // A plain link beside a relation that has ended is the mention that the relation stands in.
         let ended: HashSet<(String, String)> = neighbours
@@ -152,6 +171,7 @@ impl Basis<'_> {
             .map(|edge| (edge.seed.clone(), edge.other.clone()))
             .collect();
         let mut best: HashMap<(String, String), ((i64, bool, usize), Connection)> = HashMap::new();
+        let mut rows: HashMap<(String, String, bool), BTreeMap<(i64, usize), Row>> = HashMap::new();
         for (at, edge) in neighbours.into_iter().enumerate() {
             let Some(carrier) = self.carriers.get(&edge.other).filter(|_| edge.other != edge.seed) else { continue };
             let pair = (edge.seed, edge.other);
@@ -161,6 +181,10 @@ impl Basis<'_> {
             let rank = self.rules.rank(&edge.relation, edge.direction, edge.ended, carrier.collection);
             let state = carrier.status.trim_matches(space).to_lowercase();
             let key = (rank, !self.rules.open.contains(&state), at);
+            if let Some(line) = edge.line {
+                let row = Row { relation: edge.relation.clone(), direction: edge.direction, line };
+                rows.entry((pair.0.clone(), pair.1.clone(), edge.ended)).or_default().insert((rank, at), row);
+            }
             if best.get(&pair).is_some_and(|(known, _)| *known <= key) {
                 continue;
             }
@@ -173,11 +197,23 @@ impl Basis<'_> {
                 title: carrier.title.clone(),
                 rank,
                 ended: edge.ended,
+                row: edge.line,
+                more: Vec::new(),
             };
             best.insert(pair, (key, connection));
         }
         let mut leads: HashMap<String, BTreeMap<(i64, bool, usize), Connection>> = HashMap::new();
-        for ((seed, _), (key, connection)) in best {
+        for ((seed, other), (key, mut connection)) in best {
+            if let Some(line) = connection.row {
+                let held = rows.remove(&(seed.clone(), other, connection.ended)).unwrap_or_default();
+                for row in held.into_values() {
+                    let own = (row.relation.as_str(), row.direction, row.line)
+                        == (connection.relation.as_str(), connection.direction, line);
+                    if !own && !connection.more.contains(&row) {
+                        connection.more.push(row);
+                    }
+                }
+            }
             leads.entry(seed).or_default().insert(key, connection);
         }
         leads.into_iter().map(|(seed, ranked)| (seed, ranked.into_values().collect())).collect()
@@ -251,6 +287,7 @@ impl Basis<'_> {
                     typed,
                     origin,
                     ended,
+                    line: None,
                 });
                 if found.len() > self.rules.by_name {
                     return Ok(found);
@@ -297,6 +334,14 @@ pub struct Reasons<'a> {
     bodies: HashMap<String, Rc<str>>,
 }
 
+/// Which of the `relations:` rows of a page's units `Reasons::line` reads: that of one line alone, all, or none.
+#[derive(Clone, Copy)]
+enum Rows {
+    One(usize),
+    Read,
+    Left,
+}
+
 #[derive(Clone)]
 enum Named {
     Page(Rc<Page>),
@@ -320,14 +365,20 @@ impl<'a> Reasons<'a> {
     /// that the link leads to. Beside it the paths of the other pages that the words name: the reply shows them, so the
     /// door decides their release too.
     pub fn of(&mut self, lead: &str, connection: &Connection) -> Result<(String, Vec<String>), Reason> {
-        let Connection { relation, direction, path, .. } = connection;
-        let (author, other) = if *direction == "outbound" { (lead, path.as_str()) } else { (path.as_str(), lead) };
-        let body = self.body(author)?;
-        let (mut words, mut named) = match self.line(&body, other)? {
-            Some(line) => self.said(line, relation)?,
+        let Connection { relation, direction, path, row, more, .. } = connection;
+        let ends = |direction: &str| if direction == "outbound" { (lead, path.as_str()) } else { (path.as_str(), lead) };
+        let (author, other) = ends(direction);
+        let (mut mark, mut words, mut named) = match row {
+            Some(row) => self.quoted(author, other, relation, Rows::One(*row))?,
             None => Default::default(),
         };
         if words.is_empty() {
+            // Another unit's row would speak for another relation.
+            let rows = if row.is_some() { Rows::Left } else { Rows::Read };
+            (mark, words, named) = self.quoted(author, other, relation, rows)?;
+        }
+        if words.is_empty() {
+            mark.clear();
             let body = self.body(path)?;
             words = lede(&body, self.basis.rules.lede);
             if words.contains("[[") {
@@ -340,10 +391,61 @@ impl<'a> Reasons<'a> {
         if words.is_empty() {
             return Ok((format!("{relation} ({direction})"), Vec::new()));
         }
+        let Rules { separator, units, unit_least, between, most, .. } = self.basis.rules;
+        let head = format!("{relation} ({direction}){separator}");
+        let mut parts = vec![(format!("{head}{mark}"), words)];
+        for row in more {
+            let (author, other) = ends(row.direction);
+            let (mark, words, others) = self.quoted(author, other, &row.relation, Rows::One(row.line))?;
+            if words.is_empty() || parts.iter().any(|(_, known)| *known == words) {
+                continue;
+            }
+            named.extend(others);
+            let label = match (row.direction == *direction, row.relation == *relation) {
+                (false, _) => format!("{} ({}){separator}", row.relation, row.direction),
+                (true, false) => format!("{}{separator}", row.relation),
+                (true, true) => String::new(),
+            };
+            parts.push((label + &mark, words));
+        }
+        let size = |text: &str| text.chars().count();
+        let room = |parts: &[(String, String)]| {
+            let taken = parts.iter().map(|(prefix, _)| size(prefix)).sum::<usize>() + size(between) * (parts.len() - 1);
+            most.checked_sub(taken)
+        };
+        while parts.len() > 1 && (parts.len() > *units || room(&parts).unwrap_or(0) < unit_least * parts.len()) {
+            parts.pop();
+        }
+        if let [(prefix, _)] = parts.as_mut_slice() {
+            *prefix = head;
+        }
+        let mut left = room(&parts).ok_or(Reason::PageUnported)?;
+        // The shortest first, so that what it leaves goes to the others.
+        let mut order: Vec<usize> = (0..parts.len()).collect();
+        order.sort_by_key(|at| size(&parts[*at].1));
+        let mut shares = vec![0; parts.len()];
+        for (done, at) in order.into_iter().enumerate() {
+            shares[at] = size(&parts[at].1).min(left / (parts.len() - done));
+            left -= shares[at];
+        }
         named.retain(|page| page != lead && page != path);
-        let prefix = format!("{relation} ({direction}){}", self.basis.rules.separator);
-        let room = self.basis.rules.most.checked_sub(prefix.chars().count()).ok_or(Reason::PageUnported)?;
-        Ok((prefix + cut(&words, room), named))
+        let said = parts.iter().zip(shares).map(|((prefix, words), share)| format!("{prefix}{}", cut(words, share)));
+        Ok((said.collect::<Vec<_>>().join(between.as_str()), named))
+    }
+
+    /// What `author` says where it links `other`: which statement says it of which, the words, and the pages that they
+    /// name.
+    fn quoted(
+        &mut self,
+        author: &str,
+        other: &str,
+        relation: &str,
+        rows: Rows,
+    ) -> Result<(String, String, Vec<String>), Reason> {
+        let body = self.body(author)?;
+        let Some((line, mark)) = self.line(&body, other, rows)? else { return Ok(Default::default()) };
+        let (words, named) = self.said(&line, relation)?;
+        Ok((mark, words, named))
     }
 
     fn body(&mut self, path: &str) -> Result<Rc<str>, Reason> {
@@ -360,9 +462,17 @@ impl<'a> Reasons<'a> {
         self.leads.contains(path) || self.basis.carriers.contains_key(path)
     }
 
-    /// `_connection_context`: the first line that links `other`, unless it links a page that the catalogue lacks.
-    fn line<'b>(&mut self, body: &'b str, other: &str) -> Result<Option<&'b str>, Reason> {
+    /// `_connection_context`: the first line that links `other`, unless it links a page that the catalogue lacks. For the
+    /// `relations:` row of a unit, the unit's own first paragraph, with the ids of the two statements (`_Quote.mark`).
+    fn line<'b>(&mut self, body: &'b str, other: &str, rows: Rows) -> Result<Option<(Cow<'b, str>, String)>, Reason> {
         let shown = masked(body);
+        let only = match rows {
+            Rows::One(number) => match line_start(body, number) {
+                Some(start) => Some(start),
+                None => return Ok(None),
+            },
+            _ => None,
+        };
         let mut past = 0;
         for (start, end, _) in links(&shown) {
             // The line of this link is read.
@@ -371,23 +481,46 @@ impl<'a> Reasons<'a> {
             }
             let from = body[..start].rfind('\n').map_or(0, |at| at + 1);
             past = body[end..].find('\n').map_or(body.len(), |at| end + at);
+            if only.is_some_and(|only| only != from) {
+                continue;
+            }
             let line = &body[from..past];
             let (mut hit, mut withheld, mut unsure) = (false, false, false);
-            for (_, _, target) in links(&masked(line)) {
+            let shown = masked(line);
+            // The parts of the other page that the line links.
+            let mut linked: Vec<&str> = Vec::new();
+            for (_, _, target) in links(&shown) {
                 match self.named(target)? {
-                    Named::Page(page) if page.path == other => hit = true,
+                    Named::Page(page) if page.path == other => {
+                        hit = true;
+                        let of = target.split_once('#').map_or("", |(_, of)| of.trim_matches(space).trim_start_matches('^'));
+                        if !of.is_empty() && !linked.contains(&of) {
+                            linked.push(of);
+                        }
+                    }
                     Named::Page(page) => withheld |= !self.seen(&page.path),
                     Named::Nothing => {}
                     Named::Unsure(pages) if pages.iter().any(|page| page == other) => return Err(Reason::PageUnported),
                     Named::Unsure(pages) => unsure |= pages.iter().any(|page| !self.seen(page)),
                 }
             }
-            if hit && unsure && !withheld {
+            if !hit {
+                continue;
+            }
+            let held = words_beside_a_link(body, start).map_err(|_| Reason::PageUnported)?;
+            if held.is_some() && matches!(rows, Rows::Left) {
+                continue;
+            }
+            if unsure && !withheld {
                 return Err(Reason::PageUnported);
             }
-            if hit {
-                return Ok((!withheld).then_some(line));
+            if withheld {
+                return Ok(None);
             }
+            let Some((words, unit)) = held else { return Ok(Some((Cow::Borrowed(line), String::new()))) };
+            let of = if linked.is_empty() { String::new() } else { format!("\u{2192}{}", linked.join(",")) };
+            let mark = if unit.is_empty() && of.is_empty() { of } else { format!("[{unit}{of}] ") };
+            return Ok(self.shows(&words)?.then_some((Cow::Owned(words), mark)));
         }
         Ok(None)
     }

@@ -145,6 +145,127 @@ def test_a_line_that_also_links_a_withheld_page_is_never_quoted(vault: Path, mon
     assert "restricted" not in str(task)
 
 
+def _unit(relation: str, target: str, words: str) -> str:
+    """A unit that holds its link in a row and its detail in its own text, as the writing guide asks."""
+    return f"## Finding\n- relations: {relation}: [[{target.removesuffix('.md')}]]\n\n{words}\n"
+
+
+@pytest.mark.parametrize(("relation", "words"), [
+    ("relates_to", "Second cousin on the mother's side."),
+    ("supports", "Framework contract for timber, renewed each spring."),
+])
+def test_a_link_that_a_unit_holds_is_explained_by_the_units_own_text(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, relation: str, words: str,
+) -> None:
+    """The row only names the link; the exact detail stands in the unit's text, whatever the relation. What another unit
+    says of the same page follows."""
+    target = _linked(vault, "site-notes")
+    other = _unit(relation, target, "Said of another thing.").replace("## Finding", "## Risk")
+    lead = _page(vault, "alignment-visit", body=f"{LEAD_BODY}\n{_unit(relation, target, words)}\n{other}")
+    _warm_resolver(monkeypatch)
+    links = _lead(_discover(vault, monkeypatch), lead)["links"]
+    assert [link["why"] for link in links if link["target_ref"] == target] == [
+        f"{relation} (outbound): {words} / Said of another thing."
+    ]
+
+
+#: Two statements of one page that two statements of another page refine.
+PRESS = """---
+type: insight
+status: active
+---
+
+# Kestrel printing press
+
+## Claim
+- id: m12
+
+The studio's small proofing machine is on the oak bench.
+
+## Claim
+- id: m47
+
+Its pressure controls are set for cloth.
+"""
+BENCH = "The oak bench is at the back, just beside the east window."
+INK = "The old advice to use grey assumed smooth stock. The blue pad kept the impression even on linen."
+
+
+def _press_links(vault: Path, monkeypatch: pytest.MonkeyPatch, *claims: tuple[str, str, str]) -> list[dict]:
+    """The links of the press page when a logbook holds these claims: an id, the statement that it refines, and its words."""
+    _write(vault, f"{INSIGHTS}/A17.md", PRESS)
+    body = "\n".join(
+        f"## Claim\n- id: {own}\n- relations: refines: [[Notes/Insights/A17#{of}]]\n\n{words}\n" for own, of, words in claims
+    )
+    _write(vault, f"{INSIGHTS}/Logbook.md", f"---\ntype: insight\nstatus: active\n---\n\n# Logbook\n\n{body}")
+    _write(vault, f"{INSIGHTS}/Lights.md", "---\ntype: insight\nstatus: active\n---\n\n# Studio lights\n\nThe lamps warm up slowly.\n")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+    _warm_resolver(monkeypatch)
+    packet = _activate(vault, turn="Kestrel printing press settings for rough textiles?", max_chars=8000)
+    return _lead(packet["task_context"], f"{INSIGHTS}/A17.md")["links"]
+
+
+@pytest.mark.parametrize("claims", [
+    (("p73", "m12", BENCH), ("p06", "m47", INK)), (("p06", "m47", INK), ("p73", "m12", BENCH)),
+], ids=["as-written", "reversed"])
+def test_two_statements_that_link_one_page_both_keep_their_reason(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, claims: tuple[tuple[str, str, str], ...],
+) -> None:
+    """One link to the logbook says which of its statements refines which, in no more room than one reason may take."""
+    [link] = _press_links(vault, monkeypatch, *claims)
+    assert link["relation"] == "refines" and link["direction"] == "inbound", link
+    assert "[p73\u2192m12] The oak bench" in link["why"] and "[p06\u2192m47] The old advice" in link["why"], link
+    assert link["why"].count("refines") == 1 and len(link["why"]) <= working_set.CONNECTION_WHY_MAX_CHARS, link
+
+
+def test_the_reason_follows_the_statement_that_each_row_names(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    [link] = _press_links(vault, monkeypatch, ("p73", "m47", BENCH), ("p06", "m12", INK))
+    assert "[p73\u2192m47] The oak bench" in link["why"] and "[p06\u2192m12] The old advice" in link["why"], link
+
+
+def test_a_page_that_carries_an_origin_still_quotes_its_unit(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The carrier is no prose, so the rows of the page stand on other lines than the ones the graph counted."""
+    carrier = "<!-- exomem-origin withheld-input-reference\nsecond line -->\n\n"
+    target = _linked(vault, "site-notes")
+    lead = _page(vault, "alignment-visit", body=f"{carrier}{LEAD_BODY}\n{_unit('supports', target, 'Agreed on site.')}")
+    _warm_resolver(monkeypatch)
+    [link] = _lead(_discover(vault, monkeypatch), lead)["links"]
+    assert link["why"] == "supports (outbound): Agreed on site."
+
+
+def test_one_statement_keeps_the_whole_reason_and_needs_no_mark(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    [link] = _press_links(vault, monkeypatch, ("p73", "m12", BENCH))
+    assert link["why"] == f"refines (inbound): {BENCH}"
+
+
+def test_a_unit_without_text_leaves_the_link_to_the_targets_lede(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A unit without text holds no typed link, so the plain link says what the target's first paragraph says."""
+    target = _linked(vault, "site-notes")
+    lead = _page(vault, "alignment-visit", body=f"{LEAD_BODY}\n{_unit('relates_to', target, '')}")
+    _warm_resolver(monkeypatch)
+    links = _lead(_discover(vault, monkeypatch), lead)["links"]
+    assert [link["why"] for link in links] == [f"links_to (outbound): {UNRELATED.strip()}"]
+
+
+def test_a_units_text_that_links_a_withheld_page_is_never_quoted(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    hidden, shown = _linked(vault, "restricted-reference"), _linked(vault, "visible-reference")
+    words = f"Agreed in [[{hidden.removesuffix('.md')}]]."
+    lead = _page(vault, "alignment-visit", body=f"{LEAD_BODY}\n{_unit('relates_to', shown, words)}")
+    real = egress.release_walk_filter
+
+    def refuse_hidden(*args, **kwargs):
+        inner = real(*args, **kwargs)
+        return lambda path: path != hidden and (inner is None or inner(path))
+
+    monkeypatch.setattr(egress, "release_walk_filter", refuse_hidden)
+    task = _discover(vault, monkeypatch)
+    assert [link["why"] for link in _lead(task, lead)["links"]] == [f"relates_to (outbound): {UNRELATED.strip()}"]
+    assert "restricted" not in str(task)
+
+
 def test_a_lede_reason_shows_link_names_and_never_a_withheld_one(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A bare relation bullet takes the target's lede; its links read as names, and a withheld one drops the lede."""
     _warm_resolver(monkeypatch)
@@ -466,17 +587,17 @@ def test_a_leads_own_method_is_never_cut_while_its_link_is_served(vault: Path, m
             assert not (lead.get("links") and not task["methods"]["items"]), max_chars
 
 
-def test_the_default_recall_budget_is_six_thousand_with_a_half_turn_slice(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A default request reports a 6,000-char limit; with map and task context populated the slice holds back half."""
+def test_the_default_recall_budget_is_twenty_thousand_with_a_half_turn_slice(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A default request reports a 20,000-char limit; with map and task context populated the slice holds back half."""
     _page(vault, "alignment-visit", body=LEAD_BODY)
     monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "on")
     _built(vault).close()
     lexstore.ensure_fresh(vault)
     packet = _activate(vault, turn=TURN)
-    assert packet["budget"]["limit_chars"] == 6000
+    assert packet["budget"]["limit_chars"] == 20_000
     assert packet["map"]["items"] and packet["task_context"]["candidates"]
-    assert context_views._slice_reserve(6000) == int(6000 * context_views.TURN_SLICE_SHARE) == 3000
+    assert context_views._slice_reserve(20_000) == int(20_000 * context_views.TURN_SLICE_SHARE) == 10_000
 
 
 def test_an_inbound_reason_withholds_the_authoring_pages_origin_carrier(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:

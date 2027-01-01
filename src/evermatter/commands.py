@@ -90,6 +90,7 @@ from . import (
     note_types,
     operation_entries,
     query_log,
+    recall_reasons,
     request_side,
     retrieval_models,
     semantic_census,
@@ -10248,6 +10249,12 @@ def _op_activate_context_body(
                     intent_resolution.invalidate()
                 return _abstain(activation_result_module.WITHHELD, carry_thread=False)
             packet = guarded
+            with find_types.timing_span(timings, "working_set.reasons"):
+                # On the released packet, so that no reason names a page that the guard took out.
+                recall_reasons.attach(
+                    vault_root, packet, turn=turn, focus=task_conversation.focus, anchors=anchor_rows,
+                    whole=not egress_module.caller_restricted(vault_root, purpose=purpose),
+                )
         except Exception:  # noqa: BLE001 - an unreadable map never grants disclosure
             if intent_resolution is not None:
                 intent_resolution.invalidate()

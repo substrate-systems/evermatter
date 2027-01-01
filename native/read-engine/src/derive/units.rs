@@ -344,6 +344,33 @@ pub fn body_of(section: &str) -> &str {
     lines.get(lines.len() - body.len()).map_or("", |line| &section[line.byte..])
 }
 
+/// Where the line with this number starts.
+pub fn line_start(text: &str, number: usize) -> Option<usize> {
+    lines(text).get(number.checked_sub(1)?).map(|line| line.byte)
+}
+
+/// `working_set._unit_words`: the first paragraph of the unit whose `relations:` row stands at byte `at`, and the unit's
+/// id, or nothing when no such row stands there.
+pub fn words_beside_a_link(text: &str, at: usize) -> Result<Option<(String, String)>, Halt> {
+    let from = text[..at].rfind('\n').map_or(0, |end| end + 1);
+    let row = text[from..].split('\n').next().unwrap_or_default();
+    if !metadata_row(row).is_some_and(|(key, _)| block_label(key) == "relations") {
+        return Ok(None);
+    }
+    let lines = lines(text);
+    let Some(number) = lines.iter().position(|line| line.byte == from).map(|at| at + 1) else { return Ok(None) };
+    let holds = |heading: &Heading| heading.relations.iter().any(|entry| entry.line == number);
+    let Some(unit) = headings(text, &lines)?.into_iter().find(holds) else { return Ok(None) };
+    let mut words: Vec<&str> = Vec::new();
+    for line in self::lines(&unit.body) {
+        if strip(line.body).is_empty() || heading_line(line.body).is_some() {
+            break;
+        }
+        words.extend(line.body.split(is_space).filter(|word| !word.is_empty()));
+    }
+    Ok(Some((words.join(" "), unit.metadata.get("id").unwrap_or_default().to_owned())))
+}
+
 /// `_split_metadata`: the metadata rows at the head of a section, its `relations` values, and the rest.
 fn split_metadata<'a>(lines: &[Line<'a>], first: usize) -> (Metadata, Vec<(String, usize)>, Vec<&'a str>) {
     let mut metadata = Metadata::default();
