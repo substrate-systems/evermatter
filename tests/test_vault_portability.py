@@ -53,6 +53,9 @@ def _seed_vault(root: Path, sentinel: str) -> None:
     )
     _write(root / "Knowledge Base/Evidence/Case/receipt.pdf", b"%PDF portable receipt")
     _write(root / "Knowledge Base/Evidence/Case/photo.png", b"\x89PNG portable image")
+    # Ordinary names that runtime state also uses.
+    _write(root / "Knowledge Base/Entities/Models/Ship.md", "# Ship\n")
+    _write(root / "Knowledge Base/Evidence/Case/talk.key", b"presentation")
     _write(root / "Knowledge Base/_Schema/project-keys.yaml", "projects: [personal]\n")
     _write(
         root / "Knowledge Base/.review-state.json",
@@ -172,6 +175,19 @@ def _raw_zip(
         ("Knowledge Base/Notes/Patterns/service-credential-design.md", "canonical"),
         ("mutation.lock", "disposable-runtime"),
         ("Knowledge Base/Notes/a.md.tmp", "disposable-runtime"),
+        ("Knowledge Base/Entities/Models/Ship.md", "canonical"),
+        ("Knowledge Base/Notes/secrets/Bread.md", "canonical"),
+        ("Knowledge Base/Evidence/credentials/passport.pdf", "canonical"),
+        ("Knowledge Base/Evidence/work/talk.key", "canonical"),
+        ("Knowledge Base/Evidence/work/models/printer.pdf", "canonical"),
+        ("Knowledge Base/Evidence/work/plan.bak", "canonical"),
+        ("Knowledge Base/Evidence/work/master-key.txt", "canonical"),
+        ("Models/Ship.md", "canonical"),
+        ("logs/Trip.md", "canonical"),
+        ("models/encoder.bin", "disposable-runtime"),
+        ("secrets/token.txt", "disposable-runtime"),
+        ("Knowledge Base/.models/readme.md", "disposable-runtime"),
+        ("Knowledge Base/Evidence/.secrets/token.md", "disposable-runtime"),
     ],
 )
 def test_versioned_artifact_classification_registry(path: str, expected: str) -> None:
@@ -306,6 +322,7 @@ def test_repeat_export_is_deterministic_complete_and_excludes_runtime_state(
     assert "Knowledge Base/log.md" in paths
     assert "Knowledge Base/.review-state.json" in paths
     assert "Knowledge Base/Evidence/Case/receipt.pdf" in paths
+    assert {"Knowledge Base/Entities/Models/Ship.md", "Knowledge Base/Evidence/Case/talk.key"} <= set(paths)
     assert not any("sqlite" in path for path in paths)
     assert not any(path.startswith("logs/") for path in paths)
     assert ".env" not in paths
