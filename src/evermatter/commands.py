@@ -22128,9 +22128,10 @@ def _validate_rendered_arguments(name: str, action: object, arguments: Mapping[s
         return
     # The closest candidate (fewest misfits, then table order) is the one the caller likely meant.
     unexpected, missing, entry = min(misfits, key=lambda item: len(item[0]) + len(item[1]))
-    _refuse_rendered_arguments(
-        name, argument_misfit_text(str(action), unexpected, missing, entry.fields, entry.required)
-    )
+    # Said in the names that the door takes: it refuses a leaf field that has an alias there.
+    wire = {leaf: alias for spec in operations.renderings if spec.name == entry.rendering for alias, leaf in spec.field_aliases}
+    missing, allowed, required = ({wire.get(field, field) for field in names} for names in (missing, entry.fields, entry.required))
+    _refuse_rendered_arguments(name, argument_misfit_text(str(action), unexpected, missing, allowed, required))
 
 
 def validate_operation_entries(commands: Iterable[Command] | None = None) -> None:

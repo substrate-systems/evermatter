@@ -101,6 +101,23 @@ def test_the_instructions_name_the_arguments_that_the_door_takes(connector) -> N
     _run(connector, scene)
 
 
+@pytest.mark.parametrize("name", ["date", "day", "from"])
+def test_one_day_is_taken_under_each_name_an_agent_tries(connector, name: str) -> None:
+    async def scene(client: Client) -> None:
+        said = await _tool(client, "inspect_memory", {"operation": "saves.on_day", "arguments": {name: "2026-01-01"}})
+        assert said["outcome"] == "No saves are recorded for that day.", said
+
+    _run(connector, scene)
+
+
+def test_a_wrong_name_is_answered_with_the_names_the_door_takes(connector) -> None:
+    async def scene(client: Client) -> None:
+        said = await _tool(client, "inspect_memory", {"operation": "saves.on_day", "arguments": {"when": "2026-01-01"}})
+        assert "allowed: continuation, from, to" in json.dumps(said), said
+
+    _run(connector, scene)
+
+
 @pytest.mark.parametrize("owner", [False, True])
 def test_a_login_with_limits_is_sent_to_its_own_saves(connector, monkeypatch: pytest.MonkeyPatch, owner: bool) -> None:
     from evermatter.governance import connector_boundary
