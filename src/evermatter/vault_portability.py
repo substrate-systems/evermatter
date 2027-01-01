@@ -1952,6 +1952,9 @@ def _archive_layout(record: bytes | None) -> Iterator[None]:
 
     A restore script has bound none, and the same name means the program's state in one layout and the owner's file
     in the other. The record alone decides: an archive without a readable one is read as `nested`, as before.
+
+    The layout changes for the whole process while this runs, also where access rules are looked up. Only a process
+    that serves nobody may call it.
     """
     from . import kbdir, layout
 

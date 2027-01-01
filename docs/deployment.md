@@ -2938,6 +2938,13 @@ The same holds for a file called `lock`, `mutation.guard`, `oauth-token`,
 last five also with `.json`, `.yaml`, `.yml` or `.txt` after the name.
 Before you export for such a release, rename or move such folders and files.
 
+Two more exports do not fit such a release. A vault whose pages lie directly in
+its folder, and that also holds a copied folder called `Knowledge Base`, is
+read by every release up to 0.267.0 as if only that folder were the vault. And
+an export that such a release wrote of a vault of this kind with review
+decisions in it is refused with `DISALLOWED_ARTIFACT`: export that vault again
+with a newer release.
+
 The export does these things:
 
 - It checks each original against its page's digest and size, and each page

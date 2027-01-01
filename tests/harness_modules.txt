@@ -210,6 +210,7 @@ tests/test_retrieve_nudge_working_set.py
 tests/test_served_write_load.py
 tests/test_service_installers.py
 tests/test_stage_attribution.py
+tests/test_text_readers_in_one_pass.py
 tests/test_transactional_writes.py
 tests/test_unattended_install.py
 tests/test_unattended_recovery.py
