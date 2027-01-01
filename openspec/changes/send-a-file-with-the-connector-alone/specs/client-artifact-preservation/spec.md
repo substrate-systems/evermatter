@@ -19,6 +19,16 @@
 - **WHEN** a send saved its file, its answer was lost, and the client sends the ticket again
 - **THEN** the answer's `outcome` says that the file may have been saved, and the topic sends the client to that sentence and to the status read
 
+### Requirement: The two steps of an upload address different apps
+
+Where a send step names the topic, the step right after it, which names a way on without the skill, SHALL address only an app that can send the file neither with the skill nor with a request of its own.
+
+#### Scenario: An app with a shell and no skill
+
+- **WHEN** such an app reads the reply of an upload for one file in one request
+- **THEN** the send step leads it to the description of the request
+- **AND** the step after it does not say that this app cannot send the file
+
 ### Requirement: The description sends the person's words to the outcome
 
 The description SHALL name `outcome` as the sentence for the person, for a saved and for a refused file. It SHALL say that no answer, a server error without `outcome` and an answer that is not JSON leave the result unknown until the status read, as does the refusal of a used ticket. For an upload that saves on arrival and has no status, it SHALL call the result unknown and never not saved. It SHALL say that the code `TOO_LARGE` also answers a form without its boundary.
