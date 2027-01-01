@@ -137,7 +137,7 @@ def authored_page(page: str, source: bytes) -> tuple[bytes, bytes]:
 
 def require_accounted(
     blocks: dict[str, bytes], edges: Iterable[BoundRelationship], is_page: Callable[[str], bool],
-) -> list[str]:
+) -> dict[str, str]:
     """Refuse a move that would drop a relationship that a block counts, and name the blocks that are out of date.
 
     ``blocks`` holds the lines of each stripped block by page, and ``edges`` every relationship that the
@@ -146,10 +146,11 @@ def require_accounted(
     renamed, so a row can name an other end that the page no longer has. That loses nothing, and neither does
     the block of a copy that lies beside its page (``_is_copy``). A page that a person renamed or deleted took
     its block along, and the store holds its relationships at the old path: there no page is left, its
-    relationships cover each count, and they have an other end that the block names. All these are returned.
+    relationships cover each count, and they have an other end that the block names. Each old path covers
+    at most one block. Return each out-of-date page with the path that accounts for its block.
     """
     if not blocks:
-        return []
+        return {}
     named = {row for rendered in blocks.values() for row in rendered.splitlines() if _locator(row) is not None}
     samples: dict[str, set[bytes]] = {}
     recovered: dict[str, Counter[bytes]] = {}
@@ -164,33 +165,70 @@ def require_accounted(
             sample = _sample_line(anchor, kind, incoming, path, fragment).encode()
             if sample in named:
                 samples.setdefault(page, set()).add(sample)
-    missing, stale = [], []
+    stale: dict[str, str] = {}
+    candidates: dict[str, list[str]] = {}
     for page, rendered in sorted(blocks.items()):
         rows = set(rendered.splitlines()) - {_HEADING.encode(), _MORE_GROUPS.encode()}
         ends, counts = rows & named, rows - named
         if _covers(recovered.get(page, Counter()), counts):
             if ends - samples.get(page, set()):
-                stale.append(page)
-        elif any(_covers(held, counts) and (
-                _is_copy(page, other) if is_page(other) else not ends.isdisjoint(samples.get(other, ())))
-                 for other, held in recovered.items()):
-            stale.append(page)
+                stale[page] = page
+            continue
+        old_paths = []
+        for other, held in recovered.items():
+            if not _covers(held, counts):
+                continue
+            if is_page(other):
+                if _is_copy(page, other, ends, samples.get(other, ())):
+                    stale[page] = other
+                    break
+            elif not ends.isdisjoint(samples.get(other, ())):
+                old_paths.append(other)
         else:
-            missing.append(page)
+            candidates[page] = sorted(old_paths)
+
+    claimed: dict[str, str] = {}
+    missing = [page for page in candidates if not _claim_old_path(page, candidates, claimed, stale)]
     if missing:
         more = f" and {len(missing) - 1} more page(s)" if len(missing) > 1 else ""
         raise OpError(
             "VAULT_STORE_RELATIONS_MISSING",
-            f"the relationships that the relations block of {json.dumps(missing[0])}{more} counts are not in this "
-            "vault's relations files for the same page, so a move would lose them; no page was moved and the vault "
-            "stays in files",
+            f"the relations block of {json.dumps(missing[0])}{more} cannot be accounted for from this vault's "
+            "relations files. Each old path where the page is gone can account for only one block. "
+            "No page was moved and the vault stays in files",
             "Bring back the relations files that belong to it from the copy or backup that the page came from: "
-            f"{json.dumps(path_for(missing[0]))} and the one beside each page that the block names. If you do "
-            f"not need these relationships, remove the block instead, from its {BLOCK_MARKER.decode()} line to its "
-            f"{_CLOSE.decode()} line. A copy of another page loses nothing by that. Then run the move again.",
+            f"{json.dumps(path_for(missing[0]))} and the one beside each page that the block names. If this "
+            "is an extra copy of a renamed page, keep one block for the old path and remove the extra block. "
+            f"If you do not need the relationships, you can also remove the block, from its "
+            f"{BLOCK_MARKER.decode()} line to its {_CLOSE.decode()} line. Then run the move again.",
             details={"pages": missing[:20], "count": len(missing)},
         )
-    return stale
+    return dict(sorted(stale.items()))
+
+
+def _claim_old_path(
+    page: str, candidates: dict[str, list[str]], claimed: dict[str, str], stale: dict[str, str],
+) -> bool:
+    """Find a free old path, reassigning earlier matches if they have another candidate."""
+    waiting = [page]
+    via: dict[str, str] = {}
+    for claimant in waiting:
+        for old in candidates[claimant]:
+            if old in via:
+                continue
+            via[old] = claimant
+            if old in claimed:
+                waiting.append(claimed[old])
+                continue
+            available: str | None = old
+            while available is not None:
+                claimant = via[available]
+                claimed[available] = claimant
+                previous = stale.get(claimant)
+                stale[claimant] = available
+                available = previous
+            return True
+    return False
 
 
 def _covers(held: Counter[bytes], rows: Iterable[bytes]) -> bool:
@@ -202,11 +240,13 @@ def _covers(held: Counter[bytes], rows: Iterable[bytes]) -> bool:
     return True
 
 
-def _is_copy(path: str, other: str) -> bool:
-    """Whether ``path`` lies beside ``other`` and its name extends that page's name, as the name of a copy does.
+def _is_copy(path: str, other: str, ends: set[bytes], samples: Iterable[bytes]) -> bool:
+    """Whether the names and any locator rows support treating this block as a copy's.
 
     A letter or a digit right after the shared part makes another word or number: Alphabet is no copy of Alpha.
     """
+    if ends and ends.isdisjoint(samples):
+        return False
     copy, page = (PurePosixPath(vault_name_key(name)) for name in (path, other))
     extension = copy.stem.removeprefix(page.stem)
     return copy.parent == page.parent and extension not in ("", copy.stem) and not extension[0].isalnum()

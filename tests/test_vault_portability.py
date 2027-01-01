@@ -56,6 +56,7 @@ def _seed_vault(root: Path, sentinel: str) -> None:
     # Ordinary names that runtime state also uses.
     _write(root / "Knowledge Base/Entities/Models/Ship.md", "# Ship\n")
     _write(root / "Knowledge Base/Evidence/Case/talk.key", b"presentation")
+    _write(root / "Knowledge Base/Evidence/Case/yarn.lock", b"packages")
     _write(root / "Knowledge Base/_Schema/project-keys.yaml", "projects: [personal]\n")
     _write(
         root / "Knowledge Base/.review-state.json",
@@ -72,7 +73,8 @@ def _seed_vault(root: Path, sentinel: str) -> None:
     _write(root / "logs/queries.jsonl", '{"query":"private question"}\n')
     _write(root / ".env", "CELL_SECRET=do-not-export\n")
     _write(root / "mutation.lock", "123\n")
-    _write(root / "Knowledge Base/Notes/Insights/interrupted.tmp", "partial\n")
+    # An interrupted write, under the name that `durable_write` gives it.
+    _write(root / "Knowledge Base/Notes/Insights/.portable.md.0f3c.tmp", "partial\n")
 
 
 @pytest.mark.parametrize("source", ["Items.md", "Items.md/nested"])
@@ -174,7 +176,15 @@ def _raw_zip(
         ("Knowledge Base/Notes/Research/master-key-rotation.md", "canonical"),
         ("Knowledge Base/Notes/Patterns/service-credential-design.md", "canonical"),
         ("mutation.lock", "disposable-runtime"),
-        ("Knowledge Base/Notes/a.md.tmp", "disposable-runtime"),
+        ("Knowledge Base/Notes/.a.md.0123.tmp", "disposable-runtime"),
+        ("Knowledge Base/Evidence/work/yarn.lock", "canonical"),
+        ("Knowledge Base/Evidence/work/plan.tmp", "canonical"),
+        ("Knowledge Base/Evidence/work/hull.docx~", "canonical"),
+        ("Evidence/garden/files/orchard-talk.key", "canonical"),
+        ("Evidence/boats/models/hull.pdf", "canonical"),
+        ("Evidence/credentials/passport.pdf", "canonical"),
+        ("Evidence/boats/files/kitchen.lock", "canonical"),
+        ("credentials/token.json", "disposable-runtime"),
         ("Knowledge Base/Entities/Models/Ship.md", "canonical"),
         ("Knowledge Base/Notes/secrets/Bread.md", "canonical"),
         ("Knowledge Base/Evidence/credentials/passport.pdf", "canonical"),
@@ -322,11 +332,13 @@ def test_repeat_export_is_deterministic_complete_and_excludes_runtime_state(
     assert "Knowledge Base/log.md" in paths
     assert "Knowledge Base/.review-state.json" in paths
     assert "Knowledge Base/Evidence/Case/receipt.pdf" in paths
-    assert {"Knowledge Base/Entities/Models/Ship.md", "Knowledge Base/Evidence/Case/talk.key"} <= set(paths)
+    assert {"Knowledge Base/Entities/Models/Ship.md", "Knowledge Base/Evidence/Case/talk.key",
+            "Knowledge Base/Evidence/Case/yarn.lock"} <= set(paths)
     assert not any("sqlite" in path for path in paths)
     assert not any(path.startswith("logs/") for path in paths)
     assert ".env" not in paths
-    assert not any(path.endswith((".lock", ".tmp")) for path in paths)
+    assert "mutation.lock" not in paths
+    assert not any(path.endswith(".tmp") for path in paths)
     review = next(record for record in records if record["path"].endswith(".review-state.json"))
     assert review["classification"] == "portable-derived"
 

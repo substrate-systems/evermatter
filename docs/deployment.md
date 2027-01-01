@@ -1326,7 +1326,9 @@ Start the service once to build the indexes, then stop it and set
 2. Take a backup, because this command takes none: `evermatter backup run`
    (`docs/personal-vault-backup.md`), or a copy of the vault and its state root.
 3. Run `evermatter store-mode migrate --apply --why 'Enable store mode'` to move the vault.
-   It creates the collection store first when the vault has none.
+   When the vault has no collection store, this creates one and moves each collection it can before moving the pages.
+   If a collection store already exists, `evermatter collections migrate --apply` moves the remaining eligible
+   file collections before you move the pages.
 4. Run `evermatter store-mode status` and check for `mode=store`.
 5. Start the service on the same state root so it serves the stored pages.
 
