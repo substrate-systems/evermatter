@@ -137,7 +137,8 @@ def named(members: Iterable[Member], *, others: Iterable[str], allowed: Callable
             taken.add(binary.path)
             filings[digest].names[binary.path] = None
     result: dict[str, tuple[str, ...]] = {}
-    for digest, filed in filings.items():
+    # Fewest copies first: a logo in every mail must not take the room that the plan keeps for a second large recording.
+    for digest, filed in sorted(filings.items(), key=lambda item: (len(item[1].names) + item[1].unnamed, item[0])):
         stored = pooled[digest]
         paths = (*filed.names, *((stored.path,) if filed.unnamed else ()))
         extra = len(paths) - 1

@@ -26,7 +26,7 @@ Only an object whose bytes match its checksum gets a name. Damaged bytes stay at
 
 ### Limits
 
-A second name holds the bytes a second time. The Cloud gives the pack the planned size of the pause as its limit. So the pause adds the size of each shared object once more, up to the limit of an export. This raises the limit, the part size and the deadline, and writes nothing. The pack counts what each name costs in the archive: the bytes of a second copy, and the manifest record and ZIP headers of each member, which grow with the path. The same function plans the size in the pause. An object whose names would pass the limit on files or bytes keeps its storage path, so names never make an export fail.
+A second name holds the bytes a second time. The Cloud gives the pack the planned size of the pause as its limit. So the pause adds the size of each shared object once more, up to the limit of an export. This raises the limit, the part size and the deadline, and writes nothing. The pack counts what each name costs in the archive: the bytes of a second copy, and the manifest record and ZIP headers of each member, which grow with the path. The same function plans the size in the pause. The originals with the fewest copies get their names first, so that one in very many pages does not take the room of the others. An object whose names would pass the limit on files or bytes keeps its storage path, so names never make an export fail.
 
 ### Restore
 
