@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from evermatter import embeddings, runtime_resources
+from evermatter import embeddings, index_sync, runtime_resources
 from evermatter import find as find_mod
 from evermatter import semantic_segments as ss
 
@@ -446,6 +446,20 @@ def test_an_index_run_cuts_a_recording_once_and_then_only_when_its_page_changes(
     assert run()["files_to_embed"] == 0 and cuts == []
     os.utime(page, (page.stat().st_atime, page.stat().st_mtime + 60))
     assert run()["files_to_embed"] == 1 and len(cuts) == 1
+
+
+def test_an_edit_or_a_move_of_a_recording_does_not_wait_for_its_topic_cut(vault, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Defect: the call that moved or edited a long recording ran its whole topic cut before it answered."""
+    page, cuts = _stored_recording(vault, monkeypatch)
+    rel = page.relative_to(vault).as_posix()
+    index = embeddings.get_embedding_index(vault)
+
+    report = index_sync.upsert_after_write(vault, [page])
+
+    assert cuts == [] and not index.stored_chunks_for(rel)[0]
+    assert [part.outcome for part in report.components if part.component == "embeddings"] == ["deferred"]
+    index_sync.drain_deferred_work(vault)
+    assert len(cuts) == 1 and index.stored_chunks_for(rel)[0]
 
 
 def test_seam_declines_a_timed_video_rather_than_encode_when_asked(vault, monkeypatch) -> None:

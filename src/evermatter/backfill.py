@@ -663,7 +663,7 @@ def backfill_media(
                     ):
                         # Fold the fresh visual/OCR boundary events into the parent's
                         # semantic segments (mirrors the worker's trailing re-embed).
-                        index_sync.upsert_after_write(vault_root, [sidecar])
+                        index_sync.upsert_after_write(vault_root, [sidecar], defer_semantic=False)
                 elif media_type == "video":
                     with media_store.logical_view(vault_root, f) as view:
                         vectors = embeddings.embed_video_frames(view)

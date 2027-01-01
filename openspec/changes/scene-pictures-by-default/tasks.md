@@ -9,6 +9,7 @@
 - [x] 1.6 Run no model in an index run, a background build or a freshness check for a recording whose stored parts are current.
 - [x] 1.7 Switch nothing on by default while the config file cannot be read.
 - [x] 1.8 Keep both parts off in a hosted cell, and read no video again at each start because text recognition is missing.
+- [x] 1.9 Queue the topic cut of a recording that is edited, moved or recovered, and let the store alone cut a video after the text of its pictures.
 
 ## 2. Release
 

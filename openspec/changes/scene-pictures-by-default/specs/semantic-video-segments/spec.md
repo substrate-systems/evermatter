@@ -17,12 +17,17 @@ Semantic segments SHALL be on for a personal server unless `EVERMATTER_SEMANTIC_
 #### Scenario: A recording without times
 
 - **WHEN** a recording was transcribed without times
-- **THEN** its stored parts stay as they are, also after an edit of its page, until it is transcribed again
+- **THEN** it is cut by paragraph, also after an edit of its page, until it is transcribed again
 
 #### Scenario: A pass that embeds nothing
 
 - **WHEN** an index run, a background build or a freshness check meets a recording whose stored parts are current
 - **THEN** it runs no model for that recording
+
+#### Scenario: A change of a recording's page does not wait
+
+- **WHEN** a call edits, moves or recovers the page of a timed recording
+- **THEN** the call answers without the topic cut, and a background pass makes it
 
 #### Scenario: The config file cannot be read
 

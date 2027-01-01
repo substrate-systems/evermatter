@@ -459,6 +459,26 @@ def test_process_reembed_calls_upsert(vault, monkeypatch: pytest.MonkeyPatch) ->
     assert called["paths"] == [sidecar]
 
 
+def test_a_reembed_in_store_mode_leaves_the_cut_to_the_store(vault, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Defect: the worker cut the recording, and the store then withheld those rows and cut it once more."""
+    from evermatter.vault_store import vectors
+
+    owed = []
+    monkeypatch.setattr(vectors, "in_store_mode", lambda _root: True)
+    monkeypatch.setattr(vectors, "owe", lambda _root, paths: owed.extend(paths))
+    monkeypatch.setattr(media_worker.index_sync, "refresh_embeddings", lambda *_: pytest.fail("the worker cut it"))
+    sidecar = vault / "Knowledge Base/Evidence/T/clips/demo.mp4.md"
+    sidecar.parent.mkdir(parents=True, exist_ok=True)
+    sidecar.write_text("---\nmedia_type: video\n---\n", encoding="utf-8")
+
+    media_worker.MediaWorker(vault, execution_mode="inline")._process(media_worker._Job(
+        binary_path=sidecar.with_suffix(""), sidecar_path=sidecar,
+        media_type="video", do_ocr=False, do_clip=False, do_reembed=True,
+    ))
+
+    assert owed == ["Knowledge Base/Evidence/T/clips/demo.mp4.md"]
+
+
 @pytest.mark.parametrize("written", [str, yaml_text], ids=["bare", "quoted"])
 @pytest.mark.parametrize("name", ["demo.mp4", "Interview #3.mp4"])
 def test_scan_pending_enqueues_deduped_parent_reembed(

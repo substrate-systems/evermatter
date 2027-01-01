@@ -1262,11 +1262,19 @@ class MediaWorker:
         so segment boundaries can use visual + OCR events. Soft-fails; the
         earlier embed (transcript+speaker signals only) remains valid.
         """
+        from . import semantic_drain
+        from .vault_store import vectors
+
         try:
             # A re-embed changes no canonical byte, so it takes no vault boundary: encoding
             # runs with none held, and the embedding store's own write transaction
             # re-checks the sidecar's signature, admission and policy identity.
             if not self._is_recall_admitted_media_sidecar(job.sidecar_path):
+                return
+            if vectors.in_store_mode(self._vault_root):
+                # Rows written here carry no stamp of the store, so its drain would cut the recording once more.
+                vectors.owe(self._vault_root, [job.sidecar_path.relative_to(self._vault_root).as_posix()])
+                semantic_drain.signal(self._vault_root)
                 return
             outcome = index_sync.refresh_embeddings(self._vault_root, [job.sidecar_path])
             log.info(
