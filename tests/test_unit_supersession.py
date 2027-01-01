@@ -509,6 +509,23 @@ def test_the_reply_names_the_line_that_was_replaced(tmp_path: Path) -> None:
     assert result["outcome"] == "It replaces “Juniper takes preorders in November.”, which stays readable."
 
 
+def test_a_line_named_by_a_part_of_it_is_quoted_whole(tmp_path: Path) -> None:
+    """The second statement goes too, so the reply shows it; a line named by its id is still shortened."""
+    first = "Juniper opens the small shop by the harbour at nine in the morning on every weekday of the season"
+    line = f"{first}, and the bakery next door lends it two folding tables."
+    page = _compact_entity_page(tmp_path)
+    page.write_text(
+        page.read_text(encoding="utf-8") + f"- [vendors] {line} ^claim-3\n- [vendors] Also, {line} ^claim-4\n",
+        encoding="utf-8",
+    )
+
+    (by_part,) = _corrections(tmp_path, (f"Also, {first}", "Juniper opens at ten."))
+    (by_id,) = _corrections(tmp_path, ("claim-3", "Juniper opens at ten on weekdays."))
+
+    assert f"“Also, {line}”" in by_part["outcome"]
+    assert "folding tables" not in by_id["outcome"] and "…”" in by_id["outcome"]
+
+
 @pytest.mark.parametrize("replaces", ["claim-9", "No such line here."])
 def test_a_refusal_names_no_field_that_the_caller_does_not_have(tmp_path: Path, replaces: str) -> None:
     _compact_entity_page(tmp_path)

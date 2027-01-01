@@ -31,11 +31,16 @@ The tool that replaces one claim SHALL be `add_observation`, and it SHALL carry 
 - **THEN** its text finds it
 
 ### Requirement: The reply names the replaced line
-The reply to a correction SHALL quote the line that stopped being current, shortened when it is long, and say that it stays readable.
+The reply to a correction SHALL quote the line that stopped being current, shortened when it is long, and say that it stays readable. When the caller named only a part of the line, the reply SHALL quote the line whole.
 
 #### Scenario: The wrong line was named
 - **WHEN** an agent replaces a line that the person did not mean
 - **THEN** the reply quotes that line
+
+#### Scenario: Only a part of a long line was named
+- **GIVEN** a stored line makes two statements
+- **WHEN** an agent replaces it by quoting the first statement alone
+- **THEN** the reply quotes both
 
 ### Requirement: A report on something that memory does not hold leaves older lines alone
 The texts on correcting a line SHALL say that `replaces` names only a line that says what the person is talking about. When no stored line does, the agent SHALL save the report in the person's words with no `replaces`, or ask what they mean.

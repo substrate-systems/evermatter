@@ -1034,7 +1034,7 @@ def observe_memory(
     if op == "supersede":
         by_view = egress.stored_values_by_view(vault_root)
         replaced = resolved.content if by_view is None else by_view([resolved.content])[0]
-        replaced_outcome = _replaced_outcome(replaced, preview=previewing)
+        replaced_outcome = _replaced_outcome(replaced, named=span, preview=previewing)
     relationship_plan = None
     replace_stored = proposal_mode == "update" and relations is not None
     old_unit = resolved.unit if op == "assess" else current_unit
@@ -3149,10 +3149,15 @@ def _dated_default_outcome(fields: tuple[str, ...], *, preview: bool) -> str:
 _QUOTED_LINE = 120
 
 
-def _replaced_outcome(text: str, *, preview: bool) -> str:
-    """The sentence that names the line a correction replaced, so that a wrong one is seen at once."""
+def _replaced_outcome(text: str, *, named: str | None, preview: bool) -> str:
+    """The sentence that names the line a correction replaced, so that a wrong one is seen at once.
+
+    `named` is the text that the caller gave for the line. When it is only a part, the line is quoted whole: the rest
+    stops being current too, and the caller may not know of it.
+    """
     line = " ".join(text.split())
-    quoted = line if len(line) <= _QUOTED_LINE else f"{line[:_QUOTED_LINE].rstrip()}…"
+    part = named is not None and len(" ".join(named.split())) < len(line)
+    quoted = line if part or len(line) <= _QUOTED_LINE else f"{line[:_QUOTED_LINE].rstrip()}…"
     return f"{'Committing this will replace' if preview else 'It replaces'} “{quoted}”, which stays readable."
 
 
