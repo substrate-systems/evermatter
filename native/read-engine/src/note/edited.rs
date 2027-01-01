@@ -1,12 +1,13 @@
 //! The body of a page after an edit. A caller reads each link by its page's title, and the stored link stays.
 
 use std::collections::HashMap;
+use std::iter;
 use std::ops::Range;
 
 use serde::Deserialize;
 
 use super::{back, require};
-use crate::derive::markdown::{blocks, Kind};
+use crate::derive::markdown::{blocks, Kind, Token};
 use crate::derive::text::masked_links;
 use crate::derive::unicode::{is_space, lower, strip};
 use crate::derive::work;
@@ -188,27 +189,27 @@ pub enum Position {
 pub struct Heading {
     pub line: usize,
     /// The line after its last one.
-    end: usize,
+    pub end: usize,
     pub level: usize,
     pub title: String,
 }
 
-/// `markdown_regions.block_headings`: the headings outside code, quotes and lists.
-pub fn outline(text: &str) -> Vec<Heading> {
-    let tokens = blocks(&text.chars().collect::<Vec<_>>(), false).tokens;
-    let heading = |pair: &[crate::derive::markdown::Token]| {
+/// The headings outside code, quotes and lists. Python's reader of them for an edit knows `tables`
+/// (`BlockStructure.headings`), and its reader of observations does not (`block_headings`).
+pub fn outline(text: &str, tables: bool) -> Vec<Heading> {
+    headings(&parsed(text, tables))
+}
+
+pub fn headings(tokens: &[Token]) -> Vec<Heading> {
+    let heading = |pair: &[Token]| {
         let (line, end) = pair[0].map.filter(|_| pair[0].kind == Kind::HeadingOpen && pair[0].level == 0)?;
         Some(Heading { line, end, level: pair[0].depth, title: pair[1].content.iter().collect() })
     };
     tokens.windows(2).filter_map(heading).collect()
 }
 
-/// `markdown_relations.iter_headings`: only the headings with `#` marks.
-fn headings(text: &str) -> Vec<Heading> {
-    let mut found = outline(text);
-    // A heading that a line below it marks takes at least two lines.
-    found.retain(|heading| heading.end == heading.line + 1);
-    found
+pub fn parsed(text: &str, tables: bool) -> Vec<Token> {
+    blocks(&text.chars().collect::<Vec<_>>(), tables).tokens
 }
 
 /// `markdown_relations.heading_key`.
@@ -218,8 +219,29 @@ fn key(title: &str) -> String {
     words.collect::<Vec<_>>().join("_")
 }
 
-/// `edit.apply_section_edit`: the body with `content` in the section below `heading`. A page without the section gets
-/// one when `is_made` holds.
+/// Whether `below` reads as the same blocks under `above` as it does alone (`edit._keeps_blocks`).
+fn keeps_blocks(above: &str, below: &str) -> bool {
+    let is_blank = |line: &&str| line.ends_with('\n') && line.trim_matches([' ', '\t', '\n']).is_empty();
+    let blank: usize = below.split_inclusive('\n').take_while(is_blank).map(str::len).sum();
+    let (above, below) = (format!("{above}{}", &below[..blank]), &below[blank..]);
+    let first = above.matches('\n').count();
+    // Two lists that meet become one, which changes no line of either. Python has no token for a link definition.
+    let read = |tokens: &[Token], first: usize| -> Vec<(Kind, usize, usize)> {
+        let tokens = tokens.iter().filter(|token| !matches!(token.kind, Kind::ListOpen | Kind::Definition));
+        let placed = tokens.filter_map(|token| Some((token.kind, token.level, token.map?.0.checked_sub(first)?)));
+        placed.collect()
+    };
+    let joined = parsed(&format!("{above}{below}"), true);
+    let goes_on = |token: &Token| {
+        !matches!(token.kind, Kind::ListOpen | Kind::ItemOpen | Kind::QuoteOpen | Kind::Definition)
+            && token.map.is_some_and(|(from, to)| from < first && first < to)
+    };
+    !joined.iter().any(goes_on) && read(&joined, first) == read(&parsed(below, true), 0)
+}
+
+/// `edit.place_in_section`: the body with `content` in the section below `heading`. A page without the section gets
+/// one when `is_made` holds. What Python refuses goes back to it: it names the headings that fit, or says that the new
+/// text would take in the text below it.
 pub fn sectioned(
     body: &str,
     heading: &str,
@@ -227,27 +249,56 @@ pub fn sectioned(
     is_made: bool,
     content: &str,
 ) -> Result<String, Refusal> {
-    require(!heading.contains(['\n', '\r']), ArgsUnported)?;
-    // Such a page goes back in any case, and the reader of the headings counts more lines in it than stand below.
-    require(!body.contains('\r'), PageUnported)?;
-    let title = headings(heading).into_iter().next().map_or_else(|| strip(heading).to_owned(), |found| found.title);
-    let found = headings(body);
-    let Some(at) = found.iter().position(|found| key(&found.title) == key(&title)) else {
+    require(!heading.contains(['\n', '\r']) && !content.contains('\r'), ArgsUnported)?;
+    require(!body.contains('\r'), PageUnported)?; // the page's own line ends are Python's to keep
+    let asked = outline(heading, true).into_iter().next();
+    let title = asked.as_ref().map_or_else(|| strip(heading), |asked| asked.title.as_str());
+    let headings = outline(body, true);
+    // The exact title comes first, then the level where the caller gave it too.
+    let mut found: Vec<&Heading> = headings.iter().filter(|held| held.title == title).collect();
+    if found.is_empty() {
+        found = headings.iter().filter(|held| key(&held.title) == key(title)).collect();
+    }
+    if asked.as_ref().is_some_and(|asked| found.iter().any(|held| held.level == asked.level)) {
+        found.retain(|held| asked.as_ref().is_some_and(|asked| held.level == asked.level));
+    }
+    let Some(target) = found.pop() else {
         require(is_made && !title.is_empty(), ArgsUnported)?;
         let above = body.trim_end_matches('\n');
         let gap = if above.is_empty() { "" } else { "\n\n" };
         return Ok(format!("{above}{gap}## {title}\n\n{content}\n"));
     };
-    let lines: Vec<&str> = body.split('\n').collect();
-    let from = found[at].line + 1;
-    let to = found[at + 1..].iter().find(|next| next.level <= found[at].level).map_or(lines.len(), |next| next.line);
-    let (above, section, below) = (&lines[..from], &lines[from..to], &lines[to..]);
-    let filled = section.iter().rposition(|line| !strip(line).is_empty()).map_or(0, |last| last + 1);
-    let content = [content];
-    let parts: [&[&str]; 4] = match position {
-        Position::Append => [above, &section[..filled], &content, below],
-        Position::Prepend => [above, &content, section, below],
-        Position::Replace => [above, &content, &[], below],
-    };
-    Ok(parts.concat().join("\n"))
+    require(found.is_empty(), ArgsUnported)?;
+
+    let starts: Vec<usize> = iter::once(0).chain(body.match_indices('\n').map(|(at, _)| at + 1)).collect();
+    let offset = |line: usize| starts.get(line).copied().unwrap_or(body.len());
+    let later = || headings.iter().filter(|held| held.line > target.line);
+    let mut end = later().find(|next| next.level <= target.level).map_or(starts.len(), |next| next.line);
+    while end > target.end && body[offset(end - 1)..offset(end)].trim_matches([' ', '\t', '\n']).is_empty() {
+        end -= 1;
+    }
+    let from = offset(if matches!(position, Position::Append) { end } else { target.end });
+    let to = if matches!(position, Position::Replace) { offset(end) } else { from };
+    let (before, after) = (&body[..from], &body[to..]);
+    let mut new = content.to_owned();
+    if new.is_empty() {
+        return Ok(format!("{before}{after}"));
+    }
+    if !before.is_empty() && !before.ends_with('\n') {
+        new.insert(0, '\n');
+    }
+    if (!after.is_empty() || body.ends_with('\n')) && !new.ends_with('\n') {
+        new.push('\n');
+    }
+    if !strip(after).is_empty() {
+        let above = &before[offset(target.line)..];
+        let next = later().find(|next| offset(next.line) >= to);
+        let below = &body[to..next.map_or(body.len(), |next| offset(next.end))];
+        if !keeps_blocks(&format!("{above}{new}"), below) {
+            // An empty line ends a paragraph or a list item that would take in the line below it.
+            new.push('\n');
+            require(keeps_blocks(&format!("{above}{new}"), below), ArgsUnported)?;
+        }
+    }
+    Ok(format!("{before}{new}{after}"))
 }
