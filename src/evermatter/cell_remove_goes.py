@@ -4,8 +4,8 @@ remove-item-from-cloud-cell, task 3).
 `settle` takes what `cell_remove_places.find` found and the ids that the owner answered with "it goes". It asks the
 carry what it would drop or clear, and checks that each of those is on the list, so the list rests on what the carry
 does and not on the answers alone. Three things are not on the list, and the owner's part says so in words: saved
-replies and served context, what the new cell builds again, and the working files of the service. The entries about the
-item in other state and on listing pages are parts of the item.
+replies, served context and the records of recent saves, what the new cell builds again, and the working files of the
+service. The entries about the item in other state and on listing pages are parts of the item.
 """
 
 from __future__ import annotations

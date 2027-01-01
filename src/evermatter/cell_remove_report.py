@@ -117,8 +117,8 @@ def _goes(made: Plan) -> Iterator[str]:
         # An emptied collection names each of its rows, and the table says the same for all of them.
         yield from _places(dict.fromkeys(Place(place.tree, place.path, place.table) for place in each.places))
     yield ""
-    yield ("These go as well: saved replies and prepared context that hold the item, entries about the item in the "
-           "records and lists of the service, what the service can build again, and its temporary files.")
+    yield ("These go as well: saved replies, prepared context and undo copies of recent saves that hold the "
+           "item, entries about the item in the records and lists of the service, what the service can build again, and its temporary files.")
     if made.findings.earlier_restores:
         yield ("The copy that an earlier restore left beside your memory goes too. You cannot open it. Say so instead of "
                "approving when you want something from it.")

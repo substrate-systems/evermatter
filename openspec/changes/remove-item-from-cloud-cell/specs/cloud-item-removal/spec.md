@@ -75,7 +75,7 @@ The account holder SHALL name the item, the recipients and the answers in a note
 
 ### Requirement: A list names everything that goes
 
-Each plan SHALL list each page, file, record, voice profile and kept copy of the account that the removal drops or takes words out of. The tree of an earlier restore on the volume SHALL be an entry with its date. The lines about the item on the product's own listing pages SHALL count as parts of the item. The plan SHALL name in words what else goes: saved replies and served context, and state that is temporary or built again.
+Each plan SHALL list each page, file, record, voice profile and kept copy of the account that the removal drops or takes words out of. The tree of an earlier restore on the volume SHALL be an entry with its date. The lines about the item on the product's own listing pages SHALL count as parts of the item. The plan SHALL name in words what else goes: saved replies and served context, the service's records of recent saves, and state that is temporary or built again.
 
 #### Scenario: A recording loses copied words
 
@@ -244,7 +244,7 @@ Places of one kind MAY form a group that one answer lets stay. The answer that a
 
 ### Requirement: The owner answers for every place that shares text with the item
 
-The plan SHALL list every place outside the item that holds a searched phrase, with the words. No rule and no date SHALL leave a place out, except saved replies and served context, which are removed. The owner SHALL answer for each: it goes, it may stay as their own text or as a separate filing, or they keep the quote and the plan refuses. The approved digest SHALL cover the answers, and the owner's part SHALL show each answer as the run read it, beginning with everything that goes.
+The plan SHALL list every place outside the item that holds a searched phrase, with the words. No rule and no date SHALL leave a place out, except saved replies, served context and the service's records of recent saves, which are removed. The owner SHALL answer for each: it goes, it may stay as their own text or as a separate filing, or they keep the quote and the plan refuses. The approved digest SHALL cover the answers, and the owner's part SHALL show each answer as the run read it, beginning with everything that goes.
 
 #### Scenario: The item quotes an older page of the owner
 

@@ -245,7 +245,7 @@ class Findings:
     bundles: Mapping[str, tuple[Place, ...]]
     #: Files and rows about the item alone, such as its custody. They are parts of it.
     item_state: frozenset[Place]
-    #: Saved replies and served context that hold the item. They go without a question.
+    #: Saved replies, served context and records of recent saves that hold the item. They go without a question.
     answers: frozenset[Place]
     #: The rows with words of the item in the collections that imported it.
     imported: frozenset[Place]
