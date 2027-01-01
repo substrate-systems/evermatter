@@ -1647,7 +1647,7 @@ def test_a_source_reply_names_the_send_that_holds_the_file(upload_env, tmp_path,
                 "upload_files", {"lane": "source", "expected_sha256": digest})).structured_content
             attachments, send, without_block, save = reply["next"]
             assert "files" in attachments["text"] and "save_source" in attachments["text"]
-            # An app that can send neither the skill nor by itself still gets a text file in, as `content`.
+            # An app that can send neither with the skill nor by itself still gets a text file in, as `content`.
             assert "neither the skill nor" in without_block["text"]
             assert "`content` of save_source" in without_block["text"]
             url, request = send_request(reply["send"], original, lane=reply["lane"])
