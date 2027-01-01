@@ -13,7 +13,9 @@ import io
 import json
 import os
 import re
+import sqlite3
 import time
+from contextlib import closing
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -22,7 +24,7 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_backup import configured  # noqa: F401
 from test_vault_store_migration import build_indexes, migrate_apply, vault  # noqa: F401
 from test_vault_store_removal import sha
-from test_vault_store_served import call, store_thread, worker_writes
+from test_vault_store_served import call, commit, store_thread, worker_writes
 from test_vault_store_write_path import revision, store_rows
 from test_write_intake_confirmation import (  # noqa: F401
     BASE_URL,
@@ -46,7 +48,7 @@ from evermatter import (
 )
 from evermatter.cli_ops import OpError
 from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
-from evermatter.vault_store import importer, mode, projector, removal, removal_work
+from evermatter.vault_store import importer, mode, projector, removal, removal_work, write
 
 SOURCES = "Knowledge Base/Sources"
 FILM = f"{SOURCES}/Videos/dawn-film.md"
@@ -229,6 +231,51 @@ def test_a_link_that_the_service_did_not_mint_for_this_removal_opens_nothing(ser
 
     assert refused.status_code == 410
     assert revision(service) == at
+
+
+def words_left(root, words):
+    """Each file of the vault and of its state folder whose bytes hold one of the words."""
+    return {path.name for folder in (root, state_paths.vault_state_dir(root)) for path in Path(folder).rglob("*")
+            if path.is_file() and any(word in path.read_bytes().lower() for word in words)}
+
+
+def broken_text_indexes(root):
+    """Each full-text index of the state folder that SQLite's own check finds damaged, and how many it checked."""
+    broken, checked = [], 0
+    for path in Path(state_paths.vault_state_dir(root)).rglob("*.sqlite"):
+        with closing(sqlite3.connect(path)) as conn:
+            for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE sql LIKE 'CREATE VIRTUAL TABLE%fts5%'").fetchall():
+                checked += 1
+                try:
+                    conn.execute(f"INSERT INTO {name}({name}, rank) VALUES('integrity-check', 0)")
+                except sqlite3.DatabaseError as error:
+                    broken.append((path.name, name, str(error)))
+                conn.rollback()
+    return broken, checked
+
+
+def test_a_source_that_was_edited_often_leaves_no_word_behind(service, browser):  # noqa: F811
+    """Defect: a word of an earlier text stays in a log, an index or a free page, or a full-text index breaks."""
+    words = (b"zqwumbat", b"zqwcomment", b"zqworiginal", *(f"zqwedit{number}".encode() for number in range(3)))
+    other = "Knowledge Base/Notes/Dusk {}.md"
+    for number in range(3):
+        text = page("Dawn film", f'discussion: "[[{COMMENTS[:-3]}]]"', f"evidence_file: {ORIGINAL}",
+                    f"binary_sha256: {sha(VTT)}", f"binary_size: {len(VTT)}", identity=FILM_ID,
+                    text=f"The zqwumbat wakes, zqwedit{number}.")
+        commit(service, puts=(write.PagePut(FILM, text),))
+        commit(service, puts=(write.PagePut(other.format(number), page(f"Dusk {number}", kind="note", text="A heron.")),))
+        projector.Projector(service).run_pass()
+    assert {"collections.sqlite", Path(FILM).name, Path(ORIGINAL).name} <= words_left(service, words)
+
+    confirmed(browser, service)
+    commit(service, puts=(write.PagePut(other.format(3), page("Dusk 3", kind="note", text="A heron.")),))
+    finish(service)
+
+    assert words_left(service, words) == set()
+    broken, checked = broken_text_indexes(service)
+    assert checked and broken == []
+    assert {other.format(number) for number in range(4)} <= held(service)
+    assert ask(service, f"evermatter://memory/{FILM_ID}")["state"] == "removed"
 
 
 def test_an_agent_cannot_confirm_for_the_owner(service, browser):  # noqa: F811
