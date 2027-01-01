@@ -716,6 +716,14 @@ def test_zero_width_characters_go_and_the_joiners_stay():
     ) == f"[0:00] The moon pulls\n[0:04] the sea {joined}"
 
 
+def test_captions_over_the_limit_name_the_figure_and_who_writes_the_text():
+    """Nothing of a track above the limit is kept, so its line says how long it was and where the text comes from."""
+    text, left_out = link_resolver.transcript_from_bytes(CAPTIONS.encode(), max_chars=20)
+
+    assert text is None and "at most 20 can be saved" in left_out
+    assert left_out.endswith("the service transcribes the recording itself")
+
+
 def test_a_track_with_no_cue_holds_no_text_and_a_file_that_is_not_a_track_is_still_refused():
     """Skipping what precedes the first cue must not turn an error page into a track with no text."""
     assert link_resolver.transcript_from_bytes(STYLE_HEADER.encode(), max_chars=None) == (
