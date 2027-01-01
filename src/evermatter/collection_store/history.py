@@ -1189,6 +1189,12 @@ def _advance_sweep(sweep):
     return replace(sweep, interval_index=index, next_number=number, prepared=None)
 
 
+def _next_pages(sweep, limit):
+    """The numbers of the next ``limit`` pages that the sweep reaches."""
+    numbers = (number for start, end in sweep.intervals[sweep.interval_index:] for number in range(start, end + 1))
+    return list(islice((number for number in numbers if number >= sweep.next_number), limit))
+
+
 def queue_pages(writer, manifest, *, stopped, limit, pause=None):
     """Queue a fixed discovery target, preserving positive intents and negative holes across cutoffs."""
     cache = writer.handle.release_cache
@@ -1202,13 +1208,16 @@ def queue_pages(writer, manifest, *, stopped, limit, pause=None):
     if sweep is None:
         sweep = _start_sweep(context)
     bounded = PageContext(writer.connection, writer.root, manifest, cache=cache, through=sweep.through, pause=pause)
-    prepared = []
-    while not sweep.done and len(prepared) < min(limit, 64):
-        if stopped():
+    known = {path: (state, digest) for path, state, digest in writer.connection.execute(
+        "SELECT path,state,published_sha256 FROM projection_state WHERE path IN (SELECT value FROM json_each(?))",
+        (json.dumps([page_path(manifest, number) for number in _next_pages(sweep, min(limit, 64))]),))}
+    due = []
+    for _ in range(min(limit, 64)):
+        if sweep.done or stopped():
             break
         number = sweep.next_number
+        path = page_path(manifest, number)
         if sweep.prepared is None:
-            path = page_path(manifest, number)
             readers = bounded.readers(path)
             count = next((value for domain, value in sweep.counts if domain == readers), None)
             if count is None:
@@ -1222,15 +1231,15 @@ def queue_pages(writer, manifest, *, stopped, limit, pause=None):
             sweep = replace(sweep, prepared=(number, count > MAIN_ENTRIES + (number - 1) * PAGE_ENTRIES))
             if stopped():
                 break
-        prepared.append((page_path(manifest, number), sweep.prepared[1]))
+        exists = sweep.prepared[1]
+        state, published = known.get(path, (None, None))
+        # A sweep without a kept checkpoint reaches every page. One that still holds its render needs no write.
+        if state != "pending" and (exists or state is not None) and not (
+                exists and state == "current" and context.exists(path) and context.digest(path) == published):
+            due.append(path)
         sweep = _advance_sweep(sweep)
-    if prepared:
-        known = dict(writer.connection.execute(
-            "SELECT path,state FROM projection_state WHERE path IN (SELECT value FROM json_each(?))",
-            (json.dumps([path for path, _ in prepared]),)))
-        for path, exists in prepared:
-            if (exists or path in known) and known.get(path) != "pending":
-                writer._pending_basis(path, manifest.collection_id, "history", 0)
+    for path in due:
+        writer._pending_basis(path, manifest.collection_id, "history", 0)
     if sweep.done:
         if not sweep.excess_domains:
             for readers, count in sweep.counts:

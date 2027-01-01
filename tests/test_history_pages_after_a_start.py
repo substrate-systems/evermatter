@@ -32,6 +32,7 @@ def stopped(idle_service, monkeypatch):  # noqa: F811
            and len(rows(root, HISTORY)) == 3 and not server._views_owed
            and rows(root, "SELECT count(*) FROM projection_state WHERE state!='current'") == [(0,)])
     idle_service.stop()
+    idle_service.last = done
     return idle_service
 
 
@@ -95,3 +96,22 @@ def test_a_start_queues_every_page_that_a_changed_policy_withholds(stopped, monk
     write_broken_policy(stopped.root)
     start(stopped, monkeypatch)
     assert {state for _, state in rows(stopped.root, HISTORY)} == {"pending"}
+
+
+def test_the_first_save_after_a_start_queues_only_the_pages_that_it_changes(stopped, monkeypatch):
+    """Defect: the first save in each collection after a start writes all of its history pages again."""
+    server, _ = start(stopped, monkeypatch)
+    queued, queue = [], CollectionWriter._pending_basis
+
+    def counted(writer, path, *args, **kwargs):
+        queued.append(path.rpartition("/")[2])
+        return queue(writer, path, *args, **kwargs)
+
+    monkeypatch.setattr(CollectionWriter, "_pending_basis", counted)
+    call(stopped.root, "record_memory", action="update", collection=CID, item_key=ROW, changes={"count": 6}, why="count 6",
+         expected_container_hash=stopped.last["after_container_hash"],
+         expected_item_version=stopped.last["after_item_hash"])
+    _until(lambda: "count 6" in read(stopped.root, "_history.md"))
+    settled(stopped, server)
+    first, *_, last = sorted(path.name for path in (stopped.root / FOLDER / "_history").iterdir())
+    assert "_history.md" in queued and last in queued and first not in queued
