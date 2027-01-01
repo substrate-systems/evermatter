@@ -55,7 +55,7 @@ def test_two_near_columns_are_both_named():
 def test_a_column_asked_for_that_does_not_exist_is_left_out_and_said():
     shaped = read({"columns": ["title", "colour"]})
     assert shaped.query["columns"] == ["title"]
-    assert shaped.note.startswith("This collection has no column 'colour', so the rows leave it out. Its columns: ")
+    assert shaped.note.startswith("There is no column 'colour' that you can read, so the rows leave it out. Columns: ")
 
 
 def test_a_query_for_absent_columns_alone_is_left_to_its_refusal():
@@ -99,7 +99,7 @@ def test_a_stored_collection_answers_by_id_and_says_what_it_does_not_have(servic
 
     first = query(columns=["id", "Title", "weather"], filters=[{"column": "moods", "op": "eq", "value": "calm"}])
     assert [row["title"] for row in first["rows"]] == ["day one"]
-    assert "was read as 'mood'" in first["column_note"] and "no column 'weather'" in first["column_note"]
+    assert "was read as 'mood'" in first["column_note"] and "no column 'weather' that you can read" in first["column_note"]
     row = first["rows"][0]
     again = query(columns=["mood"], filters=[{"column": "id", "op": "eq", "value": row["id"]}])
     assert [found["mood"] for found in again["rows"]] == ["calm"] and "column_note" not in again

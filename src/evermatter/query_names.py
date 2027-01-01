@@ -194,7 +194,7 @@ def _note(read_as: Mapping[str, str], absent: Sequence[str], columns: Sequence[s
     parts = [f"Column {_shown(asked)} was read as {_shown(column)}." for asked, column in read_as.items()
              if _plain(asked) != _plain(column)]
     if absent:
-        several = len(absent) > 1
-        parts.append(f"This collection has no column{'s' if several else ''} {', '.join(map(_shown, absent[:8]))}, so the "
-                     f"rows leave {'them' if several else 'it'} out. Its columns: {collections.listed_within(columns)}.")
+        # A withheld column reads as an absent one, so the sentence speaks of what the caller can read.
+        parts.append(f"There is no column {' or '.join(map(_shown, absent[:8]))} that you can read, so the rows leave "
+                     f"{'them' if len(absent) > 1 else 'it'} out. Columns: {collections.listed_within(columns)}.")
     return " ".join(parts) or None
