@@ -37,7 +37,7 @@ from test_agent_upload_handoff import (  # noqa: F401 - upload_env is a fixture
 )
 
 from evermatter import acquisition_policy as policy
-from evermatter import client_artifacts, link_acquisition
+from evermatter import client_artifacts, link_acquisition, page_pictures, preserve
 from evermatter.cli_ops import OpError
 
 
@@ -1336,8 +1336,8 @@ def test_a_page_whose_body_is_not_text_is_kept_as_its_original_without_text(uplo
     assert "neap tide" not in page.read_text(encoding="utf-8")
 
 
-def _restart_inside(step: str, upload_env, origin, monkeypatch, tmp_path, *, expire_hold: bool = False, **served) -> tuple[dict, list, int]:
-    """Save `/article`, end the job's thread inside `policy.<step>` as a process that ends there would, and start again.
+def _restart_inside(step: str, upload_env, origin, monkeypatch, tmp_path, *, expire_hold: bool = False, module=policy, **served) -> tuple[dict, list, int]:
+    """Save `/article`, end the job's thread inside `<module>.<step>` as a process that ends there would, and start again.
 
     Returns the final reply, one entry for each call of the step, and how often the page was fetched after the start.
     """
@@ -1346,12 +1346,12 @@ def _restart_inside(step: str, upload_env, origin, monkeypatch, tmp_path, *, exp
     calls: list[int] = []
     inside = threading.Event()
 
-    def ends_the_process(_data):
+    def ends_the_process(*_args, **_kwargs):
         calls.append(1)
         inside.set()
         raise SystemExit  # no handler of the job runs its outcome, so the record stays as the step left it
 
-    monkeypatch.setattr(policy, step, ends_the_process)
+    monkeypatch.setattr(module, step, ends_the_process)
     first = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
     assert inside.wait(20)
     link_acquisition.stop_all()
@@ -1430,6 +1430,246 @@ def test_a_feed_that_cannot_be_read_names_the_next_step(upload_env, origin, monk
     assert reply["outcome"] == "failed" and "one episode" in reply["next_step"]
 
 
+# --- the pictures of a page -------------------------------------------------------------------------------
+
+
+CHART_PAGE = ARTICLE.replace(b"</article>", (
+    b'<figure><img src="/media/chart.png" alt="A line"><figcaption>High water by month</figcaption></figure>'
+    b'<img src="/media/map.svg" alt="Map of the coast"></article>'))
+
+
+def _extracted(page: Path) -> str:
+    return preserve.extracted_text(page.read_text(encoding="utf-8")).strip()
+
+
+@_needs_trafilatura
+def test_a_saved_page_names_its_pictures_and_fetches_none_of_them(upload_env, origin, monkeypatch, tmp_path):
+    origin.serve("/article", CHART_PAGE)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
+
+    assert (reply["outcome"], reply["text"]) == ("saved", "ready")
+    assert reply["user_summary"].endswith("The saved text names 2 pictures of the page, which are not kept.")
+    (page,) = _pages(upload_env[0])
+    text = _extracted(page)
+    assert text.startswith("2 pictures of this page are named at the end of this text.\n")
+    assert text.endswith(
+        f"Pictures on this page\n\n- High water by month — `{origin.url('/media/chart.png')}`\n"
+        f"- Map of the coast — `{origin.url('/media/map.svg')}`")
+    assert "neap tide" in text and page.with_suffix("").read_bytes() == CHART_PAGE
+    assert not [path for path, _agent in origin.requests if path.startswith("/media/")]
+
+
+@_needs_trafilatura
+def test_a_relative_picture_is_read_against_the_address_that_served_the_page(upload_env, origin, monkeypatch, tmp_path):
+    origin.serve("/go", status=302, headers={"Location": "/2026/article"})
+    origin.serve("/2026/article", ARTICLE.replace(b"</article>", b'<img src="chart.png"></article>'))
+
+    _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/go")})
+
+    (page,) = _pages(upload_env[0])
+    assert _extracted(page).endswith(f"- `{origin.url('/2026/chart.png')}`")
+
+
+@_needs_trafilatura
+def test_a_page_without_pictures_gets_no_section_and_its_reply_says_nothing_of_pictures(
+        upload_env, origin, monkeypatch, tmp_path):
+    origin.serve("/article", ARTICLE)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
+
+    (page,) = _pages(upload_env[0])
+    assert reply["text"] == "ready" and "picture" not in reply["user_summary"] + _extracted(page).lower()
+
+
+@_needs_trafilatura
+def test_a_repeat_save_of_a_page_with_pictures_reads_nothing_and_says_nothing_of_pictures(
+        upload_env, origin, monkeypatch, tmp_path):
+    origin.serve("/article", CHART_PAGE)
+    _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
+    requests = len(origin.requests)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
+
+    assert reply["outcome"] == "already_saved" and len(origin.requests) == requests
+    assert "picture" not in reply["user_summary"]
+
+
+@_needs_trafilatura
+def test_a_page_without_main_text_names_its_picture_after_the_note_of_the_person(upload_env, origin, monkeypatch, tmp_path):
+    origin.serve("/comic", b'<html><body><img src="/media/comic.png" alt="A gull steals lunch"></body></html>')
+    monkeypatch.setattr(policy, "main_text", lambda _html: None)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {
+        "title": "Gull comic", "url": origin.url("/comic"), "why": "For the harbour talk"})
+
+    assert (reply["outcome"], reply["reason"]) == ("saved_link_only", "the page has no main text to keep")
+    assert reply["user_summary"].endswith("The saved text names 1 picture of the page, which is not kept.")
+    (page,) = _holding(upload_env[0], origin.url("/comic"))
+    assert ("For the harbour talk\n\n1 picture of this page is named at the end of this text.\n\nPictures on this page\n\n"
+            f"- A gull steals lunch — `{origin.url('/media/comic.png')}`") in page.read_text(encoding="utf-8")
+
+
+def test_a_page_too_large_to_read_says_nothing_of_pictures(upload_env, origin, monkeypatch, tmp_path):
+    origin.serve("/article", CHART_PAGE.replace(b"</article>", b"x" * policy.MAX_EXTRACT_HTML_BYTES + b"</article>"))
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
+
+    (page,) = _pages(upload_env[0])
+    assert reply["outcome"] == "saved" and "picture" not in reply["user_summary"]
+    assert page_pictures.HEADING not in page.read_text(encoding="utf-8")
+
+
+def test_a_paid_page_names_no_pictures(upload_env, origin, monkeypatch, tmp_path):
+    origin.serve("/members", (PAID % b'{"isAccessibleForFree": false}').replace(
+        b"</article>", b'<img src="/media/chart.png" alt="Chart"></article>'))
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Members post", "url": origin.url("/members")})
+
+    (page,) = _holding(upload_env[0], origin.url("/members"))
+    assert reply["outcome"] == "saved_link_only" and "picture" not in reply["user_summary"]
+    assert "/media/chart.png" not in page.read_text(encoding="utf-8")
+
+
+@_needs_trafilatura
+def test_a_page_whose_pictures_cannot_be_read_is_saved_with_its_text(upload_env, origin, monkeypatch, tmp_path):
+    def fails(*_args, **_kwargs):
+        raise RecursionError("an invented fault")
+
+    monkeypatch.setattr(page_pictures, "read", fails)
+    origin.serve("/article", CHART_PAGE)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
+
+    (page,) = _pages(upload_env[0])
+    assert (reply["outcome"], reply["text"]) == ("saved", "ready") and "picture" not in reply["user_summary"]
+    assert "neap tide" in _extracted(page) and page_pictures.HEADING not in _extracted(page)
+
+
+@_needs_trafilatura
+@pytest.mark.parametrize("body", [
+    ARTICLE.replace(b"</article>", b"<figure><img src='/media/chart.png' alt='Chart'<figcaption>open <b>"),
+    ARTICLE + b"</div></figure></picture><img src=>",
+], ids=["cut-in-a-figure", "ends-without-starts"])
+def test_a_page_with_broken_html_is_saved_with_its_text(upload_env, origin, monkeypatch, tmp_path, body):
+    origin.serve("/article", body)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
+
+    (page,) = _pages(upload_env[0])
+    assert (reply["outcome"], reply["text"]) == ("saved", "ready") and "neap tide" in _extracted(page)
+
+
+@_needs_trafilatura
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+@pytest.mark.parametrize("expire_hold", [False, True], ids=["held", "hold-expired"])
+def test_a_restart_while_the_pictures_are_read_files_the_text_without_them(
+        upload_env, origin, monkeypatch, tmp_path, expire_hold):
+    done, calls, fetches = _restart_inside(
+        "read", upload_env, origin, monkeypatch, tmp_path, module=page_pictures, expire_hold=expire_hold, body=CHART_PAGE)
+
+    assert (done["outcome"], done["text"], len(calls), fetches) == ("saved", "ready", 1, int(expire_hold))
+    (page,) = _pages(upload_env[0])
+    assert "neap tide" in _extracted(page) and page_pictures.HEADING not in _extracted(page)
+
+
+@_needs_trafilatura
+def test_the_first_part_of_a_long_page_leads_to_the_section_in_its_last_part(upload_env, origin, monkeypatch, tmp_path):
+    from evermatter import commands
+    from evermatter.governance import principal
+
+    paragraphs = "".join(f"<p>On day {day} the sea stood {day % 7} feet over the quay at noon.</p>" for day in range(1000))
+    origin.serve("/article", CHART_PAGE.replace(b"<figure>", paragraphs.encode() + b"<figure>"))
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
+
+    assert reply["text"] == "ready"
+    (page,) = _pages(upload_env[0])
+    path = page.relative_to(upload_env[0]).as_posix()
+    parts, offset = [], 0
+    with principal.request_scope(upload_env[1]):
+        while offset is not None:
+            read = commands.op_read_memory(upload_env[0], path=path, offset=offset)
+            parts.append(read["body"])
+            offset = read["window"]["next_offset"]
+    assert len(parts) > 1 and "2 pictures of this page are named at the end of this text." in parts[0]
+    assert page_pictures.HEADING not in parts[0]
+    assert origin.url("/media/chart.png") in parts[-1]
+
+
+# --- a link to a picture ----------------------------------------------------------------------------------
+
+
+JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00" + bytes(64)
+PNG = b"\x89PNG\r\n\x1a\n" + bytes(64)
+WEBP = b"RIFF\x40\x00\x00\x00WEBPVP8 " + bytes(64)
+
+
+@pytest.mark.parametrize(("declared", "body", "kept", "ending"), [
+    ("image/jpeg", JPEG, "image/jpeg", "jpg"),
+    ("image/jpg", JPEG, "image/jpeg", "jpg"),
+    ("image/png", PNG, "image/png", "png"),
+    ("image/gif", b"GIF89a" + bytes(64), "image/gif", "gif"),
+    ("image/webp", WEBP, "image/webp", "webp"),
+    ("image/png", JPEG, "image/jpeg", "jpg"),
+    ("image/jpeg; charset=binary", WEBP, "image/webp", "webp"),
+])
+def test_a_picture_is_kept_unchanged_as_the_type_that_its_bytes_show(
+        upload_env, origin, monkeypatch, tmp_path, declared, body, kept, ending):
+    origin.serve("/media/chart", body, content_type=declared)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "High water by month", "url": origin.url("/media/chart")})
+
+    assert reply["outcome"] == "saved"
+    (page,) = _pages(upload_env[0], f".{ending}.md")
+    text = page.read_text(encoding="utf-8")
+    assert page.with_suffix("").read_bytes() == body
+    assert f"original_content_type: {kept}" in text and "link_provider: image-file" in text
+
+
+@pytest.mark.parametrize(("declared", "body"), [
+    ("image/webp", b"RIFF\x40\x00\x00\x00WAVEfmt " + bytes(64)),
+    ("image/png", b"<html><body>Sign in to see this chart</body></html>"),
+    ("image/png", b"<svg xmlns='http://www.w3.org/2000/svg'/>"),
+    ("image/png", b""),
+], ids=["sound", "html", "svg", "empty"])
+def test_a_file_that_is_none_of_the_four_types_is_not_kept(upload_env, origin, monkeypatch, tmp_path, declared, body):
+    origin.serve("/media/chart.png", body, content_type=declared)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Chart", "url": origin.url("/media/chart.png")})
+
+    assert (reply["outcome"], reply["reason"]) == ("failed", "the file is not what the site says it is")
+    assert not _holding(upload_env[0], origin.url("/media/chart.png"))
+
+
+def test_an_svg_address_keeps_only_the_link_and_says_which_pictures_are_kept(upload_env, origin, monkeypatch, tmp_path):
+    origin.serve("/media/map.svg", b"<svg xmlns='http://www.w3.org/2000/svg'/>", content_type="image/svg+xml")
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Map", "url": origin.url("/media/map.svg")})
+
+    assert reply["outcome"] == "saved_link_only" and "JPEG, PNG, GIF and WebP pictures" in reply["reason"]
+    assert not _pages(upload_env[0], ".svg.md")
+
+
+def test_a_picture_over_its_cap_is_refused_naming_the_cap(upload_env, origin, monkeypatch, tmp_path):
+    origin.serve("/media/chart.png", PNG, content_type="image/png", declared_length=25 * 1024 * 1024 + 1)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Chart", "url": origin.url("/media/chart.png")})
+
+    assert reply["outcome"] == "refused" and "25 MiB" in reply["reason"]
+
+
+def test_a_picture_on_a_host_that_the_owner_turned_off_is_not_fetched(upload_env, origin, monkeypatch, tmp_path):
+    monkeypatch.setenv("EVERMATTER_LINK_ACQUISITION", json.dumps({"hosts": {"127.0.0.1": "off"}}))
+    origin.serve("/media/chart.png", PNG, content_type="image/png")
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {
+        "title": "Chart", "url": f"https://127.0.0.1:{origin.port}/media/chart.png"})
+
+    assert reply["outcome"] == "refused" and "turned this kind of link off" in reply["reason"]
+    assert origin.requests == []
+
+
 # --- round 4: the call's own checks -----------------------------------------------------------------------
 
 
@@ -1502,6 +1742,39 @@ def test_fetch_link_with_content_or_files_is_refused(upload_env):
             url="https://a.example/x", fetch_link=True)
 
     assert "INVALID_FETCH_LINK" in str(content.value) and "INVALID_FETCH_LINK" in str(files.value)
+
+
+@pytest.mark.parametrize(("arguments", "code"), [
+    ({"comments": "5000"}, "INVALID_COMMENTS"),
+    ({"comments": ""}, "INVALID_COMMENTS"),
+    ({"comments": "all", "content": "text"}, "INVALID_FETCH_LINK"),
+    ({"comments": "all", "files": [{"file_id": "f", "download_url": "https://a.example/f"}]}, "INVALID_FETCH_LINK"),
+])
+def test_the_grouped_command_takes_all_comments_with_a_link_alone(upload_env, arguments, code):
+    from evermatter import commands, schema
+
+    vault = upload_env[0]
+
+    with pytest.raises(ValueError, match=code):
+        commands.op_capture_source(
+            vault, schema.load_source_schema(vault), title="T", url="https://a.example/x", **arguments)
+
+
+def test_the_grouped_command_passes_all_comments_to_the_fetch_outside_the_writer(upload_env, monkeypatch):
+    """A grouped or REST call needs no `fetch_link`, and a call that waits for comments must not hold the vault's writer."""
+    from types import SimpleNamespace
+
+    from evermatter import commands, schema
+
+    vault, asked = upload_env[0], []
+    monkeypatch.setattr(link_acquisition, "acquire", lambda _vault, **given: asked.append(given) or {"outcome": "saved"})
+
+    commands.op_capture_source(
+        vault, schema.load_source_schema(vault), title="T", url="https://a.example/x", comments="all")
+
+    assert asked[0]["comments"] == "all" and asked[0]["url"] == "https://a.example/x"
+    command = SimpleNamespace(name="capture_source")
+    assert commands.invocation_writes_outside_writer(command, {"url": "https://a.example/x", "comments": "all"})
 
 
 def test_a_malformed_setting_answers_failed_with_the_error_in_diagnostics(

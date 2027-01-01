@@ -50,6 +50,7 @@ REASON_ROBOTS = "the site asks not to be fetched"
 REASON_TDM = "this site reserves its pages"
 REASON_NO_TEXT = "the page has no main text to keep"
 REASON_UNREAD = "the page could not be read"
+REASON_OTHER_BYTES = "the file is not what the site says it is"
 
 
 class SettingError(ValueError):

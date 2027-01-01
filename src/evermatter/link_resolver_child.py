@@ -26,6 +26,9 @@ from . import link_values
 
 #: The two reads of one video, its details and captions, then its comments; and one listing of a site's videos or channels.
 STEPS = ("text", "comments", "search")  # nosemgrep: ep-word-set -- the closed set of this protocol's steps, not vocabulary.
+#: The order a comments read follows: the site's own order of importance, or the newest first.
+TOP, NEW = "top", "new"
+COMMENT_ORDERS = (TOP, NEW)
 #: The listings a `search` step reads, each with the slots that its address holds.
 # nosemgrep: ep-word-dict -- the closed set of this protocol's page kinds, not vocabulary.
 PAGE_SLOTS = {"videos": ("query",), "channels": ("query",), "uploads": ("channel",), "channel_videos": ("query", "channel")}
@@ -239,6 +242,9 @@ def parse_request(raw: bytes) -> dict[str, Any]:
     if request["step"] == "comments":
         checked["max_comments"] = _count(request.get("max_comments"), 1, 100_000)
         checked["max_replies"] = _count(request.get("max_replies"), 0, 1_000)
+        checked["comment_sort"] = request.get("comment_sort", TOP)
+        if checked["comment_sort"] not in COMMENT_ORDERS:
+            raise ChildError("malformed", "the request names no known order of comments")
     return checked
 
 
@@ -286,7 +292,7 @@ def _options(request: Mapping[str, Any]) -> dict[str, Any]:
     }
     if request["step"] == "comments":
         options["getcomments"] = True
-        arguments["comment_sort"] = ["top"]
+        arguments["comment_sort"] = [request["comment_sort"]]
         arguments["max_comments"] = [str(request["max_comments"]), "all", "all", str(request["max_replies"]), "all"]
     options["extractor_args"] = {name: arguments}
     return options

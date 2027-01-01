@@ -137,6 +137,17 @@ def test_one_speaker_in_two_recordings_raises_one_item_with_their_lines(prints_o
     assert "voice_prints.answer" in item.proposed_fix and "Keep a voice" in item.proposed_fix
 
 
+def test_a_vault_without_a_recurring_voice_makes_no_release_filter(prints_on: Path, monkeypatch) -> None:
+    """Catches an audit that pays for the release filter of the whole vault when no voice print is kept."""
+    from evermatter.governance import egress
+
+    made = []
+    monkeypatch.setattr(egress, "release_walk_filter", lambda *_args, **_options: made.append(1))
+
+    assert audit.recurring_voice_findings(prints_on) == []
+    assert not made
+
+
 def test_two_different_speakers_raise_no_item(prints_on: Path, policy) -> None:
     """Catches strangers joined into one voice, which would ask the owner to name two people as one."""
     _heard(prints_on, _recording(prints_on, "monday"), axis=3, seed=1, policy=policy)

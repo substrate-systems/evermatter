@@ -260,6 +260,18 @@ def test_merged_turns_give_each_line_of_the_speaker_unknown_times(vault: Path) -
     assert all(line["text"].startswith("[Alice]:") for line in passage["lines"])
 
 
+def test_a_speaker_filter_goes_on_while_the_page_names_are_being_read(vault: Path, monkeypatch) -> None:
+    """Catches a search by speaker that fails because the linked page cannot be named yet."""
+    _linked(vault)
+
+    def warming(*_args, **_options):
+        raise find.RetrievalIndexWarming(site="page_names")
+
+    monkeypatch.setattr(speaker_links.page_names, "resolve_reference", warming)
+    assert speaker_links.with_linked_names(vault, ["Alice"]) == ["Alice"]
+    assert speaker_links.with_linked_names(vault, ["Quillfeather"]) == ["Quillfeather"]
+
+
 def test_enrolling_with_a_person_links_the_new_profile(vault: Path, tmp_path: Path, monkeypatch) -> None:
     """Catches `enroll-speaker --person` storing the voice but not the link it was asked for."""
     from evermatter import voice_embed

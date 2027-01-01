@@ -12,7 +12,8 @@ registry: link-providers
 # link that `save_source(title, url)` carries, which `evermatter save` never reads. `hosts` match a domain and
 # every subdomain; `mime` matches the response's content type. The service picks a host row first, then a
 # content-type row, then the fallback row. `route` is `page-capture` (raw HTML original, main text supplied),
-# `direct-http` (the file, when its MIME type and its `magic` signatures agree), `feed-list` (an RSS or Atom
+# `direct-http` (the file, when its MIME type and its `magic` signatures agree; a signature with a `type` and an
+# `ending` also decides which of the row's types the file is kept as), `feed-list` (an RSS or Atom
 # feed, answered with its episodes and never filed), `media-text` (a short-lived resolver process reads the one
 # video's details, captions and comments before any page fetch; only the personal column may be "on") or
 # `link-only` (the link and the note, nothing fetched). A host row names the route for every response from that
@@ -54,7 +55,7 @@ entries:
       keeps: link
       source_kind: article
       fallback: true
-      reason: this address is not a web page, document or audio file that Evermatter fetches
+      reason: Evermatter fetches web pages, documents, audio files and JPEG, PNG, GIF and WebP pictures, and this address is none of them
   web-page:
     label: Web page
     description: An HTML page. The service keeps the raw HTML and files the page's main text beside it.
@@ -125,6 +126,22 @@ entries:
         - {at: 0, hex: "664c6143"}
         - {at: 8, hex: "57415645"}
         - {at: 0, hex: "1a45dfa3"}
+  image-file:
+    label: Picture
+    description: A JPEG, PNG, GIF or WebP file, kept as the original. Sites often name one of these types and send another, so the signature decides the type. An SVG file can hold script and has no row.
+    attributes:
+      # `image/jpg` is no registered type, and sites send it for JPEG.
+      mime: [image/jpeg, image/jpg, image/png, image/gif, image/webp]
+      route: direct-http
+      max_bytes: 26214400
+      source_kind: webpage-snapshot
+      deployments: {personal: "on", hosted: "on", business: link-only}
+      # WebP is a RIFF container like other formats, so its signature is its own name at the eighth byte.
+      magic:
+        - {at: 0, hex: "ffd8ff", type: image/jpeg, ending: jpg}
+        - {at: 0, hex: "89504e470d0a1a0a", type: image/png, ending: png}
+        - {at: 0, hex: "47494638", type: image/gif, ending: gif}
+        - {at: 8, hex: "57454250", type: image/webp, ending: webp}
   podcast-feed:
     label: RSS or Atom feed
     description: A feed. The service files nothing from it and answers with up to five episodes to save one by one.

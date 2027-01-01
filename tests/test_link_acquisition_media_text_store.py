@@ -16,7 +16,7 @@ import threading
 import time
 
 import pytest
-from media_text_fakes import FakeChild, failure, text_answer
+from media_text_fakes import FakeChild, comments_answer, failure, text_answer
 from test_agent_upload_handoff import _reply, upload_env  # noqa: F401 - a fixture
 from test_link_acquisition_media_text import ADDRESS, ANSWERS, TITLE, _until
 from test_managed_collections_migration import coordinator_url  # noqa: F401 - a fixture
@@ -211,6 +211,25 @@ def test_a_repeat_save_after_failed_comments_attaches_them_to_the_same_source_on
     assert served.by_url()["count"] == 1 and len(served.discussion_pages()) == 1
     assert served.steps() == ["text", "comments", "comments"]
     assert comments["page"].removesuffix(".md") in _discussion_of(served.read(first["source"]["ref"]))
+
+
+def test_all_comments_of_a_saved_video_get_a_page_of_their_own_on_a_served_store_vault(served):
+    reply = served.save()
+    earlier = served.wait_for_comments()["page"]
+    job = link_comments.record_id(ADDRESS)
+    _until(lambda: not link_acquisition.acquirer_for(served.vault).running(job))
+    served.child.behave(answers={"text": text_answer(comment_count=5000), "comments:top": comments_answer(3),
+                                 "comments:new": comments_answer(4, first=2)})
+
+    served.call("save_source", {"title": TITLE, "url": ADDRESS, "options": {"comments": "all"}})
+    _until(lambda: not link_acquisition.acquirer_for(served.vault).running(job))
+
+    parts = served.parts()
+    assert (parts["comments"]["kept"], parts["comments"]["stated"]) == (6, 5000)
+    assert [other["page"] for other in parts["other_pages"]] == [earlier]
+    assert _discussion_of(served.read(reply["source"]["ref"])) == [
+        f"[[{page.removesuffix('.md')}]]" for page in (parts["comments"]["page"], earlier)]
+    assert sorted(served.discussion_pages()) == sorted([parts["comments"]["page"], earlier])
 
 
 def _stop_as_the_phase_begins(monkeypatch, phase: str) -> list[str]:

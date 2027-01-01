@@ -12006,6 +12006,7 @@ def op_capture_source(
     transcriptions: _OptionalClientTranscriptions = (),  # noqa: B006 - read-only
     upload: dict | None = None,
     fetch_link: bool = False,
+    comments: Literal["all"] | None = None,
 ) -> dict:
     """Save Source text or original files.
 
@@ -12050,6 +12051,7 @@ def op_capture_source(
             go to the skill's upload block, which moves it once; the file is saved with these arguments as it arrives. Excludes files, content,
             passages, adoption and transcriptions.
         fetch_link: Derived: url with no content, files or options. Evermatter fetches the link and saves what it finds.
+        comments: With the url of a video alone, "all" reads up to 10,000 of its comments, also of a video saved before.
     """
     from . import link_record, source_imports
 
@@ -12057,6 +12059,10 @@ def op_capture_source(
         from . import image_lineage
 
         derivative = image_lineage.validate(locals())
+    if comments is not None:
+        from . import link_comments
+
+        fetch_link = link_comments.asks_for_all(comments)
     if fetch_link:
         from . import link_acquisition
 
@@ -12066,7 +12072,8 @@ def op_capture_source(
                 "separate save_source call")
         return link_acquisition.acquire(
             vault_root, title=title, url=url, source_kind=source_kind or source_type, domain=domain,
-            projects=projects, tags=tags, why=why_captured, sensitivity=sensitivity, document_form=document_form)
+            projects=projects, tags=tags, why=why_captured, sensitivity=sensitivity, document_form=document_form,
+            comments=comments)
 
     if upload is not None:
         # A reservation is a model object that the ticket store cannot write; a reserved capture sends its own text.
@@ -19527,7 +19534,7 @@ def invocation_writes_outside_writer(command: Command, kwargs: dict[str, Any]) -
     if command.name == "adoption_studio" and kwargs.get("action") == "file" and kwargs.get("wait") is False:
         # Registers a stage in the cell's private filing record and files nothing, so it never waits for a filing call.
         return True
-    if command.name == "capture_source" and kwargs.get("fetch_link"):
+    if command.name == "capture_source" and (kwargs.get("fetch_link") or kwargs.get("comments") is not None):
         # A fetch call files nothing itself: it starts a job that files later as the owner, through the normal write.
         return True
     if invocation_dispatches_write(command, kwargs):

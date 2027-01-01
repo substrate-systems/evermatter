@@ -37,4 +37,5 @@ The run stops one cell, and the plan says for how long. An approval has a wait, 
 - Accounts so large that the cell would be away for more than 90 minutes. The plan refuses and says so.
 - Single rows. Row history follows the collection contract.
 - An item that is only in Trash. Its restore comes first.
+- An item that shares its reference with a page outside its set. Its removal would change what the citations of it mean, so the plan refuses and names both.
 - An item whose text a record holds, in its current or an earlier version. Record history cannot be edited, so the plan refuses and names the record, unless the owner answers that the text may stay there. A record that only refers to the item is no obstacle.

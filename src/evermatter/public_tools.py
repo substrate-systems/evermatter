@@ -1107,19 +1107,20 @@ class SaveSource(Wire):
     sensitivity: list[str] | None = _SENSITIVITY
     options: dict[str, Any] | None = Field(default=None, description=(
         "raw_protection, source_identity, expected_sha256, correction, custody_only, import_identity, "
-        "link (post record), derivative (image views)."))
+        "link (post record), derivative (image views), comments (\"all\", video link alone)."))
     detail: Detail | None = _DETAIL
 
 
 def _asks_for_fetch(wire: Mapping[str, Any]) -> bool:
     """Whether a save_source call is only an address: `url` with no content, files or options to keep.
 
+    The option `comments` keeps nothing of the call's own, it says how much of the link to read, so it may come with the link.
     Null, an empty list, an empty object and text that is only whitespace each count as absent, because a client
     may fill a declared parameter with one. A call that carries anything else keeps today's behaviour.
     """
     content = wire.get("content")
     return (wire.get("url") is not None and not (content and content.strip())
-            and not wire.get("files") and not wire.get("options") and wire.get("upload") is None)
+            and not wire.get("files") and not set(wire.get("options") or {}) - {"comments"} and wire.get("upload") is None)
 
 
 def _save_source(wire: dict[str, Any], ctx: Context) -> Translated:
@@ -1142,6 +1143,15 @@ def _save_source(wire: dict[str, Any], ctx: Context) -> Translated:
         if wire.get("detail") is not None:
             raise Refusal("INVALID_ARGUMENT", "a link fetch takes no detail; drop detail and call again.")
         leaf["content"] = leaf["files"] = None  # blank content and an empty list are not part of a fetch call
+    if (comments := (wire.get("options") or {}).get("comments")) is not None:
+        from . import link_comments
+
+        try:
+            link_comments.asks_for_all(comments)
+        except ValueError as error:
+            raise Refusal("INVALID_ARGUMENT", str(error)) from error
+        if not leaf["fetch_link"]:
+            raise Refusal("INVALID_ARGUMENT", "save_source takes `comments` with the link of a video alone; remove content, files, upload and the other options.")
     arguments = _leaf_call(wire, "options", ctx, "capture_source", "save_source", leaf)
     if arguments.get("derivative") is not None:
         from . import image_lineage

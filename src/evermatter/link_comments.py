@@ -10,6 +10,9 @@ before it starts the next, so a restart continues from the last finished step:
 3. Page: hold the bytes and file them as a discussion page, under one identity for as long as the hold lives.
 4. Pointer: set `discussion` on each Source of the address that has none.
 
+A call can ask for all comments of one video (`save_source` option `comments`). Such a job always reads the site, in both
+of its orders, and puts its page before every link that `discussion` already holds.
+
 Every value the site gives is hostile text. The discussion file holds it as data, and no step here reads it as an
 instruction. The service files the page and the pointer as the owner who asked, as the save itself runs.
 """
@@ -18,6 +21,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import json
 import logging
 import os
 import secrets
@@ -37,6 +41,8 @@ from . import (
     held_fs,
     link_discussion,
     link_providers,
+    link_record,
+    link_resolver_child,
     media_text,
     private_state,
     query_data,
@@ -57,6 +63,15 @@ MAX_OPEN = 20
 WAIT_SECONDS = 3600.0
 #: The comments that one ready call reads, most liked first: what a client still takes as one tool result.
 COMMENTS_READ_ROWS = 150
+#: The one value of the save option `comments`, and the field that marks a record whose job reads all comments.
+ALL = "all"
+ALL_COMMENTS = "all_comments"
+#: The most comments that a read of all comments keeps: the rows that one dataset query reads.
+ALL_LIMIT = query_data.MAX_PARSED_ROWS
+#: How long a read of all comments answers the same request again.
+ALL_ANSWERS_SECONDS = 3600.0
+#: How often the last phase looks again at pointers that somebody else changed while it wrote them.
+_POINTER_ROUNDS = 3
 #: How often a waiting job asks again.
 POLL_SECONDS = 2.0
 #: The Sources of one address that a lookup lists; more than this is a vault with a duplicated video.
@@ -84,7 +99,7 @@ def fresh(
     principal_record: Mapping[str, Any], scopes: list[str], surface: Any, *, title: str, canonical: str,
     row: link_providers.ProviderRow, item_id: str, source: Mapping[str, Any] | None,
     queued_write: Mapping[str, Any] | None, stated: int | None, captions: Mapping[str, Any] | None,
-    protected: bool | None = None, details: Mapping[str, Any] | None = None,
+    protected: bool | None = None, details: Mapping[str, Any] | None = None, all_comments: bool = False,
 ) -> dict[str, Any]:
     """A new open record for the address, as the save that asks for the job knows it."""
     now = base._now()
@@ -101,7 +116,32 @@ def fresh(
         "protected": protected,
         # What the site gave of a video without captions: a repeat save that waits for this job gives it in its reply too.
         "details": dict(details) if details else None,
+        ALL_COMMENTS: all_comments,
     }
+
+
+def asks_for_all(value: object) -> bool:
+    """Whether a save's `comments` option asks for all comments; a ValueError names the one value that counts."""
+    if value is None:
+        return False
+    if value != ALL:
+        raise ValueError(f'INVALID_COMMENTS: `comments` takes only "{ALL}"; send "{ALL}", or leave it out')
+    return True
+
+
+def serves(record: Mapping[str, Any], new: Mapping[str, Any]) -> bool:
+    """Whether the job of `record` reads what the save of `new` asks for."""
+    return bool(record.get(ALL_COMMENTS)) or not new.get(ALL_COMMENTS)
+
+
+def turned(record: Mapping[str, Any], existing: Mapping[str, Any]) -> dict[str, Any]:
+    """What makes an open job one for all comments: possible until its read starts, and nothing after that.
+
+    The site's count goes with it, because it can come from an earlier day.
+    """
+    if serves(existing, record) or any(existing.get(key) for key in ("reading", "page", "sha256")):
+        return {}
+    return {ALL_COMMENTS: True, "stated": record.get("stated")}
 
 
 def facts(record: Mapping[str, Any], existing: Mapping[str, Any]) -> dict[str, Any]:
@@ -115,11 +155,11 @@ def facts(record: Mapping[str, Any], existing: Mapping[str, Any]) -> dict[str, A
         wanted.remove("queued_write")
     if existing.get("protected"):
         wanted.remove("protected")
-    return {key: record[key] for key in wanted if record.get(key) is not None}
+    return {key: record[key] for key in wanted if record.get(key) is not None} | turned(record, existing)
 
 
 # What a closed record's job leaves behind that a later job reuses instead of reading or filing again.
-_KEPT = ("page", "sha256", "size", "kept", "held", "hold", "page_asked", "comments_public")
+_KEPT = ("page", "sha256", "size", "kept", "held", "hold", "page_asked", "comments_public", "read_at")
 
 
 def reopened(existing: dict[str, Any] | None, new: dict[str, Any]) -> dict[str, Any]:
@@ -127,15 +167,24 @@ def reopened(existing: dict[str, Any] | None, new: dict[str, Any]) -> dict[str, 
 
     A closed record opens again whatever it holds: a repeat save of a video whose comments are present finds its page
     in the Source phase and writes only the pointers that are missing, so it reads the site no second time.
+    A save that asks for all comments reuses only the work of such a job from the last hour.
     """
     if existing is None:
         return new
     if existing["state"] == base._OPEN:
-        return existing | facts(new, existing) | {"updated_at": base._now()}
-    carried = {key: existing[key] for key in _KEPT if key in existing}
-    stated = new["stated"] if new["stated"] is not None else existing.get("stated")
+        stopped = existing | {"reading": False}  # no service runs this job, so its read starts from the beginning
+        return stopped | facts(new, stopped) | {"updated_at": base._now()}
+    again = not serves(existing, new) or (bool(new.get(ALL_COMMENTS)) and not _in_the_last_hour(existing.get("read_at")))
+    carried = {} if again else {key: existing[key] for key in _KEPT if key in existing}
+    stated = new["stated"] if new["stated"] is not None or again else existing.get("stated")
     protected = bool(new["protected"]) or bool(existing.get("protected"))
-    return new | carried | {"stated": stated, "protected": protected}
+    said = {key: existing.get(key) for key in ("captions", "details") if new.get(ALL_COMMENTS) and not new.get(key)}
+    return new | carried | said | {"stated": stated, "protected": protected}
+
+
+def _in_the_last_hour(read_at: object) -> bool:
+    """Whether a read that ended at `read_at`, in epoch seconds, still answers a request for all comments."""
+    return isinstance(read_at, int | float) and 0 <= time.time() - read_at < ALL_ANSWERS_SECONDS
 
 
 def read_failed(existing: dict[str, Any] | None, new: dict[str, Any]) -> dict[str, Any]:
@@ -302,21 +351,25 @@ class _Job:
     # ----- 2. Read
 
     def _read(self, sources: Mapping[str, Mapping[str, Any]]) -> None:
-        self._note(phase="read")
+        self._note(phase="read", reading=False)
         page = self.record.get("page")
         if page and not _dataset_present(self.vault_root, page):
             self._note(**dict.fromkeys(_KEPT))
         elif page or self.record.get("sha256"):
             return  # the page, or the bytes that become it, are kept: a restart reads nothing again
-        for frontmatter in sources.values():
-            link = _link_in(frontmatter)
-            if link is not None and (rel := page_of(link)) is not None and _dataset_present(self.vault_root, rel):
-                self._note(page=rel)  # another save, or an earlier job, filed it
-                return
+        if not self.record.get(ALL_COMMENTS):
+            found = next((page for frontmatter in sources.values() for page in _pages_of(frontmatter)
+                          if _dataset_present(self.vault_root, page)), None)
+            if found is not None:
+                self._note(page=found)  # another save, or an earlier job, filed it
+                if not self.record.get(ALL_COMMENTS):
+                    return
+                self._note(page=None)  # a call asked for all comments just before the page was noted
         if not self._lane():
             raise _Stopping
         try:
-            self._read_in_lane()
+            self._note(reading=True)  # until here a call can turn this job into one for all comments
+            self._read_in_lane(sources)
         finally:
             self.acquirer.comments_gate.release()
 
@@ -330,7 +383,7 @@ class _Job:
     def _scratch(self) -> tempfile.TemporaryDirectory:
         return tempfile.TemporaryDirectory(dir=base._staging(self.vault_root))
 
-    def _read_in_lane(self) -> None:
+    def _read_in_lane(self, sources: Mapping[str, Mapping[str, Any]]) -> None:
         assert self.row is not None
         if not reads_video(self.row, self.canonical):
             raise _End({"comments": {"state": NOT_FETCHED, "reason": "this service no longer reads comments for this address"}})
@@ -346,31 +399,51 @@ class _Job:
             self._note(stated=stated, protected=bool(self.record.get("protected")) or not text.details.public)
         if stated == 0:
             raise _End({"comments": {"state": UNAVAILABLE, "reason": "the site states that the video has no comments"}})
-        settings = sources_by_url.discussion_settings(media_text.DEFAULT_MAX_COMMENTS)
+        every = bool(self.record.get(ALL_COMMENTS))
+        limit = ALL_LIMIT if every else sources_by_url.discussion_settings(media_text.DEFAULT_MAX_COMMENTS)["max_comments"]
+        orders = link_resolver_child.COMMENT_ORDERS if every else (link_resolver_child.TOP,)
         try:
             with self._scratch() as scratch:
                 read = media_text.read_comments(
                     self.row, self.canonical, scratch=Path(scratch), stop=self.acquirer.stop_event,
-                    max_comments=settings["max_comments"])
+                    max_comments=limit, orders=orders)
         except media_text.ReadFailed as failure:
             raise self._read_failure(failure) from failure
+        read_at = time.time()
         reduced = link_discussion.reduce(
-            {"comments": read.comments, "comment_count": stated, "epoch": time.time()},
+            {"comments": read.comments, "comment_count": stated, "epoch": read_at},
             provider=self.row.resolver, provider_id=self.record["request"]["item_id"], page_url=self.canonical,
-            max_comments=settings["max_comments"], now=dt.datetime.now(dt.UTC),
-            max_bytes=min(self.row.max_bytes, query_data.MAX_FILE_BYTES), max_replies=media_text.MAX_REPLIES_PER_THREAD)
+            max_comments=limit, now=dt.datetime.now(dt.UTC),
+            max_bytes=min(self.row.max_bytes, query_data.MAX_FILE_BYTES), max_replies=media_text.MAX_REPLIES_PER_THREAD,
+            all_comments=every)
         if not reduced.held:
             suffix = f" although the site states {stated}" if stated else ""
             raise _End(_failed(f"the read brought no comments{suffix}"))
         if not reduced.kept:
             raise _End(_failed("not one comment fits in a file that the service keeps"))
+        if every:
+            self._refuse_a_poor_read(sources, reduced)
         data = reduced.to_bytes()
         path = _bytes_path(self.vault_root, self.record["id"])
         staged = path.with_suffix(".bytes.tmp")
         staged.write_bytes(data)
         os.replace(staged, path)  # the bytes are whole or absent; the record names them only after this
         self._note(sha256=hashlib.sha256(data).hexdigest(), size=len(data), kept=reduced.kept, held=reduced.held,
-                   stated=reduced.stated, comments_public=read.public)
+                   stated=reduced.stated, comments_public=read.public, read_at=read_at)
+
+    def _refuse_a_poor_read(self, sources: Mapping[str, Mapping[str, Any]], read: link_discussion.Discussion) -> None:
+        """End the job when the site ended its lists early: the page that stands first then holds far more than `read`."""
+        from . import reserved_paths
+
+        for frontmatter in {**sources, **(self._lookup() or {})}.values():
+            for page in _pages_of(frontmatter)[:1]:
+                try:
+                    saved = _dataset(self.vault_root, page)
+                except (OSError, ValueError, reserved_paths.ReservedPathLeafError):
+                    continue  # a page that cannot be read stays behind the new one
+                if saved is not None and saved.far_more_than(read.numbers):
+                    raise _End(_failed(
+                        f"the site gave only {read.kept} comments this time, and the saved page holds {saved.kept}"))
 
     @staticmethod
     def _read_failure(failure: media_text.ReadFailed) -> BaseException:
@@ -540,23 +613,38 @@ class _Job:
         # Every Source of the address, as the owner sees it now: a Source that landed after the Source phase listed
         # its paths gets the pointer too.
         deadline = self._deadline()
-        targets = {**sources, **(self._lookup() or {})}
-        for path, frontmatter in sorted(targets.items()):
-            previous = _link_in(frontmatter)
-            if self._needs_pointer(previous):
-                self._set(path, page, previous, deadline)
-        missing = [path for path in targets if self._needs_pointer(_read_link(self.vault_root, path))]
-        if missing:
-            raise _End(_failed("the discussion page was filed but a Source does not point to it yet", sources=len(missing)))
+        targets = sorted({**sources, **(self._lookup() or {})})
+        for written in range(_POINTER_ROUNDS + 1):
+            missing = []
+            for path in targets:
+                try:
+                    held = _source_page(self.vault_root, path)[0].get(link_record.DISCUSSION_FIELD)
+                except (OSError, ValueError):
+                    missing.append(path)
+                    continue
+                if self._needs_pointer(held, page):
+                    missing.append(path)
+                    if written < _POINTER_ROUNDS:
+                        self._set(path, page, held, deadline)
+            if not missing:
+                return
+        raise _End(_failed("the discussion page was filed but a Source does not point to it yet", sources=len(missing)))
 
-    def _needs_pointer(self, link: str | None) -> bool:
+    def _needs_pointer(self, held: Any, page: str) -> bool:
+        """Whether a Source whose `discussion` is `held` needs the link to `page`: a read of all comments always does,
+        and any other job only repairs a pointer that leads to no discussion."""
+        links = transcript_links.links_in(held)
+        if any(page_of(link) == page for link in links):
+            return False
+        return bool(self.record.get(ALL_COMMENTS)) or all(self._broken(link) for link in links)
+
+    def _broken(self, link: str) -> bool:
+        """Whether a link names a page that a job of this video filed and whose comments cannot be read."""
         from .governance import raw_protection
 
-        if link is None:
-            return True
         if (page := page_of(link)) is None:
             return False
-        # A retry can repair a broken pointer from this job, but it does not replace a custom discussion link.
+        # A retry can repair a broken pointer from this job, but it leaves a custom discussion link as it is.
         name = Path(page).name.removeprefix(raw_protection.PREFIX)
         return (
             name.startswith(self._stem() + "-")
@@ -564,7 +652,7 @@ class _Job:
             and not _dataset_present(self.vault_root, page)
         )
 
-    def _set(self, path: str, page: str, previous: str | None, deadline: float) -> None:
+    def _set(self, path: str, page: str, previous: Any, deadline: float) -> None:
         from . import serving_vault, write_intake, writer_lease
         from .command_surface import Command
         from .set_frontmatter_field import SetFrontmatterError
@@ -572,17 +660,19 @@ class _Job:
         command = Command(name="link_discussion_pointer", leaf=_write_pointer, params=(), surfaces=frozenset(),
                           cli_writes=True, response_detail="legacy")
         descriptor = write_intake.restore_surface(self.record.get("surface"), command.name)
+        # The value that the call replaces is part of its identity: after another edit it is another call.
+        over = hashlib.sha256(json.dumps(previous, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
         while True:
             try:
                 with serving_vault.admitted_work(), writer_lease.as_background_work():
                     write_intake.invoke_in_background(
                         self.principal, descriptor, command, self.vault_root, path=path, value=page, previous=previous,
-                        idempotency_key=f"link-comments-pointer:{path}:{page}",
+                        idempotency_key=f"link-comments-pointer:{path}:{page}:{over}",
                         idempotency_principal_scope=self.principal.audience_id, mutation_request_id=str(uuid.uuid4()))
                 return
             except SetFrontmatterError as error:
                 if error.code == "STALE_EDIT":
-                    return  # the final check reads the owner's newer pointer
+                    return  # the next round reads the owner's newer pointer
                 raise _End(_failed(f"the pointer to the comments was refused: {error.reason}", code=error.code)) from error
             except base.OpError as error:
                 if error.code not in write_intake.RETRY_REFUSALS:
@@ -590,20 +680,23 @@ class _Job:
             self._wait(deadline)  # busy, warming or moved: the same call is asked again, and the pointer is set once
 
 
-def _write_pointer(vault_root: Path, *, path: str, value: str, previous: str | None) -> dict[str, Any]:
-    """Write the discussion only against the Source revision that still holds the expected pointer."""
-    from . import link_record, set_frontmatter_field
+def _write_pointer(vault_root: Path, *, path: str, value: str, previous: Any) -> dict[str, Any]:
+    """Put the page `value` before every link that `discussion` holds, while it still holds `previous`."""
+    from . import set_frontmatter_field
     from .vault import parse_frontmatter, read_guarded_text
 
     text, guard = read_guarded_text(vault_root, vault_root / path)
     current = parse_frontmatter(text)[0].get(link_record.DISCUSSION_FIELD)
-    expected = (None, "", []) if previous is None else (previous, [previous])
-    if current not in expected:
-        return {"written": False}
+    links = transcript_links.links_in(current)
+    if current != previous or (current and not links):
+        return {"written": False}  # the next round decides on the newer value, and one that holds no link stays as it is
 
+    link = link_record.discussion_link(vault_root, value)
+    earlier = [item for item in (current if isinstance(current, list) else links)
+               if not (isinstance(item, str) and page_of(item) == value)]
     # The same link that a save of a page with `discussion` writes, refused unless the caller may read the page in full.
     set_frontmatter_field.set_pointer_field(
-        vault_root, path=path, field=link_record.DISCUSSION_FIELD, value=link_record.discussion_link(vault_root, value),
+        vault_root, path=path, field=link_record.DISCUSSION_FIELD, value=[link, *earlier] if earlier else link,
         why=_WHY, expected_hash=guard.expected_content_hash)
     return {"written": True}
 
@@ -632,77 +725,165 @@ _UNSEEN = {"state": NOT_FETCHED, "reason": "this sign-in can read none for this 
 
 
 def _dataset_present(vault_root: Path, page: str) -> bool:
-    """Validate the readable dataset at its current file version, without fetching or restoring it."""
+    return _dataset(vault_root, page) is not None
+
+
+def _dataset(vault_root: Path, page: str) -> link_discussion.Numbers | None:
+    """The numbers of a dataset that can be read at its current file version, without fetching or restoring it, or None."""
     from . import originals, reserved_paths
 
     relative = page.removesuffix(".md")
     binding = originals.original_state(vault_root, relative, strict_companion=True)
     if binding.state not in ("local", "cached") or not binding.binary_sha256:
-        return False
+        return None
     try:
         with reserved_paths.open_generic_binary(vault_root, relative) as source:
-            valid = _dataset_valid(vault_root, relative, source.version, binding.binary_sha256)
+            numbers = _numbers(vault_root, relative, source.version, binding.binary_sha256)
             source.require_current()
-            return valid
+            return numbers
     except reserved_paths.ReservedPathLeafError as error:
         if error.code == "MISSING":
-            return False
+            return None
         raise
 
 
 @lru_cache(maxsize=128)
-def _dataset_valid(vault_root: Path, relative: str, version: held_fs.FileVersion, digest: str) -> bool:
-    """Cache a boolean for one file version so part replies reread no unchanged JSON."""
+def _numbers(
+    vault_root: Path, relative: str, version: held_fs.FileVersion, digest: str,
+) -> link_discussion.Numbers | None:
+    """Cache the numbers of one file version so part replies reread no unchanged JSON."""
     from . import reserved_paths
 
     if version.size > query_data.MAX_FILE_BYTES:
-        return False
+        return None
     with reserved_paths.open_generic_binary(vault_root, relative) as source:
         if source.version != version:
             raise OSError("the discussion changed while being checked")
         data = source.stream.read(query_data.MAX_FILE_BYTES + 1)
         source.require_current()
     if hashlib.sha256(data).hexdigest() != digest:
-        return False
+        return None
+    parsed: list[Any] = []
     try:
-        _, rows, _, _ = query_data.load_rows_bytes(data, Path(relative).suffix, "comments")
+        _, rows, _, _ = query_data.load_rows_bytes(data, Path(relative).suffix, "comments", document=parsed)
     except query_data.QueryDataError:
-        return False
-    return bool(rows)
+        return None
+    return link_discussion.numbers_in(parsed[0] if parsed else None) if rows else None
 
 
-def _comments_part(
-    vault_root: Path, record: Mapping[str, Any] | None, pages: Iterable[Mapping[str, Any]], *, owner: bool
+def all_read_at(vault_root: Path, source_path: str) -> dt.datetime | None:
+    """When the discussion that stands first on a Source was read, if that read of all comments ended in the last hour."""
+    for page in _pages_of(_source_page(vault_root, source_path)[0]):
+        if (numbers := _dataset(vault_root, page)) is not None:
+            recent = numbers.all_comments and numbers.read_at is not None and _in_the_last_hour(numbers.read_at.timestamp())
+            return numbers.read_at if recent else None
+    return None
+
+
+def _said(numbers: link_discussion.Numbers) -> dict[str, Any]:
+    """What a reply gives of a discussion's numbers, with the time of the read that they come from."""
+    if numbers.kept is None:
+        return {"note": "the counts are in the discussion file"}
+    read_at = {} if numbers.read_at is None else {"read_at": numbers.read_at.astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    return {"kept": numbers.kept, "stated": numbers.stated, **read_at}
+
+
+def _call_for_all(title: object, canonical: str) -> dict[str, Any]:
+    """The whole call that asks for all comments of the video at `canonical`."""
+    return capabilities.active_call_route("capture_source", {
+        "title": str(title or "Video"), "url": canonical, "fetch_link": True, "comments": ALL})
+
+
+def smaller_read_runs(title: object, canonical: str) -> dict[str, Any]:
+    """The state of a request for all comments that met a plain read, which did not end while the call waited."""
+    return {"state": NOT_FETCHED, "reason": "a smaller read of the comments is still running",
+            "next_step": "send the call in `route` once more to ask for all comments", "route": _call_for_all(title, canonical)}
+
+
+def _more(
+    record: Mapping[str, Any] | None, page: str, numbers: link_discussion.Numbers, title: object, canonical: str,
+) -> dict[str, Any] | None:
+    """The state of a read of all comments beside a discussion that can be read, or the offer of one, or None."""
+    route = _call_for_all(title, canonical)
+    if record is not None and record.get(ALL_COMMENTS):
+        if record["state"] == base._OPEN and record.get("page") != page:
+            return {"state": PENDING, "next_step": "to use the new comments now, send the call in `route`: it waits for them",
+                    "route": route}
+        held = (record.get("result") or {}).get("comments") or {}
+        if held.get("state") in (FAILED, UNAVAILABLE, NOT_FETCHED):
+            return {"state": NOT_FETCHED if held["state"] == NOT_FETCHED else FAILED, "reason": held.get("reason"),
+                    "next_step": "send the call in `route` later to ask again", "route": route}
+    if not numbers.all_comments and numbers.kept is not None and (numbers.stated or 0) > numbers.kept:
+        return {"state": NOT_FETCHED,
+                "reason": f"the site stated {numbers.stated} comments at that read, and this page keeps {numbers.kept}",
+                "next_step": "when the person or the question needs more of them, send the call in `route`", "route": route}
+    return None
+
+
+#: How an agent reads the comments of one subject, which the sorted first rows seldom hold.
+_BY_WORD = '[{"column": "text", "op": "icontains", "value": "<word>"}]'
+_A_CLAIM = "A fact that only a comment gives, such as a name or a list, is a viewer's claim: say so when you use it"
+
+
+def _discussion_parts(
+    vault_root: Path, canonical: str, record: Mapping[str, Any] | None, pages: Iterable[Mapping[str, Any]], *, owner: bool,
 ) -> dict[str, Any]:
+    """The `comments` part, and for the owner alone `more` and `other_pages` beside it.
+
+    The first page of a Source's list that can be read is the one that the part speaks of.
+    """
+    from . import reserved_paths
     from .governance import egress
 
+    unseen = not owner
     for frontmatter in pages:
-        link = _link_in(frontmatter)
-        if link is None or (page := page_of(link)) is None:
+        readable: list[tuple[str, link_discussion.Numbers]] = []
+        for page in _pages_of(frontmatter):
+            if duplicates.withheld(vault_root, page) or egress.release_level_for_path_only(
+                vault_root, page.removesuffix(".md")
+            ) < egress.LEVEL_FULL:
+                unseen = True
+                continue
+            try:
+                numbers = _dataset(vault_root, page)
+            except (OSError, ValueError, reserved_paths.ReservedPathLeafError):
+                if not readable:
+                    raise
+                continue  # a broken earlier page does not hide the one that can be read
+            if numbers is not None:
+                readable.append((page, numbers))
+                if not owner:
+                    break
+        if not readable:
             continue
-        if duplicates.withheld(vault_root, page) or egress.release_level_for_path_only(
-            vault_root, page.removesuffix(".md")
-        ) < egress.LEVEL_FULL:
-            return dict(_UNSEEN)
-        if not _dataset_present(vault_root, page):
-            continue
-        part: dict[str, Any] = {"state": PRESENT, "page": page}
-        counts = (record or {}).get("result") or {}
-        counts = counts.get("comments") or {}
-        if counts.get("state") == PRESENT and counts.get("page") == page:
-            part |= {"kept": counts.get("kept"), "stated": counts.get("stated")}
-        else:
-            part["note"] = "the counts are in the discussion file"
-        # The whole call, because nothing else leads an agent from this page to the tool that reads its rows.
-        part["next_step"] = ("read the comments with `route`; for one subject add filters "
-                             '[{"column": "text", "op": "icontains", "value": "<word>"}], and for more rows an offset. '
-                             "A fact that only a comment gives, such as a name or a list, is a viewer's claim: say so when you use it")
-        part["route"] = capabilities.active_call_route("query_dataset", {
+        (page, numbers), *others = readable
+        parts: dict[str, Any] = {"comments": _present(page, numbers, owner=owner)}
+        if owner and (more := _more(record, page, numbers, frontmatter.get("title"), canonical)) is not None:
+            parts["more"] = more
+        if others:
+            parts["other_pages"] = [{"page": other, **_said(held)} for other, held in others]
+        return parts
+    return {"comments": dict(_UNSEEN) if unseen else _absent(record, canonical)}
+
+
+def _present(page: str, numbers: link_discussion.Numbers, *, owner: bool) -> dict[str, Any]:
+    # The whole call, because nothing else leads an agent from this page to the tool that reads its rows.
+    if numbers.all_comments:
+        # Most comments that only such a read brings have few likes, so the sorted rows leave them out.
+        step = (f"for each subject of the question, read the comments with `route` and the filters {_BY_WORD}; only for the "
+                f"general mood use `route` as it is, and for more rows an offset. {_A_CLAIM}")
+    else:
+        step = f"read the comments with `route`; for one subject add filters {_BY_WORD}, and for more rows an offset. {_A_CLAIM}"
+    return {
+        "state": PRESENT, "page": page, **_said(numbers if owner else link_discussion.Numbers()), "next_step": step,
+        "route": capabilities.active_call_route("query_dataset", {
             "path": page.removesuffix(".md"), "record_path": "comments",
-            "columns": ["text", "like_count", "time_text"], "sort_by": "like_count", "descending": True, "limit": COMMENTS_READ_ROWS})
-        return part
-    if not owner:
-        return dict(_UNSEEN)
+            "columns": ["text", "like_count", "time_text"], "sort_by": "like_count", "descending": True, "limit": COMMENTS_READ_ROWS}),
+    }
+
+
+def _absent(record: Mapping[str, Any] | None, canonical: str) -> dict[str, Any]:
+    """The `comments` part for the owner while no discussion can be read."""
     if record is None:
         return {"state": NOT_FETCHED, "reason": "the service holds no record that the comments of this video were asked for",
                 "next_step": "save the link again to ask for them"}
@@ -710,7 +891,11 @@ def _comments_part(
         return {"state": PENDING, "next_step": "to use the comments now, save the link again: that call waits for them"}
     held = (record.get("result") or {}).get("comments") or {}
     if held.get("state") in (FAILED, UNAVAILABLE, NOT_FETCHED):
-        return {key: held[key] for key in ("state", "reason", "next_step") if held.get(key) is not None}
+        part = {key: held[key] for key in ("state", "reason", "next_step") if held.get(key) is not None}
+        if record.get(ALL_COMMENTS) and held["state"] != UNAVAILABLE:
+            part |= {"next_step": "send the call in `route` later to ask again",
+                     "route": _call_for_all(record["request"].get("title"), canonical)}
+        return part
     return {"state": NOT_FETCHED, "reason": "the comments are not attached to a Source of this video",
             "next_step": "save the link again to ask for them"}
 
@@ -722,16 +907,10 @@ def _source_page(vault_root: Path, path: str) -> tuple[Mapping[str, Any], bool]:
     return parse_frontmatter(text)[0], has_text(text)
 
 
-def _link_in(frontmatter: Mapping[str, Any]) -> str | None:
-    links = transcript_links.links_in(frontmatter.get("discussion"))
-    return links[0] if links else None
-
-
-def _read_link(vault_root: Path, path: str) -> str | None:
-    try:
-        return _link_in(_source_page(vault_root, path)[0])
-    except (OSError, ValueError):
-        return None
+def _pages_of(frontmatter: Mapping[str, Any]) -> list[str]:
+    """The pages that a Source's `discussion` names, in its order: the newest read stands first."""
+    links = transcript_links.links_in(frontmatter.get(link_record.DISCUSSION_FIELD))
+    return list(dict.fromkeys(page for link in links if (page := page_of(link)) is not None))
 
 
 def reads_video(row: link_providers.ProviderRow, address: str) -> bool:
@@ -812,8 +991,8 @@ def parts_for(vault_root: Path, canonical: str, pages: Sequence[tuple[Mapping[st
     else:
         captions = {"state": NOT_FETCHED, "reason": "no captions of this video were found here",
                     "next_step": "save the link to read them"}
-    return {"captions": captions, "comments": _comments_part(
-        vault_root, record, (frontmatter for frontmatter, _ in pages), owner=owner)}
+    return {"captions": captions, **_discussion_parts(
+        vault_root, canonical, record, (frontmatter for frontmatter, _ in pages), owner=owner)}
 
 
 def parts(vault_root: Path, canonical: str, source_path: str | None = None) -> dict[str, Any] | None:

@@ -187,7 +187,10 @@ def test_the_command_installs_one_whole_plugin(home: Path, agy: Path, capsys: py
     assert before_a_call["command"].endswith("--self-hosted") and before_a_call["timeout"] > 5
     text = "".join(path.read_text("utf-8") for path in agy.rglob("*") if path.suffix in (".json", ".md"))
     assert "server.invalid" not in text and "exomem-release" not in text
-    assert (agy / "scripts/evermatter_local_credentials.py").is_file()
+    scripts = sorted((agy / "scripts").glob("*.py"))
+    assert agy / "scripts/evermatter_local_credentials.py" in scripts
+    own = Path(cloud_plugins.__file__).parent / "_hooks"
+    assert all(script.read_bytes() == (own / script.name).read_bytes() for script in scripts)
     assert (agy / "rules/AGENTS.md").read_text() == cloud_plugins._antigravity_rule()
     assert (agy / "skills/evermatter/SKILL.md").is_file()
 

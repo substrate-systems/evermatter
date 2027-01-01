@@ -5164,11 +5164,14 @@ def test_idle_child_stops_reopening_the_store_until_exit(
         return job
 
     monkeypatch.setattr(media_jobs.MediaJobStore, "claim_next", claim_next)
-    started = time.monotonic()
-    if parent_dies:
-        monkeypatch.setattr(
-            media_worker, "_parent_alive", lambda _pid: time.monotonic() - started < 0.5
-        )
+    now = [0.0]  # the child's own clock, so a busy machine cannot pass the idle deadline before the parent's death
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    monkeypatch.setattr(media_worker, "_clock", lambda: now[0])
+    monkeypatch.setattr(media_worker.time, "sleep", sleep)
+    monkeypatch.setattr(media_worker, "_parent_alive", lambda _pid: now[0] < (0.5 if parent_dies else 30.0))
 
     assert media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=1.0) == 0
 
@@ -5177,7 +5180,7 @@ def test_idle_child_stops_reopening_the_store_until_exit(
         f"got {claim_holds}"
     )
     if parent_dies:
-        assert time.monotonic() - started < 1.0, "parent death waited for the store backstop"
+        assert now[0] < 1.0, "parent death waited for the store backstop"
 
 
 @pytest.mark.parametrize(

@@ -5296,6 +5296,39 @@ def test_a_shutdown_ends_the_restore_and_the_census_of_a_retained_store(vault: P
     assert media_store.drain_census(vault) == (0, 0)
 
 
+@pytest.mark.parametrize("scanned", [False, True], ids=["in-the-identity-scan", "in-the-listing"])
+def test_a_shutdown_ends_the_listing_of_a_census_over_files(vault: Path, selected_store, monkeypatch, scanned: bool):
+    """Defect: a census over files walked the whole tree, twice after a start, before it heard the stop."""
+    from threading import Event
+
+    from evermatter import foreground_priority, media_bindings, reserved_paths
+    from evermatter.vault_store import mode
+
+    _evicted_pair(vault)
+    assert not mode.store_mode_for_reads(vault)
+    reserved_paths.invalidate_identity_catalogue(vault)
+    if scanned:
+        assert media_bindings.rebuild(vault)
+    stop, listed = Event(), []
+    records_of = foreground_priority.yielding_in_bulk
+
+    def stopping(records):
+        for record in records_of(records):
+            listed.append(record)
+            stop.set()  # the service stops while the first folder is listed
+            yield record
+
+    with monkeypatch.context() as patch:
+        patch.setattr(reserved_paths.foreground_priority, "yielding_in_bulk", stopping)
+        with pytest.raises(foreground_priority.BulkCancelled), foreground_priority.cancellable(stop):
+            media_bindings.rebuild(vault)
+    assert len(listed) == 1
+
+    stop.clear()
+    with foreground_priority.cancellable(stop):
+        assert media_bindings.rebuild(vault)
+
+
 def test_an_evicted_original_in_trash_is_counted_and_drained_back_into_trash(vault: Path, selected_store, monkeypatch):
     """Defect: the census refuses a stored reference in Trash whose payload was evicted, so a retained store that
     ever evicted a Trash original stays unknown, never drains it and never releases its key."""

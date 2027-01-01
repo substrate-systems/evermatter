@@ -1755,7 +1755,7 @@
         },
         "options": {
           "type": "object",
-          "description": "raw_protection, source_identity, expected_sha256, correction, custody_only, import_identity, link (post record), derivative (image views)."
+          "description": "raw_protection, source_identity, expected_sha256, correction, custody_only, import_identity, link (post record), derivative (image views), comments (\"all\", video link alone)."
         },
         "detail": {
           "enum": [

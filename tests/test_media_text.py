@@ -12,6 +12,7 @@ import os
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from media_text_fakes import FakeChild, comments_answer, details, failure, text_answer
@@ -139,6 +140,63 @@ def test_the_comments_read_passes_its_limits_and_returns_the_comments(row, child
     assert read.public
     assert child.starts(scratch)[0]["request"]["max_comments"] == 250
     assert child.starts(scratch)[0]["request"]["max_replies"] == media_text.MAX_REPLIES_PER_THREAD
+
+
+def _in_both_orders(row, scratch: Path, max_comments: int = 100) -> media_text.CommentsRead:
+    return media_text.read_comments(
+        row, ADDRESS, scratch=scratch, stop=threading.Event(), max_comments=max_comments, orders=("top", "new"))
+
+
+def test_a_read_in_both_orders_keeps_a_comment_that_both_bring_once(row, child, tmp_path) -> None:
+    """The comments that the site ranks highest, twice in the file, or the newest before them."""
+    child.behave(answers={"comments:top": comments_answer(3), "comments:new": comments_answer(4, first=2)})
+
+    read = _in_both_orders(row, tmp_path / "scratch")
+
+    assert [c["id"] for c in read.comments] == ["c0", "c1", "c2", "c3", "c4", "c5"] and read.public
+    assert [s["request"]["comment_sort"] for s in child.all_starts()] == ["top", "new"]
+
+
+def test_a_first_pass_that_reaches_the_limit_needs_no_second(row, child, tmp_path) -> None:
+    child.behave(answers={"comments": comments_answer(3)})
+
+    assert len(_in_both_orders(row, tmp_path / "scratch", 3).comments) == 3
+    assert len(child.all_starts()) == 1
+
+
+@pytest.mark.parametrize("silent", ["comments:top", "comments:new"])
+def test_a_read_is_public_only_when_each_pass_says_so(row, child, tmp_path, silent) -> None:
+    """A video that was made private between the two passes, filed for everybody."""
+    child.behave(answers={"comments:top": comments_answer(1), "comments:new": comments_answer(1, first=1),
+                          silent: comments_answer(1, availability=None)})
+
+    assert not _in_both_orders(row, tmp_path / "scratch").public
+
+
+def test_a_pass_that_fails_fails_the_read(row, child, tmp_path) -> None:
+    child.behave(answers={"comments:top": comments_answer(3), "comments:new": failure("rate_limited")})
+
+    with pytest.raises(media_text.ReadFailed) as failed:
+        _in_both_orders(row, tmp_path / "scratch")
+
+    assert failed.value.cause == "rate_limited"
+
+
+def test_both_passes_share_one_time_limit(row, tmp_path, monkeypatch) -> None:
+    """Two passes with a whole limit each, which hold the lane twice as long as a read may take."""
+    clock, given = [1000.0], []
+
+    def ask(_row, _address, _step, _scratch, _stop, timeout, request):
+        given.append(timeout)
+        clock[0] += 400.0
+        return comments_answer(1, first=len(given))
+
+    monkeypatch.setattr(media_text, "_ask", ask)
+    monkeypatch.setattr(media_text, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+
+    _in_both_orders(row, tmp_path / "scratch")
+
+    assert given == [600.0, 200.0]
 
 
 def test_the_captions_document_names_the_address_the_kind_the_language_and_the_read_date(row) -> None:

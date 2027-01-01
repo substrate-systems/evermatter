@@ -33,6 +33,36 @@ The account holder SHALL name the item, the recipients and the answers in a note
 - **WHEN** a place has other content than in the earlier plan
 - **THEN** it has a new line id, and no earlier answer counts for it
 
+#### Scenario: An answer is written into the note that has a line
+
+- **WHEN** a line of the plan stands on the request note or on the log, and the owner writes an answer for it into the note
+- **THEN** the line keeps its id, and the answer counts in the next plan
+
+#### Scenario: A log entry moves to an archive between two plans
+
+- **WHEN** the owner answered a line for a log entry about another page, and the entry moves to an archive of the log
+- **THEN** the line keeps its id and its answer
+
+#### Scenario: The request stands on the item itself
+
+- **WHEN** the request note is the item, or a page that goes with it
+- **THEN** the plan refuses and asks for a note of its own
+
+#### Scenario: Two pages have the item's reference
+
+- **WHEN** a page outside the item's set, live or in Trash, has the reference of the item or of a page that goes with it
+- **THEN** the plan refuses and names both, and nothing is removed
+
+#### Scenario: The item has a copy in Trash
+
+- **WHEN** a page in Trash has the item's reference, and its record names a path that the item has or had
+- **THEN** it belongs to the set, and the plan does not refuse for it
+
+#### Scenario: The request stands on a page with other content
+
+- **WHEN** the request note, or an entry of its history, holds other text
+- **THEN** the note stays after the run, and the plan lists each place in it that holds a searched phrase, as for any other page
+
 #### Scenario: A group gains a place
 
 - **WHEN** a new copy shares the phrases of a group that the owner answered
@@ -43,9 +73,33 @@ The account holder SHALL name the item, the recipients and the answers in a note
 - **WHEN** an approval names the account's address, and neither DMARC nor, for a domain without a policy, an aligned DKIM or SPF check passed
 - **THEN** it does not count, and the operator tells the address in the control database how to go on
 
+### Requirement: A list names everything that goes
+
+Each plan SHALL list each page, file, record, voice profile and kept copy of the account that the removal drops or takes words out of. The tree of an earlier restore on the volume SHALL be an entry with its date. The lines about the item on the product's own listing pages SHALL count as parts of the item. The plan SHALL name in words what else goes: saved replies and served context, and state that is temporary or built again.
+
+#### Scenario: A recording loses copied words
+
+- **WHEN** the removal clears a transcript that another recording page copied from the item
+- **THEN** the list names that page
+
+#### Scenario: Files of an earlier restore are on the volume
+
+- **WHEN** the volume holds the tree of an earlier restore
+- **THEN** the list names it with its date and says that it goes
+
+#### Scenario: Something is saved between two plans
+
+- **WHEN** the owner saves an unrelated page after the first approval, and the listing pages change
+- **THEN** the list does not change, and no second wait starts
+
+#### Scenario: A temporary file appears between two plans
+
+- **WHEN** a job of the cell leaves a temporary file after the first approval
+- **THEN** the list does not change, and no second wait starts
+
 ### Requirement: An approval waits before the item goes
 
-Apply SHALL wait after an approval: 24 hours with a second factor that is at least seven days older than the request, and otherwise seven days. The wait SHALL cover everything that goes. When a later plan removes anything that the approved list lacks, the wait SHALL run again from the approval of that plan. The account's address SHALL hear of each approval.
+Apply SHALL wait after an approval: 24 hours with a second factor that is at least seven days older than the request, and otherwise seven days. The wait SHALL cover each entry of the list of what goes. When the list of a later plan has an entry that the approved list lacks, the wait SHALL run again from the approval of that plan. The account's address SHALL hear of each approval.
 
 #### Scenario: Somebody who holds the mailbox signs in too
 
@@ -69,7 +123,7 @@ Apply SHALL wait after an approval: 24 hours with a second factor that is at lea
 
 #### Scenario: The request note names another item
 
-- **WHEN** the item or the recipients in the note changed after the first approval
+- **WHEN** the item or the recipients in the note changed after the first approval, or another note carries the request
 - **THEN** a new case starts with its own wait
 
 ### Requirement: Only the account holder can read the words of the plan
@@ -162,17 +216,31 @@ The Job SHALL support one live note, Source or evidence file in either storage m
 
 ### Requirement: One definition decides what copied text is
 
-A searched phrase SHALL be a run of eight words of the item's text after normalisation, or of 24 characters where a script writes no spaces. A shorter text of four words or more SHALL be one phrase. The plan and the last message SHALL say what this search does not find.
+A searched phrase SHALL be a run of eight words of the item's text after normalisation, or of 24 characters where a script writes no spaces. In a text that mixes both, a word SHALL count as three such characters. Each text of the item SHALL be searched for itself. A text that is shorter than a phrase SHALL be one phrase when it has at least four words, or twelve characters where a script writes no spaces. The plan and the last message SHALL say what this search does not find.
 
 #### Scenario: A page repeats the thought in other words
 
 - **WHEN** a page tells what the item says without eight of its words in a row
 - **THEN** the plan does not list the page, and it says that such places are not found
 
+#### Scenario: A recording with a short transcript
+
+- **WHEN** the item is a recording with a long page and a transcript of six words, and another page holds those six words
+- **THEN** the plan lists that page
+
 #### Scenario: A short note was copied
 
 - **WHEN** the item is a note of six words and another page holds the same six words
 - **THEN** the plan lists that page
+
+### Requirement: A group of places goes only place by place
+
+Places of one kind MAY form a group that one answer lets stay. The answer that a place goes SHALL count only for a single place, which the plan SHALL show with its title, its own matching words and how much other text it holds.
+
+#### Scenario: A Trash copy shares only a signature
+
+- **WHEN** the owner answers that a group of Trash copies goes
+- **THEN** the plan removes none of them on that answer, and it names the copies to answer one by one
 
 ### Requirement: The owner answers for every place that shares text with the item
 
@@ -182,6 +250,11 @@ The plan SHALL list every place outside the item that holds a searched phrase, w
 
 - **WHEN** the owner says that the words on that page are their own
 - **THEN** the page and its history stay, and the plan and the message name the place
+
+#### Scenario: Many messages of a thread quote parts of the item
+
+- **WHEN** one place holds all the phrases that another place of its kind holds
+- **THEN** both are one group that one answer lets stay, and the line shows every word that matches in either
 
 #### Scenario: The owner pasted a quote into an older page
 
@@ -205,7 +278,7 @@ The plan SHALL list every place outside the item that holds a searched phrase, w
 
 ### Requirement: The owner can free an item that a page cites
 
-The plan SHALL list every blocking citation and the edit that frees the item. A copy that no owner can edit and that holds a searched phrase SHALL go with the item when the owner answers so: a history entry, a Trash copy, a held edit, a kept save or an undo bundle. No other carried state is such a copy. The plan SHALL refuse when it holds a searched phrase, unless the owner answers that it may stay.
+The plan SHALL list every blocking citation and the edit that frees the item.
 
 #### Scenario: An old Source has provenance and a plain link
 
@@ -228,6 +301,20 @@ The plan SHALL list every blocking citation and the edit that frees the item. A 
 - **WHEN** the kept history of that page still holds the quote
 - **THEN** the next plan lists the history entry, the owner lets it go, and the item can be removed
 - **AND** the page and its other history entries stay readable
+
+### Requirement: A copy that no owner can edit can go
+
+A copy that no owner can edit and that holds a searched phrase SHALL go with the item when the owner answers so: a history entry, a Trash copy, a held edit, a kept save, an undo bundle, or an entry about another page on a page that the product writes to list pages or events (an index page, the log or an archive of the log). No other carried state is such a copy. The plan SHALL refuse when it holds a searched phrase, unless the owner answers that it may stay.
+
+#### Scenario: A log entry quotes the item
+
+- **WHEN** the reason of an edit of another page holds a searched phrase, and the owner answers for that log entry that it goes
+- **THEN** the new volume has the log without that entry, and the other page stays
+
+#### Scenario: Another kind of state holds a phrase
+
+- **WHEN** a correction receipt holds a searched phrase, and the owner does not answer that it may stay
+- **THEN** the plan refuses
 
 ### Requirement: A record that only refers to the item stays
 
@@ -318,7 +405,7 @@ The run SHALL name each copy that it makes, delete it at a named step and verify
 #### Scenario: A plan is given up
 
 - **WHEN** the owner decides against the removal after a plan
-- **THEN** the request, both parts of the plan and every scratch copy are deleted, and the same happens 30 days after a plan was sent that nobody answered
+- **THEN** the Secret of the request, both parts of the plan and every scratch copy are deleted, the owner's note stays, and the same happens 30 days after a plan was sent that nobody answered
 
 #### Scenario: A run stops in the middle
 

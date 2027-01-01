@@ -121,6 +121,12 @@ what it finds. Never retype what a link holds, and never fetch it yourself.
    confirmed. Follow `next_step`. A feed's reply lists up to five `episodes`; save one with its `enclosure_url`.
 9. A page that needs the person's login is never fetched here. Save it with the person's own browser
    (the next section), or save the text with `content` and keep `url`.
+10. A page's pictures are not kept with it. The section "Pictures on this page" at the end of its text names those
+   that were found, with their words and addresses, and the first line of the text says so. In a long text, read the
+   last part. When the question is about something that only a picture shows, such as a chart, or the person wants
+   it kept, save that picture: `save_source(title="<what it shows>", url="<its address>", why="<the page it is from>")`.
+   It keeps JPEG, PNG, GIF and WebP files, and no SVG. A page can have pictures that its text does not name:
+   never say that it has none.
 
 ## Recover a stored original
 

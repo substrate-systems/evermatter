@@ -217,6 +217,11 @@ links yet; save the text with content and keep url".
    link off"; on a cell behind a gateway that signs no `acquire` grant, expect "this service cannot
    fetch links yet".
 
+The broker and the cells read the same rows of `link-providers.yaml`. When a release adds a row for a type of file,
+such as `image-file`, deploy the broker first and the cells after it. A broker without the row sends no bytes for that
+type, and a cell with the row then answers "the file is not what the site says it is". To undo, take the cells back
+first and the broker after them.
+
 The pools are apart from attachment fetches: a full link pool never delays a
 file grant. A cell waits for a slot until its window ends, then the fetch ends
 `failed` with "the service is busy; call again". The same text covers a full

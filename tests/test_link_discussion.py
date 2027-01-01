@@ -109,6 +109,7 @@ def test_a_thread_keeps_its_first_replies_and_the_file_states_both_limits() -> N
 
     assert [c["id"] for c in document["comments"]] == ["top1", "r0", "r1", "r2", "top2", "r-late"]
     assert (document["max_comments"], document["max_replies_per_thread"]) == (500, 3)
+    assert document["all_comments"] is False
     assert (document["comments_in_metadata"], document["comments_kept"]) == (11, 6)
 
 
@@ -116,4 +117,45 @@ def test_a_file_without_a_reply_limit_states_no_limit() -> None:
     """`evermatter save --file` output that changes shape because the media-text route needs a limit."""
     document = _reduce({"comments": [{"id": "c1", "text": "one"}]}).document
 
-    assert "max_comments" not in document and "max_replies_per_thread" not in document
+    assert not {"max_comments", "max_replies_per_thread", "all_comments"} & set(document)
+
+
+def _threads(threads: int, replies: int, **limits) -> link_discussion.Numbers:
+    """The numbers of a file with so many top-level comments, each with so many replies."""
+    comments = [
+        {"id": f"c{n}-{m}", "text": "words", "parent": "root" if m == 0 else f"c{n}-0"}
+        for n in range(threads) for m in range(replies + 1)]
+    return link_discussion.reduce(
+        {"comment_count": 90, "comments": comments, "epoch": NOW.timestamp()}, max_comments=10_000, now=NOW, **limits, **POST
+    ).numbers
+
+
+def test_the_file_of_a_read_of_all_comments_says_so_with_its_numbers_and_its_time() -> None:
+    numbers = _threads(4, 1, max_replies=5, all_comments=True)
+
+    assert (numbers.kept, numbers.top_level, numbers.stated, numbers.read_at) == (8, 4, 90, NOW)
+    assert numbers.all_comments and numbers.replies_limited
+
+
+def test_a_file_without_numbers_of_its_own_gives_none_and_is_compared_with_nothing() -> None:
+    """An owner can point a Source at any file, and a damaged number must not keep a new read away."""
+    for document in (None, [], {}, {"comments_kept": "many", "comment_count": -1, "captured": "yesterday", "comments": "none"}):
+        numbers = link_discussion.numbers_in(document)
+        assert (numbers.kept, numbers.stated, numbers.read_at, numbers.all_comments) == (None, None, None, False)
+        assert not numbers.far_more_than(_threads(1, 0, max_replies=5))
+
+
+def test_a_read_is_poor_below_half_of_the_saved_comments() -> None:
+    saved = _threads(10, 0, max_replies=5)
+
+    assert saved.far_more_than(_threads(4, 0, max_replies=5))
+    assert not saved.far_more_than(_threads(5, 0, max_replies=5))
+
+
+def test_a_saved_file_with_every_reply_is_compared_by_its_top_level_comments() -> None:
+    """A whole discussion from a person's own download holds replies that the service never keeps, so each new read looked poor."""
+    whole = _threads(10, 20)
+
+    assert whole.kept == 210 and not whole.replies_limited
+    assert not whole.far_more_than(_threads(9, 5, max_replies=5))
+    assert whole.far_more_than(_threads(4, 5, max_replies=5))

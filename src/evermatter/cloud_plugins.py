@@ -362,6 +362,23 @@ def _copy_hook_scripts(root: Path, directory: Path, stems: tuple[str, ...]) -> N
         shutil.copyfile(root / "src/evermatter/_hooks" / filename, directory / filename)
 
 
+def _leave_scripts_to_the_server(package: Path) -> None:
+    """Empty the hook scripts of a packaged edition, whose server fills them in (`own_script`).
+
+    With their text in the committed archive, any two branches that edit a hook script would conflict on it.
+    """
+    for path in package.glob("*/evermatter_*.py"):
+        path.write_bytes(b"")
+
+
+def own_script(entry: str) -> bytes | None:
+    """This install's text of the hook script that `entry` of a packaged edition names; None for any other entry."""
+    folder, _, name = entry.rpartition("/")
+    if folder not in ("hooks", "scripts") or not (name.startswith("evermatter_") and name.endswith(".py")):
+        return None
+    return (Path(__file__).parent / "_hooks" / name).read_bytes()
+
+
 #: The hooks that act on the involvement level take it from the account alone in an edition that connects to one:
 #: this machine's settings describe a local vault, and with no level the hooks ask for nothing.
 _ACCOUNT_LEVEL_FLAG = "--account-level"
@@ -1200,6 +1217,8 @@ def build_packages(
             _validate_openai(root, target)
         if provider in _OPENAI_LIST_PROVIDERS:
             openai_edition.refuse_unlisted(target)
+        if packaged:
+            _leave_scripts_to_the_server(target)
         if packaged or archives:
             _zip_tree(target, (package_output if packaged else destination) / f"{edition}.zip")
     gemini = destination / "gemini"

@@ -2,7 +2,7 @@
 
 The CLIP index (`clip_index.py`) holds one vector per image and one per sampled video keyframe, keyed by `(file_path, frame_ts)`, in `.clip.sqlite` under `state_paths.vault_state_dir`. The media worker writes it after extraction (`media_worker.py`, CLIP step), and `backfill.py` fills it for existing media. `find` intersects every caller restriction into one eligible page set before the lanes rank; relation participants already join that set the same way. A search restricted to pictures runs the CLIP lane without the chance band (`add-images-only-search`). A keyframe hit collapses to its parent video through `find_types` parent hints.
 
-Load target: today about 2,215 images and 1,168 keyframes on the owner's desktop; the planned scale is 20,000 pages and 100,000 visual rows. At an assumed two faces per visual row, that is up to 200,000 faces. The governed search profile in `src/exomem/request_latency_contract.json` holds the `filter_eligibility` stage to 6 ms at p95; this change adds a separate face stage with its own budget (D10).
+Load target: the planned scale is 20,000 pages and 100,000 visual rows. At an assumed two faces per visual row, that is up to 200,000 faces. The governed search profile in `src/exomem/request_latency_contract.json` holds the `filter_eligibility` stage to 6 ms at p95; this change adds a separate face stage with its own budget (D10).
 
 Sources consulted, by problem:
 

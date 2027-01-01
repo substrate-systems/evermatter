@@ -94,7 +94,7 @@ class Saves:
         reply = self.portal.call(_reply, self.client, tool, arguments)
         return {**json.loads(reply["text"]), "is_error": False} if not reply["is_error"] else reply
 
-    def save(self, url: str = ADDRESS, title: str = TITLE, **more: str) -> dict:
+    def save(self, url: str = ADDRESS, title: str = TITLE, **more: object) -> dict:
         return self.call("save_source", {"title": title, "url": url, **more})
 
     def read(self, ref: str) -> dict:
@@ -316,7 +316,7 @@ def test_a_share_link_honours_the_canonical_host_setting(saves, video, monkeypat
 def test_a_resumed_discussion_and_repeat_save_honour_the_canonical_host_setting(saves, video, monkeypatch):
     parked = threading.Event()
 
-    def stop_before_fetch(job):
+    def stop_before_fetch(job, _sources):
         job.acquirer.stop_event.set()
         parked.set()
         raise link_comments._Stopping
@@ -1206,7 +1206,7 @@ def test_a_state_that_cannot_be_read_says_so_and_never_fails_the_reply(saves, vi
         raise OSError("the disk does not answer")
 
     if unreadable == "discussion":
-        monkeypatch.setattr(link_comments, "_dataset_present", broken)
+        monkeypatch.setattr(link_comments, "_dataset", broken)
     elif unreadable == "record":
         monkeypatch.setattr(link_acquisition, "read_record", broken)
     else:
@@ -1432,6 +1432,460 @@ def test_a_vault_past_the_limit_of_open_comments_jobs_still_saves_and_names_the_
     assert "comment 0" in saves.discussion(other)
 
 
+# --- all comments of one video --------------------------------------------------------------------------------------
+
+
+EVERY = {"comments": "all"}
+#: The site's list in its own order ends early, and the newest first bring one of those again and three more.
+BOTH_ORDERS = {"text": text_answer(comment_count=5000), "comments:top": comments_answer(3),
+               "comments:new": comments_answer(4, first=2)}
+
+
+def _closed(saves) -> None:
+    """Wait until the comments job has written its result and left the index, so that the next save meets no open job."""
+    job = link_comments.record_id(ADDRESS)
+    _until(lambda: (link_acquisition._read(saves.vault, job) or {}).get("state") == "closed"
+           and not link_acquisition.acquirer_for(saves.vault).running(job))
+
+
+def _saved_before(saves) -> str:
+    """Save the video as it stands, wait for its comments and give the path of their page."""
+    saves.save()
+    saves.discussion()
+    _closed(saves)
+    return saves.parts()["comments"]["page"]
+
+
+def _orders(child: FakeChild) -> list[str]:
+    return [start["request"]["comment_sort"] for start in child.all_starts() if start["request"]["step"] == "comments"]
+
+
+def _pointer_of(saves):
+    (source,) = saves.sources()
+    return parse_frontmatter(source.read_text(encoding="utf-8"))[0].get("discussion")
+
+
+def _link(page: str) -> str:
+    return f"[[{page.removesuffix('.md')}]]"
+
+
+def _ids(document: str) -> list[str]:
+    return [comment["id"] for comment in json.loads(document)["comments"]]
+
+
+@contextmanager
+def _held_read(monkeypatch):
+    """Hold each read of the comments after the job started it; the two events say that one waits and let it go."""
+    real = media_text.read_comments
+    reading, go_on = threading.Event(), threading.Event()
+
+    def held(*args, **kwargs):
+        reading.set()
+        go_on.wait(60)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(media_text, "read_comments", held)
+    try:
+        yield reading, go_on
+    finally:
+        go_on.set()
+
+
+def test_a_first_save_can_ask_for_all_comments_and_reads_both_orders(saves, video, monkeypatch):
+    monkeypatch.setenv(sources_by_url.MAX_COMMENTS_ENV, "2")  # the owner's limit is for every other save
+    video.behave(answers=BOTH_ORDERS)
+
+    first = saves.save(options=EVERY)
+
+    assert first["outcome"] == "saved_text_only" and "more" not in first["parts"]
+    document = saves.discussion()
+    _closed(saves)
+    assert _ids(document) == ["c0", "c1", "c2", "c3", "c4", "c5"] and json.loads(document)["all_comments"] is True
+    assert _orders(video) == ["top", "new"] and _steps(video).count("text") == 1
+    assert {s["request"]["max_comments"] for s in video.all_starts() if s["request"]["step"] == "comments"} == {10_000}
+    parts = saves.parts()
+    assert (parts["comments"]["kept"], parts["comments"]["stated"]) == (6, 5000) and parts["comments"]["read_at"]
+    # The site has more than can be had, and no call brings a larger read, so the reply offers none.
+    assert "more" not in parts and "other_pages" not in parts
+    assert parts["comments"]["next_step"].startswith("for each subject")
+
+
+def test_a_read_of_all_comments_stops_at_its_limit(saves, video, monkeypatch):
+    monkeypatch.setattr(link_comments, "ALL_LIMIT", 4)
+    video.behave(answers=BOTH_ORDERS)
+
+    saves.save(options=EVERY)
+
+    assert _ids(saves.discussion()) == ["c0", "c1", "c2", "c3"]
+
+
+@pytest.mark.parametrize("failing", ["comments:top", "comments:new"])
+def test_a_pass_that_fails_leaves_no_page(saves, video, failing):
+    video.behave(answers={**BOTH_ORDERS, failing: failure("rate_limited")})
+
+    saves.save(options=EVERY)
+
+    failed = _until(lambda: (lambda c: c if c["state"] == "failed" else None)(saves.parts()["comments"]))
+    assert failed["reason"] and failed["route"]["args"]["options"] == EVERY and saves.cards() == []
+
+
+def test_a_discussion_is_owner_only_when_one_pass_did_not_find_the_video_public(saves, video):
+    video.behave(answers={**BOTH_ORDERS, "comments:new": comments_answer(4, first=2, availability=None)})
+
+    saves.save(options=EVERY)
+    saves.discussion()
+
+    assert raw_protection.marked(saves.parts()["comments"]["page"])
+
+
+def test_a_saved_video_is_read_again_and_keeps_its_earlier_page(saves, video):
+    earlier = _saved_before(saves)
+    card, data = (saves.vault / earlier).read_bytes(), (saves.vault / earlier.removesuffix(".md")).read_bytes()
+    video.behave(answers=BOTH_ORDERS)
+
+    reply = saves.save(options=EVERY)
+
+    assert reply["outcome"] == "already_saved"
+    _closed(saves)
+    parts = saves.parts()
+    newest = parts["comments"]["page"]
+    # The count is the site's count of this read, not the 12 of the first save.
+    assert newest != earlier and (parts["comments"]["kept"], parts["comments"]["stated"]) == (6, 5000)
+    assert _pointer_of(saves) == [_link(newest), _link(earlier)]
+    assert "more" not in parts and [(p["page"], p["kept"], p["stated"]) for p in parts["other_pages"]] == [(earlier, 3, 12)]
+    assert (saves.vault / earlier).read_bytes() == card
+    assert (saves.vault / earlier.removesuffix(".md")).read_bytes() == data
+
+    steps = _steps(video)
+    again = saves.save(options=EVERY)
+    assert "less than an hour ago" in again["user_summary"] and again["parts"]["comments"]["page"] == newest
+    assert saves.save()["parts"]["comments"]["page"] == newest
+    _closed(saves)
+    assert _steps(video) == steps and len(saves.cards()) == 2
+
+
+def test_a_read_of_all_comments_from_an_earlier_hour_does_not_answer_the_call(saves, video, monkeypatch):
+    video.behave(answers=BOTH_ORDERS)
+    saves.save(options=EVERY)
+    saves.discussion()
+    _closed(saves)
+    monkeypatch.setattr(link_comments, "ALL_ANSWERS_SECONDS", 0.0)
+
+    saves.save(options=EVERY)
+    _closed(saves)
+
+    assert _orders(video) == ["top", "new", "top", "new"]
+
+
+def test_a_count_of_none_from_the_first_day_does_not_stop_a_read_of_all(saves, video):
+    video.behave(answers={"text": text_answer(comment_count=0), "comments": comments_answer(3)})
+    saves.save()
+    _until(lambda: saves.comments_state() == "unavailable")
+    _closed(saves)
+    video.behave(answers=BOTH_ORDERS)
+
+    saves.save(options=EVERY)
+
+    assert len(_ids(saves.discussion())) == 6
+
+
+def test_a_video_without_captions_gets_all_comments_too(saves, video):
+    video.behave(answers={**ANSWERS, "text": text_answer(with_captions=False)})
+    _saved_before(saves)
+    video.behave(answers={**BOTH_ORDERS, "text": text_answer(with_captions=False, comment_count=5000)})
+
+    reply = saves.save(options=EVERY)
+    _closed(saves)
+
+    assert reply["outcome"] == "saved_link_only" and len(saves.sources()) == 1
+    assert saves.parts()["comments"]["kept"] == 6 and len(_pointer_of(saves)) == 2
+
+
+def test_a_call_before_the_read_starts_turns_the_open_job_into_one_for_all_comments(saves, video, monkeypatch):
+    real, waiting, go_on = link_comments._Job._lane, threading.Event(), threading.Event()
+
+    def held(job):
+        waiting.set()
+        go_on.wait(60)
+        return real(job)
+
+    monkeypatch.setattr(link_comments._Job, "_lane", held)
+    video.behave(answers=BOTH_ORDERS)
+    try:
+        saves.save()
+        assert waiting.wait(30)
+        monkeypatch.setattr(link_acquisition, "COMMENTS_WAIT_SECONDS", 1.0)
+
+        reply = saves.save(options=EVERY)
+
+        assert reply["parts"]["comments"]["state"] == "pending" and "more" not in reply["parts"]
+    finally:
+        go_on.set()
+    assert len(_ids(saves.discussion())) == 6
+    assert _orders(video) == ["top", "new"] and len(saves.cards()) == 1
+
+
+def test_a_call_during_a_plain_read_leaves_it_and_says_so(saves, video, monkeypatch):
+    video.behave(answers=BOTH_ORDERS)
+    with _held_read(monkeypatch) as (reading, go_on):
+        saves.save()
+        assert reading.wait(30)
+        monkeypatch.setattr(link_acquisition, "COMMENTS_WAIT_SECONDS", 1.0)
+
+        reply = saves.save(options=EVERY)
+
+        more = reply["parts"]["more"]
+        assert reply["parts"]["comments"]["state"] == "pending"
+        assert more["state"] == "not_fetched" and "smaller read" in more["reason"]
+        assert more["route"]["tool"] == "save_source" and more["route"]["args"]["options"] == EVERY
+        go_on.set()
+        saves.discussion()
+        _closed(saves)
+        assert _orders(video) == ["top"]
+
+        monkeypatch.setattr(link_acquisition, "COMMENTS_WAIT_SECONDS", 40.0)
+        assert saves.call(more["route"]["tool"], more["route"]["args"])["parts"]["comments"]["kept"] == 6
+
+
+def test_a_call_whose_wait_sees_the_plain_read_end_opens_the_read_of_all(saves, video, monkeypatch):
+    video.behave(answers=BOTH_ORDERS)
+    with _held_read(monkeypatch) as (reading, go_on):
+        saves.save()
+        assert reading.wait(30)
+        timer = threading.Timer(1.0, go_on.set)
+        timer.start()
+        try:
+            reply = saves.save(options=EVERY)
+        finally:
+            timer.cancel()
+
+    assert "more" not in reply["parts"] and reply["parts"]["comments"]["kept"] == 6
+    assert _orders(video) == ["top", "top", "new"] and len(saves.cards()) == 2
+
+
+def test_the_same_call_during_a_read_of_all_reports_it_and_opens_nothing(saves, video, monkeypatch):
+    earlier = _saved_before(saves)
+    video.behave(answers=BOTH_ORDERS)
+    monkeypatch.setattr(link_acquisition, "COMMENTS_WAIT_SECONDS", 1.0)
+    with _held_read(monkeypatch) as (reading, _go_on):
+        first = saves.save(options=EVERY)
+        assert reading.wait(30)
+        second = saves.save(options=EVERY)
+
+        for reply in (first, second):
+            assert (reply["parts"]["comments"]["state"], reply["parts"]["comments"]["page"]) == ("present", earlier)
+            assert reply["parts"]["more"]["state"] == "pending"
+    _closed(saves)
+    assert _orders(video) == ["top", "top", "new"]
+
+
+def test_a_call_for_all_comments_that_joins_a_running_fetch_gets_them(saves, video, monkeypatch):
+    """The fetch belonged to a plain save, so the joining call was answered and its option was lost."""
+    real, go_on = media_text.read_text, threading.Event()
+    monkeypatch.setattr(media_text, "read_text", lambda *a, **k: (go_on.wait(60), real(*a, **k))[1])
+    monkeypatch.setattr(link_acquisition, "WAIT_SECONDS", 0.5)
+    video.behave(answers=BOTH_ORDERS)
+    try:
+        assert saves.save()["outcome"] == "still_working"
+        assert saves.save(options=EVERY)["outcome"] == "still_working"
+    finally:
+        go_on.set()
+
+    _until(lambda: saves.by_url()["state"] == "found")
+    assert len(_ids(saves.discussion())) == 6
+    assert _orders(video) == ["top", "new"] and len(saves.sources()) == 1
+
+
+def test_a_restart_after_a_read_of_all_files_the_kept_bytes_and_reads_nothing_again(saves, video, monkeypatch):
+    real, stopped = link_comments._Job._page, []
+
+    def stopping(job, *args):
+        if not stopped:
+            stopped.append("page")
+            job.acquirer.stop_event.set()
+            raise link_comments._Stopping
+        return real(job, *args)
+
+    monkeypatch.setattr(link_comments._Job, "_page", stopping)
+    video.behave(answers=BOTH_ORDERS)
+    saves.save(options=EVERY)
+    _until(lambda: stopped)
+    link_acquisition.stop_all(timeout=30)
+
+    link_acquisition.start(saves.vault)
+
+    document = json.loads(saves.discussion())
+    assert document["max_comments"] == 10_000 and document["all_comments"] is True
+    assert _orders(video) == ["top", "new"] and len(saves.cards()) == 1
+
+
+def test_a_link_that_the_owner_set_stays_behind_the_new_page(saves, video):
+    _saved_before(saves)
+    (source,) = saves.sources()
+    owner_choice = "[[A discussion the owner already kept]]"
+    source.write_text(preserve._set_frontmatter_field(
+        source.read_text(encoding="utf-8"), "discussion", json.dumps(owner_choice)), encoding="utf-8")
+    video.behave(answers=BOTH_ORDERS)
+
+    saves.save(options=EVERY)
+    _closed(saves)
+
+    assert _pointer_of(saves) == [_link(saves.parts()["comments"]["page"]), owner_choice]
+
+
+def test_a_pointer_that_changes_during_a_read_of_all_keeps_the_change(saves, video, monkeypatch):
+    _saved_before(saves)
+    write_pointer = link_comments._Job._set
+    owner_choice, edited = "[[A discussion the owner already kept]]", []
+
+    def owner_edits_once(job, path, page, previous, deadline):
+        if not edited:
+            edited.append(path)
+            source = saves.vault / path
+            source.write_text(preserve._set_frontmatter_field(
+                source.read_text(encoding="utf-8"), "discussion", json.dumps(owner_choice)), encoding="utf-8")
+        return write_pointer(job, path, page, previous, deadline)
+
+    monkeypatch.setattr(link_comments._Job, "_set", owner_edits_once)
+    video.behave(answers=BOTH_ORDERS)
+
+    saves.save(options=EVERY)
+    _closed(saves)
+
+    assert edited and _pointer_of(saves) == [_link(saves.parts()["comments"]["page"]), owner_choice]
+
+
+def test_a_read_that_brings_far_fewer_comments_files_nothing_and_says_what_the_site_gave(saves, video):
+    video.behave(answers={"text": text_answer(), "comments": comments_answer(10)})
+    earlier = _saved_before(saves)
+    video.behave(answers={"text": text_answer(comment_count=5000), "comments": comments_answer(4)})
+
+    saves.save(options=EVERY)
+    _closed(saves)
+
+    parts = saves.parts()
+    assert (parts["comments"]["page"], parts["comments"]["kept"]) == (earlier, 10) and len(saves.cards()) == 1
+    assert parts["more"]["state"] == "failed" and "only 4 comments" in parts["more"]["reason"]
+    assert parts["more"]["route"]["args"]["options"] == EVERY and _pointer_of(saves) == _link(earlier)
+
+
+def test_a_read_of_all_that_fails_keeps_the_saved_page_and_gives_the_reason(saves, video):
+    earlier = _saved_before(saves)
+    video.behave(answers={**BOTH_ORDERS, "comments:new": failure("timeout")})
+
+    saves.save(options=EVERY)
+    _closed(saves)
+
+    parts = saves.parts()
+    assert (parts["comments"]["state"], parts["comments"]["page"]) == ("present", earlier)
+    assert parts["more"]["state"] == "failed" and parts["more"]["reason"] and parts["more"]["route"]
+
+
+def test_a_first_page_without_a_readable_number_goes_behind_the_new_one(saves, video):
+    video.behave(answers={"text": text_answer(), "comments": comments_answer(10)})
+    damaged = _saved_before(saves)
+    original = saves.vault / damaged.removesuffix(".md")
+    original.write_bytes(original.read_bytes()[:9])
+    video.behave(answers={"text": text_answer(comment_count=5000), "comments": comments_answer(1)})
+
+    saves.save(options=EVERY)
+    _closed(saves)
+
+    parts = saves.parts()
+    assert parts["comments"]["kept"] == 1 and "other_pages" not in parts  # the damaged page cannot be read
+    assert _pointer_of(saves) == [_link(parts["comments"]["page"]), _link(damaged)]
+
+
+def test_a_vault_past_the_limit_of_open_jobs_keeps_the_saved_page_and_says_why_nothing_was_read(saves, video, monkeypatch):
+    earlier = _saved_before(saves)
+    monkeypatch.setattr(link_comments, "MAX_OPEN", 0)
+
+    parts = saves.save(options=EVERY)["parts"]
+
+    assert (parts["comments"]["state"], parts["comments"]["page"]) == ("present", earlier)
+    assert parts["more"]["state"] == "not_fetched" and "already open" in parts["more"]["reason"]
+    assert _orders(video) == ["top"]
+
+
+@pytest.mark.parametrize("record", ["kept", "expired"])
+def test_a_plain_read_below_the_sites_count_offers_all_comments_with_both_counts(saves, video, record):
+    """The counts stood in the job's record alone, so a month later nothing said that the page is only a part."""
+    _saved_before(saves)
+    if record == "expired":
+        link_acquisition._record_path(saves.vault, link_comments.record_id(ADDRESS)).unlink()
+
+    parts = saves.parts()
+
+    assert (parts["comments"]["kept"], parts["comments"]["stated"]) == (3, 12)
+    assert dt.datetime.fromisoformat(parts["comments"]["read_at"]).tzinfo is not None
+    assert parts["comments"]["next_step"].startswith("read the comments with `route`")
+    assert parts["more"]["state"] == "not_fetched" and "12" in parts["more"]["reason"] and "3" in parts["more"]["reason"]
+    video.behave(answers=BOTH_ORDERS)
+    saves.call(parts["more"]["route"]["tool"], parts["more"]["route"]["args"])
+    _closed(saves)
+    assert saves.parts()["comments"]["kept"] == 6
+
+
+def test_a_page_that_holds_every_comment_the_site_stated_offers_no_more(saves, video):
+    video.behave(answers={"text": text_answer(comment_count=3), "comments": comments_answer(3)})
+    _saved_before(saves)
+
+    assert "more" not in saves.parts()
+
+
+def test_a_caller_with_a_restricted_view_gets_the_parts_of_today_and_cannot_ask_for_all(saves, video, monkeypatch):
+    _saved_before(saves)
+    (source,) = saves.sources()
+    pages = [(parse_frontmatter(source.read_text(encoding="utf-8"))[0], True)]
+    steps = _steps(video)
+    with principal.request_scope(CONNECTOR):
+        assert "more" in link_comments.parts_for(saves.vault, ADDRESS, pages)
+        _set_a_ceiling(monkeypatch)
+
+        assert set(link_comments.parts_for(saves.vault, ADDRESS, pages)) == {"captions", "comments"}
+        reply = link_acquisition.acquire(saves.vault, title=TITLE, url=ADDRESS, comments="all")
+
+    assert reply["user_summary"].endswith("Only the owner can ask for all comments.")
+    assert "more" not in reply["parts"] and "comments" not in _steps(video)[len(steps):]
+
+
+def test_a_link_that_names_no_video_is_saved_and_the_reply_says_that_no_comments_are_read(saves, video, origin):
+    origin.serve("/article", ARTICLE)
+
+    reply = saves.save(origin.url("/article"), "Notes on tides", options=EVERY)
+
+    assert reply["outcome"].startswith("saved") and reply["user_summary"].endswith("No comments are read for this link.")
+    assert video.all_starts() == []
+
+
+@pytest.mark.parametrize("value", [5000, 1, "newest", "", "ALL", ["all"], True])
+def test_another_value_is_refused_before_any_read_and_names_the_one_that_counts(saves, video, value):
+    reply = saves.save(options={"comments": value})
+
+    assert reply["is_error"] and "INVALID_COMMENTS" in reply["text"] and "all" in reply["text"]
+    assert video.all_starts() == [] and not saves.sources()
+
+
+@pytest.mark.parametrize("beside", [
+    {"content": "The words of the video."},
+    {"files": [{"file_id": "file-1", "download_url": "https://files.example.test/1"}]},
+    {"upload": {"path": "/invented/video.mp4"}},
+    {"options": {**EVERY, "raw_protection": True}},
+])
+def test_the_option_beside_anything_to_keep_is_refused(saves, video, beside):
+    reply = saves.save(**{"options": EVERY, **beside})
+
+    assert reply["is_error"] and "comments" in reply["text"]
+    assert video.all_starts() == [] and not saves.sources()
+
+
+def test_an_option_without_a_value_counts_as_absent(saves, video):
+    saves.save(options={"comments": None})
+    saves.discussion()
+
+    assert _orders(video) == ["top"]
+
+
 # --- a hostile link -----------------------------------------------------------------------------------------------
 
 
@@ -1456,7 +1910,7 @@ def test_a_hostile_link_cannot_change_the_childs_address_extractor_or_environmen
         assert start["argv"] == [start["argv"][0]] and start["argv"][0].endswith("answer.json")
         assert not any(marker in json.dumps(start["environ"]) for marker in ("pwned", "internal.example.test", "EXTRACTOR"))
         assert set(start["request"]) <= {
-            "step", "address", "item_id", "extractor", "hosts", "max_bytes", "max_comments", "max_replies",
+            "step", "address", "item_id", "extractor", "hosts", "max_bytes", "max_comments", "max_replies", "comment_sort",
         }
 
 

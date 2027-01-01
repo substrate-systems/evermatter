@@ -22,6 +22,7 @@ from . import (
     voice_profiles,
 )
 from .entity_candidates import identity_key
+from .find import RetrievalIndexWarming
 from .governance import egress
 from .vault import parse_frontmatter, read_guarded_text
 
@@ -90,13 +91,14 @@ def linked_page(vault_root: Path, ref: str, *, visible: Callable[[str], bool] | 
     """The page that `ref` names now; None when it names none, or none that `visible` lets the caller see.
 
     `visible` is the caller's `egress.visible_page_filter`; a title or alias is read only from a page it admits.
+    None also while the page names are still being read: a search or a list then goes on with the profile's own name.
     """
     try:
         path = page_names.resolve_reference(vault_root, ref, serve_stale=True)
         if visible is not None and not visible(path):
             return None
         frontmatter, title = _page(vault_root, path)
-    except (OSError, UnicodeError, ValueError):
+    except (OSError, UnicodeError, ValueError, RetrievalIndexWarming):
         return None
     aliases = frontmatter.get("aliases")
     listed = (aliases,) if isinstance(aliases, str) else tuple(aliases) if isinstance(aliases, list) else ()

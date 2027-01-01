@@ -17,6 +17,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -96,7 +97,7 @@ class TextRead:
 
 @dataclass(frozen=True, slots=True)
 class CommentsRead:
-    """The bounded comments and whether the same read explicitly reported that the item is public."""
+    """The bounded comments and whether every pass of the read explicitly reported that the item is public."""
 
     comments: list[dict[str, Any]] = field(default_factory=list)
     public: bool = False
@@ -135,19 +136,39 @@ def read_text(
 
 def read_comments(
     row: link_providers.ProviderRow, address: str, *, scratch: Path, stop: threading.Event, max_comments: int,
+    orders: Sequence[str] = (link_resolver_child.TOP,),
 ) -> CommentsRead:
-    """The video's comments, most relevant first, at most `max_comments`. Raises ReadFailed."""
-    limits = {"max_comments": max_comments, "max_replies": MAX_REPLIES_PER_THREAD}
-    answer = _ask(row, address, "comments", scratch, stop, COMMENTS_TIMEOUT_SECONDS, limits)
-    listed = answer.get("comments")
-    if not isinstance(listed, list) or any(not isinstance(comment, dict) for comment in listed):
-        raise ReadFailed("malformed", "the comments are not a list of objects")
-    return CommentsRead(listed[:_MAX_COMMENTS_READ], public=answer.get("availability") == "public")
+    """The video's comments, one pass for each of `orders`, until `max_comments` are there. Raises ReadFailed.
+
+    All passes share one time limit, and a pass that fails fails the read. A comment that two passes bring counts
+    once, where it first came. Each pass asks for the whole limit, because what it repeats does not count.
+    """
+    deadline = time.monotonic() + COMMENTS_TIMEOUT_SECONDS
+    comments: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    public = True
+    for order in orders:
+        if len(comments) >= max_comments:
+            break
+        request = {"max_comments": max_comments, "max_replies": MAX_REPLIES_PER_THREAD, "comment_sort": order}
+        answer = _ask(row, address, "comments", scratch, stop, max(0.0, deadline - time.monotonic()), request)
+        listed = answer.get("comments")
+        if not isinstance(listed, list) or any(not isinstance(comment, dict) for comment in listed):
+            raise ReadFailed("malformed", "the comments are not a list of objects")
+        public = public and answer.get("availability") == "public"
+        for comment in listed[:_MAX_COMMENTS_READ]:
+            name = comment.get("id")
+            if isinstance(name, str):
+                if name in seen:
+                    continue
+                seen.add(name)
+            comments.append(comment)
+    return CommentsRead(comments, public=public)
 
 
 def _ask(
     row: link_providers.ProviderRow, address: str, step: str, scratch: Path, stop: threading.Event, timeout: float,
-    limits: dict[str, int],
+    limits: dict[str, Any],
 ) -> dict[str, Any]:
     if not installed():
         raise ReadFailed("not_installed", "yt-dlp is not installed in the service's environment")

@@ -77,12 +77,14 @@ hooked edition would add a second server that points at Evermatter Cloud.
 
 The server edition, `claude-server`, is a template that ships inside the Python
 package at `src/evermatter/_plugins/claude-server.zip`, outside the marketplace. It
-carries the hooked edition's hooks and skills and a server at the reserved origin
+carries the hooked edition's hook registrations and a server at the reserved origin
 `https://server.invalid`. A self-hosted server with `EVERMATTER_BASE_URL` serves it at
 `/claude-plugin.zip`, with its own origin in place of the placeholder and a plugin
 name derived from its host, so its user installs everything in one upload.
-The template keeps the release placeholder in its skills and manifest, and the
-server fills in its installed release, so a release cut leaves it unchanged.
+The server adds the skills and fills in the hook scripts from its own install. The
+template holds no skill and an empty file for each script, so two branches that edit
+one of them do not conflict on the archive. Its manifest keeps the release placeholder,
+which the server fills in too, so a release cut leaves the template unchanged.
 `scripts/cloud-plugin.py check` compares the packaged template with a fresh build.
 
 The Gemini CLI extension is the `gemini` edition: `gemini-extension.json` and every Cloud
