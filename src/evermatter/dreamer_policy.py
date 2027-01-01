@@ -106,7 +106,6 @@ class TickSignals:
 
     setting: str
     standby: bool
-    pressure: bool | None
     #: Seconds since the last foreground request ended; 0 while one is live.
     idle_seconds: float
     #: Seconds since the vault's freshness generation last moved.
@@ -211,7 +210,7 @@ def decide(signals: TickSignals) -> Decision:
     """Whether a tick may run now, and why not when it may not.
 
     Checked in a fixed order so the reported reason is stable: operator
-    posture first, then host posture, then the foreground, then the vault and
+    posture first, then the foreground, then the vault and
     the graph, then the dreamer's own budgets. Only the idle, settle and
     index-backlog preferences yield to `MAX_DEFER_SECONDS`; every other gate
     stays hard.
@@ -219,8 +218,6 @@ def decide(signals: TickSignals) -> Decision:
     posture = _posture_hold(signals)
     if posture is not None:
         return posture
-    if signals.pressure is True:
-        return _wait("pressure")
     if signals.idle_seconds <= 0.0:
         # A request is live: the one hold no bound waives.
         return _wait("foreground", IDLE_SECONDS)

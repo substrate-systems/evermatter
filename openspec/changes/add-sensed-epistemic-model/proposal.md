@@ -25,7 +25,7 @@ The owner's rulings of 2026-09-28 settle the direction. The dreamer stays Exomem
   - The worker has its own gate (the setting and standby) and its own CPU-seconds and judgements budgets per hour, at low OS priority.
   - Standby, a pause or the setting off kill it, so its memory returns to the host. Quiet mode does not.
   - A Cloud cell does not launch it until the Cloud placement exists.
-  - Local sensing runs on CPU until co-tenant GPU pressure detection ships.
+  - Local sensing runs on CPU.
 - Add **deterministic pair proposers** that read stored data only: unit vectors at a fixed cosine threshold per pair (never top-k), structural co-occurrence, and temporal same-subject pairs.
 - Add **deterministic epistemic projections** that are pure functions of (ledger, graph, pages):
   - sensed typed unit edges;

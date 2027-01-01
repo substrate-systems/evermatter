@@ -266,9 +266,6 @@ def min_free_vram_mb() -> int:
 
 
 #: WSL exposes the host driver here but does not put it on a login shell's PATH.
-#: Without this fallback `which` misses it, the probe reports `unknown`, and
-#: `auto_quiet.decide()` answers "pressure probe unavailable" forever — the
-#: detector fails silent rather than loud.
 _EXTRA_NVIDIA_SMI_PATHS = ("/usr/lib/wsl/lib/nvidia-smi",)
 
 

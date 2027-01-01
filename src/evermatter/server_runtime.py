@@ -1664,10 +1664,6 @@ def _start_compute_runtime(
 
     mode.start_config_watch()
 
-    from . import auto_quiet
-
-    auto_quiet.start_if_enabled()
-
 
 def _start_media_worker(
     vault_root: Path, *, stop: threading.Event | None = None,

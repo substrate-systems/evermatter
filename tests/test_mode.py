@@ -156,23 +156,6 @@ def test_env_beats_config_file(monkeypatch: pytest.MonkeyPatch) -> None:
     assert mode.resolve_mode() == "quiet"
 
 
-def test_env_beats_config_file_and_auto_quiet_state(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    (tmp_path / "config.json").write_text(
-        json.dumps(
-            {
-                "schema": 1,
-                "mode": "quiet",
-                "auto_quiet": {"active": True, "previous_mode": "normal"},
-            }
-        ),
-        "utf-8",
-    )
-    monkeypatch.setenv("EVERMATTER_MODE", "performance")
-    assert mode.resolve_mode() == "performance"
-
-
 def test_legacy_quiet_alias(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("EVERMATTER_QUIET_MODE", "1")
     assert mode.resolve_mode() == "quiet"

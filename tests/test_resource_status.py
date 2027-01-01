@@ -238,11 +238,7 @@ def _hide_from_which(monkeypatch, name: str) -> None:
 
 
 def test_nvidia_smi_is_found_off_path_under_wsl(monkeypatch, tmp_path: Path) -> None:
-    """WSL exposes the host driver but leaves it off a login shell's PATH.
-
-    Missing it makes the probe report `unknown`, which auto_quiet.decide() turns
-    into "pressure probe unavailable" — the detector fails silent, not loud.
-    """
+    """WSL exposes the host driver but leaves it off a login shell's PATH."""
     shim = tmp_path / "nvidia-smi"
     shim.write_text("#!/bin/sh\n")
     shim.chmod(0o755)
