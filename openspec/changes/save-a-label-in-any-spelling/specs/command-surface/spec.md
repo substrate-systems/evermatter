@@ -64,6 +64,16 @@ A new kind within that measure of a known one SHALL be refused when an access ru
 - **THEN** the source and the new kind carry that sensitivity
 - **AND** the reply's summary names a known kind and the label
 
+### Requirement: A project near one that an access rule tells apart is asked about
+
+A new project key within two edits of a known one, a digit counted as a letter, SHALL be refused when an access rule can judge a page of the one project otherwise than a page of the other, by its project or by its folder. This holds for a note, a source, a link and an edit of the project of a page. The refusal SHALL name the known project.
+
+#### Scenario: A slip of a project that an access rule names
+
+- **WHEN** an access rule names the project `harbour` and a note is saved for `harbor`, which the vault does not have
+- **THEN** the save is refused with `PROJECT_KEY_TYPO` and names `harbour`
+- **AND** no project `harbor` is added, so no page leaves the rule by a slip
+
 ### Requirement: A label in another spelling is the same label
 
 A word that differs from one entry of its vocabulary only in case, spaces, hyphens or underscores SHALL be read as that entry, without a remark. So SHALL a regular plural or the joined form of a word that Evermatter ships. This covers source kind, subject, document form, sensitivity class, note type, status, and the kind, relation and verdict of a line.
@@ -87,14 +97,6 @@ The plural, the singular or the joined form of a word that a vault added SHALL b
 ### Requirement: An entry of a person's own list is matched more strictly
 
 In a project key, an option of a record field and a sensitivity class that the vault added, only case and the kind of separator SHALL be read so. Two words of up to three letters that both have a capital and differ in case SHALL stay two entries there. No digit SHALL be dropped or changed in any list, and no sign before the first part, after the last one, or after a space and before a digit.
-
-A new project key within two edits of a known one, a digit counted as a letter, SHALL be refused when an access rule can judge a page of the one project otherwise than a page of the other, by its project or by its folder. This holds for a note, a source, a link and an edit of the project of a page. The refusal SHALL name the known project.
-
-#### Scenario: A slip of a project that an access rule names
-
-- **WHEN** an access rule names the project `harbour` and a note is saved for `harbor`, which the vault does not have
-- **THEN** the save is refused with `PROJECT_KEY_TYPO` and names `harbour`
-- **AND** no project `harbor` is added, so no page leaves the rule by a slip
 
 #### Scenario: Two options that differ in a sign
 
