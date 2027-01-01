@@ -667,7 +667,8 @@ def _stage_pinned(
 
 _NO_ADDRESS = (
     "the app sent no web address for this file, so its bytes did not arrive. If you run shell commands on the computer that "
-    "holds it, send the save again with upload={path} in place of files. Else say that the file is not kept"
+    "holds it, send the save again with upload={path} in place of files. Else say that the file is not kept, and that the "
+    "person can add it themselves on Evermatter's own page"
 )
 _KEPT_FILE_UNAVAILABLE = "this kept file is no longer kept: attach the file again"
 
@@ -698,7 +699,8 @@ def stage_artifact(
     tracks = _declared_tracks(file.get("tracks"))
     pinned_input = write_intake_pins.is_handle(file.get("download_url"))
     held_input = is_held_reference(file.get("download_url"))
-    if not (held_input or pinned_input) and "://" not in str(file.get("download_url") or ""):
+    address = str(file.get("download_url") or "")
+    if not (held_input or pinned_input) and ("://" not in address or address.lower().startswith("file:")):
         # The app that holds the file did not put its address in place of the path or name that the assistant wrote.
         raise SafeFetchError("INVALID_FILE", _NO_ADDRESS)
     cloud = not (held_input or pinned_input) and cloud_mode_enabled()
