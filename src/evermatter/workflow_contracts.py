@@ -17,7 +17,7 @@ from uuid import UUID
 import yaml
 from yaml.constructor import ConstructorError
 
-from . import bounded_yaml
+from . import bounded_yaml, needed_pages
 from .kbdir import managed_root
 from .vault import (
     PathGuard,
@@ -598,7 +598,7 @@ def save_contract(
         expected_hash=expected_hash,
     )
     try:
-        log_plan = plan_log_writes(
+        log_plan = needed_pages.plan_settings_log(lambda: plan_log_writes(
             Path(vault_root),
             date_iso=date.today().isoformat(),
             op="schema_memory",
@@ -612,7 +612,7 @@ def save_contract(
             ),
             operation_token="workflow-contract:"
             + hashlib.sha256(content.encode("utf-8")).hexdigest(),
-        )
+        ))
         batch_atomic_write(
             [
                 PlannedWrite(path=path, content=content, create_only=name is None, guard=guard),
@@ -630,6 +630,7 @@ def save_contract(
         "content_hash": source_hash(content),
         "fingerprint": contract.fingerprint,
         "why": why,
+        **({"warnings": [log_plan.warning]} if log_plan.warning is not None else {}),
     }
 
 

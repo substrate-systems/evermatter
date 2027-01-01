@@ -2,23 +2,27 @@
 
 ## Why
 
-Evermatter's own operations read and write a few pages of the vault: its lists (`index.md`, `log.md` and the listings of `Sources`, `Notes` and `Entities`), the settings in `_Schema/`, the shipped instructions in `.exomem/schema/`, and the `_collection.md` page of each collection. The pages are ordinary files that a person also reaches with an editor or a file manager. A save and a start should go on when one of them is missing.
+Evermatter's own operations read and write a few pages of the vault: its lists (`index.md`, `log.md` and the listings of `Sources`, `Notes` and `Entities`), the list of projects in `_Schema/`, the shipped instructions in `.exomem/schema/`, and the `_collection.md` page of each collection. The pages are ordinary files that a person also reaches with an editor or a file manager. A save and a start should go on when one of them is missing.
 
 ## What Changes
 
-- **The pages that saves use stay in place.** A delete or a move of one is refused with the code `NEEDED_PAGE` and a sentence that says what to do instead. The refusal comes before the checks that a flag can answer, in a preview too, and no flag overrides it. A folder that holds such a page is refused likewise. A page counts by the rule that already owns it, not by a new list of names.
+- **The pages that saves use stay in place.** A delete or a move of one is refused with the code `NEEDED_PAGE` and a sentence that says what to do instead. The refusal comes before the checks that a flag can answer, in a preview too, and no flag overrides it. A folder that holds such a page is refused likewise. A page counts by the rule that already owns it.
+- **Only files that a save or a start needs.** In `_Schema/` that is the list of projects; the layout record keeps its older refusal. In `.exomem/schema/` it is the shipped files. Every other file there can be deleted and moved as before: the owner's own contracts, history and notes, stray copies, and settings that have a shipped version to fall back on.
 - **Edits stay free.** The text of each of these pages can change as before.
 - **A collection still goes as a whole.** On file storage, a delete of the collection's folder takes its `_collection.md` along, and one recovery brings both back.
-- **A missing list is built again, and the save goes on.** The save writes the page in its own batch. It starts from the newest copy in the trash, else from the page of a new vault, and the reply says which.
-- **A missing list of projects comes back the same way.** Without a copy in the trash, the save starts a new list and the reply says so.
-- **A start puts missing shipped files back**, only in a folder that this machine's state record proves to be a vault, and writes a line to the log.
+- **A missing list is built again, and the save goes on.** The save writes the page in its own batch. It starts from the newest copy in Evermatter's trash, else from the page of a new vault, and the reply says which. It also says what is not on the page, and that another app's or the computer's trash may still hold a page that was removed there.
+- **A missing list of projects comes back the same way.** Without a copy in Evermatter's trash, the save starts a new list and the reply says so.
+- **Nothing is built in a folder that lost its content.** An unmounted drive or an unfinished sync leaves an empty folder at the vault's path. On file storage a save that finds a list missing builds it only when the folder still holds the shipped `SKILL.md` that marks a vault. Otherwise nothing is built. In a folder without any page, and for a save that cannot do without the list, the save is refused with `VAULT_NOT_CONNECTED`; a sentence says that the folder looks empty or not connected, and the text is kept outside the vault. In a folder that has pages, as while a sync runs, a save that can do without the list goes on as before, and the reply says that it has no entry there.
+- **A start puts missing shipped files back**, only when this machine's state record names the folder and at least one of the vault's own pages (a list or the list of projects) is in it, and writes a line to the log.
 - **`evermatter init --force` keeps the owner's files in `_Schema/`** and adds the ones that are missing.
 - **An unexpected error before a save's commit keeps the text.** The reply is `SAVE_FAILED`, it says that nothing was saved, and the kept save can be redeemed. One plain sentence for the person says where the text is, and the next step for the agent reads it again.
-- A refusal for a collection that is not found names the trash as the way back.
+- A refusal for a collection that is not found names Evermatter's trash as the way back.
 
 ## What a refusal costs
 
-A person who wants to remove or rename one of these pages through an app gets one refused call and does it by hand. This mostly meets a person who drops a file from `_Schema/` to return to the shipped settings; the refusal names the edit that does the same: one line, `schema_version: 1`. Nothing that was stored is at risk from the refusal.
+A person who wants to remove or rename one of these pages through an app gets one refused call and does it by hand. Nothing that was stored is at risk from the refusal.
+
+When the shipped `SKILL.md` and a list that `save_source` needs were both removed by hand, `save_source` is refused until a start has put the shipped files back, for which one other list has to be there.
 
 A new list of projects names each new project's folder after its key. Notes that are saved before the owner puts the old list back can land in a folder with another name than before.
 
@@ -26,10 +30,13 @@ A new list of projects names each new project's folder after its key. Notes that
 
 - **The `Notes` and `Entities` listings are not built again by a save.** No save needs them. A delete or move of the page itself is refused; a delete of the whole folder takes the listing along, and a recovery brings it back.
 - **A missing `_collection.md` is not built again.** It holds the owner's own fields, which nothing else records.
-- **The single store keeps its present answer to a page that is removed by hand**: the store holds the page, so saves go on.
+- **Operations that need a collection's whole history still refuse without `log.md`**: a revision or a new baseline of a collection, and a filing of structured files. A new log would not hold that history.
+- **A change of the settings in `_Schema/` still goes on in a folder without any page.** It builds no `log.md` there, and the reply says that the change has no entry in it.
+- **The single store keeps its present answer to a page that is removed by hand**: the store holds the page, so saves go on. When its whole folder lost its content, it keeps its own refusal and the text.
 
 ## Impact
 
 - `needed_pages.py` is new. The delete and move writers call it, and a later removal path can call it too.
 - The writers that read a list (`add.py`, `note.py`, `edit.py`, `link.py`, `preserve.py`, `create_file.py`, `records.py`, `episode_memory.py`, the log writer in `vault.py`) read it through one helper.
-- `project_keys.py`, `init.py`, `server_runtime.py`, `write_intake_kept.py` and `writer_lease.py`.
+- Audited operations go on with a fresh log when `log.md` is missing, and their replies say so: `workflow_contracts.py`, `path_variants.py`, `tag_variants.py` and `observe_memory.py`.
+- `project_keys.py`, `cli_ops.py`, `init.py`, `server_runtime.py`, `write_intake_kept.py` and `writer_lease.py`.

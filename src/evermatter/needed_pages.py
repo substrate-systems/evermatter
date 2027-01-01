@@ -2,7 +2,8 @@
 
 A delete or a move asks `refuse_removal`. A save reads such a page through `read_listing`, which builds a missing
 one again, so a page that someone removed by hand stops no save. A page counts by the rule that already owns it
-(the generated listings, the schema overlay, the shipped schema, a collection manifest), never by a name listed here.
+(the generated listings, the list of projects, the shipped schema files, a collection manifest). Every other file in
+the schema folders is the owner's, or has a shipped version to fall back on, so it can go.
 """
 
 from __future__ import annotations
@@ -13,23 +14,30 @@ from pathlib import Path, PurePosixPath
 
 from .held_fs import vault_name_key
 from .kbdir import managed_join, managed_split
-from .vault import PathGuard, read_guarded_text, relative_posix
+from .vault import LogWritePlan, PathGuard, PathGuardError, read_guarded_text, relative_posix
 
 log = logging.getLogger(__name__)
 
 NEEDED_PAGE = "NEEDED_PAGE"
+VAULT_NOT_CONNECTED = "VAULT_NOT_CONNECTED"
 
 _LISTING = "Evermatter keeps its lists on this page, so it cannot be deleted or moved. Edit its text instead."
-_SETTINGS = (
-    "Evermatter reads its settings from this file, so it cannot be deleted or moved. "
-    "For the shipped settings, replace its text with one line: `schema_version: 1`."
-)
+_PROJECTS = "Evermatter reads the list of projects from this file, so it cannot be deleted or moved. Edit its text instead."
 _INSTRUCTIONS = "Evermatter reads its own instructions here, so this cannot be deleted or moved. Edit the text instead."
 _MANIFEST = (
     "This page describes a collection, so it cannot be deleted or moved. "
     "Edit its text instead, or delete the collection's folder to remove the collection."
 )
 _FOLDER = "This folder holds pages that Evermatter needs, so it cannot be deleted. Delete the other pages in it instead."
+_NOT_CONNECTED = (
+    "The vault's folder looks empty or not connected, so Evermatter saves nothing in it. "
+    "Connect its drive or let its sync finish, then save again."
+)
+#: Evermatter lists only its own trash; a page removed in a file manager or in Obsidian lies in another one.
+OTHER_TRASH = (
+    "If it was removed in another app, it may still be in that app's or the computer's trash, "
+    "and you can put it back from there."
+)
 
 
 def refuse_removal(vault_root: Path, paths: Iterable[str], refusal: Callable[[str, str], Exception]) -> None:
@@ -43,27 +51,115 @@ def refuse_removal(vault_root: Path, paths: Iterable[str], refusal: Callable[[st
 
 
 def _removal_reason(vault_root: Path, rel: str) -> str | None:
-    from . import find_corpus, indexes, layout, structured_collections, vault
-    from .vault_store import ownership
+    from . import indexes, layout, structured_collections
 
-    name = PurePosixPath(rel).name
-    if find_corpus.is_sync_conflict_copy(name):
-        return None
     if indexes.generated_listing_kind(vault_root, rel) is not None:
         return _LISTING
-    if ownership.is_schema_overlay(rel):
-        return _SETTINGS if name.lower().endswith(".yaml") else _INSTRUCTIONS
-    shipped = relative_posix(vault.shipped_schema_target(vault_root), vault_root)
-    if _within(rel, shipped):
-        return _INSTRUCTIONS
+    kept = {
+        **dict.fromkeys(_listings(), _LISTING),
+        _project_list(vault_root): _PROJECTS,
+        **dict.fromkeys(_shipped_files(vault_root), _INSTRUCTIONS),
+    }
+    for page, reason in kept.items():
+        if vault_name_key(page) == vault_name_key(rel):
+            return reason
     below = managed_split(rel)
-    if below is not None and name == structured_collections.MANIFEST_FILENAME and layout.in_collection_layer(below):
+    if (below is not None and PurePosixPath(rel).name == structured_collections.MANIFEST_FILENAME
+            and layout.in_collection_layer(below)):
         return _MANIFEST
     # The Notes and Entities listings are left out: a folder delete takes them with the pages they list, no save
     # stops without them, and a recovery brings both back. A manifest goes with its collection's folder likewise.
-    kept = (shipped, managed_join(vault.SCHEMA_OVERLAY_DIRNAME),
-            *(managed_join(page) for page in ("index.md", "log.md", "Sources/index.md")))
     return _FOLDER if any(_within(page, rel) for page in kept) else None
+
+
+def _listings() -> tuple[str, ...]:
+    """The lists that a save reads, as vault-relative paths."""
+    return tuple(managed_join(page) for page in ("index.md", "log.md", "Sources/index.md"))
+
+
+def _project_list(vault_root: Path) -> str:
+    from .project_keys import registry_relpath
+
+    return registry_relpath(vault_root)
+
+
+def _shipped_files(vault_root: Path) -> set[str]:
+    """Each shipped file where a start reads it, never a file of the owner's beside them."""
+    from . import init, vault
+
+    names = [src.relative_to(init._SCAFFOLD / vault.SCHEMA_OVERLAY_DIRNAME) for src in init.shipped_schema_sources()]
+    # A vault that never moved to `.exomem/schema/` still reads the older folder.
+    folders = {vault.shipped_schema_target(vault_root), vault.shipped_schema_root(vault_root)}
+    return {relative_posix(folder / name, vault_root) for folder in folders for name in names}
+
+
+def own_page_is_here(vault_root: Path) -> bool:
+    """Whether the folder holds one of the vault's own pages that saves use: a list, or the list of projects.
+
+    Shipped files are the same in every vault, so they do not count.
+    """
+    return any((vault_root / rel).is_file() for rel in (*_listings(), _project_list(vault_root)))
+
+
+class VaultNotConnected(PathGuardError):
+    """A save found a needed page missing in a folder that is no vault at the moment."""
+
+
+def takes_entry(vault_root: Path, page: Path, warnings: list[str]) -> bool:
+    """Whether a save adds its entry to this listing: the page is there, or `read_listing` can build it.
+
+    For a save whose own page does not need the listing. In a folder that is no vault at the moment nothing is built.
+    Where pages are there, the save goes on without the entry and `warnings` says so; where none is, it is refused.
+    """
+    from .vault_store import read as store_read
+
+    rel = relative_posix(page, vault_root)
+    if store_read.holds_file(vault_root, rel):
+        return True
+    try:
+        require_vault_here(vault_root)
+    except VaultNotConnected:
+        if not _holds_a_page(vault_root):
+            raise
+        warnings.append(f"The page {rel} is missing, so this save has no entry on it.")
+        return False
+    return True
+
+
+def plan_settings_log(plan: Callable[[], LogWritePlan]) -> LogWritePlan:
+    """The log plan of a change of the settings, which can be saved before the vault holds any page.
+
+    No log starts in a folder without pages; the change goes on and the plan's warning says so.
+    """
+    try:
+        return plan()
+    except VaultNotConnected:
+        return LogWritePlan((), warning=(
+            "The vault's folder holds no page, so this change of the settings has no entry in log.md."))
+
+
+def _holds_a_page(vault_root: Path) -> bool:
+    """Whether any file is in the managed root, besides hidden ones, which another app writes again by itself."""
+    from .vault import kb_root
+
+    root = kb_root(vault_root)
+    return any(
+        path.is_file() and not any(part.startswith(".") for part in path.relative_to(root).parts)
+        for path in root.rglob("*")
+    )
+
+
+def require_vault_here(vault_root: Path) -> None:
+    """Raise `VaultNotConnected` unless the rest of the vault is there, before a missing page is built again.
+
+    An unmounted drive or an unfinished sync leaves an empty folder at the vault's path. A page built there would
+    start a second vault beside the real one. In the single store the store holds the pages, so it decides.
+    """
+    from . import vault
+    from .vault_store import mode
+
+    if not vault._is_vault(vault_root) and not mode.store_mode_active(vault_root):
+        raise VaultNotConnected(VAULT_NOT_CONNECTED, _NOT_CONNECTED)
 
 
 def _within(rel: str, folder: str) -> bool:
@@ -77,6 +173,8 @@ def read_listing(vault_root: Path, page: Path) -> tuple[str, PathGuard, str | No
 
     A missing page starts from its newest copy in the trash, else from the page of a new vault. The guard then binds
     its absence, so the save that builds it writes it in its own batch and of two such saves only one does.
+    A folder that is no vault at the moment gets no page: `require_vault_here` refuses the save. A save that can do
+    without the page asks `takes_entry` first.
     """
     from . import indexes
     from .vault_store import read as store_read
@@ -84,21 +182,25 @@ def read_listing(vault_root: Path, page: Path) -> tuple[str, PathGuard, str | No
     rel = relative_posix(page, vault_root)
     if store_read.holds_file(vault_root, rel):
         return (*read_guarded_text(vault_root, page), None)
+    require_vault_here(vault_root)
     guard = PathGuard.capture(vault_root, rel, leaf_policy="absent")
     if (copy := trash_copy(vault_root, rel)) is not None:
         text, day = copy
-        return text, guard, f"The page {rel} was missing, so Evermatter put back its copy from the trash of {day}."
+        return text, guard, (
+            f"The page {rel} was missing, so Evermatter put back its copy from Evermatter's trash of {day}. "
+            "Entries after that day are not on it."
+        )
     kind = indexes.generated_listing_kind(vault_root, rel)
     if kind is None:
         raise ValueError(f"{NEEDED_PAGE}: {rel} is not a page that Evermatter can build")
     return indexes._scaffold_listing(kind, vault_root), guard, (
         f"The page {rel} was missing, so Evermatter built it again. "
-        "Its older entries and your own text on it are not there."
+        f"Its older entries and your own text on it are not there. {OTHER_TRASH}"
     )
 
 
 def trash_copy(vault_root: Path, rel: str) -> tuple[str, str] | None:
-    """The text and the day of the newest readable trash entry of the page at `rel`, or None."""
+    """The text and the day of the newest readable entry in Evermatter's trash of the page at `rel`, or None."""
     from .list_trash import list_trash
 
     try:

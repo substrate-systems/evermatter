@@ -20,12 +20,9 @@ from evermatter import (
     needed_pages,
     project_keys,
     schema,
-    semantic_language_registry,
     server_runtime,
-    source_taxonomy,
     vault,
 )
-from evermatter.vocabulary import registry
 
 KB = "Knowledge Base/"
 NOTE = KB + "Notes/Insights/Tide tables.md"
@@ -36,7 +33,7 @@ KEYS = KB + "_Schema/project-keys.yaml"
 #: One page of each kind that a save, a read or a start uses.
 PAGES = (
     KB + "index.md", KB + "log.md", KB + "Sources/index.md", KB + "Notes/index.md", KB + "Entities/index.md",
-    KEYS, KB + "_Schema/relation-registry.yaml", LEDGER_COLLECTION_PATH, PLAN,
+    KEYS, LEDGER_COLLECTION_PATH, PLAN,
     ".exomem/schema/SKILL.md", ".exomem/schema/references/page-types.md",
 )
 #: What a delete of each folder that holds such a page answers. The first two had a rule of their own before.
@@ -213,7 +210,7 @@ def test_the_single_store_keeps_each_page_that_a_save_uses(store_vault, monkeypa
 
     assert {page: codes for page, codes in removals.items() if "done" in codes} == {}
     # The store holds no shipped file, and has its own refusal for a collection's page.
-    assert {page: removals[page] for page in PAGES[:7]} == dict.fromkeys(PAGES[:7], ("NEEDED_PAGE",) * 3)
+    assert {page: removals[page] for page in PAGES[:6]} == dict.fromkeys(PAGES[:6], ("NEEDED_PAGE",) * 3)
     assert {removals[page][:2] for page in PAGES[-2:]} == {("NEEDED_PAGE",) * 2}
     assert folders == FOLDERS
     assert set(saves.values()) == {"done"}, saves
@@ -255,9 +252,9 @@ def test_a_cloud_cell_keeps_each_page_that_a_save_uses(request, storage, monkeyp
         mcp._evermatter_local_runtime_activation._shutdown.set()
 
     assert "done" not in deleted.values(), deleted
-    assert {deleted[page] for page in PAGES[:7]} == {"NEEDED_PAGE"}
+    assert {deleted[page] for page in PAGES[:6]} == {"NEEDED_PAGE"}
     assert saved == ["done"]
-    assert all((root / page).is_file() for page in PAGES[:7])
+    assert all((root / page).is_file() for page in PAGES[:6])
 
 
 def test_a_page_that_is_removed_by_hand_from_a_store_vault_stops_no_save(store_vault, monkeypatch):
@@ -309,13 +306,53 @@ def test_other_pages_and_folders_still_go_and_a_kept_page_still_takes_edits(new_
     assert _code(_save_source(mcp, "Afterwards")) == "done"
 
 
-def test_the_one_line_that_the_refusal_names_gives_the_shipped_settings():
-    line = "schema_version: 1\n"
-    specs = (source_taxonomy.KIND_SPEC, source_taxonomy.DOMAIN_SPEC, semantic_language_registry.CATEGORY_SPEC)
+#: Files beside the needed ones in the schema folders: the owner's own, stray, or with a shipped version to fall back on.
+OWNERS = (
+    KB + "_Schema/contracts/insight.yaml", KB + "_Schema/contracts/workflow/Delivery.md",
+    KB + "_Schema/history/relation-registry/20260102T030405Z-abcdef12.yaml",
+    KB + "_Schema/project-keys (1).yaml", KB + "_Schema/project-key.yaml", KB + "_Schema/scratch.md",
+    ".exomem/schema/references/my-own.md",
+)
 
-    assert f"`{line.strip()}`" in needed_pages._SETTINGS
-    for spec in specs:
-        assert registry._build(spec, line).effective_digest == registry._build(spec, None).effective_digest
+
+def test_every_other_file_in_the_schema_folders_still_goes_and_saves_and_starts_go_on(new_vault, monkeypatch):
+    for path in OWNERS:
+        (new_vault / path).parent.mkdir(parents=True, exist_ok=True)
+        (new_vault / path).write_text("schema_version: 1\n", encoding="utf-8")
+    settings = {
+        path.relative_to(new_vault).as_posix() for path in (new_vault / KB / "_Schema").rglob("*")
+        if path.is_file() and path.name not in ("project-keys.yaml", "vault-layout.yaml")
+    }
+    assert KB + "_Schema/relation-registry.yaml" in settings
+    refusals = {path: needed_pages._removal_reason(new_vault, path) for path in (*settings, *OWNERS)}
+    assert {path for path, reason in refusals.items() if reason is not None} == set()
+
+    mcp = _mcp(monkeypatch)
+    moved = _files(mcp, "move", old_path=KB + "_Schema/scratch.md", new_path=KB + "Notes/Insights/Scratch.md")
+    settings.discard(KB + "_Schema/scratch.md")
+    deleted = {path: _code(_files(mcp, "delete", path=path, confirm=True)) for path in sorted(settings)}
+    saves = _every_save(mcp, "After")
+    server_runtime._restore_shipped_schema()
+
+    # Another rule than this one may keep a file; what it answers is not this rule's code.
+    assert "NEEDED_PAGE" not in {_code(moved), *deleted.values()}
+    assert deleted[KB + "_Schema/contracts/insight.yaml"] == "done"
+    assert deleted[KB + "_Schema/relation-registry.yaml"] == "done"
+    assert deleted[KB + "_Schema/project-keys (1).yaml"] == "done"
+    assert set(saves.values()) == {"done"}, saves
+    assert vault.resolve_vault() == new_vault.resolve()
+    assert schema.load_source_schema(new_vault).source_types
+
+
+def test_a_vault_that_never_moved_its_shipped_files_keeps_them_where_it_reads_them(new_vault):
+    older = new_vault / KB / "_Schema/SKILL.md"
+    shutil.copy(vault.shipped_schema_target(new_vault) / "SKILL.md", older)
+    rel = older.relative_to(new_vault).as_posix()
+
+    assert needed_pages._removal_reason(new_vault, rel) is None
+    shutil.rmtree(vault.shipped_schema_target(new_vault))
+
+    assert needed_pages._removal_reason(new_vault, rel) == needed_pages._INSTRUCTIONS
 
 
 # --- a missing page is built again -------------------------------------------------------------------------------
@@ -330,6 +367,7 @@ def test_a_save_builds_a_missing_page_again_and_says_so(new_vault, monkeypatch, 
 
     assert _code(first) == "done"
     assert _warned(first, f"The page {KB}{page} was missing, so Evermatter built it again.")
+    assert _warned(first, "it may still be in that app's or the computer's trash, and you can put it back")
     assert "harbour-first" in (new_vault / KB / page).read_text(encoding="utf-8")
     second = _save_source(mcp, "Harbour second")
     assert _code(second) == "done"
@@ -357,7 +395,7 @@ def test_a_missing_page_starts_from_its_copy_in_the_trash(new_vault, monkeypatch
     saved = _save_source(_mcp(monkeypatch), "Harbour first")
 
     assert _code(saved) == "done"
-    assert _warned(saved, "put back its copy from the trash of 2026-01-02.")
+    assert _warned(saved, "put back its copy from Evermatter's trash of 2026-01-02. Entries after that day are not on it.")
     assert "My own line." in page.read_text(encoding="utf-8")
 
 
@@ -411,6 +449,174 @@ def test_a_missing_collection_page_is_refused_with_the_way_back(new_vault, monke
     assert _warned(refused, "files.recover")
 
 
+# --- a folder that lost its content ------------------------------------------------------------------------------
+
+
+def _disconnect(root, left):
+    """Move the vault's content away, as an unmounted drive or an unfinished sync leaves its folder."""
+    away = root.with_name("the real vault")
+    away.mkdir()
+    for child in list(root.iterdir()):
+        shutil.move(child, away / child.name)
+    for folder in left:
+        (root / folder).mkdir(parents=True)
+    return away
+
+
+@pytest.mark.parametrize("left", [(), ("Knowledge Base",), ("Knowledge Base/Sources", "Knowledge Base/_Schema")])
+def test_a_save_writes_nothing_in_a_folder_that_lost_its_content_and_keeps_the_text(new_vault, monkeypatch, left):
+    mcp = _mcp(monkeypatch)
+    away = _disconnect(new_vault, left)
+    before = sorted(new_vault.rglob("*"))
+    keyed = {**_call_of("create_note", "Keyed"), "projects": ["tide-works"]}
+
+    refused = _save_source(mcp, "Harbour first")
+    codes = {"save_source": _code(refused), "keyed": _code(_mcp_call(mcp, "create_note", keyed))}
+    codes |= {name: _code(_mcp_call(mcp, name, _call_of(name, "Gone"))) for name in SAVES}
+    codes["files.create"] = _code(_files(mcp, "create", path=KB + "Notes/Insights/New.md", content="# New\n\nText.\n"))
+
+    assert "done" not in codes.values(), codes
+    # These three name a page that is not there, and say so.
+    named = {codes.pop(name) for name in ("edit_note", "add_record", "add_plan_item")}
+    assert "VAULT_NOT_CONNECTED" not in named
+    assert set(codes.values()) == {"VAULT_NOT_CONNECTED"}, codes
+    assert sorted(new_vault.rglob("*")) == before
+    assert "looks empty or not connected" in refused["error"]["message"]
+    assert str(new_vault) not in json.dumps(refused)
+    shutil.rmtree(new_vault)
+    away.rename(new_vault)
+    redeemed = _mcp_call(mcp, "manage_memory", {
+        "operation": "review.redeem_save", "arguments": {"ref": refused["error"]["kept"]["ref"]}})
+    assert _code(redeemed) == "done"
+    assert list((new_vault / KB / "Sources").rglob("*harbour-first.md"))
+
+
+def test_a_save_into_a_folder_with_pages_but_no_vault_mark_builds_no_list(new_vault, monkeypatch):
+    """A sync that has brought some pages: a save that can do without the lists goes on, as before; none is built."""
+    mcp = _mcp(monkeypatch)
+    shutil.rmtree(new_vault / ".exomem")
+    lists = [new_vault / KB / page for page in ("index.md", "log.md", "Sources/index.md")]
+    for page in lists:
+        page.unlink()
+
+    note = _mcp_call(mcp, "create_note", _call_of("create_note", "Early"))
+    source = _save_source(mcp, "Harbour first")
+
+    assert (_code(note), _code(source)) == ("done", "VAULT_NOT_CONNECTED")
+    assert _warned(note, "index.md is missing, so this save has no entry on it")
+    assert [page for page in lists if page.exists()] == []
+
+
+@pytest.mark.parametrize("left", [(), ("Notes",)])
+def test_a_vault_without_the_wrapper_folder_answers_the_same(tmp_path, monkeypatch, left):
+    root = tmp_path / "vault"
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(root))
+    init.init_vault(root, vault_layout="root")
+    mcp = _mcp(monkeypatch)
+    assert _code(_save_source(mcp, "Harbour first")) == "done"
+    _disconnect(root, left)
+    before = sorted(root.rglob("*"))
+
+    codes = {_code(_save_source(mcp, "Harbour second")), _code(_mcp_call(mcp, "create_note", _call_of("create_note", "Gone")))}
+    server_runtime._restore_shipped_schema()
+
+    assert "done" not in codes, codes
+    assert sorted(root.rglob("*")) == before
+
+
+def test_the_single_store_keeps_the_text_when_its_folder_lost_its_content(store_vault, monkeypatch):
+    """The store refuses by its own rule, writes nothing in the folder, and saves the text once the content is back."""
+    from test_vault_store_served import store_thread, worker_writes
+
+    from evermatter.vault_store import read
+
+    worker_writes(monkeypatch)
+    with store_thread(store_vault):
+        mcp = _mcp(monkeypatch)
+        assert _code(_save_source(mcp, "Harbour first")) == "done"
+        away = _disconnect(store_vault, ("Knowledge Base",))
+        refused = _save_source(mcp, "Harbour second", "Another harbour text.")
+        written = [path for path in store_vault.rglob("*") if path.is_file()]
+        shutil.rmtree(store_vault / "Knowledge Base")
+        for child in list(away.iterdir()):
+            shutil.move(child, store_vault / child.name)
+        redeemed = _mcp_call(mcp, "manage_memory", {
+            "operation": "review.redeem_save", "arguments": {"ref": refused["error"]["kept"]["ref"]}})
+        with read.snapshot(store_vault) as view:
+            entries = view.bodies([KB + "log.md"])[KB + "log.md"].decode()
+
+    assert _code(refused) == "COLLECTION_STORE_CUSTODY_REQUIRED", refused
+    assert written == []
+    assert _code(redeemed) == "done", redeemed
+    assert "harbour-first" in entries and "harbour-second" in entries
+
+
+@pytest.mark.parametrize("left", [(), ("Knowledge Base",), ("Knowledge Base/Sources", ".exomem")])
+def test_a_start_writes_nothing_in_a_folder_that_lost_its_content(new_vault, left):
+    """The state record alone proves only that a vault was here."""
+    _disconnect(new_vault, left)
+    before = sorted(new_vault.rglob("*"))
+
+    server_runtime._restore_shipped_schema()
+
+    assert sorted(new_vault.rglob("*")) == before
+    with pytest.raises(RuntimeError, match="does not look like a vault"):
+        vault.resolve_vault()
+
+
+# --- the other writers say it too --------------------------------------------------------------------------------
+
+
+def _log_is_built_again(root):
+    (root / KB / "log.md").unlink()
+    return f"The page {KB}log.md was missing, so Evermatter built it again."
+
+
+def test_a_saved_workflow_contract_says_that_the_log_was_missing(new_vault):
+    from test_workflow_contracts import _proposal
+
+    from evermatter import workflow_contracts
+
+    said = _log_is_built_again(new_vault)
+
+    saved = workflow_contracts.save_contract(new_vault, workflow_contracts.parse_proposal(_proposal()), why="reviewed")
+
+    assert saved["warnings"][0].startswith(said)
+
+
+def test_a_merge_of_folder_spellings_says_that_the_log_was_missing(new_vault):
+    from evermatter import path_variants
+
+    folder = KB + "Notes/Insights/tide-works"
+    (new_vault / folder).mkdir(parents=True)
+    beside = new_vault / KB / "Notes/Insights/Tide Works/Harbour.md"
+    beside.parent.mkdir()
+    shutil.copy(new_vault / NOTE, beside)
+    said = _log_is_built_again(new_vault)
+
+    removed, kept, stopped, rebuilt = path_variants._remove_emptied(new_vault, [folder], "p" * 8, "merge")
+
+    assert (removed, kept, stopped) == ([folder], [], None)
+    assert rebuilt.startswith(said)
+
+
+def test_an_added_observation_says_that_the_log_was_missing(new_vault):
+    from evermatter import commands
+    from evermatter.governance.principal import owner_principal, request_scope
+
+    said = _log_is_built_again(new_vault)
+    call = {"path": NOTE, "category": "fact", "content": "The harbour freezes in winter #ice"}
+
+    with request_scope(owner_principal(surface="cli")):
+        preview = commands.op_observe_memory(new_vault, operation="validate", **call)["semantic"]
+        added = commands.op_observe_memory(
+            new_vault, operation="add", **call, transition_token=preview["transition_token"],
+            relation_disposition="reviewed_none", relation_review_hash=preview["transition_hash"],
+            relation_review_reason="No honest relation exists for the first observation")
+
+    assert _warned(added, said), added
+
+
 # --- the list of projects ----------------------------------------------------------------------------------------
 
 OWN_KEYS = """schema_version: 1
@@ -446,6 +652,7 @@ def test_a_save_that_starts_a_new_project_list_says_so(new_vault, monkeypatch):
     assert (_code(first), _code(second)) == ("done", "done")
     assert _warned(first, "list of projects was missing")
     assert not _warned(second, "list of projects was missing")
+    assert _warned(first, "the computer's trash")
 
 
 # --- starts and set-up -------------------------------------------------------------------------------------------

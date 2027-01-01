@@ -1206,7 +1206,7 @@ def preserve(
 
         effect_admitted = connector_boundary.effect_admission(vault_root)
         top_index = kb / "index.md"
-        if not raw_protection and effect_admitted(top_index):
+        if needed_pages.takes_entry(vault_root, top_index, warnings) and not raw_protection and effect_admitted(top_index):
             current_top, top_guard, rebuilt = needed_pages.read_listing(vault_root, top_index)
             if rebuilt is not None:
                 warnings.append(rebuilt)
@@ -1237,7 +1237,7 @@ def preserve(
             writes.extend(sub_writes)
 
         log_file = kb / "log.md"
-        if not raw_protection and effect_admitted(log_file):
+        if needed_pages.takes_entry(vault_root, log_file, warnings) and not raw_protection and effect_admitted(log_file):
             current_log, live_guard, rebuilt = needed_pages.read_listing(vault_root, log_file)
             if rebuilt is not None:
                 warnings.append(rebuilt)

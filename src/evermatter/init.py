@@ -174,10 +174,11 @@ def _adapt_copy_to_layout(src: Path, dest: Path, vault_layout: Layout) -> None:
 def restore_shipped_schema(vault_root: Path) -> list[str]:
     """Put back the shipped files that a start reads, when they are missing from a folder known to be a vault.
 
-    Only this machine's completed state record for the folder proves that; without it the start answers as
-    it does for any folder that is no vault. A file that is there keeps its text.
+    This machine's completed state record proves that a vault was at this path, and one of its own pages proves
+    that it still is: a folder that lost its content (a drive that is not connected) has the record too. Without
+    both, the start answers as it does for any folder that is no vault. A file that is there keeps its text.
     """
-    from . import schema, state_migration
+    from . import needed_pages, schema, state_migration
 
     vault_root = Path(vault_root)
     if not vault_root.is_dir():
@@ -192,6 +193,8 @@ def restore_shipped_schema(vault_root: Path) -> list[str]:
     if not state_migration.migration_completed(vault_root):
         return []
     layout.bind(vault_root)
+    if not needed_pages.own_page_is_here(vault_root):
+        return []
     return refresh_shipped_schema(vault_root, only_missing=True)
 
 

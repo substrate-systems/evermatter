@@ -611,10 +611,11 @@ def apply(vault_root: Path, *, plan_id: str, why: str) -> dict[str, Any]:
             skip(unit, _skipped(unit, stopped["code"], "not attempted"))
     removed: list[str] = []
     kept: list[dict] = []
+    rebuilt: str | None = None
     if stopped is None:
         try:
             maintenance_jobs.checkpoint("folders", done=total, total=total)
-            removed, kept, stopped = _remove_emptied(root, plan["folders"], plan_id, why)
+            removed, kept, stopped, rebuilt = _remove_emptied(root, plan["folders"], plan_id, why)
         except (maintenance_jobs.JobStop, foreground_priority.BulkCancelled) as error:
             interruption = error
             stopped = _interrupted(error)
@@ -640,6 +641,7 @@ def apply(vault_root: Path, *, plan_id: str, why: str) -> dict[str, Any]:
         "remaining_split_count": len(remaining),
         "remaining_splits": remaining[:LIST_LIMIT],
         **({"stopped": stopped} if stopped is not None else {}),
+        **({"warnings": [rebuilt]} if rebuilt is not None else {}),
         **({"next": {"tool": "maintain_memory", "args": {"mode": MODE}}} if not complete else {}),
     }
     # A cancelled job keeps its terminal state and names completed moves in its receipt.
@@ -655,16 +657,19 @@ def _interrupted(error: maintenance_jobs.JobStop | foreground_priority.BulkCance
 
 def _remove_emptied(
     root: Path, folders: list[str], plan_id: str, why: str
-) -> tuple[list[str], list[dict], dict | None]:
+) -> tuple[list[str], list[dict], dict | None, str | None]:
     """Remove each listed spelling that holds nothing and is not the right one, under the boundary.
 
-    Returns the folders removed, those kept with why, and why removal stopped, if it did.
+    Returns the folders removed, those kept with why, why removal stopped, if it did, and the
+    warning when the log was missing and built again.
     """
     removed: list[str] = []
     kept: list[dict] = []
+    rebuilt: str | None = None
 
     def remove(_boundary: Any) -> dict | None:
         """Remove what is still an empty split; why removal stopped, if it did."""
+        nonlocal rebuilt
         with _store_view(root) as view:
             trees: list[list[str]] = []
             for folder in folders:
@@ -693,7 +698,9 @@ def _remove_emptied(
                     kept.append({"path": tree[-1], "reason": "a file appeared in it during the removal"})
             if removed:
                 # The entry names what was removed.
-                vault.batch_atomic_write(list(_removal_log(root, plan_id, removed, why).writes), vault_root=root)
+                log_plan = _removal_log(root, plan_id, removed, why)
+                vault.batch_atomic_write(list(log_plan.writes), vault_root=root)
+                rebuilt = log_plan.warning
         return None
 
     try:
@@ -701,7 +708,7 @@ def _remove_emptied(
     except maintenance_jobs.HoldUnavailable as busy:
         # Nothing was removed; the moves are committed and the next preview lists these folders again.
         stopped = {"code": busy.code, "reason": busy.message}
-    return removed, kept, stopped
+    return removed, kept, stopped, rebuilt
 
 
 def _remove_tree(root: Path, tree: list[str]) -> list[str]:

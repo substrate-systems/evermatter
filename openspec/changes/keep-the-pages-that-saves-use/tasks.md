@@ -1,17 +1,20 @@
 ## 1. The pages stay in place
 
 - [x] 1.1 `needed_pages.refuse_removal` judges a path by the rule that owns it.
-- [x] 1.2 The file delete, the folder delete and the move call it before the checks that a flag can answer, on both storages.
+- [x] 1.2 In the schema folders only the list of projects and the shipped files stay; every other file goes as before.
+- [x] 1.3 The file delete, the folder delete and the move call it before the checks that a flag can answer, on both storages.
 
 ## 2. A missing page
 
 - [x] 2.1 The writers read a listing through `needed_pages.read_listing`, and their replies carry its warning.
 - [x] 2.2 The list of projects comes back from the trash, or starts again with a warning.
-- [x] 2.3 `COLLECTION_NOT_FOUND` names the way back.
+- [x] 2.3 A save builds nothing in a folder that lost its content, and answers `VAULT_NOT_CONNECTED`.
+- [x] 2.4 The writers that kept an audit entry in silence pass the warning on.
+- [x] 2.5 `COLLECTION_NOT_FOUND` names the way back.
 
 ## 3. Starts and set-up
 
-- [x] 3.1 A start puts missing shipped files back in a vault that the state record proves.
+- [x] 3.1 A start puts missing shipped files back when the state record and one of the vault's own pages are there.
 - [x] 3.2 `init --force` keeps the owner's files in `_Schema/`.
 
 ## 4. An unexpected error
@@ -20,5 +23,5 @@
 
 ## 5. Evidence
 
-- [x] 5.1 Tests cover each page kind on file storage and in the single store, a removal by hand while the service runs, and two saves at once.
+- [x] 5.1 Tests cover each page kind on file storage and in the single store, a removal by hand while the service runs, a folder that lost its content, and two saves at once.
 - [ ] 5.2 The merged change passes the pull-request tier.

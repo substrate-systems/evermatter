@@ -379,6 +379,8 @@ def create_file(
             body=" ".join(log_body_parts),
             operation_token=creation_token,
         )
+    except needed_pages.VaultNotConnected:
+        raise
     except (OSError, UnicodeError, ValueError) as error:
         raise CreateFileError(
             "LOG_PLAN_CONFLICT", "file log update could not be planned safely"
@@ -423,6 +425,7 @@ def create_file(
             # The create of a missing index is its own rebuild.
             rel_path != relative_posix(top_index, vault_root)
             and preflight.applicability in {"full", "structural"}
+            and needed_pages.takes_entry(vault_root, top_index, warnings)
             and connector_boundary.effect_admission(vault_root)(top_index)
         ):
             top_text, top_guard, rebuilt = needed_pages.read_listing(vault_root, top_index)

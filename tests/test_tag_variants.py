@@ -462,6 +462,10 @@ def test_apply_builds_a_missing_log_again_and_says_so(tmp_path):
     _variant_vault(tmp_path)
     preview = _maintain(tmp_path, "preview", mode="tag-variants")
     (tmp_path / "Knowledge Base/log.md").unlink()
+    # The shipped file that marks the folder as a vault; without it no page is built again.
+    marker = tmp_path / ".exomem/schema/SKILL.md"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("# Skill\n", encoding="utf-8")
     applied = _maintain(
         tmp_path, "apply", mode="tag-variants", apply=True,
         plan_id=preview["plan_id"], why="Reconcile.",

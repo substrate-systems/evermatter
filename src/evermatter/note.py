@@ -296,7 +296,7 @@ def _plan_navigation(root: Path, entries: Sequence[_NavigationEntry]) -> _Naviga
     writes: list[PlannedWrite] = []
     warnings: list[str] = []
     top_index = kb_root(root) / "index.md"
-    if connector_boundary.effect_admission(root)(top_index):
+    if needed_pages.takes_entry(root, top_index, warnings) and connector_boundary.effect_admission(root)(top_index):
         top_text, top_guard, rebuilt = needed_pages.read_listing(root, top_index)
         if rebuilt is not None:
             warnings.append(rebuilt)
@@ -599,6 +599,8 @@ def _legacy_note(
                     missing=["project" if e.key == project else "projects"],
                     reason=str(e),
                 ) from e
+            except needed_pages.VaultNotConnected:
+                raise
             except ValueError as e:
                 raise NoteError("INVALID_NOTE", ["project"], str(e)) from e
         else:
@@ -631,6 +633,8 @@ def _legacy_note(
                     project_keys_module.NoPlaceForProjectKeyError,
                 ) as e:
                     raise NoteError("INVALID_NOTE", ["project"], str(e)) from e
+                except needed_pages.VaultNotConnected:
+                    raise
                 except ValueError:
                     # Invalid slug — fall through to validation which will reject.
                     pass
@@ -2257,6 +2261,8 @@ def note(
             ["project" if error.key == project else "projects"],
             str(error),
         ) from error
+    except needed_pages.VaultNotConnected:
+        raise
     except ValueError as error:
         raise NoteError("INVALID_NOTE", ["project"], str(error)) from error
 

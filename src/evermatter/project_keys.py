@@ -841,9 +841,12 @@ def _trashed_registry(root: Path) -> tuple[str, ProjectRegistry] | None:
 
 def missing_list_warnings(writes: Iterable[PlannedWrite]) -> list[str]:
     """What the reply of a save says when `writes`, a project plan's, put a missing registry back or start a new one."""
+    from . import needed_pages
+
     return [
         f"The vault's list of projects was missing, so Evermatter wrote it again at {write.guard.target}. "
-        "Check the folder names in it, and put your own file back if they are wrong."
+        "Check the folder names in it, and put your own file back if they are wrong. "
+        f"{needed_pages.OTHER_TRASH}"
         for write in writes if write.guard is not None and write.guard.expects_absence
     ]
 
@@ -859,6 +862,8 @@ def plan_project_keys(
     """Purely plan a folded registry update for zero or more project keys."""
     if type(keys) not in {list, tuple} or len(keys) > 64:
         raise ValueError("project key plan must contain at most 64 keys")
+    from . import needed_pages
+
     root = Path(vault_root)
     path = root / registry_relpath(root)
     restored: tuple[str, ProjectRegistry] | None = None
@@ -875,6 +880,8 @@ def plan_project_keys(
         stands_in = declared is None
         current = declared or _fallback_registry()
     except FileNotFoundError:
+        if keys:
+            needed_pages.require_vault_here(root)
         guard = PathGuard.capture(
             root, path.relative_to(root).as_posix(), leaf_policy="absent"
         )

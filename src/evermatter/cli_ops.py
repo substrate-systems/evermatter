@@ -117,8 +117,8 @@ _REMEDIATION: dict[str, str | Callable[[], str]] = {
     "NOT_FOUND": _not_found_remediation,
     # The same words whether the collection is withheld or absent, so they tell a caller nothing about which.
     "COLLECTION_NOT_FOUND": (
-        "Check the collection's name or path. If its `_collection.md` page was deleted, find it with "
-        "files.trash on inspect_memory and put it back with files.recover on manage_memory."
+        "Check the collection's name or path. If its `_collection.md` page was deleted through Evermatter, find it "
+        "in Evermatter's trash with files.trash on inspect_memory and put it back with files.recover on manage_memory."
     ),
     "ENTITY_AMBIGUOUS": (
         "Review the returned active candidates and reconcile the identity before creating."

@@ -1360,6 +1360,8 @@ def observe_memory(
                 raise _already_superseded(successor) from error
             raise ObserveMemoryError(error.code, error.message, error.remediation) from error
         link_warnings.extend(committed.receipt_warnings())
+        if log_plan.warning is not None:
+            link_warnings.append(log_plan.warning)
 
         final = semantic_index.selected_parent_index_state(vault_root, editable.rel_path)
         final_unit = _unit_by_anchor(final.document, target_anchor)

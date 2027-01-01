@@ -44,7 +44,7 @@ from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
-from . import held_fs
+from . import held_fs, needed_pages
 from . import vault as vault_module
 from .kbdir import Layout, managed_root
 
@@ -270,7 +270,7 @@ def commit(
     log_writes = ()
     # Private history must not affect shared log content, observations or rotation.
     if not private:
-        log_plan = vault_module.plan_log_entry(
+        log_plan = needed_pages.plan_settings_log(lambda: vault_module.plan_log_entry(
             root,
             date_iso=moment.strftime("%Y-%m-%dT%H:%M:%SZ"),
             op="schema",
@@ -279,7 +279,7 @@ def commit(
                 f"schema_memory {operation}: {reason or 'no reason recorded'} "
                 f"({before_hash[:8]} -> {after_hash[:8]})"
             ),
-        )
+        ))
         warning = log_plan.warning
         log_writes = tuple(log_plan.writes)
     writes.extend(log_writes)

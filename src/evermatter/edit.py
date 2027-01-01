@@ -1402,7 +1402,7 @@ def commit_edit(
     # Read the navigation pages and counts at one revision. The snapshot ends
     # before preflight, and the commit still rechecks every write guard.
     with store_read.request_snapshot(vault_root):
-        if connector_boundary.effect_admission(vault_root)(top_index):
+        if needed_pages.takes_entry(vault_root, top_index, warnings) and connector_boundary.effect_admission(vault_root)(top_index):
             current_top, top_guard, rebuilt = needed_pages.read_listing(vault_root, top_index)
             if rebuilt is not None:
                 warnings.append(rebuilt)

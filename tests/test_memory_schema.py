@@ -1773,6 +1773,8 @@ def _seed_semantic_contract_pages(vault: Path, count: int = 5) -> list[Path]:
             "kinds": {},
         },
     )
+    # The registry save starts a missing log, and a validation counts that page too. These tests count their own.
+    (vault / "Knowledge Base/log.md").unlink()
     pages: list[Path] = []
     for index in range(count):
         path = vault / f"Knowledge Base/Notes/semantic-{index}.md"
@@ -1982,6 +1984,8 @@ def test_empty_category_rule_registry_conflict_uses_a_real_rule_identity(
             "kinds": {},
         },
     )
+    # The registry save starts a missing log, which a validation counts too.
+    (vault / "Knowledge Base/log.md").unlink()
     note = vault / "Knowledge Base/Notes/page.md"
     note.parent.mkdir(parents=True)
     note.write_text(
