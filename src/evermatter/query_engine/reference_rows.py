@@ -26,7 +26,7 @@ from dataclasses import asdict, dataclass
 from .. import record_currency
 from .. import structured_collections as collections
 from ..collection_store import row_ages, typed_storage
-from . import cursors, ir, reductions, row_predicates, typed_rows
+from . import budget_advice, cursors, ir, reductions, row_predicates, typed_rows
 from .buckets import Accumulator
 from .errors import QueryError
 from .reference_resolution import unresolved_values
@@ -480,7 +480,7 @@ def _refuse(query, session) -> None:
         raise QueryError("QUERY_UNSUPPORTED", "this query shape is not available")
     if query.aggregate is None:
         if query.execution_profile != "interactive":
-            raise QueryError("QUERY_UNSUPPORTED", "row pages run under the interactive profile")
+            raise budget_advice.rows_profile()
     else:
         if query.execution_profile != session.limits.profile:
             raise QueryError("QUERY_PROFILE_UNAVAILABLE", "the request names a profile this session does not run")

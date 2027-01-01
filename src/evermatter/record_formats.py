@@ -31,6 +31,7 @@ from . import (
 )
 from . import structured_collections as collections
 from .collection_profiles import PROFILES, profile_for
+from .collection_store import import_operation
 from .governance import egress, scrubber
 from .query_compat import DEFAULT_DATE_COLUMN
 
@@ -475,6 +476,25 @@ def lists_file(vault_root: Path, manifest: collections.CollectionManifest, relat
     return found == digest and _file_row(manifest, frontmatter, marker) is not None
 
 
+def item_limit_refusal(vault_root: Path) -> collections.CollectionError:
+    """The refusal of a collection whose folder holds more entries than the file mode reads, with the way past it.
+
+    The move into the store reads the same files under the same bound, so the surplus has to leave the folder first.
+    """
+    return collections.CollectionError(
+        "RECORD_ITEM_LIMIT",
+        f"this collection keeps one file for each row, and its folder holds more than {_MAX_ITEM_FILES:,} files and "
+        "folders, which is the most that can be read or changed in files",
+        {
+            "maximum": _MAX_ITEM_FILES,
+            "remediation": f"Take files out of the folder until at most {_MAX_ITEM_FILES:,} files and folders remain, and "
+                           "keep them elsewhere. The collection then opens again. To hold more rows, the owner then moves "
+                           f"it into the collection store: {import_operation.route(vault_root)}. After the move, add the "
+                           "rows of the files taken out.",
+        },
+    )
+
+
 class MarkdownItemsAdapter(_BaseAdapter):
     def read(self) -> AdapterSnapshot:
         manifest_version = self._manifest_version()
@@ -488,9 +508,7 @@ class MarkdownItemsAdapter(_BaseAdapter):
             )
         except vault.PathGuardError as error:
             if error.code == "PATH_GUARD_LIMIT":
-                raise collections.CollectionError(
-                    "RECORD_ITEM_LIMIT", "collection has too many item entries"
-                ) from error
+                raise item_limit_refusal(self.vault_root) from error
             raise collections.CollectionError(
                 "SOURCE_NOT_FOUND", "canonical item directory could not be read"
             ) from error
@@ -520,17 +538,13 @@ class MarkdownItemsAdapter(_BaseAdapter):
                     check()
                 candidates += 1
                 if candidates > _MAX_RAW_ITEM_ENTRIES:
-                    raise collections.CollectionError(
-                        "RECORD_ITEM_LIMIT", "collection has too many item entries"
-                    )
+                    raise item_limit_refusal(self.vault_root)
                 if stat.S_ISDIR(entry.mode):
                     authorized = self._require_authorized(entry.relative_path)
                     if authorized:
                         public_candidates += 1
                         if public_candidates > _MAX_ITEM_FILES:
-                            raise collections.CollectionError(
-                                "RECORD_ITEM_LIMIT", "collection has too many item files"
-                            )
+                            raise item_limit_refusal(self.vault_root)
                         inventory.append((entry.relative_path, "directory", ""))
                     try:
                         child_guard = vault.DirectoryCensusGuard.capture(
@@ -546,9 +560,7 @@ class MarkdownItemsAdapter(_BaseAdapter):
                 elif self._require_authorized(entry.relative_path):
                     public_candidates += 1
                     if public_candidates > _MAX_ITEM_FILES:
-                        raise collections.CollectionError(
-                            "RECORD_ITEM_LIMIT", "collection has too many item files"
-                        )
+                        raise item_limit_refusal(self.vault_root)
                     paths.append(entry.relative_path)
         paths.sort()
         for relative in paths:

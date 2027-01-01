@@ -1110,9 +1110,10 @@ def dispatch(
     # Records inspection is generic in file mode; only its mutations require
     # the Records profile. Planning inspection retains its profile guard.
     if action == "inspect" and profile == "records":
-        return True, writer.inspect_collection(args["collection"], facade_profile=profile)
+        return True, writer.inspect_collection(args["collection"], facade_profile=profile,
+                                               continuation=args.get("continuation"))
     if action == "inspect":
-        return True, writer.inspect_collection(args["collection"])
+        return True, writer.inspect_collection(args["collection"], continuation=args.get("continuation"))
     if action == "query" and "view" in args:
         # A version-1 saved view runs on the query engine, on any facade profile.
         from .. import structured_collections as _collections

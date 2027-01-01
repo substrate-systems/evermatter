@@ -23,6 +23,7 @@ from ..collection_store.types import reference_fields
 from ..governance import egress
 from ..structured_collections import declared_references
 from . import (
+    budget_advice,
     cursors,
     ir,
     reductions,
@@ -43,9 +44,9 @@ _REPAIRS = {
         "query", store_connection.READ_REMEDIES["QUERY_RELEASE_CHANGED"], True),
     "QUERY_TIMEOUT": ("query", "Lower page.limit or narrow the local-day window. Where SQL is on, a filter through "
                       "a link to thousands of rows can run as sql, which joins the link's __ref column to item_key. "
-                      "Aggregates can use execution_profile analytics.", True),
+                      "Aggregates, not rows, can use execution_profile analytics.", True),
     "QUERY_COST_LIMIT": ("query", "Lower page.limit or narrow the local-day window. "
-                         "Aggregates can coarsen the bucket or use analytics.", False),
+                         "Aggregates, not rows, can coarsen the bucket or use analytics.", False),
     "QUERY_GROUP_LIMIT": ("group_by", "Narrow the local-day window or coarsen the bucket.", False),
     "QUERY_RESULT_TOO_LARGE": ("page.limit", "Lower page.limit or select fewer fields.", False),
     "QUERY_CURSOR_INVALID": ("page.after", "Send next_cursor unchanged with the same query.", False),
@@ -210,6 +211,16 @@ def _selects_by(query, names: frozenset[str], by_view) -> bool:
 
 def run(writer, selector: str, raw, *, facade_profile: str,
         view: str | None = None, view_identity: str | None = None) -> dict:
+    """Run ``raw`` (`_answer`); a query that passes a budget is refused with the bound and a step it accepts."""
+    try:
+        return _answer(writer, selector, raw, facade_profile=facade_profile, view=view, view_identity=view_identity)
+    except QueryError as error:
+        budget_advice.explain(error, raw, QueryLimits(profile=request_profile(raw)))
+        raise
+
+
+def _answer(writer, selector: str, raw, *, facade_profile: str,
+            view: str | None = None, view_identity: str | None = None) -> dict:
     """Validate ``raw`` against the admitted collection and run it in its mode and profile.
 
     Link values pass the legacy query's own projector, so a link to a page the

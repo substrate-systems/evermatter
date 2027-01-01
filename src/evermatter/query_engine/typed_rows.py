@@ -16,7 +16,7 @@ from ..collection_store import (
 )
 from ..collection_store.native_projections import NativeProjectionPlan
 from ..collection_store.query_indexes import ProjectionPlan
-from . import ir, typed_sql, validation
+from . import budget_advice, ir, typed_sql, validation
 from .ordered_seeks import Seek
 from .runtime import _MAX_DECODE_BYTES, MAX_RESULT_BYTES, QueryError, ReadSession, wire_bytes
 from .scalars import MISSING
@@ -253,7 +253,7 @@ def _refuse_request(query) -> None:
             or query.text is not None or query.graph is not None):
         raise QueryError("QUERY_UNSUPPORTED")
     if query.execution_profile != "interactive":
-        raise QueryError("QUERY_UNSUPPORTED", "row pages run under the interactive profile")
+        raise budget_advice.rows_profile()
 
 
 def check_shape(query, manifest, basis, *, item_key_withheld=False) -> None:

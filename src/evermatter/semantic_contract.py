@@ -3301,6 +3301,23 @@ def link_corpus_coming(vault_root: Path, declined: str | None) -> bool:
     return find_module.schedule_link_index_warm(root)
 
 
+def request_link_corpus(vault_root: Path) -> bool:
+    """Ask this process to publish the corpus that a link projector borrows; whether a build of it now runs.
+
+    For a reader whose bounded walk stopped at its cap. Each vault has one background build, which every
+    asker joins, so a caller who may read little makes the service do no more work by asking again. False
+    means that nothing here can publish one, so a retry would meet the same cap.
+    """
+    root = Path(vault_root).resolve()
+    if not corpus_context_cache_enabled():
+        return False
+    if _store_census_owns(root) is not None:
+        from .collection_store.runtime import request_corpus_warm
+
+        return request_corpus_warm(root)
+    return find_corpus.file_events_serve(root, "vault") and find_module.schedule_link_index_warm(root)
+
+
 def _corpus_cache_key(root: Path) -> tuple[str, str]:
     return (
         os.path.normcase(str(root.resolve(strict=False))),

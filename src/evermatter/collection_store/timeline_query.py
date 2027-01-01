@@ -718,7 +718,7 @@ def _read(writer, readable, request: Request, deadline, *, filters, columns, des
         # A walk that stopped at its cap withheld a link for want of the index, not by governance.
         from .. import record_governance
 
-        raise record_governance._link_index_incomplete(linked)
+        raise record_governance._link_index_refusal(links, linked)
     rendered, _ = query_data._bounded_response_rows(rendered, overhead=1024)
     returned = len(rendered)
     truncated = offset + returned < total
