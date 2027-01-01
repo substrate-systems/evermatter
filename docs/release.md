@@ -251,6 +251,26 @@ Before you downgrade the service of an archive:
 The older release serves the restored archive, with each original as an
 ordinary file at its filing's path.
 
+### Saves by the Rust core: downgrading below this release
+
+The release that adds the switches of the save core can also rebuild the derived rows
+that the core wrote. An older release cannot: it does not know that the core
+saved anything, so what the core may have stored wrongly beside a page stays.
+
+Before you downgrade the service below this release:
+
+1. Run `evermatter status --vault <your vault>`. When no line begins with
+   `save_core` or `save_rebuild`, downgrade as usual. This floor does not apply.
+2. Run `evermatter save-core off`. Python makes every save from then on.
+3. Keep the service running until the same status shows
+   `save_rebuild store: completed`. If it names an error or a page that it left
+   out, repair that first.
+4. Downgrade the service.
+
+If the service was downgraded without these steps, upgrade it again, run them,
+and then downgrade. Notes keep their text in every case, and the switch does not
+change the text of a note.
+
 ## Commit convention
 
 Release Please reads Conventional Commit messages after the latest release tag:

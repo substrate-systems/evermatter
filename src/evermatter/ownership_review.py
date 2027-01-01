@@ -302,6 +302,16 @@ def finding(
     )
 
 
+def mark_page_asked(vault_root: Path, path: str, frontmatter: Mapping[Any, Any]) -> None:
+    """Open an eligible page's question and refresh its row if the store's page delta ran first."""
+    from . import due_state, ownership_rotation
+    from .vault_store import mode
+
+    key = ownership_rotation.page_key(path, frontmatter)
+    if ownership_rotation.mark_asked(vault_root, [key], on=dt.date.today()) and mode.store_mode_for_reads(vault_root):
+        due_state.refresh_after_ownership_question(vault_root, path)
+
+
 def suggestion_after_write(
     vault_root: Path,
     state: Any,
@@ -338,7 +348,7 @@ def suggestion_after_write(
         and (project_key(previous.frontmatter), previous.title)
         != (subject.project, subject.title)
     ):
-        ownership_rotation.mark_asked(vault_root, [key], on=dt.date.today())
+        mark_page_asked(vault_root, state.path, state.frontmatter)
     asked_on = ownership_rotation.asked(vault_root).get(key)
     if asked_on is None:
         return None
