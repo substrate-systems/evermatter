@@ -261,6 +261,22 @@ def test_an_archive_with_names_stays_inside_its_planned_size(tmp_path, filings) 
     assert archived & {stored, *names} == (set(names) if filings == 2 else {stored})
 
 
+@pytest.mark.parametrize("fill", [b"R", b"S", b"T", b"U"])
+def test_an_often_filed_logo_leaves_a_recording_that_two_pages_file_its_names(tmp_path, fill) -> None:
+    """The plan keeps room for one more copy of each original. Several fills put the recording before and after the logo."""
+    logo, recording = b"L" * 4000, fill * 100_000
+    stored = {data: f"Knowledge Base/_Originals/sha256/{digest[:2]}/{digest}.blob"
+              for data in (logo, recording) for digest in [hashlib.sha256(data).hexdigest()]}
+    logos = [f"Knowledge Base/Evidence/mail-{number}/logo.bin" for number in range(20)]
+    recordings = [f"Knowledge Base/Evidence/tape-{number}/side.bin" for number in range(2)]
+    pages = {f"{name}.md": _filing_page(name, data) for names, data in ((logos, logo), (recordings, recording)) for name in names}
+
+    archived, size, planned = _staged_export(tmp_path, {path: data for data, path in stored.items()} | pages)
+
+    assert size <= planned
+    assert archived & {stored[recording], *recordings} == set(recordings)
+
+
 @pytest.mark.parametrize(("layout", "name"), [
     (kbdir.Layout.NESTED, "Exomem-Manifest.JSON"),
     (kbdir.Layout.ROOT, "Knowledge Base/collections.sqlite"),
