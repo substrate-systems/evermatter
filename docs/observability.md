@@ -729,7 +729,7 @@ disables the snapshotter thread) so counts survive a restart. Key metrics:
   `evermatter_tool_duration_ms{tool}` — per-tool call outcomes and latency.
 - `evermatter_brief_reads_total{outcome}`, `evermatter_brief_failures_total{code}`,
   `evermatter_brief_read_duration_ms` — topic-brief reads (`read_page` with
-  `part="brief"`, and `exomem://brief/...` refs). Each brief read is also one
+  `part="brief"`, and `evermatter://brief/...` refs). Each brief read is also one
   `read_page` call in the `evermatter_tool_*` series, so a sum over `tool` counts it
   once. The brief series hold the brief reads alone, for their own latency
   budget. The duration covers the walk, the compile and the response, not the

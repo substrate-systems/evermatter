@@ -579,7 +579,7 @@ the defaults (tuned for English) can under-fire. (These tunables were renamed fr
 
 By default the capture reminder blocks the stop, which costs one extra model turn. To
 deliver it on the session's next prompt instead, set `EVERMATTER_CAPTURE_NUDGE_DELIVERY=next-turn`
-or add `"capture_nudge_delivery": "next-turn"` to `~/.exomem/config.json`. The episode ask
+or add `"capture_nudge_delivery": "next-turn"` to `~/.evermatter/config.json` (`~/.exomem/config.json` on an install that has not moved). The episode ask
 still blocks the stop, and any other value means `stop`.
 
 In a headless run (`claude -p`) the hook asks nothing, because the result holds only the last message and a

@@ -3160,8 +3160,8 @@ sc.exe start evermatter
   every platform), under the **resolved log directory**
   (`logging_config.resolve_log_dir()`, see `docs/observability.md`): the repo
   `logs/` folder for a repo-mode/dev checkout, or the pinned/per-platform
-  location (`%ProgramData%\exomem\logs` by default on a Windows
-  `-Release`/service install) otherwise. `evermatter doctor --json` always reports
+  location (`%ProgramData%\evermatter\logs` by default on a Windows
+  `-Release`/service install, or `%ProgramData%\exomem\logs` on an install that has not moved) otherwise. `evermatter doctor --json` always reports
   the actual resolved path under the `observability` check's `log_dir` detail
   — read it from there rather than assuming `logs/exomem.log`.
 - `logs/service.out.log`, `logs/service.err.log` — service stdout/stderr,
@@ -3171,7 +3171,7 @@ sc.exe start evermatter
   concern from the app's own structured logging). On Windows NSSM writes and
   rotates these; launchd/systemd write them but do **not** rotate them (the
   app's own `exomem.log` is the durable, self-rotating record). On Linux,
-  `journalctl --user -u exomem` is the primary stdout/stderr view.
+  `journalctl --user -u evermatter` (`exomem` on an install that has not moved) is the primary stdout/stderr view.
 
 ## Troubleshooting
 

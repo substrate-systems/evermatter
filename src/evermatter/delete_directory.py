@@ -280,7 +280,7 @@ def _trash_metadata(
     meta = {
         "original_path": rel_path,
         "trashed_at": now.isoformat(),
-        "deleted_by": "exomem",
+        "deleted_by": "evermatter",
         "file_count_at_trash": files,
         "md_file_count_at_trash": md_files,
         "inbound_link_count_at_trash": inbound,
