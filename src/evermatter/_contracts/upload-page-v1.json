@@ -235,7 +235,7 @@
     }
   },
   "page_sentences": {
-    "whose": "The file goes into the Evermatter memory of the person whose assistant made this link. If that is not you, send it only if you trust them.",
+    "whose": "If your assistant made this link, the file goes into your Evermatter memory. If someone else sent it to you, it goes into theirs: send it only if you trust them.",
     "sensitive": "Cover any card number, security code or password before you send.",
     "give_up": "Whether it was saved is not known yet. Ask the assistant to check.",
     "unknown_before_send": "Evermatter can't be reached right now. This page tries again by itself.",

@@ -263,7 +263,7 @@ The page SHALL remove the token from the address, and SHALL keep it in the tab's
 
 ### Requirement: The page says whose memory gets the file
 
-Before a send the page SHALL say that the file goes into the memory of the person whose assistant made the link, and that another person sends it only if they trust that person. This SHALL hold for the personal page and for the gateway's page.
+Before a send the page SHALL say whose memory gets the file: the person's own when their assistant made the link, and otherwise that of the person who sent them the link, whom they have to trust. This SHALL hold for the personal page and for the gateway's page.
 
 #### Scenario: A stranger passes on a link of their own
 

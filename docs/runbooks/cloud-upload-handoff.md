@@ -108,7 +108,8 @@ other ingress, set the same timeout there: the chart cannot check it.
 
 This chart does not set the gateway's own body limit or request timeout. The
 gateway release must accept a body of at least 101 MiB and allow 900 s for one
-request, or a large upload fails at the gateway behind a correct edge.
+request, or 3600 s for a send by a link when `uploadPagePass` is on. Otherwise a
+large upload fails at the gateway behind a correct edge.
 
 The edge rule for `GET /download` sets no timeout. The gateway bounds each
 download stream with an idle bound (default 60 seconds) and a total cap (default 900 seconds).
