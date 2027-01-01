@@ -308,12 +308,11 @@ RETRIEVAL_CARRY_MIN_RARE_TERMS = 2
 #: is a phrase — "kelvane throughput ceiling", "quillon vantry window" —
 #: with room for the article or preposition a phrase carries.
 RETRIEVAL_CARRY_RARE_WINDOW = 4
-#: How many separate phrases a turn may name before it is read as a list
-#: rather than as several domains, and how many named pages a packet carries.
-#: A turn naming more phrases than this is one query over every pair, exactly
-#: the carry it always was; a packet carries the best-scored few of the pages
-#: the turn named apart, because a packet is a bounded budget, not an index.
-RETRIEVAL_CARRY_MAX_PHRASES = 4
+#: How many separate phrases of one turn are searched each on its own. Each search ranks its own pages, so a
+#: subject with one page is never pushed out of a shared window by a subject with many. The bound only stops a
+#: runaway: past it the last phrases share one search (`working_set_runtime.carry_named_groups`).
+RETRIEVAL_CARRY_MAX_PHRASES = 12
+#: How many named pages a packet carries, and how many a title or related-page listing holds.
 RETRIEVAL_CARRY_MAX_DOMAINS = 3
 #: There is deliberately no "N distinctive stems anywhere" path. One
 #: existed — three of a page's distinctive words, wherever they sat, named

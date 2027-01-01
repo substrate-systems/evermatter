@@ -2463,14 +2463,27 @@ def carry_named_groups(
         )
         occurrences = carry_pair_occurrences(turn, rare) if pairs else ()
         components = _carry_components(turn, pairs, occurrences) if pairs else ()
-        if len(components) > working_set.RETRIEVAL_CARRY_MAX_PHRASES:
-            # A turn saying that many separate things names a list, not a
-            # set of domains: one query over every pair, one group.
-            components = (tuple(pairs),)
+        # A phrase needs a page that holds two of its words, so one whose words no page holds asks nothing.
+        components = tuple(
+            component for component in components if any(held.issuperset(pair) for pair in component)
+        )
+        fetch = working_set.carry_fetch_size(corpus_pages) if limit is None else limit
+        searches = [(component, fetch) for component in components]
+        if len(searches) > working_set.RETRIEVAL_CARRY_MAX_PHRASES:
+            # Past the runaway bound the last phrases share one search, whose window holds as many rows
+            # as their own searches would have had.
+            own = working_set.RETRIEVAL_CARRY_MAX_PHRASES - 1
+            shared = components[own:]
+            searches[own:] = [(tuple(pair for component in shared for pair in component), fetch * len(shared))]
+        # The budget keeps the rarest words of the query. A turn whose phrases hold more distinctive words
+        # than that would leave the last ones out of the ranking, and their pages with them.
+        words = {stem for component in components for pair in component for stem in pair}
+        term_budget = (
+            lexical_term_budget() if len(words) <= ACTIVATION_LEXICAL_MAX_TERMS else material_term_budget()
+        )
         groups: list[tuple[tuple[str, float], ...]] = []
         sentences = _positioned_words(turn)
-        for component in components:
-            fetch = working_set.carry_fetch_size(corpus_pages) if limit is None else limit
+        for component, fetch in searches:
             result = _carry_search(
                 vault_root,
                 content_words(turn),
@@ -2481,8 +2494,7 @@ def carry_named_groups(
                 corroboration_tokens=list(rare),
                 corroboration_groups=[list(pair) for pair in component],
                 recall_checkpoint=recall_checkpoint,
-                # The first lexical pass's budget (main): the rarest units only.
-                term_budget=lexical_term_budget(),
+                term_budget=term_budget,
                 exclude_navigation=True,
                 exclude_raw_material=True,
                 query_context=query_context,
