@@ -20,6 +20,7 @@ from record_fixtures import ledger_item
 from test_write_intake import (
     _command,
     _ledger_declaring_a_status,
+    _remember_kwargs,
     _send_after_deadline,
     _wait_for_state,
 )
@@ -46,16 +47,22 @@ _DIE_BEFORE_THE_COMMIT = dedent(
 
     from test_write_intake_notice import _login
 
-    from evermatter import commands, writer_lease
+    from evermatter import commands, graph_sync, writer_lease
     from evermatter.governance.principal import local_owner_principal, request_scope
 
     root, tool, sent, login, keyed = Path(sys.argv[1]), sys.argv[2], json.loads(sys.argv[3]), sys.argv[4], json.loads(sys.argv[5])
-    log_phase = writer_lease.log_active_mutation_phase
+    keep_receipt, log_phase = graph_sync.write_graph_commit_receipt, writer_lease.log_active_mutation_phase
+    def die_after_the_receipt(*given, **named):
+        keep_receipt(*given, **named)
+        os._exit(70)
     def die_at_the_commit(phase, **fields):
         log_phase(phase, **fields)
         if phase == "canonical_commit_started":
             os._exit(70)
-    writer_lease.log_active_mutation_phase = die_at_the_commit
+    if sys.argv[6] == "receipt":
+        graph_sync.write_graph_commit_receipt = die_after_the_receipt
+    else:
+        writer_lease.log_active_mutation_phase = die_at_the_commit
     command = next(command for command in commands.product_commands_for("mcp") if command.name == tool)
     with request_scope(_login(login) if login else local_owner_principal(surface="mcp")):
         writer_lease.invoke_command(command, root, **keyed, **sent)
@@ -72,14 +79,19 @@ def _row(vault: Path) -> tuple[str, dict]:
                              "item": ledger_item(slug="second-wick", status="draft")}
 
 
-def _try_and_die(vault: Path, call: tuple[str, dict], *, login: str = "", keyed: dict = KEY) -> None:
-    """Run the call in its own process, which the save core's token then shows as one that wrote nothing."""
+def _die(vault: Path, call: tuple[str, dict], point: str, *, login: str = "", keyed: dict = KEY) -> None:
+    """Run the call in its own process, which stops before the ``commit`` or after the ``receipt`` that proves it."""
     tests = Path(__file__).parent
     stopped = subprocess.run(
-        [sys.executable, "-c", _DIE_BEFORE_THE_COMMIT, str(vault), call[0], json.dumps(call[1]), login, json.dumps(keyed)],
+        [sys.executable, "-c", _DIE_BEFORE_THE_COMMIT, str(vault), call[0], json.dumps(call[1]), login, json.dumps(keyed), point],
         capture_output=True, text=True, check=False, timeout=120,
         env={**os.environ, "PYTHONPATH": os.pathsep.join((str(Path(write_intake.__file__).parents[1]), str(tests)))})
     assert stopped.returncode == 70, stopped.stdout + stopped.stderr
+
+
+def _try_and_die(vault: Path, call: tuple[str, dict], *, login: str = "", keyed: dict = KEY) -> None:
+    """A try that the save core's token then shows as one that wrote nothing."""
+    _die(vault, call, "commit", login=login, keyed=keyed)
     with writer_lease.get_manager().idempotency._connect() as conn:  # noqa: SLF001
         conn.execute("UPDATE mutations SET core_token = ? WHERE arguments IS NOT NULL", (save_protocol.new_token(),))
 
@@ -239,3 +251,39 @@ def test_a_try_that_no_later_save_answers_stays_listed(vault: Path, signed_login
     assert write_intake_sweep.sweep(vault) == 1
 
     assert _listed(vault) == STAYS
+
+
+@pytest.mark.parametrize(("swept", "keyed"), [(True, NO_KEY), (False, KEY)], ids=["swept-without-key", "with-key"])
+@pytest.mark.parametrize("kind", ["remark", "note", "row"])
+def test_a_save_that_stopped_after_its_receipt_is_answered_with_what_it_saved(
+        vault: Path, kind: str, swept: bool, keyed: dict) -> None:
+    """Defect: the receipt that proves a save names no page, and the process stopped before it had stored the answer
+    that does. The caller heard "Saved" and could not tell which page."""
+    call = {"remark": lambda: REMARK, "row": lambda: _row(vault),
+            "note": lambda: ("remember", _remember_kwargs(vault, 7, "Lantern round"))}[kind]()
+    _die(vault, call, "receipt", keyed=keyed)
+    if swept:
+        write_intake_sweep.sweep(vault)
+
+    with request_scope(local_owner_principal(surface="mcp")):
+        reply = writer_lease.invoke_command(_command(call[0]), vault, **keyed, **call[1])
+
+    assert "reply_recorded" not in reply, reply
+    saved = [reply["path"]] if "path" in reply else reply["paths"]
+    wanted = {"remark": "A lantern needs a second wick", "note": "A busy vault must not lose a save", "row": "second-wick"}[kind]
+    assert sum((vault / path).read_text("utf-8").count(wanted) for path in saved if path.endswith(".md")) >= 1, reply
+    assert sum(page.read_text("utf-8").count("A lantern needs a second wick") for page in (vault / "Knowledge Base/Notes").rglob("*.md")
+               ) == (kind == "remark")
+
+
+def test_a_save_of_which_only_the_receipt_is_left_is_told_by_its_name(vault: Path) -> None:
+    """Defect: a claim that an earlier release left behind its receipt has no answer, and the caller heard only "Saved"."""
+    _die(vault, ("remember", sent := _remember_kwargs(vault, 7, "Lantern round")), "receipt")
+    with writer_lease.get_manager().idempotency._connect() as conn:  # noqa: SLF001
+        assert conn.execute("UPDATE mutations SET result = NULL WHERE state = 'executing'").rowcount == 1
+
+    with request_scope(local_owner_principal(surface="mcp")):
+        reply = writer_lease.invoke_command(_command("remember"), vault, **KEY, **sent)
+
+    assert reply["reply_recorded"] is False and reply["user_summary"].startswith("Saved: Lantern round."), reply
+    assert reply["user_summary"].endswith("(personal Evermatter)"), reply

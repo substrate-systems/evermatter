@@ -21,6 +21,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import closing
 from datetime import date, timedelta
+from pathlib import PurePosixPath
 from typing import Any, NamedTuple
 from unittest import mock
 
@@ -287,6 +288,8 @@ class Kind:
     def __init__(self, service: Service, command: str, *, keyed: bool) -> None:
         self.service, self.command, self.keyed = service, command, keyed
         self.rows_of = (ROWS[command], MOORINGS if command.endswith("record") else OUTINGS) if command in ROWS else None
+        #: The arguments of each save, by its mark.
+        self.sent: dict[str, dict[str, Any]] = {}
         self.shown = _day if command == "edit_plan_item" else str
         #: What the store holds of a save that nothing stopped, and how long the core took for it.
         self.once, self.took = self._undisturbed()
@@ -294,7 +297,8 @@ class Kind:
     def new(self) -> tuple[str, dict[str, Any], str | None]:
         self.service.number += 1
         mark = f"zq{self.service.number}z"
-        return mark, self.service.calls[self.command](mark), f"key-{mark}" if self.keyed else None
+        self.sent[mark] = self.service.calls[self.command](mark)
+        return mark, self.sent[mark], f"key-{mark}" if self.keyed else None
 
     def told(self) -> list[dict[str, Any]]:
         file = self.service.root / "told"
@@ -331,6 +335,12 @@ class Kind:
             # The answer of a save by Python can be lost with it. The core keeps the answer in the save's own commit.
             assert code == LOST_REPLY and not of_the_core, (said, self.service.tail())
             self.service.listed.add(mark)
+        elif answer.get("reply_recorded") is False:
+            # Python saved it and stopped before it had kept its answer. The save is then named as its caller named it.
+            given = next(self.sent[mark][name] for name in ("title", "subject", "note", "collection") if name in self.sent[mark])
+            path = PurePosixPath(given)
+            name = path.parent.name if path.name == "_collection.md" else path.stem
+            assert not of_the_core and name in answer["user_summary"], said
         elif (answer.get("queued_write") or {}).get("state") == "applied":
             assert answer["committed"], said  # the receipt of a save that the queue had sent again, which names no row or page
         elif self.rows_of is not None:

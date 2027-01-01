@@ -6218,6 +6218,23 @@ class IdempotencyStore:
                 raise self._reconciliation_error("completed mutation state")
         _log_mutation_event("terminal", receipt=_receipt_tag(key))
 
+    def keep_reply(self, key: str, attempt: _ExecutionAttempt, result: Any) -> None:
+        """Keep the reply of a save that committed in its claim, before the receipt that proves the commit is written.
+
+        The portable receipt names no page. A process that stops right after it would leave a save that is proven and
+        that nobody can name. A claim without that receipt still reads as it did: only the receipt makes this count.
+        """
+        from .source_result_custody import current
+
+        if current(self) is not None:
+            return  # a source's reply has a custody of its own
+        try:
+            with self._connect() as conn:
+                conn.execute("UPDATE mutations SET result = ? WHERE key = ? AND state = 'executing' AND attempt_id = ? "
+                             "AND commit_token = ?", (pickle.dumps(result), key, attempt.attempt_id, attempt.commit_token))
+        except Exception:  # noqa: BLE001 - the save stands, and its receipt proves it without the reply
+            logger.warning("the reply of a committed save could not be kept before its receipt", exc_info=True)
+
     def _persist_canonically_committed(
         self, key: str, digest: str, result: Any, attempt: _ExecutionAttempt
     ) -> Any:
@@ -6960,6 +6977,48 @@ def replay_origin(
     if key is None or expires_after is None:
         return None
     return ReplayOrigin(_intake_key(digest, key), key, digest, float(expires_after))
+
+
+def claimed_origin(command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any]) -> ReplayOrigin | None:
+    """The claim that the dispatcher takes for this call, as `replay_origin` names one.
+
+    The invariant: whoever asks what became of a call asks the claim that the call took. Two steps below the intake
+    rewrite arguments before the claim: an edit is normalised, and a collection named by its title is named by its
+    path. A call that has reached the dispatcher has its claim noted, and any other takes the same two steps here.
+    Raises where the title cannot be looked up, which never means that the call has no claim.
+    """
+    from .collection_store import runtime as store_runtime
+
+    names = invoke_control_arguments()
+    control = {name: value for name, value in kwargs.items() if name in names}
+    arguments = {name: value for name, value in kwargs.items() if name not in names}
+    if command.name == "edit_memory":
+        from .edit_operations import normalize_edit_surface_arguments
+
+        arguments = normalize_edit_surface_arguments(arguments)
+    proof = _RESEND_COMMIT.get()
+    taken = proof.claim if proof is not None else None
+    if taken is None and injected:
+        with _before_dispatch(True):
+            arguments = store_runtime.titled_arguments(command.name, injected[0], arguments, write=True)
+    origin = replay_origin(command, injected, {**arguments, **control})
+    if origin is None or taken is None:
+        return origin
+    digest, _, key = taken.partition(":")
+    return ReplayOrigin(_intake_key(digest, key), key, digest, origin.expires_after)
+
+
+def note_lost_reply() -> None:
+    """The running call's claim says that its save landed whole, so the save settles its earlier tries as any landing does."""
+    proof = _RESEND_COMMIT.get()
+    if proof is None or proof.claim is None:
+        return
+    try:
+        landed = get_manager().idempotency.landed([proof.claim])
+    except (OSError, sqlite3.Error, RuntimeError, OpError):
+        landed = {}  # an unread time is an unknown one, and the save has landed
+    proof.complete = True
+    proof.landed_at = landed[proof.claim][0] if proof.claim in landed else 0.0
 
 
 def _resend_claim(
@@ -9341,12 +9400,12 @@ class LeaseManager:
                     ),
                     commit_secret=attempt.commit_secret,
                 )
-                graph_sync.write_graph_commit_receipt(root, evidence)
                 if isinstance(result, Mapping) and required is not None:
-                    return {
-                        **result,
-                        "_graph_sync_checkpoint": required.as_dict(),
-                    }
+                    result = {**result, "_graph_sync_checkpoint": required.as_dict()}
+                # A partial save's reply alone would read as whole, and a command that proves its reply again needs none.
+                if canonical_disposition == "success" and _command_field(command, "recover_reply") is None:
+                    self.idempotency.keep_reply(key, attempt, result)
+                graph_sync.write_graph_commit_receipt(root, evidence)
                 return result
             except Exception as error:
                 logger.warning(
@@ -10118,6 +10177,13 @@ class LeaseManager:
                 terminal, response_detail, outcome_verb=outcome_verb_of(command, kwargs),
                 vault_root=projection_root, leaf_reply=_command_field(command, "leaf_reply"),
             )
+            if (is_canonical_terminal(terminal) and terminal.get("reply_recorded") is False
+                    and isinstance(projected, Mapping) and "user_summary" in projected
+                    and not (projected.get("path") or projected.get("paths"))):
+                # Only the portable receipt is left, which names no page. The sentence keeps its verb and its store's name.
+                done, _, store_name = str(projected["user_summary"]).partition(" (")
+                if (told := write_intake.told_by_name(done, command, kwargs)) is not None:
+                    projected = {**projected, "user_summary": f"{told} ({store_name}"}
             return governance_scrubber._trusted_issuance_projection(
                 command.name,
                 kwargs,
@@ -12233,7 +12299,7 @@ def _busy_write_intake(
 
         if not injected or save_answer.active():
             return None
-        if admission is not None and (admission.early_origin is not None or admission.source_mode != "off"):
+        if admission is not None and (admission.early or admission.source_mode != "off"):
             return None
         leaf = _leaf_arguments(kwargs)
         captured = write_intake_kept.capture(injected[0], command, leaf)

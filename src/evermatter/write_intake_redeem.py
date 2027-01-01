@@ -274,7 +274,7 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
             raise _kept(error, intake_id, taken, overrides) from None
         if write_intake_kept.commit_answer(error) is True:
             # The save committed and only its reply was lost: it is applied, and a resend of this redeem reads it.
-            reply = {**write_intake.saved_without_reply(), "redeemed": {"ref": ref, "state": write_intake.APPLIED},
+            reply = {**write_intake.saved_without_reply(command, leaf), "redeemed": {"ref": ref, "state": write_intake.APPLIED},
                      **({"saved_before": taken.saved} if taken.saved else {})}
             from .mutation_terminal import whole_landing
 

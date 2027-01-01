@@ -142,7 +142,7 @@ def test_an_engine_that_stops_reading_ends_a_read_for_lack_of_time(engine):
     assert asks(client, "first", wait_ms=6000).served
     # The engine still works at this read, and takes nothing meanwhile.
     connection = client._idle[0]
-    read_engine_client._send(connection.sock, {"id": "busy", "op": "read", "args": {}})
+    read_engine_client._send(connection.sock, read_engine_client._encoded({"id": "busy", "op": "read", "args": {}}))
     got = asks(client, "second", wait_ms=300, text="x" * (4 << 20))
     takes_no_more.set()
     assert got.reason == "engine_timeout"

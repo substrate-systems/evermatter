@@ -462,6 +462,13 @@ CALLERS = {
         "record_formats.py:inspection_contribution",
         "relayout/alternatives.py:drift",
     },
+    "judges the name that a save gave its page, and reports a fixed word and never a name": {
+        "save_audit_bin.py:Bin._place",
+        "save_audit_files.py:_in_each_style",
+        "save_audit_names.py:Names.in_the_way",
+        "save_audit_names.py:Places._numbered",
+        "save_audit_names.py:Places._place",
+    },
     "the relayout, which only the operator of the vault's machine runs": {"layout.py:allocate", "layout.py:place"},
     "the file name that a page or a file has already": {
         "commands.py:_link_target_pages",
