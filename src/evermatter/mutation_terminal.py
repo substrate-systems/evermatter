@@ -795,7 +795,8 @@ def recap_links_not_saved(result: Any) -> int:
 def planning_left_out(result: Any) -> str | None:
     """The sentence of an add that kept its day without a planning value (`planning.without_unfit_state`), or None.
 
-    The reply tells the person, so a save that answered its caller is whole. A replay has no such reply.
+    The reply tells the person, so a save that answered its caller is whole. A replay, or a commit after the caller left,
+    has no such reply.
     """
     leaf = result["leaf_result"] if is_canonical_terminal(result) else result
     said = leaf.get("planning_left_out") if isinstance(leaf, Mapping) else None

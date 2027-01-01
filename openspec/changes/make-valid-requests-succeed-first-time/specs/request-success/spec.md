@@ -80,9 +80,9 @@ A query SHALL accept the id of a row as a column to return and to filter on, und
 - **WHEN** a collection declares its own field "id" and its replies show the id of the row as "row_id"
 - **THEN** "id" means the declared field and "row_id" means the id of the row
 
-### Requirement: A read takes its one required field under a longer or shorter name
+### Requirement: A listed read takes its one field under a longer or shorter name
 
-A read that cannot run without one field SHALL take that field from an argument whose name adds words to the field's name or leaves some out. This SHALL hold only when the field is absent, exactly one argument is unknown and holds a text, and no other argument holds a text or a list. The reply SHALL say how the name was read. When the value names nothing that exists, the reply SHALL be the ordinary refusal, which names the right field.
+Each read on a closed list SHALL take the one field that it needs from an argument whose name adds words to the field's name or leaves some out. The field SHALL be absent, and exactly one argument SHALL be unknown and hold a text, with no other text or list in the call. The reply SHALL say how the name was read. When the value names nothing that exists, the reply SHALL be the ordinary refusal, which names the right field.
 
 #### Scenario: A longer name
 
@@ -94,9 +94,18 @@ A read that cannot run without one field SHALL take that field from an argument 
 - **WHEN** `media.preview` is called with "file_path" and no such file exists
 - **THEN** the call is refused as before, and the refusal names "path"
 
+### Requirement: A read joins the list only when a misread name cannot mislead
+
+A read SHALL be on the closed list only when it cannot run without one field, writes, previews and queues nothing, and refuses a value that names nothing.
+
+#### Scenario: A read that answers that nothing was found
+
+- **WHEN** a read that answers "nothing found" gets its field under another name
+- **THEN** the call is refused, because the agent would take the answer for a fact
+
 ### Requirement: Every other unknown argument name stays refused
 
-A name that differs from a field of the operation only by spelling, and a name that any operation or tool takes, SHALL stay refused. An operation that writes, queues a write or previews a write MUST NOT read an argument under another name.
+A name that differs from a field of the operation only by spelling, and a name that any operation or tool takes, SHALL stay refused, except a second name that the tool itself declares for the field. An operation that writes, queues a write or previews a write MUST NOT read an argument under another name.
 
 #### Scenario: Another spelling
 

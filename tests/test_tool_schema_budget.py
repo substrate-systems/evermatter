@@ -248,12 +248,14 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # With `voice_prints.answer` as well it is 46,358 bytes.
 # `save_source` names a pasted article beside a shown file, and `save_episode` says that a recap keeps no article or link:
 # an app without the skill answered from the pasted text and kept only a recap. The wire is 46,460 bytes.
-TOTAL_BUDGET = 46_460
+# `add_plan_item` asks for the owner of somebody else's promise, because the first list of a memory counts a plan
+# without an owner as the person's own (start-every-memory-with-a-plan-list). The wire is 46,508 bytes.
+TOTAL_BUDGET = 46_508
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
     "add_observation": 2970,
-    "add_plan_item": 890,
+    "add_plan_item": 930,
     # Plain wording (speak-plainly-to-agents): ceilings follow measured size; the total stays fixed.
     # `held` names the full held id, 1,577 B (2026-12-05, save-path-answers).
     "add_record": 2200,

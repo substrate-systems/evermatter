@@ -12,7 +12,7 @@ The title and the day were right. The state is often the agent's own guess.
 - The server leaves out the smallest set with which Planning's own checks pass. Of two equal sets it leaves out the horizon before the status, and the status before the commitment. It holds no list of values for this.
 - The reply says in one sentence what was left out and what it would need.
 - The check that refuses a save before it queues gives the same answer as the save.
-- A save that waited in the queue has no reply that the person hears. So it is listed as incomplete, with its input and the same sentence, until somebody has dealt with it.
+- A save that waited in the queue, or landed after the caller left on "Not confirmed yet", has no reply that the person hears. So it is listed as incomplete, with its input and the same sentence.
 
 ## Limit
 

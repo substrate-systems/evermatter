@@ -26,7 +26,13 @@ from test_write_intake import managers as managers  # noqa: F401 - the fixture, 
 from test_write_no_loss import _command
 
 from evermatter import plan_memory as plans
-from evermatter import planning, planning_values, request_budget, structured_collections
+from evermatter import (
+    planning,
+    planning_values,
+    request_budget,
+    structured_collections,
+    write_intake,
+)
 from evermatter.cli_ops import OpError
 from evermatter.collection_store.preview import preview_store
 from evermatter.plan_memory import plan_memory
@@ -239,6 +245,22 @@ def test_a_queued_add_says_afterwards_what_it_left_out(vault, managers, drainer,
     assert queued["error"]["message"].startswith("Saved with its day. 'planned' was left out: ")
     assert "do not add it again" in queued["error"]["remediation"]
     assert queued["arguments"]["item"]["status"] == "planned"
+
+
+@pytest.mark.parametrize(("answered", "whole"), [(True, True), (False, False)])
+def test_an_add_that_lands_after_its_caller_left_is_not_closed_as_whole(vault, monkeypatch, answered, whole):
+    """The caller read "Not confirmed yet", so the sentence reached nobody: the replay has to name what was left out."""
+    create_plan(vault)
+    result = add(vault, status="planned", **DAY)
+    assert result["planning_left_out"]
+    ends = []
+    receipt = write_intake.OpenReceipt(id="1", vault_root=vault, origin="", origin_ttl=0.0, files=0, custody=None)
+    monkeypatch.setattr(receipt, "_settle_applied", lambda _result: ends.append("whole"))
+    monkeypatch.setattr(receipt, "_mark_commit_unconfirmed", lambda: ends.append("open"))
+
+    receipt.settle({"committed": True, **result}, None, answered=answered)
+
+    assert ends == ["whole" if whole else "open"]
 
 
 def test_a_resend_in_a_store_plan_adds_nothing(store_vault):  # noqa: F811

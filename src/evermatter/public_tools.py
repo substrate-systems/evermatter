@@ -2035,7 +2035,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           claims=(("plan_memory", "query"),)),
     _tool("add_plan_item", "Add plan item",
           "Add to a plan. Dates: window_start/window_end. Date a thing that ends (a voucher) on the day to act by, "
-          "in due or window_end alone; title: the true last day.",
+          "in due or window_end alone; title: the true last day. Promised by somebody else: name them in owner.",
           AddPlanItem, "write", _add_plan_item,
           [Route("plan_memory", when={"action": "add"}, inverse={"response_detail": "detail"})],
           claims=(("plan_memory", "add"),),
