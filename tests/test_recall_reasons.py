@@ -125,14 +125,25 @@ def test_a_name_across_two_clauses_is_no_name() -> None:
 
 
 def test_a_reason_never_points_at_a_withheld_page(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The owner reads that the rule belongs to the pottery; a guest who may not see that page reads nothing of it."""
+    """The owner reads that a note belongs to a page; a guest who may not see that page reads only the shared words."""
     monkeypatch.setenv("EVERMATTER_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
-    notes = _pottery(vault)
-    _withhold(vault, notes["pottery"], ceiling=0)
-    owner = _packet(vault, monkeypatch)
-    guest = _packet(vault, monkeypatch, caller=_external())
-    hidden = _leads(owner)[notes["pottery"]]["ref"]
-    assert hidden in [(part.get("because") or {}).get("of") for part in _parts(owner)], "control: the owner's reasons name it"
+    _pottery(vault)
+    # A product's page, because the index keeps its neighbours: with a policy in force no lead lists its links.
+    product = _write(
+        vault, "Knowledge Base/Products/Glaze booth.md", "---\ntype: note\nstatus: active\n---\n\n# Glaze booth\n\nIt sprays.\n",
+    )
+    resting = _note(
+        vault, "resting", "Blue glaze rest times",
+        "What needs rest before the blue glaze. Part of [[Glaze booth]].\n\n"
+        "- [constraint] Bisque ware rests a full day before the blue glaze (2026-03-01) ^rest\n",
+    )
+    _withhold(vault, product, ceiling=0)
+    turn = "What does the glaze booth need before the blue glaze?"
+    owner = _packet(vault, monkeypatch, turn)
+    guest = _packet(vault, monkeypatch, turn, caller=_external())
+    hidden = _leads(owner)[product]["ref"]
+    assert _leads(owner)[resting]["because"] == {"reason": "belongs", "of": hidden}, "control: the owner's reason names it"
+    assert guest["standing_rules"]["items"][0]["because"]["reason"] == "words", guest["standing_rules"]
     reasons = [part["because"] for part in _parts(guest) if "because" in part]
     assert reasons, "control: the guest's reply holds reasons"
     assert hidden not in json.dumps(guest) and {reason["reason"] for reason in reasons} == {"words"}, reasons
