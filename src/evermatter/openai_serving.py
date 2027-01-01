@@ -13,7 +13,7 @@ from typing import Any
 
 from fastmcp.server.middleware.middleware import Middleware
 
-from . import capabilities, log_events, operation_entries
+from . import capabilities, log_events
 from .openai_tools import INSTRUCTIONS, PASSTHROUGH_TEXTS
 from .public_surface import DOORS, PASSTHROUGH_COMMANDS, public_surface, with_texts
 
@@ -80,9 +80,11 @@ def _report(call: str, value: Any) -> None:
 def _names_of_the_other_list() -> frozenset[str]:
     """The tools and commands of Evermatter that this list lacks. Only these are logged: a person's row can hold a
     field `tool` of its own."""
+    from . import commands  # the whole registry, which a server has loaded before its first reply
+
     full, short = public_surface(capabilities.FULL_LIST), public_surface(capabilities.OPENAI_LIST)
-    return (frozenset(full.tools) | frozenset(operation_entries.converted_commands())
-            | frozenset(PASSTHROUGH_COMMANDS)) - frozenset(short.tools) - frozenset(PASSTHROUGH_COMMANDS.values())
+    every = {*full.tools, *PASSTHROUGH_COMMANDS, *(command.name for command in commands.PRODUCT_COMMANDS)}
+    return frozenset(every) - frozenset(short.tools) - frozenset(PASSTHROUGH_COMMANDS.values())
 
 
 def _routed_tools(value: Any) -> frozenset[str]:

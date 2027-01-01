@@ -242,6 +242,8 @@ def _shorter(name: str, description: str, texts: Mapping[str, str | None] | None
 
 _REVIEW = "From the preview that a profile page or a weak relation needs."
 _FILES = "At most eight."
+#: ChatGPT fills `files` itself when the model names an attachment; an upload ticket needs a shell on the person's disk.
+_ATTACHED = "Files attached in the chat, at most eight."
 _UPLOAD = "One file on your disk. The server measures it. Send it with the skill's upload block and the reply's send values."
 _UPLOAD_PATH = "Absolute."
 
@@ -320,14 +322,14 @@ _TYPED: tuple[WireTool, ...] = (
     ),
     _shorter(
         "save_source",
-        f"Keep a file, a link or original text unchanged. Never keep {_NEVER}, or a picture that shows one, also when "
+        f"Keep a file, a link or original text unchanged. In ChatGPT an attached file or picture goes in files. Never keep {_NEVER}, or a picture that shows one, also when "
         "asked: say that OpenAI does not allow it here and that another connected app can keep it. Keep a health record "
         "only when the person asks. Where saving without asking is on, keep every other file that the person shows you, "
         "never a repository file you work on. A voucher, ticket or booking stays whole, code included. First add its "
         "plan item, dated the day to act by: title what it is, from whom and its last day, body its value. Never retype a file. No file to "
         "attach? Save the facts and say that the picture was not kept. For a web page, document or video send only "
         f"title and its https url. {_WHICH_MEMORY}",
-        {"source_kind": "Such as contract.", "content": "The original text; not with files.", "files": _FILES,
+        {"source_kind": "Such as contract.", "content": "The original text; not with files.", "files": _ATTACHED,
          "files[].diarize": "Label the speakers.", "files[].tracks": "Separate microphones.",
          "upload": f"{_UPLOAD} Not with files or content.", "upload.path": _UPLOAD_PATH, "upload.filename": None,
          "document_form": "Such as abstract.", "sensitivity": "Such as identity or health.",
@@ -336,11 +338,11 @@ _TYPED: tuple[WireTool, ...] = (
     ),
     _shorter(
         "save_evidence",
-        "Keep proof unchanged in the turn it arrives: text with a name, files, or upload. "
+        "Keep proof unchanged in the turn it arrives: text with a name, files (in ChatGPT an attached file goes here), or upload. "
         f"Never {_NEVER}, or a picture that shows one; a health record only when the person asks. "
         "For an original to read later use save_source.",
         {"scope": "Case or project key.", "category": None, "name": "File name for text.",
-         "text": "Unchanged.", "files": _FILES, "files[].diarize": "Label the speakers.",
+         "text": "Unchanged.", "files": _ATTACHED, "files[].diarize": "Label the speakers.",
          "files[].tracks": "Separate microphones.", "upload": f"{_UPLOAD} Not with files or text.",
          "upload.path": _UPLOAD_PATH, "upload.filename": None,
          "title": "What one file shows.", "domain": "The subject, such as meals.",
@@ -358,7 +360,8 @@ _TYPED: tuple[WireTool, ...] = (
     ),
     _shorter(
         "upload_files",
-        "Send several files from your disk. Give filename, size_bytes and expected_sha256, then send each with the "
+        "Send several files from your own disk, with a shell. Never for a file attached in ChatGPT: that goes in files of "
+        "save_source or save_evidence. Give filename, size_bytes and expected_sha256, then send each with the "
         "skill's upload block and the reply's send values. What save_source never keeps is never sent. Evidence with "
         "scope and category saves on arrival. For one file use save_source or save_evidence with upload.",
         {"lane": "source for originals, evidence for proof.", "expected_sha256": None, "size_bytes": None,
