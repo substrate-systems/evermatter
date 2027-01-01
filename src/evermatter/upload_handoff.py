@@ -1367,14 +1367,23 @@ _STATUS_ENDINGS = (
 
 def _status_step(name: str) -> dict:
     """The read that reports a page ticket's state; its name cannot redeem the ticket."""
-    call = {"tool": "inspect_memory", "arguments": {"operation": "uploads.status", "arguments": {"status": name}}}
     from . import capabilities
 
+    call = {"tool": "inspect_memory", "arguments": {"operation": "uploads.status", "arguments": {"status": name}}}
     if not capabilities.has_doors():
         call = {"tool": "check_progress", "arguments": {"of": "upload", "id": name}}
     return {"step": "status", **call,
-            "text": ("Read this upload's state at any time, for example after the person opens the link. "
+            "text": ("Read this upload's state at any time, for example when the person says that the file is sent. "
                      + _STATUS_ENDINGS)}
+
+
+def _batch_status_step() -> dict:
+    """The same read for a batch, whose tickets hold one status name each."""
+    from . import capabilities
+
+    return {"step": "status", "tool": "inspect_memory" if capabilities.has_doors() else "check_progress", "text": (
+        f"Read one file's state with {file_routes.status_read()}, for the `status` of its ticket in `tickets`. "
+        + _STATUS_ENDINGS)}
 
 
 def _import_steps(token: str) -> list[dict]:
@@ -1917,7 +1926,7 @@ def prepare_batch(
 def _batch_reply(issued: list[dict], lane: str) -> dict:
     """One reply for a batch: each ticket as its own handoff descriptor, then the step that sends them all."""
     first = issued[0]
-    # Each reply's steps are the closed set this module builds (send, page or no_send, save), each at most once,
+    # Each reply's steps are the closed set this module builds (send, page or no_send, save, status), each at most once,
     # so they are indexed by their own step token.
     by_step = [{step["step"]: step for step in reply["next"]} for reply in issued]
     # One step for a client that cannot send: the pages of the tickets that have one, or what else keeps a file.
@@ -1942,6 +1951,7 @@ def _batch_reply(issued: list[dict], lane: str) -> dict:
                   + ("With no shell or no such skill, take the next step instead." if in_parts else _DESCRIBED))},
         way_on,
         *([by_step[0]["save"]] if not in_parts and "save" in by_step[0] else []),
+        *([_batch_status_step()] if any("status" in steps for steps in by_step) else []),
     ]
     saved = "saves_to" in first
     return {

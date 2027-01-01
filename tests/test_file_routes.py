@@ -140,19 +140,23 @@ def test_every_personal_upload_reply_says_what_works_without_the_block(
     assert "home_url" not in step and "Home" not in step["text"], step
     assert not _command_findings(reply), _command_findings(reply)
     pages = [ticket["page"] for ticket in reply.get("tickets", [reply]) if "page" in ticket]
-    assert bool(pages) is (call in ("evidence-with-a-destination", "batch-with-a-destination")), reply
+    # A file that is saved as it arrives can come by a link: the person sends it, and the save's arguments are stored.
+    assert bool(pages) is (call in ("source-bound", "evidence-bound", "evidence-with-a-destination",
+                                    "batch-with-a-destination")), reply
     if pages:
         assert step["step"] == "page" and "not kept yet" in step["text"], step
-        assert "kept as Evidence only when" in step["text"] and "reads `saved`" in step["text"], step
+        kept_as = "a Source" if call == "source-bound" else "Evidence"
+        assert f"kept as {kept_as} only when the `status` step reads `saved`" in step["text"], step
+        assert reply["next"][-1]["step"] == "status", reply["next"]
         return
     assert step["step"] == "no_send" and "this app cannot send the file" in step["text"], step
     assert "is not kept" in step["text"] and "in `files`" in step["text"], step
     assert ("`text` of save_evidence" if "evidence" in call else "`content` of save_source") in step["text"], step
     # A file that goes in parts is too large for the page, so the reply does not offer one.
     assert ("`page` link" in step["text"]) is ("in-parts" not in call), step
-    # That page keeps the file as proof, which an app that asked for a Source must tell the person.
-    assert ("kept as proof, not as a Source" in step["text"]) is ("`page` link" in step["text"] and "source" in call
-                                                                  or call == "batch"), step
+    # The link comes from the save that the app asked for, so a Source is not kept as proof.
+    save = "save_evidence" if "evidence" in call else "save_source"
+    assert (f"{save} with an empty `upload`" in step["text"]) is ("in-parts" not in call), step
 
 
 def test_the_call_that_a_personal_reply_names_gives_the_person_a_page(upload_env, monkeypatch, tmp_path):  # noqa: F811
@@ -174,6 +178,7 @@ def test_a_batch_with_one_file_in_parts_says_which_file_has_no_page(upload_env, 
     small, large = reply["tickets"]
     assert "page" in small and "page" not in large, reply
     assert "A ticket without a `page`" in _way_on(reply)["text"]
+    assert [step["step"] for step in reply["next"]][-1] == "status"
     assert _way_on(large)["step"] == "no_send"
 
 
@@ -209,7 +214,7 @@ def test_read_instructions_answers_for_the_block_on_a_personal_server(upload_env
     for answer in answers:
         assert answer["topic"] == "upload-block" and "home_url" not in answer, answer
         assert "`page` link" in answer["guide"] and "Home" not in answer["guide"], answer
-        assert "kept as proof" in answer["guide"], answer
+        assert "save_source with an empty `upload`" in answer["guide"] and "for proof" in answer["guide"], answer
         assert not _command_findings(answer), answer
     assert "INVALID_OPERATION" in unknown["text"], unknown
 
@@ -227,6 +232,12 @@ def test_the_way_on_stays_short():
     """A reply carries this step for every client, also the one that can send, so it stays within a few sentences."""
     steps = [file_routes.no_send_step(lane, home=home, picture=True, described=described)
              for lane in ("source", "evidence", "import") for home in (None, HOME_URL) for described in (False, True)]
-    steps += [file_routes.page_step(), *(file_routes.batch_page_step(described=described) for described in (False, True))]
+    steps += [file_routes.page_step(lane, picture=True, from_path=from_path)
+              for lane in ("source", "evidence") for from_path in (True, False)]
+    steps += [file_routes.batch_page_step(described=described) for described in (False, True)]
 
     assert max(len(step["text"]) for step in steps) <= 630
+    # A file that goes in parts says one thing more: that no link takes it.
+    large = [file_routes.no_send_step(lane, home=home, picture=True, too_large=True)
+             for lane in ("source", "evidence") for home in (None, HOME_URL)]
+    assert all("too large for a link" in step["text"] and len(step["text"]) <= 660 for step in large), large

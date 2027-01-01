@@ -347,7 +347,7 @@ def test_an_upload_with_an_unusable_domain_is_refused_before_a_claim_is_issued(u
     [
         ({"path": "data/x.bin"}, "`upload.path` must be absolute"),
         ({"path": "~/x.bin"}, "`upload.path` must be absolute"),
-        ({"filename": "x.bin", "size_bytes": 4}, "`upload` needs `path`"),
+        ({"filename": "x.bin", "size_bytes": 4}, "takes no `size_bytes`"),
         ({"path": "/data/x.bin", "size_bytes": 4}, "takes no `size_bytes`"),
         ({"path": "/data/folder/"}, "upload.path's last segment"),
     ],

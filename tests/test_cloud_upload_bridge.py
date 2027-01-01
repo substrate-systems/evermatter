@@ -328,8 +328,8 @@ def test_adopting_a_held_upload_stores_its_exact_bytes(cell, tmp_path, capsys, l
     assert (vault / receipt["stored_path"]).read_bytes() == ORIGINAL
 
 
-def test_an_evidence_upload_with_a_place_has_no_status_here_and_the_description_does_not_call_it_unsaved(cell):
-    """Defect: the description called a file without a status not saved, and this ticket saves its file on arrival."""
+def test_an_evidence_upload_with_a_place_has_a_status_here_that_settles_an_unclear_send(cell):
+    """Defect: this ticket saves its file on arrival and had no status, so an agent could not settle a lost answer."""
     from evermatter import upload_handoff
 
     key, app, _ = cell
@@ -340,7 +340,9 @@ def test_an_evidence_upload_with_a_place_has_no_status_here_and_the_description_
             "expected_sha256": hashlib.sha256(ORIGINAL).hexdigest()}, _mcp_origin(key, LOGIN_A))
 
     reply = _run(app, prepare)
-    assert reply["saves_to"] and "status" not in reply and "diagnostics" not in reply, reply
+    assert reply["saves_to"] and reply["status"], reply
+    [read] = [step for step in reply["next"] if step["step"] == "status"]
+    assert read["arguments"]["arguments"] == {"status": reply["status"]}
     with httpx.Client(transport=_Gateway(key, app)) as client:
         def send():
             return client.post(
@@ -349,10 +351,12 @@ def test_an_evidence_upload_with_a_place_has_no_status_here_and_the_description_
 
         first, again = send(), send()
     assert first.status_code == 201 and first.json()["stored_path"], first.text
-    # The refusal cannot say that the file was saved, so the description must not pass it on as the outcome.
+    # The refusal cannot say that the file was saved, so the description sends the agent to the status.
     assert again.status_code == 401 and again.json()["outcome"].startswith("Not sent"), again.text
     unclear = upload_handoff.send_request_help()["answer"]["unclear"]
-    assert "already used" in unclear and "`saves_to`" in unclear and "not known" in unclear
+    assert "already used" in unclear and "uploads.status" in unclear and "`status`" in unclear
+    status = _run(app, lambda client: _tool(client, read["tool"], read["arguments"], _mcp_origin(key, LOGIN_A)))
+    assert status["state"] == "saved" and status["receipt"]["stored_path"] == first.json()["stored_path"], status
 
     # Defect: for several files only each ticket says that it saves on arrival, and the description looked at the reply.
     async def prepare_two(client):
