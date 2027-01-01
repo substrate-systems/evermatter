@@ -8,7 +8,7 @@ A profile page holds a product's standing goals and rules. A session that works 
 
 ## What Changes
 
-- The service gets one new REST path that returns the profile of the session's product: every live line, up to 8,000 characters, with the count of lines it could not show. Parent domains follow when they fit. A failure is told apart from "there is no profile".
+- The service gets one new REST path that returns the profile of the session's product: every live line, where the longest are cut and marked when all do not fit 8,000 characters. Parent domains follow when they fit. A failure is told apart from "there is no profile".
 - The retrieve hook gets a second session-start entry, `--session-profile`. It asks that path and prints the profile as soon as it arrives. The text names each profile page once and carries no reference per line.
 - The existing session-start entry leaves out the lines of a profile that was already printed for this start.
 - The installer registers the new entry for Claude Code and Codex, in native activation mode.
@@ -18,7 +18,7 @@ No existing reply changes. `recall_context`, its REST path and the connector ret
 
 ## Not in this change
 
-What an agent gets from its own `recall_context` call stays as it is: which profile leads there, its size, and how repeats are handled. Chat apps have no session-start hook, so they depend on that part. It changes a reply that is being ported to another engine, so it gets its own change. Task 6.4 keeps this change open until that change exists, because the connector alone must bring the whole profile and the hook only reinforces it.
+What an agent gets from its own `recall_context` call stays as it is: which profile leads there, its size, and how repeats are handled. Chat apps have no session-start hook, so they depend on that part. It changes a reply that is being ported to another engine, so it has its own change, `bring-profile-lines-to-the-work`.
 
 The self-hosted Claude Code plugin has no session-start entry today and makes no recall request until the person switches that on. It stays as it is.
 

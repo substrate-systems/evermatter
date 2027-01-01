@@ -121,8 +121,9 @@ BUDGET_BOUNDS: Mapping[str, tuple[int | float, int | float]] = {
     "skills_names_max_chars": (0, 8000),
     "method_fit_max_items": (0, 6),
     "method_contract_max_chars": (0, 8000),
-    "domain_profile_max_chars": (0, 8000),
-    "profiles_max_chars": (0, 8000),
+    # Safety nets against a runaway block, not budgets that a reply is meant to reach.
+    "domain_profile_max_chars": (0, 20_000),
+    "profiles_max_chars": (0, 20_000),
     "domain_registers_max_chars": (0, 8000),
     "profile_semantic_floor": (0.0, 1.0),
     "profile_lexical_floor": (0.0, 100.0),
@@ -136,6 +137,8 @@ BUDGET_BOUNDS: Mapping[str, tuple[int | float, int | float]] = {
     "records_deadline_ms": (50, 2000),
     "records_scan_rows": (0, 2000),
 }
+#: The limits that the shipped file leaves out: the encoder sets the first, and the second has no limit by default.
+UNSHIPPED_BUDGETS = ("profile_semantic_floor", "profile_domains_max")
 
 
 @dataclass(frozen=True, slots=True)
@@ -554,7 +557,7 @@ def _parse_shipped(data: Any) -> tuple[Conventions, tuple[dict[str, str], ...]]:
     if not owner_markers:
         findings.append(_finding("invalid_owner_markers", "owner_markers", "must list the seed markers"))
     budgets = _merge_budgets({}, data.get("budgets"), findings)
-    for name in sorted(set(BUDGET_BOUNDS) - set(budgets)):
+    for name in sorted(set(BUDGET_BOUNDS) - set(budgets) - set(UNSHIPPED_BUDGETS)):
         findings.append(_finding("missing_budget", f"budgets.{name}", "the shipped file must set it"))
     conventions = Conventions(
         anchors=anchors,

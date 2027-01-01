@@ -15,7 +15,7 @@ from collections.abc import Mapping
 from dataclasses import replace
 from typing import Annotated, Any, Literal
 
-from pydantic import Field, create_model
+from pydantic import Field, WithJsonSchema, create_model
 
 from . import (
     memory_settings,
@@ -43,10 +43,16 @@ _OWN_COLUMN = "The person's own columns, by name"
 # --- The keys of the bags -------------------------------------------------------------------
 
 
+#: Listed as their one form and read by the translation, which refuses another value with the one to send.
+_Scope = Annotated[Any, WithJsonSchema({"enum": ["kb", "vault", "kb-only"], "type": "string"})]
+_Aggregate = Annotated[Any, WithJsonSchema({"type": "string"})]
+_AGGREGATE_HELP = "count, group:<column> or <func>:<column>."
+
+
 class _SearchOptions(Wire):
     mode: Literal["hybrid", "keyword", "vector"] | None = None
     rerank: bool | None = None
-    scope: Literal["kb", "vault", "kb-only"] | None = None
+    scope: _Scope | None = None
     relations: list[str] | None = None
     categories: list[str] | None = None
     widen_categories: bool | None = None
@@ -127,7 +133,7 @@ _Timeline = create_model("_Timeline", __base__=Wire, **{
 
 class _RecordOptions(Wire):
     detail: Literal["full"] | None = None
-    aggregate: str | None = None
+    aggregate: _Aggregate | None = None
     date_from: str | None = None
     date_to: str | None = None
     view: str | None = None
@@ -168,7 +174,7 @@ class _EditOptions(Wire):
 class _PlanOptions(Wire):
     lifecycle: Literal["active", "archived", "all"] | None = None
     hierarchy_mode: Literal["none", "ancestors", "descendants"] | None = None
-    aggregate: str | None = None
+    aggregate: _Aggregate | None = None
     view: str | None = None
     output_format: Literal["json", "markdown", "csv"] | None = None
 
@@ -276,7 +282,7 @@ _TYPED: tuple[WireTool, ...] = (
         "and originals to save_source. Link a related page, or say in unlinked_reason why none fits. "
         f"{_WHICH_MEMORY}",
         {"content": f"Markdown with a `## Observations` section of `- [category] text` lines. {_IDENTITIES}",
-         "project": None, "projects": "Project keys; a new one registers itself.",
+         "type": public_tools.note_needs(), "project": None, "projects": "Project keys; a new one registers itself.",
          "sources": "Page titles, or paths from save_source.", "domain": "The subject, such as meals.",
          "fields": "The page's own front matter, such as severity. A skill takes only title, content and summary "
                    "(what it does, when to use it).",
@@ -388,6 +394,7 @@ _TYPED: tuple[WireTool, ...] = (
         {"title": "The full stored title; with collection, limit or more only.", "filters[].column": None,
          "columns": None, "more": "From the last reply; repeat the query.",
          "timeline": "One field's values over time.", "options": "view is a saved overview.",
+         "options.aggregate": _AGGREGATE_HELP,
          "options.query": "For totals and groups: {version: 1} with where, group_by, aggregates. read_instructions with "
                           "topic query_records shows all."},
         timeline=_Timeline, options=_RecordOptions,
@@ -422,7 +429,8 @@ _TYPED: tuple[WireTool, ...] = (
     _shorter(
         "query_plan_items",
         "Read the person's plans: tasks, goals and intentions. With no collection it lists the plans.",
-        {"collection": None, "filters[].column": None, "more": "From the last reply.", "options": "Rare settings."},
+        {"collection": None, "filters[].column": None, "more": "From the last reply.", "options": "Rare settings.",
+         "options.aggregate": _AGGREGATE_HELP},
         options=_PlanOptions,
     ),
     _shorter(

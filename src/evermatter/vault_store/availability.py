@@ -12,7 +12,7 @@ import logging
 from contextlib import closing
 from pathlib import Path
 
-from .. import state_migration
+from .. import capabilities, state_migration
 from ..cli_ops import OpError
 from ..collection_store import capability, connection, schema
 from . import mode
@@ -270,8 +270,7 @@ def _write_state(vault_root: Path):
         return True, OpError(
             "COLLECTION_STORE_DIVERGED",
             reason,
-            "The owner reconciles the store with maintain_memory "
-            "mode collections-store-adopt-local.",
+            f"The owner reconciles the store with {capabilities.active_call_text('maintain_memory', {'mode': 'collections-store-adopt-local'})}.",
         )
     if bound is None:
         # Waiting for the store thread from here, under the mutation boundary, would deadlock it, so

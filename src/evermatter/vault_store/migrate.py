@@ -23,6 +23,7 @@ from pathlib import Path
 
 from .. import (
     __version__,
+    capabilities,
     cloud_cell,
     deferred_index,
     epistemic_graph,
@@ -913,7 +914,8 @@ def refresh_review_advice(root: Path, result: dict) -> None:
         # The transition protocol fixes this outcome independently of the committed mode change.
         result["review_advice"] = {"state": "refresh_failed"}
         result.setdefault("warnings", []).append(
-            "The mode change committed. Run maintain_memory(mode='reconcile') to refresh review advice."
+            "The mode change committed. Run "
+            f"{capabilities.active_call_text('maintain_memory', {'mode': 'reconcile'})} to refresh review advice."
         )
         result.setdefault("diagnostics", {})["review_advice"] = {
             "error": type(error).__name__, "reason": str(error),

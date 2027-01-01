@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from . import operation_entries
@@ -32,7 +33,8 @@ class ActiveSurfaceDescriptor:
     unavailable_reasons: tuple[tuple[str, str], ...] = ()
     compatibility_commands: tuple[str, ...] = ()
     #: How this surface spells a converted command (see `operation_entries.TOOL_SHAPES`).
-    #: Only an MCP surface lists renderings; every other surface keeps the grouped spelling.
+    #: Only an MCP surface lists renderings; every other surface keeps the grouped spelling, but for a hook's
+    #: recall, whose reader holds the MCP tools (`for_hook`).
     tool_shape: str = "grouped"
     #: The exact filtered registry used by discovery and invocation resolution.
     contributing_commands: tuple[Any, ...] = field(default=(), repr=False, compare=False, hash=False)
@@ -137,6 +139,44 @@ def active_surface(descriptor: ActiveSurfaceDescriptor) -> Iterator[None]:
         _ACTIVE_SURFACE.reset(token)
 
 
+def for_hook(descriptor: ActiveSurfaceDescriptor, command: str, arguments: Mapping[str, Any]) -> ActiveSurfaceDescriptor:
+    """The descriptor for one REST or CLI call: a hook's recall is spelled for the agent that reads it.
+
+    A hook recalls over REST or the CLI and puts the reply in front of an agent that holds the MCP tools, so a call
+    that the reply names must be one of those. Another caller of these doors follows the reply over the same door,
+    which takes the grouped calls alone.
+    """
+    return for_agent(descriptor) if command == "activate_context" and _sent_by_hook(arguments) else descriptor
+
+
+def _sent_by_hook(arguments: Mapping[str, Any]) -> bool:
+    """Whether a recall holds the two keys that the retrieve hook derives, which the help asks no caller for.
+
+    The help asks each caller for its app's name, a conversation id and a project key or a folder's path. The hook
+    sends an episode key and a folder key in place of the last two. An agent can hold an episode key that a save gave
+    it, so that key alone is no proof. A caller that sends both keys is taken for a hook.
+    """
+    session, workspace = arguments.get("session"), arguments.get("workspace")
+    if not (arguments.get("client") and isinstance(session, str) and isinstance(workspace, str)):
+        return False
+    from .episode_capture import EPISODE_KEY_RE
+    from .repository_identity import WORKSPACE_KEY_HEX
+
+    return bool(EPISODE_KEY_RE.fullmatch(session) and re.fullmatch(rf"[0-9a-f]{{{WORKSPACE_KEY_HEX}}}", workspace))
+
+
+def for_agent(descriptor: ActiveSurfaceDescriptor) -> ActiveSurfaceDescriptor:
+    """The descriptor of another door, spelled for an agent that holds the MCP tools."""
+    from .commands import product_commands_for
+    from .public_surface import public_surface
+
+    served = product_commands_for("mcp", expose_tier2=descriptor.tier2_enabled)
+    return replace(
+        descriptor, tool_shape="public", contributing_commands=served,
+        product_commands=public_surface(FULL_LIST).listed_names(served),
+    )
+
+
 def for_caller(descriptor: ActiveSurfaceDescriptor) -> ActiveSurfaceDescriptor:
     """The descriptor with the tool list that the app that sent this request gets."""
     if descriptor.for_openai is None:
@@ -210,6 +250,15 @@ def active_call_text(command: str, arguments: Mapping[str, Any]) -> str:
     return operation_entries.call_text(command, arguments, current_tool_shape())
 
 
+def active_named_call(command: str, arguments: Mapping[str, Any]) -> str:
+    """A grouped-command call for prose: the tool's name alone when the name says it all, else the call."""
+    try:
+        tool, spelled = active_spell_call(command, arguments)
+    except operation_entries.LeftOutOperation:
+        return operation_entries.ANOTHER_APP
+    return operation_entries.format_call(tool, spelled) if spelled else tool
+
+
 def active_tools(command: str, effect: operation_entries.Effect | None = None) -> tuple[str, ...]:
     """The tools the surface serving this call lists for a grouped command, one side if asked."""
     active = current_active_surface()
@@ -269,6 +318,10 @@ def project_call_routes(value: Any, *, strict: bool = True) -> Any:
     if not isinstance(value, dict):
         return value
     result = {key: project_call_routes(item, strict=strict) for key, item in value.items()}
+    if isinstance(remedy := result.get("graph_sync_remediation"), str):
+        from . import graph_sync
+
+        result["graph_sync_remediation"] = graph_sync.spelled_remedy(remedy)
     tool = result.get("tool")
     if not isinstance(tool, str):
         return result

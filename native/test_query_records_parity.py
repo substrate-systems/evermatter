@@ -2089,8 +2089,9 @@ def test_what_is_wrong_with_a_query_is_said_in_pythons_words(ask):
     async def scenario(client, asker):
         await collection(client, WORKS, HARBOR, VESSELS[:2])
         await collection(client, PILOTS, LINKS, [{"pilot": "Wren"}])
+        # Python also looks for the name of a folder and for another spelling, and names the nearest titles.
         for name in ("Lost register", "Caf\u00e9 \u6e2f\u53e3", "harbor", "lost  register "):
-            assert await asker.refusal({"collection": name}) == "INVALID_COLLECTION_PATH", name
+            assert await asker.agree({"collection": name}) == "name_unresolved", name
         works = {"collection": "Harbor works"}
         for args in (
             {"columns": ["sails"]}, {"columns": ["vessel", "Sail area", "sails"]}, {"sort_by": "sails"},

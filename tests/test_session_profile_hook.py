@@ -218,7 +218,7 @@ def test_a_profile_that_the_packet_only_names_stays_named(monkeypatch, capsys) -
 
     _service(monkeypatch, profile=_reply(_product(GOALS[:1], live=3, omitted=2)), packet=answer)
 
-    assert f"profile Lantern: not shown; read it with read_page [{PAGE}]" in _session_start(monkeypatch, capsys)
+    assert f"profile Lantern: not shown; where it fits this turn, read it with read_page [{PAGE}]" in _session_start(monkeypatch, capsys)
 
 
 def test_a_profile_printed_before_this_start_hides_nothing(monkeypatch, capsys) -> None:
@@ -379,7 +379,7 @@ def test_only_the_end_of_a_session_clears_what_its_start_printed(ended, kept) ->
     assert record.exists() is kept
 
 
-def test_the_first_prompt_brings_the_packets_profile_once_more_as_before(monkeypatch, capsys) -> None:
+def test_the_first_prompt_brings_the_packets_profile_once_more_with_what_it_lacks(monkeypatch, capsys) -> None:
     """The entry stores no continuity token, so it acknowledges nothing for the prompt's own fetch."""
     asked = _service(monkeypatch, profile=_reply(), packet=_short_packet())
     _profile_start(monkeypatch, capsys)
@@ -387,7 +387,7 @@ def test_the_first_prompt_brings_the_packets_profile_once_more_as_before(monkeyp
     prompted = _prompt(monkeypatch, capsys)
 
     assert "continuity" not in asked[-1][1]
-    assert GOALS[0] in prompted and "2 of 24" not in prompted
+    assert GOALS[0] in prompted and "2 of 24 lines are shown here" in prompted
 
 
 # --- the text --------------------------------------------------------------------------------------------
@@ -419,6 +419,16 @@ def test_lines_that_the_service_cut_or_could_not_read_are_counted_with_their_pag
     assert "0 of 0 lines are shown, 1 could not be read in full" in only_broken[0]
     assert (cut[1], broken[1], only_broken[1]) == ("cut", "cut", "cut")
     assert broken[2] == {"shown": 24, "live": 24, "unreadable": 2}
+
+
+def test_lines_that_were_cut_short_are_counted_beside_the_page_that_holds_them_whole() -> None:
+    entry = _product(GOALS[:3], shortened=1)
+    entry["lines"][1] = _line("Keep the lid on …", 1, shortened=True)
+
+    text = _format(_reply(entry))[0]
+
+    (line,) = (line for line in text.splitlines() if PAGE in line)
+    assert "3 of 3 lines are shown, 1 of them cut short at the mark …" in line and "read_page" in line
 
 
 def test_a_caller_that_gets_no_count_of_unreadable_lines_is_told_of_none() -> None:

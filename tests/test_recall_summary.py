@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 import pytest
+from agent_surface import read_by_an_agent  # noqa: F401 - binds the surface for each test here
 
 from evermatter import recall_summary, vocabulary_delta
 

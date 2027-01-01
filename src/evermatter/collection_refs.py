@@ -22,6 +22,7 @@ from . import (
     collection_profiles,
     memory_refs,
     page_ids,
+    page_names,
     record_currency,
     record_governance,
     request_budget,
@@ -30,6 +31,7 @@ from . import (
 )
 from . import structured_collections as collections
 from .cli_ops import OpError
+from .governance import egress
 
 log = logging.getLogger(__name__)
 
@@ -161,16 +163,42 @@ def selected_collection_id(vault_root: Path, selector: str | None) -> str | None
 
 
 class TitleAmbiguity(OpError):
-    """The resolver's candidate reply, optionally released by a snapshot preflight."""
+    """The resolver's candidate reply, optionally released by a snapshot preflight.
+
+    `titles` maps each candidate to the title it was found under, which the release checks again.
+    """
 
     released = False
+    #: With fewer candidates than this, the refusal is not the one that the catalogue earns.
+    fewest = 2
 
-    def __init__(self, selector: str, candidates: Sequence[str]) -> None:
+    def __init__(
+        self, selector: str, candidates: Sequence[str], *, titles: Mapping[str, str] | None = None,
+        reason: str | None = None,
+    ) -> None:
         super().__init__(
             "AMBIGUOUS_COLLECTION",
-            f"{len(candidates)} collections are titled {selector!r}; name one by its manifest path.",
+            reason or f"{len(candidates)} collections are titled {selector!r}; name one by its manifest path.",
             details={"candidates": list(candidates)},
         )
+        self.titles = dict(titles) if titles is not None else dict.fromkeys(candidates, selector)
+
+
+class NearCollections(TitleAmbiguity):
+    """The refusal of a read by a title that no collection has, which names the collections with the nearest titles.
+
+    It keeps the code of an unknown title, so a caller that reads the code hears the same as before.
+    """
+
+    fewest = 1
+
+    def __init__(self, candidates: Sequence[tuple[str, str]], *, complete: bool) -> None:
+        paths = [path for _title, path in candidates]
+        super().__init__("", paths, titles={path: title for title, path in candidates})
+        self.code = "INVALID_COLLECTION_PATH"
+        self.message = "No collection has that title. " + page_names.nearest_sentence(
+            candidates, complete=complete, with_path=True)
+        self.args = (f"{self.code}: {self.message}",)
 
 
 def resolve_collection(
@@ -217,6 +245,54 @@ def resolve_collection(
     if awaited and not matches:
         raise create_running()
     return matches[0] if matches else selector
+
+
+def loosely_named(vault_root: Path, selector: str, *, profile: str) -> str | None:
+    """The manifest path of the one visible collection that a title which no collection carries still names.
+
+    Only a read asks, after `resolve_collection` left the title as it was. The exact name of one collection's folder
+    comes first, then a title or a folder name that differs only in case or in its separators
+    (`vault.folder_lookalike_key`). Several refuse as ambiguous. Where none fits, the collections with the nearest
+    titles are named (`NearCollections`), and None means that there is none of those either.
+    It reads each visible manifest of the profile once. A collection that the caller may not see is neither read nor
+    named, so it answers as one that does not exist.
+    """
+    titles, unread, _ = record_governance.visible_collection_titles(vault_root, semantic_profile=profile)
+    if unread:  # A collection whose title is unknown here could be the one meant.
+        return None
+    if (by_view := egress.stored_values_by_view(vault_root)) is not None:
+        # A title that names something hidden from this caller would confirm letters of it, as a page's would.
+        titles = tuple((title, path) for title, path in titles if by_view([title]) == [title])
+    name, wanted = selector.strip(), vault.folder_lookalike_key(selector.strip())
+    folders = {path: Path(path).parent.name for _title, path in titles}
+    found = [(title, path) for title, path in titles if folders[path] == name]
+    if len(found) != 1:
+        found = [(title, path) for title, path in titles
+                 if wanted and wanted in (vault.folder_lookalike_key(title), vault.folder_lookalike_key(folders[path]))]
+    complete = True
+    if len(found) == 1:
+        title, path = found[0]
+        page_names.note_read_as(f"No collection is titled \u201c{name}\u201d. This is \u201c{title}\u201d ({path}).")
+        return path
+    if not (ambiguous := bool(found)):
+        by_key: dict[str, list[tuple[str, str]]] = {}
+        for title, path in titles:
+            by_key.setdefault(vault.title_key(title), []).append((title, path))
+        ranked, complete = page_names.titles_nearest(vault.title_key(name), by_key)
+        found = [named for key in ranked for named in sorted(by_key[key], key=lambda item: item[1])]
+        found = found[:page_names.MAX_NEAR_TITLES]
+    # The refusal names these manifests, so each is recorded as released, as for an ambiguous title.
+    released = set(record_governance.released_manifest_paths(vault_root, [path for _title, path in found]))
+    found = [(title, path) for title, path in found if path in released]
+    if ambiguous and len(found) > 1:
+        paths = sorted(path for _title, path in found)
+        raise TitleAmbiguity(
+            selector, paths, titles={path: title for title, path in found},
+            reason=f"{len(paths)} collections could be {name!r}; name one by its manifest path.",
+        )
+    if found:
+        raise NearCollections(found, complete=complete)
+    return None
 
 
 def awaits_create(root: Path, selector: str, *, queued: bool = True) -> bool:

@@ -286,10 +286,14 @@ impl Summary {
             self.say(if self.unchanged(draft) { "_SUMMARY_HELD" } else { "_SUMMARY_NONE" })?.to_owned()
         } else {
             let titles: Vec<&str> = leads.iter().map(|item| titled(item)).filter(|title| !title.is_empty()).take(NAMES).collect();
-            let (name, one) = if leads.len() == 1 { ("_SUMMARY_LEAD_ONE", "it") } else { ("_SUMMARY_LEADS", "one") };
+            let (name, open) = if leads.len() == 1 {
+                ("_SUMMARY_LEAD_ONE", "_SUMMARY_OPEN_IT")
+            } else {
+                ("_SUMMARY_LEADS", "_SUMMARY_OPEN_ONE")
+            };
             let said = self.say(name)?.replace("<n>", &leads.len().to_string()).replace("<titles>", &joined(&titles));
             if leads.iter().any(|item| text(item, "collection_profile") != PLANNING) {
-                format!("{said} Open {one} with read_page before relying on it.")
+                format!("{said}{}", self.say(open)?)
             } else {
                 said
             }

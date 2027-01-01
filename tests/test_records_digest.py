@@ -47,6 +47,7 @@ from evermatter import (
     records_digest,
     records_rows,
     request_budget,
+    server_rest,
     working_set_index,
 )
 from evermatter import structured_collections as collections
@@ -475,7 +476,8 @@ def test_a_block_with_no_room_at_all_leaves_a_gap_that_sends_the_agent_to_the_ro
                                      budget={"limit_chars": 6000, "used_chars": 5990}))
     assert "records" not in packet
     assert {"role": "records", "reason": "budget"} in packet["missing"]
-    recall_summary.attach(packet)
+    with capabilities.active_surface(capabilities.for_agent(server_rest.surface())):
+        recall_summary.attach(packet)
     assert any("check query_records" in sentence for sentence in packet["limits"])
 
 

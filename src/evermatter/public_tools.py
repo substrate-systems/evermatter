@@ -34,6 +34,7 @@ from pydantic import (
 from pydantic_core import PydanticCustomError
 
 from . import (
+    note_types,
     planning_values,
     prominence,
     semantic_language_registry,
@@ -455,7 +456,7 @@ class SearchMemory(Wire):
         default=None, description="Page metadata filter; read_instructions lists the keys."
     )
     options: dict[str, Any] | None = Field(
-        default=None, description="Rare settings: mode, rerank, scope, relations, categories, widen_categories, kinds, list_categories, pending_write_refs."
+        default=None, description="Rare settings: mode, rerank, scope (kb|vault|kb-only), relations, categories, widen_categories, kinds, list_categories, pending_write_refs."
     )
     deep: bool | None = Field(default=None, description="Also return the matching passages.")
     limit: int | None = None
@@ -477,6 +478,12 @@ def _search(wire: dict[str, Any], ctx: Context) -> Translated:
             passage_evidence.validate_ranking_options(wire.get("options") or {})
         except ValueError as error:
             raise Refusal("INVALID_PASSAGE_OPTION", str(error).partition(": ")[2]) from None
+    scope = (wire.get("options") or {}).get("scope")
+    if isinstance(scope, str):
+        from . import search_scope
+
+        if scope not in search_scope.VALUES:
+            raise search_scope.refusal(scope)
     leaf = {
         "query": wire.get("query"), "types": wire.get("types"), "tags": wire.get("tags"),
         "filters": wire.get("filters"), "deep": wire.get("deep"), "limit": wire.get("limit"),
@@ -498,6 +505,17 @@ class ReadPage(Wire):
         description="Rare settings: links, frontmatter_only, include_raw, unit_ref, offset, expand_embeds, relationship_limit, "
         "relationship_after, pending_write_refs.",
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _page_by_another_name(cls, call: Any) -> Any:
+        """Take `path` or `ref` for `page`: earlier texts of ours named the field so. Beside `page`, each is refused."""
+        if not isinstance(call, Mapping) or "page" in call:
+            return call
+        named = [key for key in ("path", "ref") if key in call]  # nosemgrep: ep-word-set -- other names of one field.
+        if len(named) != 1:
+            return call
+        return {("page" if key == named[0] else key): value for key, value in call.items()}
 
 
 def _page_to_read(value: Any) -> Any:
@@ -567,25 +585,39 @@ def _vocabulary(wire: Mapping[str, Any]) -> dict[str, Any]:
     return {"vocabulary_decision": None if decision is None else {"canonical": None, **decision}}
 
 
+def note_needs(types: Iterable[note_types.NoteType] | None = None) -> str:
+    """What `create_note` needs beyond title and content, for each type that needs more, as its refusal names it.
+
+    `types` are the shipped types when left out. The names come from the attributes that the note writer checks
+    (`note_types.needed_fields`), so a type added to the registry is here with no change of this text.
+    """
+    listed = []
+    for kind in note_types.shipped() if types is None else types:
+        needed = [name if name == "project" else f"fields.{name}" for name in note_types.needed_fields(kind)]
+        if needed and note_types.writable(kind):
+            listed.append(f"{kind.key}: {', '.join(needed)}")
+    return f"Needs: {'; '.join(listed)}."
+
+
 class CreateNote(Wire):
     title: str
     content: str = Field(
         description="Markdown body with a `## Observations` section of `- [category] text` lines. "
         f"Link a page with [[Title]]. {LINK_NAMED_IDENTITIES_GUIDANCE}"
     )
-    type: str | None = None
+    type: str | None = Field(default=None, description=note_needs())
     project: str | None = Field(default=None, description="The note's project key; a new one registers itself.")
-    projects: list[str] | None = Field(default=None, description="The note's project keys; a new one registers itself.")
+    projects: list[str] | None = None
     sources: list[str] | None = Field(default=None, description="Page titles, or the path a save_source reply gave.")
     tags: list[str] | None = None
     domain: str | None = Field(
         default=None, max_length=MAX_DOMAIN_CHARS,
-        description="The subject domain, an open key such as meals; it joins the page's topics.")
-    fields: dict[str, Any] | None = Field(default=None, description="Type-specific metadata, such as severity or hypothesis. "
+        description="Subject key such as meals; joins the page's topics.")
+    fields: dict[str, Any] | None = Field(default=None, description="Type-specific metadata, such as severity. "
         "A skill takes only title, content and summary (what it does, when to use it).")
     unlinked_reason: str | None = Field(
         default=None,
-        description="Why no link leads to an existing page; not added to the note.",
+        description="Not added to the note.",
     )
     vocabulary_decision: VocabularyDecision | None = Field(
         default=None,
@@ -1422,14 +1454,22 @@ class QueryRecords(Wire):
     collection: str | None = None
     title: str | None = Field(default=None, description="The full title as stored. Use with collection, limit or more only.")
     filters: Filters = None
-    columns: list[str] | None = Field(default=None, description="Columns to return; rows keep their id.")
+    columns: list[str] | None = Field(default=None, description="Rows keep their id.")
     sort_by: str | None = None
     descending: bool | None = None
     limit: int | None = None
-    more: str | None = Field(default=None, description="Continuation token. Resend the same query with it.")
+    more: str | None = Field(default=None, description="Resend the same query with it.")
     timeline: dict[str, Any] | None = Field(
         default=None, description="One field's values over effective time: {field, value?, at? or from?/to?, changes?}.")
-    options: dict[str, Any] | None = Field(default=None, description='Options: detail ("full"), aggregate, date_from, date_to, view, output_format, query (typed v1).')
+    options: dict[str, Any] | None = Field(default=None, description='detail ("full"), aggregate (count, group:<column>, <func>:<column>), date_from, date_to, view, output_format, query (typed v1).')
+
+
+def _with_plan_lifecycle(command: str, call: dict[str, Any]) -> dict[str, Any]:
+    """The call with the lifecycle filter that a query of plans applies by itself; another command's call as it is."""
+    lifecycle = call.get("lifecycle") or "active"
+    if command != "plan_memory" or lifecycle == "all" or call.get("view"):
+        return call
+    return {**call, "filters": [*(call.get("filters") or []), {"column": "lifecycle", "op": "eq", "value": lifecycle}]}
 
 
 def _query_collection(command: str, tool: str, key: str | None, *, sql: bool = False):
@@ -1457,6 +1497,10 @@ def _query_collection(command: str, tool: str, key: str | None, *, sql: bool = F
             "timeline": wire.get("timeline"),
         }
         call = _leaf_call(wire, "options", ctx, command, tool, leaf)
+        if queries and isinstance(call.get("aggregate"), dict):
+            from . import aggregate_forms
+
+            call["aggregate"] = aggregate_forms.read(call["aggregate"], _with_plan_lifecycle(command, call))
         # No collection and no statement lists them all; the other fields then have nothing to select.
         return command, call if queries else {"action": "inspect"}
     return translate
@@ -1595,14 +1639,14 @@ def _read_public_page(wire: dict[str, Any], ctx: Context) -> Translated:
 
 
 class QueryPlanItems(Wire):
-    collection: str | None = Field(default=None, description="Omit to list plan collections.")
+    collection: str | None = None
     filters: Filters = None
     columns: list[str] | None = None
     sort_by: str | None = None
     descending: bool | None = None
     limit: int | None = None
     more: str | None = Field(default=None, description="Continuation token.")
-    options: dict[str, Any] | None = Field(default=None, description="Rare settings: lifecycle, hierarchy_mode, aggregate, view, output_format.")
+    options: dict[str, Any] | None = Field(default=None, description="Rare settings: lifecycle, hierarchy_mode, aggregate (count, group:<column>, <func>:<column>), view, output_format.")
 
 
 #: The shipped kinds and statuses, read from their registry pack. A vault adds its own, which a refusal and the help list.

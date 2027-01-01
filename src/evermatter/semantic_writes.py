@@ -25,6 +25,7 @@ from . import (
     activation_manifest,
     call_spans,
     capabilities,
+    domain_parents,
     find_corpus,
     freshness,
     header_links,
@@ -1135,10 +1136,16 @@ class CreationCommit:
     not_a_skill: bool = False
     #: Where the request worker puts the advice it computes for this commit (`write_advice`).
     advice_slot: str | None = None
+    #: What the page's relation to another domain profile did to the domain registry (`domain_parents`).
+    parent_notes: tuple[str, ...] = ()
 
     def receipt_warnings(self) -> list[str]:
-        """What a commit adds to its receipt's warnings: the review fields it dropped, and a page that is no skill."""
-        return [*relation_review.review_field_warnings(self.ignored_review_fields), *_not_a_skill_warning(self)]
+        """What a commit adds to its receipt's warnings: the review fields it dropped, a page that is no skill, and a domain's parent."""
+        return [
+            *relation_review.review_field_warnings(self.ignored_review_fields),
+            *_not_a_skill_warning(self),
+            *self.parent_notes,
+        ]
 
     def as_dict(self) -> dict[str, Any]:
         value = {
@@ -1316,10 +1323,16 @@ class ExistingCommit:
     not_a_skill: bool = False
     #: Where the request worker puts the advice it computes for this commit (`write_advice`).
     advice_slot: str | None = None
+    #: What the page's relation to another domain profile did to the domain registry (`domain_parents`).
+    parent_notes: tuple[str, ...] = ()
 
     def receipt_warnings(self) -> list[str]:
-        """What a commit adds to its receipt's warnings: the review fields it dropped, and a page that is no skill."""
-        return [*relation_review.review_field_warnings(self.ignored_review_fields), *_not_a_skill_warning(self)]
+        """What a commit adds to its receipt's warnings: the review fields it dropped, a page that is no skill, and a domain's parent."""
+        return [
+            *relation_review.review_field_warnings(self.ignored_review_fields),
+            *_not_a_skill_warning(self),
+            *self.parent_notes,
+        ]
 
     def as_dict(self) -> dict[str, Any]:
         value = {
@@ -3094,6 +3107,9 @@ def _commit_existing_locked(
             preflight.transition_token,
         )
 
+    # Planned past the replay above, and its own writes stay out of the recorded auxiliary hash: a
+    # replay finds the parent already set and plans none.
+    parents = domain_parents.plan(root, preflight.after_corpus, preflight.path, auxiliaries)
     lifecycle_writes: tuple[vault.PlannedWrite, ...] = ()
     required_guards: tuple[vault.PathGuard | vault.DirectoryCensusGuard, ...] = ()
     lifecycle_state: str | None = None
@@ -3165,7 +3181,7 @@ def _commit_existing_locked(
         lifecycle_writes = lifecycle.writes
         required_guards = lifecycle.required_guards
 
-    writes = [*lifecycle_writes, *auxiliaries]
+    writes = [*lifecycle_writes, *auxiliaries, *parents.writes]
     relationship_plan = preflight.relationship_plan
     relationship_guards = ()
     if relationship_plan is not None:
@@ -3282,6 +3298,7 @@ def _commit_existing_locked(
         lifecycle_state,
         preflight.transition_token,
         after_hash=vault.content_hash(preflight.after_source),
+        parent_notes=parents.notes,
     )
 
 
@@ -6724,6 +6741,14 @@ class _PlannedCreation:
     closure_plan: source_closure.SourceClosurePlan
     auxiliaries: tuple[vault.PlannedWrite, ...]
     derived: tuple[tuple[str, vault.PlannedWrite], ...]
+    parent_notes: tuple[str, ...] = ()
+
+
+def _creation_corpus(preflight: CreationPreflight) -> semantic_contract.SemanticCorpusContext | None:
+    """The corpus with the created page in it, or None when the preflight kept none."""
+    if preflight.after_corpus is not None or preflight.corpus is None:
+        return preflight.after_corpus
+    return _corpus_with_states(preflight.corpus, [preflight.semantic_state])
 
 
 def commit_creations(
@@ -6770,6 +6795,13 @@ def commit_creations(
         ):
             raise SemanticWriteError(
                 "INVALID_AUXILIARY_WRITE", "this creation cannot commit in a batch"
+            )
+        if len(creations) > 1 and domain_parents.edges(
+            _creation_corpus(preflight), preflight.destination, created=True
+        ):
+            # Each such page changes the one domain registry, so the next must see what the last one wrote.
+            raise SemanticWriteError(
+                "INVALID_AUXILIARY_WRITE", "a profile that builds on another one commits alone"
             )
         _refuse_blocked_creation(preflight)
         planned.append(_plan_creation(root, preflight, creation.auxiliary_writes, ()))
@@ -6890,7 +6922,12 @@ def _plan_creation(
             error.reason,
             details=error.details,
         ) from error
-    return _PlannedCreation(preflight, closure_plan, auxiliaries, derived)
+    parents = domain_parents.plan(
+        root, _creation_corpus(preflight), preflight.destination, auxiliaries, created=True
+    )
+    return _PlannedCreation(
+        preflight, closure_plan, (*auxiliaries, *parents.writes), derived, parents.notes
+    )
 
 
 def _enforce_closures(root: Path, planned: Sequence[_PlannedCreation]) -> None:
@@ -7210,7 +7247,11 @@ def _commit_structural(
             for path in written
             if Path(os.path.abspath(path)) not in others
         )
-        commits.append(CreationCommit(item.preflight.applicability, True, paths, result, None))
+        commits.append(
+            CreationCommit(
+                item.preflight.applicability, True, paths, result, None, parent_notes=item.parent_notes
+            )
+        )
     try:
         _publish_creation_catalog(catalog_target)
     except Exception as error:  # noqa: BLE001 - after the write a failure is reported, not refused
@@ -7414,6 +7455,7 @@ def _commit_creation(
                 committed.contract_result,
                 committed,
                 ignored_review_fields=committed.ignored_review_fields,
+                parent_notes=planned.parent_notes,
             )
         commits, failure = _commit_structural(
             root,

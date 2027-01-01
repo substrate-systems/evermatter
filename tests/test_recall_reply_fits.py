@@ -17,6 +17,7 @@ from types import SimpleNamespace
 from typing import Any, NamedTuple
 
 import pytest
+from agent_surface import read_by_an_agent  # noqa: F401 - binds the surface for each test here
 from fastmcp.tools.base import default_serializer
 from test_capture_carrier import DURABLE_SENTENCE
 from test_context_catalogue import _built, _page
@@ -1149,12 +1150,15 @@ def test_a_wish_without_room_shortens_the_save_notices_and_costs_nothing_that_th
     was missing beside a refusal in full."""
     packet = _packet(stance=_wishes(6, 5))
     notices, half, gained = _saves("Kiln glaze notes", "Shelf notes"), _half_of(packet, vault), 0
-    before = _Kept._fields.index("wishes")
+    before, line = _Kept._fields.index("wishes"), _line(vault)
 
     for size in range(2600, 8000, 200):
         held = _kept(beside_saves(packet, notices, size, LADDER), half)
-        whole, *shorter = (_kept(beside_saves(packet, notices, size, form), half) for form in write_intake_recall.LEVELS)
-        assert held >= max(whole, *shorter), size
+        forms = [beside_saves(packet, notices, size, form) for form in write_intake_recall.LEVELS]
+        # A form beside which this size holds no answer gets a longer reply, and that one is not compared.
+        fits = [_kept(form, half) for form in forms if recall_fit.text_chars(form) + line <= size]
+        assert held >= max(fits), size
+        whole = _kept(forms[0], half)
         gained += held[:before] == whole[:before] and held.wishes > whole.wishes
 
     assert gained

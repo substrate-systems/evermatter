@@ -24,10 +24,10 @@ from difflib import get_close_matches
 from pathlib import Path
 from typing import Any
 
-from . import capabilities, file_routes, operation_entries, wire_refusal
+from . import capabilities, file_routes, note_types, operation_entries, wire_refusal
 from .capabilities import FULL_LIST, OPENAI_LIST
 from .operation_entries import Effect, Rendering
-from .public_tools import TOOLS, Context, Refusal, WireTool
+from .public_tools import TOOLS, Context, Refusal, WireTool, note_needs
 from .write_intake_settle import SETTLE_CALL, dismissal_help
 
 #: The tools that keep their grouped command's own spelling and arguments: the recall contract
@@ -1026,6 +1026,12 @@ def help_for(topic: str | None, commands: Sequence[Any], *, vault_root: Path | N
         arguments = surface.schema(topic)["properties"]
         if topic in ("add_plan_item", "edit_plan_item"):
             _plan_argument_help(topic, arguments, vault_root)
+        elif topic == "create_note":
+            # The listing names what the shipped types need; the owner's own types need it too.
+            basis = note_types.Basis(vault_root)
+            arguments["type"]["description"] = note_needs(
+                definition for key in basis.keys(note_types.writable)
+                if (definition := basis.resolve(key).note_type) is not None)
         guide = dismissal_help() if topic == SETTLE_CALL else (_GUIDES if own is None else own.guides).get(topic)
         contract = None if own is None else own.contracts.get(topic)
         return {"tool": topic, "arguments": arguments,

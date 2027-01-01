@@ -1,7 +1,7 @@
-"""Read pages that do not exist through Python and through the built read engine, and compare the refusals.
+"""Read pages that do not exist through Python and through the built read engine.
 
-The engine says that no page exists only where nothing of that name is there for Python either. The other half of these
-tests names what is there, or may be, and the engine then leaves the read to Python.
+The engine leaves each name that no page has to Python, which also reads a name in another spelling and whose refusal
+names the nearest titles. Only a wrong continuation or offset is refused by the engine, in Python's words.
 
 ``PYTHONPATH=tests pytest -p conftest native/test_missing_names_parity.py``
 """
@@ -50,8 +50,8 @@ def vault(request):
     return request.getfixturevalue({"nested": "vault_root", "root": "root_vault"}[request.param])
 
 
-def test_a_page_that_does_not_exist_is_refused_in_pythons_words_and_no_other_one_is(vault, engine, monkeypatch):  # noqa: F811
-    """Catches a page that the engine denies although Python finds it, and a refusal in other words than Python's."""
+def test_a_name_that_no_page_has_is_left_to_python(vault, engine, monkeypatch):  # noqa: F811
+    """Catches an engine that answers such a name, which would hide the page or the titles that Python finds for it."""
     _, socket_path = engine
     engine_client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
     engine_client.reopen_store(1)
@@ -68,10 +68,11 @@ def test_a_page_that_does_not_exist_is_refused_in_pythons_words_and_no_other_one
                 return oracle, await asyncio.to_thread(engine_read, engine_client, vault, args)
 
             async def denied(*names: str, **asked) -> None:
+                """Python finds no page, and the engine has no answer."""
                 for name in names:
                     oracle, served = await both(name, **asked)
                     assert oracle["error"]["code"] == "NOT_FOUND", (name, oracle)
-                    same_reply(oracle, served, f"{name!r} {asked}")
+                    assert (served.status, served.reason, served.reply) == ("not_served", "name_unresolved", None), name
 
             async def left(name: str, reason: str = "name_unresolved") -> dict:
                 """The engine has no answer. The reply is Python's."""
@@ -130,8 +131,8 @@ def test_a_page_that_does_not_exist_is_refused_in_pythons_words_and_no_other_one
                 await asyncio.to_thread(save, vault, quay, page("Quay diary", QUAY_ID))
                 assert await asyncio.to_thread(underived, vault, quay)
                 await landed(vault, quay)
-                assert "error" in await left("Harbour log", "derivation_behind")
-                assert "error" in await left("No such page", "derivation_behind")
+                assert (await left("Harbour log"))["error"]["code"] == "VAULT_STORE_DERIVED_BEHIND"
+                assert (await left("No such page"))["error"]["code"] == "VAULT_STORE_DERIVED_BEHIND"
             await saved({quay: page("Quay diary", QUAY_ID)})
             await denied("Harbour log", "No such page")
 
@@ -157,38 +158,6 @@ def test_a_page_that_does_not_exist_is_refused_in_pythons_words_and_no_other_one
             twin = vault / folder / "Ho\u0308henmarke.md"
             twin.write_text(page("A mark"), encoding="utf-8")
             await left(f"{folder}/Höhenmarke.md")
-
-    asyncio.run(scenario())
-
-
-def test_a_path_that_names_nothing_is_left_to_python_until_the_vaults_files_are_listed(vault, engine):  # noqa: F811
-    """Catches a refusal of a path for which the engine walks the whole vault, which can take longer than a read may."""
-    _, socket_path = engine
-    engine_client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
-    engine_client.reopen_store(1)
-
-    async def scenario():
-        async with Client(server_module.build_server(require_auth=False)) as client:
-
-            async def both(name: str):
-                args = {"page": name}
-                oracle = await python_read(client, args)
-                assert oracle["error"]["code"] == "NOT_FOUND", (name, oracle)
-                return oracle, await asyncio.to_thread(engine_read, engine_client, vault, args)
-
-            folder = INSIGHTS if kbdir.managed_root(vault) != vault else "Insights"
-            await asyncio.to_thread(save, vault, f"{folder}/quay-log.md", page("Harbour log"))
-            await derived(vault, f"{folder}/quay-log.md")
-            paths = (f"{folder}/No such page.md", "Elsewhere/none", "Elsewhere/../../outside.md")
-            for name in paths:
-                _, served = await both(name)
-                assert (served.status, served.reason, served.reply) == ("not_served", "name_unresolved", None), name
-            assert engine_client.listing() == "none", "a path that names nothing makes no listing"
-            # The door asks for such a name when it starts. After it, a look at the files costs little.
-            same_reply(*await both("No such page"), "a bare name")
-            assert engine_client.listing() == "kept"
-            for name in paths:
-                same_reply(*await both(name), name)
 
     asyncio.run(scenario())
 

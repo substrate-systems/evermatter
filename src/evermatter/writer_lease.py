@@ -6687,6 +6687,15 @@ def key_reused_refusal() -> OpError:
     return OpError("IDEMPOTENCY_KEY_REUSED", "idempotency key was already used for different input")
 
 
+def _capture_holder_overdue_remediation() -> str:
+    status = capabilities_module.active_named_call("coordination_status", {})
+    return (
+        "The write did not commit. The mutation boundary's holder has run past its "
+        f"allowance and looks stuck: look at {status} or cell health, then "
+        "retry once it clears, with the same idempotency key if the write carried one."
+    )
+
+
 def committed_claim_refusal() -> OpError:
     """The answer from a claim that proves a commit, while the store is too busy to read what it saved."""
     error = _PartialResultLost(None)
@@ -6997,11 +7006,6 @@ _CAPTURE_WAITERS_FULL_REMEDIATION = (
     "The write did not commit. Other writes are already waiting on the boundary and "
     "the server keeps workers free for reads: retry after retry_after_ms, with the "
     "same idempotency key if the write carried one."
-)
-_CAPTURE_HOLDER_OVERDUE_REMEDIATION = (
-    "The write did not commit. The mutation boundary's holder has run past its "
-    "allowance and looks stuck: inspect coordination_status or cell health, then "
-    "retry once it clears, with the same idempotency key if the write carried one."
 )
 _CAPTURE_WAIT_EXHAUSTED_REMEDIATION = (
     "The write did not commit. The boundary stayed busy for the whole bounded wait: "
@@ -10459,7 +10463,7 @@ class LeaseManager:
                     holder = error.details.get("holder")
                     if isinstance(holder, Mapping) and holder.get("overdue") is True:
                         raise refuse(
-                            error, "holder_overdue", _CAPTURE_HOLDER_OVERDUE_REMEDIATION
+                            error, "holder_overdue", _capture_holder_overdue_remediation()
                         ) from None
                     if save_answer.hold_outlasts_budget(holder):
                         # Waiting for a hold older than the answer budget cannot end inside it.
@@ -12786,8 +12790,10 @@ def _collection_store_thread(func):
                 entry = time.monotonic()
                 try:
                     with _before_dispatch(not (read_only or import_status)):
-                        kwargs = store_runtime.titled_arguments(command.name, injected[0], kwargs,
-                                                                write=not (read_only or import_status))
+                        kwargs = store_runtime.titled_arguments(
+                            command.name, injected[0], kwargs, write=not (read_only or import_status),
+                            # A check of a write takes the write's own names, and nothing looser.
+                            loose=read_only and kwargs.get("action") != "validate")
                 except Exception as error:
                     if not (read_only or import_status):
                         # This refusal leaves before `invoke` runs, so a refused write records itself here.
@@ -13318,7 +13324,7 @@ def invoke_command(
         # the writer manager: a remote write is a `maintain_memory` job with a reviewed plan.
         raise OpError(
             "MAINTENANCE_PLAN_REQUIRED",
-            f"a remote {command.name} write runs as a maintenance job through maintain_memory",
+            f"a remote {command.name} write runs as a maintenance job",
             f"Use {capabilities_module.active_tools_text('maintain_memory')}: preview with dry_run=true, "
             "then repeat it with dry_run=false, the preview's plan_id and a why.",
             details={"status": "terminal", "committed": False},

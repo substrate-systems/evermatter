@@ -24,6 +24,8 @@ struct Stance {
     enabled: bool,
     /// The characters that it may take (`budgets.stance_max_chars`).
     room: i64,
+    /// What the block says when a later change may not show (`session_units.UNCHECKED_LINES`).
+    unchecked: String,
     session: session::Rules,
 }
 
@@ -38,9 +40,10 @@ impl Part for Stance {
             return Ok(());
         }
         let session = Session::new(recall, &self.session)?;
-        let admitted = session.admit(&marked(recall)?, |page| {
+        let admitted = session.admit_standing(&marked(recall)?, |page| {
             Ok(page.is_true("stance") || self.session.global_profile(page)?)
         })?;
+        let unproven = admitted.unproven;
         let served = session::serve(admitted.lines, session.today, self.room, |line, due| length(&written(line, due)));
         let items: Vec<J> = served.lines.iter().map(|(line, due)| item(line, due.as_deref())).collect();
         let state = if items.is_empty() { "empty" } else { "ready" };
@@ -68,7 +71,11 @@ impl Part for Stance {
                 whole: false,
             });
         }
-        draft.put("stance", block(state, &generation, &items))
+        let mut block = block(state, &generation, &items);
+        if let (J::Obj(fields), true) = (&mut block, unproven && !items.is_empty()) {
+            fields.push(("unchecked".to_owned(), J::str(&self.unchecked)));
+        }
+        draft.put("stance", block)
     }
 }
 

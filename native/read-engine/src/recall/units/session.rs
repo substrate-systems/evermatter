@@ -111,6 +111,8 @@ pub struct Admitted {
     pub lines: Vec<Line>,
     /// A unit and the one that it replaced, by their places in `lines`, in the order of the replaced ones.
     pub pairs: Vec<(usize, usize)>,
+    /// Whether another page may hold a later change that the graph does not know yet (`REPLACEMENTS_UNPROVEN`).
+    pub unproven: bool,
 }
 
 /// What a set of units yields within a bound (`Served`).
@@ -352,6 +354,44 @@ impl<'a> Session<'a> {
         paths: impl IntoIterator<Item = &'p String>,
         accepts: impl Fn(&Page) -> Result<bool, Reason>,
     ) -> Result<Admitted, Reason> {
+        let (admitted, read) = self.gather(paths, accepts)?;
+        self.none_replaced_elsewhere(&read)?;
+        Ok(admitted)
+    }
+
+    /// `session_units.admit` with `keep_unproven`. While a save waits for its graph rows, no lookup in the graph proves
+    /// that a line still holds, so the lines come `unproven`.
+    pub fn admit_standing<'p>(
+        &self,
+        paths: impl IntoIterator<Item = &'p String>,
+        accepts: impl Fn(&Page) -> Result<bool, Reason>,
+    ) -> Result<Admitted, Reason> {
+        let (mut admitted, read) = self.gather(paths, accepts)?;
+        if !read.is_empty() && self.saves_wait()? {
+            admitted.unproven = true;
+        } else {
+            self.none_replaced_elsewhere(&read)?;
+        }
+        Ok(admitted)
+    }
+
+    /// Whether the store holds text whose graph rows are not published yet.
+    fn saves_wait(&self) -> Result<bool, Reason> {
+        Ok(self.reader.has_table("store_derivation_queue")?
+            && self
+                .reader
+                .conn
+                .prepare_cached("SELECT EXISTS(SELECT 1 FROM store_derivation_queue)")
+                .and_then(|mut statement| statement.query_row([], |row| row.get(0)))
+                .map_err(|error| self.reader.fail(Reason::StoreError)(error))?)
+    }
+
+    /// The units of the pages that `accepts` takes, and those pages.
+    fn gather<'p>(
+        &self,
+        paths: impl IntoIterator<Item = &'p String>,
+        accepts: impl Fn(&Page) -> Result<bool, Reason>,
+    ) -> Result<(Admitted, Vec<&'p String>), Reason> {
         let mut admitted = Admitted::default();
         let mut read = Vec::new();
         for path in paths {
@@ -369,8 +409,7 @@ impl<'a> Session<'a> {
             admitted.pairs.extend(pairs.into_iter().map(|(from, to)| (before + from, before + to)));
             admitted.lines.extend(units.into_iter().map(|unit| unit.line));
         }
-        self.none_replaced_elsewhere(&read)?;
-        Ok(admitted)
+        Ok((admitted, read))
     }
 
     /// The page at `path` when it is a compiled note in force that no page replaced (`eligible_compiled`).

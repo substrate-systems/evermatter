@@ -24,7 +24,7 @@ import uuid
 from contextlib import ExitStack, closing, contextmanager, nullcontext
 from dataclasses import dataclass, field
 
-from .. import held_fs, read_engine_client
+from .. import capabilities, held_fs, read_engine_client
 from . import authority, chain, connection, legacy_originals, replica, schema, snapshot
 
 RECHECK_SECONDS = 10.0
@@ -33,9 +33,6 @@ RECHECK_SECONDS = 10.0
 # shipped Records deadline. A new borrow or pin waits for it within its own read's deadline.
 SETTLE_DRAIN_SECONDS = 1.0
 ATTENTION_SECONDS = 15 * 60.0
-REMEDY = ("wait for vault sync to deliver _Collections/collections.sqlite in the managed root, or "
-          "continue from this host's copy with adopt-local: maintain_memory(mode=\"collections-store-adopt-local\") "
-          "while the service runs, `evermatter collections adopt-local` once it is stopped")
 SYNC_PENDING = "COLLECTION_STORE_SYNC_PENDING"
 DIVERGED = "COLLECTION_STORE_DIVERGED"
 # Transient: the store was borrowed or changed while the takeover settled; rechecked next use.
@@ -72,6 +69,12 @@ def replica_watch_signature(root):
     except FileNotFoundError:
         return None
     return _signature(found), stat.S_ISREG(found.st_mode), found.st_nlink
+
+
+def _sync_remedy():
+    return ("wait for vault sync to deliver _Collections/collections.sqlite in the managed root, or continue from this "
+            f"host's copy with adopt-local: {capabilities.active_call_text('maintain_memory', {'mode': 'collections-store-adopt-local'})} "
+            "while the service runs, `evermatter collections adopt-local` once it is stopped")
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,7 +176,7 @@ class Pending:
                 "recorded_commit_seq": self.recorded, "local_commit_seq": self.local}
 
     def error(self):
-        remedy = {SYNC_PENDING: REMEDY,
+        remedy = {SYNC_PENDING: _sync_remedy(),
                   BUSY: (f"reads continue; send the write again in {self.seconds_to_recheck()} s, "
                          "when the takeover is rechecked" if self.outlasted
                          else "reads continue; the takeover is rechecked on next use"),

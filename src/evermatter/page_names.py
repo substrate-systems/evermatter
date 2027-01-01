@@ -36,6 +36,7 @@ from . import (
     find_results,
     lifecycle_statuses,
     memory_refs,
+    note_types,
     page_ids,
     read_door,
     request_budget,
@@ -742,7 +743,7 @@ _RESEMBLANCE_CLOCK_STRIDE = 256
 MIN_CONTAINED_KEY = 3
 
 
-def _titles_nearest(
+def titles_nearest(
     key: str, held: Iterable[str], *, budget_s: float = RESEMBLANCE_BUDGET_S,
 ) -> tuple[list[str], bool]:
     """The held titles that `key` is contained in, shortest first, then those it resembles, best first.
@@ -771,10 +772,22 @@ def _titles_nearest(
     return list(dict.fromkeys([*containing, *(title for _score, title in scored)])), complete
 
 
+def nearest_sentence(near: Iterable[tuple[str, str]], *, complete: bool, with_path: bool) -> str:
+    """What a refusal says of the near titles that it offers, each a title and its path.
+
+    The public tool shape names a page by its title everywhere, so there the path is left out.
+    """
+    listed = "; ".join(f"\u201c{title}\u201d ({path})" if with_path else f"\u201c{title}\u201d" for title, path in near)
+    among = "" if complete else " among the titles checked in time"
+    return f"The closest{among} are {listed}. Send the call again with one of them."
+
+
 def near_titles(
-    root: Path, resolver: Any, raw: str, *, budget_s: float = RESEMBLANCE_BUDGET_S,
+    root: Path, resolver: Any, raw: str, *, budget_s: float = RESEMBLANCE_BUDGET_S, editable: bool = True,
 ) -> tuple[list[tuple[str, str]], bool]:
-    """The titles of visible, editable pages that `raw` nearly spells, each with its path, closest first.
+    """The titles of visible pages that `raw` nearly spells, each with its path, closest first.
+
+    A caller that only reads passes `editable` False, and then a page that no edit may change is named too.
 
     A title that contains the value comes before a title that only resembles it. The pages are the ones
     `resolve_page` could have named: a withheld page is dropped as the list is walked, so it never takes a slot
@@ -788,14 +801,14 @@ def near_titles(
     near: list[tuple[str, str]] = []
     with egress.decide_without_receipt(root):
         # The value is ranked against titles that the vault holds, so a spelling the vault lacks never decides anything.
-        ranked, complete = _titles_nearest(vault.title_key(raw), resolver.titles, budget_s=budget_s)
+        ranked, complete = titles_nearest(vault.title_key(raw), resolver.titles, budget_s=budget_s)
         for title in ranked:
             for candidate in vault.wikilink_candidates(
                 resolver.candidates_by_key, resolver.titles[title], title_key=title, visible=visible,
             ):
                 if (
                     candidate.display_title
-                    and prefer_editable(candidate.path)
+                    and (not editable or prefer_editable(candidate.path))
                     and not reserved_paths.classify_logical(candidate.path).blocked
                     and (by_view is None or by_view([candidate.display_title]) == [candidate.display_title])
                 ):
@@ -803,6 +816,78 @@ def near_titles(
             if len(near) >= MAX_NEAR_TITLES:
                 break
     return near[:MAX_NEAR_TITLES], complete
+
+
+def note_read_as(sentence: str) -> None:
+    """Keep, for this call's reply, which page or collection a name was taken for (`with_read_as`)."""
+    if (served := invocation_served()) is not None:
+        served[note_read_as] = sentence
+
+
+def with_read_as(result: Any) -> Any:
+    """`result` led by the sentence that `note_read_as` kept for this call, when it kept one."""
+    # Left in place: the store runs a read again when a commit lands in the middle of it.
+    sentence = (invocation_served() or {}).get(note_read_as)
+    return {"read_as": sentence, **result} if sentence and isinstance(result, Mapping) else result
+
+
+def loosely_named(root: Path, raw: str, *, field: str = "path") -> tuple[str, str] | None:
+    """The one page that `raw`, which no exact rule found, still names, as what to call it and its path; else None.
+
+    A page path that lacks its `.md`, or a skill's folder, names that page, which is then called by its path.
+    Otherwise the title may differ from `raw` in case and separators only (`vault.folder_lookalike_key`). Several such
+    pages refuse as ambiguous. Only pages the caller may see count. The title step looks at each held title once and
+    reads no page.
+    """
+    root, raw = Path(root), raw.strip()
+    visible = _nameable(root)
+    bare = raw.rstrip("/")
+    spellings = [spelling for spelling in path_spellings(bare) if spelling.endswith(".md")]
+    skill_types = tuple(note_types.shipped(note_types.agent_skill))
+    bases = ("", managed_join(""), *(managed_join(f"{kind.skill_folder}/") for kind in skill_types))
+    spellings += [f"{base}{bare}/{vault_skills.SKILL_FILE}" for base in bases]
+    from .vault_store import read
+
+    with egress.decide_without_receipt(root):
+        for path in spellings:
+            if reserved_paths.classify_logical(path).blocked:
+                continue
+            if read.holds_file(root, path) and (visible is None or visible(path)):
+                return path, path
+        wanted = vault.folder_lookalike_key(raw)
+        if not wanted:
+            return None
+        resolver = _default_resolver(root)
+        matches = {
+            candidate.path: f"\u201c{candidate.display_title}\u201d" if candidate.display_title else candidate.path
+            # The full key costs a pass over each character, so a title that starts with another letter is left out first.
+            for title in resolver.titles if not (title[:1].isalnum() and title[0] != wanted[0])
+            and vault.folder_lookalike_key(title) == wanted
+            for candidate in vault.wikilink_candidates(
+                resolver.candidates_by_key, resolver.titles[title], title_key=title, visible=visible)
+            if not reserved_paths.classify_logical(candidate.path).blocked
+        }
+    if len(matches) > 1:
+        raise _ambiguous(root, sorted(matches), field, named=f"could be \u201c{raw}\u201d")
+    return next(((called, path) for path, called in matches.items()), None)
+
+
+def nearest_to(root: Path, raw: str) -> str | None:
+    """What a refused read says of the pages whose titles `raw` nearly spells, or None when there is none.
+
+    A path is compared by its file name. It uses the title index that the exact lookup of the name already needed.
+    """
+    name = raw.strip().rstrip("/").rpartition("/")[2].removesuffix(".md")
+    if not name:
+        return None
+    resolver = _default_resolver(root)
+    budget, budget_s = request_budget.current(), RESEMBLANCE_BUDGET_S
+    if budget is not None:
+        budget_s = min(budget_s, budget.remaining() / 2)
+    near, complete = near_titles(root, resolver, name, budget_s=budget_s, editable=False)
+    if not near:
+        return None
+    return nearest_sentence(near, complete=complete, with_path=not capabilities.shows_links_by_title())
 
 
 def resolve_ref(root: Path, value: str, *, field: str = "ref") -> str:
