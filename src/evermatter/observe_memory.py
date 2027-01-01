@@ -2849,13 +2849,13 @@ def _require_date_order(as_of: str | None, until: str | None) -> None:
 
 def _start_day(vault_root: Path, transition_token: str | None) -> dt.date:
     """The owner's day on which a write is made. A commit takes the day of its preview, so that both write the same."""
-    pinned = temporal.parse(semantic_writes.transition_token_stamp(transition_token))
-    if pinned is None or pinned.instant is None:
+    previewed = semantic_writes.transition_token_made_at(transition_token)
+    if previewed is None:
         return working_set_currency.owner_day(vault_root)
     from . import record_currency
 
     day = record_currency.owner_day(vault_root)
-    return pinned.instant.astimezone(day.zone if day.known else None).date()
+    return previewed.astimezone(day.zone if day.known else None).date()
 
 
 def one_line_refusal(

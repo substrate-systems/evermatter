@@ -25,7 +25,6 @@ from evermatter import (
     public_surface,
     public_tools,
     record_currency,
-    temporal,
     working_set_currency,
 )
 from evermatter import audit as audit_module
@@ -569,13 +568,14 @@ def test_a_line_that_calls_off_a_planned_change_holds_from_the_day_it_is_saved(
 def test_a_commit_after_midnight_writes_the_start_that_its_preview_had(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Half past eleven in the evening for the owner. The page's own `updated` day is the server's, and stays the same.
-    today, zone = date.today(), timezone(timedelta(hours=11, minutes=30))
-    clock = {"now": datetime.combine(today, clock_time(12), tzinfo=UTC)}
-    monkeypatch.setattr(temporal, "now", lambda: clock["now"])
+    # The owner's zone is the one where it is half past eleven in the evening now. The page's own `updated` day is the
+    # server's, and stays the same.
+    now = datetime.now(UTC)
+    evening = datetime.combine(now.date(), clock_time(23, 30), tzinfo=UTC)
+    zone, passed = timezone(evening - now), {"time": timedelta()}
     monkeypatch.setattr(
         record_currency, "owner_day",
-        lambda _root: record_currency.Day(clock["now"].astimezone(zone).date(), zone),
+        lambda _root: record_currency.Day((datetime.now(UTC) + passed["time"]).astimezone(zone).date(), zone),
     )
     page = _compact_entity_page(tmp_path)
 
@@ -588,10 +588,10 @@ def test_a_commit_after_midnight_writes_the_start_that_its_preview_had(
             **change, "text": "Opens at half past nine.", "replaces": first["unit"]["anchor"],
         })
         preview = commands.op_observe_memory(tmp_path, **leaf, validate_only=True)
-        clock["now"] += timedelta(hours=1)
+        passed["time"] = timedelta(hours=1)
         commands.op_observe_memory(tmp_path, **leaf, transition_token=preview["semantic"]["transition_token"])
 
-    assert re.findall(r"as_of: (\S+)", page.read_text(encoding="utf-8")) == ["2999-01-01", today.isoformat()]
+    assert re.findall(r"as_of: (\S+)", page.read_text(encoding="utf-8")) == ["2999-01-01", evening.date().isoformat()]
 
 
 def test_a_reason_without_an_old_line_is_refused() -> None:
