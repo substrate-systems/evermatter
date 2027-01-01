@@ -42,6 +42,12 @@ from .curation import CurationError
 _MANIFEST_FIELDS = frozenset(
     {"episode_key", "folder", "head", "now", "actor", "exomem_version", "revisions", "own_pages"}
 )
+#: The same manifest as a later release seals it. A manifest keeps the key it was sealed with (design D8).
+_RENAMED_MANIFEST_FIELDS = (_MANIFEST_FIELDS - {"exomem_version"}) | {"evermatter_version"}
+
+
+def _version_key(manifest: Mapping[str, Any]) -> str:
+    return "evermatter_version" if "evermatter_version" in manifest else "exomem_version"
 # nosemgrep: ep-word-set -- the sealed manifest's own field names, validated on every read.
 _REVISION_FIELDS = frozenset({"path", "hash", "order", "pinned", "entry", "trash"})
 # nosemgrep: ep-word-set -- the sealed manifest's own field names, validated on every read.
@@ -72,7 +78,7 @@ def validate_unfold_args(args: dict[str, Any], ordinal: int) -> dict[str, Any]:
 
 
 def _manifest(value: Any, where: str) -> dict[str, Any]:
-    if not isinstance(value, Mapping) or set(value) != _MANIFEST_FIELDS:
+    if not isinstance(value, Mapping) or set(value) not in (_MANIFEST_FIELDS, _RENAMED_MANIFEST_FIELDS):
         raise fold_leaf.invalid(where, "is not a sealed fold manifest")
     head, revisions = value["head"], value["revisions"]
     # nosemgrep: ep-word-set -- the sealed head's own field names, fixed by the manifest this module writes.
@@ -80,7 +86,7 @@ def _manifest(value: Any, where: str) -> dict[str, Any]:
         raise fold_leaf.invalid(where, "has an invalid head")
     if not isinstance(revisions, list) or not revisions:
         raise fold_leaf.invalid(where, "has no revisions")
-    for key in ("episode_key", "folder", "exomem_version"):
+    for key in ("episode_key", "folder", _version_key(value)):
         curation._require_string(value[key], f"{where}.{key}")  # noqa: SLF001
     actor = value["actor"]
     # nosemgrep: ep-word-set -- the sealed actor's own field names, fixed by the manifest this module writes.
@@ -460,7 +466,8 @@ def fold(vault_root: Path, binding: Mapping[str, Any]) -> dict[str, Any]:
             revision_source=_revision_text(vault_root, revision),
             at=dt.datetime.fromisoformat(revision["entry"]["at"].replace("Z", "+00:00")),
             actor=manifest["actor"],
-            exomem_version=manifest["exomem_version"],
+            exomem_version=manifest[_version_key(manifest)],
+            version_key=_version_key(manifest),
         )
         if entry_path != revision["entry"]["path"] or vault.content_hash(entry_text) != revision["entry"]["hash"]:
             raise fold_leaf.refuse("CURATION_BINDING_STALE", f"{revision['path']!r} no longer plans its sealed entry")

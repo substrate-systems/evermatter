@@ -247,8 +247,10 @@ def plan_entry(
     }
     # The release that planned the transition, taken from the token so an exact
     # retry re-plans identical bytes; a token minted before this field lacks it.
-    if "exomem_version" in token:
-        entry["exomem_version"] = token["exomem_version"]
+    # The entry keeps the key its token was sealed with, so a retry plans the same bytes.
+    for key in ("exomem_version", "evermatter_version"):
+        if key in token:
+            entry[key] = token[key]
     return _new_entry_write(root, path, entry)
 
 
@@ -314,7 +316,7 @@ def plan_episode_entry(
 
 def plan_fold_entry(
     root: Path, *, head_path: str, head_source: str, revision_path: str, revision_source: str,
-    at: dt.datetime, actor: dict[str, Any], exomem_version: str,
+    at: dt.datetime, actor: dict[str, Any], exomem_version: str, version_key: str = "exomem_version",
 ) -> tuple[str, str]:
     """The vault-relative path and exact text of the entry that keeps one folded recap revision.
 
@@ -342,7 +344,7 @@ def plan_fold_entry(
         "actor": actor,
         "prior": {"source": revision_source},
         "binding": provenance.parse_origin(revision_source, managed=True).payload,
-        "exomem_version": exomem_version,
+        version_key: exomem_version,
     }
     name = registry_history.version_id(at, transition_id) + ".json"
     return f"{history_dir(parent_ref)}/{name}", _entry_text(entry)
