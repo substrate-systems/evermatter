@@ -273,7 +273,8 @@ disposition; it is what the next session on any client sees first.
 
 At `balanced` or `maximal`:
 
-Follow the live recall policy: at `balanced`, skip unrelated fresh tasks; at
+Follow the live recall policy: at `balanced`, recall before a job for the person
+too, and skip general questions; at
 `maximal`, recall before every substantive turn. Connection alone does not
 authorize sending context or saving it.
 
@@ -395,8 +396,9 @@ apply — deletion needs its explicit confirm, and the adoption apply surface
 commits only a plan that was previewed. Supersession has no
 server-side gate today; that is named future work, not an implied gate, so the
 confirmation is yours to obtain. When the person says that a saved line is wrong
-and what holds now, those words are the confirmation: replace it at once and say
-so. What you conclude yourself, from a source or a comparison, still needs a yes.
+and what holds now, those words are the confirmation
+([one claim](references/supersession.md#supersede-one-claim)). What you conclude
+yourself, from a source or a comparison, still needs a yes.
 
 **Standing delegation does not exist in v1.** "Always allow this" or "do this
 kind of thing from now on" for restructure execution is refused by name: it

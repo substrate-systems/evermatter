@@ -549,7 +549,8 @@ it.
 Preserve false historical propositions when their history matters, and mark their verdict. A refuted claim
 keeps active standing and full rank as negative knowledge. Contradiction and refutation do not imply
 supersession. Use replacement only when another page should become the current answer, under the active
-engagement policy.
+engagement policy. A plain fact that the person corrects is replaced
+([one claim](supersession.md#supersede-one-claim)).
 
 The semantic writer keeps the prior Markdown in the correction's atomic transition.
 `read_page(page=..., part="history")` returns the revision history separately from the page operation log.

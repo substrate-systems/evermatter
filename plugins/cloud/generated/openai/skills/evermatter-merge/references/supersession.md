@@ -25,8 +25,9 @@ that is a draft, point the links at the kept page, link the other to it, and
 [archive the other](#archive-a-page). After any other refusal, do what it says and repeat the call.
 
 Refutation and contradiction do not imply supersession, and they do not lower a claim's rank. A
-claim that the person shows to be false keeps its verdict: when the history of a false claim
-matters, keep the claim and record its verdict with `assess_observation`.
+hypothesis or finding that a test refuted keeps its verdict (`assess_observation`), and what was found
+instead stands beside it. A plain fact that the person corrects is replaced, also when it was never true
+([one claim](#supersede-one-claim)).
 
 ## A standing choice
 
@@ -85,10 +86,18 @@ A stale claim inside a page, an entity page included, supersedes at unit level w
 
 The new line replaces the whole item, so it repeats what stays true of it.
 
-When the person says that a saved line is wrong and what holds now, their words are the confirmation:
-replace it at once and say so in one line. Ask first when you conclude it yourself, from a source or a
-comparison. When they say only that a line no longer holds, record that with `assess_observation` and
-replace nothing.
+When the person says that a saved line is wrong and what holds now, their words are the confirmation.
+With `saving_without_asking` at `silent`, replace it at once and say so in one line; at `advisory`, offer it
+in one line; at `off`, do it when asked. Ask first:
+
+- when you conclude it yourself, from a source or a comparison;
+- when what they say fits more than one saved line;
+- when they report what another person says and do not say that they agree.
+
+Replace nothing when they doubt ("I am not sure that is still right") or suppose ("what if it opened at
+ten"); a doubt is saved as a doubt. When they say only that a line no longer holds, record that with
+`assess_observation`. A correction of what you said in this chat changes your answer, and a saved line only
+when one says the same.
 
 Name only a line that says what the person is talking about. They can report on something that no
 line holds, such as "your suggestion worked" when nobody saved the suggestion. Then save the report
