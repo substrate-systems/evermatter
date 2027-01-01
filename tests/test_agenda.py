@@ -303,6 +303,11 @@ def test_a_status_the_registry_does_not_know_is_in_no_list_and_is_named(vault):
     assert block["counts"]["today"] == 0 and block["unchecked"]["unchecked_statuses"] == ["parked"]
 
 
+def room(block):
+    """What the block takes of its cap: all but the call for the rest, which rides on top."""
+    return agenda.size({key: value for key, value in block.items() if key != "read_all"})
+
+
 def test_a_small_budget_keeps_the_counts_and_says_how_many_rows_were_cut(vault):
     """An agenda that outgrew its quarter of a tiny reply would crowd out the answer it is meant to prompt."""
     root, writer = vault
@@ -311,7 +316,7 @@ def test_a_small_budget_keeps_the_counts_and_says_how_many_rows_were_cut(vault):
     full = agenda.prepare(root, 40000)
     tight = agenda.prepare(root, 1200)
     assert full["counts"] == tight["counts"] and "cut" not in full
-    assert agenda.size(tight) <= 300
+    assert room(tight) <= 300 and "read_all" in tight and "read_all" not in full
     assert tight["cut"]["rows"] == full["counts"]["next_days"] - len(tight.get("next_days", []))
 
 
@@ -338,7 +343,7 @@ def test_a_tiny_budget_keeps_all_counts_and_coverage_before_plan_names():
 
     block = agenda.block_for(reading, 125)
 
-    assert agenda.size(block) <= 125
+    assert room(block) <= 125 and block["read_all"] == agenda.read_all()
     assert block["counts"] == {part: count for part, count in reading.counts.items() if count}
     assert block["cut"]["rows"] == 400
     assert "File collections, if present, were unchecked" in agenda.counts_line(block)
@@ -430,7 +435,7 @@ def test_the_smallest_budget_still_carries_the_counts_within_the_agendas_quarter
     for number in range(1, 6):
         plan(writer, number, f"Errand {number}", window_start="2026-12-11")
     packet = recall(root, turn="What do I have on today?", max_chars=500)
-    assert agenda.size(packet["agenda"]) <= 125
+    assert room(packet["agenda"]) <= 125
     assert packet["agenda"]["counts"]["today"] == 5 and packet["agenda"]["cut"]["rows"] == 5
 
 

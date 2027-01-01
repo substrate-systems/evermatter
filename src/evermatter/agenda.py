@@ -74,6 +74,8 @@ RAISED_DRAWN = 1
 RAISED_ROWS = RAISED_NEAREST + RAISED_DRAWN
 #: Open plan items that no other part holds. Only the census read (`read`'s `census_cap`) counts them.
 OPEN = "open"
+#: What a caller asks the paged agenda for to get every part that recall counts: all but `OPEN`.
+EVERY = "all"
 #: What the part tells the agent to do with its rows, beside a row that shows.
 MOVE = ("Raise these once per conversation, never in a crisis turn or an autonomous or agent-only session. Record "
         "their choice: done, dropped, or put off to a date or period they name, in deferred_until and deferral_note "
@@ -740,7 +742,7 @@ def _walk(session, reading: Reading, cap: int, facts) -> None:
         if left <= 0:
             return
         try:
-            rows = _slice(session, reading, part, collection_id, left)
+            rows = _slice(session, reading, part, [collection_id], left)
             session.charge_visits(len(rows))
             _title(session, reading.day, collection_id, rows, facts)
         except (QueryError, sqlite3.Error) as error:
@@ -765,17 +767,65 @@ def _stop_code(session, error: Exception) -> str | None:
     return error.code if isinstance(error, QueryError) and error.code in STOPS else None
 
 
-def _slice(session, reading: Reading, part: int, collection_id: str, limit: int) -> list[_Row]:
-    """The rows of one part of one collection, in the agenda's order, at most ``limit``."""
-    lookup, declaration = reading.sources[collection_id]
-    if date_index.family(lookup.manifest) == date_index.PLANNING:
-        params = {**reading.binds[date_index.PLANNING], "ids": json.dumps([collection_id])}
+def page(session, reading: Reading, parts: Sequence[int], limit: int, after: tuple | None, facts) -> bool:
+    """Put the ``limit`` titled rows that follow the place ``after`` (a `row_order`) in `reading`; whether more follow.
+
+    Unlike the walk, a page goes through a part by date across all collections, which is the order a person reads it in.
+    A place and not a count says where the next page starts, so closing a served row makes that page skip none. A
+    session that stops keeps the parts it read whole, and sets `stop`.
+    """
+    for part in sorted(parts):
+        if after is not None and part < after[0]:
+            continue
+        left = limit - len(reading.rows)
+        place = after[1:] if after is not None and part == after[0] else None
+        try:
+            found: list[_Row] = []
+            for held in _by_family(reading, part):
+                # One row past the page tells a full page from the last one.
+                found += _slice(session, reading, part, held, left + 1, place)
+            session.charge_visits(len(found))
+            found.sort(key=row_order)
+            rows = found[:left]
+            by_collection: dict[str, list[_Row]] = {}
+            for row in rows:
+                by_collection.setdefault(row.collection_id, []).append(row)
+            for collection_id, own in by_collection.items():
+                _title(session, reading.day, collection_id, own, facts, changed=False)
+        except (QueryError, sqlite3.Error) as error:
+            reading.stop = _stop_code(session, error)
+            if reading.stop is None:
+                raise
+            return True
+        reading.rows += rows
+        if len(found) > left:
+            return True
+    return False
+
+
+def _by_family(reading: Reading, part: int) -> list[list[str]]:
+    """The collections that hold rows of ``part``, each family apart, since one statement reads one family."""
+    held: dict[str, list[str]] = {}
+    for number, collection_id in sorted(reading.slices):
+        if number == part:
+            held.setdefault(date_index.family(reading.sources[collection_id][0].manifest), []).append(collection_id)
+    return list(held.values())
+
+
+def _slice(session, reading: Reading, part: int, collection_ids: list[str], limit: int,
+           after: tuple[str, int] | None = None) -> list[_Row]:
+    """The rows of one part of collections of one family, in the agenda's order, at most ``limit``, past ``after``."""
+    if date_index.family(reading.sources[collection_ids[0]][0].manifest) == date_index.PLANNING:
+        params = {**reading.binds[date_index.PLANNING], "ids": json.dumps(collection_ids)}
         rows = f"SELECT part,{_COLUMNS} FROM (SELECT {_PLAN_PART} AS part,{_COLUMNS} {_PLAN_BASE}) WHERE part=:part"
     else:
         params = {**reading.binds[date_index.RECORDS],
-                  "closed": json.dumps({collection_id: declaration.closed_states})}
+                  "closed": json.dumps({cid: reading.sources[cid][1].closed_states for cid in collection_ids})}
         rows = (f"SELECT part,{_COLUMNS} FROM (SELECT {_RECORDS_PART} AS part,{_SHUT} AS closed,{_COLUMNS} "
                 f"{_RECORDS_BASE}) WHERE part=:part AND NOT closed")
+    if after is not None:
+        rows += " AND (COALESCE(starts,due,finishes,''),row_id) > (:place,:past)"
+        params |= {"place": after[0], "past": after[1]}
     with closing(session.connection.execute(f"{rows} ORDER BY {_ORDER} LIMIT :limit",
                                             {**params, "part": part, "limit": limit})) as cursor:
         return [_row(found) for found in cursor]
@@ -868,6 +918,17 @@ def counts_line(block: dict[str, Any]) -> str:
     """
     if not block.get("available", True):
         return "The agenda could not be read: " + str(block.get("reason") or "it is unavailable")
+    line = counts_sentence(block)
+    unchecked = block.get("unchecked") or {}
+    if unchecked:
+        line += " Not fully checked: " + "; ".join(
+            f"{found} {name.replace('_', ' ')}" if isinstance(found, int)
+            else f"{name.replace('_', ' ')} {', '.join(found)}" for name, found in unchecked.items()) + "."
+    return line + " File collections, if present, were unchecked."
+
+
+def counts_sentence(block: dict[str, Any]) -> str:
+    """The day and its counts alone."""
     counts = block.get("counts") or {}
     moving = [f"{counts.get(part, 0)} {label}" for part, label in (
         ("today", "today"), ("waiting", "waiting on someone"), ("overdue", "overdue"),
@@ -876,16 +937,19 @@ def counts_line(block: dict[str, Any]) -> str:
          + " for you with no date")) if counts.get(part)]
     # A tiny cap drops the day's label first, so the sentence goes on without it rather than saying "None".
     heading = "Agenda for " + str(block["day"]) if block.get("day") else "Agenda"
-    unchecked = block.get("unchecked") or {}
     if moving:
-        line = heading + ": " + ", ".join(moving) + "."
-    else:
-        line = heading + ": no dated, waiting or overdue items found in the collections checked."
-    if unchecked:
-        line += " Not fully checked: " + "; ".join(
-            f"{found} {name.replace('_', ' ')}" if isinstance(found, int)
-            else f"{name.replace('_', ' ')} {', '.join(found)}" for name, found in unchecked.items()) + "."
-    return line + " File collections, if present, were unchecked."
+        return heading + ": " + ", ".join(moving) + "."
+    return heading + ": no dated, waiting or overdue items found in the collections checked."
+
+
+def read_all() -> dict[str, Any]:
+    """The call that serves every row of the agenda, page by page, as the caller's surface spells it."""
+    from . import capabilities
+
+    surface = capabilities.current_active_surface()
+    if surface is not None and surface.surface == "cli":
+        return {"tool": "agenda", "args": {}}  # the subcommand that prints the whole agenda
+    return capabilities.active_call_route("read_agenda", {"part": EVERY})
 
 
 def _row_body(row: _Row) -> dict[str, Any]:
@@ -933,7 +997,8 @@ def block_for(reading: Reading, cap: int) -> dict[str, Any] | None:
 
     The dated parts fit ``cap`` serialized characters first, as if the plans held no follow-up. `agreed_undated` then
     takes the room they leave, and at least its own share (`FOLLOW_UP_TENTHS`), so neither costs the other a row.
-    The marks and `raise_rule` ride on top of both, and go only with the rows that they are for.
+    The marks and `raise_rule` ride on top of both, and go only with the rows that they are for. So does `read_all`,
+    the call for the rest, when the counts hold an item whose row the block does not show: a small cap needs it most.
     """
     def named(reason: str) -> list[str]:
         return [gap.phrase() for gap in reading.gaps if gap.reason == reason]
@@ -944,7 +1009,8 @@ def block_for(reading: Reading, cap: int) -> dict[str, Any] | None:
     rows = [row for row in reading.rows if row.part < _ENDED_PART]
     agreed = [row for row in reading.rows if row.part == _AGREED_PART]
     cut: dict[str, Any] = {}
-    shown = {**dict.fromkeys(("names", "zeros", "flag", "day", "plans", "cut_names"), True), "marks": False}
+    shown = {**dict.fromkeys(("names", "zeros", "flag", "day", "plans", "cut_names"), True),
+             "marks": False, "rest": False}
     part_shown = {"part": False, "names": True, "read": True, "declare": True}
 
     def agreed_part() -> dict[str, Any]:
@@ -1042,6 +1108,8 @@ def block_for(reading: Reading, cap: int) -> dict[str, Any] | None:
                 del block["cut"]["collections"]
             elif not shown["names"]:
                 block["cut"]["collections"] = len(cut["collections"])
+        if shown["rest"] and sum(reading.counts.values()) > len(rows) + len(agreed):
+            block["read_all"] = read_all()
         return block
 
     block = build()
@@ -1067,10 +1135,10 @@ def block_for(reading: Reading, cap: int) -> dict[str, Any] | None:
         block = build()
     # The part's turn. Its first row goes last: no other surface brings an agreed item up unasked. The counts, `more`,
     # `put_off` and `move` ride past the cap, since a missing block or part reads as nothing to do.
-    # The marks and their rule add their own size to the limit, so they take none of the part's room.
+    # The marks, their rule and `read_all` add their own size to the limit, so they take none of the part's room.
     unmarked = size(block)
     limit = max(cap, unmarked + cap * FOLLOW_UP_TENTHS // 10)
-    shown["marks"] = True
+    shown["marks"] = shown["rest"] = True
     limit += size(build()) - unmarked
     part_shown["part"] = True
     block = build()

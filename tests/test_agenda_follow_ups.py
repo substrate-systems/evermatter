@@ -284,8 +284,9 @@ def test_follow_ups_never_cost_a_dated_row_and_keep_more_exact(vault):
         rows = len(found.get("rows", ()))
         assert block.get("today") == alone.get("today") and block.get("cut") == alone.get("cut"), cap
         assert found.get("more", 0) == 3 - rows and found.get("move") == (agenda.MOVE if rows else agenda.MOVE_ALONE)
-        # Only the counts may pass the two rooms.
-        assert not rows or agenda.size(block) <= max(cap, agenda.size(alone) + cap * agenda.FOLLOW_UP_TENTHS // 10), cap
+        # Only the counts and the call for the rest may pass the two rooms.
+        rest = agenda.size({"read_all": block["read_all"]}) if "read_all" in block else 0
+        assert not rows or agenda.size(block) - rest <= max(cap, agenda.size(alone) + cap * agenda.FOLLOW_UP_TENTHS // 10), cap
         beside_a_cut_day = beside_a_cut_day or bool(rows and alone.get("cut"))
         state = (rows, "read" in found)
         if not states or states[-1] != state:
