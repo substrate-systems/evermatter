@@ -473,9 +473,9 @@ unset BREAK_GLASS_KUBECONFIG
 
 ## Rename the stored identity field in one cell
 
-Run this procedure after the Cloud host move, during the approved window for one cell. The host move and notice are prerequisites for the write. Use the rehearsal’s per-commit cost to size the window.
+Run this procedure under a production grant, during the approved window for one cell, a sample cell first. It needs no notice and does not wait for the Cloud host move: the write changes one hidden key line per note and keeps dates and order. Use the rehearsal’s per-commit cost to size the window.
 
-1. Send the approved maintenance notice to this cell’s users. Confirm the notice names the identity field and the window.
+1. Confirm that the grant names this cell.
 2. Open break-glass for this cell. Confirm the currently serving pod is healthy and serves writes.
 3. In the serving container, run `python -m evermatter.cloud_identity_operator <cell-id> preview rewrite-identity`. Retain the run ID.
 4. Run `python -m evermatter.cloud_identity_operator <cell-id> status <run-id>` until the preview completes.
