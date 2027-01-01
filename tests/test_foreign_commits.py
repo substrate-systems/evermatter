@@ -183,6 +183,7 @@ def test_a_collection_that_the_core_created_is_built_for_recall_without_the_gap(
     assert asked == [soon]
 
 
+@pytest.mark.parametrize("beside", ["alone", "a marked commit", "a commit of this service", "a rolled-back save"])
 def test_a_commit_that_nobody_marked_drops_the_caches(followed, writer, monkeypatch, beside):  # noqa: F811
     """The sum has to find the unmarked revision among others. Each neighbour is one that a coarser count would
     take for it, and the service would then go on releasing what that commit withheld."""
