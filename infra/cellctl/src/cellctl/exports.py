@@ -578,7 +578,7 @@ class ExportStorage:
 
         day = item.ready_at.strftime("%Y-%m-%d") if item.ready_at else "export"
         params = {"Bucket": self.bucket, "Key": item.key,
-                  "ResponseContentDisposition": f'attachment; filename="exomem-export-{day}.zip"'}
+                  "ResponseContentDisposition": f'attachment; filename="evermatter-export-{day}.zip"'}
         if item.archive_version_id:
             params["VersionId"] = item.archive_version_id
         return self.client.generate_presigned_url("get_object", Params=params, ExpiresIn=expires_in)

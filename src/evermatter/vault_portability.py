@@ -1132,7 +1132,7 @@ def export_quiesced_vault(
     """Create, self-verify, and publish a deterministic canonical vault archive."""
     return _publish_export(vault_root, artifact_root, context=context, exomem_release=exomem_release, limits=limits,
                            mutation_guard=mutation_guard, enumerate_members=_enumerate_source,
-                           artifact_prefix="exomem-export")
+                           artifact_prefix="evermatter-export")
 
 
 def export_compatible_vault(
@@ -1152,7 +1152,7 @@ def export_compatible_vault(
     """
     return _publish_export(vault_root, artifact_root, context=context, exomem_release=exomem_release, limits=limits,
                            mutation_guard=mutation_guard, enumerate_members=_enumerate_compatible,
-                           artifact_prefix="exomem-compatible-export")
+                           artifact_prefix="evermatter-compatible-export")
 
 
 def _publish_export(

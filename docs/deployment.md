@@ -2926,7 +2926,7 @@ To make a compatibility export:
 1. Stop the Evermatter service on every host that serves the archive.
 2. Choose an export folder outside the archive, on a volume with enough free space.
 3. In the service's environment, run the script below with the Python interpreter of the Evermatter installation.
-4. If the script prints a path, keep that archive. Its name is `exomem-compatible-export-<digest>.zip`.
+4. If the script prints a path, keep that archive. Its name is `evermatter-compatible-export-<digest>.zip`.
 5. If the script prints a code, fix the member that it names, then run step 3 again.
 
 ```python

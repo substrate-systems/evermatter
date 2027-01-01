@@ -636,7 +636,7 @@ async def _download(link: str, out_dir: Path, final: Path, size: int | None, sha
     if identity_file is not None and identity_file.resolve() == final.resolve():
         raise CloudExportError("IDENTITY_OUTPUT_COLLISION", "choose an output folder that does not contain the identity file")
     # Create the private directory before writing plaintext, including on Windows with inherited destination ACLs.
-    name = f".exomem-export-{uuid.uuid4().hex}"
+    name = f".evermatter-export-{uuid.uuid4().hex}"
     try:
         with mutation_lock._open_secure_directory(out_dir, create=False) as destination:
             stage = mutation_lock.create_retained_child_directory(destination, name, private=True)
@@ -779,7 +779,7 @@ async def download_export(config: CloudImportClientConfig, out_dir: Path, *, exp
                 if binding.get("format") == PROTECTED_FORMAT:
                     raise CloudExportError("IDENTITY_REQUIRED", "provide the local identity for this encrypted export")
                 link = binding["url"]
-            final = out_dir / f"exomem-export-{ready_id}.zip"
+            final = out_dir / f"evermatter-export-{ready_id}.zip"
             published_size = await _download(link, out_dir, final, size, sha256, download_transport, identity_file,
                                              managed_identity=managed_identity)
         except CloudExportError as error:

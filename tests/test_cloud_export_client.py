@@ -89,7 +89,7 @@ def _download(tmp_path, *, storage, link=LINK, display=None, binding=None, ident
 def test_a_verified_export_lands_privately_and_storage_never_sees_the_bearer(tmp_path):
     result, api_requests, _ = _download(tmp_path, storage=lambda request: _served(ARCHIVE))
 
-    archive = tmp_path / "out" / f"exomem-export-{EXPORT_ID}.zip"
+    archive = tmp_path / "out" / f"evermatter-export-{EXPORT_ID}.zip"
     assert result["path"] == str(archive) and archive.read_bytes() == ARCHIVE
     assert result["migration_loss"] == (
         "A fresh migration of this export starts a new audit trail and carries no held corrections."
@@ -105,7 +105,7 @@ def test_a_verified_export_lands_privately_and_storage_never_sees_the_bearer(tmp
 def test_moving_the_destination_during_a_download_keeps_the_old_zip_and_no_pending_file(tmp_path):
     out = tmp_path / "out"
     moved = tmp_path / "renamed-output"
-    archive_name = f"exomem-export-{EXPORT_ID}.zip"
+    archive_name = f"evermatter-export-{EXPORT_ID}.zip"
     out.mkdir()
     (out / archive_name).write_bytes(b"old archive")
 
@@ -136,7 +136,7 @@ def test_download_reports_the_archive_saved_through_a_destination_symlink(tmp_pa
 
     result, _, _ = _download(tmp_path, storage=storage)
 
-    archive = chosen / f"exomem-export-{EXPORT_ID}.zip"
+    archive = chosen / f"evermatter-export-{EXPORT_ID}.zip"
     assert result["path"] == str(archive) and archive.read_bytes() == ARCHIVE
     assert list(other.iterdir()) == []
 
@@ -165,7 +165,7 @@ def test_encrypted_download_uses_the_link_binding_and_commits_the_decrypted_arch
     result, _, storage = _download(tmp_path, storage=lambda request: _served(sealed), binding=binding,
                                    identity_file=identity, display=_display(archive_bytes=1, archive_sha256=None))
 
-    final = tmp_path / "out" / f"exomem-export-{EXPORT_ID}.zip"
+    final = tmp_path / "out" / f"evermatter-export-{EXPORT_ID}.zip"
     assert final.read_bytes() == archive
     if os.name == "posix":
         assert final.stat().st_mode & 0o777 == 0o600
@@ -190,7 +190,7 @@ def test_encrypted_download_refuses_a_mismatched_version_before_reading_storage(
 def test_encrypted_download_preserves_the_previous_zip_after_a_ciphertext_digest_mismatch(tmp_path, encrypted_export):
     identity, _, sealed, binding = encrypted_export
     binding["ciphertext_sha256"] = "0" * 64
-    final = tmp_path / "out" / f"exomem-export-{EXPORT_ID}.zip"
+    final = tmp_path / "out" / f"evermatter-export-{EXPORT_ID}.zip"
     final.parent.mkdir()
     final.write_bytes(b"previous archive")
     error, _, _ = _download(tmp_path, storage=lambda request: _served(sealed), binding=binding, identity_file=identity)
@@ -262,7 +262,7 @@ def test_retry_of_an_encrypted_request_preserves_its_locally_generated_key(tmp_p
     asyncio.run(download(False))
     assert len(requests) == 2 and requests[0] == requests[1]
     assert identity.read_bytes() == before
-    assert (out_dir / f"exomem-export-{EXPORT_ID}.zip").read_bytes() == ARCHIVE
+    assert (out_dir / f"evermatter-export-{EXPORT_ID}.zip").read_bytes() == ARCHIVE
 
 
 def test_a_key_written_under_the_previous_cloud_origin_still_decrypts_the_export(tmp_path, monkeypatch,
@@ -281,7 +281,7 @@ def test_a_key_written_under_the_previous_cloud_origin_still_decrypts_the_export
                              config=replace(CONFIG, api_base_url="https://evermatter.ai"))
 
     assert result["export_id"] == EXPORT_ID
-    assert (tmp_path / "out" / f"exomem-export-{EXPORT_ID}.zip").read_bytes() == archive
+    assert (tmp_path / "out" / f"evermatter-export-{EXPORT_ID}.zip").read_bytes() == archive
 
 
 def test_export_resolves_the_age_program_from_an_absolute_search_directory(tmp_path, monkeypatch):
@@ -329,7 +329,7 @@ def test_windows_download_restricts_the_pending_files_acl_before_receiving_data(
     out = tmp_path / "out"
 
     def storage(_request):
-        (pending,) = out.glob(".exomem-export-*/*.part")
+        (pending,) = out.glob(".evermatter-export-*/*.part")
         mutation_lock._validate_windows_runtime_entry(
             pending, directory=False, sid=mutation_lock._windows_current_user_sid(),
         )
@@ -337,7 +337,7 @@ def test_windows_download_restricts_the_pending_files_acl_before_receiving_data(
 
     result, _, requests = _download(tmp_path, storage=storage)
 
-    assert len(requests) == 1 and (out / f"exomem-export-{EXPORT_ID}.zip").read_bytes() == ARCHIVE
+    assert len(requests) == 1 and (out / f"evermatter-export-{EXPORT_ID}.zip").read_bytes() == ARCHIVE
     assert result["export_id"] == EXPORT_ID
 
 
