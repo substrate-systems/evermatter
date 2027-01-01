@@ -3,7 +3,9 @@
 a case ask it. docs/runbooks/cloud-item-removal.md says when each command runs.
 
     export --recipient AGE --out FILE             write every case of the control database, encrypted to the operator
+    dump --out FILE                               write the same without encryption, for `cloud_restore.sh restore`
     check --cell CELL_ID --copy-time TIME ...     may a copy of this time be opened: exit 0 is yes
+    floor --cell CELL_ID ...                      the time from which on a copy of the cell may be opened
     expiry --versions FILE --uploads FILE ...     what is left of the older copies, and the day by which it ends
 
 A case holds no title, path or word of the account. `export` and a `check` of the table reach the control database through
@@ -51,6 +53,10 @@ class Refused(Exception):
     """The answer is no. The message says what ends it, and names nothing of the account."""
 
 
+#: What `floor` says for a cell that never removed an item. No backup is older.
+NO_REMOVAL = "1970-01-01T00:00:00+00:00"
+
+
 def sql(statement: str, **values: str) -> str:
     """One statement as the owner of the control database. Values are variables of psql, never part of the text."""
     result = subprocess.run(
@@ -90,16 +96,24 @@ def moment(text: str) -> dt.datetime:
     return time
 
 
-def check(cell: str, copy_time: dt.datetime, cases: Iterable[dict]) -> None:
-    """Refuse a copy of the cell that is older than a removal."""
+def floor(cell: str, cases: Iterable[dict]) -> dict | None:
+    """The newest removal of the cell. A copy from before it holds what was removed."""
+    removals = []
     for case in cases:
         if case["cell_id"] != cell or case["state"] in NEVER_MIND:
             continue
         if case["state"] in PENDING:
             raise Refused(f"case {case['case_id']} has not ended; finish its run or go back first")
-        if copy_time < moment(case["clean_snapshot_at"]):
-            raise Refused(f"the copy is older than the removal of case {case['case_id']}; "
-                          f"use a copy from {case['clean_snapshot_at']} or later")
+        removals.append(case)
+    return max(removals, key=lambda case: moment(case["clean_snapshot_at"]), default=None)
+
+
+def check(cell: str, copy_time: dt.datetime, cases: Iterable[dict]) -> None:
+    """Refuse a copy of the cell that is older than a removal."""
+    last = floor(cell, cases)
+    if last is not None and copy_time < moment(last["clean_snapshot_at"]):
+        raise Refused(f"the copy is older than the removal of case {last['case_id']}; "
+                      f"use a copy from {last['clean_snapshot_at']} or later")
 
 
 def export(recipient: str, out: Path) -> dict:
@@ -149,14 +163,18 @@ def main(argv: list[str]) -> int:
     command = commands.add_parser("export")
     command.add_argument("--recipient", required=True)
     command.add_argument("--out", type=Path, required=True)
-    command = commands.add_parser("check")
-    command.add_argument("--cell", required=True)
-    command.add_argument("--copy-time", type=moment, required=True, help="the time that the snapshot itself records")
-    command.add_argument("--exported", type=Path, help="the last exported cases, decrypted")
-    command.add_argument("--exported-not-brought-back", action="store_true",
-                         help="the operator's store was not restored from an older copy since the time of the copy")
-    command.add_argument("--table-not-brought-back", action="store_true",
-                         help="the control database was not restored from a backup since the time of the copy")
+    command = commands.add_parser("dump")
+    command.add_argument("--out", type=Path, required=True)
+    for name in ("check", "floor"):
+        command = commands.add_parser(name)
+        command.add_argument("--cell", required=True)
+        if name == "check":
+            command.add_argument("--copy-time", type=moment, required=True, help="the time that the snapshot itself records")
+        command.add_argument("--exported", type=Path, help="the last exported cases, decrypted")
+        command.add_argument("--exported-not-brought-back", action="store_true",
+                             help="the operator's store was not restored from an older copy since the time of the copy")
+        command.add_argument("--table-not-brought-back", action="store_true",
+                             help="the control database was not restored from a backup since the time of the copy")
     command = commands.add_parser("expiry")
     command.add_argument("--versions", type=Path, required=True)
     command.add_argument("--uploads", type=Path, required=True)
@@ -166,6 +184,11 @@ def main(argv: list[str]) -> int:
         if args.command == "export":
             source = export(args.recipient, args.out)
             print(f"number={source['number']} cases={source['rows']} file={args.out}")
+        elif args.command == "dump":
+            raw = sql(_READ)
+            complete(raw)
+            args.out.touch(mode=0o600)
+            args.out.write_text(raw, encoding="utf-8")
         elif args.command == "expiry":
             left, day = expiry(json.loads(args.versions.read_text()), json.loads(args.uploads.read_text()), args.clean_at)
             print(f"left={left} ends_by={day or '-'}")
@@ -185,11 +208,16 @@ def main(argv: list[str]) -> int:
                 if source is not None:
                     found += source["cases"]
                     proven |= trusted
-            check(args.cell, args.copy_time, found)
+            if args.command == "check":
+                check(args.cell, args.copy_time, found)
+            last = floor(args.cell, found)
             if not proven:
                 raise Refused("neither the exported cases nor the table is a proof that there is no case; "
                               "ask the account holder, as the runbook says")
-            print("no removal is later than this copy")
+            if args.command == "floor":
+                print(last["clean_snapshot_at"] if last else NO_REMOVAL)
+            else:
+                print("no removal is later than this copy")
     except (Refused, OSError, ValueError, KeyError) as error:
         print(f"{args.command}: {error}; stop", file=sys.stderr)
         return 1

@@ -555,7 +555,7 @@ async def run_original_fixity(ctx: Context, plan: FixityPlan) -> dict:
             hit = [paths[key] for key in loss.affected]
             digest = digests[loss.asked]
             variables = {"CELL_ID": cell_id, "SNAPSHOT": snapshot, "ORIGINAL": paths[loss.asked], "KIND": KIND,
-                         "EXPECTED": digest}
+                         "EXPECTED": digest, "NOT_BEFORE": "1970-01-01T00:00:00+00:00"}
             _in_cell(ctx, cell_id, MUTATE, loss.mode, paths[loss.asked], digest, what=f"the loss {loss.name}")
             await _await_passes(ctx, cell_id)
             entry["readiness_after_loss"] = await _await_originals(ctx, cell_id, len(hit))

@@ -11,7 +11,10 @@
 #     content; later changes are reported, not judged. The verdict is pass,
 #     fail or inconclusive. The cell is never stopped, mounted by a new pod or
 #     written. The cell must run on this node.
-#   cloud_restore.sh restore CELL_ID SNAPSHOT
+#   cloud_restore.sh restore CELL_ID SNAPSHOT CASES
+#     CASES is the record of the items that were removed for good, as
+#     docs/runbooks/cloud-item-removal.md says ("Before an older copy opens").
+#     A snapshot that is older than a removal is refused before any downtime.
 #     Replace the cell's backed-up paths (/data/vault and /data/host) with
 #     SNAPSHOT. The prior contents stay in /data/.restore-prior-<run ID>. The
 #     cell is down from the stop to the start.
@@ -35,8 +38,10 @@ HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 MANIFESTS="$HERE/cloud_restore_manifests.py"
 DIGEST="$HERE/cloud_vault_digest.py"
 VOLUME="$HERE/cloud_restore_volume.sh"
+CASES="$HERE/cloud_removal_cases.py"
 RELEASE_FILES=(infra/scripts/cloud_restore.sh infra/scripts/cloud_restore_manifests.py
-  infra/scripts/cloud_vault_digest.py infra/scripts/cloud_restore_volume.sh infra/scripts/cloud_break_glass.sh)
+  infra/scripts/cloud_vault_digest.py infra/scripts/cloud_restore_volume.sh infra/scripts/cloud_break_glass.sh
+  infra/scripts/cloud_removal_cases.py)
 # The import runbook's sizing margin: room for the cell's own writes after the start.
 MARGIN_BYTES=$((2 * 1024 * 1024 * 1024))
 HELPER=cell-restore-helper
@@ -86,13 +91,15 @@ check_arguments() {
   shift
   case "$mode" in
     drill) [ "$#" -eq 3 ] || die 'drill takes CELL_ID SNAPSHOT REFERENCE' ;;
-    restore) [ "$#" -eq 2 ] || die 'restore takes CELL_ID SNAPSHOT' ;;
+    restore) [ "$#" -eq 3 ] || die 'restore takes CELL_ID SNAPSHOT CASES' ;;
     *) die "unknown mode $mode" ;;
   esac
   [[ "$1" =~ ^[a-z2-7]{16}$ ]] || die 'CELL_ID is not a cell ID'
   [[ "$2" =~ ^[0-9a-f]{64}$ ]] || die 'SNAPSHOT is not a restic snapshot ID'
   if [ "$mode" = drill ]; then
     [[ "$3" = live || "$3" =~ ^prior:[0-9a-f]{8}$ ]] || die 'REFERENCE must be live or prior:<8 hex>'
+  else
+    [ -s "$3" ] || die 'CASES is not a readable file'
   fi
 }
 
@@ -114,6 +121,10 @@ launch() {
     infra/key-custodian/src/keycustodian "$work/")
   (cd -- "$work" && sha256sum "${RELEASE_FILES[@]}" infra/cellctl/src/cellctl/*.py \
     infra/key-custodian/src/keycustodian/*.py) > "$work/release.sha256"
+  if [ "$mode" = restore ]; then
+    install -m 600 -- "$3" "$work/cases.json"
+    set -- "$1" "$2" "$work/cases.json"
+  fi
   local limits=(--property=RuntimeMaxSec=3000 --property=TimeoutStopSec=1200)
   # A restore's worst case: about 40 minutes of scratch work, then 70 of
   # downtime. Stopping it runs the recovery, which may start the cell again.
@@ -338,6 +349,13 @@ read_snapshot_cutoff() {
   echo "snapshot time $(date -u -d "@$((CUTOFF_NS / 1000000000))" +%FT%TZ)"
 }
 
+# check_removals CASES: a copy from before a removal would bring the item back, so it ends here. The copy is in
+# the scratch namespace alone, which the exit removes.
+check_removals() {
+  py "$CASES" check --cell "$CELL_ID" --copy-time "$(date -u -d "@$((CUTOFF_NS / 1000000000))" +%FT%TZ)" \
+    --exported "$1" --exported-not-brought-back || die 'the record of the removals does not allow this snapshot'
+}
+
 # Judges each restored root against the reference capture, then sets VERDICT to the worst root's.
 judge_roots() {
   local path name code root_verdict patterns pattern
@@ -387,7 +405,7 @@ scratch_restore() {
   admin -n "$SCRATCH" wait --for=jsonpath='{.status.phase}'=Bound pvc/cell-data --timeout=300s >/dev/null
   SCRATCH_PV=$(admin -n "$SCRATCH" get pvc cell-data -o jsonpath='{.spec.volumeName}')
   wait_job "$SCRATCH" "$job"
-  [ "$MODE" != drill ] || read_snapshot_cutoff "$job"
+  read_snapshot_cutoff "$job"
   echo "restore completed in $(($(date -u +%s) - started)) s (job deadline 900 s)"
 
   echo "== hash the restored backup roots"
@@ -524,6 +542,7 @@ run_restore() {
   # 1. Restore and hash the snapshot beside the cell, so a snapshot that cannot
   # be restored is refused before any downtime.
   scratch_restore
+  check_removals "$1"
   [ -s "$HASH_DIR/snapshot-vault.hashes" ] || die 'the snapshot holds an empty vault; stop'
   cleanup_scratch || die 'the scratch namespace could not be removed; stop before any downtime'
 
@@ -640,6 +659,7 @@ on_exit() {
   rm -rf -- "$BG_DIR" "$BG_DIR.new"
   if [ "$rc" -eq 0 ] && [ "$VERDICT" != pass ]; then rc=1; fi
   if [ "$rc" -eq 0 ]; then rm -rf -- "$HASH_DIR"; fi
+  rm -f -- "$STATE/$RUN_ID/cases.json"
   echo "run=$RUN_ID mode=$MODE phase=$PHASE verdict=$VERDICT scratch_cleanup=$SCRATCH_CLEAN rc=$rc"
   exit "$rc"
 }
@@ -676,7 +696,7 @@ run() {
     run_drill "$3"
   else
     FIELD_MANAGER=cloud-operator-restore
-    run_restore
+    run_restore "$3"
   fi
 }
 
@@ -686,6 +706,6 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     drill | restore) launch "$@" ;;
     follow) follow "${2:-}" ;;
     run) shift && run "$@" ;;
-    *) die 'usage: cloud_restore.sh drill CELL_ID SNAPSHOT REFERENCE | restore CELL_ID SNAPSHOT | follow RUN_ID' ;;
+    *) die 'usage: cloud_restore.sh drill CELL_ID SNAPSHOT REFERENCE | restore CELL_ID SNAPSHOT CASES | follow RUN_ID' ;;
   esac
 fi

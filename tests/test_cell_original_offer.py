@@ -66,10 +66,12 @@ def _snapshot(vault: Path) -> str:
     return summaries[-1]["snapshot_id"]
 
 
-def _offer(vault: Path, snapshot: str, *, path: str = ORIGINAL, kind: str = "file", sha256: str = DIGEST) -> int:
+def _offer(vault: Path, snapshot: str, *, path: str = ORIGINAL, kind: str = "file", sha256: str = DIGEST,
+           not_before: str = "1970-01-01T00:00:00+00:00") -> int:
     request = vault.parent / "request"
     request.mkdir(exist_ok=True)
-    for name, value in {"snapshot": snapshot, "path": path, "kind": kind, "sha256": sha256}.items():
+    for name, value in {"snapshot": snapshot, "path": path, "kind": kind, "sha256": sha256,
+                        "not_before": not_before}.items():
         (request / name).write_text(value, encoding="utf-8")
     return main(["cell-original-offer", "--request-dir", str(request), "--vault", str(vault)])
 
@@ -119,6 +121,20 @@ def test_an_offer_whose_copy_is_in_place_is_ready_even_when_the_folder_sync_fail
 
     assert capsys.readouterr().out.strip() == cell_original_offer.READY_LINE
     assert original_fixity.kept_path(archive, DIGEST).read_bytes() == PAYLOAD
+
+
+@pytest.mark.parametrize(("not_before", "code"), [
+    ("2999-01-01T00:00:00+00:00", cell_original_offer.OLDER_THAN_REMOVAL),
+    ("2999-01-01T00:00:00", cell_original_offer.INVALID_REQUEST), ("", cell_original_offer.INVALID_REQUEST),
+])
+def test_a_snapshot_from_before_a_removal_offers_nothing(archive, capsys, not_before, code):
+    """The failure: one original out of an old backup brings back a file that its owner had removed for good."""
+    _write(archive, ORIGINAL, PAYLOAD)
+
+    assert _offer(archive, _snapshot(archive), not_before=not_before) == 1
+
+    assert capsys.readouterr().out.strip() == f"offer refused: {code}"
+    assert not original_fixity.kept_path(archive, DIGEST).exists()
 
 
 def test_a_member_blob_is_kept_uncompressed(archive):

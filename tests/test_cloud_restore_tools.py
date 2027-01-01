@@ -332,7 +332,7 @@ def test_restore_preview_requires_a_readable_snapshot_and_current_binding(monkey
     def read_snapshot(args, **_):
         assert problem in (None, "snapshot missing")
         assert args == ["restic", "--no-lock", "--no-cache", "cat", "snapshot", "a" * 64]
-        return subprocess.CompletedProcess(args, int(problem == "snapshot missing"))
+        return subprocess.CompletedProcess(args, int(problem == "snapshot missing"), stdout='{"time": "2026-11-27T02:05:00Z"}')
 
     monkeypatch.setattr(manifests.subprocess, "run", read_snapshot)
     result = manifests.main([
@@ -350,7 +350,7 @@ def test_restore_preview_requires_a_readable_snapshot_and_current_binding(monkey
         assert json.loads(output.out) == {
             "action": "preview", "cell_id": CELL_ID,
             "source": {"endpoint": "https://backup.example.test", "bucket": "backups",
-                       "generation": 3, "snapshot_id": "a" * 64},
+                       "generation": 3, "snapshot_id": "a" * 64, "taken_at": "2026-11-27T02:05:00Z"},
             "destination": {"namespace_uid": namespace_uid, "claim_uid": claim_uid, "volume_uid": volume_uid,
                             "csi_driver": "storage.example.test", "csi_volume_handle": "volume-1"},
         }
@@ -640,12 +640,13 @@ def test_the_offer_protocol_names_match_the_command_that_reads_them() -> None:
     ({"OFFER_SNAPSHOT": "latest"}, "OFFER_SNAPSHOT"),
     ({"OFFER_SHA256": "ABC"}, "OFFER_SHA256"),
     ({"OFFER_PATH": ""}, "OFFER_PATH"),
+    ({"OFFER_NOT_BEFORE": ""}, "OFFER_NOT_BEFORE"),
 ])
 def test_an_offer_request_that_the_cell_could_not_serve_is_refused_before_anything_is_applied(
         monkeypatch, change, message) -> None:
     manifests = _manifests()
     for name, value in {"OFFER_SNAPSHOT": SNAPSHOT, "OFFER_PATH": "a/b", "OFFER_KIND": "file",
-                        "OFFER_SHA256": "f" * 64, **change}.items():
+                        "OFFER_SHA256": "f" * 64, "OFFER_NOT_BEFORE": "1970-01-01T00:00:00+00:00", **change}.items():
         monkeypatch.setenv(name, value)
 
     with pytest.raises(ValueError, match=message):
@@ -1116,6 +1117,21 @@ def test_the_drill_reads_the_cutoff_from_the_restore_log_and_fails_without_one(
         assert result.returncode == 1
         assert not result.stdout
         assert "no snapshot time" in result.stderr
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="the restore script is bash")
+@pytest.mark.parametrize(("removed_at", "allowed"), [("2026-11-27T02:05:00Z", True), ("2026-11-27T02:05:01Z", False)])
+def test_a_restore_of_a_snapshot_from_before_a_removal_stops(tmp_path: Path, removed_at: str, allowed: bool) -> None:
+    """The failure: an in-place restore brings back an item that its owner had removed for good."""
+    cases = tmp_path / "cases.json"
+    cases.write_text(json.dumps({"number": 1, "rows": 1, "cases": [
+        {"case_id": "a-case", "cell_id": CELL_ID, "state": "closed", "clean_snapshot_at": removed_at}]}), encoding="utf-8")
+
+    result = _restore_shell(
+        tmp_path, f'CELL_ID={CELL_ID} CUTOFF_NS={SNAPSHOT_NS}\ncheck_removals "$2/cases.json"\necho went on')
+
+    assert ("went on" in result.stdout) is allowed, result.stderr
+    assert (result.returncode == 0) is allowed
 
 
 # A wait that outlasts the opening lets the reaper delete every pod of a namespace that the opening

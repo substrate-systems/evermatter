@@ -79,6 +79,19 @@ def test_a_source_that_was_brought_back_does_not_say_that_there_is_no_case(tmp_p
     assert not opens(tmp_path, monkeypatch, exported=source(3), table=source(2, case()), flags=("--exported-not-brought-back",))
 
 
+def test_an_offer_hears_the_time_of_the_newest_removal(tmp_path, monkeypatch, capsys):
+    def first_time(*rows: dict) -> str:
+        monkeypatch.setattr(cases, "sql", lambda *_: source(1, *rows))
+        status = cases.main(["floor", "--cell", CELL, "--table-not-brought-back"])
+        said = capsys.readouterr().out.strip()
+        assert bool(said) is (status == 0)
+        return said
+
+    assert first_time(case(clean=EARLY), case(clean=LATE), case(clean=CLEAN), case("undone", clean=None)) == LATE
+    assert first_time(case(cell=OTHER)) == cases.NO_REMOVAL
+    assert first_time(case(clean=EARLY), case("accepted", clean=None)) == ""
+
+
 def version(key: str, at: str, *, latest: bool = False) -> dict:
     return {"Key": key, "LastModified": at, "IsLatest": latest}
 

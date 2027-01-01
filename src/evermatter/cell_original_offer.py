@@ -14,8 +14,10 @@ from __future__ import annotations
 import argparse
 import gzip
 import hashlib
+import json
 import os
 import posixpath
+import re
 import secrets
 import subprocess
 import sys
@@ -24,6 +26,7 @@ import time
 import zlib
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO
 
@@ -33,7 +36,7 @@ from .originals import is_sha256
 REQUEST_DIR = Path("/run/exomem/original-offer")
 # The Secret's keys, which are also the file names under REQUEST_DIR. The Job renderer in cellctl holds the same names.
 # nosemgrep: ep-word-set -- These are the Job protocol's closed field names; a test pins them equal to cellctl's.
-REQUEST_FIELDS = ("snapshot", "path", "kind", "sha256")
+REQUEST_FIELDS = ("snapshot", "path", "kind", "sha256", "not_before")
 VAULT = Path("/data/vault")
 TERMINATION_LOG = Path("/dev/termination-log")
 READY_LINE = "offer ready"
@@ -49,6 +52,7 @@ PART_SUFFIX = ".part"  # fixity's `clear_staging` removes these at the server's 
 INVALID_REQUEST = "invalid_request"
 UNSUPPORTED_KIND = "unsupported_kind"
 SNAPSHOT_UNREADABLE = "snapshot_unreadable"
+OLDER_THAN_REMOVAL = "older_than_removal"  # the account removed an item for good after this snapshot
 STATE_UNAVAILABLE = "state_unavailable"
 NO_MATCH = "no_matching_copy"
 NOT_ENOUGH_SPACE = "not_enough_space"
@@ -80,6 +84,7 @@ def _read_request(request_dir: Path) -> dict[str, str]:
         raise _Refused(INVALID_REQUEST) from error
     if not is_sha256(request["sha256"]) or not is_sha256(request["snapshot"]):
         raise _Refused(INVALID_REQUEST)
+    _moment(request["not_before"], INVALID_REQUEST)
     if request["kind"] not in OFFERED_KINDS:
         raise _Refused(UNSUPPORTED_KIND)
     return request
@@ -94,12 +99,26 @@ def _in_snapshot(vault: Path, relative: str) -> str:
     return location
 
 
-def _restic_ok(*args: str, seconds: float) -> bool:
+def _moment(text: str, code: str) -> datetime:
+    """A time with its zone. restic writes nanoseconds, which Python does not read."""
     try:
-        return subprocess.run(["restic", *args], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, timeout=seconds, check=False).returncode == 0
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return False
+        moment = datetime.fromisoformat(re.sub(r"(\.\d{6})\d+", r"\1", text))
+    except ValueError as error:
+        raise _Refused(code) from error
+    if moment.tzinfo is None:
+        raise _Refused(code)
+    return moment
+
+
+def _taken_at(snapshot: str) -> datetime:
+    """The time that the snapshot itself records."""
+    try:
+        read = subprocess.run(["restic", "cat", "snapshot", snapshot], stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, timeout=SNAPSHOT_CHECK_SECONDS, check=True)
+        recorded = json.loads(read.stdout)["time"]
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        raise _Refused(SNAPSHOT_UNREADABLE) from error
+    return _moment(recorded, SNAPSHOT_UNREADABLE)
 
 
 @contextmanager
@@ -155,8 +174,8 @@ def offer(request: dict[str, str], vault: Path, *, seconds: float = OFFER_SECOND
         *((original_pool.object_path(vault, expected, layout=selected).as_posix(), False) for selected in kbdir.Layout),
         (_in_snapshot(vault, request["path"]), request["kind"] == original_fixity.BLOB),
     )
-    if not _restic_ok("cat", "snapshot", snapshot, seconds=SNAPSHOT_CHECK_SECONDS):
-        raise _Refused(SNAPSHOT_UNREADABLE)
+    if _taken_at(snapshot) < _moment(request["not_before"], INVALID_REQUEST):
+        raise _Refused(OLDER_THAN_REMOVAL)
     try:
         kept = original_fixity.kept_path(vault, expected)
         usage = os.statvfs(kept.parent)

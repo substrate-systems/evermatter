@@ -383,13 +383,14 @@ def _cell_data_claim(kubeconfig: str, namespace: str) -> dict:
     return _get(kubeconfig, "pvc", "cell-data", namespace)
 
 
-def _verify_restore_snapshot(repository: str, snapshot: str) -> None:
+def _verify_restore_snapshot(repository: str, snapshot: str) -> str:
+    """The time that the snapshot itself records, or a refusal when it cannot be read."""
     if os.environ.get("RESTIC_REPOSITORY") != repository or os.environ.get("RESTIC_REPOSITORY_FILE"):
         raise ValueError("set RESTIC_REPOSITORY to the selected cell's repository under existing backup custody")
     try:
         result = subprocess.run(
             ["restic", "--no-lock", "--no-cache", "cat", "snapshot", snapshot],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
             timeout=SNAPSHOT_CHECK_SECONDS, check=False,
         )
     except FileNotFoundError:
@@ -398,6 +399,7 @@ def _verify_restore_snapshot(repository: str, snapshot: str) -> None:
         raise RuntimeError("repository check timed out, retry with working access to the selected repository") from None
     if result.returncode:
         raise ValueError("cannot read the full snapshot ID from the selected repository, check the ID and credentials")
+    return json.loads(result.stdout)["time"]
 
 
 def restore_preview(
@@ -444,13 +446,13 @@ def restore_preview(
     repository = _restic_repo(
         cell_id, bucket, endpoint, generation=repository_generation if isinstance(repository_generation, int) else None,
     )
-    _verify_restore_snapshot(repository, snapshot)
+    taken_at = _verify_restore_snapshot(repository, snapshot)
     return {
         "action": "preview",
         "cell_id": cell_id,
         "source": {
             "endpoint": endpoint, "bucket": bucket, "generation": repository_generation,
-            "snapshot_id": snapshot,
+            "snapshot_id": snapshot, "taken_at": taken_at,
         },
         "destination": {
             "namespace_uid": str(uuid.UUID(namespace_metadata["uid"])),
@@ -536,6 +538,8 @@ def offer_request_variables() -> dict[str, str]:
         raise ValueError("OFFER_SHA256 must be a lowercase SHA-256")
     if not request["path"]:
         raise ValueError("OFFER_PATH must be the original's vault-relative path")
+    if not re.fullmatch(r"\d{4}-\d\d-\d\dT[0-9:.]+(?:Z|[+-]\d\d:\d\d)", request["not_before"]):
+        raise ValueError("OFFER_NOT_BEFORE must be the time that cloud_removal_cases.py floor prints")
     return request
 
 
