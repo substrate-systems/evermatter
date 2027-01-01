@@ -14520,7 +14520,8 @@ def op_review_memory(
             vocabulary takes open or all.
         ref: `evermatter://review/<id>` for item mode (upkeep refs revalidate one
             item) or `evermatter://write-advisory-result/<id>` for
-            write-advisory-result, or `evermatter://queued-write/<id>` for queued-write; for a vocabulary relation question, a current
+            write-advisory-result, or `evermatter://queued-write/<id>` for queued-write, which also reads
+            `evermatter://save-check/<id>`, a save that its check found wrong; for a vocabulary relation question, a current
             relation-queue candidate ref alongside its source path.
         family: Vocabulary family for a meaning question; an edge needs
             `relation-type/v1` and the candidate `ref`. Creates only a review
