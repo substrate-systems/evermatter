@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
+from itertools import islice
 from pathlib import Path, PurePosixPath
 
 from . import access, original_pool, originals, trash_metadata
@@ -61,8 +62,9 @@ def _filed(member: Member) -> originals.BinaryBinding | None:
         return None
     try:
         fields, _body, _marker = parse_frontmatter(member.source.read_text(encoding="utf-8"), custody=True)
-        # The page of an original that its owner deleted keeps the name, and the file must not come back.
-        if "original_retirement_meta" in fields:
+        # The page of an original that its owner deleted keeps the name, and the file must not come back. A delete takes
+        # the stored-copy reference off the page, so a page that holds one files a live original.
+        if "original_retirement_meta" in fields and "stored_object" not in fields:
             return None
         return originals.companion_binding(fields, sidecar_path=member.path)
     except (ValueError, RecursionError):  # A page that cannot be read names no file, so the stored object stays.
@@ -109,9 +111,9 @@ def named(members: Iterable[Member], *, others: Iterable[str], allowed: Callable
     An object that is absent from the result keeps its storage path. It keeps that path beside its names when any
     member that holds its checksum is not a page that got its name: a page in Trash, a page moved without its
     original, a page that cannot be read, or a name that does not fit. A live page that files another original is
-    no such member. `others` are the archive's paths that are not
-    staged. `cost` gives the bytes that a member of a path and size takes in the archive. Names stay inside the spare
-    files and bytes; an object whose names would pass them keeps its storage path.
+    no such member. `others` are the archive's paths that are not staged. `cost` gives the bytes that a member of a
+    path and size takes in the archive. Names stay inside the spare files and bytes. First each object gets what one
+    more copy allows, for which the plan keeps room, and then further names as long as they fit.
     """
     listed = list(members)
     # Only whole objects: bytes that differ from their checksum are not the file that the page names.
@@ -136,16 +138,34 @@ def named(members: Iterable[Member], *, others: Iterable[str], allowed: Callable
                 continue
             taken.add(binary.path)
             filings[digest].names[binary.path] = None
+    given = dict.fromkeys(pooled, 0)
+
+    def grow(digest: str, count: int) -> bool:
+        """Give the object its first `count` names, if they fit. Until it has them all, its storage path stays too."""
+        nonlocal spare_files, spare_bytes
+        filed, stored, had = filings[digest], pooled[digest], given[digest]
+        leaves = count == len(filed.names) and not filed.unnamed
+        files = count - had - leaves
+        size = (sum(cost(name, stored.size) for name in islice(filed.names, had, count))
+                - (cost(stored.path, stored.size) if leaves else 0))
+        if files > spare_files or size > max(spare_bytes, 0):
+            return False
+        spare_files, spare_bytes, given[digest] = spare_files - files, spare_bytes - size, count
+        return True
+
+    # Fewest copies first: a logo in every mail must not take the room that another original needs for its names.
+    order = sorted((digest for digest in pooled if filings[digest].names),
+                   key=lambda digest: (len(filings[digest].names) + filings[digest].unnamed, digest))
+    for digest in order:
+        names = len(filings[digest].names)
+        grow(digest, names if names + filings[digest].unnamed <= 2 else 1)
+    for digest in order:
+        while given[digest] < len(filings[digest].names) and grow(digest, given[digest] + 1):
+            pass
     result: dict[str, tuple[str, ...]] = {}
-    # Fewest copies first: a logo in every mail must not take the room that the plan keeps for a second large recording.
-    for digest, filed in sorted(filings.items(), key=lambda item: (len(item[1].names) + item[1].unnamed, item[0])):
-        stored = pooled[digest]
-        paths = (*filed.names, *((stored.path,) if filed.unnamed else ()))
-        extra = len(paths) - 1
-        growth = sum(cost(path, stored.size) for path in paths) - cost(stored.path, stored.size)
-        if not filed.names or extra > spare_files or growth > max(spare_bytes, 0):
-            continue
-        spare_files -= extra
-        spare_bytes -= growth
-        result[stored.path] = paths
+    for digest in order:
+        filed, stored, count = filings[digest], pooled[digest].path, given[digest]
+        if count:
+            keeps = filed.unnamed or count < len(filed.names)
+            result[stored] = (*islice(filed.names, count), *((stored,) if keeps else ()))
     return result

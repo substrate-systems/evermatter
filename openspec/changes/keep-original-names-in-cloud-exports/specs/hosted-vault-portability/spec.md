@@ -27,7 +27,7 @@ A Cloud export SHALL write each original that shared storage holds at the path t
 
 ### Requirement: An export keeps every shared object that something else refers to
 
-A Cloud export SHALL also keep an object at its storage path when any file in the archive holds its checksum, unless that file is a live page that got its name or that files another original. It SHALL keep an object at its storage path alone when its bytes do not match its checksum, when no page names it, or when its extra names would pass a limit of the archive. Names SHALL NOT make an export fail.
+A Cloud export SHALL also keep an object at its storage path when any file in the archive holds its checksum, unless that file is a live page that got its name or that files another original. It SHALL keep an object at its storage path alone when its bytes do not match its checksum, when no page names it, or when no name fits the limits of the archive. When not every name fits, it SHALL write the names that fit and keep the object at its storage path. Names SHALL NOT make an export fail.
 
 #### Scenario: One of two copies is in Trash
 
@@ -39,6 +39,16 @@ A Cloud export SHALL also keep an object at its storage path when any file in th
 
 - **WHEN** a live page files an original, and the page of a deleted original still names the same bytes
 - **THEN** the archive contains no file at the path of the deleted original
+
+#### Scenario: Three pages file one large recording
+
+- **WHEN** three live pages file one large recording, and the planned size holds only one more copy
+- **THEN** the archive contains the recording under at least one of its names and at its storage path
+
+#### Scenario: Second copies would pass the default limit of the restore
+
+- **WHEN** an archive fits the default limit of the restore without second copies, and would pass it with them
+- **THEN** the archive leaves with the copies that fit, and the restore in the guide accepts it
 
 #### Scenario: A name cannot be placed
 

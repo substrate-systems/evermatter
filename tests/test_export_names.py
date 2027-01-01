@@ -245,7 +245,7 @@ def _filing_page(logical: str, data: bytes) -> bytes:
             f"binary_size: {len(data)}\n---\n").encode()
 
 
-@pytest.mark.parametrize("filings", [2, 40])
+@pytest.mark.parametrize("filings", [2, 3, 40])
 def test_an_archive_with_names_stays_inside_its_planned_size(tmp_path, filings) -> None:
     """A logo that arrives with every mail is filed by many pages, and the upload refuses an archive over its plan."""
     logo = b"L" * 4000
@@ -258,7 +258,49 @@ def test_an_archive_with_names_stays_inside_its_planned_size(tmp_path, filings) 
         tmp_path, pages | {stored: logo} | {f"{name}.md": _filing_page(name, logo) for name in names})
 
     assert size <= planned
-    assert archived & {stored, *names} == (set(names) if filings == 2 else {stored})
+    kept = archived & {stored, *names}
+    # A name that the archive has no room for leaves its bytes at the storage path, and another name always fits.
+    assert kept == set(names) or (filings > 2 and stored in kept and len(kept) > 1)
+
+
+def test_a_large_original_that_three_pages_file_gets_a_name(tmp_path) -> None:
+    """The plan has room for one more copy: a name, and the stored bytes for the pages whose name does not fit."""
+    names = [f"Knowledge Base/Evidence/{number}/tide.bin" for number in range(3)]
+    recording = b"R" * 100_000
+    digest = hashlib.sha256(recording).hexdigest()
+    stored = f"Knowledge Base/_Originals/sha256/{digest[:2]}/{digest}.blob"
+
+    archived, size, planned = _staged_export(
+        tmp_path, {stored: recording} | {f"{name}.md": _filing_page(name, recording) for name in names})
+
+    assert size <= planned
+    assert stored in archived
+    assert len(archived & set(names)) == 1
+
+
+def test_names_never_take_an_archive_over_the_limit_of_the_documented_restore(tmp_path, monkeypatch) -> None:
+    """The restore in the guide takes the default limits, so names must leave an archive inside them that fits without."""
+    names = ["Knowledge Base/Evidence/a.bin", "Knowledge Base/Evidence/b.bin"]
+    recording = b"R" * 100_000
+    digest = hashlib.sha256(recording).hexdigest()
+    stored = f"Knowledge Base/_Originals/sha256/{digest[:2]}/{digest}.blob"
+    pages = {stored: recording} | {f"{name}.md": _filing_page(name, recording) for name in names}
+    (tmp_path / "roomy").mkdir()
+    archived, _size, _planned = _staged_export(tmp_path / "roomy", pages)
+    assert archived & {stored, *names} == set(names)
+    with zipfile.ZipFile(tmp_path / "roomy" / "export.zip") as archive:
+        total = sum(info.file_size for info in archive.infolist() if info.filename != vault_portability.MANIFEST_NAME)
+
+    class Default(vault_portability.PortabilityLimits):
+        def __init__(self, **given) -> None:
+            super().__init__(**{"max_total_bytes": total - 1} | given)
+
+    monkeypatch.setattr(vault_portability, "PortabilityLimits", Default)
+    (tmp_path / "tight").mkdir()
+    # `_staged_export` checks the archive with the default limits, as the documented restore does.
+    archived, _size, _planned = _staged_export(tmp_path / "tight", pages)
+
+    assert archived & {stored, *names} == {stored}
 
 
 def test_names_never_push_the_manifest_over_its_limit(tmp_path, monkeypatch) -> None:
@@ -318,6 +360,14 @@ def test_a_deleted_original_does_not_come_back_under_its_name(tmp_path) -> None:
         tmp_path, "Knowledge Base/Evidence/deleted.txt", extra="original_retirement_meta: a.json\n")]
 
     assert _named(members) == {STORED: (LIVE, STORED)}
+
+
+def test_a_page_with_an_old_mark_of_a_delete_that_holds_a_stored_copy_keeps_its_name(tmp_path) -> None:
+    """A delete takes the stored-copy reference off the page, so a page that holds one files a live original."""
+    members = [_member(tmp_path, STORED, RECORDING),
+               _page(tmp_path, LIVE, extra="original_retirement_meta: a.json\nstored_object: o/1\n")]
+
+    assert _named(members) == {STORED: (LIVE,)}
 
 
 def test_a_page_of_another_original_that_refers_to_this_one_costs_no_second_copy(tmp_path) -> None:

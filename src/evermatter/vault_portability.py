@@ -1435,13 +1435,19 @@ def _with_original_names(snapshots: list[_SourceSnapshot], limits: PortabilityLi
         except (PortabilityError, ValueError):  # No archive can hold this path.
             return False
 
+    planned = planned_archive_bytes((snapshot.path, snapshot.size) for snapshot in snapshots)
+    # The limit of a Cloud export is its planned size, which already spends the headers.
+    spare_bytes = limits.max_total_bytes - planned
+    # The documented restore takes the default limit. Names must not take an archive over it that fits without them.
+    restorable = PortabilityLimits().max_total_bytes - sum(snapshot.size for snapshot in snapshots)
+    if restorable >= 0:
+        spare_bytes = min(spare_bytes, restorable)
     names = export_names.named(
         [export_names.Member(snapshot.path, snapshot.source_path, snapshot.size, snapshot.sha256)
          for snapshot in snapshots if snapshot.write is None],
         others=[snapshot.path for snapshot in snapshots if snapshot.write is not None], allowed=allowed,
         spare_files=limits.max_files - len(snapshots),
-        # The limit of a Cloud export is its planned size, which already spends these headers.
-        spare_bytes=limits.max_total_bytes - planned_archive_bytes((snapshot.path, snapshot.size) for snapshot in snapshots),
+        spare_bytes=spare_bytes,
         cost=lambda path, size: planned_member_bytes(len(path.encode("utf-8")), size),
     )
     return [replace(snapshot, path=path, classification=classify_artifact(path).artifact_class.value)
