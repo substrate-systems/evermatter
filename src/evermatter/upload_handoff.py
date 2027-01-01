@@ -1098,7 +1098,7 @@ def render_sender(*, cloud: bool = False) -> str:
 
 def _bound_reply(
     lane: str, endpoint: str, filename: str, status: str, cap: int, ttl: int, *, credential: str, home: str | None,
-    local: bool,
+    local: bool = False,
 ) -> dict:
     """A bound upload's reply: the plain outcome first, the upload values in `send`, the rest in diagnostics.
 

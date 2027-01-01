@@ -56,6 +56,6 @@ def test_a_server_beside_the_one_that_runs_the_store_issues_no_upload(stored, tm
 
     assert not own["is_error"] and own["send"]["ticket"], own["text"]
     assert "ticket" not in beside["text"] and "send" not in beside, beside["text"]
-    assert "code" in beside["text"] or beside["is_error"], beside["text"]
+    assert "WRITER_LEASE_REQUIRED" in beside["text"] and "Nothing was saved" in beside["text"], beside["text"]
     tickets = list(private_state.store(stored, upload_handoff.STORE_DIRNAME).glob("*.json"))
     assert len(tickets) == 1, "only the serving process issued one"

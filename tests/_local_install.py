@@ -66,8 +66,10 @@ def http_client(base: str, key: str) -> Client:
 
 def stdio_client(env: dict[str, str]) -> Client:
     """One stdio connection, which is one server process."""
+    # A file, because a test that captures the output leaves no standard error that a process can take.
+    log = Path(env["EVERMATTER_CONFIG_PATH"]).with_name(f"stdio-{time.monotonic_ns()}.log")
     return Client(StdioTransport(command=sys.executable, args=["-m", "evermatter", "--transport", "stdio"], env=env,
-                                 keep_alive=False))
+                                 keep_alive=False, log_file=log))
 
 
 async def call(client: Client, tool: str, arguments: dict) -> dict:
