@@ -2410,6 +2410,9 @@ def _activation_packet(
                 except Exception:  # noqa: BLE001 - optional skills must leave the map, stance and turn context available
                     log.warning("skills unavailable", exc_info=True)
                     packet["skills"] = skills_context._empty("unavailable")  # noqa: SLF001
+        if working_set_runtime.turn_partly_read(turn, focus):
+            # The slice says what its own reading left out; the task context reads the message too, also without a slice.
+            packet["generation"]["turn_read"] = "partial"
         packet["abstained"] = False
         packet.pop("abstention", None)
         return packet

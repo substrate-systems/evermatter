@@ -400,7 +400,7 @@ def test_a_compile_that_abstains_inside_serve_is_an_unavailable_slice(vault: Pat
 def test_a_slice_that_a_warming_band_left_empty_says_so(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The compile's evidence states ride on the slice, so an empty slice from a warming encoder is not a silent `empty`."""
     _structured(vault)
-    monkeypatch.setattr(working_set, "signature_evidence", lambda index, turn: ({}, "warming", None))
+    monkeypatch.setattr(working_set, "signature_evidence", lambda *_: ({}, "warming", None))
     block = _activate(vault, turn=IRRELEVANT_TURN)["turn_slice"]
     assert block["state"] == "empty"
     assert block["semantic_evidence"] == "warming" and block["lexical_evidence"] == "available"

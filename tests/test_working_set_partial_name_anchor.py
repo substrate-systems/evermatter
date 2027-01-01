@@ -471,7 +471,7 @@ def test_prior_entity_fragment_does_not_hide_its_band_dependency(
     _entity(carry_vault, entity, "Copper Hedge", "The original supplier")
     _reindex(carry_vault)
     monkeypatch.setattr(working_set, "signature_evidence",
-        lambda _index, _turn: ({entity: True}, "ready", None))
+        lambda *_: ({entity: True}, "ready", None))
 
     packet = commands.op_activate_context(carry_vault,
         turn="What did we decide about the quillon vantry window for the hedge?",

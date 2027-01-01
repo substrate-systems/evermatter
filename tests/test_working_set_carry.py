@@ -2770,7 +2770,7 @@ def _band_on_the_sled(monkeypatch: pytest.MonkeyPatch) -> None:
     """Semantic evidence as a real encoder would give it: the sled anchor
     clears the band, so a rare word of its name plus the band resolves it."""
     monkeypatch.setattr(
-        working_set, "signature_evidence", lambda _index, _turn: ({SLED_ANCHOR: True}, "ready", None)
+        working_set, "signature_evidence", lambda *_: ({SLED_ANCHOR: True}, "ready", None)
     )
 
 

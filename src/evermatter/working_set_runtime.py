@@ -228,14 +228,14 @@ def remembered_turn_vector(turn: str) -> Any:
 
 
 def remember_turn_readings(turn: str, pieces: Sequence[str], vectors: Sequence[Any]) -> None:
-    """Record the vectors of the read `pieces` of a long message, the most telling first. The first record stands."""
+    """Record the vectors of the read `pieces` of a long message, the most telling first. The fullest record stands."""
     box = _TURN_VECTOR.get()
     if box is None or not vectors:
         return
     for piece, vector in zip(pieces, vectors, strict=False):
         box.setdefault(piece, vector)
     box.setdefault(turn, vectors[0])
-    box.setdefault((turn,), tuple(vectors))
+    box[(turn,)] = max(box.get((turn,), ()), tuple(vectors), key=len)
 
 
 def remembered_turn_readings(turn: str, focus: str = "") -> tuple[Any, ...]:
@@ -252,6 +252,13 @@ def remembered_turn_readings(turn: str, focus: str = "") -> tuple[Any, ...]:
     vector, own = box.get(turn), box.get(focus)
     first, *others = box.get((turn,)) or (() if vector is None else (vector,)) or (None,)
     return tuple(reading for reading in (first, own, *others) if reading is not None)
+
+
+def turn_partly_read(turn: str, focus: str = "") -> bool:
+    """Did this activation read some of a long `turn` by meaning, and not all of it?"""
+    pieces = turn_pieces.of_message(turn, focus)
+    read = len((_TURN_VECTOR.get() or {}).get((turn,), ()))
+    return read > 0 and not (pieces.whole and read >= len(pieces.texts))
 
 
 #: The vaults whose lexical catalogue a pinned request asked to repair (`pin_lexical_checkpoint`).

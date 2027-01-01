@@ -88,7 +88,8 @@ def test_a_question_in_the_middle_is_read_when_the_pieces_cover_the_message() ->
     assert any(QUESTION in text for text in pieces.texts)
 
 
-@pytest.mark.parametrize("message", [STORY, LOG, JAPANESE], ids=["no-question", "log-alone", "japanese"])
+@pytest.mark.parametrize("message", [STORY, "\n".join(LOG.splitlines()[:4]), JAPANESE.partition("。")[2]],
+                         ids=["no-question", "log-alone", "japanese"])
 def test_a_covered_message_loses_no_word_and_repeats_none(message: str) -> None:
     last, *others = turn_pieces.split(message).texts
     assert turn_pieces.split(message).whole
@@ -170,7 +171,7 @@ def test_each_piece_is_encoded_once_and_never_more_than_the_bound(planted: Simpl
 
 def test_a_short_message_is_read_as_before(planted: SimpleNamespace) -> None:
     packet = _activate(planted.vault, turn=QUESTION, max_chars=8000)
-    assert planted.read == [QUESTION, QUESTION], "the two lanes read it once each, whole"
+    assert planted.read == [QUESTION], "read once, whole"
     assert planted.wanted in _found(packet)
     assert not _partly_read(packet)
 

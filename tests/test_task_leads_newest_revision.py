@@ -92,7 +92,7 @@ def _note(vault: Path, name: str, body: str, *, extra: str = "") -> str:
 
 def _dense_reading_prefers(monkeypatch: pytest.MonkeyPatch, favoured: list[str]) -> None:
     """A dense reading that ranks `favoured` first, as one does when a thread's working revisions share its words."""
-    def reading(_root, _text, allowed, limit, *, reading=None):
+    def reading(_root, _text, allowed, limit, *, reading=None, pieces=()):
         return [path for path in favoured if path in allowed][:limit], "ready"
 
     monkeypatch.setattr(working_set, "_resident_vector_paths", reading)
