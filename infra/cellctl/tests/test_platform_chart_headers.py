@@ -2230,6 +2230,16 @@ def test_the_upload_route_posts_to_the_gateway_without_buffering_and_traefik_wai
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_page_of_a_link_and_its_status_read_reach_the_gateway_by_get_alone() -> None:
+    routes = _find(_helm_template(*UPLOAD_ARGS), "IngressRoute", "exomem-cloud-gateway")["spec"]["routes"]
+    (page,) = [route for route in routes if "/upload/send" in route["match"]]
+    assert page["match"] == (
+        "Host(`mcp.example.test`) && (Path(`/upload/send`) || Path(`/upload/send/status`)) && Method(`GET`)")
+    assert page["middlewares"] == [{"name": "exomem-cloud-trusted-ingress"}]
+    assert page["services"] == [CLOUD_GATEWAY_SERVICE]
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 def test_the_download_route_reaches_the_gateway_for_selected_cells() -> None:
     routes = _find(_helm_template(*UPLOAD_ARGS), "IngressRoute", "exomem-cloud-gateway")["spec"]["routes"]
     (download,) = [route for route in routes if "/download" in route["match"]]
@@ -2261,7 +2271,7 @@ EVERY_ROUTE_ARGS = (
 
 def _cloud_route_matches(documents: list[dict[str, Any]]) -> list[str]:
     routes = _find(documents, "IngressRoute", "exomem-cloud-gateway")["spec"]["routes"]
-    assert len(routes) == 9, "the test must cover every route the chart can render"
+    assert len(routes) == 10, "the test must cover every route the chart can render"
     return [route["match"] for route in routes]
 
 

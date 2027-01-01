@@ -101,7 +101,8 @@ To undo it, set `"off"` with the quotes: a bare `off` is a boolean in YAML, and 
 read timeout at `3720s` for 140 minutes after that: a shorter one cuts a long send by an earlier link. `off` does not
 stop a link that was given. To stop every upload of a cell at once, take the cell out of `cloudGateway.uploadCellIds`.
 With `uploadAllCells` on, that list is ignored: turn it off and list the cells that stay, in the same upgrade. When no
-upload cell stays, set `uploadPagePass` to `"off"` in the same upgrade, or the chart refuses the empty list.
+upload cell stays, set `uploadPagePass` to `"off"` in the same upgrade, or the chart refuses the empty list. Take the
+cell out of `cloudGateway.uploadSessions.cellIds` too, in the same upgrade, or cellctl does not start.
 
 The read-timeout check runs only when `cloudIngress.enabled` is true. With any
 other ingress, set the same timeout there: the chart cannot check it.
