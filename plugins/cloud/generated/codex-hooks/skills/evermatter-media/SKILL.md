@@ -37,7 +37,7 @@ If `read_instructions` says this client's tool list is older than this release, 
 An audio read's `excerpt` holds a link that downloads the range it read as a lossless file, which the person can play. Pass the link to the person as it is; never fetch it, inline it or paste its bytes. It expires, so read again for a fresh one. When `excerpt` says the link is unavailable, give its `reason` and keep the measurement.
 
 ## When an original is restoring
-An original that was moved to storage answers `MEDIA_RESTORING` while it comes back. The reply gives an estimate when it has one. Retry the same read after that time; the restore keeps running between calls. Never download or upload the file again to get around it.
+An original that was moved to storage answers `MEDIA_RESTORING` while it comes back. The reply gives `estimated_seconds` and the `estimate_basis` it was judged from, or `unknown` before any restore has been timed. A restore that waits for a free slot also gives `waited_seconds`, and its estimate counts the bytes ahead of it; another waiting restore may take the slot first, so the time can grow. Retry the same read after that time; the restore keeps running between calls. Never download or upload the file again to get around it.
 
 ## Declaring the language
 When a recording's languages are unknown at ingest, ask the user once which languages it holds. Declare one on the first processing with `transcribe_recording(recording=..., run="first", languages=["<code>"])`. When the user names two or more languages that each speak for long stretches, such as a lecture with a talk in another language, declare them as `languages=["<code>", "<code>"]`: each long stretch is then read in its own language, and a short phrase keeps the language around it. A set is slower, and only the faster-whisper engine reads one; another engine refuses the call and says so. Leave `languages` out when the user cannot name them.
@@ -46,6 +46,13 @@ When each audio stream or channel of a recording holds one microphone, as in man
 
 ## Faulty transcripts
 Check the sidecar's `asr_language`, `asr_language_probability`, `asr_language_source`, `asr_language_mode` and `asr_speech_seconds` before trusting a transcript; under a declared set, `asr_languages` gives the seconds read in each language. A transcript in the wrong language, or one that repeats a line, is a processing fault, not content: fix it with `transcribe_recording(recording=..., run="again", languages=["<code>"])`, or with two codes when a long stretch in a second language came out in the first. The old extraction stays on a linked prior page.
+
+## Names a transcript misspells
+A read or search that returns a recording's transcript can carry `speech_terms`: the names and terms the vault lists for its recordings. When a word in the transcript sounds like one of them and the context supports it, write the listed spelling. Keep every other word as the transcript has it, and leave the stored transcript as it is. A field with `unchecked` means the list could not be read: say that names were not checked against it. `left_out` counts terms that did not fit. This plugin does not add a name to that list: when the person gives the spelling of a name their recordings get wrong, say that another connected app can add it.
+
+## Speakers and voices
+A diarised line names its speaker: a known voice by its profile's name, an unknown one as `[Speaker A]`. A line that runs across another speaker's interjection is usually split at the turn, and each part takes its own speaker; one whose parts would lose a word stays whole; the sidecar counts `asr_lines_split` and `asr_lines_left_whole`. For what one person said, search with a query and `options={"speakers": ["<name>"]}`: each hit's passage holds only that person's lines, each with its start and end, or `unknown` where the transcript has no times.
+
 ## Discussing a recording
 Keep four kinds of statement apart: what the presenter claims, what viewers say in comments, facts you checked against an independent Source, and your own interpretation. Attribute each claim to the Source it came from, follow the rule "Distinguish attributed accounts from established facts" in [semantic authoring](references/semantic-authoring.md), and give a checked claim its unit `verdict`. When the user asks or the capture disposition allows, record the discussion's conclusions with `save_episode`, so a later session can answer from them.
 
