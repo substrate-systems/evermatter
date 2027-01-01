@@ -75,8 +75,8 @@ def initialize_backend(root):
 
 @contextmanager
 def backend_writer(root):
-    """Bind the fixture's writer for governed calls, as the service binds its store writer."""
-    if not mode.store_mode_for_reads(root):
+    """Bind the fixture's writer for governed calls, as the service binds its store writer; one bound already serves."""
+    if not mode.store_mode_for_reads(root) or preview.bound_writer(root) is not None:
         yield
         return
     with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as handle:

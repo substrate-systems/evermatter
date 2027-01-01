@@ -446,8 +446,9 @@ def test_public_append_facades_validate_and_commit_reviewed_transition(
         assert validation["transition_hash"]
         assert "RELATION_DISPOSITION_MISSING" in {
             finding["code"]
-            for finding in validation["contract_result"]["blocking_findings"]
+            for finding in validation["contract_result"]["findings"]
         }
+        assert validation["contract_result"]["blocking_findings"] == []
     assert _tree_bytes(vault) == before
 
     committed = commands.op_manage_memory_file(
@@ -523,8 +524,8 @@ def test_a_fresh_creation_commits_reviewed_none_with_a_reason_in_one_call(vault:
     )
 
 
-def test_a_validated_draft_named_without_the_hash_is_refused_by_name(vault: Path) -> None:
-    """Naming a draft ties the call to its validate result, whose hash must then be sent."""
+def test_a_validated_draft_named_without_the_hash_saves_and_names_it(vault: Path) -> None:
+    """Naming a draft ties the decision to its validate result; without its hash only the decision is dropped."""
     activation_manifest.ensure_manifest(vault)
     note.note(
         vault,
@@ -543,18 +544,18 @@ def test_a_validated_draft_named_without_the_hash_is_refused_by_name(vault: Path
     }
     draft = note.note(vault, validate_only=True, **create_kwargs)
 
-    with pytest.raises(note.NoteError) as refused:
-        note.note(
-            vault,
-            draft_id=draft.draft_id,
-            draft_hash=draft.draft_hash,
-            draft_token=draft.draft_token,
-            relation_disposition="reviewed_none",
-            relation_review_reason="No honest relation exists in this fixture corpus.",
-            **create_kwargs,
-        )
+    saved = note.note(
+        vault,
+        draft_id=draft.draft_id,
+        draft_hash=draft.draft_hash,
+        draft_token=draft.draft_token,
+        relation_disposition="reviewed_none",
+        relation_review_reason="No honest relation exists in this fixture corpus.",
+        **create_kwargs,
+    )
 
-    assert refused.value.code == "INVALID_RELATION_REVIEW"
+    assert (vault / saved.path).is_file()
+    assert [text for text in saved.warnings if "which lacks relation_review_hash." in text]
 
 
 @pytest.mark.parametrize("facade", ("direct", "manage"))

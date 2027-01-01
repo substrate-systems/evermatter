@@ -1442,11 +1442,8 @@ def test_an_update_whose_source_the_page_already_cites_says_so_without_asking_fo
     _assert_already_linked(edit("edit_observation", **call, text="Read the log.", unlinked_reason="No note fits."))
     assert state() == held
 
-    # Changed text is a real write: the page still links to no other note, so it asks once and the retry saves.
-    asked = edit("edit_observation", **call, text="Read the tide log.")
-    assert "leads to a page that exists" in asked["error"]["message"], asked
-    assert state() == held
-    saved = edit("edit_observation", **call, text="Read the tide log.", unlinked_reason="No note fits.")
+    # Changed text is a real write, and the page saves without a link to another note.
+    saved = edit("edit_observation", **call, text="Read the tide log.")
     assert "error" not in saved and saved["user_summary"].startswith("Updated"), saved
     assert state() != held
 

@@ -448,7 +448,7 @@
     },
     "create_note": {
       "title": "Create note",
-      "description": "Save a conclusion as a note, or a method to follow as type skill. Never a payment card, password, key, login code or government identity number. Tracked items go to add_record and originals to save_source. Link a related page, or say in unlinked_reason why none fits. With two memories connected and none chosen, ask which.",
+      "description": "Save a conclusion as a note, or a method to follow as type skill. Never a payment card, password, key, login code or government identity number. Tracked items go to add_record and originals to save_source. Link a related page when one fits. With two memories connected and none chosen, ask which.",
       "inputSchema": {
         "properties": {
           "title": {

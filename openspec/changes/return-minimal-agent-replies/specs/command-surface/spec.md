@@ -101,28 +101,11 @@ The refusal's operational detail SHALL move under `diagnostics`, shown only with
 - **THEN** the error reads "Another write held memory for 30 seconds, so this was not saved. Retry the same call."
 - **AND** its `retry` names the same tool with an `after_s` wait and carries no `arguments`
 
-#### Scenario: An unlinked page names the decision it needs
-
-- **WHEN** `create_note` is refused because the page links to no other page and records no reviewed-none decision
-- **THEN** the code is `RELATION_DISPOSITION_MISSING`, not `SEMANTIC_CONTRACT_BLOCKED`
-- **AND** `retry.arguments` holds `relation_disposition` and `relation_review_reason` with a placeholder reason, placed where `create_note` takes them
-
-#### Scenario: An edit that outdates a saved decision names the same retry
-
-- **WHEN** an edit is refused with `RELATION_DISPOSITION_STALE` because the page changed its connections after a reviewed-none decision
-- **THEN** `retry.arguments` holds the same `relation_disposition` and `relation_review_reason` placeholders, placed where the edit tool takes them
-
 #### Scenario: A refusal with no retry carries its whole fix
 
 - **WHEN** an approval is refused because the page changed since it was read
 - **THEN** the error reads "The page changed since it was read. Read the page again, then approve its current content_hash. Nothing was saved."
 - **AND** the error carries no `retry`
-
-#### Scenario: A stale decision on an observation retries inside its operation
-
-- **WHEN** `change_observations` is refused with `RELATION_DISPOSITION_STALE`
-- **THEN** `retry.arguments` holds `relation_disposition` and `relation_review_reason` inside `operation`, where that tool takes them
-- **AND** the agent's own call, merged with `retry.arguments` and the reason filled in, commits
 
 #### Scenario: A refused records write keeps its held candidate
 

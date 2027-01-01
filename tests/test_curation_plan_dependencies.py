@@ -370,20 +370,29 @@ def test_a_relation_review_on_a_page_the_leaf_does_not_review_still_applies(vaul
     assert _apply(vault, _propose(vault, log))["phase"] == "completed"
 
 
-def test_a_created_page_missing_the_relation_review_it_needs_is_refused_at_proposal(
+def test_a_plan_names_a_created_page_that_stays_without_a_link(
     vault: Path,
 ) -> None:
     _seed_note(vault, "curation-peer", "## Observations\n\n- [finding] A peer exists. ^peer\n")
     lone = _create_step("lone", "curation-lone", "## Observations\n\n- [finding] Alone. ^lone\n")
 
+    plan = _propose(vault, lone)
+
+    assert [warning for warning in plan["warnings"] if warning.startswith("Step lone: the plan leaves ")], plan
+    assert _apply(vault, plan)["phase"] == "completed"
+
+
+def test_a_plan_with_another_blocking_finding_is_still_refused(vault: Path) -> None:
+    _seed_note(vault, "curation-peer", "## Observations\n\n- [finding] A peer exists. ^peer\n")
+
     with pytest.raises(curation.CurationError) as refused:
-        _propose(vault, lone)
+        _propose(vault, _create_step("bare", "curation-bare", "Prose without a unit.\n"))
 
     assert refused.value.code == "SEMANTIC_CONTRACT_BLOCKED"
-    assert "RELATION_DISPOSITION_MISSING" in str(refused.value)
+    assert "missing_semantic_unit" in str(refused.value)
 
 
-def test_an_edit_that_removes_the_last_connection_needs_a_review_at_proposal(
+def test_a_plan_names_a_page_that_an_edit_leaves_without_a_link(
     vault: Path,
 ) -> None:
     peer = _seed_note(
@@ -395,15 +404,13 @@ def test_an_edit_that_removes_the_last_connection_needs_a_review_at_proposal(
     for key in ("relation_disposition", "relation_review_reason"):
         unreviewed["args"]["operation"].pop(key)
 
-    with pytest.raises(curation.CurationError) as refused:
-        _propose(vault, unreviewed)
+    named = [warning for warning in _propose(vault, unreviewed)["warnings"] if "without a link" in warning]
 
-    assert refused.value.code == "SEMANTIC_CONTRACT_BLOCKED"
-    assert "RELATION_DISPOSITION_MISSING" in str(refused.value)
+    assert len(named) == 1
     assert _apply(vault, _propose(vault, reviewed))["phase"] == "completed"
 
 
-def test_a_link_only_in_the_reason_for_an_edit_does_not_defer_its_relation_review(
+def test_a_link_only_in_the_reason_for_an_edit_does_not_connect_its_page(
     vault: Path,
 ) -> None:
     peer = _seed_note(
@@ -415,8 +422,6 @@ def test_a_link_only_in_the_reason_for_an_edit_does_not_defer_its_relation_revie
         edit["args"]["operation"].pop(key)
     edit["args"]["why"] = "Follow-up to [[Curation curation-home]]."
 
-    with pytest.raises(curation.CurationError) as refused:
-        _propose(vault, _home_step(), edit)
+    warnings = _propose(vault, _home_step(), edit)["warnings"]
 
-    assert refused.value.code == "SEMANTIC_CONTRACT_BLOCKED"
-    assert "RELATION_DISPOSITION_MISSING" in str(refused.value)
+    assert [warning for warning in warnings if f"{target} without a link" in warning], warnings

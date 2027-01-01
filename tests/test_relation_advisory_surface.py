@@ -584,7 +584,7 @@ def test_real_validation_and_reviewed_no_edge_terminals_have_no_advisory(vault) 
 def test_failed_public_write_never_commits_or_returns_relation_advisory(vault) -> None:
     destination = vault / "Knowledge Base/Notes/Insights/failed-unknown-only.md"
 
-    with pytest.raises(ValueError, match="RELATION_DISPOSITION_MISSING") as failure:
+    with pytest.raises(ValueError, match="missing_semantic_unit") as failure:
         _invoke_public(
             vault,
             "remember",
@@ -593,8 +593,6 @@ def test_failed_public_write_never_commits_or_returns_relation_advisory(vault) -
                 "slug": "failed-unknown-only",
                 "content": (
                     "# Failed unknown only\n\n"
-                    "## Observations\n\n"
-                    "- [constraint] Failed writes have no terminal advisory.\n\n"
                     "## Relations\n"
                     f"- applies_to [[{_TARGET}]]\n"
                 ),

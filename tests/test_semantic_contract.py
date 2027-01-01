@@ -751,16 +751,15 @@ def test_unit_coverage_and_relation_disposition_are_independent(tmp_path: Path) 
         operation="edit",
     )
 
-    codes = {item.code for item in result.blocking_findings}
-    assert "missing_semantic_unit" in codes
-    assert "RELATION_DISPOSITION_MISSING" in codes
+    assert {item.code for item in result.blocking_findings} == {"missing_semantic_unit"}
+    assert "RELATION_DISPOSITION_MISSING" in {item.code for item in result.findings}
 
 
-@pytest.mark.parametrize(("tool_shape", "rendering", "uses_alias"), [
-    ("grouped", None, False), ("public", "edit_note", True), ("public", "manage_memory", False),
+@pytest.mark.parametrize(("tool_shape", "rendering"), [
+    ("grouped", None), ("public", "edit_note"), ("public", "manage_memory"),
 ])
-def test_valid_unit_does_not_satisfy_missing_relation_review(
-    tmp_path: Path, tool_shape: str, rendering: str | None, uses_alias: bool,
+def test_a_unit_without_a_link_gives_one_warning_that_asks_for_no_second_save(
+    tmp_path: Path, tool_shape: str, rendering: str | None,
 ) -> None:
     after = _state(
         tmp_path,
@@ -783,24 +782,15 @@ def test_valid_unit_does_not_satisfy_missing_relation_review(
             after_corpus=_corpus(tmp_path, after),
         )
 
-    codes = {item.code for item in result.blocking_findings}
-    assert "RELATION_DISPOSITION_MISSING" in codes
-    assert "missing_semantic_unit" not in codes
-    finding = next(item for item in result.blocking_findings if item.code == "RELATION_DISPOSITION_MISSING")
-    assert "draft_id" not in finding.remediation
-    assert "draft_hash" not in finding.remediation
-    assert "draft_token" not in finding.remediation
-    assert "re-issue the same edit" in finding.remediation
-    if uses_alias:
-        assert "unlinked_reason" in finding.remediation
-        assert "relation_disposition=" not in finding.remediation
-        assert "relation_review_reason" not in finding.remediation
-    else:
-        assert 'relation_disposition="reviewed_none"' in finding.remediation
-        assert "relation_review_reason" in finding.remediation
+    assert result.blocking_findings == ()
+    finding = next(item for item in result.findings if item.code == "RELATION_DISPOSITION_MISSING")
+    assert finding.severity == "warning"
+    assert "edit the saved page" in finding.remediation
+    for word in ("draft_", "same edit", "same call", "unlinked_reason", "relation_disposition", "relation_review"):
+        assert word not in finding.remediation
 
 
-def test_legacy_edit_reports_identity_backfill_before_review_replay(tmp_path: Path) -> None:
+def test_a_page_without_an_id_gets_the_same_advice(tmp_path: Path) -> None:
     after = _state(
         tmp_path,
         "Knowledge Base/Notes/Insights/legacy.md",
@@ -815,15 +805,11 @@ def test_legacy_edit_reports_identity_backfill_before_review_replay(tmp_path: Pa
     )
 
     finding = next(
-        item for item in result.blocking_findings if item.code == "RELATION_DISPOSITION_MISSING"
+        item for item in result.findings if item.code == "RELATION_DISPOSITION_MISSING"
     )
-    assert "maintain_memory(mode='backfill-ids')" in finding.remediation
-    assert "confirm" in finding.remediation
-    assert "plan_id" in finding.remediation
-    assert finding.remediation.index("identity issues") < finding.remediation.index("confirm")
-    assert "re-read and validate" in finding.remediation
-    assert "transition_token" not in finding.remediation
-    assert len(finding.remediation.encode("utf-8")) <= 224
+    assert result.should_block is False
+    assert "edit the saved page" in finding.remediation
+    assert "backfill-ids" not in finding.remediation
 
 
 def test_posthoc_existing_page_uses_edit_remediation(tmp_path: Path) -> None:
@@ -850,7 +836,7 @@ def test_posthoc_existing_page_uses_edit_remediation(tmp_path: Path) -> None:
         for item in result.findings
         if item.code == "RELATION_DISPOSITION_MISSING"
     )
-    assert 'relation_disposition="reviewed_none"' in finding.remediation
+    assert "edit the saved page" in finding.remediation
     assert "draft_id" not in finding.remediation
 
 
@@ -2048,9 +2034,8 @@ def test_edit_cannot_synthesize_bootstrap_and_entity_expires_bound_bootstrap(
         after_corpus=singleton,
     )
     assert edit.relation_disposition.kind == "missing"
-    assert edit.should_block
     assert any(
-        f.resolved_rule == ("relations", "*", "disposition") for f in edit.errors
+        f.resolved_rule == ("relations", "*", "disposition") for f in edit.warnings
     )
 
     bound = semantic_contract.RelationReviewState(
@@ -2073,7 +2058,9 @@ def test_edit_cannot_synthesize_bootstrap_and_entity_expires_bound_bootstrap(
         after_review=bound,
     )
     assert stale.relation_disposition.kind == "stale"
-    assert stale.should_block
+    assert any(
+        f.resolved_rule == ("relations", "*", "disposition") for f in stale.warnings
+    )
 
 
 def test_posthoc_create_never_synthesizes_bootstrap(tmp_path: Path) -> None:
@@ -2602,6 +2589,9 @@ def _lone_governed_page(tmp_path: Path, body: str):
     return page, corpus
 
 
+_ONE_UNIT = "- [fact] The page keeps one fact. ^one\n\n"
+
+
 def _page_with_peer(
     tmp_path: Path, body: str, *, peer_body: str = "## Relations\n"
 ) -> tuple[
@@ -2709,7 +2699,7 @@ def test_reviewed_none_stays_in_force_across_an_edit_when_a_peer_exists(tmp_path
 
 def test_a_reviewed_none_creation_never_carries_a_stale_review(tmp_path: Path) -> None:
     """A creation has no before state, so an old review cannot stand for it."""
-    page, _, corpus = _page_with_peer(tmp_path, "## Relations\n")
+    page, _, corpus = _page_with_peer(tmp_path, f"{_ONE_UNIT}## Relations\n")
     review = semantic_contract.RelationReviewState(
         "reviewed_none", _ID_A, "0" * 64, reason="an earlier page"
     )
@@ -2720,18 +2710,18 @@ def test_a_reviewed_none_creation_never_carries_a_stale_review(tmp_path: Path) -
     )
 
     assert result.relation_disposition.kind == "stale"
-    assert result.should_block
+    assert result.should_block is False
 
 
 @pytest.mark.parametrize("grandfathered", (False, True))
-def test_removing_the_last_connection_is_refused_despite_an_old_reviewed_none(
+def test_removing_the_last_connection_is_reported_despite_an_old_reviewed_none(
     tmp_path: Path, grandfathered: bool
 ) -> None:
     """An old receipt must not hide a lost relation: the page was connected before the edit."""
     connected, _, corpus_before = _page_with_peer(
-        tmp_path, "## Relations\n\n- supports [[Knowledge Base/Notes/Insights/peer]]\n"
+        tmp_path, f"{_ONE_UNIT}## Relations\n\n- supports [[Knowledge Base/Notes/Insights/peer]]\n"
     )
-    unlinked, _, corpus_after = _page_with_peer(tmp_path, "## Relations\n\nUnlinked.\n")
+    unlinked, _, corpus_after = _page_with_peer(tmp_path, f"{_ONE_UNIT}## Relations\n\nUnlinked.\n")
     # The receipt dates from before the page was connected, so it is stale by fingerprint.
     old_review = semantic_contract.RelationReviewState(
         "reviewed_none", _ID_A, "0" * 64, reason="not connected yet"
@@ -2748,8 +2738,9 @@ def test_removing_the_last_connection_is_refused_despite_an_old_reviewed_none(
     )
 
     assert result.relation_disposition.kind == "stale"
-    assert result.should_block
-    assert "RELATION_DISPOSITION_STALE" in {item.code for item in result.blocking_findings}
+    assert result.should_block is False
+    assert result.not_linked_yet is True
+    assert "RELATION_DISPOSITION_STALE" in {item.code for item in result.findings}
 
 
 def test_a_contested_identity_does_not_carry_a_reviewed_none(tmp_path: Path) -> None:
@@ -2798,8 +2789,8 @@ def test_a_bootstrap_review_does_not_carry_once_a_second_page_exists(tmp_path: P
     assert result.relation_disposition.kind == "stale"
 
 
-def test_remediation_offers_a_relation_or_one_call_reviewed_none(tmp_path: Path) -> None:
-    """The finding names a route every writer offers: the review fields, in the same call."""
+def test_remediation_offers_a_prose_link_and_named_relations(tmp_path: Path) -> None:
+    """The advice is an edit of the saved page, never a plain relation and never a review."""
     before, _, _ = _page_with_peer(tmp_path, "## Relations\n")
     after, _, corpus = _page_with_peer(tmp_path, "## Relations\n\nAppended.\n")
     review = semantic_contract.RelationReviewState(
@@ -2812,12 +2803,10 @@ def test_remediation_offers_a_relation_or_one_call_reviewed_none(tmp_path: Path)
     )
 
     finding = next(f for f in result.findings if f.code == "RELATION_DISPOSITION_STALE")
-    # A page that shares a subject is linked, not declared unrelated: a relation comes first.
-    assert finding.remediation.index("specific relation") < finding.remediation.index("reviewed_none")
+    assert finding.remediation.startswith("Optional.")
+    assert finding.options and finding.options[0] in finding.remediation
     assert "links_to" not in finding.remediation
-    assert 'relation_disposition="reviewed_none"' in finding.remediation
-    assert "relation_review_reason" in finding.remediation
-    assert "Retriggers" not in finding.remediation
+    assert "reviewed_none" not in finding.remediation
 
 
 def test_identity_census_consumes_text_before_reading_next_page(tmp_path, monkeypatch):

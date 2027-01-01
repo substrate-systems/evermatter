@@ -225,14 +225,14 @@ async def _create_note(
         "draft_token": draft.get("draft_token"),
         "response_detail": "full",
     }
-    # The draft says whether its commit needs a relation review: a vault's
-    # first page bootstraps without one, and the product refuses a review there.
-    if draft.get("reviewed_none_required") is True:
+    # The draft says whether a relation review applies to its commit: a vault's
+    # first page bootstraps without one.
+    if draft.get("relation_review_hash"):
         # Seed notes carry no typed relations (SCHEMA.md: edges are what the
         # sessions are measured on), so the review records that none applies.
         commit |= {
             "relation_disposition": "reviewed_none",
-            "relation_review_hash": draft.get("relation_review_hash"),
+            "relation_review_hash": draft["relation_review_hash"],
             "relation_review_reason": "seed note without typed relations",
         }
     return await session.call("remember", commit)

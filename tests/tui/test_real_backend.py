@@ -124,9 +124,8 @@ async def test_ask_citation_contradiction_review(vault: Path):
         await _settle(app, pilot)
         assert app.screen.query_one("#ask-detail").has_class("has-content")
 
-        # Introduce a contradictory update via governed write-back. The
-        # relation-review contract fires for an unlinked note: the TUI must
-        # ASK, and only the user's explicit confirmation commits reviewed-none.
+        # Introduce a contradictory update via governed write-back. It links
+        # to no page, and it saves in one step.
         await pilot.press("w")
         await pilot.pause()
         assert app.screen.__class__.__name__ == "WriteBackModal"
@@ -137,15 +136,7 @@ async def test_ask_citation_contradiction_review(vault: Path):
         )
         await pilot.press("ctrl+s")
         await _settle(app, pilot)
-        assert app.screen.__class__.__name__ == "ConfirmModal", (
-            "an unlinked note must trigger the explicit relation-review question"
-        )
-        notes = _notes_titled(vault, WRITEBACK_TITLE)
-        assert not notes, "nothing may be written before the user confirms"
-        await pilot.press("enter")  # 'Save unlinked — records your review'
-        await _settle(app, pilot)
-        notes = _notes_titled(vault, WRITEBACK_TITLE)
-        assert notes, "confirmed write-back must land as a governed note"
+        assert _notes_titled(vault, WRITEBACK_TITLE), "the write-back must land as a governed note"
 
         # Review the real attention queue and triage one item end-to-end.
         app.goto("review")

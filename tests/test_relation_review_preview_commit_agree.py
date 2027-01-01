@@ -96,17 +96,24 @@ def _stored_reasons(vault: Path) -> list[str]:
     [("add_observation", PROFILE), ("edit_note", PROFILE), ("add_observation", PLAIN)],
     ids=["add_observation", "edit_note", "plain-page"],
 )
-def test_a_preview_without_a_decision_is_refused_and_names_unlinked_reason(
+def test_a_preview_without_a_decision_commits_as_it_reads(
     vault: Path, mcp, tool: str, page: str
 ) -> None:
-    """Catches a preview that reads as a success while its commit can only be refused."""
+    """Catches a preview that reads as a success while its commit is refused, or that asks for a decision."""
     (_write_profile if page == PROFILE else _write_plain)(vault)
 
-    refused = _call(mcp, tool, **{**CHANGES[tool], "note": page}, preview=True)
+    change = {**CHANGES[tool], "note": page}
 
-    assert refused["error"]["code"] == "RELATION_DISPOSITION_MISSING", refused
-    assert "unlinked_reason" in refused["error"]["retry"]["arguments"]
-    assert "review_token" not in json.dumps(refused)
+    preview = _call(mcp, tool, **change, preview=True)
+    # A profile page commits only what its preview showed.
+    shown = {"review": preview["semantic"]["review_token"]} if page == PROFILE else {}
+    committed = _call(mcp, tool, **change, **shown)
+
+    assert "error" not in preview, preview
+    assert "error" not in committed, committed
+    assert LANDED[tool] in (vault / page).read_text(encoding="utf-8")
+    if page == PROFILE:
+        assert _stored_reasons(vault) == []
 
 
 @pytest.mark.parametrize("tool", CHANGES)
@@ -141,18 +148,17 @@ def test_a_satisfied_preview_commits_by_its_review_token(vault: Path, mcp, decis
     assert _stored_reasons(vault) == []
 
 
-def test_the_preview_refuses_what_its_commit_refuses(vault: Path, mcp) -> None:
-    """Catches a preview and a commit that judge the same change differently."""
+def test_a_reason_that_the_commit_leaves_out_is_not_recorded(vault: Path, mcp) -> None:
+    """Catches a commit that is refused for the reason that only its preview carried, or that records it unasked."""
     _write_profile(vault)
     change = CHANGES["add_observation"]
     review = _call(mcp, "add_observation", **change, unlinked_reason=REASON, preview=True)["semantic"]["review_token"]
-    before = (vault / PROFILE).read_bytes()
 
-    at_preview = _call(mcp, "add_observation", **change, preview=True)["error"]
-    at_commit = _call(mcp, "add_observation", **change, review=review)["error"]
+    committed = _call(mcp, "add_observation", **change, review=review)
 
-    assert (at_preview["code"], at_preview["retry"]) == (at_commit["code"], at_commit["retry"])
-    assert (vault / PROFILE).read_bytes() == before
+    assert "error" not in committed, committed
+    assert LANDED["add_observation"] in (vault / PROFILE).read_text(encoding="utf-8")
+    assert _stored_reasons(vault) == []
 
 
 def test_a_leaf_commit_drops_a_decision_its_page_does_not_need(vault: Path, owner_scope: None) -> None:

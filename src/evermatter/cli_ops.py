@@ -54,14 +54,6 @@ def backfill_ids_route() -> tuple[str, str]:
     )
 
 
-def relation_review_stable_id_remediation() -> str:
-    preview, apply = backfill_ids_route()
-    return (
-        f"Preview {preview}; resolve identity issues, then confirm: run "
-        f"{apply} with dry_run=false, its plan_id and a why; re-read and validate."
-    )
-
-
 def _not_found_remediation() -> str:
     # `_listed_tool` falls back to the grouped command's own name, which a surface that lists no tool for it
     # cannot call, so this names only a tool that the serving surface lists.
@@ -123,15 +115,14 @@ _REMEDIATION: dict[str, str | Callable[[], str]] = {
         "Re-read the exact unit and retry with its current reference/fingerprint."
     ),
     "AMBIGUOUS_UNIT_REFERENCE": ("Re-read the parent and select one exact current unit reference."),
-    "RELATION_REVIEW_STABLE_ID_REQUIRED": relation_review_stable_id_remediation,
     "PATH_GUARD_UNSAFE": (
         "A vault file failed a safety check. Retry once shortly. If it repeats, ask the vault "
         "owner to check the server log, which names the file."
     ),
     "INVALID_RELATION_REVIEW": (
-        "Send relation_disposition=reviewed_none and relation_review_reason alone to "
-        "commit in one call; with a validated transition_token or draft, add its "
-        "relation_review_hash. Send none when the page needs no relation review."
+        "The relation review is optional: send the write without it, or send "
+        "relation_disposition=reviewed_none and relation_review_reason; with a validated "
+        "transition_token or draft, add its relation_review_hash."
     ),
     "COMPACT_RELATIONS_REQUIRE_RICH_KIND": (
         "Select an explicit governed rich kind or author a canonical note-level relation; a provenance link, such as the Source it came from, is recorded on the page."

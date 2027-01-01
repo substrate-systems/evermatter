@@ -204,11 +204,15 @@ class AuxiliaryGuardMoved(RelationReviewError):
 REVIEW_FIELDS = ("relation_disposition", "relation_review_hash", "relation_review_reason")
 
 
+#: What a page lacks when it holds no id that it alone has: a decision is stored under that id.
+PAGE_ID = "exomem_id"
+
+
 @dataclass(frozen=True, slots=True)
 class ReviewFieldCheck:
     """What a write finds wrong with the review fields a caller sent."""
 
-    #: Fields the page needs and the caller left out.
+    #: Fields that a decision needs and the caller left out, a reason that is no valid text, or `PAGE_ID`.
     missing: tuple[str, ...] = ()
     #: Fields the caller sent for a page that needs no review.
     ignored: tuple[str, ...] = ()
@@ -235,9 +239,21 @@ def ignored_review_fields_warning(ignored: tuple[str, ...]) -> str:
     return f"This page needs no relation review, so these fields were ignored: {', '.join(ignored)}."
 
 
-def review_field_warnings(ignored: tuple[str, ...]) -> list[str]:
-    """The warnings a commit owes for the review fields it dropped: none, or the one above."""
-    return [ignored_review_fields_warning(ignored)] if ignored else []
+def review_field_warnings(fields: ReviewFieldCheck) -> list[str]:
+    """The warnings a commit owes for a decision that it did not record: none, or one."""
+    if fields.ignored:
+        return [ignored_review_fields_warning(fields.ignored)]
+    if not fields.missing:
+        return []
+    if PAGE_ID in fields.missing:
+        return ["The page was saved without the reason for having no link: a page needs an id of its own to hold one."]
+    if semantic_contract.spells_unlinked_reason():
+        return [f"The unlinked reason was not recorded: it must be text of 1 to {_MAX_REASON_POINTS} characters."]
+    return [
+        f"The page was saved without the relation review, which lacks {', '.join(fields.missing)}. To record it with an "
+        "edit of the saved page, copy relation_review_hash from the validate_only result "
+        "(semantic.relation_review_hash for an edit)."
+    ]
 
 
 def review_applies(disposition_kind: str) -> bool:
@@ -283,28 +299,13 @@ def check_review_fields(
         return ReviewFieldCheck()
     if not review_applicable:
         return ReviewFieldCheck(ignored=sent)
-    return ReviewFieldCheck(missing=tuple(n for n in REVIEW_FIELDS if supplied.get(n) is None))
-
-
-def missing_review_fields_error(
-    missing: tuple[str, ...],
-    *,
-    validated: str,
-    hash_source: str = "the validate_only result",
-) -> RelationReviewError:
-    """The refusal for a page that needs a review and lacks `missing` fields.
-
-    `validated` names the fields that tie the call to an earlier validate result;
-    a call that sends none of them commits in one call without the hash.
-    """
-    return RelationReviewError(
-        "INVALID_RELATION_REVIEW",
-        f"this write needs a relation review and lacks {', '.join(missing)}; "
-        "send relation_disposition=reviewed_none, relation_review_reason and "
-        f"relation_review_hash (from {hash_source}) together, or send the first "
-        f"two without {validated} to commit in one call",
-        missing,
-    )
+    missing = [name for name in REVIEW_FIELDS if supplied.get(name) is None]
+    if "relation_review_reason" not in missing:
+        try:
+            review_reason(supplied["relation_review_reason"])
+        except RelationReviewError:
+            missing.append("relation_review_reason")
+    return ReviewFieldCheck(missing=tuple(missing))
 
 
 @dataclass(frozen=True, slots=True)
@@ -356,6 +357,12 @@ class CreationDraftValidation:
     candidates_truncated: bool
     contract_result: semantic_contract.SemanticContractResult
 
+    @property
+    def relation_review_hash(self) -> str | None:
+        """The hash that a reviewed-none decision on this draft sends, or None when none applies."""
+        # nosemgrep: ep-word-membership -- the closed disposition kinds the semantic write contract defines.
+        return self.draft_hash if self.relation_disposition in {"missing", "stale"} else None
+
     def as_dict(self) -> dict[str, Any]:
         return {
             "draft_id": self.draft_id,
@@ -365,9 +372,7 @@ class CreationDraftValidation:
             "mutated": self.mutated,
             "relation_disposition": self.relation_disposition,
             "reviewed_none_required": self.reviewed_none_required,
-            "relation_review_hash": (
-                self.draft_hash if self.reviewed_none_required else None
-            ),
+            "relation_review_hash": self.relation_review_hash,
             "has_non_review_blockers": self.has_non_review_blockers,
             "committable_without_review": self.committable_without_review,
             "committable_after_review": self.committable_after_review,
@@ -391,8 +396,8 @@ class CreationDraftCommit:
     resumed_prepared: bool
     written_paths: tuple[str, ...]
     contract_result: semantic_contract.SemanticContractResult
-    #: Review fields the commit dropped because the page needs no review.
-    ignored_review_fields: tuple[str, ...] = ()
+    #: The review fields of a decision that the commit did not record.
+    review_fields: ReviewFieldCheck = ReviewFieldCheck()
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -688,7 +693,7 @@ class _PreparedCreationDraft:
     preliminary_outcome: str
     provenance_server_at: str | None = None
     #: Review fields the caller sent for a page that needs no review; the commit drops them.
-    ignored_review_fields: tuple[str, ...] = ()
+    review_fields: ReviewFieldCheck = ReviewFieldCheck()
 
 
 class _DuplicateJsonKey(ValueError):
@@ -3754,12 +3759,6 @@ def _validation(
     draft_token_hash: str | None,
 ) -> CreationDraftValidation:
     candidates, total = _relation_candidates(candidate, corpus)
-    reviewed_required = result.relation_disposition.kind in {"missing", "stale"}
-    non_review = tuple(
-        finding
-        for finding in result.blocking_findings
-        if finding.resolved_rule != semantic_contract.RELATION_DISPOSITION_RULE
-    )
     return CreationDraftValidation(
         draft_id,
         _draft_hash(draft_id, destination, fingerprint, draft_token_hash),
@@ -3767,10 +3766,11 @@ def _validation(
         destination,
         False,
         result.relation_disposition.kind,
-        reviewed_required,
-        bool(non_review),
+        False,
+        result.should_block,
         not result.should_block,
-        reviewed_required and not non_review,
+        # nosemgrep: ep-word-membership -- the closed disposition kinds the semantic write contract defines.
+        not result.should_block and result.relation_disposition.kind in {"missing", "stale"},
         candidates,
         total,
         total > _MAX_CANDIDATES,
@@ -4135,12 +4135,9 @@ def _attempt(
             draft_token_hash,
         )
     if exact_destination:
-        expected_kind = (
-            "qualifying"
-            if result.relation_disposition.kind == "qualifying_relation"
-            else result.relation_disposition.kind
-        )
-        expected_artifact = expected_kind in _KINDS
+        expected_kind = _undecided_receipt_kind(result.relation_disposition.kind)
+        if result.relation_disposition.kind == "reviewed_none":
+            expected_kind = "reviewed_none"
         receipt_expected_kind = expected_kind
         if (
             commit_disposition == "reviewed_none"
@@ -4151,7 +4148,7 @@ def _attempt(
             # none dropped them and stored another kind, so its own kind decides.
             receipt_expected_kind = "reviewed_none"
         elif (
-            expected_kind not in {"bootstrap", "qualifying"}
+            result.relation_disposition.kind not in {"bootstrap", "qualifying_relation"}
             and artifact is not None
             and artifact.kind == "bootstrap"
         ):
@@ -4167,7 +4164,6 @@ def _attempt(
                 (
                     artifact.schema_version == 1
                     and artifact.kind == expected_kind
-                    and expected_artifact
                 )
                 or (
                     artifact.schema_version == 2
@@ -4180,7 +4176,7 @@ def _attempt(
             )
         )
         exact_replay = artifact_matches or (
-            result.relation_disposition.kind == "qualifying_relation" and artifact is None
+            expected_kind == "qualifying" and artifact is None
         )
         if (
             exact_replay
@@ -4378,19 +4374,17 @@ def revalidate_prepared_creation_attempt(
         if record is None:
             return attempt
         validation = attempt.validation
-        expected_kind = (
-            "qualifying"
-            if validation.relation_disposition == "qualifying_relation"
-            else validation.relation_disposition
-        )
+        # An incomplete decision is dropped, so the receipt of a page that came with one can claim none. Which decision
+        # this call makes is settled at its commit, which compares the whole receipt (`_commit_plan`).
+        expected_kinds = {_undecided_receipt_kind(validation.relation_disposition)}
         if requested_disposition == "reviewed_none":
-            expected_kind = "reviewed_none"
+            expected_kinds.add("reviewed_none")
         matches = bool(
             record.page_identity == validation.draft_id
             and record.page_path_at_review == validation.destination
             and record.content_fingerprint == validation.content_fingerprint
             and record.draft_hash == validation.draft_hash
-            and record.kind == expected_kind
+            and record.kind in expected_kinds
             and (
                 record.schema_version == 1
                 or (
@@ -4565,6 +4559,15 @@ def _all_auxiliaries_match(writes: tuple[vault.PlannedWrite, ...], root: Path) -
     return True
 
 
+def _undecided_receipt_kind(disposition_kind: str) -> Literal["bootstrap", "qualifying"]:
+    """The kind of the receipt that a commit without a recorded decision writes.
+
+    The commit, a repeat of it and a retry after a stop all ask here. `qualifying` is transaction state only: it
+    claims no decision for a page that links to nothing.
+    """
+    return "bootstrap" if disposition_kind == "bootstrap" else "qualifying"
+
+
 def _commit_plan(
     attempt: _Attempt,
     *,
@@ -4641,48 +4644,22 @@ def _commit_plan(
             predecessor_path,
             predecessor_content_hash,
         )
-    elif result.relation_disposition.kind == "bootstrap":
-        record = RelationReviewRecord(
-            2,
-            "bootstrap",
-            validation.draft_id,
-            validation.destination,
-            validation.content_fingerprint,
-            validation.draft_hash,
-            auxiliary_digest,
-            None,
-            artifact_reference,
-            operation,
-            draft_token_hash,
-            predecessor_path,
-            predecessor_content_hash,
-        )
-    elif result.relation_disposition.kind == "qualifying_relation":
-        record = RelationReviewRecord(
-            2,
-            "qualifying",
-            validation.draft_id,
-            validation.destination,
-            validation.content_fingerprint,
-            validation.draft_hash,
-            auxiliary_digest,
-            None,
-            artifact_reference,
-            operation,
-            draft_token_hash,
-            predecessor_path,
-            predecessor_content_hash,
-        )
-    elif result.should_block:
-        raise RelationReviewError(
-            "SEMANTIC_CONTRACT_BLOCKED",
-            semantic_contract.blocking_reason(result),
-            validation_findings=result.blocking_findings,
-        )
-    elif attempt.artifact is not None:
-        raise RelationReviewError("DRAFT_ID_IN_USE", "draft identity is already reserved")
     else:
-        raise RelationReviewError("INVALID_RELATION_REVIEW", "reviewed-none approval is required")
+        record = RelationReviewRecord(
+            2,
+            _undecided_receipt_kind(result.relation_disposition.kind),
+            validation.draft_id,
+            validation.destination,
+            validation.content_fingerprint,
+            validation.draft_hash,
+            auxiliary_digest,
+            None,
+            artifact_reference,
+            operation,
+            draft_token_hash,
+            predecessor_path,
+            predecessor_content_hash,
+        )
     if record is not None:
         record = replace(record, provenance_server_at=_provenance_time(provenance_server_at))
     if attempt.artifact is not None:
@@ -4799,11 +4776,14 @@ def prepare_commit_creation_draft(
         fields = check_review_fields(
             supplied, creation_review_applies(preliminary.validation, supplied)
         )
-        if fields.missing:
-            raise missing_review_fields_error(
-                fields.missing, validated="draft_id, draft_hash or draft_token"
-            )
-        requested_review = relation_disposition == "reviewed_none" and not fields.ignored
+        # A decision for other content is refused, not dropped: this text is not the text that was reviewed.
+        if (
+            not fields.ignored
+            and relation_disposition is not None
+            and relation_review_hash not in (None, preliminary.validation.draft_hash)
+        ):
+            raise RelationReviewError("DRAFT_HASH_MISMATCH", STALE_DRAFT_REASON)
+        requested_review = relation_disposition == "reviewed_none" and fields == ReviewFieldCheck()
         reason = review_reason(relation_review_reason) if requested_review else None
         preliminary_commit_result, _preliminary_record = _commit_plan(
             preliminary,
@@ -4865,7 +4845,7 @@ def prepare_commit_creation_draft(
             preliminary_commit_result,
             _reuse_outcome(prevalidated, preliminary),
             provenance_server_at,
-            fields.ignored,
+            fields,
         )
     except RelationReviewError:
         raise
@@ -5121,7 +5101,7 @@ def commit_prepared_creation_draft(
                 resumed,
                 written_paths,
                 result,
-                prepared.ignored_review_fields,
+                prepared.review_fields,
             )
     except RelationReviewError:
         raise

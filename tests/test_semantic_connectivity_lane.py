@@ -218,7 +218,8 @@ def test_unregistered_relation_is_advisory_but_never_qualifies(
     )
     assert finding.severity == "warning"
     assert result.relation_disposition.satisfied is False
-    assert result.should_block is True
+    assert "RELATION_DISPOSITION_MISSING" in {item.code for item in result.warnings}
+    assert result.should_block is False
 
 
 def test_unregistered_warning_does_not_block_separately_connected_page(
