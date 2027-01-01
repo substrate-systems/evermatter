@@ -244,7 +244,7 @@ Places of one kind MAY form a group that one answer lets stay. The answer that a
 
 ### Requirement: The owner answers for every place that shares text with the item
 
-The plan SHALL list every place outside the item that holds a searched phrase, with the words. No rule and no date SHALL leave a place out, except saved replies, served context and the service's records of recent saves, which are removed. The owner SHALL answer for each: it goes, it may stay as their own text or as a separate filing, or they keep the quote and the plan refuses. The approved digest SHALL cover the answers, and the owner's part SHALL show each answer as the run read it, beginning with everything that goes.
+The plan SHALL list every place outside the item that holds a searched phrase, with the words. No rule and no date SHALL leave a place out, except saved replies, served context and records of recent saves, which go. The owner SHALL answer for each: it goes, it may stay as their own text or separate filing, or they keep the quote and the plan refuses. The approved digest SHALL cover the answers, and the owner's part SHALL show each answer as the run read it, beginning with everything that goes.
 
 #### Scenario: The item quotes an older page of the owner
 
