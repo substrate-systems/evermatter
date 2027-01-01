@@ -2790,7 +2790,8 @@ Three kinds of copy exist:
   carries an ordinary file at each filing's path instead.
   A Cloud export carries an ordinary file at the path of each live filing. It
   also carries the canonical copy when another file in the archive, such as a
-  page in Trash, still refers to those bytes.
+  page in Trash, still refers to those bytes. Restore such an export with the
+  release that wrote it or a later one.
 
 ### Uploads and what they reveal
 

@@ -10,6 +10,11 @@ A Cloud export SHALL write each original that shared storage holds at the path t
 - **THEN** the archive contains the PDF at the path that the page names, and its SHA-256 equals the one on the page
 - **AND** no member has the same bytes under a checksum name
 
+#### Scenario: A page of another original refers to this one
+
+- **WHEN** the page of a video's frame holds the checksum of the video, and only one live page files the video
+- **THEN** the archive contains the video once, under its name
+
 #### Scenario: Two pages file the same bytes
 
 - **WHEN** two live pages file identical bytes under two names
@@ -22,13 +27,18 @@ A Cloud export SHALL write each original that shared storage holds at the path t
 
 ### Requirement: An export keeps every shared object that something else refers to
 
-A Cloud export SHALL also keep an object at its storage path when any file in the archive holds its checksum and is not a live page that got its name. It SHALL keep an object at its storage path alone when its bytes do not match its checksum, when no page names it, or when its extra names would pass a limit of the archive. Names SHALL NOT make an export fail.
+A Cloud export SHALL also keep an object at its storage path when any file in the archive holds its checksum, unless that file is a live page that got its name or that files another original. It SHALL keep an object at its storage path alone when its bytes do not match its checksum, when no page names it, or when its extra names would pass a limit of the archive. Names SHALL NOT make an export fail. The planned size that the pause reports SHALL leave room for a second copy of each shared object, up to the limit of an export.
 
 #### Scenario: One of two copies is in Trash
 
 - **WHEN** a live page and a page in Trash file identical bytes
 - **THEN** the archive contains the named file and the object at its storage path
 - **AND** recovery from Trash after a restore gives the file back
+
+#### Scenario: The owner deleted one of two copies
+
+- **WHEN** a live page files an original, and the page of a deleted original still names the same bytes
+- **THEN** the archive contains no file at the path of the deleted original
 
 #### Scenario: A name cannot be placed
 

@@ -18,4 +18,4 @@ Exports through `export_quiesced_vault`, operator exports, backups and cell move
 
 ## Impact
 
-A new module `export_names.py`, the writer of the planned archive in `vault_portability.py`, the export tests and `docs/deployment.md`. The pause, its plan, stored data, the API and the screens do not change. An archive can grow when several pages file the same bytes.
+A new module `export_names.py`, the writer of the planned archive in `vault_portability.py`, the export tests and `docs/deployment.md`. The pause reports a larger planned size, and copies and plans the same files. Stored data, the API and the screens do not change. An archive can grow when several pages file the same bytes.

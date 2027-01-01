@@ -6,7 +6,7 @@ The pause copies each present member into staging and writes a plan. The pack re
 
 ### The pack chooses the names, from the staged copies
 
-The pack has each staged file and its real SHA-256 before it writes the manifest. It finds the names there, so the pause does no extra work, holds writers no longer and keeps its plan. It reads no vault.
+The pack has each staged file and its real SHA-256 before it writes the manifest. It finds the names there, so the pause reads no page, holds writers no longer and keeps its plan. It reads no vault.
 
 Alternative: plan the names in the pause. Rejected after review. The pause does not hash, it would read every page under the hold, and the walk that it would use skips Trash, the archive folder and unreadable pages. An original that only such a page files would then have left the archive.
 
@@ -14,19 +14,19 @@ Alternative: use `export_compatible_vault`. Rejected, because it drops the forma
 
 ### One rule decides whether the stored object may leave
 
-The pack searches every staged file for the checksum of each shared object. A file that holds the checksum and is a live page at its original's companion path gives that original a name. Any other file that holds the checksum keeps the object at its storage path, beside the names.
+The pack searches every staged file for the checksum of each shared object. A file that holds the checksum and is a live page at its original's companion path gives that original a name. Any other file that holds the checksum keeps the object at its storage path, beside the names. One kind of page does not count: a live page that files another original and only refers to this one, as each page of a video's frames does.
 
-So a page in Trash, a page that was moved without its original, a page that cannot be read and a record that only mentions the checksum all keep the object. No case needs its own rule, and an unknown case costs one extra copy instead of a lost file.
+So a page in Trash, a page that was moved without its original, a page that cannot be read and a record that only mentions the checksum all keep the object. The page of an original that its owner deleted keeps the object too, and gives it no name: a file at that path would count as restored. No case needs its own rule, and an unknown case costs one extra copy instead of a lost file.
 
 ### Which names the archive takes
 
-A name is taken when the path is inside the archive's path rules, its class is canonical, no file has it, and no folder on its way is a file or is spelled differently. The access file is never written from an original. Otherwise the object keeps its storage path.
+A name is taken when the path is inside the archive's path rules, its class is canonical, no file has it, and no folder on its way is a file or is spelled differently. The access file and the manifest are never written from an original. Otherwise the object keeps its storage path.
 
 Only an object whose bytes match its checksum gets a name. Damaged bytes stay at the storage path, as today, and do not stop the export.
 
 ### Limits
 
-A second name holds the bytes a second time. An object whose extra names would pass the limit on files or bytes keeps its storage path, so names never make an export fail.
+A second name holds the bytes a second time. The Cloud gives the pack the planned size of the pause as its limit. So the pause adds the size of each shared object once more, up to the limit of an export. This raises the limit, the part size and the deadline, and writes nothing. An object whose extra names would pass the limit on files or bytes keeps its storage path, so names never make an export fail.
 
 ### Restore
 
