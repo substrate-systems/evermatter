@@ -206,12 +206,20 @@ def test_a_history_that_fails_its_check_is_left_to_the_request_that_reads_it(ser
     _until(lambda: runtime._server(root)._proofs_rest > 0)
     server = _forget(service)
 
-    def refused(*_args, **_kwargs):
+    checked = []
+
+    def refused(_conn, cid, **_kwargs):
+        checked.append(cid)
         raise fault
 
     with monkeypatch.context() as patched:
         patched.setattr(history, "verify", refused)
         _ahead(server, pause=lambda: False)
+        _ahead(server, pause=lambda: False)
+        assert checked.count(CID) == 1, "the next step passes over it, whatever its check costs"
+        _forget(service)
+        _ahead(server, pause=lambda: False)
+        assert checked.count(CID) == 2, "a new start checks it again"
     assert not _kept(service).proved(CID)
 
 

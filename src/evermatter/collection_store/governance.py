@@ -1539,6 +1539,8 @@ class ReleaseCache:
         self.announced = False
         self.inspections = InspectionCache()
         self.history = PrefixProofs()
+        #: The collections whose history failed its check in `prove_histories`, until the proofs are dropped.
+        self.unproven = set()
         self.history_windows = OrderedDict()
         self.history_sweep = None
         self.history_before = None
@@ -1695,18 +1697,19 @@ class ReleaseCache:
         """Prove the history of each collection that the readers hold no proof of, so that no request has to.
 
         Raises `history.Paused` where ``pause`` answers true; the next call goes on from there. A history that fails
-        its check is left to the request that reads it, which reports it, and does not keep the others from theirs.
+        its check is left to the request that reads it, which reports it. The next call passes over it, so that it
+        does not use up each call's time and keep the others from theirs.
         """
         from . import chain, typed_storage
 
         self.check()
         for (cid,) in self.conn.execute("SELECT collection_id FROM collections ORDER BY collection_id LIMIT ?",
                                         (_MAX_SHARED_EVENT_PROOFS,)).fetchall():
-            if not self.kept.proved(cid):
+            if cid not in self.unproven and not self.kept.proved(cid):
                 try:
                     self.verify_events(cid, pause=pause)
                 except (chain.StoreChainError, typed_storage.TypedStorageError):
-                    continue
+                    self.unproven.add(cid)
 
     def _share_events(self, cid, schema_version):
         """Hand the store thread's proof of ``cid``'s committed events to the readers beside it.
@@ -1718,6 +1721,7 @@ class ReleaseCache:
 
     def _forget_events(self):
         self.history.clear()
+        self.unproven.clear()
         if self.kept is not None:
             self.kept.drop_events()
 
