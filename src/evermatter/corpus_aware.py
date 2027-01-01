@@ -1486,7 +1486,7 @@ def overlap_warning(candidate: DupCandidate) -> str:
 
     There is no polarity clause and no claim-level variant: write-time warning
     generation invokes no polarity classification at all, so this string is the
-    same one on every path including the claim-level gate.
+    same one on every path.
     """
     return (
         f"overlaps active note [[{candidate.path}]] (cosine {candidate.cosine}) "

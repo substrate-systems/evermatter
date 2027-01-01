@@ -249,23 +249,21 @@ def test_the_onnx_reranker_passes_the_name_when_the_snapshot_names_its_own_class
     assert not library.calls[0][1].get("trust_remote_code")
 
 
-def test_the_verifiers_refuse_a_snapshot_that_names_its_own_classes(
+def test_the_verifier_refuses_a_snapshot_that_names_its_own_classes(
     tmp_path: Path, library: _Recorder, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     own = _snapshot(tmp_path / "own", "local_code.Custom")
     pin = claims._active_pin()
     monkeypatch.setattr(claims, "_resolve_weights", lambda _pin: (pin.weights_sha256, str(own)))
-    monkeypatch.setattr(claims, "_VERIFIER_MODEL", None)
     monkeypatch.setitem(
         sys.modules, "torch", types.SimpleNamespace(set_num_threads=lambda _count: None)
     )
     ident = types.SimpleNamespace(
-        label_map_version=pin.label_map_version, instrument_id="test", fixture_set=pin.fixture_set
+        label_map_version="relation-v1", instrument_id="test", fixture_set="relation-v1-multilingual"
     )
     monkeypatch.setattr(sensing_nli, "identity", lambda: ident)
     monkeypatch.setattr(sensing_nli.sensing, "label_map", lambda _version: None)
 
-    assert claims._load_verifier_predictor(pin) is None
     with pytest.raises(sensing_nli.Refused, match="local_code.Custom"):
         sensing_nli.admit()
     assert library.calls == []

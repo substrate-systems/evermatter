@@ -2,8 +2,8 @@
 
 ### Requirement: A frozen verifier runs only under a pinned identity
 
-A model-backed verifier SHALL run only when its opt-in gate has a truthy value
-(`EXOMEM_CLAIM_POLARITY_NLI`, default off), its exact repository-pinned upstream
+A model-backed verifier SHALL run only when the sensing setting is `on`
+(`EXOMEM_SENSING`, else the config key `sensing`, default `off`), its exact repository-pinned upstream
 revision, or a derived artifact named by its digest and recipe and built from that
 revision, is resident, every file in the pin's artifact manifest is present, the
 manifest's names and bytes match the pinned sha256 digest, its label map carries
@@ -40,8 +40,7 @@ label map's closed set.
 
 - **WHEN** an environment value names a model absent from the repository pin
   registry
-- **THEN** no verifier runs under that name, and the ignored value is reported
-  on the diagnostic surface
+- **THEN** no verifier runs under that name
 
 #### Scenario: The admitted bytes are the loaded bytes
 
@@ -64,14 +63,19 @@ label map's closed set.
 
 #### Scenario: Conventional false values keep the opt-in gate off
 
-- **WHEN** the gate is unset, empty, `0`, `false`, `no`, or `off`, ignoring case
-  and surrounding whitespace
+- **WHEN** neither the variable nor the config key holds `on`: each is unset, empty,
+  `0`, `false`, `no`, `off` or an unknown value
 - **THEN** the verifier remains refused as gate-off
 
 #### Scenario: Invalid numeric output never becomes a label
 
 - **WHEN** either direction's logits contain NaN or infinity
 - **THEN** the label map refuses the output and no polarity label is attached
+
+#### Scenario: A retired claim switch does nothing
+
+- **WHEN** `EXOMEM_CLAIM_POLARITY_NLI`, `EXOMEM_CLAIM_LEVEL` or `EXOMEM_CLAIM_NLI_MODEL` holds any value
+- **THEN** no verifier loads, no claim index is built, and every reply is the same as with the variable unset
 
 #### Scenario: A locally rebuilt derived artifact labels nothing
 

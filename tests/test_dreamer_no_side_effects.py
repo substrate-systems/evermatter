@@ -22,7 +22,6 @@ import dreamer_fixture as fx
 import pytest
 
 from evermatter import (
-    claims,
     commands,
     corpus_aware,
     deferred_index,
@@ -36,6 +35,7 @@ from evermatter import (
     index_sync,
     memory_refs,
     review_state,
+    sensing_nli,
     working_set_index,
     working_set_runtime,
     writer_lease,
@@ -110,7 +110,7 @@ def _install_all(monkeypatch: pytest.MonkeyPatch) -> Spies:
         (embeddings, "get_clip_model"),
         (embeddings, "get_clip_query_model"),
         (embeddings, "embed_texts"),
-        (claims, "verifier_polarity"),
+        (sensing_nli, "admit"),
     ):
         spies.install(monkeypatch, "model", target, name)
     return spies
@@ -199,7 +199,6 @@ def test_no_writer_lease_or_mutation_guard(tmp_path: Path, monkeypatch) -> None:
 def test_no_model_is_loaded_or_run(tmp_path: Path, monkeypatch) -> None:
     vault = fx.build(tmp_path)
     spies = _install_all(monkeypatch)
-    monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", "1")
     results = _run_to_quiet(vault)
     assert all(result.stop_reason != "error" for result in results), results
     assert spies.calls.get("model") is None
@@ -246,7 +245,6 @@ def test_structural_families_have_no_side_effects(
     state = review_state.state_path(vault)
     existed = state.exists()
     spies = _install_all(monkeypatch)
-    monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", "1")
     results = _run_to_quiet(vault)
     assert all(result.stop_reason != "error" for result in results), results
     assert spies.calls == {}

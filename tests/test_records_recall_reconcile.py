@@ -49,7 +49,6 @@ def _raw_record(vault: Path) -> tuple[Path, str]:
 
 def _seed_suppressed_sidecars(vault: Path, rel: str) -> None:
     from evermatter import (
-        claims,
         clip_index,
         deferred_index,
         embedding_index,
@@ -104,14 +103,6 @@ def _seed_suppressed_sidecars(vault: Path, rel: str) -> None:
             ),
         )
 
-    claim = claims.ClaimIndex(vault)
-    with _committed(claim._connect()) as conn:
-        conn.execute(
-            "INSERT INTO claims(file_path, claim_text, checksum, vector, file_mtime) "
-            "VALUES (?, 'private', 'checksum', X'00', 0)",
-            (rel,),
-        )
-
     clip = clip_index.ClipIndex(vault)
     with _committed(clip._connect()) as conn:
         conn.execute(
@@ -143,7 +134,6 @@ def test_audit_and_reconcile_purge_live_suppressed_records_semantically_only(
 
     dry = reconcile_module.reconcile(tmp_path, dry_run=True).as_dict()
     assert {item["component"] for item in dry["semantic_suppressed_drift"]} == {
-        "claims",
         "clip",
         "deferred_semantic",
         "graph",
@@ -153,7 +143,7 @@ def test_audit_and_reconcile_purge_live_suppressed_records_semantically_only(
         "vector_units",
     }
     assert audit_module.audit(tmp_path, categories=["semantic_recall_isolation"]).summary == {
-        "semantic_recall_isolation": 9
+        "semantic_recall_isolation": 8
     }
 
     deleted: list[list[str]] = []
@@ -344,21 +334,21 @@ def test_census_rejects_symlinked_sidecar_without_mutating_external_database(
 def test_census_rejects_symlinked_state_parent_without_mutating_external_database(
     tmp_path: Path,
 ) -> None:
-    from evermatter import claims
+    from evermatter import embedding_index, index_paths
 
     external_root = tmp_path / "external-root"
-    external = claims.ClaimIndex(external_root)
+    external = embedding_index.EmbeddingIndex(external_root)
     with _committed(external._connect()) as conn:
         conn.execute(
-            "INSERT INTO claims(file_path, claim_text, checksum, vector, file_mtime) "
-            "VALUES ('../../external.md', 'private', 'checksum', X'00', 0)"
+            "INSERT INTO chunks(file_path, chunk_idx, chunk_text, vector, file_mtime) "
+            "VALUES ('../../external.md', 0, 'private', X'00', 0)"
         )
-    sidecar = claims.sidecar_path(external_root)
+    sidecar = index_paths.sidecar_path(external_root)
     with _sqlite(sidecar) as conn:
         conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     external_bytes = sidecar.read_bytes()
     external_metadata = (sidecar.stat().st_size, sidecar.stat().st_mtime_ns)
-    state_directory = claims.sidecar_path(tmp_path).parent
+    state_directory = index_paths.sidecar_path(tmp_path).parent
     try:
         state_directory.symlink_to(sidecar.parent, target_is_directory=True)
     except OSError:
@@ -367,13 +357,13 @@ def test_census_rejects_symlinked_state_parent_without_mutating_external_databas
     census = audit_module.semantic_recall_isolation_census(tmp_path)
 
     assert census.corrupt_rows == ()
-    assert census.incomplete["claims"] == "sidecar_unreadable"
+    assert census.incomplete["vector"] == "sidecar_unreadable"
     assert audit_module.purge_corrupt_semantic_recall_isolation_rows(
         tmp_path,
-        (audit_module._SemanticIsolationRow("claims", "../../external.md", None),),
+        (audit_module._SemanticIsolationRow("vector", "../../external.md", None),),
     ) == {}
     with _sqlite(sidecar) as conn:
-        assert conn.execute("SELECT file_path FROM claims").fetchall() == [
+        assert conn.execute("SELECT file_path FROM chunks").fetchall() == [
             ("../../external.md",)
         ]
     assert sidecar.read_bytes() == external_bytes
@@ -381,15 +371,15 @@ def test_census_rejects_symlinked_state_parent_without_mutating_external_databas
 
 
 def test_census_rejects_symlinked_sidecar_companion(tmp_path: Path) -> None:
-    from evermatter import claims
+    from evermatter import embedding_index, index_paths
 
-    index = claims.ClaimIndex(tmp_path)
+    index = embedding_index.EmbeddingIndex(tmp_path)
     with _committed(index._connect()) as conn:
         conn.execute(
-            "INSERT INTO claims(file_path, claim_text, checksum, vector, file_mtime) "
-            "VALUES ('../../external.md', 'private', 'checksum', X'00', 0)"
+            "INSERT INTO chunks(file_path, chunk_idx, chunk_text, vector, file_mtime) "
+            "VALUES ('../../external.md', 0, 'private', X'00', 0)"
         )
-    sidecar = claims.sidecar_path(tmp_path)
+    sidecar = index_paths.sidecar_path(tmp_path)
     external = tmp_path / "external-journal"
     external.write_text("never open", encoding="utf-8")
     companion = sidecar.with_name(sidecar.name + "-journal")
@@ -401,7 +391,7 @@ def test_census_rejects_symlinked_sidecar_companion(tmp_path: Path) -> None:
     census = audit_module.semantic_recall_isolation_census(tmp_path)
 
     assert census.corrupt_rows == ()
-    assert census.incomplete["claims"] == "sidecar_unreadable"
+    assert census.incomplete["vector"] == "sidecar_unreadable"
     assert external.read_text(encoding="utf-8") == "never open"
 
 
@@ -409,15 +399,15 @@ def test_census_rejects_symlinked_sidecar_companion(tmp_path: Path) -> None:
 def test_census_rejects_windows_reparse_state_parent_seam(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from evermatter import claims
+    from evermatter import embedding_index, index_paths
 
-    index = claims.ClaimIndex(tmp_path)
+    index = embedding_index.EmbeddingIndex(tmp_path)
     with _committed(index._connect()) as conn:
         conn.execute(
-            "INSERT INTO claims(file_path, claim_text, checksum, vector, file_mtime) "
-            "VALUES ('../../external.md', 'private', 'checksum', X'00', 0)"
+            "INSERT INTO chunks(file_path, chunk_idx, chunk_text, vector, file_mtime) "
+            "VALUES ('../../external.md', 0, 'private', X'00', 0)"
         )
-    state_directory = claims.sidecar_path(tmp_path).parent
+    state_directory = index_paths.sidecar_path(tmp_path).parent
     real_fstat = os.fstat
     # Recognise the state directory by the inode the descriptor holds, not by
     # `/proc/self/fd/<n>`: that readlink is Linux-only, and on macOS it raised
@@ -450,7 +440,7 @@ def test_census_rejects_windows_reparse_state_parent_seam(
     census = audit_module.semantic_recall_isolation_census(tmp_path)
 
     assert census.corrupt_rows == ()
-    assert census.incomplete["claims"] == "sidecar_unreadable"
+    assert census.incomplete["vector"] == "sidecar_unreadable"
 
 
 def _refuse_reparse_at_the_binder_seam(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -990,91 +980,6 @@ def test_corrupt_purge_refuses_without_a_bound_sidecar_descriptor(
         ]
 
 
-@pytest.mark.skipif(os.name != "posix", reason="requires POSIX no-follow descriptor binding")
-def test_corrupt_purge_binds_claim_repair_to_sidecar_inode_across_path_swap(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from evermatter import claims
-
-    sidecar = claims.sidecar_path(tmp_path)
-    index = claims.ClaimIndex(tmp_path)
-    with _committed(index._connect()) as conn:
-        conn.execute(
-            "INSERT INTO claims(file_path, claim_text, checksum, vector, file_mtime) "
-            "VALUES ('../../corrupt.md', 'private', 'checksum', X'00', 0)"
-        )
-    external = tmp_path / "external-claims.sqlite"
-    # `backup()`, not `read_bytes()`. Copying the main database file alone is
-    # complete only when no `-wal` sibling is still carrying committed pages,
-    # and whether one exists here depends on connection lifetime rather than
-    # on anything this test means to vary -- so the attacker's file could
-    # arrive empty and the assertion that it stayed untouched would pass for
-    # the wrong reason.
-    with _sqlite(sidecar) as source, _sqlite(external) as target:
-        source.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        source.backup(target)
-    # The attacker's file must hold the row BEFORE the purge, or the
-    # "stayed untouched" assertion below cannot fail -- an empty decoy
-    # passes it for the wrong reason, and an empty decoy that the purge
-    # then reaches looks identical to one the copy never populated. Assert
-    # the precondition so those two are never confused again: this line
-    # failing means the setup is broken, the later one failing means the
-    # repair reached a file it must never touch.
-    with _sqlite(sidecar) as conn:
-        assert conn.execute("SELECT file_path FROM claims").fetchall() == [
-            ("../../corrupt.md",)
-        ], _sidecar_diagnosis(sidecar, index.path)
-    with _sqlite(external) as conn:
-        assert conn.execute("SELECT file_path FROM claims").fetchall() == [
-            ("../../corrupt.md",)
-        ], _sidecar_diagnosis(external, index.path)
-    moved = tmp_path / "moved-claims.sqlite"
-    real_purge = claims.ClaimIndex.purge_exact_persisted_rows
-
-    def swap_before_connect(self, values: list[str], **kwargs) -> int:
-        sidecar.replace(moved)
-        sidecar.symlink_to(external)
-        return real_purge(self, values, **kwargs)
-
-    monkeypatch.setattr(claims.ClaimIndex, "purge_exact_persisted_rows", swap_before_connect)
-
-    deleted = audit_module.purge_corrupt_semantic_recall_isolation_rows(
-        tmp_path,
-        (audit_module._SemanticIsolationRow("claims", "../../corrupt.md", None),),
-    )
-
-    assert deleted == {}
-    # The decoy is untouched in either branch -- that is the whole claim, and
-    # it is asserted before anything platform-dependent.
-    with _sqlite(external) as conn:
-        assert conn.execute("SELECT file_path FROM claims").fetchall() == [
-            ("../../corrupt.md",)
-        ]
-    if not moved.exists():
-        # The binder refused the writable binding before the repair ran, so
-        # the callback that stages the swap never fired and the sidecar still
-        # owns its own name. Nothing was written anywhere, which is the
-        # stronger outcome -- but it has to be asserted through the name that
-        # exists: reading `moved` here opens a fresh empty database and fails
-        # on a missing table rather than on the guarantee.
-        assert not _writable_sidecar_binding_available(sidecar)
-        assert not sidecar.is_symlink()
-        with _sqlite(sidecar) as conn:
-            assert conn.execute("SELECT file_path FROM claims").fetchall() == [
-                ("../../corrupt.md",)
-            ]
-        return
-    with _sqlite(moved) as conn:
-        rows = conn.execute("SELECT file_path FROM claims").fetchall()
-    assert _repaired_or_untouched(rows, ("../../corrupt.md",)), rows
-    if benchmark_capabilities.has_procfs_descriptor_paths():
-        # procfs names the descriptor itself, so the repair reaches the
-        # pinned inode whatever happened to its name. No cache, no
-        # ambiguity, and therefore an exact expectation.
-        assert rows == []
-
-
-@pytest.mark.skipif(os.name != "posix", reason="requires POSIX no-follow descriptor binding")
 def test_a_refused_binding_leaves_the_swap_unstaged_and_the_sidecar_whole(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1143,16 +1048,15 @@ def test_a_refused_binding_leaves_the_swap_unstaged_and_the_sidecar_whole(
 
 @pytest.mark.parametrize(
     "component",
-    ["lexical", "vector", "claims", "deferred_semantic", "clip", "graph"],
+    ["lexical", "vector", "deferred_semantic", "clip", "graph"],
 )
 def test_corrupt_purge_model_seams_accept_bound_connection_paths(component: str) -> None:
-    from evermatter import claims, deferred_index, embedding_index, epistemic_graph, lexstore
+    from evermatter import deferred_index, embedding_index, epistemic_graph, lexstore
     from evermatter.clip_index import ClipIndex
 
     seams = {
         "lexical": lexstore.purge_exact_persisted_rows,
         "vector": embedding_index.EmbeddingIndex.purge_exact_persisted_rows,
-        "claims": claims.ClaimIndex.purge_exact_persisted_rows,
         "deferred_semantic": deferred_index.purge_exact_persisted_semantic_rows,
         "clip": ClipIndex.purge_exact_persisted_rows,
         "graph": epistemic_graph.EpistemicGraphIndex.purge_exact_persisted_rows,
@@ -1236,7 +1140,7 @@ def test_census_purges_graph_edge_placeholders_and_corrupt_rows(
 def test_corrupt_purge_uses_sidecar_model_cleanup_and_invalidates_warm_state(
     tmp_path: Path,
 ) -> None:
-    from evermatter import claims, embeddings, epistemic_graph, lexstore
+    from evermatter import embeddings, epistemic_graph, index_paths, lexstore
 
     bad_markdown = "../../corrupt.md"
     bad_clip = "../../corrupt-image"
@@ -1252,12 +1156,6 @@ def test_corrupt_purge_uses_sidecar_model_cleanup_and_invalidates_warm_state(
     clip = embeddings.get_clip_index(tmp_path)
     clip.upsert(bad_clip, np.zeros(512, dtype=np.float32), 0)
     assert clip.all_vectors()[0] == [bad_clip]
-
-    claim = claims.get_claim_index(tmp_path)
-    claim.upsert_many(
-        [(bad_markdown, "private", "checksum", np.zeros(768, dtype=np.float32), None, None, 0)]
-    )
-    assert claim._all_claims_unchecked()[0][0][0] == bad_markdown
 
     graph = epistemic_graph.EpistemicGraphIndex(tmp_path)
     with _committed(graph._connect()) as conn:
@@ -1292,7 +1190,7 @@ def test_corrupt_purge_uses_sidecar_model_cleanup_and_invalidates_warm_state(
             )
 
     census = audit_module.semantic_recall_isolation_census(tmp_path)
-    if not _writable_sidecar_binding_available(claims.sidecar_path(tmp_path)):
+    if not _writable_sidecar_binding_available(index_paths.sidecar_path(tmp_path)):
         # Everything below asserts what the repair *did* to each sidecar.
         # Where the binder refuses the writable binding the repair correctly
         # does nothing at all, so there is no behaviour here to assert -- and
@@ -1309,7 +1207,6 @@ def test_corrupt_purge_uses_sidecar_model_cleanup_and_invalidates_warm_state(
 
     assert embedding.all_vectors()[0] == []
     assert clip.all_vectors()[0] == []
-    assert claim._all_claims_unchecked()[0] == []
     with _committed(graph._connect()) as conn:
         assert conn.execute("SELECT path FROM graph_nodes").fetchall() == []
         assert conn.execute(
@@ -1335,17 +1232,17 @@ def test_reconcile_routes_safe_missing_rows_through_generic_cleanup(
     ).findings
     assert any(
         finding.path == rel
-        and finding.meta == {"component": "claims", "state": "missing"}
+        and finding.meta == {"component": "vector", "state": "missing"}
         for finding in findings
     )
     assert reconcile_module.reconcile(tmp_path, dry_run=True).semantic_missing_drift == [rel]
     report = reconcile_module.reconcile(tmp_path).as_dict()
 
     assert report["semantic_missing_purged"] == [rel]
-    from evermatter import claims, deferred_index
+    from evermatter import deferred_index, index_paths
 
-    with _sqlite(claims.sidecar_path(tmp_path)) as conn:
-        assert conn.execute("SELECT file_path FROM claims").fetchall() == []
+    with _sqlite(index_paths.sidecar_path(tmp_path)) as conn:
+        assert conn.execute("SELECT file_path FROM chunks").fetchall() == []
     with _sqlite(deferred_index.store_path(tmp_path)) as conn:
         assert conn.execute("SELECT rel_path FROM semantic_upserts").fetchall() == []
 
@@ -1359,7 +1256,7 @@ def test_a_record_restored_after_the_plan_is_reported_and_keeps_its_rows(
     the record between the plan and the purge; a purge from the plan's read would wipe the rows
     of a live record.
     """
-    from evermatter import claims, maintenance_jobs
+    from evermatter import index_paths, maintenance_jobs
 
     raw, rel = _raw_record(tmp_path)
     _seed_suppressed_sidecars(tmp_path, rel)
@@ -1369,16 +1266,16 @@ def test_a_record_restored_after_the_plan_is_reported_and_keeps_its_rows(
     preview = reconcile_module.reconcile(tmp_path, dry_run=True)
     assert preview.semantic_missing_drift == [rel]
     real_checkpoint = maintenance_jobs.checkpoint
-    claims_after_the_purge: list[list[tuple[str]]] = []
+    rows_after_the_purge: list[list[tuple[str]]] = []
 
     def restore_before_the_purge(phase, *args, **kwargs):
         if phase == "purging":
             raw.write_bytes(content)
-        if phase == "units" and not claims_after_the_purge:
+        if phase == "units" and not rows_after_the_purge:
             # The purge has ended. The units phase after it removes the rows of a raw record outside
             # the corpus, as it did before the per-phase holds, so the purge's effect is read here.
-            with _sqlite(claims.sidecar_path(tmp_path)) as conn:
-                claims_after_the_purge.append(conn.execute("SELECT file_path FROM claims").fetchall())
+            with _sqlite(index_paths.sidecar_path(tmp_path)) as conn:
+                rows_after_the_purge.append(conn.execute("SELECT file_path FROM chunks").fetchall())
         return real_checkpoint(phase, *args, **kwargs)
 
     monkeypatch.setattr(maintenance_jobs, "checkpoint", restore_before_the_purge)
@@ -1386,7 +1283,7 @@ def test_a_record_restored_after_the_plan_is_reported_and_keeps_its_rows(
 
     assert report["semantic_missing_purged"] == []
     assert report["semantic_suppressed_purged"] == []
-    assert claims_after_the_purge == [[(rel,)]]
+    assert rows_after_the_purge == [[(rel,)]]
     assert {(item["path"], item["change"]) for item in report["semantic_isolation_changed"]} == {
         (rel, "gone"),
         (rel, "unplanned"),

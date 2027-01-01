@@ -1,10 +1,10 @@
-"""Frozen stance verifier: label map, pin registry, admission, and queue enrichment.
+"""Frozen verifier: the pin registry, the sensing instrument's admission, and queue enrichment.
 
-The admission rule as tests. A verifier labels a review-queue entry only under a
-pinned weights digest, a versioned label map, a green fixture set, and its
-opt-in gate; anything else degrades to ABSENCE.
+The admission rule as tests. An instrument runs only under a pinned weights digest,
+a known label map and a green fixture set; anything else refuses with a named cause.
+The audit labels a review-queue entry only from current ledger readings.
 
-Torch-free by construction: every test injects a fake predictor, so the suite
+Torch-free by construction: every test injects a fake model, so the suite
 runs on a box with no cross-encoder weights and no `nli` extra installed.
 """
 
@@ -12,766 +12,210 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
-import math
+import sys
+import types
+from pathlib import Path
 
 import pytest
 
-from evermatter import claims
+from evermatter import audit as audit_module
+from evermatter import claims, model_cache, sensing, sensing_nli
 
-# ---------------- 1.1 label map v2 (versioned in-repo artifact) ----------------
+# ---------------- pin registry + admission (repository artifact) ----------------
 
-
-def test_label_map_v2_is_the_declared_current_version() -> None:
-    assert claims.LABEL_MAP_VERSION == "v2"
-    assert claims.get_label_map("v2").version == "v2"
-
-
-def test_label_map_declares_logit_column_semantics_and_order() -> None:
-    """D4: the map declares the columns and their ORDER, so a model whose head
-    orders entailment/contradiction differently is a different pair."""
-    v2 = claims.get_label_map("v2")
-    assert v2.columns == ("entailment", "neutral", "contradiction")
-    assert v2.labels == frozenset({"contradict", "refine", "duplicate", "neutral"})
-
-
-def test_unknown_label_map_version_refuses() -> None:
-    with pytest.raises(ValueError, match="unknown label map"):
-        claims.get_label_map("v1")
-
-
-def test_unversioned_label_map_refuses() -> None:
-    for bad in ("", None):
-        with pytest.raises(ValueError, match="label map"):
-            claims.get_label_map(bad)
-
-
-@pytest.mark.parametrize(
-    ("logits", "expected"),
-    [
-        # (entailment, neutral, contradiction) logits per direction.
-        ([[0.0, 0.0, 6.0], [0.0, 0.0, 6.0]], "contradict"),
-        ([[6.0, 0.0, 0.0], [6.0, 0.0, 0.0]], "duplicate"),
-        ([[0.0, 6.0, 0.0], [0.0, 6.0, 0.0]], "neutral"),
-        ([[0.0, 6.0, 0.0], [6.0, 0.0, 0.0]], "refine"),
-        # A one-direction contradiction is uncertainty, not a symmetric conflict.
-        ([[0.0, 0.0, 6.0], [0.0, 6.0, 0.0]], "neutral"),
-    ],
-)
-def test_label_map_v2_applies_the_bidirectional_nli_relation(logits, expected) -> None:
-    result = claims.get_label_map("v2").apply(logits)
-    assert result is not None
-    assert result.label == expected
-    assert result.method == "nli"
-    assert 0.0 <= result.score <= 1.0
-
-
-def _logits_for(*, entailment: float, neutral: float, contradiction: float) -> list[float]:
-    return [math.log(entailment), math.log(neutral), math.log(contradiction)]
-
-
-def test_label_map_v2_threshold_edges_are_inclusive_and_reviewed() -> None:
-    v2 = claims.get_label_map("v2")
-    contradiction_edge = _logits_for(
-        entailment=0.035, neutral=0.035, contradiction=0.93
-    )
-    duplicate_edge = _logits_for(
-        entailment=0.95, neutral=0.025, contradiction=0.025
-    )
-    neutral_edge = _logits_for(
-        entailment=0.025, neutral=0.946, contradiction=0.029
-    )
-
-    assert v2.apply([contradiction_edge, contradiction_edge]).label == "contradict"
-    assert v2.apply([duplicate_edge, duplicate_edge]).label == "duplicate"
-    assert v2.apply([neutral_edge, duplicate_edge]).label == "refine"
-
-
-def test_label_map_v2_does_not_relax_thresholds_by_a_decimal_tolerance() -> None:
-    v2 = claims.get_label_map("v2")
-    contradiction_below = _logits_for(
-        entailment=0.03500025,
-        neutral=0.03500025,
-        contradiction=0.9299995,
-    )
-    entailment_below = _logits_for(
-        entailment=0.9499995,
-        neutral=0.02500025,
-        contradiction=0.02500025,
-    )
-
-    assert v2.apply([contradiction_below, contradiction_below]).label == "neutral"
-    assert v2.apply([entailment_below, entailment_below]).label == "neutral"
-
-
-def test_label_map_v2_refuses_a_wrong_shaped_head() -> None:
-    """A two-column head is a different (digest, label-map) pair, not a coercion."""
-    assert claims.get_label_map("v2").apply([[1.0, 0.0], [1.0, 0.0]]) is None
-    assert claims.get_label_map("v2").apply([1.0, 0.0, 0.0]) is None
-
-
-@pytest.mark.parametrize("bad_logit", [float("nan"), float("inf"), float("-inf")])
-def test_label_map_v2_refuses_non_finite_logits(bad_logit: float) -> None:
-    """A numerically invalid head is absence, never a confident label."""
-    logits = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
-    logits[0][0] = bad_logit
-    assert claims.get_label_map("v2").apply(logits) is None
-
-
-# ---------------- 1.2 pin registry + admission (repository artifact) ----------------
-
-_FAKE_MODEL = "exomem-test/frozen-stance-fixture"
+_FAKE_MODEL = "exomem-test/frozen-pair-fixture"
 _FAKE_REVISION = "rev0"
 _FAKE_ARTIFACTS = ("config.json", "model.safetensors")
-
-_REAL_MODEL = "MoritzLaurer/mDeBERTa-v3-base-xnli-multilingual-nli-2mil7"
-_REAL_REVISION = "b5113eb38ab63efdd7f280f8c144ea8b13f978ce"
-_REAL_ARTIFACTS = (
-    "config.json",
-    "model.safetensors",
-    "special_tokens_map.json",
-    "spm.model",
-    "tokenizer.json",
-    "tokenizer_config.json",
-)
-_REAL_DIGEST = "b1dbf445f78e823534f864406b773a5a6b46d04dd32b558588c29e3195349d22"
 
 
 @pytest.fixture(autouse=True)
 def _reset_verifier_state():
     claims.reset_verifier_cache()
+    sensing_nli._ADMITTED.clear()
+    sensing_nli._LOADED.clear()
     yield
     claims.reset_verifier_cache()
+    sensing_nli._ADMITTED.clear()
+    sensing_nli._LOADED.clear()
 
 
-def _manifest_digest(snapshot, files: tuple[str, ...] = _FAKE_ARTIFACTS) -> str:
-    """Independent statement of the reviewed name+bytes manifest digest."""
-    digest = hashlib.sha256()
-    for relative in files:
-        digest.update(relative.encode("utf-8"))
-        digest.update(b"\0")
-        digest.update((snapshot / relative).read_bytes())
-        digest.update(b"\0")
-    return digest.hexdigest()
+def _snapshots(tmp_path: Path) -> Path:
+    return tmp_path / "hub" / model_cache.snapshot_dirname(_FAKE_MODEL) / "snapshots"
 
 
-def _plant_weights(tmp_path, monkeypatch, *, model_name: str = _FAKE_MODEL) -> str:
+def _plant_weights(tmp_path: Path, monkeypatch) -> str:
     """Plant a resident snapshot in a throwaway hub cache; return its true digest."""
-    from evermatter import model_cache
-
-    hub = tmp_path / "hub"
-    snapshot = hub / model_cache.snapshot_dirname(model_name) / "snapshots" / _FAKE_REVISION
+    snapshot = _snapshots(tmp_path) / _FAKE_REVISION
     snapshot.mkdir(parents=True)
     (snapshot / "config.json").write_text('{"architectures": ["X"]}', encoding="utf-8")
     (snapshot / "model.safetensors").write_bytes(b"not-real-weights-but-stable-bytes")
-    monkeypatch.setenv("HF_HUB_CACHE", str(hub))
-    return _manifest_digest(snapshot)
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hub"))
+    # An independent statement of the reviewed name+bytes manifest digest.
+    digest = hashlib.sha256()
+    for relative in _FAKE_ARTIFACTS:
+        digest.update(relative.encode("utf-8") + b"\0" + (snapshot / relative).read_bytes() + b"\0")
+    return digest.hexdigest()
 
 
-def _pin(digest: str, *, label_map_version: str = "v2") -> tuple:
-    return (
-        claims.VerifierPin(
-            model_name=_FAKE_MODEL,
-            model_revision=_FAKE_REVISION,
-            artifact_files=_FAKE_ARTIFACTS,
-            weights_sha256=digest,
-            label_map_version=label_map_version,
-            fixture_set="stance-v2-multilingual",
-        ),
+def _use_pin(monkeypatch, digest: str) -> claims.VerifierPin:
+    """Pin the fake model at `digest`, with the runtime packages reported as installed."""
+    pin = claims.VerifierPin(
+        model_name=_FAKE_MODEL,
+        model_revision=_FAKE_REVISION,
+        artifact_files=_FAKE_ARTIFACTS,
+        weights_sha256=digest,
     )
+    monkeypatch.setattr(claims, "VERIFIER_PINS", (pin,))
+    monkeypatch.setattr(sensing_nli, "runtime_version", lambda: "test")
+    return pin
 
 
-def test_every_refusal_cause_comes_from_the_closed_vocabulary() -> None:
-    """The reason vocabulary is load-bearing, not decoration.
+def _use_library(monkeypatch, model) -> list[tuple[str, dict]]:
+    """Stand in for the model library; returns the calls its constructor received."""
+    calls: list[tuple[str, dict]] = []
 
-    Read off the compiled admission function, so a new refusal path that invents
-    its own prose cause is caught here rather than reaching the diagnostic
-    surface as an unrecognised word.
-    """
-    reasons = {
-        const
-        for const in claims.verifier_admission.__code__.co_consts
-        if isinstance(const, str) and const.islower() and "-" in const and " " not in const
-    }
-    assert reasons, "no reason literals found — has the admission been restructured?"
-    assert reasons <= claims.VERIFIER_REFUSAL_REASONS | {"admitted"}
-    assert "admitted" not in claims.VERIFIER_REFUSAL_REASONS
+    def construct(name: str, **kwargs):
+        calls.append((name, kwargs))
+        if isinstance(model, Exception):
+            raise model
+        return model
 
-
-def test_pin_registry_is_an_immutable_repository_artifact() -> None:
-    assert isinstance(claims.VERIFIER_PINS, tuple)
-    for pin in claims.VERIFIER_PINS:
-        assert isinstance(pin, claims.VerifierPin)
-        assert pin.model_name and pin.model_revision and pin.weights_sha256
-        assert pin.artifact_files
-        assert pin.label_map_version and pin.fixture_set
+    library = types.ModuleType("sentence_transformers")
+    library.CrossEncoder = construct
+    monkeypatch.setitem(sys.modules, "sentence_transformers", library)
+    monkeypatch.setitem(
+        sys.modules, "torch", types.SimpleNamespace(set_num_threads=lambda _count: None)
+    )
+    return calls
 
 
 def test_production_registry_pins_the_reviewed_multilingual_checkpoint() -> None:
     assert claims.VERIFIER_PINS == (
         claims.VerifierPin(
-            model_name=_REAL_MODEL,
-            model_revision=_REAL_REVISION,
-            artifact_files=_REAL_ARTIFACTS,
-            weights_sha256=_REAL_DIGEST,
-            label_map_version="v2",
-            fixture_set="stance-v2-multilingual",
+            model_name="MoritzLaurer/mDeBERTa-v3-base-xnli-multilingual-nli-2mil7",
+            model_revision="b5113eb38ab63efdd7f280f8c144ea8b13f978ce",
+            artifact_files=(
+                "config.json",
+                "model.safetensors",
+                "special_tokens_map.json",
+                "spm.model",
+                "tokenizer.json",
+                "tokenizer_config.json",
+            ),
+            weights_sha256="b1dbf445f78e823534f864406b773a5a6b46d04dd32b558588c29e3195349d22",
         ),
     )
-
-
-def test_pin_identity_requires_an_exact_revision_and_artifact_manifest() -> None:
-    pin = _pin("0" * 64)[0]
-
-    assert pin.model_revision == _FAKE_REVISION
-    assert pin.artifact_files == _FAKE_ARTIFACTS
 
 
 def test_extra_cache_files_and_revisions_do_not_change_the_pinned_digest(
     tmp_path, monkeypatch
 ) -> None:
-    from evermatter import model_cache
-
     digest = _plant_weights(tmp_path, monkeypatch)
-    root = tmp_path / "hub" / model_cache.snapshot_dirname(_FAKE_MODEL) / "snapshots"
+    pin = _use_pin(monkeypatch, digest)
+    root = _snapshots(tmp_path)
     (root / _FAKE_REVISION / "README.md").write_text("unlisted", encoding="utf-8")
     second = root / "rev1"
     second.mkdir()
     (second / "model.safetensors").write_bytes(b"another revision")
 
-    assert claims._hash_resident_snapshot(_pin(digest)[0]) == (
-        digest,
-        str(root / _FAKE_REVISION),
-    )
-
-
-def test_a_missing_declared_artifact_refuses_before_model_construction(
-    tmp_path, monkeypatch
-) -> None:
-    from evermatter import model_cache
-
-    digest = _plant_weights(tmp_path, monkeypatch)
-    snapshot = (
-        tmp_path
-        / "hub"
-        / model_cache.snapshot_dirname(_FAKE_MODEL)
-        / "snapshots"
-        / _FAKE_REVISION
-    )
-    (snapshot / "model.safetensors").unlink()
-    monkeypatch.setattr(claims, "VERIFIER_PINS", _pin(digest))
-    monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", "1")
-    called = False
-
-    def should_not_load(pin):
-        nonlocal called
-        called = True
-        return None
-
-    monkeypatch.setattr(claims, "_load_verifier_predictor", should_not_load)
-
-    admission = claims.verifier_admission()
-    assert admission.reason == "weights-missing"
-    assert "model.safetensors" in admission.detail
-    assert called is False
-
-
-def test_no_runtime_configuration_reads_a_model_name_into_a_pin() -> None:
-    """D1: no environment value may add, select, or alter a pin.
-
-    Checked on the compiled code object, not the prose: pin selection may read
-    the repository registry and nothing else, so neither an environment lookup
-    nor an `EVERMATTER_*` literal may appear in the only function that chooses one.
-    """
-    code = claims._active_pin.__code__
-    assert not {"environ", "environb", "getenv"} & set(code.co_names)
-    assert not [c for c in code.co_consts if isinstance(c, str) and c.startswith("EVERMATTER_")]
-    assert "VERIFIER_PINS" in code.co_names
-
-
-def test_gate_off_refuses_to_absence(tmp_path, monkeypatch) -> None:
-    digest = _plant_weights(tmp_path, monkeypatch)
-    monkeypatch.setattr(claims, "VERIFIER_PINS", _pin(digest))
-    monkeypatch.delenv("EVERMATTER_CLAIM_POLARITY_NLI", raising=False)
-
-    admission = claims.verifier_admission()
-    assert admission.admitted is False
-    assert admission.reason == "gate-off"
-    assert claims.verifier_polarity("Caching helps", "Caching hurts") is None
-
-
-def test_empty_registry_refuses_even_with_the_gate_on(monkeypatch) -> None:
-    monkeypatch.setattr(claims, "VERIFIER_PINS", ())
-    monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", "1")
-
-    admission = claims.verifier_admission()
-    assert admission.admitted is False
-    assert admission.reason == "no-pin"
-
-
-def test_runtime_pin_injection_attempt_does_not_admit(tmp_path, monkeypatch) -> None:
-    """An env value naming a model absent from the registry admits nothing, and
-    the ignored value is reported on the diagnostic surface."""
-    _plant_weights(tmp_path, monkeypatch)
-    monkeypatch.setattr(claims, "VERIFIER_PINS", ())
-    monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", "1")
-    monkeypatch.setenv("EVERMATTER_CLAIM_NLI_MODEL", _FAKE_MODEL)
-
-    admission = claims.verifier_admission()
-    assert admission.admitted is False
-    assert admission.reason == "no-pin"
-    assert admission.model_name is None
-    assert admission.ignored_model_env == _FAKE_MODEL
-    assert claims.VERIFIER_PINS == ()
-
-
-def test_wrong_digest_refuses_and_records_the_degradation(tmp_path, monkeypatch) -> None:
-    _plant_weights(tmp_path, monkeypatch)
-    monkeypatch.setattr(claims, "VERIFIER_PINS", _pin("0" * 64))
-    monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", "1")
-
-    admission = claims.verifier_admission()
-    assert admission.admitted is False
-    assert admission.reason == "digest-mismatch"
-    assert admission.model_digest is not None and admission.model_digest != "0" * 64
-    assert admission.as_dict()["reason"] == "digest-mismatch"
-    assert claims.verifier_polarity("Caching helps", "Caching hurts") is None
-
-
-def test_missing_weights_refuse(tmp_path, monkeypatch) -> None:
-    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "empty-hub"))
-    monkeypatch.setattr(claims, "VERIFIER_PINS", _pin("0" * 64))
-    monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", "1")
-
-    admission = claims.verifier_admission()
-    assert admission.admitted is False
-    assert admission.reason == "weights-missing"
-
-
-def test_unknown_label_map_in_a_pin_refuses(tmp_path, monkeypatch) -> None:
-    digest = _plant_weights(tmp_path, monkeypatch)
-    monkeypatch.setattr(claims, "VERIFIER_PINS", _pin(digest, label_map_version="v9"))
-    monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", "1")
-
-    admission = claims.verifier_admission()
-    assert admission.admitted is False
-    assert admission.reason == "label-map-unknown"
+    assert claims._hash_resident_snapshot(pin) == (digest, str(root / _FAKE_REVISION))
 
 
 def test_weights_are_hashed_once_per_process_and_cached(tmp_path, monkeypatch) -> None:
-    digest = _plant_weights(tmp_path, monkeypatch)
-    monkeypatch.setattr(claims, "VERIFIER_PINS", _pin(digest))
-    monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", "1")
-
-    calls = {"n": 0}
+    pin = _use_pin(monkeypatch, _plant_weights(tmp_path, monkeypatch))
+    calls: list[Path] = []
     real = claims._artifact_manifest_digest
 
-    def counting(root, artifact_files):
-        calls["n"] += 1
-        return real(root, artifact_files)
+    def counting(root, files):
+        calls.append(root)
+        return real(root, files)
 
     monkeypatch.setattr(claims, "_artifact_manifest_digest", counting)
-    for _ in range(4):
-        claims.resolve_weights_digest(_FAKE_MODEL)
-    assert calls["n"] == 1
+    for _ in range(3):
+        claims._resolve_weights(pin)
+    assert len(calls) == 1
 
 
-def test_a_second_resident_revision_does_not_change_admission_identity(
+def test_no_environment_value_supplies_a_model(monkeypatch) -> None:
+    """Pin selection reads the repository registry and nothing else."""
+    monkeypatch.setenv("EVERMATTER_CLAIM_NLI_MODEL", "someone/else")
+    assert claims._active_pin() == claims.VERIFIER_PINS[0]
+    code = claims._active_pin.__code__
+    assert not {"environ", "environb", "getenv"} & set(code.co_names)
+
+
+def test_an_empty_registry_refuses(monkeypatch) -> None:
+    monkeypatch.setattr(claims, "VERIFIER_PINS", ())
+    with pytest.raises(sensing_nli.Refused) as refusal:
+        sensing_nli.admit()
+    assert refusal.value.reason == "no-pin"
+
+
+def test_a_wrong_digest_or_a_missing_artifact_refuses_before_the_model_is_built(
     tmp_path, monkeypatch
 ) -> None:
-    from evermatter import model_cache
-
     digest = _plant_weights(tmp_path, monkeypatch)
-    second = (
-        tmp_path / "hub" / model_cache.snapshot_dirname(_FAKE_MODEL) / "snapshots" / "rev1"
-    )
-    second.mkdir(parents=True)
-    (second / "model.safetensors").write_bytes(b"a different revision entirely")
-    monkeypatch.setattr(claims, "VERIFIER_PINS", _pin(digest))
-    monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", "1")
-    monkeypatch.setattr(claims, "_load_verifier_predictor", lambda pin: _oracle_predict())
-
-    admission = claims.verifier_admission()
-    assert admission.admitted is True
-    assert admission.model_revision == _FAKE_REVISION
-
-
-def test_refused_verifier_returns_no_polarity(monkeypatch) -> None:
-    monkeypatch.setattr(claims, "VERIFIER_PINS", ())
-    monkeypatch.setenv("EVERMATTER_CLAIM_LEVEL", "1")
-    monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", "1")
-
-    assert claims.verifier_polarity("Caching improves latency", "Caching degrades latency") is None
-
-
-def test_doctor_loads_only_the_exact_hashed_snapshot_without_hub_fallback(
-    tmp_path, monkeypatch
-) -> None:
-    """The bytes admitted by digest are the bytes loaded by the verifier.
-
-    A local constructor failure must refuse. It must never retry the repository
-    model name without ``local_files_only`` and fetch different bytes.
-    """
-    import sys
-    import types
-
-    from evermatter import accel, doctor, model_cache
-
-    digest = _plant_weights(tmp_path, monkeypatch)
-    snapshot = (
-        tmp_path
-        / "hub"
-        / model_cache.snapshot_dirname(_FAKE_MODEL)
-        / "snapshots"
-        / "rev0"
-    )
-    calls: list[tuple[str, dict]] = []
-
-    class FakeCrossEncoder:
-        def __init__(self, model_name: str, **kwargs) -> None:
-            calls.append((model_name, kwargs))
-            if model_name == _FAKE_MODEL and kwargs.get("local_files_only"):
-                raise RuntimeError("the named-model offline load failed")
-
-        def predict(self, pairs):
-            return _oracle_predict()(pairs)
-
-    fake_module = types.ModuleType("sentence_transformers")
-    fake_module.CrossEncoder = FakeCrossEncoder
-    monkeypatch.setitem(sys.modules, "sentence_transformers", fake_module)
-    monkeypatch.setattr(accel, "select_device", lambda: "cpu")
-    monkeypatch.setattr(claims, "VERIFIER_PINS", _pin(digest))
-    monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", "1")
-
-    check = doctor._check_frozen_verifier()
-
-    assert check.details["admitted"] is True
-    assert calls == [
-        (
-            str(snapshot),
-            {"device": "cpu", "local_files_only": True},
-        )
-    ]
-
-
-# ---------------- 1.3 knob fate ----------------
-
-
-def test_polarity_gate_is_default_off(monkeypatch) -> None:
-    monkeypatch.delenv("EVERMATTER_CLAIM_POLARITY_NLI", raising=False)
-    assert claims._nli_enabled() is False
-    assert claims.verifier_admission().reason == "gate-off"
-
-
-@pytest.mark.parametrize(
-    "value",
-    ["", "0", "false", "FALSE", "no", "No", "off", "OFF", "  false  "],
-)
-def test_polarity_gate_parses_conventional_falsey_values(value: str, monkeypatch) -> None:
-    monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", value)
-    assert claims._nli_enabled() is False
-    assert claims.verifier_admission().reason == "gate-off"
-
-
-def test_retired_model_knob_is_reported_on_the_diagnostic_surface(monkeypatch) -> None:
-    monkeypatch.delenv("EVERMATTER_CLAIM_POLARITY_NLI", raising=False)
-    monkeypatch.setenv("EVERMATTER_CLAIM_NLI_MODEL", "somebody/some-cross-encoder")
-
-    status = claims.verifier_status()
-    assert status["retired_model_env"] == "EVERMATTER_CLAIM_NLI_MODEL"
-    assert status["ignored_model_env"] == "somebody/some-cross-encoder"
-    assert status["admitted"] is False
-    assert status["reason"] == "gate-off"
-    assert status["gate"] == "EVERMATTER_CLAIM_POLARITY_NLI"
-
-
-def test_retired_model_knob_enables_nothing_on_its_own(tmp_path, monkeypatch) -> None:
-    """Setting the retired knob does not turn the verifier on, and does not
-    become the model even when weights under that name are resident."""
-    _plant_weights(tmp_path, monkeypatch)
-    monkeypatch.setenv("EVERMATTER_CLAIM_NLI_MODEL", _FAKE_MODEL)
-    monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", "1")
-    monkeypatch.setattr(claims, "VERIFIER_PINS", ())
-
-    status = claims.verifier_status()
-    assert status["admitted"] is False
-    assert status["reason"] == "no-pin"
-    assert status["pinned_models"] == []
-    assert status["model_name"] is None
-
-
-def test_status_names_the_registry_and_the_shipped_label_maps(tmp_path, monkeypatch) -> None:
-    digest = _plant_weights(tmp_path, monkeypatch)
-    monkeypatch.setattr(claims, "VERIFIER_PINS", _pin(digest))
-    monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", "1")
-
-    status = claims.verifier_status()
-    assert status["pinned_models"] == [_FAKE_MODEL]
-    assert status["label_map_versions"] == ["v2"]
-    assert status["pins"] == [
-        {
-            "model_name": _FAKE_MODEL,
-            "model_revision": _FAKE_REVISION,
-            "artifact_files": list(_FAKE_ARTIFACTS),
-            "weights_sha256": digest,
-            "label_map_version": "v2",
-            "fixture_set": "stance-v2-multilingual",
-        }
-    ]
-
-
-# ---------------- 1.4 verification fixture set ----------------
-
-#: Logit blocks that label map v2 maps to each label, used to drive fake
-#: verifiers. Shape is exactly what a cross-encoder emits for the two
-#: orderings of one pair: (2, 3) over (entailment, neutral, contradiction).
-_LOGITS: dict[str, list[list[float]]] = {
-    "contradict": [[0.0, 0.0, 6.0], [0.0, 0.0, 6.0]],
-    "duplicate": [[6.0, 0.0, 0.0], [6.0, 0.0, 0.0]],
-    "neutral": [[0.0, 6.0, 0.0], [0.0, 6.0, 0.0]],
-    "refine": [[0.0, 6.0, 0.0], [6.0, 0.0, 0.0]],
-}
-
-
-def _oracle_predict(*, wrong: str | None = None, raises_on: str | None = None, calls=None):
-    """A fake cross-encoder that answers the fixture set correctly.
-
-    `wrong` re-labels the fixture whose `claim_a` matches it; `raises_on` makes
-    the forward pass blow up on that one pair.
-    """
-    answers = {
-        (pair.claim_a, pair.claim_b): pair.expected
-        for pair in claims.VERIFICATION_FIXTURES["stance-v2-multilingual"]
-    }
-
-    def predict(pairs):
-        if calls is not None:
-            calls.append(pairs)
-        claim_a, claim_b = pairs[0]
-        if raises_on is not None and claim_a == raises_on:
-            raise RuntimeError("forward pass exploded")
-        label = answers.get((claim_a, claim_b), "neutral")
-        if wrong is not None and claim_a == wrong:
-            label = "duplicate" if label != "duplicate" else "contradict"
-        return _LOGITS[label]
-
-    return predict
-
-
-def _admit(tmp_path, monkeypatch, predict) -> str:
-    """Plant weights, pin their true digest, set the gate, inject `predict`."""
-    digest = _plant_weights(tmp_path, monkeypatch)
-    monkeypatch.setattr(claims, "VERIFIER_PINS", _pin(digest))
-    monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", "1")
-    monkeypatch.setattr(claims, "_load_verifier_predictor", lambda pin: predict)
-    return digest
-
-
-def test_fixture_set_covers_the_four_corpus_shapes() -> None:
-    fixtures = claims.VERIFICATION_FIXTURES["stance-v2-multilingual"]
-    assert len(fixtures) >= 12
-    assert {pair.expected for pair in fixtures} == claims.POLARITY_LABELS
-    for pair in fixtures:
-        assert pair.claim_a and pair.claim_b and pair.note and pair.language_shape
-    assert {pair.language_shape for pair in fixtures} >= {
-        "en/en",
-        "de/de",
-        "fr/fr",
-        "et/et",
-        "en/et",
-    }
-
-
-def test_green_fixtures_admit_the_verifier(tmp_path, monkeypatch) -> None:
-    digest = _admit(tmp_path, monkeypatch, _oracle_predict())
-
-    admission = claims.verifier_admission()
-    assert admission.admitted is True
-    assert admission.reason == "admitted"
-    assert admission.model_digest == digest
-    assert admission.model_revision == _FAKE_REVISION
-    assert admission.artifact_files == _FAKE_ARTIFACTS
-    assert admission.label_map_version == "v2"
-    assert admission.fixture_set == "stance-v2-multilingual"
-
-
-def test_one_red_fixture_refuses_the_pair(tmp_path, monkeypatch) -> None:
-    first = claims.VERIFICATION_FIXTURES["stance-v2-multilingual"][0]
-    _admit(tmp_path, monkeypatch, _oracle_predict(wrong=first.claim_a))
-
-    admission = claims.verifier_admission()
-    assert admission.admitted is False
-    assert admission.reason == "fixtures-failed"
-    assert first.claim_a in admission.detail
-    assert claims.verifier_polarity("Caching helps", "Caching hurts") is None
-
-
-def test_a_label_map_change_without_a_version_bump_refuses(tmp_path, monkeypatch) -> None:
-    """The spec's re-verification scenario, exercised on the real mechanism.
-
-    Move v2's thresholds without bumping the version. Admission re-runs the
-    fixture set against the CURRENT map, so the stale pair fails there — the
-    only way a threshold change can ride in is by staying green on the very
-    fixtures that justified the pin.
-    """
-    _admit(tmp_path, monkeypatch, _oracle_predict())
-    assert claims.verifier_admission().admitted is True
+    calls = _use_library(monkeypatch, RuntimeError("must not be built"))
+    _use_pin(monkeypatch, "0" * 64)
+    with pytest.raises(sensing_nli.Refused) as refusal:
+        sensing_nli.admit()
+    assert refusal.value.reason == "digest-mismatch"
 
     claims.reset_verifier_cache()
-    drifted = dataclasses.replace(
-        claims.get_label_map("v2"), contradict_min=0.999, duplicate_min=0.999
-    )
-    monkeypatch.setitem(claims._LABEL_MAPS, "v2", drifted)
-
-    admission = claims.verifier_admission()
-    assert admission.admitted is False
-    assert admission.reason == "fixtures-failed"
-    assert admission.label_map_version == "v2"
+    _use_pin(monkeypatch, digest)
+    (_snapshots(tmp_path) / _FAKE_REVISION / "model.safetensors").unlink()
+    with pytest.raises(sensing_nli.Refused) as refusal:
+        sensing_nli.admit()
+    assert refusal.value.reason == "weights-missing"
+    assert "model.safetensors" in refusal.value.detail
+    assert calls == []
 
 
-def test_absent_extra_refuses_as_a_missing_dependency(tmp_path, monkeypatch) -> None:
-    digest = _plant_weights(tmp_path, monkeypatch)
-    monkeypatch.setattr(claims, "VERIFIER_PINS", _pin(digest))
-    monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", "1")
-    monkeypatch.setattr(claims, "_load_verifier_predictor", lambda pin: None)
-
-    admission = claims.verifier_admission()
-    assert admission.admitted is False
-    assert admission.reason == "dependency-missing"
-
-
-def test_unknown_fixture_set_in_a_pin_refuses(tmp_path, monkeypatch) -> None:
-    digest = _plant_weights(tmp_path, monkeypatch)
-    monkeypatch.setattr(
-        claims,
-        "VERIFIER_PINS",
-        (
-            claims.VerifierPin(
-                model_name=_FAKE_MODEL,
-                model_revision=_FAKE_REVISION,
-                artifact_files=_FAKE_ARTIFACTS,
-                weights_sha256=digest,
-                label_map_version="v2",
-                fixture_set="no-such-set",
-            ),
-        ),
-    )
-    monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", "1")
-    monkeypatch.setattr(claims, "_load_verifier_predictor", lambda pin: _oracle_predict())
-
-    admission = claims.verifier_admission()
-    assert admission.admitted is False
-    assert admission.reason == "fixtures-failed"
-    assert "no-such-set" in admission.detail
-
-
-def test_fixture_verification_runs_once_per_admitted_pair(tmp_path, monkeypatch) -> None:
-    calls: list = []
-    _admit(tmp_path, monkeypatch, _oracle_predict(calls=calls))
-
-    assert claims.verifier_admission().admitted is True
-    after_first = len(calls)
-    assert after_first == len(claims.VERIFICATION_FIXTURES["stance-v2-multilingual"])
-    for _ in range(3):
-        assert claims.verifier_admission().admitted is True
-    assert len(calls) == after_first
-
-
-def test_admitted_verifier_labels_through_the_label_map(tmp_path, monkeypatch) -> None:
-    _admit(tmp_path, monkeypatch, _oracle_predict())
-    fixture = next(
-        pair
-        for pair in claims.VERIFICATION_FIXTURES["stance-v2-multilingual"]
-        if pair.expected == "contradict"
-    )
-
-    result = claims.verifier_polarity(fixture.claim_a, fixture.claim_b)
-    assert result is not None
-    assert result.label == "contradict"
-    assert result.method == "nli"
-
-
-# ---------------- 1.5 input-shape pin (design D5) ----------------
-
-
-def test_verifier_takes_exactly_a_claim_text_pair() -> None:
-    import inspect
-
-    signature = inspect.signature(claims.verifier_polarity)
-    assert list(signature.parameters) == ["claim_a", "claim_b"]
-    for parameter in signature.parameters.values():
-        assert parameter.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
-        assert parameter.annotation == "str"
-
-
-def test_claim_texts_reach_the_model_verbatim_as_a_classification_pair(
+def test_only_the_exact_hashed_snapshot_is_loaded_and_a_failure_never_retries_the_hub(
     tmp_path, monkeypatch
 ) -> None:
-    """No prefix, no instruction, no separator token — the two texts and nothing
-    else, in both orderings. Vault text can only ever be classified, never read
-    as an instruction."""
-    seen: list = []
-    _admit(tmp_path, monkeypatch, _oracle_predict(calls=seen))
-    claims.verifier_admission()
-    seen.clear()
-
-    claims.verifier_polarity("ALPHA claim text", "BETA claim text")
-
-    assert len(seen) == 1
-    assert seen[0] == [
-        ("ALPHA claim text", "BETA claim text"),
-        ("BETA claim text", "ALPHA claim text"),
+    _use_pin(monkeypatch, _plant_weights(tmp_path, monkeypatch))
+    calls = _use_library(monkeypatch, RuntimeError("the offline load failed"))
+    with pytest.raises(sensing_nli.Refused) as refusal:
+        sensing_nli.admit()
+    assert refusal.value.reason == "dependency-missing"
+    assert calls == [
+        (str(_snapshots(tmp_path) / _FAKE_REVISION), {"device": "cpu", "local_files_only": True})
     ]
-    flattened = {text for pair in seen[0] for text in pair}
-    assert flattened == {"ALPHA claim text", "BETA claim text"}
 
 
-def test_no_string_assembly_exists_behind_the_verifier_seam() -> None:
-    """Structural: the verifier path builds no string at all.
-
-    An f-string, a `.format`, a `%` interpolation, or a join over claim text is
-    how a classification seam quietly becomes a prompted generative one. There
-    is no such opcode and no such name on this path, so the shape cannot drift
-    without this pin going red.
-    """
-    import dis
-
-    assembly_opcodes = {
-        "FORMAT_VALUE",
-        "FORMAT_SIMPLE",
-        "FORMAT_WITH_SPEC",
-        "BUILD_STRING",
-        "CONVERT_VALUE",
-    }
-    template_names = {"format", "format_map", "Template", "join", "substitute"}
-    for function in (claims.verifier_polarity, claims.LabelMap.apply):
-        opcodes = {instruction.opname for instruction in dis.get_instructions(function)}
-        assert not (opcodes & assembly_opcodes), (function.__qualname__, opcodes)
-        assert not (set(function.__code__.co_names) & template_names)
+def test_one_red_fixture_refuses_the_instrument(tmp_path, monkeypatch) -> None:
+    """A model that answers every pair as neutral misses the other labels' fixtures."""
+    _use_pin(monkeypatch, _plant_weights(tmp_path, monkeypatch))
+    neutral = types.SimpleNamespace(
+        predict=lambda batch, **_options: [[0.0, 9.0, 0.0] for _pair in batch]
+    )
+    _use_library(monkeypatch, neutral)
+    with pytest.raises(sensing_nli.Refused) as refusal:
+        sensing_nli.admit()
+    assert refusal.value.reason == "fixtures-failed"
 
 
-def test_verifier_output_is_drawn_from_the_label_maps_closed_set(tmp_path, monkeypatch) -> None:
-    _admit(tmp_path, monkeypatch, _oracle_predict())
-    for pair in claims.VERIFICATION_FIXTURES["stance-v2-multilingual"]:
-        result = claims.verifier_polarity(pair.claim_a, pair.claim_b)
-        assert result is not None
-        assert result.label in claims.POLARITY_LABELS
-        assert result.method == "nli"
+def test_non_finite_output_is_never_a_reading() -> None:
+    model = types.SimpleNamespace(
+        predict=lambda batch, **_options: [[float("nan"), 0.0, 0.0] for _pair in batch]
+    )
+    with pytest.raises(ValueError, match="non-finite"):
+        sensing_nli.NliInstrument(None, model).judge([("one claim", "another claim")])
 
 
-# ---------------- 3.x queue enrichment (design D2, D3) ----------------
+# ---------------- queue enrichment ----------------
 
-from evermatter import audit as audit_module  # noqa: E402
-
-#: Two pages whose claims are a fixture pair, so the oracle labels them.
+#: Two pages whose claims are a fixture pair.
 _PAGE_A = "Knowledge Base/Notes/Insights/ttl-reduces.md"
 _PAGE_B = "Knowledge Base/Notes/Insights/ttl-increases.md"
 
 
-def _contradiction_fixture() -> claims.FixturePair:
+def _contradiction_fixture() -> sensing.RelationFixture:
     return next(
         pair
-        for pair in claims.VERIFICATION_FIXTURES["stance-v2-multilingual"]
-        if pair.expected == "contradict"
+        for pair in sensing.RELATION_FIXTURES["relation-v1-multilingual"]
+        if pair.expected == "contradicts"
     )
 
 
@@ -834,19 +278,17 @@ def _omitted_summary() -> audit_module.AuditFinding:
     )
 
 
-def _enrichable(tmp_path, monkeypatch, *, predict=None) -> None:
-    """Seed admitted ledger evidence; audit itself never calls the predictor."""
+def _enrichable(tmp_path, monkeypatch) -> None:
+    """Seed one current ledger reading for the fixture pair."""
     import sensing_fixture as sf
 
-    from evermatter import sensing, sensing_ledger
+    from evermatter import sensing_ledger
 
     fixture = _contradiction_fixture()
-    _admit(tmp_path, monkeypatch, predict or _oracle_predict())
-    digest = claims.verifier_admission().model_digest
-    identity = dataclasses.replace(sf.STUB, weights_sha256=digest)
+    identity = dataclasses.replace(sf.STUB, weights_sha256="d" * 64)
     sf.enable(monkeypatch, identity)
-    _wire_claim_texts(monkeypatch, {_PAGE_A: fixture.claim_a, _PAGE_B: fixture.claim_b})
-    texts = (fixture.claim_a, fixture.claim_b)
+    _wire_claim_texts(monkeypatch, {_PAGE_A: fixture.text_a, _PAGE_B: fixture.text_b})
+    texts = (fixture.text_a, fixture.text_b)
     inputs = tuple(
         sensing.InputSlot(path, path, slot, "page-claim-v1", sensing.text_sha256(text))
         for path, slot, text in zip((_PAGE_A, _PAGE_B), ("a", "b"), texts, strict=True)
@@ -863,7 +305,6 @@ def _enrichable(tmp_path, monkeypatch, *, predict=None) -> None:
     conn = ledger.connect()
     ledger.append(conn, [reading])
     conn.close()
-    monkeypatch.setenv("EVERMATTER_CLAIM_LEVEL", "1")
 
 
 def _enrich(vault, findings):
@@ -875,14 +316,13 @@ def _enrich(vault, findings):
     audit_module._enrich_contradiction_polarity(vault, findings, eligible)
 
 
-# ---- 3.1 the admitted verifier is the only enrichment channel ----
+# ---- the ledger is the only enrichment channel ----
 
 
-def test_admitted_verifier_writes_the_label_with_digest_and_label_map(
+def test_a_current_reading_labels_the_entry_with_its_digest_and_label_map(
     tmp_path, monkeypatch
 ) -> None:
     _enrichable(tmp_path, monkeypatch)
-    digest = claims.verifier_admission().model_digest
     findings = [_proximity_finding()]
 
     _enrich(tmp_path, findings)
@@ -890,20 +330,20 @@ def test_admitted_verifier_writes_the_label_with_digest_and_label_map(
     meta = findings[0].meta
     assert meta["polarity"] == "contradict"
     assert meta["polarity_method"] == "nli"
-    assert meta["polarity_model_digest"] == digest
+    assert meta["polarity_model_digest"] == "d" * 64
     assert meta["polarity_label_map_version"] == "relation-v1"
     assert meta["polarity_signal_version"] == meta["signal_version"]
     assert 0.0 <= meta["polarity_score"] <= 1.0
     assert "CONTRADICT" in findings[0].detail
 
 
-def test_refused_verifier_writes_no_polarity_label(tmp_path, monkeypatch) -> None:
-    """A refused verifier leaves the finding exactly as it was: no polarity at all."""
+def test_the_retired_claim_switches_label_nothing(tmp_path, monkeypatch) -> None:
+    """With sensing off, the old variables leave the finding exactly as it was."""
     fixture = _contradiction_fixture()
-    _wire_claim_texts(monkeypatch, {_PAGE_A: fixture.claim_a, _PAGE_B: fixture.claim_b})
+    _wire_claim_texts(monkeypatch, {_PAGE_A: fixture.text_a, _PAGE_B: fixture.text_b})
     monkeypatch.setenv("EVERMATTER_CLAIM_LEVEL", "1")
     monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", "1")
-    monkeypatch.setattr(claims, "VERIFIER_PINS", ())
+    monkeypatch.setenv("EVERMATTER_SENSING", "off")
     findings = [_proximity_finding()]
     before = dict(findings[0].meta)
 
@@ -925,20 +365,15 @@ def test_sensing_gate_off_enriches_nothing(tmp_path, monkeypatch) -> None:
     assert findings[0].meta == before
 
 
-def test_enrichment_is_bounded_by_the_surfaced_set(tmp_path, monkeypatch) -> None:
-    """Bounded by construction: it runs over the already-capped list it is given,
-    so it can never widen the work the sweep does."""
-    calls: list = []
-    _enrichable(tmp_path, monkeypatch, predict=_oracle_predict(calls=calls))
-    claims.verifier_admission()
-    calls.clear()
-    findings = [
-        _proximity_finding(signal_version=f"sig{index:013d}") for index in range(3)
-    ]
+def test_enrichment_never_loads_a_model(tmp_path, monkeypatch) -> None:
+    _enrichable(tmp_path, monkeypatch)
+    loads: list[str] = []
+    monkeypatch.setattr(sensing_nli, "admit", lambda *_args: loads.append("admit"))
+    findings = [_proximity_finding(signal_version=f"sig{index:013d}") for index in range(3)]
 
     _enrich(tmp_path, findings)
 
-    assert calls == [], "ledger lookup never runs inference"
+    assert loads == []
     assert all(finding.meta["polarity"] == "contradict" for finding in findings)
 
 
@@ -947,7 +382,6 @@ def test_one_raising_pair_leaves_that_entry_unenriched_and_the_pass_completes(
 ) -> None:
     fixture = _contradiction_fixture()
     _enrichable(tmp_path, monkeypatch)
-    claims.verifier_admission()
     from evermatter import sensing_ledger
 
     lookup = sensing_ledger.lookup_current
@@ -961,8 +395,8 @@ def test_one_raising_pair_leaves_that_entry_unenriched_and_the_pass_completes(
     _wire_claim_texts(
         monkeypatch,
         {
-            _PAGE_A: fixture.claim_a,
-            _PAGE_B: fixture.claim_b,
+            _PAGE_A: fixture.text_a,
+            _PAGE_B: fixture.text_b,
             "Knowledge Base/Notes/Insights/boom.md": "boom",
         },
     )
@@ -1139,16 +573,3 @@ def test_a_dismissed_entry_stays_dismissed_when_a_label_arrives(tmp_path, monkey
 
     assert finding.meta["polarity"] == "contradict"
     assert fingerprint_of(finding) == before
-
-
-# ---------------- 5.1 fixture-set precision (claimed against fixtures ONLY) ----------------
-
-
-def test_an_admitted_verifier_answers_every_fixture(tmp_path, monkeypatch) -> None:
-    """Admission's own bar, and the table's upper arm: every pair or nothing."""
-    _admit(tmp_path, monkeypatch, _oracle_predict())
-    assert claims.verifier_admission().admitted is True
-    for pair in claims.VERIFICATION_FIXTURES["stance-v2-multilingual"]:
-        result = claims.verifier_polarity(pair.claim_a, pair.claim_b)
-        assert result is not None
-        assert result.label == pair.expected
