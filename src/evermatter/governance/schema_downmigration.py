@@ -6,13 +6,12 @@ import base64
 import hashlib
 import json
 import sqlite3
-import unicodedata
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
-from .. import held_fs, reserved_paths, state_migration, writer_lease
+from .. import held_fs, reserved_paths, state_migration, unicode_forms, writer_lease
 from . import authorization_custody, legacy_v3_placement, policy, receipts, schema_v4, store
 
 _OPERATION: Final = "governance_schema_v4_downmigration"
@@ -205,7 +204,7 @@ def _bounded_text(value: object) -> str:
     if (
         not isinstance(value, str)
         or not value
-        or unicodedata.normalize("NFC", value) != value
+        or unicode_forms.normalize("NFC", value) != value
         or len(value.encode("utf-8")) > 4096
     ):
         raise DownmigrationUnavailable

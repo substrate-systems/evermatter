@@ -283,17 +283,23 @@ def _resendable_target_sql() -> str:
     return f"(state = '{KEPT}' OR (state = '{FAILED}' AND error_code = '{NOT_LANDED_CODE}'))"
 
 
-def _answerable_failure_sql() -> str:
-    """A failed queued save with no custody whose failure proves that nothing committed.
+def unwritten_failure_sql(row: str = "") -> str:
+    """A failed queued save whose failure proves that nothing committed.
 
-    A failure that may have committed (`unresolved_effect_sql`), a partly stored batch and a confirmed cleanup
-    keep their own next step, whatever target they name.
+    A failure that may have committed (`unresolved_effect_sql`), a partly stored batch and a confirmed cleanup are not.
     """
     from .write_intake import FAILED, INCOMPLETE_SAVE
     from .write_intake_access import CONFIRMED_CLEANUP, unresolved_effect_sql
 
-    return (f"state = '{FAILED}' AND kept_custody = 0 AND NOT {unresolved_effect_sql()} "
-            f"AND error_code IS NOT '{INCOMPLETE_SAVE}' AND error_code IS NOT '{CONFIRMED_CLEANUP}'")
+    prefix = f"{row}." if row else ""
+    return (f"{prefix}state = '{FAILED}' AND NOT {unresolved_effect_sql(row)} "
+            f"AND {prefix}error_code IS NOT '{INCOMPLETE_SAVE}' AND {prefix}error_code IS NOT '{CONFIRMED_CLEANUP}'")
+
+
+def _answerable_failure_sql() -> str:
+    """An unwritten failure (`unwritten_failure_sql`) with no custody. The others keep their own next step, whatever
+    target they name."""
+    return f"kept_custody = 0 AND {unwritten_failure_sql()}"
 
 
 def _install_later_save(conn: sqlite3.Connection) -> None:
@@ -608,7 +614,7 @@ def keep(vault_root: Path, attempt: Attempt, *, bound: float | None = None,
         # Read before any cap can drop the input, so a row written without it still has its key.
         key_deadline = started + (unused + bound) * _KEY_SHARE
         target, guard, resolved_target = _written_key(vault_root, attempt, key_deadline)
-        attempt = replace(attempt, target=target or (), guard=guard, resolved_target=resolved_target)
+        attempt = replace(attempt, target=target or (), guard=guard or attempt.guard, resolved_target=resolved_target)
     encoded = write_intake._json(attempt.arguments) if attempt.keeps_input else None  # noqa: SLF001
     size = len(encoded.encode("utf-8")) if encoded is not None else 0
     oversized = size > write_intake.MAX_ARGUMENT_BYTES
@@ -1034,17 +1040,24 @@ def wire_call(tool: str, command: str, arguments: Mapping[str, Any]) -> Iterator
         _WIRE_CALL.reset(reset)
 
 
+def spelled_call() -> tuple[str, dict[str, Any]] | None:
+    """The typed tool that spelled this request's call, with the arguments that its caller sent, or None."""
+    wire = _WIRE_CALL.get()
+    return None if wire is None else (wire[0], wire[2])
+
+
 @contextmanager
 def wire_call_with(command: Any, values: Mapping[str, Any]) -> Iterator[None]:
     """Carry new `values` of the grouped command's arguments in this request's typed call, if one spelled it."""
-    from .public_tools import TOOLS
+    from .public_surface import typed_tool
 
     wire = _WIRE_CALL.get()
     if not values or wire is None or wire[1] != command.name:
         yield
         return
     tool, name, arguments = wire
-    with wire_call(tool, name, {**arguments, **{TOOLS[tool].wire_field(leaf): value for leaf, value in values.items()}}):
+    typed = typed_tool(tool)
+    with wire_call(tool, name, {**arguments, **{typed.wire_field(leaf): value for leaf, value in values.items()}}):
         yield
 
 
@@ -1058,8 +1071,21 @@ PAGE_ID_SLOT = "<the page's current id>"
 PLACE_SLOT = "<the corrected place>"
 
 
-def redeem_call(ref: str, fill: str | None = None, overrides: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    """The redeem that sends a kept save again; a refused redeem's own `overrides` stay in it, as its row keeps none."""
+#: The step of a kept save that needs a change, for an app whose list has no tool that changes the kept call.
+MAKE_AGAIN = "Make this save again with its own tool, with the correction. This app cannot change the kept copy."
+
+
+def redeem_call(ref: str, fill: str | None = None, overrides: Mapping[str, Any] | None = None) -> dict[str, Any] | str:
+    """The redeem that sends a kept save again; a refused redeem's own `overrides` stay in it, as its row keeps none.
+
+    An app without the doors sends a kept save only as it was made, so one that needs a change gets `MAKE_AGAIN`.
+    """
+    from . import capabilities
+
+    if not capabilities.has_doors():
+        if fill is not None or overrides:
+            return MAKE_AGAIN
+        return capabilities.active_call_route("triage_memory", {"action": "redeem-save", "ref": ref})
     arguments: dict[str, Any] = {"ref": ref}
     sent = dict(overrides or {})
     if fill is not None:
@@ -1067,6 +1093,15 @@ def redeem_call(ref: str, fill: str | None = None, overrides: Mapping[str, Any] 
     if sent:
         arguments["overrides"] = sent
     return {"tool": REDEEM_TOOL, "arguments": {"operation": REDEEM_OPERATION, "arguments": arguments}}
+
+
+def redeem_name() -> str:
+    """What a block of many kept saves writes for each redeem that its one `redeem_call` shows."""
+    from . import capabilities
+
+    if capabilities.has_doors():
+        return REDEEM_OPERATION
+    return capabilities.active_spell_call("triage_memory", {"action": "redeem-save", "ref": ""})[0]
 
 
 #: The key, in a refused redeem's stored refusal and in each later reply that offers the row's redeem, that says the
@@ -1094,8 +1129,12 @@ def overrides_not_kept_sql(table: str) -> str:
 
 def overrides_not_kept(marked: Any) -> dict[str, Any]:
     """What a reply that offers a kept row's redeem adds when its last refused redeem sent overrides."""
+    from . import capabilities
+
     if not marked:
         return {}
+    if not capabilities.has_doors():
+        return {OVERRIDES_NOT_KEPT: True, "next_step": MAKE_AGAIN}
     return {OVERRIDES_NOT_KEPT: True,
             "next_step": "Its last redeem was refused, and the overrides that redeem sent are not kept. "
                          "Send them again in this redeem's `overrides`."}
@@ -1103,6 +1142,11 @@ def overrides_not_kept(marked: Any) -> dict[str, Any]:
 
 def fill_sentence(fill: str) -> str:
     """Where the agent finds the current id for the override that a redeem leaves to fill."""
+    from . import capabilities
+
+    if not capabilities.has_doors():
+        what = "page" if fill == PAGE_FILL else "row"
+        return f"Read the {what} first, then make this edit again on the id that the read gives."
     if fill == PAGE_FILL:
         return f"Before you redeem it, read the page and set `{fill}` to the id that the read gives."
     return (f"Before you redeem it, set `{fill}` to the row's current id: the add or edit "
@@ -1117,10 +1161,11 @@ def place_slots(arguments: Mapping[str, Any], tool: str | None, refused: Collect
     A later edit with a corrected place is another edit for `write_intake_carried`, so only this redeem closes the row.
     Each slot stands under the name that the stored call uses, in its `operation` where the call has one.
     """
-    from .public_tools import TOOLS
+    from .public_surface import typed_tool
     from .write_intake_carried import PLACES
 
-    routes = TOOLS[tool].routes if tool in TOOLS else ()
+    typed = typed_tool(tool)
+    routes = typed.routes if typed is not None else ()
 
     def spelled(places: Collection[str]) -> set[str]:
         return {name for leaf in places for name in (
@@ -1143,7 +1188,11 @@ def place_slots(arguments: Mapping[str, Any], tool: str | None, refused: Collect
 
 def _place_sentence(slots: Mapping[str, Any]) -> str:
     """The next step of an edit that was refused for its place, before what became of its input."""
+    from . import capabilities
+
     names = ", ".join(f"`{name}`" for name in _slot_names(slots))
+    if not capabilities.has_doors():
+        return f"Make the edit again with the right {names}."
     return (f"To correct {names}, fill it into the redeem in `kept` and send that, not a new edit: "
             "a new edit with another place leaves this save listed.")
 
@@ -1258,6 +1307,8 @@ class Capture:
     fill: str | None = None
     #: The claim of the same call sent again (`Attempt.resend_claim`). A stored claim does not repeat it: `encode`.
     resend_claim: str | None = None
+    #: The guards that the server wrote for the call (`WireTool.complete`), which the stored arguments do not hold.
+    guard: dict[str, Any] | None = None
 
     def encode(self) -> str | None:
         """The claim's text, or None when the arguments are over the intake's bound (that input is not kept)."""
@@ -1267,7 +1318,7 @@ class Capture:
             "command": self.command, "arguments": self.arguments, "form": self.form, "tool": self.tool,
             "principal": self.principal, "surface": self.surface, "scope": self.scope,
             "title": self.title, "attempt": self.attempt,
-            "fill": self.fill,
+            "fill": self.fill, **({"guard": self.guard} if self.guard else {}),
         })
         argument_size = len(write_intake._json(self.arguments).encode("utf-8"))  # noqa: SLF001
         return text if argument_size <= write_intake.MAX_ARGUMENT_BYTES else None
@@ -1279,7 +1330,7 @@ class Capture:
             command=data["command"], arguments=data["arguments"], form=data["form"], tool=data.get("tool"),
             principal=data["principal"], surface=data.get("surface"), scope=data["scope"],
             title=data.get("title"), attempt=data["attempt"],
-            fill=data.get("fill"),
+            fill=data.get("fill"), guard=data.get("guard"),
         )
 
     def leaf(self) -> dict[str, Any] | None:
@@ -1301,7 +1352,7 @@ class Capture:
             scope=self.scope, error_code=str(refusal.get("code") or "OP_ERROR"),
             error={key: refusal[key] for key in ("code", "message", "remediation") if refusal.get(key) is not None},
             claim_key=claim_key, resend_claim=self.resend_claim, told=told, title=self.title,
-            write_attempt=self.attempt, state=state, outcome=outcome, fill=self.fill,
+            write_attempt=self.attempt, state=state, outcome=outcome, fill=self.fill, guard=self.guard,
             refused=None if error is None else write_intake_refused.arguments(error, self.tool),
         )
 
@@ -1312,9 +1363,9 @@ def _leaf_of(
     """The grouped command's fields of a stored call; None where its route is unclear."""
     if form == "leaf":
         return dict(arguments)
-    from .public_tools import TOOLS
+    from .public_surface import typed_tool
 
-    surface = TOOLS.get(tool or "")
+    surface = typed_tool(tool)
     if surface is None:
         return None
     if surface.reads is not None:
@@ -1461,10 +1512,29 @@ def capture(vault_root: Any, command: Any, leaf: Mapping[str, Any], *, settling:
         return None
     return Capture(
         command=command.name, arguments=stored, form=form, tool=tool, principal=dict(principal),
-        surface=write_intake.surface_record(), scope=write_intake_access.recorded_scope(principal),
+        surface=_surface_record(), scope=write_intake_access.recorded_scope(principal),
         title=write_intake._stored_title(leaf, command), attempt=uuid.uuid4().hex,  # noqa: SLF001
-        fill=_fill_field(command, leaf, custody, form, tool),
+        fill=_fill_field(command, leaf, custody, form, tool), guard=_server_guard(custody, leaf, form, tool),
     )
+
+
+def _server_guard(custody: Any, leaf: Mapping[str, Any], form: ArgumentForm, tool: str | None) -> dict[str, Any] | None:
+    """The guards of a call whose tool lets the server write them, so that a redeem never lands on a later version."""
+    from . import write_intake_guard
+    from .public_surface import typed_tool
+
+    typed = typed_tool(tool) if form == "wire" else None
+    return write_intake_guard._stated(custody, leaf) if typed is not None and typed.complete is not None else None  # noqa: SLF001
+
+
+def _surface_record() -> dict[str, Any] | None:
+    """The surface that took the call. A refusal of the arguments comes before one is bound, so it states the tool list."""
+    from . import capabilities, write_intake
+
+    bound = write_intake.surface_record()
+    if bound is None and not capabilities.has_doors():
+        return {"tool_list": capabilities.current_tool_list()}
+    return bound
 
 
 def redeem_held_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any]) -> Any:
@@ -1522,9 +1592,9 @@ def _fill_field(command: Any, leaf: Mapping[str, Any], custody: Any, form: Argum
     A row's stored call spells it in the tool's own words (`WireTool` routes carry the leaf-to-wire names).
     """
     from .edit_operations import OPERATION_MODELS
-    from .public_tools import TOOLS
+    from .public_surface import typed_tool
 
-    wire_tool = TOOLS.get(tool or "") if form == "wire" else None
+    wire_tool = typed_tool(tool) if form == "wire" else None
     if custody.names_row_by_key_alone(leaf):
         return "item_id" if wire_tool is None else wire_tool.wire_field("item_id")
     operation = leaf.get("operation")
@@ -1883,7 +1953,7 @@ def _stands_for(conn: sqlite3.Connection, vault_root: Path, row: sqlite3.Row, le
     """
     from . import commands, write_intake_carried, write_intake_pins, write_intake_refused
     from .command_surface import resolve_command
-    from .public_tools import TOOLS
+    from .public_surface import typed_tool
 
     files = write_intake_pins.kept_contents(vault_root, row["file_states"])
     stored = conn.execute("SELECT arguments FROM intake WHERE id = ?", (row["id"],)).fetchone()["arguments"]
@@ -1896,11 +1966,11 @@ def _stands_for(conn: sqlite3.Connection, vault_root: Path, row: sqlite3.Row, le
     kept_custody = None if command is None or kept_leaf is None else commands.save_custody(command, kept_leaf)
     if kept_custody is None:
         return False
-    if tool in TOOLS:
+    if (typed := typed_tool(tool)) is not None:
         # The landed call holds the tool's own translation, which spells the links and the reviewed decision another way.
-        reached, translated = _translated(TOOLS[tool], arguments)
+        reached, translated = _translated(typed, arguments)
         kept_leaf = translated if translated is not None and reached == row["command"] else kept_leaf
-        beside = _left_out(TOOLS[tool], arguments, kept_leaf)
+        beside = _left_out(typed, arguments, kept_leaf)
         if beside.keys() & kept_leaf.keys():
             return False  # it gave one name two values, and no save holds both
         kept_leaf = {**kept_leaf, **beside}
@@ -2532,13 +2602,15 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
     of the refused redeem that this reply offers again (`redeem_call`). `places` are the slots of a save that was refused
     for the place it names (`place_slots`): its reply leads the fate with the redeem that corrects them.
     """
-    from . import write_intake
+    from . import capabilities, write_intake
 
     if keeping.attach_again:
         ref = write_intake.ref_for(keeping.intake_id)
         names = ", ".join(keeping.attach_again)
         error.kept = {"ref": ref}  # type: ignore[attr-defined]
-        error.kept_fate = f"Send these files again before redeeming the kept save: {names}."  # type: ignore[attr-defined]
+        error.kept_fate = (  # type: ignore[attr-defined]
+            f"Send these files again before redeeming the kept save: {names}." if capabilities.has_doors()
+            else f"Make the save again and attach these files again: {names}.")
         error.kept_diagnostics = {"attach_again": list(keeping.attach_again)}  # type: ignore[attr-defined]
         if partly is not None:
             error.kept_lead = f"Partly saved: {partly[0]} of {partly[1]} files are saved."  # type: ignore[attr-defined]
@@ -2615,6 +2687,8 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
         error.kept_fate = f"{_place_sentence(places)} {INPUT_KEPT}" if places else INPUT_KEPT  # type: ignore[attr-defined]
         if fill is not None and fill not in (overrides or {}):
             error.kept_fate += f" {fill_sentence(fill)}"  # type: ignore[attr-defined]
+        elif not places and not capabilities.has_doors():
+            error.kept_fate += " To correct it, make the save again with its own tool."  # type: ignore[attr-defined]
         error.kept_diagnostics = {"kept_state": KEPT, "attempts": keeping.attempts}  # type: ignore[attr-defined]
         return
     # An unconfirmed save may have landed, so a resend there waits for the agent's own read.

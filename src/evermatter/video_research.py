@@ -22,7 +22,6 @@ import shutil
 import tempfile
 import threading
 import time
-import unicodedata
 from collections import Counter, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -40,6 +39,7 @@ from . import (
     private_state,
     semantic_segments,
     text_scripts,
+    unicode_forms,
 )
 
 STATE = "video-captions"
@@ -353,7 +353,7 @@ def _word_shape() -> re.Pattern[str]:
 
 def words(text: str) -> list[str]:
     """The words of a short text, in one form of Unicode. The time of some steps grows with the square of its length."""
-    return _word_shape().findall(unicodedata.normalize("NFC", text).casefold())
+    return _word_shape().findall(unicode_forms.normalize("NFC", text).casefold())
 
 
 def _same_word(asked: str, said: str) -> bool:

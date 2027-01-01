@@ -167,6 +167,15 @@ def test_a_case_that_compares_none_of_the_engines_saves_says_why(monkeypatch: py
     assert scoring.kept([run]) == []
 
 
+def test_a_late_save_is_a_fault_of_the_run_unless_its_step_is_named(monkeypatch) -> None:
+    """Catches a run that proves nothing, because its engine was late for each save."""
+    python, core = _twins({}, {})
+    core = {**core, "steps": [{**step, "python_made": "deadline"} for step in core["steps"]]}
+    assert any("reason of the run" in line for line in score("open", python, core, "served").broken)
+    monkeypatch.setattr(scoring, "_MAY_BE_LATE", frozenset({scoring.At(*step["at"]) for step in core["steps"]}))
+    assert not any("reason of the run" in line for line in score("open", python, core, "served").broken)
+
+
 def test_each_case_of_a_file_belongs_to_one_part() -> None:
     assert sorted(case.id for part in OF_A_FILE.values() for case in part) == sorted(
         case.id for case in CASES if case.command == "manage_memory_file")

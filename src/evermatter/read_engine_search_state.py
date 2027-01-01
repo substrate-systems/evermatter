@@ -470,6 +470,7 @@ def _vectors(root: Path) -> dict[str, Any] | None:
         recall_space,
         runtime_resources,
     )
+    from .vault_store import vector_coverage
 
     model = embeddings.MODEL_NAME
     served = embedding_backend.served_artifact(model)
@@ -501,6 +502,8 @@ def _vectors(root: Path) -> dict[str, Any] | None:
             "terms": [embedding_index.STORE_PICTURE_TERMS, picture_terms.PICTURE_TERMS_VERSION],
             "picture_basis": embedding_index.stamp_basis("", picture_terms.PICTURE_TERMS_VERSION),
             "picture_kind": picture_terms.PICTURE_KIND,
+            "skipped": sorted(index_paths.SKIP_MARKDOWN_NAMES),
+            "failed_attempts": vector_coverage.FAILED_ATTEMPTS,
         },
         # A search then says that its results may miss pages. A recall ranks by the same vectors and says nothing.
         "unchecked": recall_migration.coverage_unchecked(root),
@@ -763,6 +766,10 @@ def _constants() -> dict[str, Any]:
             "catalogue_schema": str(lexstore.SCHEMA_VERSION),
         },
         "behind": store_read._DERIVED_BEHIND_NOTICE,  # noqa: SLF001
+        "waiting": {
+            "one": commands._pages_waiting_notice(1),  # noqa: SLF001
+            "more": commands._pages_waiting_notice(0).split("0"),  # noqa: SLF001 - cut where its number stands
+        },
         "unit_notices": {
             "failed": commands._SEARCH_NOTICE_DEGRADED,  # noqa: SLF001
             "words_only": commands._SEARCH_NOTICE_WORDS_ONLY,  # noqa: SLF001

@@ -9,7 +9,6 @@ import os
 import secrets
 import sqlite3
 import threading
-import unicodedata
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack, contextmanager, nullcontext, suppress
@@ -23,6 +22,7 @@ from .. import (
     record_formats,
     request_budget,
     reserved_paths,
+    unicode_forms,
     vault,
 )
 from . import (
@@ -55,7 +55,7 @@ def _folder_fault(folder: str, windows: bool) -> graph_sync.PathFault | None:
     if folder == ".":
         return None  # the vault's own folder has no name to refuse
     if windows:
-        portable = graph_sync.relative_path_fault(unicodedata.normalize("NFC", folder))
+        portable = graph_sync.relative_path_fault(unicode_forms.normalize("NFC", folder))
         if portable is not None:
             return portable
     if not _stage_refused(folder):

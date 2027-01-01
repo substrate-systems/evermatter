@@ -33,7 +33,7 @@ guarded Planning transition. An outcome under a propose-after-outcome posture ma
 Raw Records items do not appear in search.
 
 1. Call `query_records()` to list the admitted collections.
-2. Inspect one compatible collection with `inspect_memory(operation="records.inspect", arguments={"collection": <manifest_path>})`,
+2. Inspect one compatible collection with `describe_collection(kind="records", collection="<manifest_path>")`,
    using the `manifest_path` that the list returned.
 3. Run a bounded `query_records(collection=<manifest_path>, filters=..., limit=...)` for the requested identity or
    declared fields.
@@ -73,16 +73,9 @@ holds only the rows you may read and cannot show whether others exist: never tel
 or offer a readable row as the one they asked about, and when an entry they ask for does not appear, say it is not
 available to you.
 
-**A calculation that is asked for again.** Where SQL is on, save it once as a view on the collection it is about:
-`manage_memory(operation="records.save_view", arguments={"collection": ..., "name": "cost_per_kg", "sql": "SELECT
-... FROM \"ref:<collection id>\"", "description": ...})`, naming every table by its `ref:` alias. Later, read it
-with `query_records(collection=..., options={"view": "cost_per_kg"})`, or as the table `"cost_per_kg@<title>"` in
-another statement, rather than computing it again: every session then reads the same formula over the current rows.
-When recall serves a collection's rows, it lists each saved view with the call that runs it, and the unit of each
-value: run that call for the figure, and read each value in its unit.
-A view you save unasked carries `"automatic": true`. Under `silent` it is saved; otherwise it is refused with the
-view to propose, and after the user confirms you send the save without `automatic`. Where SQL is off, a save is
-refused with `QUERY_UNAVAILABLE`: answer the calculation with the JSON grammar each time instead.
+**A calculation that is asked for again.** Keep it as an overview of the collection with `change_collection(collection=...,
+overview=..., why=...)`, and read it with `query_records(collection=..., options={"view": "<name>"})`. Send it only when the
+person asks for it or agrees.
 
 An empty ordinary search does not establish that no matching Record exists. If inspection or a query refuses,
 report that unavailable boundary, not absence. The server checks the row version and the collection state, and a
@@ -95,7 +88,7 @@ one.
 1. Call `query_plan_items()` to list the admitted collections.
 2. Copy the chosen `manifest_path` into `collection`. If collection titles repeat, use their separate manifest
    paths.
-3. Inspect that collection with `inspect_memory(operation="plans.inspect", arguments={"collection": ...})`, and
+3. Inspect that collection with `describe_collection(kind="plan", collection=...)`, and
    run a bounded `query_plan_items(collection=..., filters=..., limit=...)` for the requested items.
 4. For recall, return the matching items. For an authorized change, identify exactly one item, then pass that
    row's `id` as `plan_item` to `edit_plan_item`. The `id` is a returned identity and version, not a filename or
@@ -134,7 +127,7 @@ A write that sets `window_start`, `window_end` or `deferred_until` on a plan wit
 in its reply (`added_fields`). It needs no confirmed `revise`, at any `proactive_capture` setting. Either window field
 brings both. `deferred_until` brings `deferral_note`, an empty `owner` field and the `follow_up` that names them, unless
 the plan names its own field for the day. A manifest whose `fields` are written in flow style cannot be edited in
-place, so the write is refused, naming the fields: add them with `plans.revise`.
+place, so the write is refused, naming the fields: add them with `change_collection`.
 
 **A thing that ends.** A voucher, a ticket, an offer or a trial ends on a day, and the person has to act
 before it. Save a plan item for it, so that every app warns in time.
@@ -183,7 +176,7 @@ agent-only session. When the agenda also lists agreed follow-ups, name three ite
 `date` or `datetime` field that says until when the row is put off. `deferral_note` names a `string` field that
 says why, and needs `deferred_until`. For example: `follow_up: {owner: assignee, deferred_until: snooze_until}`.
 A derived collection declares none, and no collection type supplies one. Except for a put-off in a plan ("Dates the
-agenda reads" above), add it with `plans.revise` or `records.revise`; the revise rewrites no row. A create or revise that names a missing field, a `link` field or a
+agenda reads" above), add it with `change_collection`; the revise rewrites no row. A create or revise that names a missing field, a `link` field or a
 field of the wrong type is refused, naming what to change.
 
 **Agreed follow-ups.** The agenda part `agreed_undated` holds the owner's agreed plan items that have no date from
@@ -229,30 +222,12 @@ guards, and never replay an obsolete intent blindly.
 
 **Structure.** A plan or Records collection's UUID is its durable identity, not its filename.
 
-- Read: `plans.inspect`, `plans.validate`, `plans.history` on `inspect_memory`. For Records, `records.describe`,
-  `records.validate`, `records.inspect`, `records.history`.
-- Write plans: `manage_memory` with `plans.create`, `plans.revise` or `plans.rebaseline`.
-- Write Records: `records.create`, `records.revise`, `records.rebaseline`, `records.retract`, `records.discard`,
-  `records.bulk_upsert` and `records.import`.
-- Connected sources: `records.refresh_source` saves a source's new items into its collection, and
-  `records.deliver_list` hands a list to a destination and returns its link. `read_instructions` on each names
-  the providers this service offers.
-- `plans.rebaseline` and `records.rebaseline` take the exact inspect-reported codes as `acknowledged_gap_codes`.
+- Read: `describe_collection` and `show_history`, with `kind="plan"` or `kind="record"` where the tool takes it.
+- Write plans: `create_plan` starts one, and `change_collection(kind="plan", ...)` changes how it is set up.
+- Write Records: `add_record` with `new_collection` starts a collection, `change_collection` changes how it is set up,
+  `add_records` adds several rows and `remove_record` takes a wrong row out.
 - Renaming, retyping or removing a field, a merge, a deletion and a migration of a collection are confirmed
   `revise` or `rebaseline` calls.
-
-**Authoring a Planning manifest.** `records.describe` carries a known-good example under
-`examples.planning_work`. A Planning manifest declares `semantic_profile: planning` and eight core
-`item_schema.fields`: a required `title` plus `kind`, `status`, `lifecycle`, `priority`, `commitment`,
-`horizon`, and `health`, each `type: string`. The vault's planning-values registry governs the values of
-all but `title` and `lifecycle`, a fixed `active`/`archived` set. A `commitment` value may carry the attribute
-`agreed`, `true` or `false`, which marks work agreed with someone; no other value takes it. The shipped `committed`
-is agreed, and `considering` and `uncommitted` are not. Planning validation still checks the literal `committed`,
-so an item whose commitment is a vault value marked `agreed: true` can hold only the status `waiting`,
-`cancelled` or a status the vault adds. `scaffold: true`, the create and validate
-default, supplies any of the eight a draft omits and lists them in a warning; it rebuilds the frontmatter, so
-comments in it are not kept. Validate it with `plans.validate`, create it with `plans.create`, never the
-`records.*` route.
 
 **Linking a page to its collection.** When a page's subject has its entries in a Records or Planning collection,
 name the collection under `## Relations`: `- recorded_in [[<manifest_path>]]`. Copy `manifest_path` from
@@ -265,12 +240,9 @@ tables to keep under the vault's capture setting: follow it. To keep one, send t
 calls that the draft's `next` names: its `create` and `start`, or the call of a collection that already holds these
 rows.
 
-**Migrating a Markdown table into Records.** A page that holds a table of past entries, such as a ledger,
-imports as rows without retyping a cell. `read_instructions(topic="records.import")` gives the full contract.
-
 1. Save the page's text with `save_evidence`. The Evidence is your copy of the page, not the page: nothing in
    the product turns a note page into a source, so the copy can drift from the page. A note page, pasted text and
-   a URL are not sources, and `records.import` refuses them.
+   a URL are not sources.
 2. Preview with the request below. The `columns` count shows each mapped column's parsed, missing, unparsed and
    rejected cells and malformed rows, which add up to the rows read. `would_reject` names the row, column and
    original text of each refused cell. `unparsed_cells` lists the dates that were left missing. `check_sum` gives
@@ -322,10 +294,10 @@ graph sidecars, schema blocks or supersession internals, unless that detail chan
 | `record` | "a dated measurement," "a completed session," "a transaction," "the current mileage" | `query_records` or `add_record` for observed state in a configured Record collection |
 | `review` | "review stale knowledge," "what needs attention," "what sources are unprocessed" | `list_review_items` and `decide_review_item`; explicit dismiss, snooze or reopen through `decide_review_item` |
 | `relations` | "review suggested relations," "pay down relation debt," "accept/reject suggested links" | `list_review_items(queue='relation_suggestions')` for the batched read. Accept one reviewed candidate with `decide_review_item(review_item=..., decision="accept", why=...)`. An item that offers options also needs one as `relation=<option key>`; [vocabulary](vocabulary.md) covers a relation the item lacks. Reject with `decision="dismiss"` |
-| `connect` | "connect these ideas," "suggest relations," "show the surrounding context" | `inspect_memory(operation="connections.context")` for bounded graph, provenance, evidence and history; `connections.suggest_links`, `connections.suggest_relations` |
-| `adopt` | "what does this existing vault contain," "import/adopt this vault safely" | `inspect_memory(operation="imports.scan")` first; then the explicit write operations ([vault care](vault-care.md)) |
-| `maintain` | "check vault health," "fix safe drift," "make Planning/Records files readable" | `inspect_memory(operation="maintenance.audit")`, or a preview of one collection with `maintenance.structured_files`. A structured-file apply needs its exact preview plan. `maintenance.fix`, `backfill_ids` and `reconcile` writes run as maintenance jobs that start from a preview's `plan_id` and a `why` ([vault care](vault-care.md)) |
-| `schema` | "what structure or relation vocabulary recurs," "validate this graph lens" | `schema.*` operations on `inspect_memory` and `manage_memory`; `schema.infer` before you save, and keep governance optional ([vocabulary](vocabulary.md)) |
+| `connect` | "connect these ideas," "suggest relations" | `find_linked_pages` for the pages around it, then `add_observation` or `edit_note` |
+| `adopt` | "import my notes folder" | [Importing](importing.md) |
+| `maintain` | "check vault health," "fix safe drift" | none in this plugin ([vault care](vault-care.md)) |
+| `schema` | "add a new type or relation" | none in this plugin ([vocabulary](vocabulary.md)) |
 
 Records routing is semantic: use it for durable observed events, current state and recurring structured work
 without waiting for a magic verb. When exactly one compatible existing collection accepts a sufficiently
@@ -361,20 +333,18 @@ to collections that already exist, and no saved views or rollups. You author no 
   `new_collection`, and give the parent row's key as the field's value. When several fields together identify the
   parent row, such as a fruit and a batch, name the field of your row that holds each:
   `"references": {"batch": {"collection": <title>, "key": {"fruit": "fruit", "batch": "batch"}}}`.
-  `records.describe` with that `collection` returns this value as `link`, with the places for you to fill. When
+  When
   one of those fields is in `natural_key`, put them all there. A title alone is refused for such a parent, nothing is saved, and the refusal
   proposes a `key`: check that each field it fills in holds the same thing before you send it.
-- `advisory`: propose the named collection in the user's own terms. After one inline confirmation, create it with
-  `manage_memory(operation="records.create", arguments={...})` (no `automatic`), then call `add_record`.
+- `advisory`: propose the named collection in the user's own terms. After one inline confirmation, call
+  `add_record` with `new_collection`.
 - `off`: initiate nothing. A creation the user asks for is served as before.
 
 A title that already names a collection makes `add_record` a plain append, so look at the inventory first: a
 mistyped title would start a new collection. With `new_collection`, the server refuses with
 `AUTOMATIC_CREATION_REFUSED` and creates nothing when the vault is not in `silent` capture, the schema is outside
 the bounds, or the vault already created its daily share of automatic collections. The refusal names the failed
-bound and carries the create call with the manifest it would have made. Propose that collection, and make that
-call after the user confirms. `records.create` with `automatic=true` is the same bounded create for a manifest you
-wrote yourself. Any other creation is a confirmed `restructure_execution`, and so is every schema change other than
+bound. Tell the person, and do what the refusal says after they agree. Any other creation is a confirmed `restructure_execution`, and so is every schema change other than
 adding fields, and every merge, deletion and migration of a collection. A Planning collection never takes
 `automatic`. The inventory shows `created_automatically` for each collection, so the owner can review what you
 created.
@@ -399,7 +369,7 @@ merge them.
 A refused Record write is held rather than lost. The response names the failing field and returns a `held`
 reference. Fix the named field and resume with `add_record(..., held=<reference>)` or
 `edit_record(..., held=<reference>)`, or discard it with
-`manage_memory(operation="records.discard", arguments={"collection": ..., "held": <reference>, "why": ...})`. Do not
+`remove_record(collection=..., held="<reference>", why=...)`. Do not
 loop, and do not preserve diagnostic breadcrumbs as Evidence. A resumed call's `item` or `changes` override the held
 values, and a null removes a field. Pass `hold=false` to refuse instead of holding.
 
@@ -441,8 +411,8 @@ folded form, so `failure`/`failures` and `regression`/`regressions` meet. Functi
 never count.
 
 An automatic create refuses `claims`, because a declaration is the owner's choice. After one, when pages feed the
-collection, propose its `match` to the owner, and write it with `records.revise` after they confirm it once. Do the
-same for any collection that pages feed and that declares none. Until then `records.inspect` reads its coverage as
+collection, propose its `match` to the owner, and write it with `change_collection` after they confirm it once. Do the
+same for any collection that pages feed and that declares none. Until then `describe_collection` reads its coverage as
 `unknown` with the reason `no_declaration` and null counts: no page is compared with it, so never call it complete.
 The reason `incomplete` means that the next recompute ends it, and needs no action.
 
@@ -460,7 +430,7 @@ serve it until that resolver is warm. A write resolves it as it runs. Routing ne
 routes to the collection, its `records_routing` carries `method` (a `title` and a `read_ref`) and, where the
 advisory asks you to act, tells you to follow it. When a turn routes to the collection, the page is served as a
 method to read. A method the caller cannot read, or that names no page, is left out, and
-`inspect_memory(operation="records.inspect")` reports one finding for it.
+`describe_collection` reports one finding for it.
 
 A Records collection whose rows name a page through a `link` field can say how those rows add up for that page:
 
@@ -514,10 +484,8 @@ and the UUID remains the durable identity. A manifest may declare `item_filename
 compatible Records presentation recipe), so the file tree and page read naturally. Prefer stable descriptive fields
 such as title for filenames. Keep status, priority, horizon and other mutable state in frontmatter, so ordinary
 updates do not cause renames. Treat every managed body block as derived: never edit it as data or read values back
-from it. A guarded item update can refresh one block. For an existing UUID-named collection, preview every
-rename, body change, collision and inbound-link blocker with
-`inspect_memory(operation="maintenance.structured_files", arguments={"collection": ...})`. Apply only with the
-returned `plan_id`, `source_snapshot` and reason. Query a declared Records child table with
+from it. A guarded item update can refresh one block. This
+plugin does not rename the files of an existing collection. Query a declared Records child table with
 `query_records(..., options={"expand_child": <child>})`, and use `options={"expand_children": true}` only when the
 collection has one unambiguous child container.
 
@@ -554,15 +522,15 @@ Examples:
 
 ## Parameter notes
 
-- `add_plan_item` only adds an item. `edit_plan_item` changes one. `plans.create`, `plans.revise` and
-  `plans.rebaseline` change structure.
+- `add_plan_item` only adds an item. `edit_plan_item` changes one. `create_plan` and
+  `change_collection` change structure.
 - `query_records`, `add_record` and `edit_record`: `record` is the row id that `query_records` returned. It is
   required for `edit_record`. On `add_record`, identity derives from the collection's declared natural key. The
   server binds the collection state itself.
 - `options={"delivery": ...}` on `add_record` is a receipt-gated artifact-delivery envelope for append only. Its
   field mappings are vault-schema-neutral, and they never set item values or create or loosen a collection.
-- `held` resumes a held candidate on append or update, or names the one to remove through `records.discard`.
-- `records.retract` takes one store-backed summary or log row out of current state. Name the row by the `item_id`
+- `held` resumes a held candidate on append or update, or names the one to remove through `remove_record`.
+- `remove_record` takes one store-backed summary or log row out of current state. Name the row by the `item_id`
   that `query_records` returned, and give a `why`. The row keeps its history. Appending the same natural key later
   brings the same row back. A per-row-view or file-canonical collection refuses it.
 - `effective_at` on `add_record` or `edit_record` says when the values took effect: a date such as 2026-03-07, or

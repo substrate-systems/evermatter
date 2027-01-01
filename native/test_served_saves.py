@@ -106,7 +106,9 @@ def test_a_save_of_the_engine_stores_and_answers_what_python_does(
     # The log outgrows its page after so many saves. Python makes the move, the delete, the return or the classification
     # that starts its next page, and the engine every other such save.
     is_rotated = {f"Python: {command} log_rotation"} if part not in {"", "append"} else set()
-    assert {name.removeprefix(f"Python: {command} ") for name in {*made} - is_rotated} \
+    # The one save that may be late (`score._MAY_BE_LATE`) is the engine's on a fast machine and Python's on a slow one.
+    is_late = {"Python: create_note deadline"} if chosen == "create_note" else set()
+    assert {name.removeprefix(f"Python: {command} ") for name in {*made} - is_rotated - is_late} \
         == python_keeps | ALSO.get((chosen, layout), set())
     if chosen in CORE:
         steps = [step for file in tmp_path.rglob("candidate.pickle") for step in pickle.loads(file.read_bytes())["steps"]]

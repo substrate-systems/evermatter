@@ -34,6 +34,11 @@ def yesterday() -> str:
     return (dt.date.today() - dt.timedelta(days=1)).isoformat()
 
 
+def last_month() -> str:
+    """A date far below the age at which `stale_review` flags a page, on whatever day the test runs."""
+    return (dt.date.today() - dt.timedelta(days=30)).isoformat()
+
+
 def overdue_prediction(
     vault: Path, slug: str = "nag-backlog", *, check_by: str | None = None
 ) -> str:
@@ -45,8 +50,8 @@ def overdue_prediction(
         f"title: {slug}\n"
         "type: insight\n"
         "status: active\n"
-        "created: 2026-01-01\n"
-        "updated: 2026-01-01\n"
+        f"created: {last_month()}\n"
+        f"updated: {last_month()}\n"
         "---\n\n"
         "## Prediction\n\n"
         "- id: p1\n"
@@ -72,8 +77,8 @@ def doubly_flagged(vault: Path, slug: str = "nag-double") -> str:
         f"title: {slug}\n"
         "type: insight\n"
         "status: active\n"
-        "created: 2026-01-01\n"
-        "updated: 2026-01-01\n"
+        f"created: {last_month()}\n"
+        f"updated: {last_month()}\n"
         "---\n\n"
         "## Prediction\n\n"
         "- id: p1\n"

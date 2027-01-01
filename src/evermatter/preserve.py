@@ -62,6 +62,7 @@ from . import (
     source_taxonomy,
     temporal,
     text_scripts,
+    unicode_forms,
 )
 from .asr_facts import LANGUAGE_MODE_MULTILINGUAL, AsrFacts
 from .capture_metadata import CaptureFacts
@@ -2082,7 +2083,7 @@ def _may_cut(text: str, at: int) -> bool:
         and unicodedata.category(last) in ("Lo", "Mn", "Mc")
         and not last.isnumeric()
         and text_scripts.letter_script(last) != "Hang"
-        and not unicodedata.category(unicodedata.normalize("NFKD", text[at])[0]).startswith("M")
+        and not unicodedata.category(unicode_forms.normalize("NFKD", text[at])[0]).startswith("M")
     )
 
 

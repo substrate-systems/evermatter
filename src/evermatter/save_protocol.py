@@ -226,7 +226,7 @@ class SaveClient(read_engine_client.ReadEngineClient):
             reply = _read(answer, token)
         except (EngineFailure, OSError) as failure:
             reason = getattr(failure, "reason", "engine_exit")
-            self._fail(connection, reason)
+            self._lost(connection, reason)
             return SaveReply(UNSETTLED, reason)
         self._checkin(connection)
         return reply
@@ -276,7 +276,7 @@ class SaveClient(read_engine_client.ReadEngineClient):
             except (EngineFailure, OSError) as failure:
                 self._drop_grant()
                 reason = getattr(failure, "reason", "engine_exit")
-                self._fail(None, reason)  # the other connections reached the same process
+                self._lost(None, reason)  # the other connections reached the same process
                 return reason
             return None if answer.get("status") == "ok" else str(answer.get("reason"))
 
@@ -284,6 +284,16 @@ class SaveClient(read_engine_client.ReadEngineClient):
         """End the grant without waiting. `ReadEngineClient.close_store` is the one that proves no save is left."""
         with self._grant_turn:
             self._drop_grant()
+
+    def _lost(self, connection: read_engine_client._Connection | None, reason: str) -> None:
+        """End what a call held. A message that cannot be sent says nothing against the core, so the others keep theirs."""
+        if reason != "bad_frame":
+            self._fail(connection, reason)
+            return
+        if connection is not None:
+            connection.close()
+        with self._lock:
+            self._counts[reason] += 1
 
     def _drop_grant(self) -> None:
         connection, self._grant = self._grant, None

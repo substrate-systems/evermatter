@@ -391,29 +391,45 @@ def test_a_stored_vector_of_another_width_is_not_reused(live, monkeypatch) -> No
     assert encoder.calls[0] == ["alpha"]
 
 
-def test_reuse_budget_skips_large_old_projection_without_losing_new_write(live, monkeypatch) -> None:
+def test_only_the_vectors_that_the_new_text_needs_are_read(live, monkeypatch) -> None:
+    """A small page can follow a very large one: the large one's vectors would fill the memory of the save."""
     vault, target, encoder = live
     monkeypatch.setattr(embeddings, "_chunks_for_page", lambda *_a, **_k: ["alpha", "beta"])
     target.write_text(_source(["- [config_rule] Keep WAL enabled #sqlite ^obs-aaaa1111"]), encoding="utf-8")
     assert embeddings.upsert_after_write_status(vault, [target]).status == "completed"
     index = embeddings.get_embedding_index(vault)
 
-    # A replacement can be small even when its previous projections exceeded
-    # the caller's preparation allowance. Reuse may be skipped, never required.
-    chunks, units, space = index.stored_text_vectors_with_space(PAGE, max_bytes=1)
-    assert chunks == units == {}
-    assert space is not None
-    chunks, units, _space = index.stored_text_vectors_with_space(PAGE, max_bytes=1024 * 1024)
+    chunks, units, space = index.stored_text_vectors_with_space(PAGE, chunks=["alpha", "gamma"], units=[])
+    assert (set(chunks), units) == ({"alpha"}, {}) and space is not None
+    chunks, units, _space = index.stored_text_vectors_with_space(PAGE)
     assert set(chunks) == {"alpha", "beta"}
     assert len(units) == len(semantic_index.current_parent_index_state(vault, target).occurrences)
+
+    # Reuse may fail, and the write encodes the text itself.
     encoder.calls.clear()
-    monkeypatch.setattr(index, "stored_text_vectors", lambda rel, **_kwargs: (
-        index.stored_text_vectors_with_space(rel, max_bytes=1)[:2]
-    ))
+    monkeypatch.setattr(index, "stored_text_vectors", lambda *_a, **_k: ({}, {}))
     monkeypatch.setattr(embeddings, "_chunks_for_page", lambda *_a, **_k: ["alpha"])
     assert embeddings.upsert_after_write_status(vault, [target]).status == "completed"
     assert encoder.calls[0] == ["alpha"]
     assert [text for _i, text, _stamp in _chunk_rows(vault)] == ["alpha"]
+
+
+def test_a_service_save_of_a_short_page_does_not_load_the_long_one_it_replaces(live, monkeypatch) -> None:
+    vault, target, _encoder = live
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    facts = [f"- [config_rule] Setting {number} stays on. ^obs-{number:08d}" for number in range(60)]
+    target.write_text(_source(facts), encoding="utf-8")
+    assert embeddings.upsert_after_write_status(vault, [target]).status == "completed"
+    index = embeddings.get_embedding_index(vault)
+    held = []
+    read = index.stored_text_vectors
+    monkeypatch.setattr(
+        index, "stored_text_vectors", lambda *args, **kwargs: held.append(read(*args, **kwargs)) or held[-1]
+    )
+    target.write_text(_source(facts[:1]), encoding="utf-8")
+    assert embeddings.upsert_after_write_status(vault, [target]).status == "completed"
+    assert [len(units) for _chunks, units in held] == [1]
 
 
 def test_service_refuses_title_expansion_before_encoding_or_publication(live, monkeypatch) -> None:

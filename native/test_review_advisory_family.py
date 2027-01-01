@@ -539,7 +539,13 @@ def python_writer() -> None:
     print("ready", flush=True)
     for name, asked in given["calls"]:
         made.clear()
-        python_does(store, asked)
+        while True:
+            try:
+                python_does(store, asked)
+                break
+            except OpError as refused:  # a busy vault refuses before it writes, and a client sends the same again
+                if '"MUTATION_BUSY"' not in str(refused) or made:
+                    raise
         for before, after in made:  # none for a stamp that found the lock busy
             print(json.dumps({"name": name, "vocabulary": {"before": before, "after": after}}), flush=True)
         time.sleep(0.005)

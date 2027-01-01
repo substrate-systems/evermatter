@@ -162,6 +162,16 @@ _KB_SERVER = r"(?:evermatter|exomem|knowledge[_-]?base)"
 # cannot import the package, and `tests/test_single_purpose_guidance.py` fails when the two drift.
 # A read tool and a read door operation are absent, so discovery leaves the check armed.
 _KB_WRITES = (
+    "add_records",
+    "change_collection",
+    "create_entity",
+    "create_plan",
+    "delete_page",
+    "move_page",
+    "remove_record",
+    "restore_page",
+    "save_skill_file",
+    "set_page_sensitivity",
     "add_observation",
     "add_plan_item",
     "add_record",
@@ -231,14 +241,7 @@ EPISODE_ASK = (
 )
 #: The candidate-coverage ask (task 4.1), with its own prefix. `{key}` is the
 #: episode whose candidates the session prepared, `{next}` its ledger's next step.
-COVERAGE_ASK = (
-    "[Evermatter episode coverage] Episode {key} is not covered through its current "
-    "input; its ledger's next step is {next}. A committed note or a Saved marker "
-    'does not cover it. Read inspect_memory operation="episodes.candidates" and continue: '
-    'decide each candidate, resume the routed ones, or make the final pass '
-    '(inspect_memory operation="episodes.coverage", then manage_memory operation="episodes.resume" with postcommit=true). Deferred work may '
-    "stay deferred."
-)
+COVERAGE_ASK = None
 _WORKFLOW_ACTIONS = frozenset({"prepare", "disposition", "resume"})
 _EPISODE_KEY_RE = re.compile(r"^ep-[0-9a-f]{32}$")
 _COVERAGE_STEPS = frozenset({"decide", "resume", "attest", "none"})
@@ -1556,7 +1559,8 @@ def _coverage_ask(state: dict, now: float, cooldown: int) -> str | None:
     the door cannot say."""
     key = state["workflow_episode"]
     if (
-        not key
+        COVERAGE_ASK is None
+        or not key
         or state["coverage_next"] == "none"
         or now - state["last_coverage_check_ts"] < cooldown
     ):

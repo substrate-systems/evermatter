@@ -471,20 +471,21 @@ _NEW_LINK = "\0"
 def _with_new_links(asked: str, now: str, judge: JudgeLink) -> tuple[str, list[str]]:
     """``asked`` with each new link as it stands at its place in ``now``, where that is the same link rewritten."""
     said: list[str] = []
-    links = _ANY_LINK.findall(now)
-    if len(_ANY_LINK.findall(asked)) != len(links):
+    links, asked_links = ([*vault.iter_wikilinks(_ANY_LINK, text)] for text in (now, asked))
+    if len(asked_links) != len(links):
         return asked.replace(_NEW_LINK, ""), said
-    rest = iter(links)
-
-    def settled(match: re.Match[str]) -> str:
-        link, there = match[0].removeprefix(_NEW_LINK), next(rest)
-        if link == match[0] or not _rewrites(link, there):
-            return link
-        if (verdict := judge(link_target(link), link_target(there))) is not None:
-            said.append(verdict)
-        return there
-
-    return re.sub(f"{_NEW_LINK}?{_ANY_LINK.pattern}", settled, asked), said
+    parts, position = [], 0
+    for match, stands in zip(asked_links, links, strict=True):
+        link, there, before = match[0], stands[0], asked[position:match.start()]
+        position = match.end()
+        if before.endswith(_NEW_LINK):
+            before = before.removesuffix(_NEW_LINK)
+            if _rewrites(link, there):
+                if (verdict := judge(link_target(link), link_target(there))) is not None:
+                    said.append(verdict)
+                link = there
+        parts += before, link
+    return "".join((*parts, asked[position:])), said
 
 
 def _replaced(body: str, old: str, new: str, *, is_all: bool) -> str:

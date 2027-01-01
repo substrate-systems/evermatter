@@ -1126,4 +1126,4 @@ def test_the_process_of_a_check_starts_with_that_rule(stored, tmp_path, is_check
     ended = subprocess.run(  # noqa: S603 - fixed interpreter and program
         [sys.executable, "-P", "-c", program], input=json.dumps(vars(order)) + "\n", text=True, capture_output=True, timeout=300,
         env={**os.environ, "EVERMATTER_STATE_ROOT": os.fspath(scratch)}, check=False)
-    assert ("opens no database for writing" in ended.stderr, "opened" in ended.stdout) == (is_check, not is_check), ended.stderr
+    assert ("PermissionError at save_audit_child.py:" in ended.stderr, "opened" in ended.stdout) == (is_check, not is_check), ended.stderr

@@ -249,8 +249,8 @@ def test_an_agent_imports_a_folder_by_sending_one_archive_and_repeating_one_call
             sent = await agent.send(step, archive)
             assert sent.status_code == 201, sent.text
             # The agent follows the reply's own `import` step; it knows nothing else about the upload.
-            assert step["next"][1]["tool"] == "manage_memory"
-            token = step["next"][1]["arguments"]["arguments"]["upload"]
+            assert step["next"][-1]["tool"] == "manage_memory"
+            token = step["next"][-1]["arguments"]["arguments"]["upload"]
             return await agent.file_to_done(client, token)
 
     replies = asyncio.run(journey())

@@ -13,8 +13,7 @@ discipline and the answers to a `structure_suggestion`.
    live reasoning with no captured external input.
 4. For source ingestion, follow the [source compilation pass](writing.md#source-compilation-pass). A valid
    citation proves linkage, not semantic coverage.
-5. When relevant connections are missing, call `inspect_memory(operation="connections.suggest_links", arguments={"path": "<page path>"})` (or `"draft_title"` and `"draft_body"` for an unsaved draft),
-   and `connections.suggest_relations` when their direction is unresolved. Reuse current evidence
+5. When relevant connections are missing, call `find_linked_pages(show="related", page="<page path>")` (or `"draft_title"` and `"draft_body"` for an unsaved draft). Reuse current evidence
    instead of repeating discovery. Accept only reviewed, meaningful connections under the envelope. Never
    fabricate an edge to satisfy a quota.
 6. Keep the semantic grammar visible when you author. Use `add_observation` for one semantic unit instead of
@@ -46,11 +45,9 @@ Before saving durable knowledge, check whether the material calls for reuse, enr
 entity or type, an honest generic connection, no edge, or deferral. This is a meaning check, not a
 requirement to invent structure or meet a quota ([writing](writing.md) holds the judgement).
 
-1. Resolve entity types with `inspect_memory(operation="schema.resolve_entity_type", arguments={'subject': 'entity-types'})`.
-2. Resolve relations with `inspect_memory(operation="connections.resolve_relation")`. Reuse a truthful
-   existing canonical identity when it fits.
-3. At a durable capture boundary, read `list_review_items(queue='vocabulary')`, and record the reviewed
-   decision with `manage_memory(operation="review.decide_vocabulary", arguments={'ref': ..., 'decision': ...})`.
+1. Give an entity the type that fits it. A refusal lists the types that this memory has.
+2. Reuse a truthful existing relation when it fits. The refusal of an unknown one lists the candidates.
+3. When a word is missing, tell the person. Another connected app can add it ([vocabulary](vocabulary.md)).
 
 `generic, no-edge, or defer` are valid truthful outcomes. A decision is not execution or permission: a
 proposed new identity still uses its family's canonical writer under the live envelope. [Vocabulary](vocabulary.md)

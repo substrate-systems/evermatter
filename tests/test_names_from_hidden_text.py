@@ -425,6 +425,8 @@ CALLERS = {
         "automatic_collection.py:minimal_manifest",
         "automatic_collection.py:usable_title",
         "episode_capture.py:_subject_slug",
+        "openai_added_tools.py:_new_plan",
+        "openai_added_tools.py:_save_skill_file",
         "project_keys.py:require_portable_folder",
         "source_capture.py:capture_digest",
         "title_occupancy.py:TitleCheck.__init__",
@@ -461,6 +463,13 @@ CALLERS = {
         "page_names.py:may_answer_to.may",
         "record_formats.py:inspection_contribution",
         "relayout/alternatives.py:drift",
+    },
+    "judges the name that a save gave its page, and reports a fixed word and never a name": {
+        "save_audit_bin.py:Bin._place",
+        "save_audit_files.py:_in_each_style",
+        "save_audit_names.py:Names.in_the_way",
+        "save_audit_names.py:Places._numbered",
+        "save_audit_names.py:Places._place",
     },
     "the relayout, which only the operator of the vault's machine runs": {"layout.py:allocate", "layout.py:place"},
     "the file name that a page or a file has already": {
