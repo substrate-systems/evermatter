@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypeVar
 
-from . import log_events, read_door, read_door_verdict
+from . import log_events, read_door, read_door_verdict, reply_judge
 
 log = logging.getLogger(__name__)
 _T = TypeVar("_T")
@@ -575,6 +575,11 @@ class Comparer(read_door_verdict.Withdrawals):
             decision, _doubted = read_door_verdict.second_word(
                 compared, marks, wrong, served=attempt.served, sampled=pair.sampled, moved=moved, kept=kept,
                 first=lambda: self.shadow.compared(pair.id), withdraw=lambda classes: self.withdraw(pair.name, classes))
+            if (decision is None and kept and not moved and compared is not None and compared.verdict == "same"
+                    and (earlier := self.shadow.compared(pair.id)) is not None
+                    and earlier.verdict == read_door_shadow.STORE_MOVED):
+                # Python now names the page that only the engine's first reply named. So the change brought it.
+                decision = compared
         _words, digest = read_door_shadow.spelled(pair.name, pair.arguments)
         self._keep([read_door_shadow.Read(
             pair.name, copy=pair.id if first else uuid.uuid4().hex,
@@ -583,7 +588,11 @@ class Comparer(read_door_verdict.Withdrawals):
             timings=attempt.timings or None)], retry_of=None if first else pair.id, decision=decision)
         if not first or not read_door_verdict.asked_twice(compared, wrong, moved=moved):
             return None
-        return read_door_verdict.waits_for_python(compared, behind=behind, moved=moved)
+        # Beside a change, a page that only the engine names came with that change or is one too many. Python's next answer
+        # tells which, as long as nothing has changed since the engine was asked.
+        named = (attempt.served and compared.verdict == read_door_shadow.STORE_MOVED
+                 and reply_judge.GOVERNANCE in compared.classes)
+        return named or read_door_verdict.waits_for_python(compared, behind=behind, moved=moved)
 
     def withdraw(self, command: str, classes: list[str]) -> bool:
         kept = super().withdraw(command, classes)

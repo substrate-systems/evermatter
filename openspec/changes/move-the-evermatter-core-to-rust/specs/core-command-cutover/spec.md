@@ -1868,6 +1868,7 @@ a comparison. No backup SHALL hold what the comparison keeps.
 
 - **WHEN** a save or a change of an access rule lies between the two reads of a pair
 - **THEN** both programs are asked once more before the difference counts
+- **AND** Python's next answer judges a shadowed reply that names a page which Python's first answer lacked, unless something has changed since the engine was asked
 - **AND** neither is asked once the login of that request has ended
 
 #### Scenario: What a comparison keeps

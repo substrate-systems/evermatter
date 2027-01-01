@@ -197,7 +197,8 @@ class Cell:
         return next((span for span in self.row()["spans"] if span["name"].startswith("cell.")), None)
 
     def by_engine(self, ask):
-        """The engine's reply to this read. Python answers one during which the cell's own start writes, so ask again."""
+        """The engine's reply to this read. Python answers one during which the cell's own start writes, and a first one that
+        takes a slow machine too long. So ask again."""
         reply = None
 
         def answered():
@@ -205,7 +206,7 @@ class Cell:
             reply = ask()
             if self.implementation() == "core":
                 return True
-            assert self.why() and self.why()["name"].endswith("_moved"), (self.implementation(), self.why())
+            assert self.why() and self.why()["name"].endswith(("_moved", ".budget")), (self.implementation(), self.why())
             return False
 
         self.until(answered, 30)
@@ -423,23 +424,24 @@ def test_termination_finishes_the_save_and_reaps_the_child(tmp_path, built_engin
         cell.saved("Second sample")
 
 
-# A test holds the engine's part of a comparison while `hold` is there, and plants a wrong title while `wrong` is.
+# A test holds a comparison before it asks the engine while `hold` is there, and plants a wrong title while `wrong` is.
 MEDDLE = """
 import time
 from pathlib import Path
-from evermatter import read_door_serve
-home, serve = Path.home(), read_door_serve.serve_cell
+from evermatter import cell_read_compare, read_door_serve
+home, serve, ask = Path.home(), read_door_serve.serve_cell, cell_read_compare.Comparer._ask_engine
 def meddled(attempt, *given):
-    if attempt.shadow and home.joinpath("hold").exists():
+    reply = serve(attempt, *given)
+    wrong = attempt.command == "read_memory" and home.joinpath("wrong").exists()
+    return {**reply, "title": "Another page"} if wrong else reply
+def held(*given, **options):
+    if home.joinpath("hold").exists():
         home.joinpath("held").touch()
         deadline = time.monotonic() + 30
         while home.joinpath("hold").exists() and time.monotonic() < deadline:
             time.sleep(0.01)
-        attempt.started = time.monotonic()
-    reply = serve(attempt, *given)
-    wrong = attempt.command == "read_memory" and home.joinpath("wrong").exists()
-    return {**reply, "title": "Another page"} if wrong else reply
-read_door_serve.serve_cell = meddled
+    return ask(*given, **options)
+read_door_serve.serve_cell, cell_read_compare.Comparer._ask_engine = meddled, held
 """
 #: What a request or a page of these tests says, and nothing else in the cell.
 WORDS = ("Tide sample", "High water", "Publications ledger", "quarterly-note")

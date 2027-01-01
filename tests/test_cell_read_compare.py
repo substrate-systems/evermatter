@@ -253,6 +253,37 @@ def test_a_change_between_the_two_reads_asks_both_once_more(cell, stands):
     assert [retry is not None for (retry,) in _rows(cell.vault, "retry_of")] == [False, True]
 
 
+@pytest.mark.parametrize("brought", [True, False])
+def test_python_s_next_answer_judges_a_page_that_only_the_engine_named_beside_a_save(cell, brought):
+    """Catches a save that keeps the engine from its callers for the rest of the release, because its new page looks like
+    one too many, and a page too many that passes as the save's."""
+    saved: list[int] = []
+    shown, page = command_surface.as_shown, {"path": "Knowledge Base/Notes/Insights/Glaze tests.md"}
+
+    def python(*given):
+        reply = shown(*given)
+        return {**reply, "next": page} if saved and brought else reply
+
+    def engine(reply, _attempt):
+        time.sleep(0.05)  # Longer than a tick of the files' clock, so that the save lies before Python's next answer.
+        return {**reply, "next": page}
+
+    cell.monkeypatch.setattr(command_surface, "as_shown", python)
+    cell.monkeypatch.setattr(read_door_shadow, "moment", lambda _root: (("store", *(saved or [0]), 0),))
+    cell.engine.on_left = lambda: saved or saved.append(time.time_ns())
+    cell.engine.fault = engine
+
+    async def scenario(client):
+        assert "next" not in await _read(cell, client)
+        said = await _once(compared=1)
+        assert (said["equal"], said["different"], said["undecided"]) == ((1, 0, 0) if brought else (0, 1, 0)), said
+        assert (said["forbids_on"] == []) == brought == (reply_judge.GOVERNANCE not in said["forbids_on"]), said
+
+    cell.serve(scenario)
+    assert len(cell.engine.asked) == 1, "its first reply is the one to judge"
+    assert [retry is not None for (retry,) in _rows(cell.vault, "retry_of")] == [False, True]
+
+
 def test_a_read_that_the_tool_makes_twice_is_one_request(cell):
     """Catches the marks of a read that Python gave up, counted with those of the read that the caller got."""
     invoke, calls = writer_lease.invoke_command, []
