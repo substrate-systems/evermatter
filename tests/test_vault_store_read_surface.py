@@ -894,9 +894,9 @@ def test_each_registered_read_uses_the_store(vault, monkeypatch, record_property
                 expected[caller] = comparable(answer(command, vault, arguments, source_schema), inbound_links=links)
         assert expected["owner"]["mutated"] is False and expected["owner"]["pages"], expected["owner"]
     if sample == "remove_source":
-        # Each caller is refused in both modes. The owner's refusal in store mode names the sign-in that is missing.
+        # Each caller is refused in both modes. The owner's refusal in store mode names the web address that is missing.
         expected["owner"]["reason"] = (
-            "SOURCE_REMOVAL_UNAVAILABLE: Nothing was removed: the owner sign-in that confirms it is missing.")
+            "SOURCE_REMOVAL_UNAVAILABLE: Nothing was removed: this service has no web address for its confirmation page.")
     if sample == "observe_memory:supersede":
         # The store preview binds a stored relationship to its transition token.
         for caller, scope in callers.items():
