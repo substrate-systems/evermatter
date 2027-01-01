@@ -13,6 +13,7 @@ import json
 import time
 from contextlib import contextmanager
 
+import httpx
 import pytest
 from fastmcp.server import dependencies
 from test_agent_upload_handoff import (  # noqa: F401 - the fixture is used by name
@@ -21,6 +22,7 @@ from test_agent_upload_handoff import (  # noqa: F401 - the fixture is used by n
     upload_env,
 )
 from test_large_upload_in_parts import _Session
+from test_page_link import _page_send, _read, _token
 from test_session_oauth import _proxy
 from test_upload_sessions import _listening
 
@@ -245,7 +247,8 @@ def test_a_closed_login_leaves_its_file_to_nobody(upload_env, login, monkeypatch
 def test_a_record_of_an_earlier_version_keeps_its_rule(upload_env, login, monkeypatch):  # noqa: F811
     """A record without the login answers the access token that made it, and no later one."""
     name, handle = _held_at_destination(upload_env, login, monkeypatch)
-    assert _strip_login(login.vault, held_uploads.STORE_DIRNAME, upload_handoff.STATUS_STORE_DIRNAME) == 2
+    # The hold, the upload's status and the record of its link.
+    assert _strip_login(login.vault, held_uploads.STORE_DIRNAME, upload_handoff.STATUS_STORE_DIRNAME) == 3
     assert login.status(name)["state"] == "held"
     with login.calling():
         assert held_uploads.live(login.vault, handle["download_url"]) is not None
@@ -256,10 +259,49 @@ def test_a_record_of_an_earlier_version_keeps_its_rule(upload_env, login, monkey
         login.redeem(handle["download_url"])
 
 
-@pytest.mark.parametrize("earlier", [False, True], ids=["this-version", "earlier-version"])
-def test_a_file_that_arrives_after_a_renewal_belongs_to_the_login(upload_env, login, earlier):  # noqa: F811
-    """The send has no live token, so the hold takes the login from its ticket and never from the request."""
-    ticket = login.ticket()
+_EARLIER = pytest.mark.parametrize("earlier", [False, True], ids=["this-version", "earlier-version"])
+
+
+def _strip_link(vault):
+    """Take the login off a link's ticket, its upload's status and its own record."""
+    assert _strip_login(vault, upload_handoff.STORE_DIRNAME, upload_handoff.STATUS_STORE_DIRNAME) == 3
+
+
+@_EARLIER
+def test_a_link_is_ended_by_the_login_that_opened_it(upload_env, login, earlier):  # noqa: F811
+    """The three records of a link follow one rule: a later token of the login ends it, and another login cannot."""
+    ticket = login.ticket(destination=_DESTINATION)
+    link, name = _token(ticket), ticket["status"]
+    if earlier:
+        _strip_link(login.vault)
+    other = _Login(upload_env)
+    login.renew()
+
+    def ended_by(caller):
+        with caller.calling():
+            return commands.op_transfer_artifact(caller.vault, operation="cancel", uploads=[name])["cancelled"]
+
+    assert ended_by(other) == 0
+    assert _read(upload_env, link)[1]["state"] == "ready"
+    assert ended_by(login) == (0 if earlier else 1)
+    assert _read(upload_env, link)[1]["state"] == ("ready" if earlier else "ended")
+
+
+@_EARLIER
+def test_a_link_outlives_the_access_token_only_when_it_names_the_login(upload_env, login, clock, earlier):  # noqa: F811
+    link = _token(login.ticket(destination=_DESTINATION))
+    if earlier:
+        _strip_link(login.vault)
+    clock[0] = login.record.expires_at + 1
+
+    assert _read(upload_env, link)[1]["state"] == ("ended" if earlier else "ready")
+    assert _page_send(upload_env, link, _DATA, name="original.txt")[1]["state"] == ("ended" if earlier else "saved")
+
+
+@_EARLIER
+def test_a_file_that_arrives_after_a_renewal_belongs_to_its_ticket_s_owner(upload_env, login, earlier):  # noqa: F811
+    """The send has no live token, so the hold takes its owner from the ticket and never from the request."""
+    ticket, first = login.ticket(), login.access
     if earlier:
         assert _strip_login(login.vault, upload_handoff.STORE_DIRNAME) == 1
     login.renew()
@@ -269,8 +311,8 @@ def test_a_file_that_arrives_after_a_renewal_belongs_to_the_login(upload_env, lo
     if earlier:
         with pytest.raises(held_uploads.HeldUploadError, match=held_uploads.UNAVAILABLE_REASON):
             login.redeem(reference)
-    else:
-        assert login.redeem(reference) == _DATA
+        login.access = first  # the access token that asked for the ticket, which has not ended yet
+    assert login.redeem(reference) == _DATA
 
 
 @pytest.fixture
@@ -484,6 +526,88 @@ def test_a_file_sent_after_the_access_token_ended_is_kept(upload_env, login, clo
         assert login.redeem(sent.json()["file"]["download_url"]) == _DATA
 
 
+@pytest.mark.parametrize("kind", _TICKETS)
+def test_a_ticket_that_names_no_login_ends_with_its_access_token(upload_env, login, clock, kind):  # noqa: F811
+    """Defect: a ticket of an earlier version took a file after its access token ended, and nobody could reach the file."""
+    clock[0] = login.record.expires_at - 1
+    ticket = _TICKETS[kind](login)
+    assert _strip_login(login.vault, upload_handoff.STORE_DIRNAME) == 1
+    clock[0] += 2
+
+    refused = _post(upload_env, ticket, lane="evidence")
+
+    assert (refused.status_code, refused.json()["code"]) == (401, "UPLOAD_HANDOFF_UNAVAILABLE"), refused.text
+    assert not list(held_uploads._store(login.vault).glob("*.json"))
+    assert not list(login.vault.rglob("original*"))
+
+
+def _post_around(env, ticket, meanwhile):
+    """Send `_DATA` in two pieces, with `meanwhile` between them: the ticket is claimed, and the body still arrives."""
+    boundary = "PIECES"
+    head = "".join(f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"\r\n\r\n{value}\r\n'
+                   for field, value in (("lane", "evidence"), ("hold", "1")))
+    head += (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="original.txt"\r\n'
+             "Content-Type: text/plain\r\n\r\n")
+
+    async def body():
+        yield head.encode() + _DATA[:3]
+        assert not list(private_state.store(env[0], upload_handoff.STORE_DIRNAME).glob("*.json"))
+        await meanwhile()
+        yield _DATA[3:] + f"\r\n--{boundary}--\r\n".encode()
+
+    async def send():
+        async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=env[-1]), base_url="https://capture.example") as client:
+            return await client.post("/upload", content=body(), headers={
+                "Authorization": "Bearer " + ticket["token"],
+                "Content-Type": f"multipart/form-data; boundary={boundary}"})
+    return asyncio.run(send())
+
+
+@_EARLIER
+def test_a_login_that_ends_while_the_file_arrives_keeps_nothing(upload_env, login, clock, earlier):  # noqa: F811
+    """The claim passed. The second check, after the last byte, asks the same question of the same record."""
+    ticket = login.ticket()
+    if earlier:
+        assert _strip_login(login.vault, upload_handoff.STORE_DIRNAME) == 1
+
+    async def end():
+        if earlier:
+            clock[0] = login.record.expires_at + 1
+        else:
+            await login.authority.revoke_bearer(login.refresh, reason="closed")
+
+    refused = _post_around(upload_env, ticket, end)
+
+    assert (refused.status_code, refused.json()["code"]) == (401, "UPLOAD_HANDOFF_UNAVAILABLE"), refused.text
+    assert not list(held_uploads._store(login.vault).glob("*.json"))
+
+
+@pytest.mark.parametrize("failing", [1, 2], ids=["before-the-body", "after-the-body"])
+@pytest.mark.parametrize("kind", _TICKETS)
+def test_a_session_store_that_fails_once_costs_a_ticket_nothing(
+        upload_env, login, monkeypatch, kind, failing):  # noqa: F811
+    """Defect: one failed read of the session store ended the ticket, and the answer called it used."""
+    ticket = _TICKETS[kind](login)
+    recheck, calls = login.authority.revalidate_login, []
+
+    async def unreliable(**binding):
+        calls.append(binding)
+        if len(calls) == failing:
+            raise auth_sessions.SessionStoreUnavailable("temporary read failure")
+        return await recheck(**binding)
+
+    monkeypatch.setattr(login.authority, "revalidate_login", unreliable)
+    busy = _post(upload_env, ticket, lane="evidence")
+    assert (busy.status_code, busy.json()["code"]) == (503, "UPLOAD_BUSY"), busy.text
+    assert "still works" in busy.json()["reason"] and "try again" in busy.json()["outcome"], busy.text
+    assert "used" not in busy.text
+    assert not list(held_uploads._store(login.vault).glob("*.json"))
+
+    sent = _post(upload_env, ticket, lane="evidence")
+    assert sent.status_code == 201, sent.text
+
+
 @pytest.mark.parametrize("ended", ["login-closed", "signed-out-everywhere", "session-ended"])
 def test_a_ticket_of_an_ended_login_takes_no_file(upload_env, login, clock, monkeypatch, ended):  # noqa: F811
     clock[0] = login.record.expires_at - 1
@@ -522,10 +646,10 @@ def test_a_short_task_s_ticket_ends_with_its_session(upload_env, login, clock): 
 
 
 def test_an_ended_access_token_still_ends_every_other_delegation(upload_env, login, clock):  # noqa: F811
-    """Only an upload ticket rests on the login: a download link keeps the access token's own end."""
+    """Only an upload rests on the login: a download link keeps the access token's own end."""
     with login.calling() as caller:
         pass
     assert asyncio.run(auth_sessions.origin_session_active(caller)) is True
     clock[0] = login.record.expires_at + 1
     assert asyncio.run(auth_sessions.origin_session_active(caller)) is False
-    assert asyncio.run(auth_sessions.origin_session_active(caller, outlive_access_token=True)) is True
+    assert asyncio.run(auth_sessions.origin_login_state(caller)) is auth_sessions.OriginLogin.VALID

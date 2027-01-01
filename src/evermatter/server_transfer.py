@@ -104,6 +104,12 @@ class _AllowanceAnswer:
                                 status=self.status, headers=self.headers)
 
 
+#: The answer to a send while nobody can read whether the login of its upload is still open. It keeps nothing.
+_LOGIN_UNREADABLE = _AllowanceAnswer(503, {
+    "code": upload_page.UPLOAD_BUSY,
+    "reason": "the login of this upload cannot be checked now, so try again shortly"}, {})
+
+
 class _AllowanceStop(Exception):  # deliberately no ValueError, which claim_upload callers answer as an unusable ticket
     """A ticket's before-body allowance answer, raised through `claim_upload` so the ticket stays usable."""
 
@@ -1788,6 +1794,20 @@ async def _page_status(vault_root: Path, token: str) -> JSONResponse:
         upload_handoff.page_answer, vault_root, token, on="read")))
 
 
+async def _ticket_send(vault_root: Path, request: Request, token: str) -> JSONResponse:
+    """Take one file by a ticket, on either upload route. An answer before the claim leaves the ticket usable."""
+    try:
+        ticket = await upload_handoff.claim_upload(
+            vault_root, token, admit_ticket=functools.partial(_ticket_admission, vault_root, request))
+    except _AllowanceStop as stop:
+        return stop.answer.response(unused_ticket=True)
+    except upload_handoff.SourceOriginBusy:
+        return _LOGIN_UNREADABLE.response(unused_ticket=True)
+    except ValueError:
+        return await _handoff_spent(vault_root, token)
+    return await _receive_ticket_upload(vault_root, request, ticket)
+
+
 async def _page_send(vault_root: Path, request: Request, token: str) -> JSONResponse:
     """Take one file by a page link. The link's holder may be anyone, so every answer comes from the page's contract."""
     from . import serving_vault
@@ -2028,10 +2048,9 @@ async def _hold_ticket_upload(
                 # Every byte is here: what is left is the save, and both status reads say so.
                 await run_in_threadpool(upload_handoff.mark_arrived, vault_root, name)
             try:
-                await upload_handoff.require_sender(vault_root, ticket["principal"], by_page=by_page)
+                await upload_handoff.require_sender(vault_root, ticket["principal"], ticket)
             except upload_handoff.SourceOriginBusy:
-                return 503, {"code": upload_page.UPLOAD_BUSY,
-                             "reason": "the login of this upload cannot be checked now"}, True, {}
+                return _LOGIN_UNREADABLE.status, _LOGIN_UNREADABLE.body, True, {}
             except ValueError:
                 # The cause alone: the refusal's remedy is the spent ticket's, which the caller adds.
                 return 401, {"code": "UPLOAD_HANDOFF_UNAVAILABLE",
@@ -2506,14 +2525,7 @@ def register_cloud_upload_route(mcp_app: FastMCP, *, vault_root: Path) -> None:
         if (read_only := _read_only_answer(vault_root, verified=True)) is not None:
             return read_only
         with cloud_origin.bound(request_origin):
-            try:
-                claimed = await upload_handoff.claim_upload(
-                    vault_root, ticket, admit_ticket=functools.partial(_ticket_admission, vault_root, request))
-            except _AllowanceStop as stop:  # answered before the claim, so the ticket stays usable
-                return stop.answer.response(unused_ticket=True)
-            except ValueError:
-                return await _handoff_spent(vault_root, ticket)
-            return await _receive_ticket_upload(vault_root, request, claimed)
+            return await _ticket_send(vault_root, request, ticket)
 
     @mcp_app.custom_route(upload_page.STATUS_PATH, methods=["GET"])
     async def _cloud_page_status(request: Request) -> JSONResponse:
@@ -3334,14 +3346,7 @@ def register_transfer_routes(
             # Refused before the claim, so a read-only window leaves the ticket usable, as on a Cloud cell.
             if (read_only := _read_only_answer(vault_root, verified=False)) is not None:
                 return read_only
-            try:
-                ticket = await upload_handoff.claim_upload(
-                    vault_root, presented, admit_ticket=functools.partial(_ticket_admission, vault_root, request))
-            except _AllowanceStop as stop:  # answered before the claim, so the ticket stays usable
-                return stop.answer.response(unused_ticket=True)
-            except ValueError:
-                return await _handoff_spent(vault_root, presented)
-            return await _receive_ticket_upload(vault_root, request, ticket)
+            return await _ticket_send(vault_root, request, presented)
         if not config.enabled and local_ingress.current_grant() is None:
             return JSONResponse(
                 {

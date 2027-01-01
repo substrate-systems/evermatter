@@ -177,6 +177,11 @@ def owner_fields(record: Mapping) -> dict[str, str]:
     return {field: record[field] for field in ("binding", LOGIN_FIELD) if isinstance(record.get(field), str)}
 
 
+def names_login(record: Mapping) -> bool:
+    """Whether an upload record names the login that owns it, and so rests on more than one access token."""
+    return LOGIN_FIELD in owner_fields(record)
+
+
 def owners(record: Mapping) -> tuple[str, ...]:
     """The values that own one upload record, to count or match the other records of the same owner."""
     return tuple(owner_fields(record).values())

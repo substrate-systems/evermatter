@@ -1890,15 +1890,13 @@ def _configured_authority(
     return authority
 
 
-async def origin_session_active(who: Any, *, outlive_access_token: bool = False) -> bool:
+async def origin_session_active(who: Any) -> bool:
     """Revalidate origin facts through the authority that verified them.
 
     A live request revalidates its own bearer through the authority that
     verified it, with that authority's stale-grace cache. A delegated
     capability carries no bearer, so it rechecks the binding through the
-    configured authority. With ``outlive_access_token`` that recheck is the one
-    of `SessionAuthority.revalidate_login`: the login's refresh family stands in
-    for the access session's own expiry, and every other check stays.
+    configured authority.
     """
     origin = who.origin_session
     if origin is None:
@@ -1927,8 +1925,7 @@ async def origin_session_active(who: Any, *, outlive_access_token: bool = False)
         authority = _configured_authority(client, origin, authoritative_only=True)
         if authority is None:
             return False
-        recheck = authority.revalidate_login if outlive_access_token else authority.validate_binding
-        return await recheck(
+        return await authority.validate_binding(
             session_id=origin.session_id, generation=origin.generation, client_id=client.client_id,
         ) is not None
     except (RuntimeError, ValueError, OSError, SessionStoreUnavailable):
@@ -1955,19 +1952,23 @@ def origin_revalidates_in_background(who: Any) -> bool:
     return who.origin_session is not None and not cloud_cell.is_cloud_issuer_family(who.issuer_family)
 
 
-async def origin_login_state(who: Any, *, require_owner: bool = False) -> OriginLogin:
+async def origin_login_state(
+    who: Any, *, require_owner: bool = False, outlive_access_token: bool = True,
+) -> OriginLogin:
     """Recheck the login behind a delegated origin for work that outlives its access token.
 
     The origin session's own access-token expiry does not end it; its refresh family
-    must be active instead (``SessionAuthority.revalidate_login``). A Cloud cell's
-    origin is rechecked as ``origin_session_active`` does.
+    must be active instead (``SessionAuthority.revalidate_login``). Work that names no
+    login passes ``outlive_access_token=False``, and the expiry ends it too. A Cloud
+    cell's origin is rechecked as ``origin_session_active`` does.
 
     A store or cipher read failure, or an unusable state directory, is ``UNREADABLE``.
     Any other failure, such as no authority configured for the issuer, is ``NOT_VALID``:
     the service then has nothing that could vouch for the login.
 
-    Personal owner delegation checks the current owner binding and reads the
-    configured session store without initializing the optional stale cache.
+    Personal owner delegation checks the current owner binding. The configured
+    session store is read without initializing the optional stale cache, which
+    no recheck of a binding reads.
     """
     origin = who.origin_session
     if origin is None:
@@ -2003,11 +2004,12 @@ async def origin_login_state(who: Any, *, require_owner: bool = False) -> Origin
         verified = None if require_owner else _request_verifier(origin)
         authority = (
             verified[0] if verified is not None
-            else _configured_authority(client, origin, authoritative_only=require_owner)
+            else _configured_authority(client, origin, authoritative_only=True)
         )
         if authority is None or client.issuer != authority.issuer or origin.audience != authority.audience:
             return OriginLogin.NOT_VALID
-        record = await authority.revalidate_login(
+        recheck = authority.revalidate_login if outlive_access_token else authority.validate_binding
+        record = await recheck(
             session_id=origin.session_id, generation=origin.generation, client_id=client.client_id,
         )
     except (SessionStoreUnavailable, OSError):
@@ -2019,11 +2021,14 @@ async def origin_login_state(who: Any, *, require_owner: bool = False) -> Origin
     return OriginLogin.VALID
 
 
-def origin_login_state_sync(who: Any, *, require_owner: bool = False) -> OriginLogin:
+def origin_login_state_sync(
+    who: Any, *, require_owner: bool = False, outlive_access_token: bool = True,
+) -> OriginLogin:
     """``origin_login_state`` for a synchronous caller, retaining request evidence."""
     if who.origin_session is None:
         return OriginLogin.NOT_VALID if require_owner else OriginLogin.VALID
-    return _sync_login_check(origin_login_state(who, require_owner=require_owner))
+    return _sync_login_check(origin_login_state(
+        who, require_owner=require_owner, outlive_access_token=outlive_access_token))
 
 
 def background_login_state(who: Any) -> OriginLogin:

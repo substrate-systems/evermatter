@@ -343,7 +343,8 @@ def page_answer(vault_root: Path, token: object, *, on: str) -> upload_page.Answ
         return found
     # Only the login's life lets the link take a file, so a page never asks for a send that the server refuses.
     try:
-        _require_page_login(vault_root, who, auth_sessions.origin_login_state_sync(who))
+        _require_sender(vault_root, who, auth_sessions.origin_login_state_sync(
+            who, outlive_access_token=held_uploads.names_login(page)))
     except SourceOriginBusy:
         return upload_page.no_answer() if on == "read" else upload_page.answer("busy", on=on)
     except ValueError:
@@ -1510,30 +1511,24 @@ def _may_open(root: Path, who: principal.RequestPrincipal) -> bool:
             and who.origin_session is not None and raw_protection._authority(root, who)[0])
 
 
-async def _active(root: Path, who: principal.RequestPrincipal, *, ticket: bool = False) -> bool:
-    """Whether `who` may use an upload now.
-
-    A `ticket` recheck runs when its file arrives, which can be after the issuing access token ended: there the
-    login decides, as it does for an upload in parts.
-    """
-    return _may_open(root, who) and await auth_sessions.origin_session_active(who, outlive_access_token=ticket)
+async def _active(root: Path, who: principal.RequestPrincipal) -> bool:
+    return _may_open(root, who) and await auth_sessions.origin_session_active(who)
 
 
-def _require_page_login(root: Path, who: principal.RequestPrincipal, state: auth_sessions.OriginLogin) -> None:
+def _require_sender(root: Path, who: principal.RequestPrincipal, state: auth_sessions.OriginLogin) -> None:
     if not _may_open(root, who):
         raise _unavailable()
     _require_source_login(state)
 
 
-async def require_sender(root: Path, who: principal.RequestPrincipal, *, by_page: bool) -> None:
-    """Refuse a send whose upload belongs to a login that has ended.
+async def require_sender(root: Path, who: principal.RequestPrincipal, record: Mapping[str, Any]) -> None:
+    """Refuse a send whose upload belongs to a login that has ended, and say so while nobody can read which it is.
 
-    A link outlives the access token of the call that gave it, so a page send checks the login behind that token.
+    One rule for a ticket and a link: an upload whose `record` names its login outlives the access token of the call
+    that opened it. One that names none, as an earlier release wrote it, ends with that token.
     """
-    if by_page:
-        _require_page_login(root, who, await auth_sessions.origin_login_state(who))
-    elif not await _active(root, who, ticket=True):
-        raise _unavailable()
+    _require_sender(root, who, await auth_sessions.origin_login_state(
+        who, outlive_access_token=held_uploads.names_login(record)))
 
 
 def _require_source_login(state: auth_sessions.OriginLogin) -> None:
@@ -2208,7 +2203,7 @@ async def claim_upload(
         if admit is not None:
             await admit(who, record)
     else:
-        await require_sender(vault_root, who, by_page=page_secret is not None)
+        await require_sender(vault_root, who, record)
     if not resumable and not session and admit_ticket is not None:
         # The ticket's refusals are the ticket holder's own: a refusal for room says no more than that holder may hear.
         with principal.request_scope(who):
