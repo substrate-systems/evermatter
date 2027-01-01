@@ -825,11 +825,15 @@ def _rehearse(name: str, arguments: dict[str, Any]) -> tuple[read_door.Attempt, 
 
     command = next(command for command in commands.product_commands_for("mcp") if command.name == read_door.command_of(name))
     rest = name in read_door.REST_COMMANDS
+    surface = server_rest.surface() if rest else None
+    if surface is not None and command.name == "activate_context":
+        # Most recalls over REST are the hooks', and the engine keeps what it built for their spelling.
+        surface = capabilities.for_agent(surface)
     attempt = read_door.Attempt(rehearsal=True)
     token = read_door.ATTEMPT.set(attempt)
     try:
         with (principal.request_scope(principal.owner_principal(surface="rest" if rest else "mcp")),
-              capabilities.active_surface(server_rest.surface()) if rest else nullcontext()):
+              capabilities.active_surface(surface) if surface is not None else nullcontext()):
             dispatch(command, vault.resolve_vault(), **arguments)
     except Pass as passed:
         return attempt, passed

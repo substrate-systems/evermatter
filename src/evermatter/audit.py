@@ -1763,7 +1763,8 @@ def _check_duplicated_sidecars(
             detail = f"{damage.depth} nested copies; {damage.duplicate_chars:,} duplicate chars"
             severity = "error" if damage.recovery_only else "warn"
             proposed_fix = (
-                "maintain_memory(mode='fix') keeps the longest extraction and drops the nesting"
+                f"{capabilities.active_call_text('maintain_memory', {'mode': 'fix'})} keeps the longest extraction "
+                "and drops the nesting"
             )
         if damage.recovery_only:
             detail += "; extraction survives ONLY in a nested copy"
@@ -5316,8 +5317,9 @@ def _check_relation_debt(
                     "its semantic neighbours are not visible as durable graph edges."
                 ),
                 proposed_fix=(
-                    "Review `connect_memory(operation='suggest-relations')` or "
-                    "`suggest-links`; accept only meaningful edges, writing note-level "
+                    f"Review `{capabilities.active_call_text('connect_memory', {'operation': 'suggest-relations'})}` or "
+                    f"`{capabilities.active_call_text('connect_memory', {'operation': 'suggest-links'})}`; "
+                    "accept only meaningful edges, writing note-level "
                     "relations under `## Relations`. Nothing is auto-written."
                 ),
                 meta={
