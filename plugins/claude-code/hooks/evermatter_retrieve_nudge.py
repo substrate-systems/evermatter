@@ -4706,13 +4706,16 @@ _FITTING_LINES_MAX_CHARS = 8000
 def _fitting_line(item: dict) -> str:
     """One saved line that fits the message, written exactly as the service's `fitting_lines.item_line` counts it."""
     # nosemgrep: ep-word-set -- the fitting-lines block's closed wire fields
-    keys = ("category", "approval", "date", "title", "text", "review_due", "ref")
-    category, approval, date, title, text, review_due, ref = (" ".join(str(item.get(key) or "").split()) for key in keys)
+    keys = ("category", "approval", "verdict", "date", "title", "text", "review_due", "ref")
+    category, approval, verdict, date, title, text, review_due, ref = (
+        " ".join(str(item.get(key) or "").split()) for key in keys)
     marks = [category or "line"]
     if item.get("rule_in_force"):
         marks.append("rule in force")
     if approval:
         marks.append(f"procedure {approval}")
+    if verdict:
+        marks.append(verdict)
     dated = f"{date}, " if date else ""
     due = f" (review due {review_due})" if review_due else ""
     return f"- {', '.join(marks)} ({dated}{title}): {text}{due} [{ref}]"

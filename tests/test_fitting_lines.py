@@ -444,7 +444,9 @@ def test_a_line_that_turned_out_wrong_says_so(vault: Path, monkeypatch: pytest.M
 
     [item] = packet["fitting_lines"]["items"]
     assert item["verdict"] == "refuted"
-    assert ", refuted (" in fitting_lines.item_line(item)
+    assert ", refuted (" in hook._format_fitting_lines_block(packet["fitting_lines"])
+    # The short reply is what a connector sends unless it is asked for more.
+    assert [line["verdict"] for line in _recall_over_mcp(monkeypatch)["fitting_lines"]["items"]] == ["refuted"]
 
 
 # --------------------------------------------------------------------------- #
@@ -563,7 +565,8 @@ def test_the_hook_shows_the_lines_after_the_rules_and_says_what_is_missing() -> 
     """The hook writes each line as the service counts it, so a bound that the service kept holds here too."""
     item = {
         "category": "tip", "text": "Soak the clay overnight", "title": "Clay log", "date": "2026-03-04",
-        "review_due": "2026-05-01", "rule_in_force": True, "approval": "unapproved", "ref": "evermatter://vault/log.md#soak",
+        "review_due": "2026-05-01", "rule_in_force": True, "approval": "unapproved", "verdict": "qualified",
+        "ref": "evermatter://vault/log.md#soak",
     }
     block = {
         "about": fitting_lines.ABOUT, "state": "partial", "supersession": "unchecked", "reason": "meaning_unread",
@@ -581,7 +584,8 @@ def test_the_hook_shows_the_lines_after_the_rules_and_says_what_is_missing() -> 
         "- lines that may fit: 2 more not shown; partial (meaning_unread)",
     ]
     assert fitting_lines.item_line(item) == (
-        "- tip, rule in force, procedure unapproved (2026-03-04, Clay log): Soak the clay overnight (review due 2026-05-01) "
+        "- tip, rule in force, procedure unapproved, qualified (2026-03-04, Clay log): Soak the clay overnight "
+        "(review due 2026-05-01) "
         "[evermatter://vault/log.md#soak]"
     )
     text, _whole, _shown = hook._format_map_with_slice(packet, 9000, "")

@@ -239,8 +239,8 @@ _BLOCK_ITEM_KEEP: Mapping[str, frozenset[str]] = {
     # The next step can say that the check date of a served line has passed.
     "stance": ITEM_KEEP | frozenset({"review_due"}),
     "standing_rules": ITEM_KEEP | frozenset({"page_ref", "shares_turn_terms", "replaced"}),
-    # What a line is, and the three marks that change how far to trust it.
-    "fitting_lines": ITEM_KEEP | frozenset({"category", "review_due", "rule_in_force", "approval"}),
+    # What a line is, and the four marks that change how far to trust it.
+    "fitting_lines": ITEM_KEEP | frozenset({"category", "review_due", "rule_in_force", "approval", "verdict"}),
     # The route that put a profile in the block, with its floor and, for a caller who sees every line, its score.
     "domain_profiles": ITEM_KEEP | frozenset({"basis"}),
 }
