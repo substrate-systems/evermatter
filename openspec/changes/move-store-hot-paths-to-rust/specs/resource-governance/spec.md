@@ -36,7 +36,7 @@ Each serving-process thread that runs a whole-vault pass, warm-up, maintenance o
 
 ### Requirement: A new collection reaches recall without the coalescing gap
 
-When a commit, a file event, a derivation drain or a save-core commit lands a collection's declaration, the serving process SHALL ask for the index build that lists it. That build, the catalogue fold and the owner map SHALL each wait at most 2.5 seconds after its own last build, or the coalescing gap when shorter, and SHALL make no running build give way. A save of rows alone SHALL NOT ask for this short gap.
+When a commit, a file event, a derivation drain or a save-core commit lands a new collection's declaration, or in store mode a revised one, the serving process SHALL ask for the index build that lists it. That build, the catalogue fold and the owner map SHALL each be ready at most 2.5 seconds after its own last build, or the coalescing gap when shorter, and SHALL make no running build give way. A save of rows alone SHALL NOT ask for this short gap.
 
 #### Scenario: The next recall lists a collection that was just made
 
