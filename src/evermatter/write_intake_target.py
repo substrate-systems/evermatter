@@ -79,6 +79,7 @@ def _row_key(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[
              named: Mapping[str, Any]) -> Key | None:
     """A collection row's key from the call alone: its collection's id and its row's head."""
     from . import record_governance, structured_collections
+    from .collection_store import runtime
 
     selector = named.get("collection")
     if not isinstance(selector, str) or not selector:
@@ -93,8 +94,14 @@ def _row_key(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[
     collection = memory_refs.normalize_id(selector.strip())
     if collection is not None and head is not None:
         return collection, head
-    path = collection_refs.resolve_collection(vault_root, selector, profile=custody.profile or "")
-    manifest = record_governance.resolve_collection_without_receipt(vault_root, path)
+
+    def read():
+        path = collection_refs.resolve_collection(vault_root, selector, profile=custody.profile or "")
+        return record_governance.resolve_collection_without_receipt(vault_root, path)
+
+    # A keep and a redeem run outside the store's thread, where a title finds only the collections kept in files:
+    # none of that title, or another collection that carries it too.
+    manifest = runtime.read_served(vault_root, read)
     if head is None:
         sent = leaf.get(custody.values) if custody.values else None
         # A row the call names by no key or id: the natural key its values derive, as the save does.

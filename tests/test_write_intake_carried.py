@@ -18,7 +18,8 @@ from pathlib import Path
 import pytest
 from record_fixtures import LEDGER_COLLECTION_PATH, LEDGER_MANIFEST_TEXT
 from test_collection_store_service import service as service  # noqa: F401 - the fixture, by name
-from test_collection_store_writer import CID
+from test_collection_store_summary import sqlite_text
+from test_collection_store_writer import CID, manifest_text
 from test_records_receipt_names_the_row import served as served  # noqa: F401 - the fixture, by name
 from test_write_intake import _HUB, _OTHER
 from test_write_intake_files import _open
@@ -33,8 +34,10 @@ from evermatter import (
     write_intake_carried,
     write_intake_kept,
     write_intake_refused,
+    write_intake_target,
 )
 from evermatter import vault as vault_module
+from evermatter.governance.principal import owner_principal, request_scope
 
 #: A reply that no tool gives, so the call is refused for nothing that it would have saved.
 _REFUSED = {"detail": "no such detail"}
@@ -605,6 +608,42 @@ def test_a_row_keeps_the_date_that_its_refused_edit_stated(service, monkeypatch)
     assert not client.lists("INVALID_ARGUMENT", "edit_record", counted(5, first, **_REFUSED), counted(5, first))
     assert client.lists("EFFECTIVE_AT_INVALID", "edit_record", counted(6, "in March"), counted(6, second))
     service.stop(deadline=time.monotonic() + 60)  # the default time to publish the rows is short on a busy machine
+
+
+@pytest.mark.usefixtures("served")
+@pytest.mark.parametrize(("service", "named"), [
+    (sqlite_text(manifest_text()).replace("title: Work", "title: Tally"), "Tally"), (None, CID),
+], ids=["by its title", "by its id"], indirect=["service"])
+def test_an_edit_refused_under_a_wrong_row_id_is_finished_with_the_right_one(  # noqa: F811
+    service, monkeypatch, named: str,
+) -> None:
+    """Defect: the title of a store collection was not found again, so the finished edit was refused as one whose
+    target could not be verified."""
+    client = _Client(service.root, monkeypatch)
+    row = client.land("add_record", {
+        "collection": named, "why": "it was counted", "item": {"title": "Quarterly", "count": 3}})
+    refused = client.refuse("ITEM_NOT_FOUND", "edit_record", {
+        "collection": named, "record": "zzzzzzz.zzzz", "changes": {"count": 4}, "why": "it was counted again"})
+
+    client.land("manage_memory", {"operation": "review.redeem_save", "arguments": {
+        "ref": refused["kept"]["ref"], "overrides": {"record": row["id"]}}})
+
+    [now] = client.land("query_records", {
+        "collection": CID, "filters": [{"column": "title", "op": "eq", "value": "Quarterly"}]})["rows"]
+    assert now["count"] == 4
+    service.stop(deadline=time.monotonic() + 60)
+
+
+@pytest.mark.usefixtures("served")
+def test_a_title_that_a_file_and_a_store_collection_share_names_neither(service) -> None:  # noqa: F811
+    """Defect: outside the store's thread the title named the collection kept in files, without a word of the other."""
+    custody = commands.save_custody(_command("record_memory"), {"action": "update"})
+    leaf = {"action": "update", "collection": "Work", "item_id": "zzzzzzz.zzzz", "changes": {"count": 4}}
+
+    with request_scope(owner_principal(surface="mcp")):
+        assert write_intake_target.key(service.root, custody, leaf) is None
+        assert write_intake_target.key(service.root, custody, {**leaf, "collection": CID}) == (CID, "zzzzzzz")
+    service.stop(deadline=time.monotonic() + 60)
 
 
 @pytest.mark.parametrize("beside", [
