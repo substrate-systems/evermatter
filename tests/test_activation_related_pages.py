@@ -308,7 +308,7 @@ def test_a_matrix_from_another_space_is_not_compared(
     assert packet["generation"]["related_evidence"] == "space_mismatch"
 
 
-def test_the_listing_is_capped_at_three_in_similarity_order_and_says_it_was_cut(
+def test_the_listing_is_in_similarity_order_and_says_when_its_bound_cut_it(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pages = {
@@ -319,6 +319,13 @@ def test_the_listing_is_capped_at_three_in_similarity_order_and_says_it_was_cut(
     }
     paths = _planted_vault(vault, monkeypatch, pages)
 
+    whole = _activate(vault)
+
+    assert [entry["title"] for entry in whole["related"]] == ["Salt log", "Rack diary", "Brine ledger", "Cure notes"]
+    assert {"role": "related", "reason": "lane_truncated"} not in whole["missing"]
+
+    monkeypatch.setattr(working_set, "RETRIEVAL_NAMED_MAX", 3)
+    working_set_runtime.reset_caches_for_tests()
     packet = _activate(vault)
 
     assert [entry["title"] for entry in packet["related"]] == ["Salt log", "Rack diary", "Brine ledger"]
