@@ -3354,21 +3354,30 @@ def _link_targets(
 
 
 @contextmanager
-def _refusals_by_view(root: Path, plan: Mapping[str, Any]) -> Iterator[None]:
+def _refusals_by_view(root: Path, plan: Mapping[str, Any], store: CurationStore, run_identity: str) -> Iterator[None]:
     """Any error of a plan's step, as a restricted caller reads the plan: each link that the preview marks is marked in
     the error, and in each error below it, wherever a text there repeats it.
 
     A writer's refusal repeats the words of its request. Here these are the words of the plan's author, and a surface
     can answer with any error of the chain. Codes stay, and so does every error of a caller who sees the whole plan.
+    Only the step that raised is looked up, and any that committed meanwhile, here or in another process.
     """
     from .governance import egress
+    from .request_budget import ReadBudgetExhausted
 
-    restricted = egress.caller_restricted(root)
+    if not egress.caller_restricted(root):
+        yield
+        return
+    first = len(_committed_step_ids(store.reconstruct(run_identity)))
     try:
         yield
     except BaseException as error:
-        if restricted:
-            egress.mark_names_in_error(error, _name_marker(root, plan))
+        try:
+            last = max(first, len(_committed_step_ids(store.reconstruct(run_identity))))
+        except (Exception, ReadBudgetExhausted):  # noqa: BLE001 - the refusal still leaves, over the whole plan.
+            last = len(plan["steps"])
+        part = {name: plan[name][first:last + 1] for name in ("steps", "binding_manifest")}
+        egress.mark_names_in_error(error, _name_marker(root, {**plan, **part}))
         raise
 
 
@@ -3383,7 +3392,7 @@ def _name_marker(root: Path, plan: Mapping[str, Any]) -> Callable[[Any], Any]:
     own = {path for item in plan["binding_manifest"] for path in _bound_pages(item)}
     for step, item in zip(plan["steps"], plan["binding_manifest"], strict=False):
         args, text = step["args"], "\n".join(egress._strings(step["args"]))
-        written = [found.group(1) for found in vault.iter_wikilinks(vault._WIKILINK_PATTERN, text)]
+        written = [found.group() for found in vault.iter_wikilinks(vault._WIKILINK_PATTERN, text)]
         left_out = (item.get("prepared") or {}).get("relations_left_out") or ()
         try:
             targets = [*_link_targets(*_named_links(root, plan, step, item)), *written]
@@ -6493,7 +6502,7 @@ def _advance(
         started = time.monotonic()
         try:
             # The next step reads the corpus that this step's fan-out tells the registries about.
-            with _refusals_by_view(vault_root, plan), (
+            with _refusals_by_view(vault_root, plan, store, run_identity), (
                     nullcontext() if outer_hold else writer_lease.fanout_per_commit()):
                 result = _execute_next(
                     vault_root, run_identity, plan_identity, store=store, compensation=compensation

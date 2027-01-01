@@ -9358,33 +9358,41 @@ def _rewrite_error_attribute(error: BaseException, name: str, value: Any) -> Non
 
 
 def name_marker(names: Collection[str], kept: Collection[str] = ()) -> Callable[[Any], Any]:
-    """Puts the marker over each of `names` in every text and key of a value, and gives back the same object when it
-    holds none.
+    """Puts the marker over each of `names` in every text of a value, and gives back the same object when it holds none.
 
-    `names` are link targets that this caller reads as the marker. A text can repeat one with or without its brackets,
-    label, anchor or ending, quoted, or cut short. A name inside one of `kept`, the paths of a plan's own pages, stays:
-    the release boundary judges a path.
+    `names` are link targets that this caller reads as the marker. A whole link goes, its label too, as in a page. A
+    bare name goes where a text spells it alike, or cuts it short, and where a value is nothing but it or its label.
+    Keys stay, and so does a name inside one of `kept`, the paths of a plan's own pages: the release boundary judges
+    a path.
     """
     forms: set[str] = set()
+    labels: set[str] = set()
     for name in names:
-        target = name.strip().removeprefix("[[").removesuffix("]]").split("|", 1)[0]
-        for form in (target, target.split("#", 1)[0]):
-            form = form.strip().removesuffix(obsidian_links.MARKDOWN_SUFFIX)
+        inner = name.strip().removeprefix("!").removeprefix("[[").removesuffix("]]")
+        target, _, label = inner.partition("|")
+        labels.add(label.strip().casefold())
+        for form in (inner, target, target.split("#", 1)[0]):
+            form = form.rstrip("\\ ").strip().removesuffix(obsidian_links.MARKDOWN_SUFFIX)
             forms |= {form, repr(form)[1:-1], json.dumps(form)[1:-1]} if form else set()
     if not forms:
         return lambda value: value
+    alone = (labels | {form.casefold() for form in forms}) - {""}
     longest_first = sorted(forms, key=lambda form: (-len(form), form))
+    # A link that a text cuts before its end goes up to the end of the line.
+    link = rf"(?i:!?\[\[\s*(?:{'|'.join(map(re.escape, longest_first))})(?:\.md)?\s*(?:[|#\\][^\n]*?)?(?:\]\]|$))"
+    own = "|".join(re.escape(path.removesuffix(obsidian_links.MARKDOWN_SUFFIX)) for path in kept if path) or r"(?!)"
     whole = [rf"(?<!\w){re.escape(form)}(?:\.md)?(?!\w)" for form in longest_first]
     cut = [rf"(?<!\w){re.escape(form[:_CUT_NAME_CHARS])}[^\n]*?(?:…|\.\.\.)"
            for form in longest_first if len(form) > _CUT_NAME_CHARS]
-    own = "|".join(re.escape(path.removesuffix(obsidian_links.MARKDOWN_SUFFIX)) for path in kept if path) or r"(?!)"
-    pattern = re.compile("|".join((f"(?P<own>{own})", *whole, *cut)), re.IGNORECASE)
+    pattern = re.compile("|".join((link, f"(?P<own>{own})", *whole, *cut)), re.MULTILINE)
 
     def marked(value: Any) -> Any:
         if isinstance(value, str):
+            if value.strip().casefold() in alone:
+                return UNAVAILABLE_REFERENCE
             return pattern.sub(lambda found: found["own"] or UNAVAILABLE_REFERENCE, value)
         if isinstance(value, Mapping):
-            shown = {marked(key): marked(item) for key, item in value.items()}
+            shown = {key: marked(item) for key, item in value.items()}
         elif type(value) in (list, tuple, set, frozenset):
             shown = type(value)(map(marked, value))
         elif is_dataclass(value) and not isinstance(value, (type, BaseException)):
