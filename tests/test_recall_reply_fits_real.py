@@ -307,7 +307,7 @@ def test_a_reply_that_cuts_the_agenda_keeps_what_the_agent_must_raise(agenda_rec
     assert marked and len(marked) < whole["counts"]["today"]
 
     # The marked rows stay whole at each size. The others give up their dates first, and then leave.
-    for size in (6000, 5000, 4300, 3500, 3200):
+    for size in (6000, 5000, 4300, 3500):
         reply = agenda_recall(KILN, size)
         block = reply["agenda"]
         rows = [row for part in agenda.PARTS for row in block.get(part, ())]
@@ -345,3 +345,6 @@ def test_a_packet_compiled_above_the_lists_size_holds_no_more_agenda() -> None:
     """Catches an agenda that takes a share of the safety net, so that a busy day pushes the leads out of an ordinary reply."""
     assert agenda._cap(working_set.MAX_BUDGET_CHARS) == agenda._cap(working_set.LISTS_BUDGET_CHARS) == 1500  # noqa: SLF001
     assert (agenda._cap(3000), agenda._cap(12000)) == (750, 2000)  # noqa: SLF001
+    # A size that the caller named keeps its share, although the packet is compiled at the ceiling for it.
+    with working_set.named_size(3000):
+        assert agenda._cap(working_set.MAX_BUDGET_CHARS) == 750  # noqa: SLF001

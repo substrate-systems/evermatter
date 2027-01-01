@@ -18,8 +18,7 @@ A cut that finds no answer within the size first drops the notices on earlier sa
 - A connector call that names no size now compiles its packet at 20,000, so more is selected and the compile can take longer. The comparison of old and new measures it.
 - The command and API doors have the same default and ceiling.
 - The prompt hook names its own size and is unchanged.
-- The agenda is a general list. A compile at the ceiling takes its share of 6,000 characters, in both engines, and a named size below the ceiling takes its share of at most 8,000. Without this a busy day would take more than three times the share of an ordinary recall.
-- A caller that names a small size now gets the agenda share of the list bound, not of its own size, so its reply can hold more dated rows and fewer later leads.
+- The agenda is a general list, so a compile at the ceiling does not size it. It takes its share of the size that the caller named, or of 6,000 where none was named, and of at most 8,000, as it does today. Both engines read that size.
 - The bound on the positions block stays at 3,000. One page can hold dozens of positions, and a larger block gives all of them to a turn that needs one.
 
 ## Rejected

@@ -1147,11 +1147,11 @@ def prepare(vault_root: Path, requested_chars: int) -> dict[str, Any] | None:
 
 
 def _cap(requested_chars: int) -> int:
-    """The block's share of the packet. It is a general list, so a packet compiled at the ceiling, which no caller's size
-    asked for, takes its share of the size that general lists give way at."""
+    """The block's share of the packet. It is a general list, so a packet compiled at the ceiling takes its share of the
+    size that the general lists are made for, not of the ceiling."""
     from . import working_set
 
-    chars = requested_chars if requested_chars < working_set.MAX_BUDGET_CHARS else working_set.LISTS_BUDGET_CHARS
+    chars = requested_chars if requested_chars < working_set.MAX_BUDGET_CHARS else working_set.lists_size()
     return max(min(chars, SHARE_OF_AT_MOST) // RESERVE_SHARE, 0)
 
 

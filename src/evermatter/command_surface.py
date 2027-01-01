@@ -1207,12 +1207,15 @@ def bind_vault(
         # The fit keeps to the caller's own size. The engine compiles at the safety net whatever the caller asked, so that
         # a small size still answers with the most that was found.
         asked = dict(kwargs)
+        compiled: typing.ContextManager[None] = nullcontext()
         if fits:
             from . import working_set
 
             kwargs = {**kwargs, "max_chars": working_set.MAX_BUDGET_CHARS}
+            if asked.get("max_chars") is not None:
+                compiled = working_set.named_size(working_set.clamp_budget(asked["max_chars"]))
         with (context, principal_module.request_scope(principal), principal_module.invocation_scope(),
-              recall_delivery.held(recalls) as owed):
+              recall_delivery.held(recalls) as owed, compiled):
             if command is None:
                 return leaf(*injected, **kwargs)
             if view_refusal is not None:
