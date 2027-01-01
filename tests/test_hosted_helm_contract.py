@@ -607,6 +607,27 @@ def test_cellctl_mounts_the_spool_where_the_cell_writes_it() -> None:
     assert mounted == f"{cloud_export_steps.EXPORT_DIR}/{cloud_export_steps.SPOOL_NAME}"
 
 
+def test_the_edge_lets_the_send_page_through_beside_the_upload_route() -> None:
+    """The edge has one rule for each gateway path. Without one for the page, every link that a cell gives ends at
+    the edge with 404. The page's rule goes the way of `/upload`, and stands wherever that rule stands."""
+    from evermatter import upload_page
+
+    template = (PLATFORM / "templates/cloud-ingress.yaml").read_text(encoding="utf-8")
+    [block] = [part for part in re.split(r"^\{\{- if include \"exomem\.uploadCells\" \. \}\}$", template, flags=re.M)
+               if "&& Path(`/upload`) && Method(`POST`)" in part]
+    rules = {
+        rule.split("\n", 1)[0].split(" && ", 1)[1]: [line for line in rule.split("\n")[1:10] if line.startswith("      ")]
+        for rule in block.split("    - kind: Rule\n      match: ")[1:]
+    }
+    upload = rules["Path(`/upload`) && Method(`POST`)"]
+    page = rules[f"(Path(`{upload_page.PAGE_PATH}`) || Path(`{upload_page.STATUS_PATH}`)) && Method(`GET`)"]
+    assert page == upload
+    assert "serversTransport: exomem-cloud-gateway" in "\n".join(page)
+    # No condition of its own: what opens the upload route opens the page.
+    before = block[:block.index(f"Path(`{upload_page.PAGE_PATH}`)")]
+    assert "{{- if" not in before and "{{- end" not in before
+
+
 def test_chart_schema_names_exactly_the_engines_the_runtime_knows() -> None:
     """The schema's engine list is a copy of `media_engines.ENGINES`. A name the runtime does
     not know, in a fleet default, renders into every cell's environment and restarts them all."""

@@ -255,6 +255,17 @@ spec:
         - name: exomem-cloud-gateway
           port: 8080
           serversTransport: exomem-cloud-gateway
+    # The page that lets a person send one file by a link, and its status read. The page is the same bytes for every
+    # link: the token stays in the URL fragment. The gateway checks the token of a read before it contacts the cell. A
+    # gateway without the page answers 404, so these paths are live before a gateway gives its first link.
+    - kind: Rule
+      match: {{ include "exomem.cloudHostMatch" . }} && (Path(`/upload/send`) || Path(`/upload/send/status`)) && Method(`GET`)
+      middlewares:
+        - name: exomem-cloud-trusted-ingress
+      services:
+        - name: exomem-cloud-gateway
+          port: 8080
+          serversTransport: exomem-cloud-gateway
 {{- if and .Values.cloudGateway.uploadSessions .Values.cloudGateway.uploadSessions.cellIds }}
     # Resumable sessions ride the same unbuffered path: the gateway checks each request's
     # upload-session proof before a body byte reaches the cell, so the route adds no buffering
