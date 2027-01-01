@@ -664,7 +664,7 @@ def test_members_refuse_a_fetched_attachment_before_fetching_it(vault: Path, lea
     refused = _preserve(lease, vault, [attachment], "fetched-as-members", archive="members")
 
     assert refused["files"][0]["code"] == "INVALID_FILE", refused
-    assert "hold=true" in refused["files"][0]["reason"]
+    assert "hold=True" in refused["files"][0]["reason"]
 
 
 def test_members_refuse_a_transcription_instead_of_dropping_it(vault: Path, lease) -> None:

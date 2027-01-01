@@ -3685,7 +3685,7 @@ def test_a_records_query_returns_during_a_wal_checkpoint(service, monkeypatch):
         return checkpoint(passive=passive)
 
     monkeypatch.setattr(handle, "checkpoint_frames", hold_checkpoint)
-    monkeypatch.setattr(server, "_checkpointed_changes", -1)
+    monkeypatch.setattr(server, "_checkpointed", None)
     monkeypatch.setattr(runtime, "CHECKPOINT_WAL_PAGES", 0)
     with ThreadPoolExecutor(max_workers=1) as worker:
         wake = worker.submit(server.call, lambda: None, wake_maintenance=False)
@@ -3696,6 +3696,30 @@ def test_a_records_query_returns_during_a_wal_checkpoint(service, monkeypatch):
         finally:
             release.set()
             wake.result(timeout=5)
+
+
+def test_the_store_thread_copies_the_wal_frames_of_another_process(service, monkeypatch):
+    """The save core never checkpoints. Keyed on this writer's own changes alone, the copy would never run for the
+    core's commits, and the WAL would grow until this service itself saves."""
+    server = runtime._server(service.root)
+    path = connection.store_path(service.root)
+    copies = []
+    checkpoint = server.runtime._handle.checkpoint_frames
+    monkeypatch.setattr(server.runtime._handle, "checkpoint_frames",
+                        lambda **options: copies.append(options) or checkpoint(**options))
+    monkeypatch.setattr(runtime, "CHECKPOINT_WAL_PAGES", 0)
+
+    def turns():
+        for _turn in range(3):
+            server.call(lambda: None)
+        return len(copies)
+
+    turns()
+    settled = turns()
+    assert turns() == settled, "nothing changed, so nothing is copied"
+    with closing(sqlite3.connect(path, timeout=5, isolation_level=None)) as other:
+        other.execute("INSERT INTO store_meta(key, value) VALUES ('invented.row', '1')")
+    assert turns() > settled
 
 
 def test_records_reader_capacity_keeps_withheld_and_missing_collections_indistinguishable(service):
@@ -7352,6 +7376,93 @@ def test_a_clean_service_stop_hands_the_writer_lease_back_with_the_unmoved_head(
     assert meta[schema.META_COMMIT_SEQ] == committed
     assert str(published["commit_seq"]) == committed and schema.META_PENDING_REPLICA_PUBLICATION not in meta
     assert handed_back.collection_store_head.commit_seq == int(committed)
+
+
+def test_a_beginning_service_stop_ends_the_running_copy_and_starts_no_other(service, monkeypatch):
+    """Defect: the copy heard only the end of the stop. While another worker held the stop open, the copy went on,
+    a new one could start, and the supervisor's kill left it half written in the vault."""
+    from evermatter import server_runtime
+
+    monkeypatch.setenv("EVERMATTER_DISABLE_WARMUP", "1")
+    monkeypatch.setattr(runtime, "PUBLISH_INTERVAL_SECONDS", 0.1)
+    monkeypatch.setattr(runtime, "WATCH_SECONDS", 0.1)
+    root, copies = service.root, HeldCopies(monkeypatch)
+    collections = replica.replica_path(root).parent
+    activation = server_runtime.LocalRuntimeActivation(root, fallback_seconds=60.0)
+    stop_workers, seen = activation._stop_background_workers, []
+
+    def a_worker_holds_the_stop_open():
+        if not seen:
+            _until(lambda: copies.stopped == 1 and copies.held() == 0, seconds=5)
+            _until(lambda: not list(collections.glob(f"{replica.WORKSPACE_PREFIX}*/*")), seconds=5)
+            assert append(root, CID, "Saved while the service stops")["outcome"] == "committed"
+            time.sleep(1.0)
+            seen.append((copies.started, copies.held()))
+            copies.release()
+        return stop_workers()
+
+    monkeypatch.setattr(activation, "_stop_background_workers", a_worker_holds_the_stop_open)
+
+    async def serve_then_stop():
+        async with activation.lifespan()(SimpleNamespace()):
+            assert append(root, CID, "Saved before the stop")["outcome"] == "committed"
+            await asyncio.to_thread(_until, lambda: copies.held() == 1)
+
+    asyncio.run(serve_then_stop())
+
+    assert seen == [(1, 0)]
+    meta = store_meta(root)
+    published = json.loads(meta[schema.META_PUBLISHED_REPLICA_HEAD])
+    assert str(published["commit_seq"]) == meta[schema.META_COMMIT_SEQ], "the orderly end still publishes the last save"
+    assert not list(collections.glob(f"{replica.WORKSPACE_PREFIX}*"))
+
+
+@pytest.mark.parametrize("attempt", ["goes on", "ends inside the swap"])
+def test_a_stop_that_begins_inside_a_swap_lets_it_put_the_replica_at_its_name(service, monkeypatch, attempt):
+    """Prevents: a stop between the two renames that leaves the vault without its replica until the next start."""
+    from evermatter import server_runtime
+
+    monkeypatch.setenv("EVERMATTER_DISABLE_WARMUP", "1")
+    monkeypatch.setattr(runtime, "PUBLISH_INTERVAL_SECONDS", 0.1)
+    monkeypatch.setattr(runtime, "WATCH_SECONDS", 0.1)
+    root, target = service.root, replica.replica_path(service.root)
+    _until(lambda: published(root) and target.exists())
+    between, stopping = threading.Event(), threading.Event()
+    rename = replica._Publisher.rename
+
+    def held_after_the_first_rename(self, file, leaf, **options):
+        renamed = rename(self, file, leaf, **options)
+        if options.get("capture") and not between.is_set():
+            between.set()
+            stopping.wait(20)
+            if attempt != "goes on":
+                raise replica._Retry("another owner holds the identity gate")
+        return renamed
+
+    monkeypatch.setattr(replica._Publisher, "rename", held_after_the_first_rename)
+    activation = server_runtime.LocalRuntimeActivation(root, fallback_seconds=60.0)
+    stop_workers, seen = activation._stop_background_workers, []
+
+    def a_worker_holds_the_stop_open():
+        if not seen:
+            assert not target.exists()
+            stopping.set()
+            _until(target.exists, seconds=10)
+            seen.append(True)
+        return stop_workers()
+
+    monkeypatch.setattr(activation, "_stop_background_workers", a_worker_holds_the_stop_open)
+
+    async def serve_then_stop():
+        async with activation.lifespan()(SimpleNamespace()):
+            assert append(root, CID, "Saved before the stop")["outcome"] == "committed"
+            assert await asyncio.to_thread(between.wait, 20)
+
+    asyncio.run(serve_then_stop())
+
+    assert seen == [True]
+    assert published(root)
+    assert not list(target.parent.glob(f"{replica.WORKSPACE_PREFIX}*"))
 
 
 @pytest.mark.parametrize("alias_kind", [

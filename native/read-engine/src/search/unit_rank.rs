@@ -10,13 +10,14 @@ use rusqlite::types::Value as Sql;
 use rusqlite::{params_from_iter, OptionalExtension};
 
 use crate::json::J;
+use crate::links::quoted;
 use crate::protocol::Reason;
 use crate::resident::matrix::{self, Matrix, Name, Text};
 
 use super::filters::Filters;
 use super::rank::{self, Config};
 use super::ties::NEAR;
-use super::unit_hit::{aliased, carried, further, moved, quoted, Alias, Units};
+use super::unit_hit::{aliased, carried, further, moved, Alias, Units};
 use super::units;
 
 /// Different scores by words this close can stand in either order: Python may round a sum of logarithms otherwise.
