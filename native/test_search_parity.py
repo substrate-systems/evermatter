@@ -1121,6 +1121,8 @@ def test_a_search_for_someone_names_the_entities_that_python_names(vault_root, e
             # A dataset is a hit too: it moves the places that the answer gives as its evidence.
             card = await filed(vault_root, "contacts.json", [{"name": "Marta Vane", "post": "harbor"}])
             await settled(vault_root, [*PEOPLE, card])
+            # Until the service has its corpus, Python says that it cannot count what cites a page. The engine counts at once.
+            await asyncio.to_thread(semantic_contract.build_corpus_context, vault_root)
 
             async def named() -> None:
                 for _ in range(600):  # a running service reads the hub pages beside the first search
