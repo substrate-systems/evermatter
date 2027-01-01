@@ -269,7 +269,7 @@ _REWRITES: dict[str, tuple[tuple[str, str], ...]] = {
          "this skill still govern\nhow to write."),
         (r"A skill is followed without an approval step, so write, change, move or delete one only when",
          "Write, change, move or delete an owner skill only when"),
-        (r"With no file handle, call\n`upload_files\(lane=\"evidence\", scope=\.\.\., category=\.\.\.\)` and give the user its "
+        (r"With no file handle, call\n`save_evidence\(scope=\.\.\., category=\.\.\., upload=\{\}\)` and give the user its "
          r"`page` link\.",
          "With no file handle, this\nplugin cannot send the file: [upload block](references/upload-block.md) says how it is "
          "kept."),
