@@ -13177,7 +13177,8 @@ def op_transfer_artifact(
             # Checked before any cancellation, so a rejected batch changes nothing and fetches nothing.
             raise ValueError(
                 f"INVALID_MODE: uploads[{malformed[0]}] is not a held-upload handle; submit the "
-                f"{held_uploads.HELD_SCHEME} reference that the held upload returned, not a URL or file id"
+                f"{held_uploads.HELD_SCHEME} reference that the held upload returned or the upload's status name, "
+                "not a URL or file id"
             )
         outcomes = []
         ended = 0
