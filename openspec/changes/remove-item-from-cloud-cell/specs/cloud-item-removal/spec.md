@@ -33,6 +33,16 @@ The account holder SHALL name the item, the recipients and the answers in a note
 - **WHEN** a place has other content than in the earlier plan
 - **THEN** it has a new line id, and no earlier answer counts for it
 
+#### Scenario: An answer is written into the note that has a line
+
+- **WHEN** a line of the plan stands on the request note or on the log, and the owner writes an answer for it into the note
+- **THEN** the line keeps its id, and the answer counts in the next plan
+
+#### Scenario: The request stands on the item itself
+
+- **WHEN** the request note is the item, or a page that goes with it
+- **THEN** the plan refuses and asks for a note of its own
+
 #### Scenario: Two pages have the item's reference
 
 - **WHEN** a page outside the item's set, live or in Trash, has the reference of the item or of a page that goes with it
@@ -40,7 +50,7 @@ The account holder SHALL name the item, the recipients and the answers in a note
 
 #### Scenario: The item has a copy in Trash
 
-- **WHEN** a page in Trash has the item's reference and its lineage shows that it is a copy of the item
+- **WHEN** a page in Trash has the item's reference, and its record names a path that the item has or had
 - **THEN** it belongs to the set, and the plan does not refuse for it
 
 #### Scenario: The request stands on a page with other content
@@ -376,7 +386,7 @@ The run SHALL name each copy that it makes, delete it at a named step and verify
 #### Scenario: A plan is given up
 
 - **WHEN** the owner decides against the removal after a plan
-- **THEN** the request, both parts of the plan and every scratch copy are deleted, and the same happens 30 days after a plan was sent that nobody answered
+- **THEN** the Secret of the request, both parts of the plan and every scratch copy are deleted, the owner's note stays, and the same happens 30 days after a plan was sent that nobody answered
 
 #### Scenario: A run stops in the middle
 
