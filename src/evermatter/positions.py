@@ -117,7 +117,7 @@ def compile_block(
     its own state and reason.
     """
     block, served, counted = _compile(
-        root, caller, reach=reach, query=f"{turn}\n{focus}", snapshot=snapshot, today=today or date.today(),
+        root, caller, reach=reach, query=f"{turn}\n{focus}", snapshot=snapshot, today=today or working_set_currency.owner_day(root),
         discovery_gap=discovery_gap,
     )
     _pin(root, caller, block, served, counted)
@@ -191,7 +191,7 @@ def _compile(
     try:
         admitted, basis = session_units.admit(
             root, caller, set(page_dates), accepts,
-            units=lambda unit: registry.unit_has(unit, TRAIT),
+            units=lambda unit: registry.unit_has(unit, TRAIT), today=today,
         )
     except working_set_currency.CurrencyUnavailable:
         # A page resolution changed while the units were read; the turn may retry, so say so rather than empty.

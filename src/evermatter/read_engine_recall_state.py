@@ -411,6 +411,13 @@ def _token(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _on(day: str, part: Any) -> Any:
+    """A part's rules, with the day on which its units start and end. A builder may keep its value, so this is a copy."""
+    if not isinstance(part, dict) or "session" not in part:
+        return part
+    return {**part, "session": {**part["session"], "today": day}}
+
+
 def recall_frame_state(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
     """The frame's ``state.recall`` for a recall with these arguments, built within the surface that serves it.
 
@@ -428,6 +435,7 @@ def recall_frame_state(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
         read_engine_settings,
         row_name_index,
         row_name_recall,
+        working_set_currency,
         working_set_index,
     )
     from .governance import egress
@@ -440,6 +448,7 @@ def recall_frame_state(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
     with read.request_snapshot(root), prominence.request_scope(root), basis(root) as schema:
         conversation = _conversation(args)
         names = row_name_recall.applies(root) and bool(args.get("turn") or conversation["focus"])
+        day = working_set_currency.owner_day(root).isoformat()
         files = {"activation": working_set_index.SIDECAR_NAME, "catalogue": context_catalogue.SIDECAR_NAME}
         if names:
             files["names"] = row_name_index.SIDECAR_NAME
@@ -469,7 +478,7 @@ def recall_frame_state(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
             "conversation": conversation,
             "token": _token(root, args),
             "host": _host(),
-            "parts": {name: rules(root, args) for name, rules in parts.items()},
+            "parts": {name: _on(day, rules(root, args)) for name, rules in parts.items()},
             # A second encoder makes vectors that the engine has no copy of.
             "shares_encoder": embeddings.activation_encoder_is_shared(),
         }

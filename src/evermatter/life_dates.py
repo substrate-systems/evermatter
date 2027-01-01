@@ -115,15 +115,6 @@ def parse_field(value: object, field: str, bound: str) -> LifeDate:
         raise LifeDateError(field, f"{field} has an invalid date.", forms(bound)) from exc
 
 
-def owner_day(root: Path) -> date:
-    from . import agenda, temporal
-    from .governance import principal
-
-    # Read only the owner's clock preference. Page checks keep the caller's principal.
-    with principal.request_scope(principal.owner_principal()):
-        return agenda.local_day(root, temporal.now()).today
-
-
 def check_forms(front: Mapping[str, Any], fields: Mapping[str, str]) -> None:
     """Refuse a value that the YAML writer would refuse first. A list is left to `check_page`, which knows the type."""
     for bound, field in fields.items():

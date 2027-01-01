@@ -17,7 +17,8 @@ from .read_engine_recall_steady import kept
 
 @kept
 def _session(root: Path) -> dict[str, Any]:
-    """What `session_units.admit` asks of a page and of each of its units."""
+    """What `session_units.admit` asks of a page and of each of its units. The day on which it reads their dates is
+    the frame's to add (``read_engine_recall_state.recall_frame_state``): a kept value outlives a day."""
     from . import (
         access,
         epistemic_graph,
