@@ -44,7 +44,8 @@
 - [x] 6.1 A note can name one of eight groups; the check refuses any other, and the notes file carries the group as schema 3.
   - Evidence: `GROUPS` in `src/evermatter/release_notes_format.py` is the one list that the check, the build and the cell read; `tests/test_user_notes.py` covers an unknown, an empty and a missing group, and the file's keys for schema 3; `tests/test_whats_new.py` covers the round trip and refuses an unknown group and a note without the key.
 - [x] 6.2 The notes written before groups have theirs.
-  - Evidence: `scripts/released_note_groups.json` names a group for every note of the 20 newest releases and for the unreleased ones; `tests/test_user_notes.py` checks that each value is a group and that a note's own group wins.
-- [ ] 6.3 The website accepts schema 3 before the first release that writes it.
-- [ ] 6.4 The check requires a group, once the pull requests that were open when groups arrived have merged.
+  - Evidence: `scripts/released_note_groups.json` names a group for every note of the 20 newest releases and for the unreleased ones that main held when this change merged; `tests/test_user_notes.py` checks that each value is a group and that a note's own group wins.
+- [ ] 6.3 The website that accepts schema 3 is live before this change merges to main. A run on main writes the missing file of an older release with main's code, so schema 3 can be published without a new release.
+- [ ] 6.4 The check requires a group, once the pull requests that were open when groups arrived have merged or closed. First give the notes that merged without one their group in `scripts/released_note_groups.json`. The requirement "A note can name its group" then no longer accepts a note without one, and `user-notes/README.md` says so.
 - [ ] 6.5 On a real Cloud cell after a rollout that carries groups, Home's What's new shows the newest changes and one row for each group.
+- [ ] 6.6 Remove `scripts/released_note_groups.json`, its reading in `scripts/user_notes.py` and the requirement's sentence and scenario about notes from before groups, once 20 newer releases have notes.
