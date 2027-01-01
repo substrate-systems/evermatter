@@ -2,6 +2,7 @@
 //! both sides, and a turn without the paths and addresses it cites.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 
 use regex::{Captures, Regex};
 use unicode_properties::{GeneralCategoryGroup as Group, UnicodeGeneralCategory};
@@ -96,6 +97,35 @@ pub fn tokens_again(normal: &str) -> Vec<String> {
 
 pub fn tokens_of(text: &str) -> Result<Vec<String>, Reason> {
     Ok(tokens(&normalize(text)?))
+}
+
+/// Those of `working_set_runtime.content_stems` of a saved text that `wanted` knows, which are stems of a readable turn.
+/// A word of the text that the engine cannot read stops the recall only where it could hold one of them.
+pub fn stems_among(
+    text: &str,
+    stopword: impl Fn(&str) -> bool,
+    wanted: impl Fn(&str) -> bool,
+) -> Result<HashSet<String>, Reason> {
+    let stems = |normal: &str| {
+        let words: Vec<String> = tokens(normal).into_iter().filter(|word| !stopword(word)).collect();
+        let units = words::readable_units(&words.join(" "));
+        units.into_iter().flat_map(|unit| unit.stems).filter(|stem| wanted(stem)).collect::<HashSet<String>>()
+    };
+    let mut found = HashSet::new();
+    // No word goes over a space, so each stretch stands for itself.
+    for stretch in text.split(space).filter(|stretch| !stretch.is_empty()) {
+        let normal = name(stretch);
+        let (raw, plain) = (words::cleared(stretch), words::cleared(&normal));
+        if raw.is_none() && plain.is_none() {
+            found.extend(stems(&normal));
+            continue;
+        }
+        let readings = [raw.map(|raw| name(&raw)), plain, Some(normal)];
+        if readings.iter().flatten().any(|text| !stems(text).is_empty()) {
+            return Err(Reason::NotPorted);
+        }
+    }
+    Ok(found)
 }
 
 /// `fold_plural`: a regular plural in its singular's spelling.
@@ -359,6 +389,34 @@ mod tests {
         // A particle ends a name, a Latin word or a digit is glued to one, and two scripts meet.
         for holding in ["\u{6e2f}\u{306e}\u{6f6e}", "tide\u{6f6e}", "\u{6f6e}2", "\u{6f6e}\u{e01}"] {
             assert!(!whole(holding), "{holding}");
+        }
+    }
+
+    /// One word in a script or a sign that the engine cannot read must not keep a recall from it, and must not be
+    /// passed over where it can hold a word of the turn.
+    #[test]
+    fn an_unreadable_word_stops_a_line_only_where_it_may_say_what_the_turn_says() {
+        let among = |text: &str| {
+            let found = stems_among(text, |word| word == "the", |stem| ["kiln", "clay", "the"].contains(&stem));
+            found.map(|found| {
+                let mut found: Vec<String> = found.into_iter().collect();
+                found.sort_unstable();
+                found.join(" ")
+            })
+        };
+        for (text, found) in [
+            ("The kilns hold clay", "clay kiln"),
+            ("The kiln \u{3b2}\u{3b9}\u{3b2}\u{3bb}\u{3af}\u{3bf}, \u{433}\u{43b}\u{438}\u{43d}\u{430}", "kiln"),
+            ("clay-\u{3a9} and kiln\u{3a9}", "clay"),
+            ("\u{1e900}\u{1e923} clay", "clay"),
+            ("\u{130}ris kiln", "kiln"),
+            ("\u{390}\u{1e9e} kiln", "kiln"),
+        ] {
+            assert_eq!(among(text).as_deref(), Ok(found), "{text}");
+        }
+        // A letter of a late script beside the word, and the word in mathematical letters.
+        for text in ["kiln\u{1e900}", "\u{1d424}\u{1d422}\u{1d425}\u{1d427}"] {
+            assert_eq!(among(text), Err(Reason::NotPorted), "{text}");
         }
     }
 }

@@ -15,10 +15,10 @@ use serde_json::Value;
 use crate::json::J;
 use crate::protocol::Reason;
 use crate::recall::asked::Asked;
-use crate::recall::handed::{Listed, Reached};
+use crate::recall::handed::{Listed, Message, Reached};
 use crate::recall::map::{length, Reserve};
 use crate::recall::parts::{self, Draft, Part};
-use crate::recall::reach::{names, placed, select, Budget, Reach};
+use crate::recall::reach::{distinct, names, placed, select, Budget, Reach};
 use crate::recall::text::bare;
 use crate::recall::{pyjson, tokens, Corpora, Recall};
 use crate::records::header_value;
@@ -117,6 +117,8 @@ struct Worded {
     said: Vec<String>,
     words: Vec<String>,
     methods: Vec<String>,
+    /// What the block of fitting lines needs to know of these words.
+    message: Message,
 }
 
 /// What the readings found.
@@ -130,6 +132,8 @@ struct Found {
     /// The stems of the turn that the reading of its words kept.
     said: HashSet<String>,
     truncated: bool,
+    /// What the readings learnt of the turn.
+    message: Message,
 }
 
 /// A page that leads, as the packet names it.
@@ -157,6 +161,7 @@ impl Part for NoTurn {
             return Err(Reason::BadFrame);
         }
         draft.hold(Reached { pages: Default::default(), gap: None });
+        draft.hold(Message::default());
         draft.put("task_context", block(Vec::new(), &[], None, None)?)
     }
 }
@@ -282,6 +287,8 @@ impl Part for Task {
         gaps.extend(cut.then_some(ROOM));
 
         let mut reached = Reached { pages: Default::default(), gap };
+        let near = queries.first().is_some_and(|query| query.near.is_some());
+        let mut message = Message { near, decided: rules.decided.clone(), ..found.message };
         for (lead, (_, links)) in leads.iter().zip(&served).filter(|(_, (served, _))| *served) {
             let listed = connected.get(&lead.path).map_or(&[][..], |connected| &connected.listed[..*links]);
             // A page of the slice comes back only to list its links.
@@ -292,6 +299,7 @@ impl Part for Task {
                 }
             }
             reached.pages.insert(lead.path.clone());
+            message.leads.push(lead.path.clone());
             for link in listed {
                 super::record(recall, draft, &link.path, &link.reference, link.title.clone())?;
                 reached.pages.insert(link.path.clone());
@@ -301,6 +309,7 @@ impl Part for Task {
             }
         }
         draft.hold(reached);
+        draft.hold(message);
         draft.used += chars;
         draft.prose += chars;
         draft.put("task_context", block(items, &gaps, Some(outcome), displaced)?)
@@ -441,11 +450,15 @@ impl Task {
                     let said = queries.iter().zip(&worded).find(|(query, _)| query.origin == TURN);
                     let said = said.map(|(_, one)| one.said.iter().cloned().collect()).unwrap_or_default();
                     let (leads, origins, truncated) = this;
-                    found = Some(Found { leads, origins, routed: routed.clone(), said, truncated });
+                    let message = Message::default();
+                    found = Some(Found { leads, origins, routed: routed.clone(), said, truncated, message });
                 }
             }
         }
-        found.ok_or(Reason::VectorLane)
+        let mut found = found.ok_or(Reason::VectorLane)?;
+        // The turn comes first, and only a turn gets here.
+        found.message = worded.into_iter().next().map(|one| one.message).unwrap_or_default();
+        Ok(found)
     }
 
     /// What `read` makes of the words that the engine keeps.
@@ -485,7 +498,14 @@ impl Task {
                 methods = held.units.best(&said, rules.most + 1)?.iter().map(|path| path.to_string()).collect();
             }
             let words = words.into_iter().map(|(path, _)| path.to_string()).collect();
-            Ok(Worded { routed: routed.clone(), said, words, methods })
+            let pages = held.pages.len();
+            let looked_up = units.iter().flat_map(distinct);
+            let frequencies: HashMap<String, usize> =
+                looked_up.map(|stem| (stem.clone(), held.pages.frequency(stem))).collect();
+            let common = frequencies.iter().filter(|(_, held)| budget.common(**held, pages));
+            let common = common.map(|(stem, _)| stem.clone()).collect();
+            let message = Message { units: units.clone(), pages, frequencies, common, ..Message::default() };
+            Ok(Worded { routed: routed.clone(), said, words, methods, message })
         })
     }
 

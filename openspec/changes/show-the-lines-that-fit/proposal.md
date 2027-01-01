@@ -29,9 +29,9 @@ The index already holds a meaning vector for every typed line. Recall does not u
   chance level and the order of the served leads);
   `context_views.py` and `commands.py` (compile it); `governance/egress.py` (its guard and its place in the full reply); `recall_summary.py` and `recall_fit.py` (the compact reply and the cut);
   `served_context.py`; the activation conventions (one budget); the retrieve hook.
-- `native/read-engine`: no change yet. The Rust engine does not know the block, and nothing makes it leave such a recall to
-  Python: where its recall path is switched on, the reply lacks the block. So that path stays off until the engine has the
-  same block, which comes before the release (task 3.1).
+- `native/read-engine`: the same block, compared with Python answer by answer (task 3.1). Where the engine cannot know what
+  the block depends on, such as a decision on a procedure or two lines that score too much alike to be ordered, it leaves
+  the whole recall to Python and names the reason.
 - No new index, no change to stored data, no model call beyond the message vector that recall already has.
 - Archive order: after `keep-owed-lines-longer-than-later-leads`, `make-room-in-cut-recalls` and
   `keep-what-a-turn-needs-in-recall`. The order of a cut here joins the texts of the first two, as the code has it.

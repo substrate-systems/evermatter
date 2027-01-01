@@ -100,7 +100,7 @@ def test_the_day_of_a_frame_is_never_kept(store_vault: Path, monkeypatch: pytest
         return {name: part["session"]["today"] for name, part in parts.items() if "session" in (part or {})}
 
     first = days()
-    assert first.keys() == {"stance", "standing_rules", "positions", "domain_profiles"}
+    assert first.keys() == {"stance", "standing_rules", "positions", "domain_profiles", "fitting_lines"}
     assert set(first.values()) == {"2026-11-20"}
     today = date(2026, 11, 21)
     assert set(days().values()) == {"2026-11-21"}

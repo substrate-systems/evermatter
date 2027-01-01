@@ -211,6 +211,19 @@ pub fn units(text: &str, query: bool) -> Result<Vec<Unit>, Unported> {
     })
 }
 
+/// `token_units` of a text with words of a script whose stemmer is not ported: each of these is its own stem. Right only
+/// for a caller who looks for stems of readable text, which hold no letter of those scripts.
+pub fn readable_units(text: &str) -> Vec<Unit> {
+    let normal = |stretch: &str| Ok::<_, std::convert::Infallible>(folded(&separated(stretch)));
+    scan(text, true, normal).unwrap_or_else(|never| match never {})
+}
+
+/// `text` with a space for each character that the worker may read in another way; None where there is none.
+pub fn cleared(text: &str) -> Option<String> {
+    (!text.is_ascii() && text.chars().any(uncertain))
+        .then(|| text.chars().map(|c| if uncertain(c) { ' ' } else { c }).collect())
+}
+
 pub fn question_units(text: &str, query: bool) -> Result<Vec<Unit>, Reason> {
     question_text::check(text)?;
     let units = scan(text, query, |stretch| {

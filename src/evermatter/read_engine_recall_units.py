@@ -137,6 +137,32 @@ def _positions(root: Path, _args: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _fitting_lines(root: Path, _args: Mapping[str, Any]) -> dict[str, Any]:
+    from . import (
+        fitting_lines,
+        positions,
+        procedure_approval,
+        semantic_labels,
+        semantic_language_registry,
+        standing_rules,
+        working_set,
+    )
+
+    language = semantic_language_registry.load_admitted(root) or semantic_language_registry.core_registry()
+    return {
+        "about": fitting_lines.ABOUT,
+        "room": fitting_lines._limit(root),  # noqa: SLF001
+        "standing": _marked(root, standing_rules.TRAIT),
+        "position": _marked(root, positions.TRAIT),
+        "methods": list(working_set.method_unit_categories(root)),
+        "unapproved": procedure_approval.UNAPPROVED,
+        "verdicts": dict(language._labels(semantic_labels.VERDICTS)[1]),  # noqa: SLF001
+        "checked": fitting_lines.CHECKED,
+        "unchecked": fitting_lines.UNCHECKED,
+        "session": _session(root),
+    }
+
+
 def _subjects(root: Path, taxonomy: Any, args: Mapping[str, Any]) -> list[dict[str, Any]]:
     """The projects that the request works on, each with its domains (``vocabulary_topics.working_subjects``)."""
     from . import project_binding, repository_identity, vocabulary_resolution, vocabulary_topics
@@ -315,6 +341,7 @@ def _packet(root: Path) -> dict[str, Any]:
 #: The rules of each part, by the part's name in the engine: the frame's ``state.recall.parts``.
 PARTS: dict[str, Callable[[Path, Mapping[str, Any]], Any]] = {
     "stance": _stance, "standing_rules": _standing_rules, "positions": _positions,
+    "fitting_lines": _fitting_lines,
     "domain_profiles": _domain_profiles, "domain_registers": lambda root, _args: _registers(root),
     "next_action": lambda _root, _args: _next_action(),
     "next_action_settled": lambda _root, _args: _next_action_settled(), "initiator": _initiator,

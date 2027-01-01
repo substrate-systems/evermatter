@@ -152,6 +152,25 @@ impl<'a> Meaning<'a> {
         row.first().map(|row| row.score).ok_or(Reason::StoreError)
     }
 
+    /// The text of each unit of a page that has a vector, with its score (`EmbeddingIndex.stored_unit_vectors`).
+    pub fn units(&self, path: &str, control: &Control) -> Result<Vec<(String, f32)>, Reason> {
+        let fail = |_| control.stop_reason().unwrap_or(Reason::StoreError);
+        let vector = self.vector()?;
+        let mut statement = self
+            .sidecar
+            .prepare_cached("SELECT content, vector FROM semantic_unit_vectors WHERE parent_path = ?")
+            .map_err(fail)?;
+        let mut rows = statement.query([path]).map_err(fail)?;
+        let mut scores = Vec::new();
+        while let Some(row) = rows.next().map_err(fail)? {
+            let score = row.get_ref(1).map_err(fail)?.as_blob().ok().and_then(|blob| product(blob, vector));
+            // Python leaves out a vector of another width and a product that is no number.
+            if let Some(score) = score.filter(|score| score.is_finite()) {
+                scores.push((row.get(0).map_err(fail)?, score));
+            }
+        }
+        Ok(scores)
+    }
 }
 
 /// What the leads are read from. All of it is one state of the vault.

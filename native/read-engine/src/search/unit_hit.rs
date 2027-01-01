@@ -69,7 +69,7 @@ pub fn address(
 
 fn named(page: &Page, unit: &Unit, parent: &str, image: &Image) -> Result<Address, Reason> {
     let Image { hash, revision, .. } = image;
-    if unit.anchor.is_some() && doubled(page, unit) {
+    if doubled(page, unit) {
         return Err(Reason::PageUnported);
     }
     let anchor = match &unit.anchor {
@@ -83,9 +83,22 @@ fn named(page: &Page, unit: &Unit, parent: &str, image: &Image) -> Result<Addres
     Ok(Address { reference, anchor })
 }
 
+/// `SemanticLanguageRegistry.resolve_label` of the unit's own verdict. One that no registry has is none.
+pub fn verdict<'v>(verdicts: &'v HashMap<String, String>, unit: &Unit) -> Result<Option<&'v String>, Reason> {
+    let written = match unit.rows.get("verdict") {
+        None => return Ok(None),
+        Some(Value::String(written)) => written.trim_matches(space),
+        Some(_) => return Err(Reason::PageUnported),
+    };
+    if !words::portable(written) {
+        return Err(Reason::PageUnported);
+    }
+    Ok(verdicts.get(&words::folded(written)))
+}
+
 /// Whether another unit of `page` has the name of `unit`. Then neither has an address (`semantic_units._bind_identities`).
-fn doubled(page: &Page, unit: &Unit) -> bool {
-    page.units.iter().filter(|other| other.anchor == unit.anchor).count() > 1
+pub fn doubled(page: &Page, unit: &Unit) -> bool {
+    unit.anchor.is_some() && page.units.iter().filter(|other| other.anchor == unit.anchor).count() > 1
 }
 
 /// Whether an address belongs to a unit that held it before (`unit_anchors.shadowed_refs`).
@@ -627,7 +640,7 @@ impl<'a> Units<'a> {
         unit: &Unit,
         row: &Row,
     ) -> Result<Option<Address>, Reason> {
-        if unit.anchor.is_some() && doubled(&parent.page, unit) {
+        if doubled(&parent.page, unit) {
             return Ok(None);
         }
         let own = &*self.own(path, &parent.page)?;
@@ -782,7 +795,7 @@ impl<'a> Units<'a> {
             ("parent_status", text(page.status.as_ref())),
             ("parent_updated", J::str(&page.updated)),
         ]);
-        if let Some(verdict) = self.verdict(unit.unit())? {
+        if let Some(verdict) = verdict(&self.vocabulary.verdicts, unit.unit())? {
             hit.push(("verdict", J::str(verdict)));
         }
         let hit = J::obj(hit);
@@ -794,19 +807,6 @@ impl<'a> Units<'a> {
             whole: false,
         };
         Ok((hit, record))
-    }
-
-    /// `SemanticLanguageRegistry.resolve_label` of the unit's own verdict. One that no registry has is none.
-    fn verdict(&self, unit: &Unit) -> Result<Option<&String>, Reason> {
-        let written = match unit.rows.get("verdict") {
-            None => return Ok(None),
-            Some(Value::String(written)) => written.trim_matches(space),
-            Some(_) => return Err(Reason::PageUnported),
-        };
-        if !words::portable(written) {
-            return Err(Reason::PageUnported);
-        }
-        Ok(self.vocabulary.verdicts.get(&words::folded(written)))
     }
 }
 

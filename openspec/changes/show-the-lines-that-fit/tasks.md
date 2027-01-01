@@ -12,5 +12,5 @@
 - [ ] 2.2 Independent blind review
 
 ## 3. Rust and release
-- [ ] 3.1 The read engine's copy, compared with Python answer by answer
+- [x] 3.1 The read engine's copy, compared with Python answer by answer
 - [ ] 3.2 User note, release, and a look at the released version with real data

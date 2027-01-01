@@ -29,6 +29,7 @@ const ORDER: &[&str] = &[
     "domain_profiles",
     "recurrence",
     "skills",
+    "fitting_lines",
     "domain_registers",
     "continuity",
     "episode_due",
@@ -72,6 +73,7 @@ const PLACES: &[&str] = &[
     "domain_profiles",
     "recurrence",
     "skills",
+    "fitting_lines",
     "domain_registers",
     "continuity",
     "episode_due",
@@ -254,7 +256,12 @@ impl Draft {
 
     /// What the parts put in the packet so far, in its order.
     pub fn values(&self) -> impl Iterator<Item = &J> {
-        self.packet.iter().map(|(.., value)| value)
+        self.entries().map(|(_, value)| value)
+    }
+
+    /// The same, each with its key.
+    pub fn entries(&self) -> impl Iterator<Item = (&'static str, &J)> {
+        self.packet.iter().map(|(_, key, value)| (*key, value))
     }
 
     /// Write every reference in the scheme that a reply uses (`context_refs.emitted_values`): a sidecar keeps the one that

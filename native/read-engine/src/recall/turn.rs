@@ -15,7 +15,7 @@ use crate::search::query::space;
 use crate::search::words;
 
 use super::anaphora::Grammar;
-use super::tokens::{normalize, singular, tokens, tokens_of, run, unpossessed, References};
+use super::tokens::{normalize, singular, stems_among, tokens, tokens_of, run, unpossessed, References};
 
 mod embedded;
 
@@ -141,6 +141,11 @@ impl Language {
     pub fn content_stems(&self, text: &str) -> Result<HashSet<String>, Reason> {
         let said = words::units(&self.content(text)?, true).map_err(|_| Reason::NotPorted)?;
         Ok(said.into_iter().flat_map(|unit| unit.stems).collect())
+    }
+
+    /// Those of the `content_stems` of a saved text that `wanted` knows (`tokens::stems_among`).
+    pub fn stems_among(&self, text: &str, wanted: impl Fn(&str) -> bool) -> Result<HashSet<String>, Reason> {
+        stems_among(text, |word| self.stopword(word), wanted)
     }
 
     /// `subject_text`: a turn without the paths and addresses that it cites.

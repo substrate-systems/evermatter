@@ -101,6 +101,35 @@ impl Rules {
         Ok(Some(f64::from(best) >= found.threshold - blur))
     }
 
+    /// The score that the best of `choices` rows passes only by chance (`chance_band.chance_level`), against which each of
+    /// `held` stands as it does in Python; None for a population that says nothing about chance. Refuses when rounding
+    /// could put one of `held` on either side.
+    pub fn floor(&self, scores: &mut Scores, choices: usize, held: &[f32]) -> Result<Option<f64>, Reason> {
+        if scores.rough.len() < self.least_rows.max(1) || choices == 0 {
+            return Ok(None);
+        }
+        if scores.rough.iter().any(|score| !score.is_finite()) {
+            return Err(Reason::VectorLane);
+        }
+        let level = normal((1.0 - self.alpha).powf(1.0 / choices as f64));
+        let rough: Vec<f64> = scores.rough.iter().map(|score| f64::from(*score)).collect();
+        let loose = scores.loose;
+        let clear = |found: &Level, loose: f64| {
+            let blur = (found.slope + 1.0) * (loose + f64::from(NEAR));
+            held.iter().all(|score| (f64::from(*score) - found.threshold).abs() > blur)
+        };
+        let first = self.level(level, slope(level), &rough, 0.0, &mut |at| Ok(rough[at]))?;
+        // Rows that are all alike could owe their spread to the rounding.
+        if let Some(first) = first.filter(|first| first.spread > 4.0 * loose && clear(first, loose)) {
+            return Ok(Some(first.threshold));
+        }
+        let mut exact = |at: usize| (scores.exact)(at).map(f64::from);
+        match self.level(level, slope(level), &rough, loose, &mut exact)? {
+            Some(found) if !clear(&found, 0.0) => Err(Reason::VectorLane),
+            found => Ok(found.map(|found| found.threshold)),
+        }
+    }
+
     fn over(&self, scores: &mut Scores, some: Option<&[usize]>) -> Result<Option<Vec<(usize, f32)>>, Reason> {
         let count = some.map_or(scores.rough.len(), <[usize]>::len);
         if count < self.least_rows.max(1) {
@@ -310,5 +339,24 @@ mod tests {
         assert_eq!(cleared, read(&exact, 0.0));
         assert_eq!(cleared.iter().map(|(at, _)| *at).collect::<Vec<_>>(), [17]);
         assert_eq!(rules.cleared(&mut Scores { rough: &rough[..9], loose: 1e-3, exact: &mut |_| Ok(0.0) }).unwrap(), None);
+    }
+
+    /// A line that stands at the level of chance would be served by one side and left out by the other.
+    #[test]
+    fn a_line_at_the_level_of_chance_is_not_decided() {
+        let exact: Vec<f32> = (0..4001).map(|at| ((at * 7919 % 4001) as f32 / 4001.0 - 0.5) * 0.2).collect();
+        let moved = |(at, score): (usize, &f32)| score + if at % 3 == 0 { 9e-4 } else { -9e-4 };
+        let rough: Vec<f32> = exact.iter().enumerate().map(moved).collect();
+        let rules = Rules { alpha: 0.05, least_rows: 10, most_anchors: 3, turn_tokens: 0 };
+        let floor = |rough: &[f32], loose: f64, held: &[f32]| {
+            rules.floor(&mut Scores { rough, loose, exact: &mut |at| Ok(exact[at]) }, 6, held)
+        };
+        let (known, _) = Chance::of(&exact, 0.05, 10).unwrap().floor(6);
+        // Far from the level the rough scores decide, and near it the exact ones do.
+        assert!((floor(&rough, 1e-3, &[0.9]).unwrap().unwrap() - known).abs() < 0.01);
+        let near = floor(&rough, 1e-3, &[known as f32 + 1e-4]).unwrap().unwrap();
+        assert!((near - known).abs() < 1e-7, "{near} {known}");
+        assert_eq!(floor(&rough, 1e-3, &[known as f32]), Err(Reason::VectorLane));
+        assert_eq!(floor(&rough[..9], 1e-3, &[known as f32]), Ok(None));
     }
 }

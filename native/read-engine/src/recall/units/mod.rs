@@ -6,6 +6,7 @@ use crate::json::J;
 use super::parts::Entry;
 
 mod closing;
+mod fitting;
 mod moves;
 mod positions;
 mod profiles;
@@ -21,6 +22,7 @@ pub const PARTS: &[Entry] = &[
     standing::PART,
     positions::PART,
     profiles::PART,
+    fitting::PART,
     registers::PART,
     moves::PART,
     moves::SETTLED,

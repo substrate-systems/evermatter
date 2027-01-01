@@ -95,6 +95,14 @@ pub struct Budget {
     pub common_least_pages: i64,
 }
 
+impl Budget {
+    /// `lexstore.QueryTermCounts.common`: whether a stem that `held` of `pages` hold is too common, however short the
+    /// turn is.
+    pub fn common(&self, held: usize, pages: usize) -> bool {
+        pages as i64 >= self.common_least_pages && held as f64 > self.common_fraction * pages as f64
+    }
+}
+
 type Pair = (String, String);
 pub type Hits = Vec<(String, f64)>;
 /// The words of one sentence: the token of the text that each comes from, and its stems (none for a word that cannot be
@@ -157,7 +165,8 @@ fn counted<'u>(units: impl IntoIterator<Item = &'u Unit>) -> Vec<Word> {
     counted
 }
 
-fn distinct(unit: &Unit) -> Vec<&String> {
+/// The stems of a word that are looked up, each once.
+pub fn distinct(unit: &Unit) -> Vec<&String> {
     if unit.run {
         return words::content_stems(&unit.stems);
     }

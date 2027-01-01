@@ -13,6 +13,7 @@ use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
 
 use crate::fold;
 use crate::json::J;
+use crate::links::stored;
 use crate::protocol::Reason;
 use crate::read::Reader;
 use crate::recall::{pyjson, Recall};
@@ -23,6 +24,7 @@ use crate::search::{calendar_day, graph, rank};
 use crate::sha256;
 use crate::search::unit_hit::{self, Address, Image};
 use crate::search::units::{self, Form, Relation, Unit, Vocabulary};
+use crate::units::vault_ref;
 
 /// `read_engine_recall_units._session`.
 #[derive(Debug, Deserialize)]
@@ -72,6 +74,8 @@ pub struct Line {
     pub kind: Option<String>,
     /// Its categories, the main one first.
     pub categories: Vec<String>,
+    /// How it turned out, for a caller that asks (`Wanted`).
+    pub verdict: Option<String>,
     /// The day by which it asks to be looked at again.
     check_by: Option<String>,
     /// Whether its page is in force and no other unit replaced it.
@@ -80,6 +84,14 @@ pub struct Line {
     ended: bool,
     pub path: String,
     pub revision: i64,
+}
+
+/// The units that a caller of `Session::admit_only` asks for.
+pub struct Wanted<'a> {
+    /// Their references as the store keeps them.
+    pub references: HashSet<String>,
+    /// The verdict that each folded spelling names. Without these a recorded verdict is left to Python.
+    pub verdicts: &'a HashMap<String, String>,
 }
 
 /// The units that a trait of the registry marks: `read_engine_recall_units._marked`.
@@ -300,6 +312,17 @@ fn mark(
     }
 }
 
+/// `working_set_currency._MARKS`: how the text of a unit begins that does not hold yet, or may not hold any more.
+const MARKS: [&str; 2] = ["[Not in force before ", "[Not confirmed in force: "];
+
+/// `working_set_currency.may_not_hold`, of a unit's served text.
+pub fn may_not_hold(text: &str) -> bool {
+    MARKS.iter().any(|mark| text.starts_with(mark))
+}
+
+/// The row in which a unit records how it turned out.
+const VERDICT: &str = "verdict";
+
 impl<'a> Session<'a> {
     pub fn new(recall: &'a Recall<'a>, rules: &'a Rules) -> Result<Session<'a>, Reason> {
         let search = recall.search;
@@ -352,6 +375,26 @@ impl<'a> Session<'a> {
         paths: impl IntoIterator<Item = &'p String>,
         accepts: impl Fn(&Page) -> Result<bool, Reason>,
     ) -> Result<Admitted, Reason> {
+        self.admitted(paths, accepts, None)
+    }
+
+    /// The same for the units with these references alone. Others of their pages come too where they may change
+    /// whether one of these holds.
+    pub fn admit_only<'p>(
+        &self,
+        paths: impl IntoIterator<Item = &'p String>,
+        accepts: impl Fn(&Page) -> Result<bool, Reason>,
+        wanted: &Wanted,
+    ) -> Result<Admitted, Reason> {
+        self.admitted(paths, accepts, Some(wanted))
+    }
+
+    fn admitted<'p>(
+        &self,
+        paths: impl IntoIterator<Item = &'p String>,
+        accepts: impl Fn(&Page) -> Result<bool, Reason>,
+        wanted: Option<&Wanted>,
+    ) -> Result<Admitted, Reason> {
         let mut admitted = Admitted::default();
         let mut read = Vec::new();
         for path in paths {
@@ -359,12 +402,12 @@ impl<'a> Session<'a> {
             if !accepts(&page)? {
                 continue;
             }
-            let mut units = self.of(path)?;
+            let mut units = self.of(path, wanted)?;
             if units.is_empty() {
                 continue;
             }
             let pairs = self.replaced_here(path, &mut units)?;
-            read.push(path);
+            read.push((path, units.iter().map(|unit| unit.anchor.clone()).collect::<HashSet<_>>()));
             let before = admitted.lines.len();
             admitted.pairs.extend(pairs.into_iter().map(|(from, to)| (before + from, before + to)));
             admitted.lines.extend(units.into_iter().map(|unit| unit.line));
@@ -425,23 +468,41 @@ impl<'a> Session<'a> {
         })
     }
 
-    /// The units of a page that have an address and no fault.
-    fn of(&self, path: &str) -> Result<Vec<Candidate>, Reason> {
+    /// The units of a page that have an address and no fault. With `wanted`, one that replaces nothing and is not asked
+    /// for stays unread, so that a shape which the port does not follow stops only the recalls that depend on it.
+    fn of(&self, path: &str, wanted: Option<&Wanted>) -> Result<Vec<Candidate>, Reason> {
         let page = units::of_page(self.reader, self.units, path)?.ok_or(Reason::PageUnported)?;
         if page.units.is_empty() {
             return Ok(Vec::new());
         }
         let (hash, revision) = self.image(path)?;
         let image = Image { path, hash: &hash, revision };
-        // A page without a reference of its own goes by its path in Python.
-        let parent = page.parent_ref.as_deref().ok_or(Reason::PageUnported)?;
+        // A page without a reference of its own goes by its path.
+        let parent = page.parent_ref.clone().unwrap_or_else(|| vault_ref(path));
         let texts = self.texts(path, &hash)?;
+        let replacing: HashSet<String> = match wanted {
+            Some(_) => self.stored_edges(path)?.into_iter().map(|(from, _)| from).collect(),
+            None => HashSet::new(),
+        };
         let mut found: Vec<Candidate> = Vec::new();
         for unit in &page.units {
-            let Some(Address { reference, anchor }) = unit_hit::address(self.reader, &page, unit, parent, &image)? else {
+            // Two units with one name have no address, so Python reads neither.
+            if wanted.is_some() && unit_hit::doubled(&page, unit) {
+                continue;
+            }
+            let Some(Address { reference, anchor }) = unit_hit::address(self.reader, &page, unit, &parent, &image)? else {
                 continue;
             };
-            let (rows, targets) = self.rows(unit)?;
+            let asked = wanted.is_none_or(|wanted| wanted.references.contains(&stored(&reference)));
+            if !asked && unit.relations.is_empty() && !replacing.contains(&anchor) {
+                continue;
+            }
+            let verdict = match wanted.filter(|_| unit.rows.contains_key(VERDICT)) {
+                // Python leaves out a unit whose verdict no registry has.
+                Some(wanted) => Some(unit_hit::verdict(wanted.verdicts, unit)?.ok_or(Reason::PageUnported)?.clone()),
+                None => None,
+            };
+            let (rows, targets) = self.rows(unit, verdict.is_some())?;
             let (content, tags, context) = texts.get(&unit.key).ok_or(Reason::PageUnported)?;
             let tags: &[String] = if unit.form == Form::Compact { tags } else { &[] };
             let date = match rows.as_of {
@@ -459,6 +520,7 @@ impl<'a> Session<'a> {
                     date,
                     kind: unit.kind.clone(),
                     categories: self.categories(unit)?,
+                    verdict,
                     check_by: rows.check_by,
                     live: true,
                     ended: self.units.ended(&unit.rows, self.today),
@@ -509,11 +571,11 @@ impl<'a> Session<'a> {
     }
 
     /// The rows of a unit that say when it holds and what it replaces. A row that Python would report refuses.
-    fn rows(&self, unit: &Unit) -> Result<(Rows, Vec<String>), Reason> {
+    fn rows(&self, unit: &Unit, judged: bool) -> Result<(Rows, Vec<String>), Reason> {
         if unit.form == Form::Compact {
             return Ok((Rows::default(), Vec::new()));
         }
-        if unit.rows.keys().any(|name| self.rules.governed.contains(name)) {
+        if unit.rows.keys().any(|name| self.rules.governed.contains(name) && !(judged && name == VERDICT)) {
             return Err(Reason::PageUnported);
         }
         let row = |name: &str| match unit.rows.get(name) {
@@ -666,10 +728,20 @@ impl<'a> Session<'a> {
         Ok(found)
     }
 
+    /// Whether `fragment` is the name of one unit of the page, and not of one of those that were `read`.
+    fn another(&self, path: &str, read: &HashSet<String>, fragment: &str) -> Result<bool, Reason> {
+        let name = fragment.strip_prefix('^').unwrap_or(fragment);
+        if read.iter().any(|anchor| anchor.eq_ignore_ascii_case(name)) {
+            return Ok(false);
+        }
+        let page = units::of_page(self.reader, self.units, path)?.ok_or(Reason::PageUnported)?;
+        Ok(page.units.iter().filter(|unit| unit.anchor.as_deref() == Some(name)).count() == 1)
+    }
+
     /// Refuses when another page may replace a unit of these pages: the exact unit is the graph's to say
     /// (`unit_corrections.replaced_units`).
-    fn none_replaced_elsewhere(&self, paths: &[&String]) -> Result<(), Reason> {
-        if paths.is_empty() {
+    fn none_replaced_elsewhere(&self, read: &[(&String, HashSet<String>)]) -> Result<(), Reason> {
+        if read.is_empty() {
             return Ok(());
         }
         if !self.rules.graph {
@@ -677,7 +749,7 @@ impl<'a> Session<'a> {
         }
         let conn: &Connection = self.reader.conn;
         let lost = |error| self.reader.fail(Reason::StoreError)(error);
-        for path in paths {
+        for (path, anchors) in read {
             let page = format!("file:{path}");
             let known: Option<String> = {
                 use rusqlite::OptionalExtension;
@@ -691,17 +763,20 @@ impl<'a> Session<'a> {
             }
             let mut statement = conn
                 .prepare_cached(
-                    "SELECT DISTINCT source_path, relation_type, raw_relation FROM graph_edges \
+                    "SELECT DISTINCT source_path, relation_type, raw_relation, json_extract(metadata, '$.target_fragment') \
+                     FROM graph_edges \
                      WHERE dst_page_key = ? AND origin = 'semantic_relation' AND source_path <> ? \
                      AND json_extract(metadata, '$.target_fragment') IS NOT NULL",
                 )
                 .map_err(lost)?;
-            type Edge = (String, Option<String>, Option<String>);
+            type Edge = (String, Option<String>, Option<String>, String);
             let edges = statement
-                .query_map((&page, path), |row| -> rusqlite::Result<Edge> { Ok((row.get(0)?, row.get(1)?, row.get(2)?)) })
+                .query_map((&page, path), |row| -> rusqlite::Result<Edge> {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })
                 .map_err(lost)?;
             for edge in edges {
-                let (from, kind, raw) = edge.map_err(lost)?;
+                let (from, kind, raw, fragment) = edge.map_err(lost)?;
                 // The meaning of what a page wrote is decided when it is read. A name that no registry has replaces
                 // nothing.
                 let kind = match kind {
@@ -709,7 +784,11 @@ impl<'a> Session<'a> {
                     kind => kind,
                 };
                 let Some(kind) = kind else { continue };
-                if self.rules.replaces.get(&kind) != Some(&false) && self.pages.speaks(&from)? {
+                // A name that surely is another unit's says nothing of the units that were read.
+                if self.rules.replaces.get(&kind) != Some(&false)
+                    && !self.another(path, anchors, &fragment)?
+                    && self.pages.speaks(&from)?
+                {
                     return Err(Reason::PageUnported);
                 }
             }
@@ -898,6 +977,7 @@ mod tests {
             date: String::new(),
             kind: None,
             categories: Vec::new(),
+            verdict: None,
             check_by: check_by.map(str::to_owned),
             live,
             ended,
