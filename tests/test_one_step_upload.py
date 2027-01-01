@@ -188,25 +188,19 @@ def test_preserve_with_neither_files_nor_upload_is_refused(upload_env):  # noqa:
 
 
 def test_an_invalid_evidence_filename_is_refused_before_issuing_a_ticket(upload_env):  # noqa: F811
-    from evermatter.preserve import PreserveError
-
-    with pytest.raises(PreserveError) as refused:
+    with pytest.raises(ValueError, match="INVALID_PRESERVE: filename is empty or only invalid characters"):
         _save_evidence(upload_env, upload={"path": "/data/photo.jpg", "filename": "???"})
-    assert refused.value.code == "INVALID_PRESERVE"
-    assert "filename is empty or only invalid characters" in refused.value.reason
 
 
 def test_an_unavailable_evidence_folder_is_refused_before_issuing_a_ticket(upload_env):  # noqa: F811
-    from evermatter.preserve import PreserveError, evidence_folder
+    from evermatter.preserve import evidence_folder
 
     folder = evidence_folder(upload_env[0], "Test", "Audio")
     folder.parent.mkdir(parents=True, exist_ok=True)
     folder.write_text("An ordinary file occupies the destination.", encoding="utf-8")
 
-    with pytest.raises(PreserveError) as refused:
+    with pytest.raises(ValueError, match="WRITE_REFUSED: target is unavailable"):
         _save_evidence(upload_env, upload={"path": "/data/recording.wav"})
-
-    assert refused.value.code == "WRITE_REFUSED"
 
 
 def test_an_invalid_document_form_is_refused_before_issuing_a_ticket(upload_env, source_schema):  # noqa: F811
