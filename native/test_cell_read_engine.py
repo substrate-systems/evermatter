@@ -173,6 +173,21 @@ class Cell:
         """How long the engine's part of the last call took, and why Python answered it after all."""
         return next((span for span in self.row()["spans"] if span["name"].startswith("cell.")), None)
 
+    def by_engine(self, ask):
+        """The engine's reply to this read. Python answers one during which the cell's own start writes, so ask again."""
+        reply = None
+
+        def answered():
+            nonlocal reply
+            reply = ask()
+            if self.implementation() == "core":
+                return True
+            assert self.why() and self.why()["name"].endswith("_moved"), (self.implementation(), self.why())
+            return False
+
+        self.until(answered, 30)
+        return reply
+
     def read(self, **options):
         result = {}
 
@@ -262,10 +277,8 @@ def test_cell_preserves_login_reads_and_recovers(tmp_path, built_engine):  # noq
         assert cell.read(token=TOKEN[::-1], login=None) == expected
         assert cell.implementation() == "python"
         for token in (TOKEN, TOKEN[::-1], None):
-            assert cell.read(token=token) == expected
-            assert cell.implementation() == "core", cell.tail()
-        cell.query()
-        assert cell.implementation() == "core", cell.tail()
+            assert cell.by_engine(lambda token=token: cell.read(token=token)) == expected
+        cell.by_engine(cell.query)
         for fault in (signal.SIGKILL, signal.SIGSTOP):
             pid = cell.child()
             os.kill(pid, signal.SIGSTOP)
@@ -313,11 +326,9 @@ def test_cell_can_withdraw_one_command(tmp_path, built_engine):  # noqa: F811
             True, None, {"read_memory": "off", "record_memory": "on"})
         cell.read()
         assert cell.implementation() == "python"
-        cell.query()
-        assert cell.implementation() == "core"
+        cell.by_engine(cell.query)
     with cell.serving("on", records="off"):
-        cell.read()
-        assert cell.implementation() == "core"
+        cell.by_engine(cell.read)
         cell.query()
         assert cell.implementation() == "python"
     # The two settings below do nothing without the first one, and the cell says so.
@@ -483,10 +494,8 @@ def test_a_served_reply_that_is_wrong_gives_the_command_back(meddled):
     """Catches a cell that goes on with an engine whose replies are wrong, also after its next start."""
     cell, home = meddled, meddled.root / "host"
     with cell.serving("on"):
-        cell.read()
-        assert cell.implementation() == "core"
-        cell.query()
-        assert cell.implementation() == "core"
+        cell.by_engine(cell.read)
+        cell.by_engine(cell.query)
         cell.counts(lambda said: said["compared"] >= 1 and said["equal"] == said["compared"])
         home.joinpath("wrong").touch()
         # The pause after a sample is over sooner or later, and then the next reply is one.
@@ -496,13 +505,12 @@ def test_a_served_reply_that_is_wrong_gives_the_command_back(meddled):
         assert "$.reply.title:value" in said["withdrawn"]["classes"], said
         home.joinpath("wrong").unlink()
         assert result_of(cell.request("read_page", {"page": PAGE}))["structuredContent"]["title"] == PAGE
-        cell.query()
-        assert cell.implementation() == "core", "the other command goes on"
+        cell.by_engine(cell.query)  # The other command goes on.
+        assert cell.words(*WORDS, "Another page") == []
     with cell.serving("on"):
         cell.read()
         assert cell.implementation() == "python" and cell.compared()["withdrawn"]["classes"]
-        cell.query()
-        assert cell.implementation() == "core"
+        cell.by_engine(cell.query)
         assert cell.words(*WORDS, "Another page") == []
 
 
