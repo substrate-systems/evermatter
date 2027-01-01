@@ -834,6 +834,7 @@ def incomplete_save(arguments: Mapping[str, Any], result: Any, *,
         input_not_recorded,
         not_recorded_step,
         omitted_input,
+        planning_left_out,
         recap_links_not_saved,
         relations_not_saved,
     )
@@ -851,6 +852,10 @@ def incomplete_save(arguments: Mapping[str, Any], result: Any, *,
         return {"code": write_intake.INCOMPLETE_SAVE, "committed": True,
                 "message": "the recap was saved without some of the links it was given",
                 "remediation": "Compare the kept links with the recap. Add the missing links that the vault can resolve."}
+    if said := planning_left_out(result):
+        return {"code": write_intake.INCOMPLETE_SAVE, "committed": True, "message": said,
+                "remediation": "Tell the person what was left out. To set it, edit the saved plan item; do not add it again. "
+                               f"{_closing_step()}"}
     if not (names := omitted_input(result)):
         return None
     step = (not_recorded_step(result) if input_not_recorded(result) else

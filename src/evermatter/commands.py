@@ -2525,6 +2525,10 @@ def op_bootstrap(
     }
 
     if profile in ("full", "diagnostics"):
+        def upload_call(lane: str) -> str:
+            return call_text("transfer_artifact", {
+                "operation": "upload", "lane": lane, "hold": True, "expected_sha256": "<sha256>"})
+
         payload["examples"] = [
             {
                 "goal": "safe existing-vault adoption",
@@ -2532,11 +2536,11 @@ def op_bootstrap(
             },
             {
                 "goal": "cheap proactive recall",
-                "call": "search_memory(query='...', detail='compact', rerank=false)",
+                "call": call_text("ask_memory", {"query": "...", "detail": "compact", "rerank": False}),
             },
             {
                 "goal": "reason across top matches",
-                "call": "search_memory(query='...', deep=true)",
+                "call": call_text("ask_memory", {"query": "...", "deep": True}),
             },
             {
                 "goal": "capture a durable conclusion",
@@ -2549,33 +2553,32 @@ def op_bootstrap(
             {
                 "goal": "preserve attached binary files when the client supplies file handles",
                 "call": (
-                    "preserve_artifacts(scope='...', category='...', files=["
-                    "{'download_url': 'https://...', 'file_id': '...', "
-                    "'mime_type': 'image/png', 'file_name': 'receipt.png'}])"
+                    call_text("preserve_artifacts", {"scope": "...", "category": "...", "files": [
+                        {"download_url": "https://...", "file_id": "...",
+                         "mime_type": "image/png", "file_name": "receipt.png"}]})
                 ),
             },
             {
                 "goal": "preserve an attached original with its transcription",
                 "call": (
-                    "preserve_artifacts(scope='...', category='...', files=[<handle>], "
-                    "transcriptions=[{'file_id': '<handle file_id>', 'text': '...'}])"
+                    call_text("preserve_artifacts", {"scope": "...", "category": "...", "files": ["<handle>"],
+                                                     "transcriptions": [{"file_id": "<handle file_id>", "text": "..."}]})
                 ),
             },
             {
                 "goal": "preserve a local client's file",
                 "call": (
-                    "transfer_artifact(operation='upload', lane='evidence', hold=true, expected_sha256='<sha256>'), "
-                    "send the file with the skill's upload block, then pass the returned `file` handle in "
-                    "preserve_artifacts(files=[...]); lane 'source' for capture_source"
+                    upload_call("evidence") + ", send the file with the skill's upload block, then pass the returned "
+                    "`file` handle in " + call_text("preserve_artifacts", {"files": ["<returned file>"]})
+                    + "; lane 'source' for " + operation_entries.tools_text("capture_source", tool_shape)
                 ),
             },
             {
                 "goal": "preserve binaries when the client cannot supply file handles",
                 "call": (
-                    "transfer_artifact(operation='upload', lane='source', hold=true, "
-                    "expected_sha256='<sha256>'), then send the file with the skill's upload block, then "
-                    "capture_source(files=[<returned file>], expected_sha256=...); "
-                    "success requires its receipt"
+                    upload_call("source") + ", then send the file with the skill's upload block, then "
+                    + call_text("capture_source", {"files": ["<returned file>"], "expected_sha256": "<sha256>"})
+                    + "; success requires its receipt"
                 ),
             },
         ]
@@ -9049,6 +9052,9 @@ def op_activate_context(
     # `workspace`, `repository` and `repositories` have one other reader: the domain profiles
     # block, which finds the projects they name and touches their domains. None
     # enters the packet, the token or the log, and the repositories reach nothing else.
+    # `client`, `session` and `workspace` have one other reader, before this call: a REST or CLI recall that holds
+    # the keys a hook derives gets its calls spelled as the public tools, because the agent that reads it holds those
+    # (`capabilities.for_hook`).
     # An agent without hooks knows its folder, not its key: an absolute path becomes the key its folder binding holds.
     from . import late_recall, project_binding, read_next_action
     from .vault_store import read as store_read_module

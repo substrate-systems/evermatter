@@ -497,6 +497,17 @@ class ReadPage(Wire):
         "relationship_after, pending_write_refs.",
     )
 
+    @model_validator(mode="before")
+    @classmethod
+    def _page_by_another_name(cls, call: Any) -> Any:
+        """Take `path` or `ref` for `page`: earlier texts of ours named the field so. Beside `page`, each is refused."""
+        if not isinstance(call, Mapping) or "page" in call:
+            return call
+        named = [key for key in ("path", "ref") if key in call]  # nosemgrep: ep-word-set -- other names of one field.
+        if len(named) != 1:
+            return call
+        return {("page" if key == named[0] else key): value for key, value in call.items()}
+
 
 def _page_to_read(value: Any) -> Any:
     """The page name of a read: a save's short id that a caller wrote as a memory reference is that id."""
@@ -2027,7 +2038,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           claims=(("plan_memory", "query"),)),
     _tool("add_plan_item", "Add plan item",
           "Add to a plan. Dates: window_start/window_end. A thing that ends (a voucher): window_end the day to act "
-          "by, last_day the last day, also in title.",
+          "by, last_day the last day, also in title. Promised by somebody else: name them in owner.",
           AddPlanItem, "write", _add_plan_item,
           [Route("plan_memory", when={"action": "add"}, inverse={"response_detail": "detail"})],
           claims=(("plan_memory", "add"),),

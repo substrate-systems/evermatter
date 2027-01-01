@@ -28,12 +28,13 @@ A dated item adds `window_start` and `window_end` to a list that lacks them. The
 
 ### D5. Only the first list says that its plans are the owner's
 
-`write_first_collection` sets `follow_up.vault_owner_default` and `vault_owner: [me]`. The list is empty then, so neither decides anything that a person has stated. Another name in `owner` says that the plan is somebody else's: the agenda counts it and does not ask whose it is. The example leaves the key out: somebody may copy it for a plan that several people share, and there the assistant must ask.
+`write_first_collection` sets `follow_up.vault_owner_default` and `vault_owner: [me]`. This is an exception to the rule of the plan reference that an assistant never decides these keys for the person. It holds for this list alone: it stands in the person's own memory before anybody else could share it, and asking a new person whose plans an empty list holds has no good answer. Another name in `owner` says that the plan is somebody else's: the agenda counts it and does not ask whose it is. The example leaves the key out: somebody may copy it for a plan that several people share, and there the assistant must ask.
 
 ## Risks
 
 - **An empty list that nobody uses.** It is one small file. Once the store holds the list, the agenda names it among its plans, with no items. The recall map and a search name it too, which also tells the assistant where a plan goes.
-- **A second list.** A person who creates another list has two. An add must then name its list, as today.
+- **Somebody else's promise counts as the owner's.** An assistant that saves what another person promised and names no `owner` puts it among the owner's agreed plans, and nothing asks whose it is. The tool that adds a plan item now asks for the name of whoever promised it, when that is somebody else. Nothing checks it. The person sees it in the agenda and can correct it.
+- **A second list.** A person who creates another list has two. An add names its list in each case, as today.
 - **A later move to the store.** A new memory of plain files now holds a collection. So a dry run of that move says `blocked` where no writer coordinator is configured, as it does today for each memory with a list.
 - **Code that expects a new memory without collections.** The tests that create a memory show it.
 - **A count in the most detailed search reply.** Once a store holds a list, that reply leaves out the owner's count of names it rejected. It does so today in each memory whose store holds a list, and no result changes.
