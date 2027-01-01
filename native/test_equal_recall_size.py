@@ -13,7 +13,18 @@ import time
 from collections import Counter
 
 import pytest
-
+from test_read_page_parity import coordinator_url  # noqa: F401
+from test_recall_parity import (
+    NOTES,
+    call,
+    engine_asked,
+    indexed,
+    seed,
+    serving,
+    settled,
+    unread,
+    warmed,
+)
 from test_recall_units_parity import (
     at_one_time,
     built_engine,  # noqa: F401
@@ -24,8 +35,6 @@ from test_recall_units_parity import (
     runtime_dir,  # noqa: F401
     vault_root,  # noqa: F401
 )
-from test_read_page_parity import coordinator_url  # noqa: F401
-from test_recall_parity import NOTES, call, engine_asked, indexed, seed, serving, settled, unread, warmed
 
 from evermatter import (
     capture_carrier,
