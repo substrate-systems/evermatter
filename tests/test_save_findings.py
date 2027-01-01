@@ -71,6 +71,8 @@ def heard(monkeypatch):
     monkeypatch.setattr(write_intake, "unverified_acceptance", lambda: False)
     monkeypatch.setattr(save_findings, "_told", {})
     monkeypatch.setenv("EVERMATTER_BASE_URL", "https://capture.example")
+    monkeypatch.setenv("EVERMATTER_GITHUB_USER_ID", "123456")
+    monkeypatch.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", "github:123456")
 
 
 def _changed(root, writer) -> tuple[str, str, str]:  # noqa: F811
@@ -547,14 +549,15 @@ def test_the_owner_closes_a_finding_and_reads_its_request(stored, writer, monkey
     assert told["differences"] == [] and token not in told["summary"] and save_findings.said(stored, WHO) == ((), ())
 
 
-@pytest.mark.parametrize("missing", [None, "the confirmation", "the public address"])
+@pytest.mark.parametrize("missing", [None, "the confirmation", "the public address", "the owner's sign-in"])
 def test_a_long_request_is_read_with_the_tool_of_the_assistant_first(stored, writer, monkeypatch, missing):  # noqa: F811
     """Catches a person without the machine of the service who is sent to its command line for a long request, and a notice or a
     status that promises a link where the assistant gets a command or nothing."""
     from evermatter import save_findings_review, write_intake_kept
 
-    if missing == "the public address":
-        monkeypatch.delenv("EVERMATTER_BASE_URL")
+    unset = {"the public address": "EVERMATTER_BASE_URL", "the owner's sign-in": "EVERMATTER_OWNER_OAUTH_SUBJECT"}
+    if missing in unset:
+        monkeypatch.delenv(unset[missing])
     monkeypatch.setattr(write_intake_kept, "person_parts_on", lambda: missing != "the confirmation")
     monkeypatch.setattr(save_findings, "SAID_REQUEST_CHARS", 5)
     token, _path = edited(stored, writer, lines=(FIRST, HEMP))

@@ -965,7 +965,10 @@ def _check_arguments(decision: Any, outcome: Any, why: Any) -> None:
 
 
 def _service_base() -> str | None:
-    """The personal service's own address, which serves the confirmation page; None without one."""
+    """The personal service's own address, which serves the confirmation page. None without one, and where no account is bound as
+    the owner: the page opens for the owner alone, so there the reply names the command instead."""
+    from .governance.principal import remote_owner_binding
+
     base = os.environ.get("EVERMATTER_BASE_URL", "").strip().rstrip("/")
     url = urlsplit(base)
     if (
@@ -974,6 +977,7 @@ def _service_base() -> str | None:
         or url.username
         or url.query
         or url.fragment
+        or remote_owner_binding() is None
     ):
         return None
     return base

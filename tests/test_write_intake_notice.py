@@ -1113,7 +1113,7 @@ def test_a_queued_save_whose_outcome_is_not_known_names_the_read_first_and_its_d
     """Defect: the line for an outcome-unknown queued save said that the person settles it in review, which the agent
     could not follow; the dismissal also said the save did not save. An edit that an earlier release left unmarked
     may have been overtaken, so its line puts the read first (OpenSpec settle-unknown-save-outcomes, task 5.3)."""
-    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
+    serve(monkeypatch)
     sender = _login("login-a")
     _, holder = managers
     failed = _queue_a_save_that_fails_because_its_page_went_missing(
@@ -1486,6 +1486,13 @@ def test_names_that_run_past_the_read_bound_go_missing_while_the_counts_stay(
 _SERVICE = "https://memory.example.test"
 
 
+def serve(monkeypatch) -> None:
+    """Give this process the public address of its service, and an account that is the owner there."""
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
+    monkeypatch.setenv("EVERMATTER_GITHUB_USER_ID", "123456")
+    monkeypatch.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", "github:123456")
+
+
 def _confirm_link(prepared: dict) -> str:
     (link,) = parse_qs(urlsplit(prepared["prepared"]["confirm_url"]).query)["link"]
     return link
@@ -1496,7 +1503,7 @@ def test_a_queued_save_that_failed_in_the_replay_can_be_dismissed_by_the_sign_in
 ) -> None:
     """Defect: the notice told the agent to prepare the dismissal of a queued save that its replay refused, and the
     review answered that no such save existed, because it took only saves that it kept with their input."""
-    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
+    serve(monkeypatch)
     sender = _login("login-a")
     _, holder = managers
     _queue_a_save_that_fails_in_the_replay(
@@ -1519,7 +1526,7 @@ def test_a_later_sign_in_of_the_same_client_reads_and_prepares_the_dismissal_of_
     """Defect: the notice named a save of the client's earlier sign-in to the later one and offered its dismissal, and
     both the read and the prepare refused it, because each took only the caller's own login; another client has no
     such reach."""
-    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
+    serve(monkeypatch)
     ref = _keep_as(vault, _login("login-a"), "Field notes")
     _end_every_grace(vault)
     later = _login("login-b")
@@ -1577,7 +1584,7 @@ def test_a_sign_in_that_may_not_read_stored_details_neither_reads_nor_prepares_a
 ) -> None:
     """Defect: a registration with a connector restriction is told only the count of an earlier sign-in's failure, so
     it must not read the save, or dismiss it, by its reference."""
-    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
+    serve(monkeypatch)
     ref = _keep_as(vault, _login("login-a"), "Field notes")
     monkeypatch.setattr(connector_boundary, "snapshot", lambda *_args, **_kwargs: connector_boundary.Snapshot(
         revision="fixture", default_denied_scope_ids=frozenset({"private-scope"}), clients=(), capture_paths=(),
