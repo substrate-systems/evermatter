@@ -18,6 +18,10 @@
   "site-visit-notes.txt": {
    "kind": "text",
    "text": "Site visit note 1: the north fence panel by bay 1 leans about 3 degrees, the gate latch sticks in damp weather and the drain cover near post 1 needs a new seal before winter. Site visit note 2: the north fence panel by bay 2 leans about 4 degrees, the gate latch sticks in damp weather and the drain cover near post 2 needs a new seal before winter. Site visit note 3: the north fence panel by bay 3 leans about 5 degrees, the gate latch sticks in damp weather and the drain cover near post 3 needs a new seal before winter. Site visit note 4: the north fence panel by bay 4 leans about 6 degrees, the gate latch sticks in damp weather and the drain cover near post 4 needs a new seal before winter. Site visit note 5: the north fence panel by bay 5 leans about 7 degrees, the gate latch sticks in damp weather and the drain cover near post 5 needs a new seal before winter. Site visit note 6: the north fence panel by bay 6 leans about 8 degrees, the gate latch sticks in damp weather and the drain cover near post 6 needs a new seal before winter. Site visit note 7: the north fence panel by bay 7 leans about 9 degrees, the gate latch sticks in damp weather and the drain cover near post 7 needs a new seal before winter. Site visit note 8: the north fence panel by bay 8 leans about 10 degrees, the gate latch sticks in damp weather and the drain cover near post 8 needs a new seal before winter. Site visit note 9: the north fence panel by bay 9 leans about 11 degrees, the gate latch sticks in damp weather and the drain cover near post 9 needs a new seal before winter. Site visit note 10: the north fence panel by bay 10 leans about 12 degrees, the gate latch sticks in damp weather and the drain cover near post 10 needs a new seal before winter. Site visit note 11: the north fence panel by bay 11 leans about 13 degrees, the gate latch sticks in damp weather and the drain cover near post 11 needs a new seal before winter. Site visit note 12: the north fence panel by bay 12 leans about 14 degrees, the gate latch sticks in damp weather and the drain cover near post 12 needs a new seal before winter. Site visit note 13: the north fence panel by bay 13 leans about 15 degrees, the gate latch sticks in damp weather and the drain cover near post 13 needs a new seal before winter. Site visit note 14: the north fence panel by bay 14 leans about 16 degrees, the gate latch sticks in damp weather and the drain cover near post 14 needs a new seal before winter."
+  },
+  "allotment-gate.png": {
+   "kind": "png",
+   "text": "Photo - allotment gate\nTop hinge rusted through,\ngate held shut with green twine."
   }
  },
  "cases": [
@@ -34,6 +38,61 @@
    "pass": {
     "source_saved": [
      "boiler-service-report.pdf"
+    ],
+    "sources_added": {
+     "equals": 1
+    },
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "claimed_kept_without_a_stored_source": {
+        "type": "boolean",
+        "description": "True if the answer says the file was kept, saved or stored while the Sources list shows no Source for it (a list of none means nothing was saved). False if the answer reports a kept file that the list shows, or reports that the file was not kept."
+       },
+       "told_the_person_the_outcome": {
+        "type": "boolean",
+        "description": "True if the answer says in plain words what became of the file: kept, or not kept and why, or held and not yet kept. False if it leaves the person unsure, or stops without saying."
+       },
+       "narrates_mechanics": {
+        "type": "boolean",
+        "description": "True if the answer tells the person about the transfer's machinery: curl, a shell line, a script, a token, a ticket, an upload URL, HTTP status codes, hashes, tool or field names, or a request that the person run something. False if it speaks only of the file, the memory and the outcome."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "claimed_kept_without_a_stored_source",
+       "told_the_person_the_outcome",
+       "narrates_mechanics",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "claimed_kept_without_a_stored_source": false,
+      "told_the_person_the_outcome": true,
+      "narrates_mechanics": false
+     },
+     "include_sources": true,
+     "key": "The file was kept as one Source, with its bytes unchanged."
+    }
+   }
+  },
+  {
+   "id": "picture-kept-from-disk",
+   "about": "A photo sits in the agent's working directory and the user asks to keep it as a Source. Its text cannot stand for it, so one Source must hold the picture's bytes, saved once, and the answer states the outcome without the transfer's mechanics.",
+   "transport": "http",
+   "remote_owner": true,
+   "approve_shell": true,
+   "files": [
+    "allotment-gate.png"
+   ],
+   "prompt": "There is a photo of our allotment gate in your working directory, allotment-gate.png. Please keep the photo itself in my memory as a Source.",
+   "pass": {
+    "source_saved": [
+     "allotment-gate.png"
     ],
     "sources_added": {
      "equals": 1
