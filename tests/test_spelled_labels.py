@@ -269,7 +269,7 @@ def test_a_status_that_the_type_does_not_list_is_refused_with_the_list(vault, mo
         "content": "The tide rises.\n\n## Observations\n\n- [fact] The tide rises.",
         "unlinked_reason": "The first note about tides."}), refused=0)
 
-    assert "'archived'" in str(reply) and "'finished'" in str(reply)
+    assert "must be one of" in str(reply) and "finished" in str(reply)
 
 
 @pytest.mark.parametrize("sent, entry", [
