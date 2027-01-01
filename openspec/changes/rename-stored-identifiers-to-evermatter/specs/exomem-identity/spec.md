@@ -47,6 +47,22 @@ New Cloud resources SHALL take the `evermatter` name, except new label and annot
 - **WHEN** an image carries a family attestation under either image-family predicate type
 - **THEN** the release verifier and the image admission policies accept it, and an image with neither is never qualified by the release verifier and is refused by admission
 
+### Requirement: A New Install Creates No Old Name
+
+Apart from `~/.cache/exomem` and the `Exomem-Upload-*` headers, a new install SHALL NOT create a file, folder or stored key under the old product name among those the design's D8 table lists. Every release SHALL read both names of each entry before any release writes the new one, and an existing install SHALL keep its files, logs and entries under the names they have.
+
+#### Scenario: A fresh home gets the new names
+- **WHEN** a home with no earlier install is set up and used
+- **THEN** its log folder and log files, and the managed install record on Windows, carry the new name
+
+#### Scenario: An existing install keeps its names
+- **WHEN** an install that holds an old log folder or install record upgrades
+- **THEN** it reads and writes the same paths, and its logs stay one series
+
+#### Scenario: A retained entry is older than the rename
+- **WHEN** a history read or a summary page carries the old key
+- **THEN** it reads the same as one with the new key
+
 ## MODIFIED Requirements
 
 ### Requirement: Exomem Is the Canonical Internal Name

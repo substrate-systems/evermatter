@@ -42,6 +42,12 @@
   - [x] 6.3.1 Make every reader of a cell namespace accept `exo-cell-` and `evm-cell-`: cellctl, the key custodian, the protected executor, the chart's admission, break-glass, operator-access and network policies, and the restore and node tooling.
   - [x] 6.3.2 Document `IDENTITY_CONFLICT` and how to clear each of its causes in the platform deploy runbook.
 
+## 8. Names that a new install still creates (D8)
+
+- [ ] 8.1 Release one: every reader in the D8 table accepts both names, with a test for each old and new name
+- [ ] 8.2 Check that the writer flip of `exomem_view` does not rewrite summary pages that nothing else changed
+- [ ] 8.3 Release two, after 8.1 has shipped: writers follow the D8 table; a fresh temporary home holds nothing under an old name from this table after setup, one save and one history read
+
 ## 7. Compatibility window (optional for archive)
 
 Archive this change after `rename-agent-surfaces-to-evermatter`, because both modify the same requirement. At archive, rename the requirement "Exomem Is the Canonical Internal Name" to "Evermatter Is the Canonical Internal Name", and update the spec's Purpose to match.
