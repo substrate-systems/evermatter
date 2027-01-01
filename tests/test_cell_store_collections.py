@@ -322,6 +322,26 @@ def test_a_file_mode_cell_serves_its_pages_whatever_its_collection_store_does(ce
     assert "Body, saved." in (root / ALPHA).read_text()
 
 
+def test_one_slow_answer_at_the_start_does_not_leave_the_store_unserved(cell, monkeypatch):
+    """Defect: the start asked the cell's coordinator once more before it served the store, and one failed answer
+    left the tenant without Records until a restart."""
+    root, host = cell
+    assert step(root, host, f"migrate:{FIRST}", monkeypatch)["last_outcome"] == cell_store.MIGRATED
+    _own_process(monkeypatch)
+    cell_store.embed_for_serving(root)
+    availability.require_servable(root)
+
+    def slow(self, *args, **kwargs):
+        raise OpError("WRITER_COORDINATOR_UNAVAILABLE", "timed out")
+
+    monkeypatch.setattr(writer_lease.LeaseCoordinatorClient, "shared_state", slow)
+    manager = writer_lease.start_server_lifecycle()
+    try:
+        assert runtime.served(root)
+    finally:
+        manager.close()
+
+
 def test_a_store_that_another_process_holds_at_the_start_is_served_afterwards(cell, monkeypatch):
     """Defect: a serving process that starts beside an export Job gives up its records until the next restart."""
     root, host = cell

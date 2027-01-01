@@ -652,18 +652,21 @@ def test_a_release_makes_no_lease_database_on_a_network_drive(clean, monkeypatch
     assert not embedded_lease.database_path(clean).exists()
 
 
-def test_a_service_asks_for_its_authority_again_before_it_serves_the_store(clean, monkeypatch):
-    """Prevents: a release, in the seconds of a service's start, that gives the store a second coordinator."""
-    _new_vault(clean)
+@pytest.mark.parametrize("configured", ["the same vault", "another"])
+def test_a_service_looks_for_a_second_authority_before_it_serves_the_store(clean, monkeypatch, configured):
+    """Prevents: a release, in the seconds of a service's start, that gives the store a second coordinator. The look
+    asks the coordinator nothing, which does not answer here."""
+    made = _new_vault(clean)
     embedded_lease.reset_local_for_tests()
     monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(clean))
     monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", "http://127.0.0.1:9")
     served = []
     monkeypatch.setattr(store_runtime, "serve", lambda *args: served.append(args))
 
-    writer_lease.serve_vault_collection_store(None)
+    vault_id = made if configured == "the same vault" else configured
+    writer_lease.serve_vault_collection_store(SimpleNamespace(config=SimpleNamespace(vault_id=vault_id)))
 
-    assert served == []
+    assert len(served) == (configured == "the same vault")
 
 
 def test_the_lease_command_drops_the_lease_of_the_process_that_started_its_shell(clean, monkeypatch, capsys):

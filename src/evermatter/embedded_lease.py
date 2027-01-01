@@ -495,13 +495,20 @@ def _refusal(code: str, reason: str) -> Exception:
     return CollectionStoreError(code, reason)
 
 
-def require_one_authority(vault_root: Path) -> None:
-    """Ask again, when a service is about to serve the store, whether its configured coordinator is the vault's only one.
+def require_one_authority(vault_root: Path, vault_id: str) -> None:
+    """Refuse, when a service is about to serve the store, a lease database that the vault got since the service started.
 
-    The service asked when it started. An owner's `store-mode release` may have made the vault's own lease database since.
+    The service proved its configured coordinator at its start (`_require_same_authority`). An owner's `store-mode
+    release` may have made the vault's own database since, always with a new id. A comparison is enough for that, and
+    a request could fail here, which would leave the store unserved until a restart. A process that serves the
+    database itself, such as a Cloud cell, has nothing to compare.
     """
-    if _LOCAL is None and _names_a_coordinator():
-        _require_same_authority(database_path(vault_root))
+    if _EMBEDDED is not None or not _names_a_coordinator():
+        return
+    own = fenced_vault(database_path(vault_root), configured=vault_id)
+    if own is not None and own != vault_id:
+        raise _refusal(OTHER_AUTHORITY, "This vault got its own lease database while the service started. Stop the "
+                       "service, unset EVERMATTER_WRITER_LEASE_URL and start it again.")
 
 
 def _require_same_authority(database: Path) -> None:
