@@ -328,7 +328,8 @@ class FakeBackend:
         self._gate("init_vault", folder=str(folder))
         self.existing_vaults.add(str(folder))
         self.initialized = True
-        return {"kb": str(Path(folder) / "Knowledge Base"), "created": ["_Schema/SKILL.md"], **self.init_report}
+        return {"vault": str(folder), "kb": str(Path(folder) / "Knowledge Base"), "created": ["_Schema/SKILL.md"],
+                **self.init_report}
 
     def continuations(self) -> list[dict]:
         self._gate("continuations")
