@@ -11,8 +11,9 @@ Semantic segments SHALL be on for a personal server unless `EVERMATTER_SEMANTIC_
 
 #### Scenario: A recording that was saved earlier
 
-- **WHEN** a server starts with the new default, and a recording was embedded before
-- **THEN** its stored parts stay as they are until its page changes
+- **WHEN** a server starts with the new default, and a recording was transcribed without times before
+- **THEN** its stored parts stay as they are, also after an edit of its page
+- **AND** `evermatter backfill-media --retime` transcribes it again and cuts it by topic
 
 ## MODIFIED Requirements
 

@@ -18,7 +18,7 @@ Scene detection and frame persistence SHALL run on a personal server unless `EVE
 #### Scenario: A person saves a video at home
 
 - **WHEN** a personal server with no setting processes a newly saved video
-- **THEN** it keeps one picture for each scene, and the text on it becomes findable
+- **THEN** it keeps one picture for each scene up to the limit, and the text on it becomes findable
 
 #### Scenario: The owner turns it off
 
@@ -29,4 +29,4 @@ Scene detection and frame persistence SHALL run on a personal server unless `EVE
 
 - **WHEN** a server starts with the new default and a saved video is already in the picture index
 - **THEN** the video is not processed again
-- **AND** its recovery from Trash finishes without pictures
+- **AND** its recovery from Trash does not wait for pictures

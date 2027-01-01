@@ -43,7 +43,12 @@ from evermatter import (
 )
 from evermatter.cli_ops import OpError
 from evermatter.governance.principal import library_scope
-from evermatter.vault import PlannedWrite, parse_frontmatter, render_frontmatter_document, serialize_frontmatter
+from evermatter.vault import (
+    PlannedWrite,
+    parse_frontmatter,
+    render_frontmatter_document,
+    serialize_frontmatter,
+)
 from evermatter.vault_store import batch, importer, read
 from evermatter.vault_store import media as store_media
 from evermatter.writer_lease import get_manager

@@ -49,7 +49,6 @@ from . import (
     diarizer_sidecar,
     language_runs,
     media_open,
-    mode,
     page_text,
     runtime_resources,
     speech_tracks,
@@ -1653,10 +1652,9 @@ def _env_flag(name: str) -> bool:
 
 
 def _diarize_enabled() -> bool:
-    """Whether recordings get speaker turns: `EVERMATTER_DIARIZE`, else whether its owner installed the speaker part.
-
-    The part is a separate install with a model whose terms each person accepts, so to install it is to ask for it."""
-    return mode.flag_setting("diarize", default=diarizer_sidecar.installed())
+    """True only when EVERMATTER_DIARIZE is set truthy. OFF by default — diarization never
+    changes existing extraction unless explicitly opted in."""
+    return _env_flag("EVERMATTER_DIARIZE")
 
 
 def _diarizer_sidecar_python() -> Path | None:

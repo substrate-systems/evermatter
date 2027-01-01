@@ -391,7 +391,7 @@ def backfill_media(
     if retime and not semantic_segments.semantic_segments_enabled():
         log_fn(
             "--retime requested but EVERMATTER_SEMANTIC_SEGMENTS is not enabled; "
-            "skipping re-timing (set EVERMATTER_SEMANTIC_SEGMENTS=1)"
+            "skipping re-timing (set EVERMATTER_SEMANTIC_SEGMENTS=1, or semantic_segments: true in the config file)"
         )
         retime = False
     # Warm the text-embedding model BEFORE any A/V extraction runs. Diarization

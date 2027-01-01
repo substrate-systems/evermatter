@@ -663,11 +663,11 @@ Every other command takes its vault from the environment. See
 | `EVERMATTER_AUTO_QUIET` | `1` enables optional non-torch GPU-pressure auto-quiet switching (default off). |
 | `EVERMATTER_DEVICE` / `EVERMATTER_TORCH_DEVICE` | Force all torch models to `cuda`, `mps`, or `cpu`. Normally leave unset and use `evermatter mode`. |
 | `EVERMATTER_MPS_FP16` | Has no effect today, because Evermatter does not run on a Mac yet. On Apple Silicon, run bge/CLIP in fp16 on the Metal GPU — ~half the memory, faster encodes (default on; set `0` to keep fp32). |
-| `EVERMATTER_VIDEO_SCENE_FRAMES` | Video scene detection + persisted, OCR'd scene-frame JPEGs. On by default on a personal server; `0` turns it off. A Cloud cell needs `1`. |
+| `EVERMATTER_VIDEO_SCENE_FRAMES` | Video scene detection + persisted, OCR'd scene-frame JPEGs. On by default on a personal server. A Cloud cell needs `1`. Config file key: `video_scene_frames`; `false` there turns it off for the server and the command line. |
 | `EVERMATTER_VIDEO_SCENE_THRESHOLD` | Scene-boundary hash threshold in bits, 1 to 64 (default 10). Config file key: `video_scene_threshold`. |
 | `EVERMATTER_VIDEO_SCENE_HIST_THRESHOLD` | Scene-boundary brightness-histogram threshold, 0 to 2 (default 0.35). Config file key: `video_scene_hist_threshold`. |
 | `EVERMATTER_VIDEO_SCENE_MIN_SECS` | Minimum scene duration in seconds; closer boundaries merge (default 4). Config file key: `video_scene_min_secs`. |
-| `EVERMATTER_SEMANTIC_SEGMENTS` | Set to enable timed transcripts + semantic segment retrieval for audio/video (default off). |
+| `EVERMATTER_SEMANTIC_SEGMENTS` | Timed transcripts, and search by topic in audio and video. On by default on a personal server. A Cloud cell needs `1`. Config file key: `semantic_segments`; `false` there turns it off for the server and the command line. |
 | `EVERMATTER_WHISPER_MODEL` | faster-whisper model size for ASR, such as `base` or `small`. |
 | `EVERMATTER_ASR_BACKEND` | ASR engine: `mlx` (Apple Silicon Metal GPU, needs the `media-mlx` extra; not usable today, because Evermatter does not run on a Mac yet) or `faster-whisper` (CUDA/CPU). Default auto-selects MLX on Apple Silicon, else faster-whisper. |
 | `EVERMATTER_ASR_LANGUAGE` | Language code to force for speech transcripts, such as `et`. Unset means the engine detects the language on speech. A `reprocess` request with a `language` takes precedence. A code the speech model does not publish fails the job. |

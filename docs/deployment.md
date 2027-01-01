@@ -2319,8 +2319,7 @@ sidecar with `pwsh -File scripts/setup-diarizer.ps1 -Prewarm` on Windows or
 service's `EVERMATTER_STATE_ROOT` when its unit sets one. The sidecar
 venv lives under the machine-local state root, keyed by the sidecar's lock, so a
 release switch keeps it. `scripts/upgrade.sh` builds a new one after a switch to a
-release that changes the lock, while speaker turns are on. They are on once the sidecar
-is built; `EVERMATTER_DIARIZE=0` turns them off.
+release that changes the lock, while `EVERMATTER_DIARIZE` is on.
 
 Named-speaker diarization's ECAPA voice embedder (`diarization` extra) runs on
 torch and follows the same precedent: it defaults to **CPU when ASR is active** (and

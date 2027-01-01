@@ -1766,8 +1766,8 @@ def _backfill_media_main(argv: list[str]) -> int:
         action="store_true",
         help="re-extract audio/video transcribed before timed transcripts (extracted_by "
         "without '+timed') so they gain per-segment [m:ss] lines — the substrate for "
-        "semantic segments. Requires EVERMATTER_SEMANTIC_SEGMENTS set in this shell (the CLI "
-        "does not read .env). One re-extraction serves --retime and --rediarize together. "
+        "semantic segments. Skipped where EVERMATTER_SEMANTIC_SEGMENTS in this shell or the config "
+        "file turns them off (the CLI does not read .env). One re-extraction serves --retime and --rediarize together. "
         "Re-timing a labeled recording requires an enabled speaker-label choice so it keeps its labels.",
     )
     args = parser.parse_args(argv)

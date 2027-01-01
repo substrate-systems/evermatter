@@ -489,29 +489,9 @@ class _FakeWhisper:
 
 def test_diarize_disabled_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("EVERMATTER_DIARIZE", raising=False)
-    monkeypatch.setattr(extract.diarizer_sidecar, "installed", lambda: False)
     assert extract._diarize_enabled() is False
     monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
     assert extract._diarize_enabled() is True
-
-
-def test_who_installed_the_speaker_part_gets_speaker_turns_without_a_setting(
-    tmp_path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Defect: a person installs the speaker part, and their recordings still come without speakers."""
-    monkeypatch.delenv("EVERMATTER_DIARIZE", raising=False)
-    monkeypatch.delenv("EVERMATTER_DIARIZE_SIDECAR_PYTHON", raising=False)
-    sidecar = extract.diarizer_sidecar
-    monkeypatch.setattr(sidecar, "venv_dir", lambda: tmp_path / "diarizer" / "this-release")
-    assert extract._diarize_enabled() is False
-
-    # Built for an earlier release: the upgrade then builds this release's, and speakers stay on.
-    built = tmp_path / "diarizer" / "an-earlier-release" / sidecar._PYTHON
-    built.parent.mkdir(parents=True)
-    built.write_text("")
-    assert sidecar.python() is None and extract._diarize_enabled() is True
-    monkeypatch.setenv("EVERMATTER_DIARIZE", "0")
-    assert extract._diarize_enabled() is False
 
 
 def test_transcribe_plain_when_diarize_off(monkeypatch: pytest.MonkeyPatch) -> None:
