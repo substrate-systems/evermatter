@@ -2461,7 +2461,7 @@ class Lead:
 class TurnLeads:
     """What the turn reached: `READY` with its leads, `SLICE_EMPTY` with none, or why there is no answer.
 
-    `evidence` holds the compile's own evidence states (`lexical_evidence`, `semantic_evidence`) as its
+    `evidence` holds the compile's own evidence states (`lexical_evidence`, `semantic_evidence`, `turn_read`) as its
     packet reported them, so a slice that is empty because a lane was warming says so. `conversation` is
     the state the compile computed for the request's conversation, which the maps packet reports.
     """
@@ -2504,7 +2504,7 @@ def turn_leads(packet: Mapping[str, Any]) -> TurnLeads:
     generation = packet.get("generation")
     evidence = tuple(
         (name, str(generation[name]))
-        for name in ("lexical_evidence", "semantic_evidence")  # nosemgrep: ep-word-set -- The packet's two evidence-state fields.
+        for name in ("lexical_evidence", "semantic_evidence", "turn_read")  # nosemgrep: ep-word-set -- The packet's evidence-state fields.
         if isinstance(generation, Mapping) and generation.get(name)
     )
     # The state the compile computed for the request's conversation; `absent` where its packet names none.

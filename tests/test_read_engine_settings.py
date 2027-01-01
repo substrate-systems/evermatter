@@ -169,3 +169,14 @@ def test_a_setting_that_the_engine_does_not_obey_leaves_the_read_to_python(
     assert left_by() == name
     assert read_door_recall.known_refusal({"turn": "northern corridor"}) == "surface"
     assert read_door_search.known_refusal(search) == ("surface" if of_searches else None)
+
+
+def test_a_message_that_is_read_in_pieces_is_left_to_python(store_vault: Path) -> None:
+    """The engine reads one text by meaning, the start of a long message, so its frame tells it to leave such a recall."""
+    long = "The crew stacked the old pipes by the fence and went to lunch. " * 8
+    with library_scope(), capabilities.active_surface(SURFACE):
+        left = [
+            read_engine_recall_state.recall_frame_state(store_vault, {"turn": turn})["left_by"]
+            for turn in ("northern corridor", f"{long}\nWho owns the northern corridor?")
+        ]
+    assert left == [None, "turn_pieces"]

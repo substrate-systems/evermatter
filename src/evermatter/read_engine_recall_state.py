@@ -427,6 +427,7 @@ def recall_frame_state(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
         context_catalogue,
         embeddings,
         prominence,
+        read_door_recall,
         read_door_state,
         read_engine_client,
         read_engine_recall_day,
@@ -454,7 +455,9 @@ def recall_frame_state(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
             files["names"] = row_name_index.SIDECAR_NAME
         return {
             "schema": schema,
-            "left_by": read_engine_settings.leaves_recall(),
+            # A long message is read in pieces, which the engine does not do yet; the door refuses it with the same test.
+            "left_by": read_engine_settings.leaves_recall()
+            or ("turn_pieces" if read_door_recall.read_in_pieces(str(args.get("turn") or "")) else None),
             "files": files,
             "row_names": read_engine_client.name_rules(root) if names else None,
             "stamp": _stamp(root),

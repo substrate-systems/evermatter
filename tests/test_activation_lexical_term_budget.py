@@ -250,7 +250,7 @@ def test_a_long_unspaced_turn_sends_only_content_bigrams_within_the_cap(
     """A long turn of long unspaced runs: the MATCH carries only the runs'
     content bigrams (no particle bigram), no more stems in all than the
     dense side reads, and the page the turn names is still reached."""
-    from evermatter import embeddings
+    from evermatter import turn_pieces
 
     kb = vault / "Knowledge Base" / "Notes"
     for index in range(120):
@@ -274,9 +274,9 @@ def test_a_long_unspaced_turn_sends_only_content_bigrams_within_the_cap(
     matches = _ranking_match_terms(statements)
     assert len(matches) == 1, matches
     assert {"議事", "事録", "共有"} <= set(matches[0]), matches[0]
-    assert len(matches[0]) <= embeddings.ACTIVATION_TURN_MAX_TOKENS, len(matches[0])
+    assert len(matches[0]) <= turn_pieces.PIECE_TOKENS, len(matches[0])
     assert not [term for term in matches[0] if _HIRAGANA.search(term)], matches[0]
-    assert working_set_runtime.ACTIVATION_LEXICAL_MAX_STEMS == embeddings.ACTIVATION_TURN_MAX_TOKENS
+    assert working_set_runtime.ACTIVATION_LEXICAL_MAX_STEMS == turn_pieces.PIECE_TOKENS
 
 
 @pytest.mark.parametrize("turn", ["", "the and of it is", "   ", "!!! ???"])

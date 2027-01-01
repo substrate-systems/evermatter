@@ -2902,8 +2902,15 @@ def resolve(
     referential: bool = False,
     property_scopes: Sequence[tuple[int, int, int]] = (),
     entity_registry: entity_types.EntityTypeRegistry | None = None,
+    last_piece_from: int = 0,
 ) -> Resolution:
     """Derive anchor statuses and the turn's verdict from categorical evidence.
+
+    `last_piece_from` is the turn token where the last piece of a long message
+    starts (`turn_pieces`), 0 for a message of one piece. Anchors that the
+    last piece names are admitted before the others of their status, so the
+    names in a pasted log above a question cannot take every place. It changes
+    no status.
 
     `turn_tokens` is the raw turn's own tokens (`TurnAnalysis.tokens`), used
     only by R1's position-aware free-standing-mention exception; production
@@ -3053,7 +3060,10 @@ def resolve(
             for entry in _ambiguity_dicts(kind, group)]
     status = activation_result.AMBIGUOUS if ambiguity else "resolved" if resolved else activation_result.UNRESOLVED
     # Partial leads cannot displace the contexts that established the verdict.
-    anchors = sorted(anchors, key=lambda item: item.status != "resolved")
+    def asked(item: ResolvedAnchor) -> bool:
+        return bool(last_piece_from) and _named_from(item, last_piece_from)
+
+    anchors = sorted(anchors, key=lambda item: (item.status != "resolved", not asked(item)))
     # Explicit current-turn names consume the ordinary allowance first. Other
     # contact, including focus-only names, cannot spend the extra allowance.
     explicit = [item for item in anchors if item.status == "resolved" and (
@@ -3062,6 +3072,8 @@ def resolve(
         and not item.exact_alias_from_focus
     )]
     admitted = {item.anchor_id for item in explicit[:MAX_EXPLICIT_ANCHORS]}
+    # What a long message asks about at its end has a place beside every name above it.
+    admitted.update([item.anchor_id for item in anchors if item.status == "resolved" and asked(item)][:MAX_ANCHORS])
     for item in anchors:
         if len(admitted) >= MAX_ANCHORS:
             break
@@ -3071,6 +3083,12 @@ def resolve(
         ambiguity=tuple(ambiguity), disambiguated_by=disambiguated_by,
         truncated=len(admitted) < len(anchors),
     )
+
+
+def _named_from(anchor: ResolvedAnchor, start: int) -> bool:
+    """Did the turn spell a word of this anchor's name at token `start` or after it?"""
+    spans = anchor.name_spans if anchor.name_spans is not None else (anchor.name_span,)
+    return anchor.name_span_segment == "turn" and any(span is not None and span[1] > start for span in spans)
 
 
 def _span_inside(inner: tuple[int, int] | None, outer: tuple[int, int] | None) -> bool:

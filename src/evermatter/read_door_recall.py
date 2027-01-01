@@ -46,7 +46,7 @@ def known_refusal(arguments: dict[str, Any]) -> str | None:
     # The arguments do not show it: a header of the request says it, over REST alone.
     if not turn and hook_cadence_carrier._CADENCE_ONLY.get():  # noqa: SLF001 - what `recovery_packet` asks
         return read_door.LEVEL_ALONE
-    if read_engine_settings.leaves_recall():
+    if read_engine_settings.leaves_recall() or read_in_pieces(turn):
         return "surface"
     # An empty one is one that Python reads too.
     if any(arguments.get(name) not in (None, False) for name in _WHOLE):
@@ -62,6 +62,14 @@ def known_refusal(arguments: dict[str, Any]) -> str | None:
     if not turn and (arguments.get("conversation") or arguments.get("trigger") == "task_refresh"):
         return "args_unported"
     return None if read_door_state.current(DOOR.link) else "recall_state_behind"
+
+
+def read_in_pieces(turn: str) -> bool:
+    """Whether ``turn`` is longer than one reading by meaning (``turn_pieces``). The engine reads one text, the start of a
+    long message, so Python answers such a recall until the engine reads the pieces too."""
+    from . import turn_pieces
+
+    return len(turn_pieces.split(turn).texts) > 1
 
 
 def for_engine(args: dict[str, Any]) -> dict[str, Any]:

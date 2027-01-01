@@ -135,10 +135,12 @@ class _QueryLane:
 
 
 _QUERY_TURN: ContextVar[_QueryLane | None] = ContextVar("embedding_query_turn", default=None)
-#: Tokens of an activation turn that are read, the model's special tokens on
-#: top. A turn's head says what it is about, and the request path has no budget
-#: for reading a pasted page.
-ACTIVATION_TURN_MAX_TOKENS = 40
+#: Tokens of one text that an activation reads, the model's special tokens on
+#: top. The request path has no budget for reading a pasted page, so a message
+#: longer than `turn_pieces.PIECE_TOKENS` is read in a fixed number of pieces.
+#: Their size is an estimate; this is the room above it, so that no piece loses
+#: its end, where the question is.
+ACTIVATION_TURN_MAX_TOKENS = 64
 _IMPORT_FAILED = False  # one-time soft-fail flag for upsert_after_write
 _CLIP_IMPORT_FAILED = False
 

@@ -50,6 +50,8 @@ _ABSTAINED = {
 _LIMIT_OUT_OF_TIME = "Memory ran out of time, so part of it was not searched."
 #: The links of a lead that this process has not loaded yet. Nothing of the search is short, and no read failed.
 _LIMIT_LINKS_LOADING = "Links between notes are still loading."
+#: A message longer than one recall can read by meaning (`turn_pieces`).
+_LIMIT_TURN_PARTLY_READ = "This message is long, so part of it was matched by its words only, not by meaning: for something in its middle, recall again with that part as the turn."
 _LIMIT_DID_NOT_FIT = "More leads matched than this reply could hold; ask again with a larger max_chars, or use search_memory."
 _LIMIT_UNAVAILABLE = "Part of memory could not be read this time (<blocks>)."
 _LIMIT_PROFILES_UNREAD = "This message's own topics were not checked for goals; only the goals of the project you are working in were looked up."
@@ -591,7 +593,11 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[fro
         # A reply that is cut to its size drops the sentences of these two causes, so the addition stands with another.
         last = next(cause for cause in reversed(kept) if cause not in ("did_not_fit", "incomplete_records"))
         sentences[last] += _ALSO_WORDS_UNCHECKED * ("words_unchecked" in dropped) + _ALSO_UNCHECKED * bool(dropped - {"words_unchecked"})
-    return causes, [sentences[cause] for cause in kept]
+    said = [sentences[cause] for cause in kept]
+    # Outside the cap: it is about the message and takes no place from what the vault left out.
+    if any(isinstance(block, Mapping) and block.get("turn_read") for block in (packet.get("generation"), packet.get("turn_slice"))):
+        return causes | {"turn_partly_read"}, [*said, _LIMIT_TURN_PARTLY_READ]
+    return causes, said
 
 
 def _abstained(packet: Mapping[str, Any]) -> bool:

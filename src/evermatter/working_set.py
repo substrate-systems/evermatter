@@ -24,6 +24,7 @@ Three properties are load-bearing and each is tested directly:
 
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 import os
@@ -55,6 +56,7 @@ from . import (
     request_budget,
     semantic_units,
     source_corrections,
+    turn_pieces,
     working_set_conversation,
     working_set_currency,
     working_set_heat,
@@ -1733,6 +1735,9 @@ def task_candidates(
     # Each lane's hits, best first, per origin; the leads come from their fusion.
     rankings: list[list[str]] = []
     routed: list[str] = []
+    # A long message is read in pieces, and the client's `focus` beside it counts as one of them.
+    texts = turn_pieces.of_message(turn, focus).texts
+    pieces = {"turn": texts, "focus": (focus,)} if len(texts) > 1 else {}
     # Origin values name the two request input segments, not inferred intent.
     for origin, query in (("turn", turn), ("focus", focus)):
         if not query.strip():
@@ -1757,7 +1762,7 @@ def task_candidates(
         if restricted:
             selected, _counted, _dropped = lexstore.select_query_units(
                 bm25.token_units(query_text, query=True), statistics.document_frequency,
-                statistics.pages, working_set_runtime.material_term_budget(),
+                statistics.pages, working_set_runtime.material_term_budget(query),
             )
             tokens = list(dict.fromkeys(stem for unit in selected for stem in unit.stems))
             context_task._deadline_check()
@@ -1778,7 +1783,7 @@ def task_candidates(
             result = lexstore.search_bm25_result(
                 vault_root, query_text, depth + 1, freshness=fresh, recall_checkpoint=checkpoint,
                 allowed_paths=allowed, admitted_paths=allowed, allow_delta=False,
-                exclude_navigation=True, term_budget=working_set_runtime.material_term_budget(),
+                exclude_navigation=True, term_budget=working_set_runtime.material_term_budget(query),
                 retained_query_units=kept_units,
             )
         if result.readiness.status == lexstore.DEADLINE_STATUS:
@@ -1808,6 +1813,7 @@ def task_candidates(
         with find_types.timing_span(timings, "working_set.task_context_vector"):
             vector_paths, vector_state = _resident_vector_paths(
                 vault_root, query, allowed, depth, reading=reading if cited is not None and dense is None else None,
+                pieces=pieces.get(origin, ()),
             )
         if dense is None:
             dense = origin, reading
@@ -3633,8 +3639,39 @@ def band_audience_allowed(vault_root: Path) -> bool:
         return False
 
 
+#: The states in which this server or this caller has no reading by meaning at all, so none of a message is singled out.
+_NOTHING_READ_BY_MEANING = frozenset({"disabled", "absent", "audience_restricted"})  # nosemgrep: ep-word-set -- closed states.
+
+
+def _piece_vectors(texts: Sequence[str]) -> list[Any]:
+    """The vectors of the pieces of a long message, in order, each encoded once per request.
+
+    The first piece answers as one short message does: None when the encoder is cold, `ModelBusyError` when it is
+    taken. A later piece that the encoder or the request's time does not allow ends the list: what was read stands.
+    """
+    from . import embeddings, runtime_resources, working_set_runtime
+
+    vectors: list[Any] = []
+    for text in texts:
+        vector = working_set_runtime.remembered_turn_vector(text)
+        if vector is None:
+            if vectors and budget_exhausted("working_set.turn_pieces"):
+                break
+            try:
+                vector = embeddings.embed_activation_query_if_loaded(text)
+            except runtime_resources.ModelBusyError:
+                if not vectors:
+                    raise
+                break
+            if vector is None:
+                break
+            working_set_runtime.remember_turn_vector(text, vector)
+        vectors.append(vector)
+    return vectors
+
+
 def signature_evidence(
-    index: working_set_index.WorkingSetIndex, turn: str
+    index: working_set_index.WorkingSetIndex, turn: str, pieces: Sequence[str] = ()
 ) -> tuple[dict[str, bool], str, Any]:
     """Optional semantic corroboration over anchors, never the recall corpus:
     `vector_band` per anchor, the state of the lane, and the turn vector it
@@ -3645,8 +3682,12 @@ def signature_evidence(
     resolver or its release guard. It cannot justify a cached negative result.
     A catalogue too small to calibrate the band (`uncalibrated`) is not worth
     an encode. The turn is encoded on the activation encoder's interactive
-    lane, read at its first `ACTIVATION_TURN_MAX_TOKENS` tokens, and measured
-    only against vectors that encoder made. A catalogue with no vectors at all
+    lane, and measured only against vectors that encoder made. A turn that
+    does not fit one reading comes with its `pieces` (`turn_pieces`): each has
+    its own band, an anchor that any piece clears is cleared, and the vector
+    is a matrix with one row per piece read, the most telling first. `busy`
+    then also says that the encoder was taken before the last piece.
+    A catalogue with no vectors at all
     (an install without an encoder) is `absent`, as it always was; vectors whose
     encoder is cold are `unavailable` (activation never loads one); vectors of
     another encoder are `absent`.
@@ -3658,6 +3699,8 @@ def signature_evidence(
     if not band_audience_allowed(index.vault_root):
         return {}, "audience_restricted", None
     try:
+        import numpy as np
+
         from . import embeddings, ranking_config, readiness, runtime_resources, working_set_runtime
 
         if readiness.should_defer("embeddings"):
@@ -3677,15 +3720,30 @@ def signature_evidence(
             return {}, "uncalibrated", None
         try:
             with call_spans.span("working_set.semantic.encode"):
-                query_vector = embeddings.embed_activation_query_if_loaded(turn)
+                if len(pieces) > 1:
+                    vectors = _piece_vectors(pieces)
+                    query_vector = np.stack(vectors) if vectors else None
+                else:
+                    query_vector = embeddings.embed_activation_query_if_loaded(turn)
         except runtime_resources.ModelBusyError:
             return {}, "busy", None
         if query_vector is None:
             return {}, "unavailable", None
         # The domain profile selection reads this vector in the same request instead of encoding the turn again.
-        working_set_runtime.remember_turn_vector(turn, query_vector)
+        if len(pieces) < 2:
+            working_set_runtime.remember_turn_vector(turn, query_vector)
+            with call_spans.span("working_set.semantic.bands"):
+                bands, state = working_set_resolve.matrix_bands(ids, matrix, query_vector, config)
+            return bands, state, query_vector
+        working_set_runtime.remember_turn_readings(turn, pieces, vectors)
+        bands, state = {}, "ready"
         with call_spans.span("working_set.semantic.bands"):
-            bands, state = working_set_resolve.matrix_bands(ids, matrix, query_vector, config)
+            for vector in vectors:
+                cleared, state = working_set_resolve.matrix_bands(ids, matrix, vector, config)
+                bands = {anchor: bands.get(anchor, False) or near for anchor, near in cleared.items()}
+        out_of_time = (active := request_budget.current()) is not None and active.yielded()
+        if state == "ready" and len(vectors) < len(pieces) and not out_of_time:
+            state = "busy"
         return bands, state, query_vector
     except Exception:  # noqa: BLE001 - optional scorer failure is explicit
         log.debug("activation signature evidence unavailable", exc_info=True)
@@ -4327,6 +4385,7 @@ def _indexed_title(index: working_set_index.WorkingSetIndex | None, path: str) -
 
 def _resident_vector_paths(
     vault_root: Path, text: str, allowed: AbstractSet[str], limit: int, *, reading: dict[str, Any] | None = None,
+    pieces: Sequence[str] = (),
 ) -> tuple[list[str], str]:
     """`(paths, state)`: the `allowed` pages whose recall chunks clear the chance band for `text`, best first.
 
@@ -4343,6 +4402,10 @@ def _resident_vector_paths(
     cited recording (`recall_recording.Reading`): the band's `threshold`, the best score of each cleared allowed page
     (`ranked`), each fresh page outside `allowed` whose best row clears the threshold (`outside`, with that row's
     `ChunkRef`), and `best_of`, which reads the best score of given allowed pages.
+
+    `pieces`, when given, are the texts a long `text` is read in, the most telling first. Each has its own
+    band and its own best pages, and the list takes one page of each in turn, so a pasted log fills only its share.
+    `reading` then holds the scores of the first piece that reaches a page outside `allowed`, or else of the first.
     """
     import numpy as np
 
@@ -4374,62 +4437,87 @@ def _resident_vector_paths(
         identity = embedding_index.identity
         if identity is None or identity.fingerprint != fingerprint:
             return [], "lane_failed"
-        vector = embeddings.embed_activation_query_if_loaded(text)
-        if vector is None:
+        if pieces:
+            vectors = _piece_vectors(pieces)
+        else:
+            vector = embeddings.embed_activation_query_if_loaded(text)
+            vectors = [] if vector is None else [vector]
+        if not vectors:
             return [], cold
-        query = np.asarray(vector, dtype=np.float32).reshape(-1)
-        if resident.matrix.ndim != 2 or query.shape[0] != resident.matrix.shape[1] or not np.all(np.isfinite(query)):
-            return [], "lane_failed"
-        norm = float(np.linalg.norm(query))
-        if norm == 0.0:
-            return [], "lane_failed"
+        queries = []
+        for vector in vectors:
+            query = np.asarray(vector, dtype=np.float32).reshape(-1)
+            if resident.matrix.ndim != 2 or query.shape[0] != resident.matrix.shape[1] or not np.all(np.isfinite(query)):
+                return [], "lane_failed"
+            norm = float(np.linalg.norm(query))
+            if norm == 0.0:
+                return [], "lane_failed"
+            queries.append(query / norm)
         # The slice encodes nothing on a small catalogue, so the profile selection reads this vector instead of
         # encoding the same turn again.
-        working_set_runtime.remember_turn_vector(text, query)
+        if len(pieces) > 1:
+            working_set_runtime.remember_turn_readings(text, pieces, vectors)
+        else:
+            working_set_runtime.remember_turn_vector(text, query)
         stale = resident.stale_paths or ()
         # A lagging matrix still holds the old rows of a page rewritten since; those rows answer for nothing. The hits
         # stand, but a rewritten page the caller may see went unread by meaning, so the reading is not the whole.
-        state = "lane_failed" if any(path in allowed for path in stale) else "ready"
+        state = "lane_failed" if any(path in allowed for path in stale) or len(vectors) < len(pieces) else "ready"
         rows = np.fromiter(
             (index for index, (path, _chunk) in enumerate(resident.metadata) if path in allowed and path not in stale),
             dtype=np.int64,
         )
         if rows.size == 0:
             return [], state
-        # Score the whole matrix, then mask: indexing first copies most of the matrix on every query (#951).
-        scores = resident.matrix @ (query / norm)
-        similarities = scores[rows]
         config = ranking_config.DEFAULT_RANKING
-        threshold = chance_band.semantic_threshold(
-            similarities,
-            alpha=float(config.working_set_semantic_alpha),
-            min_population=int(config.working_set_semantic_min_population),
-        )
-        best: dict[str, float] = {}
-        if threshold is not None:
-            for position in np.flatnonzero(np.asarray(similarities, dtype=np.float64) >= threshold):
-                path = resident.metadata[int(rows[position])][0]
-                best[path] = max(float(similarities[position]), best.get(path, float("-inf")))
-        if reading is not None:
+        listings: list[list[str]] = []
+        for unit in queries:
+            # Score the whole matrix, then mask: indexing first copies most of the matrix on every query (#951).
+            scores = resident.matrix @ unit
+            similarities = scores[rows]
+            threshold = chance_band.semantic_threshold(
+                similarities,
+                alpha=float(config.working_set_semantic_alpha),
+                min_population=int(config.working_set_semantic_min_population),
+            )
+            best: dict[str, float] = {}
+            if threshold is not None:
+                for position in np.flatnonzero(np.asarray(similarities, dtype=np.float64) >= threshold):
+                    path = resident.metadata[int(rows[position])][0]
+                    best[path] = max(float(similarities[position]), best.get(path, float("-inf")))
+            # With no threshold, too few admitted rows calibrate one; with no cleared row, the piece lists nothing.
+            listings.append(sorted(best, key=lambda page, best=best: (-best[page], page))[:limit])
+            if reading is None or reading.get("outside"):
+                continue
             proof = ChunkProof(embedding_index, (resident.epoch, resident.generation, resident.instance), resident.space)
+            outside = [] if threshold is None else _guarded_outside_rows(
+                resident, scores, threshold, allowed, stale, proof, ChunkRef,
+            )
+            if reading and not outside:
+                continue
             reading.update(
-                threshold=threshold, ranked=best,
-                outside=[] if threshold is None else _guarded_outside_rows(
-                    resident, scores, threshold, allowed, stale, proof, ChunkRef,
-                ),
+                threshold=threshold, ranked=best, outside=outside,
                 # The matrix is sorted by path, so the scorer finds each page's rows by bisection, never by a walk.
-                best_of=lambda pages: PageScorer(resident, frozenset()).best_scores(query / norm, pages),
-                best_rows=lambda pages: PageScorer(resident, frozenset()).best_refs(query / norm, pages, proof),
+                best_of=lambda pages, unit=unit: PageScorer(resident, frozenset()).best_scores(unit, pages),
+                best_rows=lambda pages, unit=unit, proof=proof: PageScorer(resident, frozenset()).best_refs(
+                    unit, pages, proof,
+                ),
                 # Every row the reading scored calibrates chance, as search's lane population does: the catalogue rows
                 # alone leave out the recordings' own kind of row and can sit higher. The step serves only a caller
                 # with full source access (D11), which may read every row. The level is computed once, on first use.
                 floor=_lazy_chance_floor(scores, config),
             )
-        # With no threshold, too few admitted rows calibrate one; with no cleared row, the lane lists nothing.
-        return sorted(best, key=lambda page: (-best[page], page))[:limit], state
+        return _in_turn(listings)[:limit], state
     except Exception:  # noqa: BLE001 - a failed dense reading leaves the keyword lanes standing
         log.debug("task-context dense reading unavailable", exc_info=True)
         return [], "lane_failed"
+
+
+def _in_turn(listings: Sequence[Sequence[str]]) -> list[str]:
+    """One item of each list in turn, each item once: the first list leads and none takes more than its share."""
+    return list(dict.fromkeys(
+        item for rank in itertools.zip_longest(*listings) for item in rank if item is not None
+    ))
 
 
 def _lazy_chance_floor(scores: Any, config: Any) -> Callable[[int], float | None]:
@@ -4530,37 +4618,41 @@ def related_pages(
                 return (), (), "cold"
             identity = embedding_index.identity
             fingerprint = embeddings.activation_fingerprint()
-            query = np.asarray(turn_vector, dtype=np.float32).reshape(-1)
-            norm = float(np.linalg.norm(query))
+            # One row for each piece of a long turn, the most telling first; a short turn is one row.
+            queries = np.atleast_2d(np.asarray(turn_vector, dtype=np.float32))
+            norms = np.linalg.norm(queries, axis=1)
             if (
                 identity is None
                 or fingerprint is None
                 or identity.fingerprint != fingerprint
                 or resident.matrix.ndim != 2
-                or query.shape[0] != resident.matrix.shape[1]
+                or queries.shape[1] != resident.matrix.shape[1]
             ):
                 return (), (), "space_mismatch"
-            if norm == 0.0:
+            if not norms.all():
                 return (), (), "unavailable"
-            similarities = resident.matrix @ (query / norm)
             config = ranking_config.DEFAULT_RANKING
-            cleared = chance_band.semantic_band(
-                similarities,
-                alpha=float(config.working_set_semantic_alpha),
-                min_population=int(config.working_set_semantic_min_population),
-            )
-            if cleared is None:
-                return (), (), "uncalibrated"
             # Only the cleared rows are mapped to pages, never the whole matrix.
             rank = {path: position for position, (path, _score) in enumerate(window)}
-            best: dict[str, float] = {}
-            for row in cleared:
-                path = resident.metadata[row][0]
-                if path in rank:
-                    best[path] = max(float(similarities[row]), best.get(path, float("-inf")))
-            # Similarity orders; it is never shown. Ties fall to the lexical rank.
+            listings: list[list[str]] = []
+            for unit in queries / norms[:, None]:
+                similarities = resident.matrix @ unit
+                cleared = chance_band.semantic_band(
+                    similarities,
+                    alpha=float(config.working_set_semantic_alpha),
+                    min_population=int(config.working_set_semantic_min_population),
+                )
+                if cleared is None:
+                    return (), (), "uncalibrated"
+                best: dict[str, float] = {}
+                for row in cleared:
+                    path = resident.metadata[row][0]
+                    if path in rank:
+                        best[path] = max(float(similarities[row]), best.get(path, float("-inf")))
+                # Similarity orders; it is never shown. Ties fall to the lexical rank.
+                listings.append(sorted(best, key=lambda page, best=best: (-best[page], rank[page], page)))
             listed: list[str] = []
-            for path in sorted(best, key=lambda page: (-best[page], rank[page], page)):
+            for path in _in_turn(listings):
                 if _is_current_page(vault_root, path, status_basis=status_basis):
                     listed.append(path)
                 if len(listed) > RETRIEVAL_CARRY_MAX_DOMAINS:
@@ -5712,12 +5804,17 @@ def _compile_packet(
 
     if budget_exhausted("working_set.semantic"):
         raise BudgetExhausted("working_set.semantic")
+    pieces = turn_pieces.of_message(turn, conversation.focus if conversation is not None else "")
     with _span(timings, "working_set.semantic"):
         if anchor and not task_refresh:
             bands, semantic_state, turn_vector = {}, "agent_choice", None
         else:
-            bands, semantic_state, turn_vector = signature_evidence(index, turn)
+            bands, semantic_state, turn_vector = signature_evidence(index, turn, pieces.texts)
     generation["semantic_evidence"] = semantic_state
+    if semantic_state not in _NOTHING_READ_BY_MEANING and len(pieces.texts) > 1 and (
+        not pieces.whole or (turn_vector is not None and len(turn_vector) < len(pieces.texts))
+    ):
+        generation["turn_read"] = "partial"
 
     row_lexicons = None
     if budget_exhausted("working_set.resolve"):
@@ -5739,6 +5836,10 @@ def _compile_packet(
         # `turn_cue` sources. Deleting it here as unused on the override path would
         # silently narrow an overridden packet to the anchor kind's default roles.
         analysis = working_set_resolve.analyze_turn(turn, vocabulary=conventions.referential)
+        # Where the last piece of a long message starts, in the turn's own tokens.
+        last_piece_from = 0 if len(pieces.texts) < 2 else max(0, len(analysis.tokens) - len(
+            working_set_index.tokens_of(working_set_index.normalize(working_set_index.subject_text(pieces.texts[0])))
+        ))
         rows = working_set_resolve.facts_from_rows(index.anchors())
         # The owner's relatives by role ("my mother"): counted over the whole catalogue, and
         # only for the owner, whom "my" names (`working_set_kinship`).
@@ -5964,6 +6065,7 @@ def _compile_packet(
                 referential=analysis.referential,
                 property_scopes=working_set_resolve.possessive_scopes(analysis),
                 entity_registry=entity_type_registry,
+                last_piece_from=last_piece_from,
             )
         if passed:
             # `applied` only when a ref qualified something: an anchor this

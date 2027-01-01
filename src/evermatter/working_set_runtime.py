@@ -70,6 +70,7 @@ from . import (
     procedure_approval,
     request_budget,
     source_corrections,
+    turn_pieces,
     view_lag,
     working_set,
     working_set_conversation,
@@ -191,9 +192,9 @@ _DEFERRED_FOLDS: ContextVar[set[Path] | None] = ContextVar("activation_deferred_
 
 
 #: The vectors this activation encoded, by the text each one encodes, held by `turn_vector_scope` so a later stage
-#: reads a vector and never encodes the turn a second time. A box shared by reference, so a stage that runs in a
-#: copy of the request's context still writes where the request reads.
-_TURN_VECTOR: ContextVar[dict[str, Any] | None] = ContextVar("activation_turn_vector", default=None)
+#: reads a vector and never encodes the turn a second time. The key `(turn,)` holds all those of a long turn. A box
+#: shared by reference, so a stage that runs in a copy of the request's context still writes where the request reads.
+_TURN_VECTOR: ContextVar[dict[Any, Any] | None] = ContextVar("activation_turn_vector", default=None)
 
 
 @contextmanager
@@ -218,9 +219,39 @@ def remember_turn_vector(text: str, vector: Any) -> None:
 
 
 def remembered_turn_vector(turn: str) -> Any:
-    """The vector the activation encoded for exactly `turn`, or None when no stage encoded it."""
+    """The vector the activation encoded for exactly `turn`, or None when no stage encoded it.
+
+    A long message is read in pieces, and this is the vector of its last piece; `remembered_turn_readings` has all.
+    """
     box = _TURN_VECTOR.get()
     return None if box is None else box.get(turn)
+
+
+def remember_turn_readings(turn: str, pieces: Sequence[str], vectors: Sequence[Any]) -> None:
+    """Record the vectors of the read `pieces` of a long message, the most telling first. The first record stands."""
+    box = _TURN_VECTOR.get()
+    if box is None or not vectors:
+        return
+    for piece, vector in zip(pieces, vectors, strict=False):
+        box.setdefault(piece, vector)
+    box.setdefault(turn, vectors[0])
+    box.setdefault((turn,), tuple(vectors))
+
+
+def remembered_turn_readings(turn: str, focus: str = "") -> tuple[Any, ...]:
+    """Every vector the activation made for `turn`, the most telling first: one for a short message, one for each
+    piece read of a long one (its end, its start, then backwards), none when nothing was encoded. The client's
+    `focus`, when given and encoded, comes second.
+
+    A caller scores each vector on its own and lets each keep its best finds, the first vector's first. The plain best
+    score over all of them lets a pasted log take every place.
+    """
+    box = _TURN_VECTOR.get()
+    if box is None:
+        return ()
+    vector, own = box.get(turn), box.get(focus)
+    first, *others = box.get((turn,)) or (() if vector is None else (vector,)) or (None,)
+    return tuple(reading for reading in (first, own, *others) if reading is not None)
 
 
 #: The vaults whose lexical catalogue a pinned request asked to repair (`pin_lexical_checkpoint`).
@@ -1593,9 +1624,9 @@ def _schedule_reembed(
 #: head of distinctive words is what names a page, and the whole turn made
 #: the stage cost 3.2-4.3 s on long live turns. Re-measure, don't hand-tune.
 ACTIVATION_LEXICAL_MAX_TERMS = 12
-#: The most stems those units carry into the MATCH: the dense side's own cap
-#: on a turn (`embeddings.ACTIVATION_TURN_MAX_TOKENS`). Only unspaced runs
-#: come near it; a spaced word is one stem.
+#: The most stems those units carry into the MATCH: the dense side's own size
+#: of one reading (`turn_pieces.PIECE_TOKENS`). Only unspaced runs come near
+#: it; a spaced word is one stem.
 ACTIVATION_LEXICAL_MAX_STEMS = 40
 #: On a turn with more units than `ACTIVATION_LEXICAL_MAX_TERMS`, a unit on
 #: more than this share of the knowledge base's pages is a near-stopword for
@@ -1607,8 +1638,12 @@ ACTIVATION_LEXICAL_COMMON_FRACTION = 0.1
 ACTIVATION_LEXICAL_COMMON_MIN_PAGES = 100
 
 
-def lexical_term_budget():
-    """The activation lexical stage's `lexstore.QueryTermBudget`."""
+def lexical_term_budget(turn: str = ""):
+    """The activation lexical stage's `lexstore.QueryTermBudget`.
+
+    `turn` is the message whose content words are asked for. One that is read in pieces keeps a share of the
+    units for its last and its first piece; for a shorter one the budget is the same without it.
+    """
     from . import lexstore
 
     return lexstore.QueryTermBudget(
@@ -1616,10 +1651,22 @@ def lexical_term_budget():
         max_stems=ACTIVATION_LEXICAL_MAX_STEMS,
         common_fraction=ACTIVATION_LEXICAL_COMMON_FRACTION,
         common_min_pages=ACTIVATION_LEXICAL_COMMON_MIN_PAGES,
+        ends=_end_units(turn),
     )
 
 
-def material_term_budget():
+def _end_units(turn: str) -> tuple[int, int]:
+    """How many query units the first and the last piece of `turn` hold, `(0, 0)` for a message of one piece."""
+    from . import bm25
+
+    texts = turn_pieces.split(turn).texts
+    if len(texts) < 2:
+        return 0, 0
+    last, first = (len(bm25.token_units(content_words(text), query=True)) for text in texts[:2])
+    return first, last
+
+
+def material_term_budget(turn: str = ""):
     """Bound relevant-claim lookup independently of anchor resolution.
 
     A long turn may discuss several admitted contexts. The resolver's small
@@ -1627,7 +1674,7 @@ def material_term_budget():
     ranker can consume a larger finite query without widening admission or the
     packet. Extra stems leave room for unspaced runs beside spaced topics.
     """
-    budget = lexical_term_budget()
+    budget = lexical_term_budget(turn)
     return replace(budget, max_units=96, max_stems=128, common_after_units=budget.max_units)
 
 
@@ -1887,7 +1934,7 @@ def _lexical_query(
         allow_delta=False,
         min_matched_terms=2,
         recall_checkpoint=recall_checkpoint,
-        term_budget=lexical_term_budget(),
+        term_budget=lexical_term_budget(words),
         term_selection=selection,
         excluded_corroboration_stems=excluded_corroboration_stems,
         query_context=query_context,
@@ -2482,7 +2529,7 @@ def carry_named_groups(
                 corroboration_groups=[list(pair) for pair in component],
                 recall_checkpoint=recall_checkpoint,
                 # The first lexical pass's budget (main): the rarest units only.
-                term_budget=lexical_term_budget(),
+                term_budget=lexical_term_budget(turn),
                 exclude_navigation=True,
                 exclude_raw_material=True,
                 query_context=query_context,
@@ -3015,7 +3062,7 @@ def title_listing(
             # uses the maintained strict-majority rule for each unspaced run.
             min_matched_terms=2,
             recall_checkpoint=recall_checkpoint,
-            term_budget=lexical_term_budget(),
+            term_budget=lexical_term_budget(turn),
             exclude_navigation=True,
             exclude_raw_material=True,
             query_context=query_context,

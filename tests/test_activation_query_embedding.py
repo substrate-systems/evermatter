@@ -9,7 +9,7 @@ import time
 import numpy as np
 import pytest
 
-from evermatter import cloud_cell, embedding_backend, embeddings, runtime_resources
+from evermatter import cloud_cell, embedding_backend, embeddings, runtime_resources, turn_pieces
 
 
 def _install_gate(monkeypatch: pytest.MonkeyPatch) -> runtime_resources.ModelAdmissionGate:
@@ -414,8 +414,9 @@ def test_the_activation_turn_is_read_at_40_tokens_in_both_topologies(monkeypatch
     embeddings.embed_activation_query_if_loaded("continue")
     embeddings.embed_query_if_loaded("a recall query")
 
-    assert embeddings.ACTIVATION_TURN_MAX_TOKENS == 40
-    assert caps == [40, 40, None], "only the activation turn is capped; a recall query is not"
+    cap = embeddings.ACTIVATION_TURN_MAX_TOKENS
+    assert cap > turn_pieces.PIECE_TOKENS, "a piece is an estimate, and the cap may not cut its end"
+    assert caps == [cap, cap, None], "only the activation turn is capped; a recall query is not"
 
 
 def test_query_and_passage_prefixes_come_from_the_resident_profile(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -735,7 +735,8 @@ class _Cutting:
         summary = f"{summary} {_SAYS_CUT}".strip()
         if form == _SHORT:
             # What sends the agent to the rows stays, whoever cut them, and that the leads can be older than the vault.
-            older = [sentence for sentence in trimmed.get("limits") or () if sentence == recall_summary._LIMIT_STALE]  # noqa: SLF001
+            older = [sentence for sentence in trimmed.get("limits") or ()
+                     if sentence in (recall_summary._LIMIT_STALE, recall_summary._LIMIT_TURN_PARTLY_READ)]  # noqa: SLF001
             asked = [sentence for sentence in trimmed.get("limits") or () if "query_records" in sentence]
             named = [sentence for sentence in asked if not sentence.startswith(_INCOMPLETE_ROWS)]
             limits = [_SHORT_LIMIT if rows or named == asked else _SHORT_LIMIT_ROWS, *older, *rows, *named]
