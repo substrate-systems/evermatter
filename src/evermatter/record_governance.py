@@ -1310,6 +1310,19 @@ def path_released(vault_root: Path, relative: str) -> bool:
     return _authorize(Path(vault_root), relative)
 
 
+def any_row_file_released(
+    vault_root: Path, manifest: collections.CollectionManifest, files: Iterable[str],
+) -> bool:
+    """Whether the caller may read one of these files as a row of its collection, decided as the query decides each."""
+    root, items_under = Path(vault_root), _items_under(manifest)
+    with authorization_pass(root):
+        for relative in sorted(files):
+            request_budget.checkpoint()
+            if _authorize(root, relative, items_under=items_under):
+                return True
+    return False
+
+
 @dataclass(frozen=True, slots=True)
 class LinkResolution:
     """What a link value names for one reader: `page` (with its path), `row` (with its label),

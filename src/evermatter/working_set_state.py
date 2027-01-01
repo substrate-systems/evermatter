@@ -28,7 +28,9 @@ from .collection_store.preview import (
     bound_writer,
     canonical_read,
     selected_projection_writer,
+    selected_writer,
 )
+from .list_row_names import spellings
 from .working_set_index import normalize, terms_of, tokens_of
 
 log = logging.getLogger(__name__)
@@ -562,17 +564,39 @@ def _governed_rows(
     return [row for row in getattr(result, "rows", ()) or () if isinstance(row, Mapping)]
 
 
+def _names_a_released_row(
+    vault_root: Path, path: str, said: frozenset[tuple[str, ...]], state_fields: Sequence[str],
+) -> bool:
+    """Whether a file-held list has a row that this caller may read whose file holds a name from `said`.
+
+    The names are every caller's, so the rows that hold one are decided here. A row that is withheld then costs its own
+    decision and no reading of the list, whose time would tell that the name stands in it.
+    """
+    from . import list_row_names, record_governance
+
+    try:
+        manifest, files = list_row_names.files_naming(vault_root, path, said, frozenset(state_fields))
+        return bool(files) and record_governance.any_row_file_released(vault_root, manifest, files)
+    except Exception:  # noqa: BLE001 - a list that cannot be read now names nothing, as its query would refuse
+        log.debug("current state: a list's names could not be read", exc_info=True)
+        return False
+
+
 def named_rows(
-    vault_root: Path, path: str, *, says: Callable[[str], bool],
+    vault_root: Path, path: str, *, said: frozenset[tuple[str, ...]],
     state_fields: Sequence[str], date_fields: Sequence[str],
 ) -> tuple[str, str] | None:
-    """The rows of the list at `path` that hold a name which `says` accepts: their statement, and the newest's day.
+    """The rows of the list at `path` that hold a name from `said`: their statement, and the newest's day.
 
-    None where no row holds one, or the list cannot be read now. A state value names nothing.
+    None where no row holds one, or the list cannot be read now. A state value names nothing. The list is read only
+    when a row that this caller may read holds such a name in its file.
     """
-    from . import working_set
+    from . import list_row_names, working_set
 
     if _store_held_outside_a_bound_request(vault_root, path):
+        return None
+    # A list that this request reads through the store has an index there, and its files may trail it.
+    if selected_writer(vault_root, path) is None and not _names_a_released_row(vault_root, path, said, state_fields):
         return None
     manifest = _governing_manifest(vault_root, SimpleNamespace(path=path))
     if manifest is None:
@@ -586,7 +610,9 @@ def named_rows(
     skipped = {*state_fields, date_column}
     found = [
         row for row in rows
-        if any(says(name) for field in fields if field not in skipped for name in _written_names(row.get(field)))
+        if any(
+            name in said for field in fields if field not in skipped for name in list_row_names.written_names(row.get(field))
+        )
     ]
     if not found:
         return None
@@ -602,26 +628,13 @@ def named_rows(
             head = f"{head}, {shown} of them shown"
         return f"{head}: " + " | ".join(f"({number}) {line}" for number, line in enumerate(lines[:shown], 1))
 
-    said = statement(len(lines))
+    told = statement(len(lines))
     if not working_set.cut_later():
         # Nobody cuts this packet afterwards, so the line keeps the length of every other state: the newest rows that fit
         # it whole, or the start of the newest one.
-        said = next((text for shown in range(len(lines), 0, -1) if len(text := statement(shown)) <= STATEMENT_MAX_CHARS),
+        told = next((text for shown in range(len(lines), 0, -1) if len(text := statement(shown)) <= STATEMENT_MAX_CHARS),
                     bounded_statement(statement(1)))
-    return said, str(found[0].get(date_column) or "") if date_column else ""
-
-
-def _written_names(value: Any) -> list[str]:
-    """A row's value as it is written, and a link by the names it shows."""
-    if isinstance(value, (list, tuple)):
-        return [name for item in value for name in _written_names(item)]
-    if not isinstance(value, str):
-        return []
-    text = value.strip()
-    if text.startswith("[[") and text.endswith("]]"):
-        target, _, label = text[2:-2].partition("|")
-        return [label, target.partition("#")[0].rsplit("/", 1)[-1].removesuffix(".md")]
-    return [text]
+    return told, str(found[0].get(date_column) or "") if date_column else ""
 
 
 def _from_records(
@@ -746,7 +759,7 @@ def _names_thing(value: Any, wanted: set[tuple[str, ...]], ref: str) -> bool:
         return False
     if ref and value.strip() == ref:
         return True
-    return any(tuple(tokens_of(spelling)) in wanted for spelling in _written_names(value))
+    return any(tuple(tokens_of(spelling)) in wanted for spelling in spellings(value))
 
 
 def _statement_from(

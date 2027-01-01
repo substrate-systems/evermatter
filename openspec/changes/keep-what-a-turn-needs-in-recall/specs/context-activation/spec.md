@@ -123,6 +123,28 @@ named value of a row other than its state. Otherwise the line SHALL keep its tit
 - **WHEN** a turn holds the collection's whole title
 - **THEN** its line carries the row
 
+### Requirement: A recall reads the rows of a list only for a turn that names one
+For a list that is kept in files, a recall SHALL decide and read rows for the list's line only when the turn holds a name
+that stands in a row which the caller may read. The names kept for that question SHALL follow the files as they are at
+the turn, SHALL be shown to nobody, and SHALL end with the recall's time and a cap of their own.
+
+#### Scenario: A turn that names nothing in a list
+- **WHEN** a turn names no value of any row of the lists that a reply shows
+- **THEN** no row of those lists is decided or read for the turn
+
+#### Scenario: A row is written, changed or removed
+- **WHEN** a row's file is written, changed or removed before a turn that names a value of it
+- **THEN** that turn's line follows the files as they are now
+
+#### Scenario: A withheld row holds the name
+- **WHEN** only a row that the caller may not read holds the named value
+- **THEN** the line is the same as when no row holds it, and the list is not read
+
+#### Scenario: The time ends first
+- **WHEN** the lookup ends before it reaches a list
+- **THEN** that list's line keeps its newest row if the turn holds the list's title, and otherwise says that its row
+  could not be read in time
+
 ### Requirement: A list's row is dated by the field its schema declares
 Where a collection's schema declares one date or date-time field, the row that states the collection SHALL be chosen by
 that field. A row that no date field orders SHALL say that it is one row of the list.
