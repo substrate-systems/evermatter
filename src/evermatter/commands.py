@@ -5480,7 +5480,7 @@ def op_get(
                 measured["entries"] = len(out["history"] or [])
     if links:
         with call_spans_module.span("read.links", {}) as measured:
-            out["links"] = _link_summary(vault_root, out.get("path", ""), out.get("body", ""))
+            out["links"] = _link_summary(vault_root, out.get("path", ""), result.body)
             if measured is not None:
                 inbound = (out["links"] or {}).get("inbound")
                 measured["inbound"] = None if inbound is None else len(inbound)
