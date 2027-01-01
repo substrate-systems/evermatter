@@ -34,7 +34,7 @@ The text of a saved page ends with a section of the service that begins with a f
 
 **Which address.** The widest that `srcset` names, for the element or its `picture` parent, else the one that a lazy loader keeps in `data-src` or `data-srcset`, else `src`, made absolute against the page. An address in `srcset` can itself hold commas, so the list is read by the rule of the HTML standard. A width above 4,096 pixels is passed over when a smaller one is offered, so that the named file stays one that can be kept. An address that is not `https` or has more than 2,048 characters cannot be saved by link. Its picture is named by its words alone, and gets no line when it has none.
 
-**Bounds.** At most 500 lines, and 2,000 characters for the words of each. Both only stop a page that would fill the Source with pictures. An article has far fewer, and a description of a chart is shorter. What is left out first are the pictures without words, and the first line says that more were found.
+**Bounds.** At most 500 lines, and 2,000 characters for the words of each. Both only stop a runaway page: an article has far fewer pictures, and a description of a chart is shorter. What the whole section can take is the room that the page's own text leaves under the bound on supplied text (next paragraph). A caption that several pictures share stands whole at the first of them, and with its first 100 characters at the others, so that it does not take the room of their addresses. At most 2,000 addresses are read, first those of pictures with words. What is left out first are the pictures without words, and the first line says that more were found. The work grows in step with the size of the page.
 
 **The page's text comes first.** The bound on supplied text is checked for the main text alone. The section is cut to the lines that still fit, and the first line of the text gives the number that it then names. When no line fits, both are left out. The section never costs a page its text.
 
@@ -87,7 +87,7 @@ When the question is about something that only a picture shows, such as a chart,
 ## Risks / Trade-offs
 
 - **The section can name a decoration, and it can miss a picture.** A wrong line costs nothing, because the HTML file stays. A missed picture is the reason why the section claims no completeness.
-- **Up to 50 lines of addresses stand in a page's text, where a search can meet them.** They stand at the end, under their own first line.
+- **Up to 500 lines of addresses stand in a page's text, where a search can meet them.** They stand at the end, under their own first line. A page with that many pictures is rare, and the bound on supplied text holds for it as for any page.
 - **A picture that nobody saves is still lost when its address stops answering.** This is a choice. A page can name dozens of pictures, and the service cannot tell a chart from a portrait without fetching each. Fetching all of them would mean dozens of requests to a site for one save, against the promise that one request fetches one item. So the page keeps the words and the address, and the agent or the person saves the picture that matters.
 - **Sites often serve pictures from another host.** A rule for a site then does not name the host of its pictures. The checks for that host hold, and the owner can turn it off by name.
 - **A site may serve its pictures only to its own pages.** The save then says that the file could not be fetched, and the person can add a file of their own.

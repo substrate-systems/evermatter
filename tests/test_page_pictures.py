@@ -172,22 +172,57 @@ def test_an_address_counts_once_and_takes_the_words_of_either_element():
 
 
 @needs_parser
-def test_pictures_with_words_come_first_and_at_most_fifty_are_named():
-    bare = "".join(f'<img src="/bare-{index}.png">' for index in range(48))
+def test_pictures_with_words_come_first_and_no_more_than_the_bound_are_named():
+    most = page_pictures.MAX_PICTURES
+    bare = "".join(f'<img src="/bare-{index}.png">' for index in range(most - 2))
     worded = "".join(f'<img src="/said-{index}.png" alt="Said {index}">' for index in range(3))
 
     found = _read(_in_article(bare + worded))
 
-    assert [picture.words for picture in found.pictures] == ["Said 0", "Said 1", "Said 2", *[""] * 47]
+    assert [picture.words for picture in found.pictures] == ["Said 0", "Said 1", "Said 2", *[""] * (most - 3)]
     assert found.pictures[3].address == "https://shore.example/bare-0.png" and found.more
     assert not _read(_in_article(bare)).more
 
 
 @needs_parser
-def test_a_page_with_more_than_fifty_pictures_with_words_names_the_first_fifty():
+def test_a_page_with_more_pictures_with_words_than_the_bound_names_the_first():
     found = _read(_in_article("".join(f'<img src="/{index}.png" alt="Said {index}">' for index in range(page_pictures.MAX_PICTURES + 1))))
 
     assert [picture.words for picture in found.pictures] == [f"Said {index}" for index in range(page_pictures.MAX_PICTURES)] and found.more
+
+
+@needs_parser
+def test_a_picture_with_words_is_named_after_thousands_without():
+    """Defect: only the first addresses of the page were read, and a chart after them was left out."""
+    bare = "".join(f'<img src="/bare-{index}.png">' for index in range(2_100))
+
+    found = _read(_in_article(bare + '<img src="/chart.png" alt="Chart">'))
+
+    assert found.pictures[0] == Picture(*CHART) and found.more
+
+
+@needs_parser
+def test_a_caption_that_pictures_share_stands_whole_once():
+    """Defect: one long caption at each of its pictures took the room of the other pictures' addresses."""
+    caption = "Tides of the bay " * 60
+    images = "".join(f'<img src="/{index}.png">' for index in range(3))
+
+    first, *others = _read(_in_article(f"<figure>{images}<figcaption>{caption}</figcaption></figure>")).pictures
+
+    assert first.words == caption.strip()
+    assert [other.words for other in others] == [f"{caption[:99].strip()}…"] * 2
+    assert [other.address for other in others] == ["https://shore.example/1.png", "https://shore.example/2.png"]
+
+
+@needs_parser
+def test_the_captions_of_one_figure_are_read_in_step_with_the_page(monkeypatch):
+    """Defect: each further caption cleaned all earlier ones again."""
+    read, plain = [], page_pictures._plain
+    monkeypatch.setattr(page_pictures, "_plain", lambda text: read.append(len(text)) or plain(text))
+
+    found = _read(_in_article(f'<figure><img src="/chart.png">{"<figcaption>a</figcaption>" * 1_000}</figure>'))
+
+    assert found.pictures[0].words == " ".join("a" * 1_000) and sum(read) < 5_000
 
 
 @needs_parser

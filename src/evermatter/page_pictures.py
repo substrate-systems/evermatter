@@ -18,10 +18,12 @@ from .vocabulary.bootstrap import one_line
 
 #: The fixed line that begins the section.
 HEADING = "Pictures on this page"
-#: The most pictures that one page names, and the most characters of a picture's words. Both only stop a page that
-#: would fill the Source with pictures: an article has far fewer, and a long description of a chart is shorter.
+#: The most pictures that one page names, and the most characters of a picture's words. Both only stop a runaway page:
+#: an article has far fewer, and a long description of a chart is shorter.
 MAX_PICTURES = 500
 MAX_WORDS_CHARS = 2_000
+#: A caption that several pictures share stands whole at the first of them, and with this many characters at the others.
+REPEATED_WORDS_CHARS = 100
 #: A picture without a caption that states a shorter side is an icon or a tracking pixel.
 MIN_SIDE = 100
 #: A wider file is passed over when a smaller one is offered, so that the named file stays one that can be kept.
@@ -79,6 +81,14 @@ class _File(NamedTuple):
 @dataclass(slots=True)
 class _Figure:
     caption: str = ""
+    pieces: list[str] = field(default_factory=list)
+    room: int = MAX_WORDS_CHARS
+
+    def add(self, text: str) -> None:
+        """Keep one caption of the figure. Each is cleaned once, so the work grows in step with the page."""
+        if self.room > 0 and (said := _plain(text)):
+            self.pieces.append(said)
+            self.room -= len(said) + 1
 
 
 @dataclass(slots=True)
@@ -198,13 +208,14 @@ def _walk(body: Any) -> _Walk:
             part.text, part.end = walk.text - part.text, len(walk.images)
             walk.main_parts.append(part)
         if tag == "figure":
-            figures.pop()
+            figure = figures.pop()
+            figure.caption = _plain(" ".join(figure.pieces))
         elif tag == "picture":
             sources.pop()
         elif tag == "figcaption":
             figure, pieces = captions.pop()
-            if figure is not None and len(figure.caption) < MAX_WORDS_CHARS and (said := _plain("".join(pieces))):
-                figure.caption = _plain(f"{figure.caption} {said}")
+            if figure is not None:
+                figure.add("".join(pieces))
         if element is not body:
             text(element.tail)
     return walk
@@ -287,44 +298,43 @@ def _chosen(
     images: Sequence[_Image], base: str, own: set[str | None], can_be_saved: Callable[[str], bool],
 ) -> Found:
     """The pictures to name: each address once, first those with words, at most `MAX_PICTURES`."""
-    words_of: dict[str, str] = {}
-    left_out: set[str] = set()
-    with_words = without = read_so_far = 0
-
-    def saved(address: str) -> bool:
-        return len(address) <= _MAX_ADDRESS_CHARS and can_be_saved(address)
-
+    worded: list[tuple[str, str]] = []
+    bare: list[tuple[str, str]] = []
     for image in images:
         words = image.figure.caption if image.figure is not None else ""
         if image.small and not words:
             continue
         words = words or _plain(image.alt)
+        (worded if words else bare).append((image.address, words))
+
+    def saved(address: str) -> bool:
+        return len(address) <= _MAX_ADDRESS_CHARS and can_be_saved(address)
+
+    named: dict[str, str] = {}
+    more = False
+    # A page with very many pictures without words still names the ones that have words.
+    for read_so_far, (written, words) in enumerate((*worded, *bare)):
         if read_so_far == _MAX_READ:
-            left_out.add(image.address)
+            more = more or written not in named
             break
-        read_so_far += 1
         # Several images of one `picture` can share one long address, so such an address stays as it is written.
-        address = image.address if len(image.address) > _MAX_ADDRESS_CHARS else _address(image.address, base)
-        if address is None or address in own:
+        address = written if len(written) > _MAX_ADDRESS_CHARS else _address(written, base)
+        if address is None or address in own or address in named:
             continue
-        if address in words_of:
-            if words and not words_of[address]:
-                words_of[address] = words
-                with_words, without = with_words + 1, without - 1
-        elif words:
-            if with_words >= MAX_PICTURES:
-                left_out.add(address)
-                break
-            words_of[address] = words
-            with_words += 1
-        elif without >= MAX_PICTURES or not saved(address):
-            left_out.add(address)  # without words and without an address to save, a line would say nothing
+        if len(named) == MAX_PICTURES:
+            more = True
+            break
+        if words or saved(address):
+            named[address] = words
         else:
-            words_of[address] = ""
-            without += 1
-    ordered = sorted(words_of.items(), key=lambda item: not item[1])  # stable: each group keeps the page's order
-    pictures = tuple(Picture(words, address if saved(address) else None) for address, words in ordered[:MAX_PICTURES])
-    return Found(pictures, len(ordered) > MAX_PICTURES or bool(left_out - words_of.keys()))
+            more = True  # without words and without an address to save, a line would say nothing
+    shown: set[str] = set()
+    pictures = []
+    for address, words in named.items():
+        pictures.append(Picture(one_line(words, REPEATED_WORDS_CHARS) if words in shown else words,
+                                address if saved(address) else None))
+        shown.add(words)
+    return Found(tuple(pictures), more)
 
 
 def _plain(text: str) -> str:

@@ -46,6 +46,11 @@ A text with the section SHALL begin with one line that says how many pictures ar
 - **WHEN** a page has 501 pictures at addresses that can be saved
 - **THEN** the first line says that 500 pictures are named, and that more were found
 
+#### Scenario: Several pictures share a long caption
+- **WHEN** a figure has three pictures and one caption of 300 characters
+- **THEN** the line of the first picture holds the whole caption
+- **AND** each other line holds its first 100 characters and its own address
+
 ### Requirement: The section claims no completeness
 
 The section, the first line and the reply of a save SHALL speak only of pictures that were found. They SHALL NOT say that a page has no pictures, and SHALL NOT say that the kept file holds a drawing. The shipped tool text and media skill SHALL say that a page may have pictures that its text does not name.
