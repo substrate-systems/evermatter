@@ -732,7 +732,7 @@ def test_a_finished_import_keeps_its_record_when_its_copies_cannot_be_compared_n
     filer = import_filing.Filer(vault)
     with monkeypatch.context() as faulty:
         if answer == "login":
-            faulty.setattr(write_intake, "login_state", lambda _principal: auth_sessions.OriginLogin.NOT_VALID)
+            faulty.setattr(auth_sessions, "background_login_state", lambda _principal: auth_sessions.OriginLogin.NOT_VALID)
         else:
             faulty.setattr(filer, "_invoke", invoke)
         assert filer.run_once(import_id) == (import_filing._FAULT_BACKOFF_SECONDS if answer == "warming" else None)
@@ -760,7 +760,7 @@ def test_a_finished_import_asks_nothing_when_its_comparison_is_cut_off_after_the
     assert filer.run_once(import_id) == 0.0, "one call compared both pages, so nothing was cut off"
     with monkeypatch.context() as faulty:
         if answer == "login":
-            faulty.setattr(write_intake, "login_state", lambda _principal: auth_sessions.OriginLogin.NOT_VALID)
+            faulty.setattr(auth_sessions, "background_login_state", lambda _principal: auth_sessions.OriginLogin.NOT_VALID)
         else:
             faulty.setattr(filer, "_invoke", refused)
         assert filer.run_once(import_id) is None

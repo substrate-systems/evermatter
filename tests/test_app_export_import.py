@@ -830,6 +830,6 @@ def test_a_damaged_row_of_an_export_names_no_text_and_does_not_stop_the_plan(tmp
     whole = {"path": "export/tide.md", "sha256": "0" * 64}
     rows = [(1, {"export": "export.zip", "next": 1, "status": "derived", "files": files}),
             (2, {"export": "export.zip", "next": 2, "status": "derived", "files": [whole]})]
-    monkeypatch.setattr(export_expansion.import_stage, "read_expansion_rows", lambda root, import_id: iter(rows))
+    monkeypatch.setattr(export_expansion.import_stage, "read_expansion_rows", lambda *_args, **_options: iter(rows))
 
     assert export_expansion.transcript_texts(tmp_path, "0" * 32) == {"export/tide.md": (None, "0" * 64)}
