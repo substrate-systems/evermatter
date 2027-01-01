@@ -10230,7 +10230,10 @@ def _op_activate_context_body(
             from . import fitting_lines
 
             return fitting_lines.compile_block(
-                vault_root, caller, reach=[*(item["path"] for item in slice_block["items"]), *reach.leads],
+                vault_root, caller, reach=[
+                    # A project and a topic have no page, so their items carry no path.
+                    *(item["path"] for item in slice_block["items"] if item.get("path")), *reach.leads,
+                ],
                 message=reach.message, shown=shown, discovery_gap=reach.gap(links=False), timings=timings,
             )
 

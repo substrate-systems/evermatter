@@ -172,6 +172,21 @@ def test_a_useful_line_on_a_broader_page_reaches_the_first_reply(
     assert names.index("standing_rules") + 1 == names.index("fitting_lines")
 
 
+def test_a_reply_that_also_names_a_project_still_shows_the_line(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A project in the turn slice has no page of its own, and reading its path took the whole block away."""
+    _write(
+        vault, "Knowledge Base/_Schema/project-keys.yaml",
+        "projects:\n  clay: {folder: Clay, category: domain, domain: crafts}\n",
+    )
+    _page(vault, "kiln-log", "projects: [clay]\n", body="The kiln needs two days to cool.\n")
+    _library(vault, monkeypatch, {"workshop-suppliers": SUPPLIERS.replace("{category}", "fact")}, {"Harbour Ceramics": 0.5})
+
+    reply = _activate(vault, turn=TURN)
+
+    assert [item["ref"] for item in reply["turn_slice"]["items"] if "path" not in item] == ["project:clay"]
+    assert any(text.startswith("Ring Harbour Ceramics") for text in _texts(reply))
+
+
 def test_a_message_on_a_subject_with_nothing_saved_gets_no_line(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Shared uncommon words let in lines that had nothing to do with the message: a line that has a score needs its score."""
     _library(vault, monkeypatch, {"workshop-suppliers": SUPPLIERS.replace("{category}", "fact")}, {})
