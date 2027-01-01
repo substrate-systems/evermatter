@@ -149,6 +149,13 @@ A save with `upload` SHALL issue the upload where the call is a proven stdio req
 - **WHEN** a REST call with the service key asks for an upload
 - **THEN** it gets the refusal that names the inline argument
 
+#### Scenario: A client signs in to the local HTTP server with its own token
+
+- **GIVEN** a local HTTP server without a base URL
+- **WHEN** a client with a verified local token saves a file by its path
+- **THEN** it gets an upload at the server's own loopback address, bound to its login
+- **AND** it keeps what its login allows, such as `upload_files` and a file in parts
+
 ### Requirement: A stdio server takes bytes at a loopback address while an upload is open
 
 While an upload of a stdio server is open, the server SHALL listen on `127.0.0.1` at a port that the system picks, and the upload SHALL name that address. An upload is open until its send has used the ticket and has its answer, or the ticket has ended, and one whose file came from its page also until that page has read the outcome, at most ten minutes after the send. Without an open upload, a stdio server SHALL listen on no port.
@@ -178,6 +185,12 @@ A stdio server SHALL answer a send when the save has an outcome, and SHALL NOT p
 - **WHEN** a file arrives over stdio and the store does not become free in time
 - **THEN** the answer says that the file is not saved and to send it again, and no copy stays on disk
 
+#### Scenario: The copy cannot be deleted
+
+- **WHEN** nothing was written and the copy of the file cannot be deleted then
+- **THEN** the answer says that the file is not saved and that a copy is still on this computer, and never that nothing was kept
+- **AND** the ticket stays used
+
 #### Scenario: Another server holds the vault
 
 - **GIVEN** a stdio server on a vault whose store another process runs
@@ -200,17 +213,49 @@ When a stdio server cannot prove whether a save was written, its answer SHALL sa
 
 ### Requirement: The loopback listener answers only its own senders
 
-The listener SHALL refuse a request whose `Host` is not its own address and port, and one whose `Origin` is present and not its own. Apart from the upload's page, it SHALL require a ticket or a page token that this process issued. It SHALL refuse the general upload key and SHALL serve neither the tools nor the REST routes. A request to it SHALL NOT count as a stdio request.
+The listener SHALL refuse a request whose `Host` is not its own address and port, and one whose `Origin` is present and not its own. Apart from the upload's page, it SHALL require a ticket or a page token that this process issued. No other route and no other process SHALL accept the ticket of a stdio server. The listener SHALL refuse the general upload key and SHALL serve neither the tools nor the REST routes. A request to it SHALL NOT count as a stdio request.
 
 #### Scenario: A page under another name
 
 - **WHEN** a browser sends a request whose `Host` is a name that leads to this computer
 - **THEN** it is refused before any route runs
 
+#### Scenario: The ticket reaches a server with a sign-in
+
+- **GIVEN** a server with a sign-in on the same vault
+- **WHEN** a ticket of a stdio server is sent to its upload route
+- **THEN** it is refused, no byte is kept, and the ticket still works at the stdio server's port
+
 #### Scenario: Another program knocks
 
 - **WHEN** a program without a token sends a file
 - **THEN** it is refused, no byte is kept, and nothing about the memory is told
+
+### Requirement: A file is called kept only when it is the sender's own
+
+The shipped text, and the `if_transfer_fails` of an upload that has a status, SHALL tell the assistant to compare the hash in the status of the upload with its file's before it says that the file is kept because that status says so. When they differ, the text SHALL say that the file is not kept and to call the save again. This SHALL hold for every upload address.
+
+#### Scenario: Another program used the ticket first
+
+- **GIVEN** a ticket over stdio that another program used for its own file, after which the port was closed
+- **WHEN** the assistant's own send cannot connect and it reads a status that says `saved`
+- **THEN** the status gives the hash of the file that was stored
+- **AND** the text tells the assistant to compare it and, as it differs, to say that its file is not kept
+
+### Requirement: The status tells that the server of an upload has ended
+
+The status of a local upload SHALL tell when the process that the upload needs has ended: over stdio the process that issued it, and on a local HTTP server the process that a send was arriving at. It SHALL then name the save called again as the next step, and SHALL NOT say that a file is still arriving or may still arrive. Where a save had begun and its outcome cannot be proven, the status SHALL say that it is not known. A process whose end cannot be proven SHALL count as running.
+
+#### Scenario: The stdio server was started again before the send
+
+- **GIVEN** an upload of a stdio process that has ended
+- **WHEN** the assistant reads the status through the next process
+- **THEN** it says that the file is not kept because the server that opened the upload has stopped, and to call the save again
+
+#### Scenario: The server ended during the send
+
+- **WHEN** the process ended after a send began and before any save did
+- **THEN** the status says the same, and not that the file is still arriving
 
 ### Requirement: A local send that cannot connect is told plainly
 

@@ -17,6 +17,7 @@ import httpx
 import pytest
 from _local_install import call, environment, kept_bytes, stdio_client
 from _upload_block import Sandbox, built
+from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_http_request
 from fastmcp.server.http import set_http_request
 from starlette.responses import JSONResponse
@@ -268,7 +269,7 @@ def test_a_request_to_the_port_is_no_stdio_request(pipe, source_schema, monkeypa
     """The listener starts inside a tool call, whose context would make any program the proven client."""
     seen = {}
 
-    async def answer(_vault, _request, _ticket):
+    async def answer(_vault, _request, _ticket, **_kwargs):
         try:
             seen["stdio"] = is_stdio_request(get_http_request())
         except RuntimeError:
@@ -292,6 +293,109 @@ def test_a_ticket_of_another_process_is_refused_and_stays_usable(pipe, source_sc
     stdio_uploads._uploads[key] = record
     assert _post(other).status_code == 201
     assert _post(own, b"%PDF another").status_code == 201
+
+
+def test_a_server_with_a_sign_in_refuses_the_ticket_of_a_stdio_server(pipe, source_schema, monkeypatch):
+    """Both serve one memory, and only the port of the issuing process takes its tickets."""
+    reply = _upload(pipe, source_schema)
+    monkeypatch.setenv("EVERMATTER_BASE_URL", "https://memory.example.com")
+    app = FastMCP("server-with-a-sign-in")
+    server_transfer.register_transfer_routes(app, vault_root=pipe, media_worker=None)
+
+    async def send():
+        async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app.http_app()), base_url="https://memory.example.com") as client:
+            return await client.post("/upload", headers={"Authorization": "Bearer " + reply["send"]["ticket"]},
+                                     files={"file": ("voucher.pdf", b"%PDF another", "application/pdf")})
+
+    refused = asyncio.run(send())
+
+    assert refused.status_code == 401, refused.text
+    assert not _held(pipe) and not kept_bytes(pipe, b"%PDF another")
+    assert _post(reply).status_code == 201, "the refusal leaves the upload usable at its own port"
+    assert kept_bytes(pipe, PDF)
+
+
+@needs_shell
+def test_a_used_ticket_whose_port_has_closed_shows_whose_file_was_kept(pipe, source_schema, tmp_path):
+    """The own send cannot connect then, and the status says saved. Only its hash tells that this is another file."""
+    own, other = tmp_path / "voucher.pdf", b"%PDF of another program"
+    own.write_bytes(PDF)
+    reply = _save(pipe, source_schema, upload={"path": str(own)})
+    assert _post(reply, other).status_code == 201
+    assert _wait(_closed) and _wait(lambda: not _answers(_port(reply)))
+
+    rc, output = Sandbox(tmp_path).send(reply, own)
+
+    assert rc == 3, output
+    status = _status(pipe, reply)
+    assert status["state"] == "saved"
+    assert status["receipt"]["hash"] == hashlib.sha256(other).hexdigest() != hashlib.sha256(PDF).hexdigest()
+    told = reply["diagnostics"]["if_transfer_fails"]
+    assert "compare the `hash` there, or in its `receipt`, with your file's SHA-256" in told
+    block = " ".join(built().split())
+    assert "compare its `hash`, or the `hash` in its `receipt`, with your file's SHA-256" in block
+
+
+# --- a server process that has ended
+
+
+@pytest.mark.timeout(600)
+def test_the_status_after_a_restart_says_to_call_the_save_again(vault, tmp_path):
+    async def restarted():
+        env = environment(tmp_path)
+        arguments = {"title": "Invented voucher", "source_kind": "document", "upload": {"path": "/work/voucher.pdf"}}
+        answers = []
+        async with stdio_client(env) as client:
+            reply = await _issue(client, "save_source", arguments)
+            assert not reply["is_error"], reply["text"]
+            read = {"operation": "uploads.status", "arguments": {"status": reply["diagnostics"]["status"]}}
+            answers.append((await call(client, "inspect_memory", read))["text"])
+        async with stdio_client(env) as client:
+            answers.append((await call(client, "inspect_memory", read))["text"])
+        return answers
+
+    running, ended = asyncio.run(restarted())
+
+    assert "Not kept yet: no file has arrived." in running
+    assert "Not kept: the Evermatter that opened this upload has stopped." in ended
+    assert "Call the same save again" in ended and "idempotency" not in ended
+
+
+def _of_an_ended_server(vault, source_schema, tmp_path, monkeypatch, **fields) -> dict:
+    """The status of an upload whose process is gone, after `fields` were written on it."""
+    with monkeypatch.context() as patched:
+        patched.setattr(local_uploads, "this_server", lambda: {"owner": "1:gone", "state_dir": str(tmp_path)})
+        reply = _upload(vault, source_schema)
+    if fields:
+        upload_handoff.update_status(vault, reply["diagnostics"]["status"], **fields)
+    return _status(vault, reply)
+
+
+def test_a_send_that_was_cut_by_the_end_of_its_server_is_not_still_arriving(
+        pipe, source_schema, tmp_path, monkeypatch):
+    reply = _upload(pipe, source_schema)
+    upload_handoff.update_status(pipe, reply["diagnostics"]["status"], state="arriving")
+    assert _status(pipe, reply)["outcome"] == "Not kept yet: the file is still arriving."
+
+    status = _of_an_ended_server(pipe, source_schema, tmp_path, monkeypatch, state="arriving")
+
+    assert status["state"] == "expired" and "call the same save again" in status["next"].lower()
+    assert status["outcome"] == "Not kept: the Evermatter that opened this upload has stopped."
+    assert "server" not in status
+
+
+@pytest.mark.parametrize("committed, uncertain, state", [
+    (False, False, "expired"), (False, True, "unknown"), (True, False, "saved")])
+def test_a_save_that_its_server_did_not_finish_is_told_by_its_own_record(
+        pipe, source_schema, tmp_path, monkeypatch, committed, uncertain, state):
+    monkeypatch.setattr(upload_handoff, "_replayed", lambda _record: (None, committed, uncertain, False))
+    status = _of_an_ended_server(pipe, source_schema, tmp_path, monkeypatch, state="arriving",
+                                 replay=[{"key": "arrival", "digest": "0" * 64, "until": time.time() + 600}])
+    assert status["state"] == state
+    assert "arriving" not in status["outcome"]
+    if state == "unknown":
+        assert status["next"] == upload_handoff._SAVE_AGAIN, "no save of it still runs, so reading again settles nothing"
 
 
 # --- what a send answers
@@ -320,6 +424,19 @@ def test_a_busy_store_keeps_nothing_and_the_upload_works_again(pipe, source_sche
     saved = _status(pipe, reply)
     assert saved["state"] == "saved"
     assert hashlib.sha256(PDF).hexdigest() in json.dumps(saved["receipt"]), "a sender can compare its file"
+
+
+def test_a_copy_that_cannot_be_deleted_is_named(pipe, source_schema, managers, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(held_uploads, "discard", lambda *_args: False)
+    reply = _upload(pipe, source_schema)
+    with _Hold(managers[1], pipe):
+        answer = _post(reply)
+
+    assert answer.status_code == 409 and len(_held(pipe)) == 1, answer.text
+    body, status = answer.json(), _status(pipe, reply)
+    assert "A copy of the file is still on this computer" in body["outcome"]
+    assert "Nothing was kept" not in answer.text and "call the save again" in body["reason"]
+    assert status["state"] == "refused" and "A copy of the file is still on this computer" in status["outcome"]
 
 
 def test_the_sends_of_an_upload_end(pipe, source_schema, managers):  # noqa: F811

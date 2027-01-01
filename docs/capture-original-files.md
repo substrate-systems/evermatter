@@ -74,6 +74,7 @@ Two servers on your own computer take a file without a sign-in: a stdio server t
 
 Only a save call takes a file here. `upload_files`, a REST call and a folder import do not.
 One file goes in one request, up to the reply's `max_bytes`. These servers take no larger file in parts.
+A client that signs in to the same HTTP server with its own local token sends to the same address. Its login also allows `upload_files` and files in parts.
 
 A stdio server opens a port on `127.0.0.1` with the first upload and closes it after the last one. Without an open upload it listens on no port.
 A busy memory answers differently on the two servers. The HTTP server holds the file for one hour, and the same save with the returned handle stores it. The stdio server keeps nothing and says so; the same upload can then be sent again. When a stdio server cannot tell whether the save was written, it says that, and `uploads.status` settles it.
@@ -83,9 +84,11 @@ A new service key ends the uploads that the key before it opened.
 What stays exposed on your computer:
 
 - Any program on the computer can connect to the address while it is open. Without the upload's ticket it gets a refusal.
-- On a shared computer, another user may be able to read the ticket in the list of running commands while the send runs. With it, they can add one file in place of yours and read the title and place of the page it is stored on. Your own send then finds the upload used. Compare the hash in the upload's status with your file.
+- On a shared computer, another user may be able to read the ticket in the list of running commands while the send runs. With it, they can add one file in place of yours and read the title and place of the page it is stored on. Your own send then finds the upload used, or the port of a stdio server closed, while the upload's status says "saved". Your file is kept only when the hash in that status is your file's.
+- Any program on the computer can also keep all connections of a stdio server's port busy, so that no file gets through until it stops.
 - After the port is closed, another program can open the same port. A send that starts later would then give that program the file.
 
+When a stdio server ends with an upload open, the upload's status says so, and the save is called again.
 If a sandbox blocks addresses on this computer, allow the send command outside the sandbox. Otherwise the file is not kept.
 
 ## Evermatter Cloud

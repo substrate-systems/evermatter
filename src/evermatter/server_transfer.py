@@ -1677,14 +1677,17 @@ class _OriginalDownloadResponse(Response):
             await refusal(scope, receive, send)
 
 
-async def receive_ticket(vault_root: Path, request: Request, presented: str) -> JSONResponse:
-    """Answer one send with the one-request ticket `presented`, on the upload route or a stdio server's listener."""
+async def receive_ticket(
+    vault_root: Path, request: Request, presented: str, *, at_stdio_port: bool = False,
+) -> JSONResponse:
+    """Answer one send with the one-request ticket `presented`, on the upload route or a stdio server's own port."""
     # Refused before the claim, so a read-only window leaves the ticket usable, as on a Cloud cell.
     if (read_only := _read_only_answer(vault_root, verified=False)) is not None:
         return read_only
     try:
         ticket = await upload_handoff.claim_upload(
-            vault_root, presented, admit_ticket=functools.partial(_ticket_admission, vault_root, request))
+            vault_root, presented, admit_ticket=functools.partial(_ticket_admission, vault_root, request),
+            at_stdio_port=at_stdio_port)
     except _AllowanceStop as stop:  # answered before the claim, so the ticket stays usable
         return stop.answer.response(unused_ticket=True)
     except ValueError:
@@ -1703,7 +1706,11 @@ async def _receive_ticket_upload(vault_root: Path, request: Request, ticket: dic
     name = upload_handoff.status_name_of(key)
     try:
         if bound and name is not None:
-            await run_in_threadpool(upload_handoff.update_status, vault_root, name, state="arriving")
+            # Nobody retries a local send, so its status must tell when the process that took it has ended.
+            local = local_uploads.kind(ticket["principal"]) is not None
+            await run_in_threadpool(functools.partial(
+                upload_handoff.update_status, vault_root, name, state="arriving",
+                **({"server": local_uploads.this_server()} if local else {})))
         status, body, kept_nothing, headers = await _hold_ticket_upload(vault_root, request, ticket)
     except BaseException:
         # The claim spent the ticket, and the break may come after the save committed: the state is unknown.
@@ -2437,9 +2444,13 @@ def _save_or_keep_nothing(
     save = saved["diagnostics"].get("save")
     if not isinstance(save, Mapping) or save.get("state") != "failed":
         return 201, saved, False, {}
-    held_uploads.discard(vault_root, held["file"]["download_url"])
-    return 409, {"code": save.get("code"), "reason": str(save.get("reason") or "the save refused the file"),
-                 "diagnostics": {"save": save, "status": name}}, True, {}
+    reason = str(save.get("reason") or "the save refused the file")
+    # A copy that stays also leaves the ticket spent: the answer for a usable one says that nothing was kept.
+    deleted = held_uploads.discard(vault_root, held["file"]["download_url"])
+    if not deleted:
+        reason = f"{reason.rstrip('. ')}. A copy of the file is still on this computer, and Evermatter deletes it later"
+    return 409, {"code": save.get("code"), "reason": reason,
+                 "diagnostics": {"save": save, "status": name}}, deleted, {}
 
 
 def _reused_upload_answer(vault_root: Path, receipt: Mapping[str, Any], status: str, *,

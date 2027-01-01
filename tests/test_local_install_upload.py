@@ -22,11 +22,14 @@ from fastmcp import FastMCP
 from test_write_intake import _Hold, managers  # noqa: F401 - managers is a fixture
 
 from evermatter import (
+    auth_sessions,
     commands,
     file_routes,
     held_uploads,
+    local_ingress,
     local_uploads,
     public_surface,
+    server_auth,
     server_transfer,
     upload_handoff,
     upload_sessions,
@@ -135,6 +138,64 @@ def test_the_reply_names_the_servers_own_address_and_no_page_or_parts(local_http
     assert "upload_files" not in told and " in parts" not in told and "`page`" not in told
     assert "say that it is not kept" in reply["next"][-1]["text"]
     assert "first read this upload's `status`" in reply["diagnostics"]["if_transfer_fails"]
+
+
+@pytest.mark.parametrize("address", [
+    "https://memory.example.com/upload", "http://127.0.0.1:8765/upload", "http://[::1]:8765/upload"])
+def test_every_saves_upload_says_to_compare_the_hash_before_it_is_called_kept(address):
+    told = upload_handoff._transfer_failure(address)
+    assert "compare the `hash` there, or in its `receipt`, with your file's SHA-256" in told
+    assert ("outside the sandbox" in told) is address.startswith("http://")
+
+
+def test_a_client_with_its_own_local_token_gets_the_address_and_keeps_the_rules_of_its_login(
+        local_http, source_schema, tmp_path, monkeypatch):
+    """Its login binds the upload, so it also has the calls and the page that a caller without a login lacks."""
+    authority = auth_sessions.SessionAuthority.local(
+        directory=tmp_path / "sessions", signing_root="synthetic-private-signing-key",
+        issuer=local_ingress.LOCAL_ISSUER, audience=local_ingress.LOCAL_AUDIENCE)
+    monkeypatch.setattr(server_auth, "build_local_session_authority", lambda **_: authority)
+    _bearer, record = asyncio.run(authority.issue(
+        client_id="home", scopes=list(local_ingress.LOCAL_SCOPES),
+        identity=auth_sessions.SessionIdentity(github_user_id=42, github_login="example")))
+    who = replace(
+        principal.local_owner_principal(surface="mcp"),
+        client_binding=principal.ClientBinding(authority.issuer, record.client_id),
+        origin_session=principal.OriginSessionBinding(record.session_id, record.generation, record.audience))
+
+    reply = _save(local_http, source_schema, who, upload={"path": "/work/voucher.pdf"})
+
+    assert reply["send"]["url"] == "http://127.0.0.1:8765/upload"
+    assert "upload_files" in reply["next"][-1]["text"]
+    assert reply["diagnostics"]["max_bytes"] > upload_handoff.ticket_limit(None), "it may send a file in parts"
+    assert "first read this upload's `status`" in reply["diagnostics"]["if_transfer_fails"]
+    assert _post(local_http, reply, PDF).status_code == 201
+    assert _status(local_http, reply, who)["state"] == "saved"
+    with principal.request_scope(who):
+        proof = upload_handoff.prepare_upload(
+            local_http[0], lane="evidence", expected_sha256=None, destination={"scope": "Test", "category": "Vouchers"})
+    assert proof["page"].startswith("http://127.0.0.1:8765/upload/send#")
+
+
+def test_a_send_that_its_server_did_not_finish_reads_as_ended_and_a_refused_one_does_not(
+        local_http, source_schema, tmp_path, monkeypatch):
+    """An upload of this server outlives a restart, so only a send that was arriving ends with the process."""
+    reply, seen = _save(local_http, source_schema, upload={"path": "/work/voucher.pdf"}), {}
+    real = local_uploads.this_server
+
+    async def cut(_vault, _request, _ticket):
+        monkeypatch.setattr(local_uploads, "this_server", real)
+        seen.update(_status(local_http, reply))
+        return 400, {"code": "UPLOAD_BROKEN_OFF", "reason": "the send ended before the whole file arrived"}, True, {}
+
+    with monkeypatch.context() as patched:
+        patched.setattr(server_transfer, "_hold_ticket_upload", cut)
+        patched.setattr(local_uploads, "this_server", lambda: {"owner": "1:gone", "state_dir": str(tmp_path)})
+        assert _post(local_http, reply, PDF).status_code == 400
+
+    assert seen["state"] == "expired" and "call the same save again" in seen["next"].lower()
+    assert _status(local_http, reply)["state"] == "not_received", "the upload still works"
+    assert _post(local_http, reply, PDF).status_code == 201
 
 
 @pytest.mark.parametrize("host, address", [

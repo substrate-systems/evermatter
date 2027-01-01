@@ -198,7 +198,8 @@ class _Listener:
         if upload is None:
             return server_transfer.handoff_unavailable()
         try:
-            return await server_transfer.receive_ticket(upload.vault_root, request, presented)
+            return await server_transfer.receive_ticket(
+                upload.vault_root, request, presented, at_stdio_port=True)
         finally:
             with _lock:
                 upload.sending -= 1
