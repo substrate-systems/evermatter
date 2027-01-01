@@ -101,11 +101,12 @@ import keep the `upload_files` sequence below.
    then run the run command with those two values in single quotes and the file's absolute path.
    Add the lane and the file name only for a call that takes a lane, such as `upload_files`. Repeat the
    `outcome` of the answer that the block prints, and name no step. If the block exits 3, say that Evermatter
-   could not be reached. If it exits 4, the server refused every route the upload has: say that
+   could not be reached; for an address on this computer, first follow [upload-block](upload-block.md) for that exit. If it exits 4, the server refused every route the upload has: say that
    this server cannot take a file this large yet. A refusal on exit 1 names its own remedy: follow that. If the outcome is unknown or an earlier
    attempt may have saved the file, read `inspect_memory(operation="uploads.status",
-   arguments={"status": "<diagnostics.status>"})` before you answer. Do not measure or hash the file
-   yourself, and leave the file's hash and size out of the answer.
+   arguments={"status": "<diagnostics.status>"})` before you answer, and compare its hash with your file's as
+   [upload-block](upload-block.md) says. Otherwise do not measure or hash the file yourself. Leave the file's hash
+   and size out of the answer.
 
 A reply with no `send.ticket` comes from a server that needs an update: tell the person so and send
 nothing. When the client blocks the shell, say that you could not save the file because the client

@@ -69,7 +69,7 @@ repeat that sentence.
 | 0 | The server took the file. Read the `outcome`: a request that answers 202 holds or keeps the file without saving it. |
 | 1 | The file is not kept, or the server refused it, or whether it was saved is not known yet. |
 | 2 | The block stopped before any byte moved: a value, the file, the private folder or a tool failed its check. |
-| 3 | `curl` could not reach Evermatter. Say so and try again later. When it fails every time, tell the person that the block does not read their `curl` settings file: a proxy or certificate that stands only there has to be set in the environment, as `https_proxy` or `CURL_CA_BUNDLE`. |
+| 3 | `curl` could not reach Evermatter. For a `send.url` on this computer, follow the step below. Else say so and try again later. |
 | 4 | The server refused every route this upload has. Tell the person that this server cannot take a file this large yet. |
 | 5 | The run command found that the block differs from this text. Copy it again, once. |
 
@@ -79,6 +79,14 @@ repeat that sentence.
   Exit 4 is only for a server that refused every route the upload has.
 - On exit 1 with "Whether it was saved is not known yet.", call
   `check_progress(of="upload", id=...)` with the `status` name from the reply's `diagnostics`.
+- On exit 3 with a `send.url` on this computer (`127.0.0.1` or `[::1]`), read that same status and go by it: a file
+  that arrived is told by its `state`, and an upload that has ended needs the save called again. Only when no file has
+  arrived does this app's sandbox block the address. Then run the same command once outside the sandbox, if the app
+  lets the person allow that. Else say that the file is not kept, do not say to try again later, and save what you
+  could read of it.
+- When the server at such an address says that the upload was already used, read that status and compare its
+  `hash`, which a saved file has in its `receipt`, with your file's. When they differ, tell the person that another
+  program on this computer used the upload.
 - Run the same command again with the same values to resume a send that was cut. The block keeps a private record
   of the session and sends only what the server does not hold. It works after the ticket has expired. The block
   deletes the record when the server settles the upload.

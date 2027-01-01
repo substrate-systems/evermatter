@@ -115,7 +115,7 @@ The skill text SHALL write each full command and put each server value in single
 #### Scenario: A value with shell syntax
 
 - **WHEN** an upload's `url` or `ticket` holds a quote, a space, a semicolon or a command substitution
-- **THEN** the block sends nothing and prints "Not kept this time: the upload address was not valid."
+- **THEN** the block sends nothing and prints "Not kept this time: the address or the ticket was not copied exactly. Copy both again from the same reply, character for character, and run the command once more."
 
 #### Scenario: A download value with another shape
 

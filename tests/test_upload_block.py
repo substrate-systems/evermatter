@@ -495,6 +495,46 @@ def test_a_sandbox_without_a_hash_tool_runs_nothing(upload_env, monkeypatch, tmp
     assert server.wire.log == []
 
 
+NOT_COPIED = ("Not kept this time: the address or the ticket was not copied exactly. Copy both again from the same reply, "
+              "character for character, and run the command once more.")
+
+
+def _miscopied(ticket: str, mistake: str) -> str:
+    """`ticket` with one mistake in the middle of its nonce, as an assistant copies it."""
+    at = len(ticket) - upload_handoff.NONCE_CHARS // 2
+    wrong = {"missing character": "", "no hexadecimal digit": "g", "another digit": "1" if ticket[at] == "0" else "0"}
+    return ticket[:at] + wrong[mistake] + ticket[at + 1:]
+
+
+def _sent_with_a_mistake(sandbox, reply, file, mistake):
+    """The command with a wrong copy of the ticket, then the same command with the exact one."""
+    wrong = {"send": {**reply["send"], "ticket": _miscopied(reply["send"]["ticket"], mistake)}}
+    rc, output = sandbox.send(wrong, file)
+    if mistake == "another digit":
+        answer = _body(output)
+        assert rc == NOT_KEPT and answer["reason"] == upload_handoff.REFUSED_CLAIM_REASON, output
+        assert "Compare the ticket with the reply first" in answer["reason"]
+    else:
+        assert (rc, output.strip()) == (STOPPED, NOT_COPIED)
+    return sandbox.send(reply, file)
+
+
+MISTAKES = ["missing character", "no hexadecimal digit", "another digit"]
+
+
+@needs_shell
+@pytest.mark.parametrize("mistake", MISTAKES)
+def test_a_ticket_copied_with_a_mistake_says_so_and_the_exact_one_still_saves(
+        upload_env, monkeypatch, tmp_path, mistake):  # noqa: F811
+    file = tmp_path / "recording.bin"
+    file.write_bytes(b"recording bytes\n")
+    with _personal(upload_env, monkeypatch, tmp_path) as server:
+        rc, output = _sent_with_a_mistake(server.sandbox, server.save(file), file, mistake)
+    assert rc == TOOK and _body(output)["outcome"] == SAVED, output
+    assert _stored(server.vault, b"recording bytes\n")
+    assert server.wire.count("POST", "/upload") == (2 if mistake == "another digit" else 1)
+
+
 @needs_shell
 @pytest.mark.parametrize("bad", ["url", "ticket", "lane", "path"])
 def test_a_value_with_shell_syntax_stops_the_block_before_any_byte_moves(upload_env, monkeypatch, tmp_path, bad):  # noqa: F811
@@ -944,6 +984,37 @@ def test_a_cell_that_refuses_one_request_takes_the_file_in_parts_through_the_gat
     assert rc == TOOK and _body(output)["outcome"] == SAVED, output
     assert _stored(cell.vault, payload)
     assert cell.gateway.requests[("POST", CREATE)] == 1 and cell.gateway.requests["PATCH", SESSION] == 5
+
+
+@needs_shell
+@pytest.mark.parametrize("mistake", MISTAKES)
+def test_a_cloud_ticket_copied_with_a_mistake_says_so_and_the_exact_one_still_saves(
+        session_cell, monkeypatch, tmp_path, mistake):  # noqa: F811
+    file = tmp_path / "recording.bin"
+    file.write_bytes(b"recording bytes\n")
+    with _cloud(session_cell, monkeypatch, tmp_path) as cell:
+        rc, output = _sent_with_a_mistake(cell.sandbox, cell.save(file), file, mistake)
+    assert rc == TOOK and _body(output)["outcome"] == SAVED, output
+    assert _stored(cell.vault, b"recording bytes\n")
+
+
+@needs_shell
+def test_a_wrong_digit_in_the_gateways_part_of_a_cloud_ticket_leaves_the_exact_one_usable(
+        session_cell, monkeypatch, tmp_path):  # noqa: F811
+    """The double refuses it with an empty answer, so the block cannot tell, and the text then reads the status."""
+    file = tmp_path / "recording.bin"
+    file.write_bytes(b"recording bytes\n")
+    with _cloud(session_cell, monkeypatch, tmp_path) as cell:
+        reply = cell.save(file)
+        ticket = reply["send"]["ticket"]
+        at = ticket.rindex(":") - 20
+        wrong = ticket[:at] + ("1" if ticket[at] == "0" else "0") + ticket[at + 1:]
+        rc, output = cell.sandbox.send({"send": {**reply["send"], "ticket": wrong}}, file)
+        assert (rc, output.strip()) == (NOT_KEPT, NOT_KNOWN)
+        assert not _stored(cell.vault, b"recording bytes\n")
+        rc, output = cell.sandbox.send(reply, file)
+    assert rc == TOOK and _body(output)["outcome"] == SAVED, output
+    assert "When it says that no file has arrived, compare your copies" in " ".join(built().split())
 
 
 @needs_shell

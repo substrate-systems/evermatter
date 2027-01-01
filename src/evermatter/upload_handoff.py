@@ -30,6 +30,7 @@ from . import (
     cloud_origin,
     file_routes,
     held_uploads,
+    local_uploads,
     media_types,
     private_state,
     upload_sessions,
@@ -51,10 +52,13 @@ STORE_DIRNAME = "upload-handoffs"
 # A downgraded worker can only look up a nonce in the legacy store.
 _SOURCE_TICKET_STORE = "source-upload-handoffs"
 UNAVAILABLE_REASON = "no usable upload handoff"
-#: The upload route's content-free refusal for a ticket it cannot use: a new upload is always a valid way on.
-TICKET_UNUSABLE_REASON = f"{UNAVAILABLE_REASON}; request a new one with upload_files"
+#: The upload route's content-free refusal for a ticket it cannot use. A ticket copied with a mistake gets it too, so it
+#: names that check first, and a new upload is always a valid way on.
+TICKET_UNUSABLE_REASON = (
+    f"{UNAVAILABLE_REASON}; compare the ticket with the reply first, then request a new one with upload_files")
 #: Every refused `/upload` claim's reason: neutral, because a save-bound send cannot use `upload_files`.
-REFUSED_CLAIM_REASON = f"{UNAVAILABLE_REASON}. Request a new handoff before trying again"
+REFUSED_CLAIM_REASON = (
+    f"{UNAVAILABLE_REASON}. Compare the ticket with the reply first, then request a new handoff before trying again")
 #: A one-shot ticket's sends: a send that keeps nothing leaves the ticket usable, up to this many sends in all.
 MAX_SENDS = 5
 #: A claimed ticket is spent when its send may have kept bytes, so such a refusal says so.
@@ -82,6 +86,37 @@ class SourceTicketSpent(ValueError):
 
 def _unavailable() -> ValueError:
     return ValueError("UPLOAD_HANDOFF_UNAVAILABLE: " + UNAVAILABLE_REASON)
+
+
+def _only_with_a_save(lane: str) -> ValueError:
+    """The refusal for a caller of a local install that asks for an upload no save call carries."""
+    if lane == held_uploads.IMPORT_LANE:
+        return ValueError(
+            "UPLOAD_HANDOFF_UNAVAILABLE: a local install takes no archive to import over this connection. Say that "
+            "nothing is imported yet. The person imports the folder with Evermatter's own import on this computer")
+    return ValueError(
+        "UPLOAD_HANDOFF_UNAVAILABLE: a local install takes a file only as part of its save. Call save_source, or "
+        "save_evidence for proof, with `upload` set to the file's absolute `path`")
+
+
+_STORE_OPEN_SECONDS = 15
+
+
+def _require_commit_here(vault_root: Path) -> None:
+    """Refuse an upload of a stdio server whose own process cannot commit its save.
+
+    The bytes of such an upload reach this process only. A call that only issues an upload skips the check that every
+    other save meets, so without this one the file would arrive and then be refused.
+    """
+    from .collection_store import runtime as store_runtime
+    from .vault_store import mode as store_mode
+    from .writer_lease import get_manager
+
+    if store_mode.store_mode_active(vault_root):
+        store_runtime.require_open(vault_root, seconds=_STORE_OPEN_SECONDS)
+    manager = get_manager()
+    if manager.config.enabled:
+        manager.ensure_writer(cause="upload")
 
 
 def _no_web_session(save_command: str | None) -> ValueError:
@@ -212,7 +247,7 @@ _FINAL_STATES = frozenset({"saved", "kept", "held", "failed", "refused", "unknow
 #: What a waiting save adds to a status record; any later state replaces them.
 _WAITING_FIELDS = ("code", "reason", "retry")  # nosemgrep: ep-word-set -- the status-record fields this module writes for a waiting save.
 #: What a held, kept or uncertain status adds; a saved status drops them, so it names no step and no file left to save.
-_UNSAVED_FIELDS = ("next", "file", "kept_as", "redeem")  # nosemgrep: ep-word-set -- the status-record fields an upload carries until it is saved.
+_UNSAVED_FIELDS = ("next", "file", "hash", "size", "kept_as", "redeem")  # nosemgrep: ep-word-set -- the status-record fields an upload carries until it is saved.
 
 
 def _write_status(vault_root: Path, name: str, record: dict) -> None:
@@ -629,9 +664,11 @@ def _status_outcome(status: Mapping[str, Any], title: str | None) -> str:
     if state == "arriving":
         return "Not kept yet: the file is still arriving."
     if state == "not_received":
+        if status.get("last_refusal"):
+            return "Not kept yet: the last send did not keep the file."
         return "Not kept yet: no file has arrived."
     if state == "expired":
-        return "Not kept: this upload expired before a file arrived."
+        return f"Not kept: {reason or 'this upload expired before a file arrived'}."
     if state == "not_found":
         return "Not known: no upload with this status is readable here."
     if state == "unknown" and reason:
@@ -690,7 +727,8 @@ def _status_record(vault_root: Path, name: object) -> dict:
             record = {**record, **settled}
             if record.get("state") == "kept" and isinstance(record.get("expired_custody"), Mapping):
                 record = _expired_pin_status(vault_root, record)
-            hidden = ("binding", "expires", "ticket_expires", "hold_expires", "replay", "save_bound", "expired_custody")
+            hidden = ("binding", "expires", "ticket_expires", "hold_expires", "replay", "save_bound", "expired_custody",
+                      "server")
             if record.get("state") == "waiting":
                 hidden += ("kept_as",)
             answer = {"status": name, **{key: value for key, value in record.items() if key not in hidden}}
@@ -748,6 +786,9 @@ def _expired_pin_status(vault_root: Path, record: dict) -> dict:
     return {**fields, "state": "unknown", "next": _READ_AGAIN}
 
 
+#: What an upload reads once the server process that was to take its file has ended, and nothing was saved.
+_SERVER_ENDED = {"state": "expired", "reason": "the Evermatter that opened this upload has stopped",
+                 "next": "Call the same save again: it opens a new upload."}
 #: What a status reads while a save of its held file runs.
 _REDEEMING = "redeeming"
 #: The next step of an `unknown` that can still change: the save may still finish, or the store may read again.
@@ -827,6 +868,7 @@ def _settled(vault_root: Path, record: Mapping[str, Any]) -> dict:
     file whose hold window passed with no save of it reads `failed`, because every save of a hold marks
     its status. Anything else stays `unknown`: a later read is its next step only while the save can still
     finish or the store could not be read, and a new save of the same file is the next step of the rest.
+    An upload whose server process has ended takes no file any more, and no save of it still runs.
     """
     state = record.get("state")
     hold_ended = float(record.get("hold_expires") or 0) and float(record["hold_expires"]) <= _now()
@@ -835,11 +877,14 @@ def _settled(vault_root: Path, record: Mapping[str, Any]) -> dict:
         # hold, that save can no longer mark this status, so no later read settles it.
         return ({"state": "unknown", "next": _SAVE_AGAIN} if hold_ended else
                 {"next": "A save of the held file is running: read this status again shortly."})
+    abandoned = state in ("not_received", "arriving") and local_uploads.server_ended(record.get("server"))
+    if abandoned and not record.get("replay"):
+        return dict(_SERVER_ENDED)
     pending = state == "saved" and record.get("receipt") == "pending"
     # A bound save can lose its final reply before the arrival records its outcome. Destination uploads
     # poll for a complete receipt, so they keep their recorded state until the arrival publishes it.
     in_flight = state in _UNSETTLED and record.get("save_bound") is True and bool(record.get("replay"))
-    if state not in ("held", "unknown") and not pending and not in_flight:
+    if state not in ("held", "unknown") and not pending and not in_flight and not abandoned:
         return {}
     # A save that found its file already saved spent the hold, so the replay is read before the hold.
     terminal, committed, uncertain, unreadable = _replayed(record)
@@ -847,7 +892,9 @@ def _settled(vault_root: Path, record: Mapping[str, Any]) -> dict:
         return {"state": "saved", "receipt": _first_row(terminal) or "pending"}
     if committed or pending:
         return {"state": "saved", "receipt": "pending"}
-    if in_flight:
+    if abandoned and not uncertain:
+        return dict(_SERVER_ENDED)
+    if in_flight and not abandoned:
         # A recorded wait still has its retry step. An arrival save whose verdict is unreadable gives the read step.
         return {} if state == "waiting" else {"state": "unknown", "next": _READ_AGAIN}
     if state == "held" and hold_ended:
@@ -1065,27 +1112,61 @@ def render_sender(*, cloud: bool = False) -> str:
 
 def _bound_reply(
     lane: str, endpoint: str, filename: str, status: str, cap: int, ttl: int, *, credential: str, home: str | None,
+    local: bool = False,
 ) -> dict:
     """A bound upload's reply: the plain outcome first, the upload values in `send`, the rest in diagnostics.
 
     `send` holds the two values the packaged upload block needs and no command: the skill's own text writes the
     command, and a server text never does. A personal server and a Cloud cell that serves sessions take a file
-    above one request's cap in parts, up to a session's cap; any other Cloud cell takes one request.
+    above one request's cap in parts, up to a session's cap; any other Cloud cell takes one request, and so does a
+    `local` install.
     """
-    if home is None or cloud_origin.upload_sessions_enabled():
+    if not local and (home is None or cloud_origin.upload_sessions_enabled()):
         cap = max(cap, upload_sessions.max_bytes_from_env())
     # The picture's meaning is lost with the picture in a client that can only look at it.
     picture = media_types.media_type_for(filename) == "image"
     return {
         "outcome": outcome_sentence("The file is not kept yet."),
         "send": _send(endpoint, credential),
-        "next": [_send_step("the file", lane=False), file_routes.no_send_step(lane, home=home, picture=picture)],
+        "next": [_send_step("the file", lane=False),
+                 file_routes.no_send_step(lane, home=home, picture=picture, local=local)],
         "diagnostics": {
             "status": status, "lane": lane, "upload_url": endpoint, "ttl_seconds": ttl, "max_bytes": cap,
             "filename": filename, "hold": True, "committed": False,
-            "handoff_status": "handoff_prepared", "if_transfer_fails": TRANSFER_FAILURE,
+            "handoff_status": "handoff_prepared",
+            "if_transfer_fails": _transfer_failure(endpoint),
         },
     }
+
+
+#: A status tells what arrived, not who sent it.
+_KEPT_CHECK = (
+    "Before you say that the file is kept because this upload's `status` says so, compare the `hash` there, or in its "
+    "`receipt`, with your file's SHA-256. When they differ, your file is not kept: call the save again. "
+    "With no `hash` there, say that you cannot tell.")
+
+
+def _transfer_failure(endpoint: str) -> str:
+    """How an agent reads a failed send to `endpoint`, for an upload that has a `status` to read."""
+    # `upload_endpoint` admits plain HTTP for a loopback address only.
+    here = urlsplit(endpoint).scheme == "http"
+    return f"{_local_transfer_failure() if here else TRANSFER_FAILURE} {_KEPT_CHECK}"
+
+
+def _local_transfer_failure() -> str:
+    """How an agent reads a send to this computer's own address that could not connect.
+
+    A sandbox that refuses the address, an upload that has ended and an answer that was lost look the same to the
+    sender, so the status decides.
+    """
+    from . import capabilities
+
+    read = ("inspect_memory operation `uploads.status`" if capabilities.has_doors() else "check_progress of `upload`")
+    return (
+        f"When the send could not connect, first read this upload's `status` with {read} and go by its state: an "
+        "`expired` upload needs the save called again. Only when no file has arrived does this app's sandbox block "
+        "this computer's own address. Then run the same command once outside the sandbox, where this app lets the "
+        "person allow that. Else say that the file is not kept, and do not say to try again later.")
 
 
 def _send(endpoint: str, ticket: str) -> dict:
@@ -1209,8 +1290,11 @@ def _ended_test(read: str, status: str) -> str:
 def over_ticket(maximum: int, who: principal.RequestPrincipal, *, bound: bool = False) -> str:
     """Why a send was larger than its ticket, and how to send that file instead.
 
-    `bound` marks a save-bound ticket, whose upload block sends a larger file in parts on a personal server.
+    `bound` marks a save-bound ticket, whose upload block sends a larger file in parts on a personal server. A local
+    install takes no file in parts.
     """
+    if local_uploads.kind(who) is not None:
+        return f"one request takes a file of at most {maximum:,} bytes, and this server takes no larger file"
     if cloud_cell.is_cloud_issuer_family(who.issuer_family):
         if bound:
             return (f"this file cannot be kept on Evermatter Cloud yet, which keeps files of at most "
@@ -1224,6 +1308,9 @@ def over_ticket(maximum: int, who: principal.RequestPrincipal, *, bound: bool = 
 
 
 async def _active(root: Path, who: principal.RequestPrincipal) -> bool:
+    if local_uploads.kind(who) is not None:
+        # No login stands behind a local upload: its own rule replaces the login's.
+        return local_uploads.stands(who) and raw_protection._authority(root, who)[0]
     # Audience alone identifies the owner across clients; it cannot identify a session.
     if (not who.resolved or who.surface != "mcp" or not who.issuer_family
             or who.client_binding is None or who.origin_session is None):
@@ -1283,7 +1370,11 @@ def prepare_upload(
     server, in parts through `/upload/sessions`, which accepts the same ticket. A Cloud cell takes one request.
     """
     async def prepare():
-        from . import source_imports
+        with contextlib.ExitStack() as opened:
+            return await issue(opened)
+
+    async def issue(opened: contextlib.ExitStack):
+        from . import source_imports, stdio_uploads
         from .source_capture import validate_sha256
 
         saved_to, destination_warnings = _destination(lane, destination)
@@ -1315,7 +1406,10 @@ def prepare_upload(
                 "UPLOAD_LANE_UNAVAILABLE: lane import is for a personal server. "
                 "On a computer, the person brings a folder to Evermatter Cloud through the skill's import steps, or "
                 f"through their {file_routes.ON_HOME} the folder: {file_routes.home_url()}")
-        if who.client_binding is None or who.origin_session is None:
+        local = local_uploads.caller(who)
+        if local is not None and bound_save is None:
+            raise _only_with_a_save(lane)
+        if local is None and (who.client_binding is None or who.origin_session is None):
             if cloud:
                 raise ValueError("UPLOAD_HANDOFF_UNAVAILABLE: this Evermatter Cloud request has no verified gateway origin")
             raise _no_web_session(bound_save["command"] if bound_save else None)
@@ -1389,7 +1483,18 @@ def prepare_upload(
                 raise _unavailable()
             endpoint = upload_endpoint(route.upload_url)
         else:
-            base = personal_base(base_url)
+            if local == local_uploads.STDIO:
+                # The bytes must reach this process, so a base URL of another server on this computer does not count.
+                _require_commit_here(vault_root)
+                try:
+                    base = opened.enter_context(stdio_uploads.reserved()).address
+                except stdio_uploads.PortUnavailable as error:
+                    raise ValueError(
+                        f"UPLOAD_NO_PORT: this computer gave Evermatter no port to take the file at ({error}). "
+                        "No upload was issued and the file is not kept") from None
+            else:
+                # A loopback server without a sign-in has no base URL by definition, so it names its own address.
+                base = personal_base(base_url) or local_uploads.http_address()
             if not base:
                 raise _no_web_session(bound_save["command"] if bound_save else None)
             endpoint = upload_endpoint(base + "/upload")
@@ -1514,14 +1619,19 @@ def prepare_upload(
                 **({"save": bound_save} if bound_save is not None else {}),
                 **({"status": name} if name is not None else {}),
             }, temp_suffix=".part")
+        if local == local_uploads.STDIO:
+            stdio_uploads.issued(vault_root, key, expires)
         # A bound ticket records a status wherever it was issued.
         if name is not None:
             _write_status(vault_root, name, {
                 "binding": binding, "expires": expires + held_uploads.HOLD_TTL_SECONDS,
                 "ticket_expires": expires, "state": "not_received", "save_bound": bound_save is not None,
+                # A stdio server's uploads end with its process, so their status must tell when it has ended.
+                **({"server": local_uploads.this_server()} if local == local_uploads.STDIO else {}),
             })
         if bound_save is not None:
-            reply = _bound_reply(lane, endpoint, filename, name, limit, ttl, credential=token, home=home)
+            reply = _bound_reply(lane, endpoint, filename, name, limit, ttl, credential=token, home=home,
+                                 local=local is not None)
             if destination_warnings:
                 reply["warnings"] = destination_warnings
             return reply
@@ -1534,7 +1644,7 @@ def prepare_upload(
             **({"filename": filename} if filename is not None and not resumable else {}),
             "handoff_status": "handoff_prepared", "committed": False,
             "outcome": _outcome(lane, saved_to, resumable, resumable_hold),
-            "if_transfer_fails": TRANSFER_FAILURE,
+            "if_transfer_fails": TRANSFER_FAILURE if name is None else _transfer_failure(endpoint),
             # An import archive is filed by imports.file, never by the file-handle saves, so it has no attachment route.
             "next": steps if lane == held_uploads.IMPORT_LANE else [
                 _attachment_step(saved_to), *steps, *([_status_step(name)] if name is not None else [])],
@@ -1665,8 +1775,16 @@ def _batch_reply(issued: list[dict], lane: str) -> dict:
                        else "each is kept once it is sent and saved.")),
         "handoff_status": "handoff_prepared", "committed": False, "lane": lane, "hold": first["hold"],
         "upload_url": first["upload_url"], "tickets": tickets, "next": steps,
-        "if_transfer_fails": TRANSFER_FAILURE,
+        "if_transfer_fails": first["if_transfer_fails"],
     }
+
+
+def ticket_recorded(vault_root: Path, key: str) -> bool:
+    """Whether the one-request ticket whose record is named `key` can still be used. An unreadable store says yes."""
+    try:
+        return (private_state.store(vault_root, STORE_DIRNAME) / f"{key}.json").exists()
+    except OSError:
+        return True
 
 
 def revoke_ticket(vault_root: Path, token: str) -> None:
@@ -1775,7 +1893,7 @@ async def claim_upload(
     vault_root: Path, token: str, *, resumable: bool = False, session: bool = False,
     size_bytes: int | None = None, sha256: str | None = None,
     admit: Callable[[principal.RequestPrincipal, dict], Awaitable[None]] | None = None,
-    admit_ticket: Callable[[dict], Awaitable[None]] | None = None,
+    admit_ticket: Callable[[dict], Awaitable[None]] | None = None, at_stdio_port: bool = False,
 ) -> dict:
     """Consume the ticket before byte receipt, after delegated admission if supplied.
 
@@ -1787,6 +1905,9 @@ async def claim_upload(
     principal after its checks and before the ticket is spent, so that what it raises leaves the ticket
     usable. It raises no `ValueError`, which the routes answer as an unusable ticket. The claimed ticket
     carries that record as `issued`, which `restore_ticket` puts back when the send keeps nothing.
+
+    `at_stdio_port` says that the request came to the port of the stdio process that issued the ticket. Every other
+    route refuses the ticket of a stdio server, and leaves it usable at that port.
     """
     secret = parse_ticket(token, resumable=resumable)
     if secret is None:
@@ -1820,12 +1941,20 @@ async def claim_upload(
             if (not math.isfinite(float(record["expires"])) or float(record["expires"]) <= _now()
                     or record["deployment"] != artifact_recovery.deployment(vault_root)
                     or record["binding"] != held_uploads.principal_binding(who)
+                    or (local_uploads.kind(who) == local_uploads.STDIO and not at_stdio_port)
                     or record["lane"] not in HANDOFF_LANES
                     or type(bound_size) is not int
                     or not 0 < bound_size <= upload_sessions.max_bytes_from_env()):
                 raise _unavailable()
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             raise _unavailable() from None
+    if session and local_uploads.kind(who) is not None:
+        # An upload in parts outlives its ticket and is resumed later, which needs a login. The sender then tries
+        # one request, whose own limit decides.
+        raise upload_sessions.SessionError(
+            "UPLOAD_ONE_REQUEST_ONLY",
+            f"{over_ticket(record['max_bytes'], who, bound=True)}. Nothing was kept, and this upload still works for a "
+            "smaller file", 403)
     if resumable or session:
         try:
             await _check_source_authority(vault_root, who)
@@ -1894,8 +2023,11 @@ def restore_ticket(vault_root: Path, ticket: dict, *, refusal_code: str | None) 
             private_state.write_record(store, key, {**issued, "sends": sends}, temp_suffix=".part")
             private_state.sync_directory(store)
             if bound_to_save(ticket):
-                # Record the refusal while the ticket lock still bars the next claim.
-                update_status(vault_root, status_name(key), state="not_received", last_refusal=refusal_code)
+                # Record the refusal while the ticket lock still bars the next claim. An HTTP server's upload
+                # outlives the process that took this send; a stdio server's does not.
+                outlives = local_uploads.kind(ticket["principal"]) == local_uploads.SERVICE_KEY
+                update_status(vault_root, status_name(key), state="not_received", last_refusal=refusal_code,
+                              **({"server": None} if outlives else {}))
             return True
     except (OSError, ValueError, KeyError, TypeError):
         return False
@@ -1933,6 +2065,9 @@ def source_principal(vault_root: Path, record: dict) -> principal.RequestPrincip
             raise _unavailable()
     except (KeyError, TypeError, ValueError, AttributeError):
         raise _unavailable() from None
+    if local_uploads.kind(who) is not None:
+        # Nobody could vouch for a local caller after its send, so no session may wait or retry in its name.
+        raise _unavailable()
     _require_source_governance(vault_root, who)
     if cloud_cell.is_cloud_issuer_family(who.issuer_family):
         # `origin_revalidates_in_background` reports a Cloud principal has nothing to recheck: a
