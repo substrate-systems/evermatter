@@ -1359,6 +1359,27 @@ def test_doctor_reports_kept_replica_workspaces_and_not_a_running_copy(tmp_path:
     }
 
 
+def test_doctor_counts_half_written_copies_as_running_or_unfinished(tmp_path: Path) -> None:
+    """Defect: with half copies in the folder, doctor said that no interrupted publication had left one."""
+    from evermatter.collection_store import replica, snapshot
+
+    collections = replica.replica_path(tmp_path).parent
+    old = time.time() - (replica.KEPT_WORKSPACE_AGE_SECONDS + 600)
+    for token, age in (("a" * 32, None), ("b" * 32, old)):
+        workspace = collections / f"{replica.WORKSPACE_PREFIX}{token}"
+        workspace.mkdir(parents=True)
+        stage = workspace / f"{snapshot._PREFIX}{token}.sqlite"
+        stage.write_bytes(bytes(8192))
+        if age is not None:
+            for path in (stage, workspace):
+                os.utime(path, (age, age))
+
+    check = doctor_module._check_kept_replica_workspaces(tmp_path)
+
+    assert check is not None and check.status == "pass" and "Unfinished copies that hold no store: 1." in check.message
+    assert check.details == {"kept": [], "possibly_running": 1, "unfinished": 1}
+
+
 def test_doctor_shows_no_replica_workspace_check_for_a_vault_without_collections(tmp_path: Path) -> None:
     """A vault that never had collections has no staging folders, so a pass line there says nothing true."""
     assert doctor_module._check_kept_replica_workspaces(tmp_path) is None

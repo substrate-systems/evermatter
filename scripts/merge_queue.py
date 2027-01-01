@@ -30,8 +30,8 @@ pull request that changes a failing test's module, or one carrying the
 `merge-queue: fixes main` label, and every other queued pull request waits
 pending. A hold releases once a queue run passed the same tree or main's own
 CI ran the core shards green again. One unstable test on top of main's own
-failures prevents a hold, so the label also puts its pull request first, alone,
-while main is not proven green.
+failures prevents a hold, so without one the label also puts its pull request
+first, alone, while main is not proven green.
 
 A pass that has not landed within MERGE_WAIT goes back into the queue, so it
 never lands later on a tree that no run tested. A release reconcile

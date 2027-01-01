@@ -99,9 +99,11 @@ Batch and held-publication intermediates SHALL be classified separately as
 same-volume atomic rename/link, SHALL exist only during an active publication
 or bounded crash recovery, and SHALL NOT be treated as migratable persistent
 state. The exception is an interrupted collection replica stage that neither
-its content nor a held allocation proves as the service's own, such as a copy
-cut short by a hard death. A new process cannot prove that it is scratch, so it
-SHALL stay in its workspace. Each interrupted publication SHALL keep at most one
+its content nor a held allocation proves as the service's own. A new process
+cannot prove that it is scratch, so it SHALL stay in its workspace. A lone stage
+that the workspace's own token names and whose first page is blank holds no store,
+as a copy cut short before its commit leaves it, and the next publication SHALL
+remove it. Each interrupted publication SHALL keep at most one
 such workspace; one that holds only the stage costs at most two copies of the
 store, and one with unknown contents holds whatever another program put there.
 The service log SHALL name that workspace, and the owner deletes it by hand. While two entries with the workspace name prefix stay beside a store's replica, publication SHALL NOT allocate another workspace; it SHALL record a held state in the store that names them, and the replica SHALL stay pending until the owner deletes them. Collection writes SHALL continue in the live store meanwhile, also after a restart or an upgrade on the same machine admits the same store instance again. An admission that needs a new store instance, or an import original that the replica lacks, SHALL wait until the owner deletes them. `doctor` SHALL report the held state that publication recorded, with each named entry's path and bytes; without one, it SHALL warn while any workspace that nothing touched for an hour stays, with the count, each path and the bytes each holds. Collection replica staging and retirement SHALL use an exclusively

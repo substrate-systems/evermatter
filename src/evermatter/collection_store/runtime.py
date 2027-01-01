@@ -1244,7 +1244,8 @@ class CollectionStoreRuntime:
             result = replica.publish_replica_concurrently(
                 self.root, step=step, deadline=deadline, patience=manager._mutation_timeout_seconds,
                 cancelled=lambda: (manager._fencing_token != token or manager._store_closed
-                                   or manager.store_copies_ended or manager._store_release_waiting > 0),
+                                   or manager._store_release_waiting > 0),
+                copy_ended=lambda: manager.store_copies_ended,
                 # Asks the coordinator, so this copy never removes its stage after the lease is lost.
                 lease=lambda: manager.validate_fencing_token(token),
                 stage_new=stage_new,

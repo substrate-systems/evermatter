@@ -461,6 +461,8 @@ class _Publisher:
         self.authority_check = authority_check
         self.deadline = deadline
         self.cancelled = cancelled
+        #: Ends a copy, and never a swap: between its two renames the vault has no replica at its name.
+        self.copy_ended = None
         self.metadata = _metadata(writer)
         self.identity = _head(self.metadata)
         self.epoch = self.metadata.get(schema.META_LEASE_EPOCH)
@@ -1686,6 +1688,8 @@ class _Publisher:
                 )
             self.record(artifact.path.name, staged.identity, parent=self.workspace)
         self.flush()
+        if self.copy_ended is not None and self.copy_ended():
+            raise _Stopped("the copy was ended before its swap")
         pending.update(phase="ready", sha256=artifact.file_sha256, **copied)
         ready = _json(pending)
         try:
@@ -1793,7 +1797,8 @@ def _publisher(root, writer, authority_check, deadline, cancelled):
 
 
 def publish_replica_concurrently(
-    vault_root, *, step, deadline, cancelled=None, lease=None, patience=5.0, stage_new=True, swap_retry=None,
+    vault_root, *, step, deadline, cancelled=None, copy_ended=None, lease=None, patience=5.0, stage_new=True,
+    swap_retry=None,
 ) -> PublicationResult:
     """Coalesced publication (A9) with witnessed, optimistic boundary steps.
 
@@ -1804,6 +1809,9 @@ def publish_replica_concurrently(
     byte verification and file fsync run outside canonical and identity exclusion.
     Each resumed step compares metadata, name topology and exact held versions
     before effects. A changed observation leaves the v2 intent for recovery.
+
+    ``cancelled`` stops the publication between any two steps. ``copy_ended`` ends only the copy: once the intent is
+    ready, the swap runs to its end, so that a stop never leaves the vault without a replica at its name.
 
     With stage_new disabled, settle the recorded replica and verify filenames without building another copy.
     ``lease`` asks the coordinator and raises once the lease is lost; an unclaimed stage is retired only after it passes.
@@ -1826,6 +1834,9 @@ def publish_replica_concurrently(
         def stop():
             return serial.waiters > 0 or (cancelled is not None and cancelled())
 
+        def end_copy():
+            return stop() or (copy_ended is not None and copy_ended())
+
         unwatched.enter_context(_unwatched(serial, deadline, stop))
 
         with reserved_paths._subsystem_authority_scope(_OWNER):
@@ -1834,6 +1845,7 @@ def publish_replica_concurrently(
                 publisher = _publisher(root, writer, authority_check, deadline, stop)
                 del writer, authority_check
                 publisher.steps, publisher.step, publisher.patience = steps, step, patience
+                publisher.copy_ended = copy_ended
                 pending = _outcome(None, lambda: publisher.prepare(stage_new=stage_new),
                                    metadata=lambda: publisher.metadata)
                 publisher.writer = publisher.authority_check = None
@@ -1845,7 +1857,7 @@ def publish_replica_concurrently(
                     root,
                     directory=replica_path(root).parent / pending["workspace_leaf"],
                     deadline=deadline,
-                    cancelled=stop,
+                    cancelled=end_copy,
                     scratch_token=pending["token"],
                     cleanup=False,
                     workspace_identity=held_fs.StableIdentity(**pending["workspace_identity"]),

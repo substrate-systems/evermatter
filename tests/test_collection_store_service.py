@@ -7366,6 +7366,51 @@ def test_a_beginning_service_stop_ends_the_running_copy_and_starts_no_other(serv
     assert not list(collections.glob(f"{replica.WORKSPACE_PREFIX}*"))
 
 
+def test_a_stop_that_begins_inside_a_swap_lets_it_put_the_replica_at_its_name(service, monkeypatch):
+    """Prevents: a stop between the two renames that leaves the vault without its replica until the next start."""
+    from evermatter import server_runtime
+
+    monkeypatch.setenv("EVERMATTER_DISABLE_WARMUP", "1")
+    monkeypatch.setattr(runtime, "PUBLISH_INTERVAL_SECONDS", 0.1)
+    monkeypatch.setattr(runtime, "WATCH_SECONDS", 0.1)
+    root, target = service.root, replica.replica_path(service.root)
+    _until(lambda: published(root) and target.exists())
+    between, stopping = threading.Event(), threading.Event()
+    rename = replica._Publisher.rename
+
+    def held_after_the_first_rename(self, file, leaf, **options):
+        renamed = rename(self, file, leaf, **options)
+        if options.get("capture") and not between.is_set():
+            between.set()
+            stopping.wait(20)
+        return renamed
+
+    monkeypatch.setattr(replica._Publisher, "rename", held_after_the_first_rename)
+    activation = server_runtime.LocalRuntimeActivation(root, fallback_seconds=60.0)
+    stop_workers, seen = activation._stop_background_workers, []
+
+    def a_worker_holds_the_stop_open():
+        if not seen:
+            assert not target.exists()
+            stopping.set()
+            _until(target.exists, seconds=10)
+            seen.append(True)
+        return stop_workers()
+
+    monkeypatch.setattr(activation, "_stop_background_workers", a_worker_holds_the_stop_open)
+
+    async def serve_then_stop():
+        async with activation.lifespan()(SimpleNamespace()):
+            assert append(root, CID, "Saved before the stop")["outcome"] == "committed"
+            assert await asyncio.to_thread(between.wait, 20)
+
+    asyncio.run(serve_then_stop())
+
+    assert seen == [True]
+    assert published(root)
+    assert not list(target.parent.glob(f"{replica.WORKSPACE_PREFIX}*"))
+
+
 @pytest.mark.parametrize("alias_kind", [
     "symlink", pytest.param("junction", marks=pytest.mark.skipif(
         os.name != "nt", reason="requires native Windows junctions")),

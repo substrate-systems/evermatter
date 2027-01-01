@@ -7231,7 +7231,7 @@ class LeaseManager:
         # Counts releases waiting for a publication step, which then cancels instead of holding their deadline.
         self._store_release_waiting = 0
         #: Set when the service begins to stop, long before `close`: a background copy of the store ends, and no
-        #: other starts. The orderly flush of `close` still publishes.
+        #: other starts. A finished copy is still swapped in, and the orderly flush of `close` still publishes.
         self.store_copies_ended = False
         self._store_closed = False
         self._store_released = False

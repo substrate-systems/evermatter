@@ -1418,17 +1418,24 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
             "staging folders are unknown.",
             "Check that the service user can read the vault's _Collections folder, then re-run doctor.",
         )
-    now, kept, running = time.time(), [], 0
+    now, kept, running, unfinished = time.time(), [], 0, 0
     for workspace in workspaces:
-        if not replica.keeps_entry(workspace.parent, workspace.name):
-            continue  # A copy runs in it, or publication removes it at its next attempt (replica.kept_workspaces).
         newest, size = _workspace_age_and_size(workspace)
-        if newest is not None and now - newest < replica.KEPT_WORKSPACE_AGE_SECONDS:
+        fresh = newest is not None and now - newest < replica.KEPT_WORKSPACE_AGE_SECONDS
+        if not replica.keeps_entry(workspace.parent, workspace.name):
+            # A copy runs in it, or publication removes it at its next attempt (replica.kept_workspaces).
+            running += fresh and bool(size)
+            unfinished += not fresh and bool(size)
+            continue
+        if fresh:
             running += 1
             continue
         kept.append({"path": workspace.relative_to(vault_root).as_posix(), "bytes": size})
     details: dict[str, object] = {"kept": kept, "possibly_running": running}
     notes = []
+    if unfinished:
+        details["unfinished"] = unfinished
+        notes.append(f"Unfinished copies that hold no store: {unfinished}. The next publication removes them.")
     if hold is not None:
         details["hold_lifting"] = {"since": hold["since"], "names": hold["names"]}
         notes.append("Publication was held by leftover staging entries, and too few of them still hold it, so it "
@@ -1441,7 +1448,7 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
     if not kept and unknown is None:
         return _check(
             "collection_replica_workspaces", "pass",
-            " ".join(["No interrupted collection replica publication left a staging folder.", *notes]),
+            " ".join(["No interrupted collection replica publication left a staging folder for you to check.", *notes]),
             details=details,
         )
     if not kept:
@@ -1453,7 +1460,7 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
     return _check(
         "collection_replica_workspaces", "warn",
         " ".join([f"{len(kept)} collection replica staging folder(s) left by interrupted publications hold "
-                  f"{_bytes_text(kept)}. Publication removes only folders that hold no bytes, and it holds while "
+                  f"{_bytes_text(kept)}. Publication removes only folders that hold no store, and it holds while "
                   f"{replica.KEPT_WORKSPACE_CAP} leftover staging entries stay.", *notes]),
         "Each folder holds a copy of the collection store, or files another program put there. "
         "Check each folder that the details list and delete it when you no longer need it.",
