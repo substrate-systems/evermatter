@@ -90,7 +90,8 @@ When the person says that a saved line is wrong and what holds now, their words 
 With `saving_without_asking` at `silent`, replace it at once and say so in one line; at `advisory`, offer it
 in one line; at `off`, do it when asked. Ask first:
 
-- when you conclude it yourself, from a source or a comparison;
+- when you conclude it yourself, from a source or a comparison. A new decision of the person that plainly
+  replaces a saved one is their word, not your conclusion;
 - when what they say fits more than one saved line;
 - when they report what another person says and do not say that they agree.
 

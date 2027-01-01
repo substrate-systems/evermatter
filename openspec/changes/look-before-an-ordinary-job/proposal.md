@@ -19,4 +19,4 @@ None.
 
 ## Impact
 
-One clause in the server's instructions, and shorter words elsewhere in them to stay within their limit of 900 characters. The first sentence now reads "User's memory." A job costs one more memory call in clients without hooks.
+One clause in the server's instructions, in those of the tool list for OpenAI's apps and in that list's text of `recall_context`, and shorter words elsewhere in them to stay within their limit of 900 characters. The first sentence now reads "User's memory." That agents then look first more often is expected and not shown yet: the chats of task 1.2 are still to run. A job costs one more memory call in clients without hooks.

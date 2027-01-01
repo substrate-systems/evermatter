@@ -90,7 +90,7 @@ An unreadable log or store snapshot makes its count unknown. A readable day with
 
 ### 7. Where the assistant learns of it
 
-The description of `inspect_memory` directs an assistant to the operation for "what did you keep today?" and "did you save X last week?", including after a search miss. It explains how to continue and where to read the limits.
+The description of `inspect_memory` directs an assistant to the operation for "what did you keep today?" and "did you save X last week?", including after a search miss. It explains how to continue and where to read the limits. The tool list for OpenAI's apps has a text of its own and does not offer the operation yet.
 
 ### 8. What a reply costs
 
@@ -113,7 +113,7 @@ The operation is in the class of reads that answer within a second (`programme-p
 
 - [The list looks complete and is not] → Decision 6.
 - [A new writer adds an operation name] → The test of decision 3, and the count of other changes.
-- [A reply that slows down as the memory grows] → Decision 8 says what is bounded and what still grows. No time is measured yet.
+- [A reply that slows down as the memory grows] → Decision 8 says what is bounded and what still grows.
 
 ## Release
 

@@ -11,6 +11,12 @@ The person's statement that a saved claim, decision or rule is wrong or no longe
 - **THEN** the agent replaces the line without asking for a second yes
 - **AND** its reply says in one line what was replaced
 
+#### Scenario: A new decision replaces a saved one
+
+- **GIVEN** `proactive_capture` is `silent`, and a saved decision says "we use A for the labels"
+- **WHEN** the person says "we use B for the labels now"
+- **THEN** the agent replaces the saved decision without asking for a second yes
+
 ### Requirement: The served texts agree on a stated correction
 
 The envelope, the skill and its references SHALL say in the same sense when a stated correction replaces a line, and the capture check SHALL name it for a saved line. The ceiling of the class SHALL stay confirm-required at every level.

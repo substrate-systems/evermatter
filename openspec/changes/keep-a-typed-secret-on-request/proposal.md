@@ -9,7 +9,7 @@
 - `save_source` takes `keep_secret` in `options`, for its typed `content`. An agent sets it only when the person asked to keep that secret. The save then keeps the text whole. An agent that tries another tool, or whose text was cut, is told which call keeps it.
 - The page is marked. The reply names what was kept, such as one card number, and says that every app signed in to this memory as its owner can read it.
 - The owner reads the text back whole with `read_page`. Every other command leads to the page by its title and shows none of its text. So does a read by a caller with restricted access.
-- A client that names itself as ChatGPT can neither save with the option nor read the secret. OpenAI's rules for apps forbid it there.
+- A client that names itself as ChatGPT can neither save with the option nor read the secret. OpenAI's rules for apps forbid it there. Codex with the plugin from OpenAI's directory keeps and corrects none either, for the same rules, and it can read one.
 
 Without the option nothing changes: the server cuts the same values as today.
 

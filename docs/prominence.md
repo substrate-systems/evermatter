@@ -378,7 +378,7 @@ To set or reset a served class, use
 
 Two consequences worth knowing as a user. **Confirm-required is not advice.**
 Deletion, restructure application, supersession, entity merge and a collection outside the automatic-creation bounds ask you every time,
-whatever your level; some of those are enforced by the server and some are the
+whatever your level, unless your own words already say it; some of those are enforced by the server and some are the
 assistant honouring the contract, and the served envelope says which is which
 rather than implying a gate that is not there. When you say yourself that something saved is wrong, and what is
 right, that is your yes: when memory saves without asking, the old line is replaced at once. **Nothing here adapts behind your

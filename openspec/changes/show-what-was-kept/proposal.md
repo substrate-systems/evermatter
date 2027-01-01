@@ -14,7 +14,9 @@ Three smaller changes ride along. The list needs each of them, and each changes 
 
 Two changes to what the log holds follow from the list as well: a heading carries the full path of its page after `./`, and the entry of a revised Source names the content hashes of the page before and after the revision.
 
-Not in this change: the fact's words in the sentence after a save (decision 1), a sentence in each search reply about a miss (decision 2), the app that made a save, the words of a fact in the log, a line that says when memory changed an answer, and any wording that names what was not saved.
+Not in this change: the operation in the tool list for OpenAI's apps. Until that list offers it, ChatGPT and Codex on Evermatter Cloud cannot list the saves of a day, and the call says so. It comes with the remaining tools of that list.
+
+Also not in this change: the fact's words in the sentence after a save (decision 1), a sentence in each search reply about a miss (decision 2), the app that made a save, the words of a fact in the log, a line that says when memory changed an answer, and any wording that names what was not saved.
 
 ## Capabilities
 

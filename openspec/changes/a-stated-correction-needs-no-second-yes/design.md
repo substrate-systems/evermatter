@@ -14,6 +14,8 @@ Both parts: that the saved claim no longer holds, and what holds now. "That is o
 
 A doubt is no statement. "I am not sure that is still right" is saved as a doubt. A supposition changes nothing, and what another person says needs the person's own word.
 
+A new decision or rule is such a statement too. When the person states it and it plainly replaces a saved one, as "we use B now" does for "we use A", no second yes is needed. The list of earlier choices that a save returns only helps the agent to find the old line. When it is unclear whether the new one replaces a listed one, the agent asks.
+
 A plain fact that was never true is replaced too: a reader of today needs the right one, and the old line stays readable. A hypothesis or finding is different. That a test refuted it is knowledge of its own, so it keeps its verdict.
 
 ## D3 Whole pages

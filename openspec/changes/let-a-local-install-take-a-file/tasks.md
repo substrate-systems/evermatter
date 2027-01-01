@@ -3,7 +3,8 @@
 ## 1. Before the build
 
 - [ ] 1.1 Pass the strict gate and an independent critic.
-- [ ] 1.2 From the usual shell of each target client, request an address on `127.0.0.1`, and note whether it connects and whether the person can allow it: Claude Code, Codex, Claude Desktop, Cursor and Gemini CLI. Settle the copy line by the result.
+- [x] 1.2 Request an address on `127.0.0.1` from the shells of Claude Code and Codex, and read the documentation of Codex, Cursor and Gemini CLI. The design holds the result: no copy line.
+- [ ] 1.3 Try the address from Claude Desktop, Cursor and Gemini CLI, and on macOS and Windows, or name what stays unchecked in the document on local installs.
 
 ## 2. Part 1: local HTTP server
 

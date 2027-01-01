@@ -92,9 +92,26 @@ A ticket keeps its 15 minutes and a page link its 60, and the port is open no lo
 ## Alternatives
 
 - **The server opens the path itself.** A stdio server runs as the same user, so this needs no port and no ticket. Rejected: the client's own permission check on reading files would be bypassed. An instruction hidden in a web page could then make the assistant name a private key as the file to keep. The rule that the service receives bytes and no path stays.
-- **A copy line and a second call** (the earlier draft): a shell command puts the file into a folder, and a second call saves it. It opens no port, and it works in a sandbox that blocks the address but lets the shell write to the temporary folder. Rejected as the one way, because a model can forget the second call, and it leaves out clients without a shell and native Windows. If task 1.2 shows that the usual shells of two target clients block the address and offer the person no way to allow it, this comes back as the way for those clients.
+- **A copy line and a second call** (the earlier draft): a shell command puts the file into a folder, and a second call saves it. It opens no port, and it works in a sandbox that blocks the address but lets the shell write to the temporary folder. Rejected as the one way, because a model can forget the second call, and it leaves out clients without a shell and native Windows. It would come back if the shells of two target clients blocked the address and offered the person no way to allow it. That is not so ("Which shells reach the address").
 - **A listener for as long as the server runs.** Simpler. Rejected: every stdio server of every client would hold an open port that is almost never used.
 - **A Unix socket.** No other user could reach it. Rejected: a browser cannot open one, and the upload block would need a second form.
+
+## Which shells reach the address
+
+Tried on 1 January 2027, on Linux, with a request to an address on `127.0.0.1`:
+
+- **Claude Code 2.1.358** connects with its settings as installed.
+- **Codex 0.180.0** does not connect with its settings as installed. It connects when the person turns on network access for its workspace sandbox.
+
+From the documentation alone, not tried:
+
+- **Codex** asks the person when the assistant wants to run one command outside the sandbox. A run without a person refuses that.
+- **Gemini CLI** has no sandbox unless the person turns it on.
+- **Cursor** blocks the network for commands in its sandbox, and the person can allow an address or one command.
+
+Claude Desktop is not checked, nor is any client on macOS or Windows. Where the address stays blocked, the file is not kept and the assistant says so.
+
+Parts 1 and 2 were built before this was tried.
 
 ## Order and undo
 
