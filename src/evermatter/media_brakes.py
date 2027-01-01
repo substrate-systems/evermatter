@@ -444,19 +444,26 @@ def apply_hard_limit(budget: Budget, config: Settings) -> None:
     cap_data_segment(budget.vmdata_bytes + config.margin_bytes)
 
 
-def cap_data_segment(limit: int) -> None:
-    """Cap this process's data segment at `limit` bytes, or at the hard limit when that is lower.
+def cap_data_segment(limit: int, pid: int = 0) -> None:
+    """Cap the data segment of this process, or on Linux of the child `pid`, at `limit` bytes, or at the hard limit when
+    that is lower.
 
     The process also stops dumping core. PDFium aborts when an allocation fails under the cap, and the
     dump of that process holds the bytes of the document it was reading.
     """
     import resource
 
-    _soft, hard = resource.getrlimit(resource.RLIMIT_DATA)
+    def put(name: int, limits: tuple[int, int]) -> None:
+        if pid:
+            resource.prlimit(pid, name, limits)
+        else:
+            resource.setrlimit(name, limits)
+
+    _soft, hard = resource.prlimit(pid, resource.RLIMIT_DATA) if pid else resource.getrlimit(resource.RLIMIT_DATA)
     if hard != resource.RLIM_INFINITY:
         limit = min(limit, hard)
-    resource.setrlimit(resource.RLIMIT_DATA, (limit, hard))
-    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    put(resource.RLIMIT_DATA, (limit, hard))
+    put(resource.RLIMIT_CORE, (0, 0))
 
 
 def lift_hard_limit() -> None:

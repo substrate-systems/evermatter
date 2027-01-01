@@ -282,11 +282,10 @@ class ReadEngineSupervisor:
                     process.wait(timeout=STOP_SECONDS)
                 raise
             self.process, self._exited = process, exited
-        self._started(process)
         return exited
 
     def _started(self, process: subprocess.Popen) -> None:
-        """Act on a new child. The engine's needs nothing."""
+        """Act on a new child before this loop runs anything else. The engine's needs nothing. A failure ends the child."""
 
     async def _run_once(self, binary: Path) -> str:
         """Start one engine and watch it; return why it ended."""
@@ -297,6 +296,7 @@ class ReadEngineSupervisor:
             return "spawn_failed"
         process = self.process
         try:
+            self._started(process)
             outcome = await self._watch(process, exited, binary)
         finally:
             await self._end()
