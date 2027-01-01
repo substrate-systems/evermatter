@@ -60,7 +60,7 @@ from .state_paths import state_store_root
 
 def _transcript(subtitle_path: Path | None) -> tuple[str | None, str | None]:
     """The timed lines of a WebVTT track, or why there are none."""
-    return link_resolver.transcript_from_file(subtitle_path, max_chars=client_artifacts.MAX_TRANSCRIPTION_CHARS)
+    return link_resolver.transcript_from_file(subtitle_path, max_bytes=client_artifacts.MAX_TRANSCRIPTION_BYTES)
 
 
 #: A download below this rate, after the grace period, is aborted like the service's own pull rule.

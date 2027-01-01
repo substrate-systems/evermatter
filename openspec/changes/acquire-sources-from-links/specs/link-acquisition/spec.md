@@ -393,18 +393,22 @@ The job SHALL record that it begins to read a feed, a page's markers or a page's
 - **WHEN** the service stops while a feed is read, and the next start adopts the job
 - **THEN** the job answers `failed` and names one episode's address as the next step
 
-### Requirement: A very long page is filed without supplied text
+### Requirement: A page's text is saved whole up to one stored page
 
-When a page's main text exceeds 100,000 characters, the service SHALL file the HTML original without supplied text. Where the `documents` engine runs, the text SHALL be `pending`, and the stored text SHALL be MarkItDown's conversion of the whole body, navigation included. Where the engine does not run, the text SHALL be `none`.
+The service SHALL supply a page's main text with its HTML original when the text fits on one stored page (512 KB). A longer text SHALL NOT be cut: the service SHALL file the original without supplied text, and its diagnostics SHALL say so. Where the `documents` engine runs, the text SHALL then be `pending`, and the stored text SHALL be MarkItDown's conversion of the whole body, navigation included. Where the engine does not run, the text SHALL be `none`.
 
-#### Scenario: A very long page where the documents engine runs
-- **WHEN** a personal server fetches a page whose main text exceeds 100,000 characters
+#### Scenario: A long page in a Cloud account
+- **WHEN** a Cloud cell without the `documents` engine fetches a page whose main text has 200,000 characters
+- **THEN** the service reports `saved` with `text: ready`, and a search finds the words at the end of the page
+
+#### Scenario: A longer text where the documents engine runs
+- **WHEN** a personal server fetches a page whose main text does not fit on one stored page
 - **THEN** the service reports `saved` with `text: pending`
 - **AND** the stored text is later MarkItDown's conversion of the whole body, navigation included
 
-#### Scenario: A very long page where the documents engine does not run
-- **WHEN** a Cloud cell without the `documents` engine fetches a page whose main text exceeds 100,000 characters
-- **THEN** the service reports `saved` with `text: none`
+#### Scenario: A longer text where the documents engine does not run
+- **WHEN** a Cloud cell without the `documents` engine fetches a page whose main text does not fit on one stored page
+- **THEN** the service reports `saved` with `text: none`, and the original holds the page
 
 ### Requirement: Each route has a default source kind
 

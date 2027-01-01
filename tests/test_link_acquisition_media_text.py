@@ -190,7 +190,7 @@ def test_the_caption_track_the_resolver_chose_is_named_in_the_document(saves, vi
 
 def test_captions_over_the_supplied_text_limit_are_stored_whole_and_say_their_text_is_not_ready(saves, video):
     line = "[0:00] " + "a long caption line " * 5 + "\n"
-    long_text = line * (1 + 100_000 // len(line))
+    long_text = line * (1 + acquisition_policy.MAX_SUPPLIED_TEXT_BYTES // len(line))
     video.behave(answers={"text": {**text_answer(), "captions": captions(text=long_text)}, "comments": comments_answer(1)})
 
     reply = saves.save()
@@ -198,7 +198,7 @@ def test_captions_over_the_supplied_text_limit_are_stored_whole_and_say_their_te
     assert reply["outcome"] == "saved_text_only" and reply["parts"]["captions"]["state"] == "pending"
     (source,) = saves.sources()
     stored = source.with_suffix("").read_text(encoding="utf-8")
-    assert len(stored) > 100_000 and stored.rstrip("\n").endswith(long_text.rstrip("\n").splitlines()[-1])
+    assert len(stored) > acquisition_policy.MAX_SUPPLIED_TEXT_BYTES and stored.rstrip("\n").endswith(long_text.rstrip("\n").splitlines()[-1])
 
     source.write_text(preserve._set_frontmatter_field(source.read_text(encoding="utf-8"), "extracted_by", "failed:read"),
                       encoding="utf-8")

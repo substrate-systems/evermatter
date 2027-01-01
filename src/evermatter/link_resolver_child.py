@@ -393,7 +393,7 @@ def _download_captions(request: Mapping[str, Any], info: Mapping[str, Any], choi
         None, cookieless=True,
     )
     downloader.dl(str(path), track, subtitle=True)
-    lines, _reason = resolver.transcript_from_bytes(path.read_bytes(), max_chars=None)
+    lines, _reason = resolver.transcript_from_bytes(path.read_bytes(), max_bytes=None)
     return lines
 
 

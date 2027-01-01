@@ -40,6 +40,7 @@ from .asr_facts import LANGUAGE_MODE_MULTILINGUAL
 from .cli_ops import OpError
 from .mutation_terminal import as_reused, unapplied_parts
 from .preserve import (
+    _MAX_EXTRACT_BYTES,
     _ADOPTION_RECEIPT_FIELD,
     _ADOPTION_RECEIPT_FIELDS,
     _ADOPTION_RECEIPT_VERSION,
@@ -3191,8 +3192,8 @@ def _preserve_members(
     return {"file_id": artifact.file_id, **receipt}
 
 
-#: A transcription is a page of text, not a document dump.
-MAX_TRANSCRIPTION_CHARS = 100_000
+#: The most text of one transcription, in UTF-8 bytes: what the page of a Source holds.
+MAX_TRANSCRIPTION_BYTES = _MAX_EXTRACT_BYTES
 
 
 def _refuse_transcriptions(reason: str) -> None:
@@ -3202,6 +3203,11 @@ def _refuse_transcriptions(reason: str) -> None:
         "Name each transcription by the `file_id` of one supplied file.",
         details={"field": "transcriptions", "reason": reason},
     )
+
+
+def text_bytes(text: str) -> int:
+    """The length of `text` on a stored page."""
+    return len(text.encode("utf-8", "surrogatepass"))
 
 
 def _transcriptions_by_file(
@@ -3236,11 +3242,11 @@ def _transcriptions_by_file(
             or not isinstance(file_id, str)
             or not isinstance(text, str)
             or not text.strip()
-            or len(text) > MAX_TRANSCRIPTION_CHARS
+            or text_bytes(text) > MAX_TRANSCRIPTION_BYTES
         ):
             _refuse_transcriptions(
                 "each transcription is {file_id, text} with non-empty text of at most "
-                f"{MAX_TRANSCRIPTION_CHARS:,} characters"
+                f"{MAX_TRANSCRIPTION_BYTES // 1024:,} KB"
             )
         file_id = file_id.strip()
         if file_id not in supplied:

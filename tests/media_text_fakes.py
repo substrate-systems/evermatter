@@ -94,7 +94,7 @@ def _read_by_the_child(track: str) -> str | None:
         return KEPT_LINES
     from evermatter import link_resolver
 
-    return link_resolver.transcript_from_bytes(track.encode(), max_chars=None)[0]
+    return link_resolver.transcript_from_bytes(track.encode(), max_bytes=None)[0]
 
 
 def captions(**changes) -> dict:

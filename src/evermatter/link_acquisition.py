@@ -1745,13 +1745,15 @@ class _Job:
         if text is None:
             self._note(phase="fetching", handle=None, filing=None)  # only the link is filed; the hold expires unused
             return self._file_link_only(principal, policy.REASON_NO_TEXT, pictures=self._pictures(html, fetched))
-        if len(text) > policy.MAX_SUPPLIED_TEXT_CHARS:
-            return self._file_original(
+        if not policy.text_fits(text):
+            result = self._file_original(
                 principal, fetched, supplied=None, text_state=self._text_state(fetched.staged), handle=handle)
+            result.setdefault("diagnostics", {})["main_text"] = "the page's main text is longer than one stored page holds"
+            return result
         # The filing with the text is planned first, so a job that is adopted in the next step files the text from here.
         planned = _filing(fetched, supplied=text, text_state=TEXT_READY)
         found = self._pictures(html, fetched, phase="filing", handle=handle, filing=planned)
-        supplied, named = page_pictures.with_section(text, found, limit=policy.MAX_SUPPLIED_TEXT_CHARS)
+        supplied, named = page_pictures.with_section(text, found, limit=policy.room_with(text))
         return self._file_original(
             principal, fetched, supplied=supplied, text_state=TEXT_READY, handle=handle, extra={"pictures": named})
 
@@ -1873,7 +1875,7 @@ class _Job:
             file_id=uuid.uuid4().hex, path=scratch / name, size=len(data), sha256=hashlib.sha256(data).hexdigest(),
             content_type="text/plain", filename=name)
         # Text above the supplied-text limit is stored as the file alone, and the stored file's own extraction supplies it.
-        supplied = text if len(text) <= policy.MAX_SUPPLIED_TEXT_CHARS else None
+        supplied = text if policy.text_fits(text) else None
         extra = {"link": record, "document_form": document_forms.FULL_TEXT, "outcome": SAVED_TEXT_ONLY,
                  "raw_protection": not read.details.public}
         result = self._file_original(
@@ -1992,7 +1994,7 @@ class _Job:
         row = self.row or policy.host_row(self.address.host) or policy.fallback_row()
         note = (self.request.get("why") or "").strip()
         content, named = page_pictures.with_section(
-            "", pictures, limit=policy.MAX_SUPPLIED_TEXT_CHARS, before=content or f"{self.address.canonical}\n\n{note}".strip())
+            "", pictures, limit=policy.room_with(""), before=content or f"{self.address.canonical}\n\n{note}".strip())
         arguments: dict[str, Any] = {
             "title": self.request["title"], "source_kind": self.request["source_kind"] or row.source_kind,
             "content": content, "url": self.address.canonical,

@@ -637,7 +637,7 @@ STYLE_HEADER = "WEBVTT\nKind: captions\nLanguage: en\nStyle:\n::cue(c.white) { c
 def _lines(*cues: tuple[str, str, str], header: str = STYLE_HEADER) -> str | None:
     """The timed lines for a track of (start, end, text) cues under `header`."""
     track = header + "".join(f"00:00:{start} --> 00:00:{end}\n{text}\n\n" for start, end, text in cues)
-    return link_resolver.transcript_from_bytes(track.encode(), max_chars=None)[0]
+    return link_resolver.transcript_from_bytes(track.encode(), max_bytes=None)[0]
 
 
 def test_a_style_header_and_a_cue_shown_twice_cost_the_track_nothing():
@@ -688,7 +688,7 @@ def test_zero_width_characters_go_and_the_joiners_stay():
 
 def test_a_track_with_no_cue_holds_no_text_and_a_file_that_is_not_a_track_is_still_refused():
     """Skipping what precedes the first cue must not turn an error page into a track with no text."""
-    assert link_resolver.transcript_from_bytes(STYLE_HEADER.encode(), max_chars=None) == (
+    assert link_resolver.transcript_from_bytes(STYLE_HEADER.encode(), max_bytes=None) == (
         None, "the caption track holds no text")
     with pytest.raises(webvtt.ParseError):
-        link_resolver.transcript_from_bytes(b"<html><body>Not found</body></html>", max_chars=None)
+        link_resolver.transcript_from_bytes(b"<html><body>Not found</body></html>", max_bytes=None)

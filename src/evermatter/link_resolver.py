@@ -238,21 +238,21 @@ def _timed_segments(cues: list[Any]) -> list[tuple[float, float, str, None]]:
     return kept
 
 
-def transcript_from_bytes(raw: bytes, *, max_chars: int | None) -> tuple[str | None, str | None]:
-    """The timed lines of a WebVTT track, or why there are none. `max_chars` None allows any length."""
+def transcript_from_bytes(raw: bytes, *, max_bytes: int | None) -> tuple[str | None, str | None]:
+    """The timed lines of a WebVTT track, or why there are none. `max_bytes` None allows any length."""
     cues = [b for b in webvtt.parse_fragment(_from_first_cue(raw)) if isinstance(b, webvtt.CueBlock)]
     lines = semantic_segments.render_timed_lines(_timed_segments(cues))
     if not lines:
         return None, "the caption track holds no text"
-    if max_chars is not None and len(lines) > max_chars:
-        return None, f"the captions are over {max_chars:,} characters"
+    if max_bytes is not None and len(lines.encode("utf-8")) > max_bytes:
+        return None, f"the captions are over {max_bytes // 1024:,} KB"
     return lines, None
 
 
-def transcript_from_file(subtitle_path: Path | None, *, max_chars: int | None) -> tuple[str | None, str | None]:
+def transcript_from_file(subtitle_path: Path | None, *, max_bytes: int | None) -> tuple[str | None, str | None]:
     if subtitle_path is None or not subtitle_path.is_file():
         return None, "the post has no publisher captions in WebVTT"
-    return transcript_from_bytes(subtitle_path.read_bytes(), max_chars=max_chars)
+    return transcript_from_bytes(subtitle_path.read_bytes(), max_bytes=max_bytes)
 
 
 def published_date(raw: dict[str, Any], notes: list[str]) -> str | None:
