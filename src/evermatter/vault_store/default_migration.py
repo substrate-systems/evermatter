@@ -425,6 +425,9 @@ def migrate_for_owner(vault_root: Path, *, why: str, aliases_from: Path | None =
     """
     root = Path(vault_root).resolve()
     require_own_settings(root)
+    if embedded_lease.embed_local(root, operator=True):
+        # This command is the one that finishes a killed `init`, whose lease runs on for up to one TTL.
+        embedded_lease.wait_for_predecessor(writer_lease.LeaseConfig.from_env())
     moved = {}
     with _migration_owner(root):
         if not connection.store_path(root).is_file() or _unfinished_import(root) is not None:

@@ -3211,6 +3211,12 @@ def _collections_main(argv: list[str]) -> int:
 
     cli_fence.require(f"collections {args.command}", Path(args.vault))
     try:
+        # These take the store's fence for the lease id that the settings name. Their previews change nothing.
+        if args.command == "create" or (args.command == "migrate" and not args.dry_run) or (
+                args.command == "cutover" and args.plan_id):
+            from .vault_store import default_migration
+
+            default_migration.require_own_settings(Path(args.vault).resolve())
         if args.command == "backup":
             result = owner.backup(
                 Path(args.vault), destination=args.to, stream=sys.stdout.buffer if args.stdout else None,
@@ -3222,10 +3228,6 @@ def _collections_main(argv: list[str]) -> int:
                 result = admission.rollback_route(Path(args.vault))
             print(json.dumps(result, sort_keys=True))
         elif args.command == "migrate":
-            if not args.dry_run:
-                from .vault_store import default_migration
-
-                default_migration.require_own_settings(Path(args.vault).resolve())
             with library_scope():
                 result = admission.migrate_route(
                     Path(args.vault), step="dry-run" if args.dry_run else "prepare" if args.prepare else "apply")

@@ -620,11 +620,8 @@ def test_an_init_that_was_killed_is_finished_by_the_command_that_the_next_one_na
     said = install.command("init").stderr
     command = shlex.split(said.split("run `", 1)[1].split("`", 1)[0])
     assert command[0] == "evermatter" and command[-1] == str(install.vault), said
-    deadline = time.monotonic() + 90
-    while (finished := install.command(*command[1:])).returncode:
-        assert time.monotonic() < deadline, finished.stderr
-        assert "retry" in finished.stderr.lower(), finished.stderr  # the killed process's lease still runs
-        time.sleep(2)
+    finished = install.command(*command[1:])
+    assert finished.returncode == 0, finished.stderr  # also while the killed process's lease still runs
 
     assert '"mode": "store"' in install.command("store-mode", "status").stdout
     install.save_by_command("lamp")

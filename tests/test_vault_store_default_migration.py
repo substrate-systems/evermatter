@@ -493,7 +493,11 @@ def test_init_of_a_second_vault_leaves_the_first_one_able_to_save(vault_root, mo
 
 
 @pytest.mark.parametrize("command", [["store-mode", "migrate", "--apply", "--why", "move the vault"],
-                                     ["collections", "migrate", "--apply"]], ids=["pages", "collections"])
+                                     ["collections", "migrate", "--apply"],
+                                     ["collections", "create", "--manifest-path", "Lamps/_collection.md",
+                                      "--manifest-file", "/dev/null", "--why", "keep lamps"],
+                                     ["collections", "cutover", "--plan-id", "plan", "--why", "move the vault",
+                                      "--backup-to", "snapshot"]], ids=["pages", "collections", "create", "cutover"])
 def test_a_move_under_the_settings_of_another_vault_leaves_both_vaults_as_they_are(vault_root, capsys, command):
     """Defect: moving a second vault took the fence of the vault that the settings name."""
     for vault in (vault_root, second := vault_root.with_name("second")):
