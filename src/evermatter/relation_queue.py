@@ -1104,7 +1104,8 @@ def _hinted_candidate_refs(
         placeholders = ",".join("?" for _ in paths)
         rows = connection.execute(
             f"SELECT path, exomem_id FROM {epistemic_graph_module.trusted_source(connection, 'graph_nodes')} "
-            f"WHERE kind = 'file' AND path IN ({placeholders}) ORDER BY path",
+            # `+kind`: by its own index the kind reads every page of the vault, where the paths name a few.
+            f"WHERE +kind = 'file' AND path IN ({placeholders}) ORDER BY path",
             paths,
         ).fetchall()
     except sqlite3.Error:
@@ -1828,6 +1829,7 @@ def accept(
             path=str(candidate.get("from") or ""),
             why=why,
             heading="Relations",
+            fixed_section_heading=True,
             section_position="append",
             new_string=bullet,
             expected_hash=expected_hash,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import itertools
 import json
 import logging
 import sqlite3
@@ -31,7 +32,6 @@ from . import (
     row_ages,
     typed_storage,
 )
-from .native_layout import NativeLayout
 from .native_projections import NativeProjectionPlan
 
 
@@ -96,8 +96,10 @@ def _unchecked_note(unchecked):
 class _Admitted:
     manifest: collections.CollectionManifest
     details: tuple[str, ...]
-    projection: NativeProjectionPlan
-    layout: NativeLayout
+    #: None for a collection whose rows no query relation holds. Its rows are found by the name index alone.
+    projection: NativeProjectionPlan | None
+    #: None for a collection that keeps each row as a document.
+    layout: typed_storage.Layout | None
     compiled: typed_sql.CompiledRows | None
     #: The declared fields, or None for a caller whose field plan withholds one (`row_ages.Shown.fields`).
     fields: Mapping[str, Any] | None
@@ -182,6 +184,20 @@ def no_collection() -> QueryError:
                       "Check the name, or leave out collection to search all Records.")
 
 
+def _older_layout(conn, cid):
+    """No query relation and the layout of a collection that keeps an older row format, or None for any other state.
+
+    A collection keeps the format that it was made with until it is migrated, and the name index covers it all the same.
+    """
+    try:
+        encoding = typed_storage.collection_encoding(conn, cid)
+        if encoding == typed_storage.JSON_V1:
+            return None, None
+        return (None, typed_storage.require_layout(conn, cid)) if encoding == typed_storage.TYPED_V1 else None
+    except (typed_storage.TypedStorageError, ValueError, TypeError, KeyError):
+        return None
+
+
 def _scope(session, request, store_path, stack):
     """Certify all visible declarations and relevant revisions before seeking any rows."""
     operation = session._authorization
@@ -257,14 +273,16 @@ def _scope(session, request, store_path, stack):
     for cid, (manifest, details, names, field_grants, whole_fields) in plans.items():
         session.check()
         declaration = manifest.title_lookup
-        found = layouts.get(cid)
+        by_name = index and sources[cid][0] == "names"
+        found = layouts.get(cid) or (_older_layout(conn, cid) if by_name else None)
         if found is None or cid not in bases:
             catalogue[cid] = "incomplete"
             continue
         projection, layout = found
-        if index and sources[cid][0] == "names":
+        if by_name:
             compiled = None
-            catalogue[cid] = (manifest.title, manifest.path, projection.generation, names, details)
+            generation = projection.generation if projection else layout.generation if layout else 0
+            catalogue[cid] = (manifest.title, manifest.path, generation, names, details)
         else:
             if not any(
                     scalar.field == declaration.field and scalar.kind == "string" and scalar.path == (declaration.field,)
@@ -377,10 +395,15 @@ def _hydrate(session, scopes, page, *, isolate=False):
         raise QueryError("QUERY_COST_LIMIT")
     batch_size = physical_budget // row_budget
     while page:
-        batch = page[:batch_size]
+        older = scopes[page[0][0]].projection is None
+        batch = list(itertools.takewhile(lambda hit: (scopes[hit[0]].projection is None) == older, page[:batch_size]))
+        prepared = ()
         try:
-            prepared = _prepare_batch(session, scopes, batch, row_budget)
-            hydrated = _decode_batch(session, scopes, *prepared, row_budget)
+            if older:
+                hydrated = _read_older(session, scopes, batch, row_budget)
+            else:
+                prepared = _prepare_batch(session, scopes, batch, row_budget)
+                hydrated = _decode_batch(session, scopes, *prepared, row_budget)
             # Finish decoding before releasing any of this batch, so it can be split on a local failure.
             if isolate:
                 hydrated = list(hydrated)
@@ -403,6 +426,41 @@ def _hydrate(session, scopes, page, *, isolate=False):
         yield from hydrated
         del prepared, hydrated
         page = page[len(batch):]
+
+
+def _read_older(session, scopes, page, row_budget):
+    """`_decode_batch` for rows of an older format, which one statement cannot read beside those of a query relation."""
+    conn = session.connection
+    for rank, row_id, _ in page:
+        session.check()
+        scope = scopes[rank]
+        cid = scope.manifest.collection_id
+        key = conn.execute("SELECT item_key FROM items WHERE row_id=? AND collection_id=?", (row_id, cid)).fetchone()
+        if key is None:
+            raise QueryError("QUERY_UNAVAILABLE")
+        selection = dict.fromkeys((scope.selected, *scope.details), field_admission.WHOLE_SUBTREE)
+        try:
+            values = session.whole_values(row_id, scope.layout, selection, max_bytes=row_budget)
+        except QueryError as error:
+            if error.code != "QUERY_RESULT_TOO_LARGE":
+                raise
+            yield row_id, None
+            continue
+        yield row_id, _match(session, scope, key[0], values)
+
+
+def _match(session, scope, key, values):
+    """A match of the reply from the values of its row."""
+    manifest = scope.manifest
+    item_key = decode_item_key(scope.layout, key)
+    name = scope.selected or manifest.title_lookup.field
+    title = values[name] if name in scope.details else values.pop(name)
+    row = {"title": title, "details": session.read_by_view(values),
+           "collection": {"title": manifest.title, "ref": memory_refs.memory_ref(manifest.collection_id)},
+           "record_ref": collections.record_ref(manifest.collection_id, item_key)}
+    if scope.selected:
+        row["field"] = name
+    return row
 
 
 def _prepare_batch(session, scopes, page, row_budget):
@@ -467,16 +525,7 @@ def _decode_batch(session, scopes, projections, physical_rows, row_budget):
         if values is None:
             yield physical[0], None
             continue
-        manifest = scope.manifest
-        item_key = decode_item_key(scope.layout, key)
-        name = scope.selected or manifest.title_lookup.field
-        title = values[name] if name in scope.details else values.pop(name)
-        row = {"title": title, "details": session.read_by_view(values),
-               "collection": {"title": manifest.title, "ref": memory_refs.memory_ref(manifest.collection_id)},
-               "record_ref": collections.record_ref(manifest.collection_id, item_key)}
-        if scope.selected:
-            row["field"] = name
-        yield physical[0], row
+        yield physical[0], _match(session, scope, key, values)
 
 
 def _page(session, scopes, request, token, codec):

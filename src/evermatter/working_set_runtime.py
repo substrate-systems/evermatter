@@ -3865,8 +3865,10 @@ def serve(
         cut_by_budget is not None and cut_by_budget.yielded()
     ):
         return packet
-    if not cacheable:
-        return packet
+    from . import reserved_paths
+
+    if not cacheable or reserved_paths.identity_wait_refused():
+        return packet  # A packet without a file that the path check had not cleared is not the answer after the check.
     with _CACHE_LOCK:
         _PACKET_CACHE[cache_identity] = (copy.deepcopy(packet), status_basis.dependency)
         _PACKET_CACHE.move_to_end(cache_identity)

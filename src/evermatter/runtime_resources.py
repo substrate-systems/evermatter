@@ -643,6 +643,7 @@ class SemanticPreparation:
         if limit_bytes is not None:
             self.limit = min(self.limit, limit_bytes)
         self.check = check
+        # A margin beside the vectors of the page's own texts, which `check_projections` charges, reused or not.
         self.reuse_allowance = (4 if bulk else 1) * 1024 * 1024
         self.reserved = 0
         self.source = ""

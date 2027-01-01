@@ -603,6 +603,64 @@ def test_an_offload_scan_reads_the_store_configuration_once(
     assert [path for path in reads if path == config] == [config, config]
 
 
+def test_a_shutdown_ends_the_start_scan_inside_its_offload_queue(
+    vault: Path, selected_store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: a stop during the offload queue went unheard, and the scan kept taking the vault's lock to its end."""
+    from threading import Event
+
+    from evermatter import foreground_priority, media_store, media_worker
+
+    _values, config = selected_store
+    monkeypatch.delenv(originals.CONFIG_ENV)
+    for category in ("first", "second", "third"):
+        _preserved(vault, category=category)
+    monkeypatch.setenv(originals.CONFIG_ENV, str(config))
+    stop, queued, later = Event(), [], []
+    enqueue = media_store._enqueue_offload
+
+    def stopping(root: Path, path: Path, **kwargs):
+        queued.append(path)
+        stop.set()  # the service stops while the first original is being queued
+        return enqueue(root, path, **kwargs)
+
+    monkeypatch.setattr(media_store, "_enqueue_offload", stopping)
+    monkeypatch.setattr(media_store, "evict_to_target", lambda *_args, **_kwargs: later.append("evict"))
+    monkeypatch.setattr(media_worker, "_drain", lambda _root: later.append("drain"))
+
+    with pytest.raises(foreground_priority.BulkCancelled):
+        media_worker.MediaWorker(vault, execution_mode="process").scan_pending(stop=stop)
+    assert len(queued) == 1 and later == []
+
+    # The next start finishes the queue.
+    monkeypatch.setattr(media_store, "_enqueue_offload", enqueue)
+    assert media_store.enqueue_offloads(vault) == 2
+
+
+def test_a_shutdown_ends_a_search_that_finds_nothing_to_offload(
+    vault: Path, selected_store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: a run of originals that offer nothing to queue was read to its end after the stop."""
+    from threading import Event
+
+    from evermatter import foreground_priority, media_bindings, media_store
+
+    stop, read = Event(), []
+    folder = "Knowledge Base/Evidence/scan"
+    rows = [(f"{folder}/{name}.png", f"{folder}/{name}.png.md") for name in ("first", "second", "third")]
+    monkeypatch.setattr(media_bindings, "unreferenced", lambda *_args, **_kwargs: rows)
+
+    def nothing(_root: Path, binary_rel: str, **_kwargs) -> None:
+        read.append(binary_rel)
+        stop.set()
+
+    monkeypatch.setattr(media_store, "_bound_file", nothing)
+
+    with pytest.raises(foreground_priority.BulkCancelled), foreground_priority.cancellable(stop):
+        media_store.enqueue_offloads(vault)
+    assert read == [rows[0][0]]
+
+
 @pytest.mark.parametrize("complete", [True, False], ids=["known-allowance", "unreadable-note"])
 def test_an_existing_allowance_refusal_does_not_make_the_census_hold_up_a_write(
     vault: Path, selected_store, monkeypatch: pytest.MonkeyPatch, complete: bool,
@@ -5201,6 +5259,41 @@ def test_the_media_workers_eviction_tick_drains_a_retained_store(vault: Path, se
 
     assert originals.original_state(vault, path).state == "cached"
     assert media_store.drain_record(vault).latched
+
+
+def test_a_shutdown_ends_the_restore_and_the_census_of_a_retained_store(vault: Path, selected_store, monkeypatch):
+    """Defect: after a stop, the drain fetched every other original and its census read every other page."""
+    from threading import Event
+
+    from evermatter import foreground_priority, media_bindings, media_store
+
+    first, second, _evicted = _evicted_pair(vault)
+    _retained(selected_store, vault)
+    monkeypatch.setattr(shutil, "disk_usage", _volume(10_000, 1_000, first, second))
+    stop, read = Event(), []
+
+    # The stop arrives while the first original comes back.
+    with pytest.raises(foreground_priority.BulkCancelled), foreground_priority.cancellable(stop):
+        media_store.drain_step(vault, claimable=stop.set)
+    assert [first.exists(), second.exists()].count(True) == 1
+
+    stop.clear()
+    from_page = media_bindings.from_page
+
+    def stopping(*args, **kwargs):
+        read.append(args[1])
+        stop.set()
+        return from_page(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(media_bindings, "from_page", stopping)
+        with pytest.raises(foreground_priority.BulkCancelled), foreground_priority.cancellable(stop):
+            media_store.drain_census(vault)
+    assert len(set(read)) == 1
+
+    # The next start restores and counts the rest.
+    assert media_store.drain_step(vault) == 1
+    assert media_store.drain_census(vault) == (0, 0)
 
 
 def test_an_evicted_original_in_trash_is_counted_and_drained_back_into_trash(vault: Path, selected_store, monkeypatch):

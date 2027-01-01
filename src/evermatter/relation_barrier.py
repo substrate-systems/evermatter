@@ -186,8 +186,15 @@ def weak_preview_next_action(
 def _edge(writer: str | None, key: str, target: str) -> str:
     """The edge written with `key`, in the shape the called writer takes: the `link` writer takes an item."""
     if writer == "link":
-        return f'relations item {{"kind": "{key}", "target": "[[{target}]]"}}'
-    return f"`## Relations` bullet `- {key} [[{target}]]`"
+        return f'relations item {{"kind": "{key}", "target": "{_link(target)}"}}'
+    return f"`## Relations` bullet `- {key} {_link(target)}`"
+
+
+def _link(target: str) -> str:
+    """The link to `target`. A caller that reads the marker in its place keeps the link that the edge has."""
+    from .governance.egress import UNAVAILABLE_REFERENCE
+
+    return "<the same link>" if target == UNAVAILABLE_REFERENCE else f"[[{target}]]"
 
 
 def _specific_route(writer: str | None, target: str) -> dict[str, str]:
@@ -206,7 +213,7 @@ def _prose_link_route(target: str) -> dict[str, str]:
     return {
         "do": (
             "When the evidence states no relation, drop the edge and keep the link in the body "
-            f"instead, for example `see [[{target}]]`. A prose link to a page counts for "
+            f"instead, for example `see {_link(target)}`. A prose link to a page counts for "
             "connectivity. A link to a Records collection needs a typed relation to count."
         )
     }
@@ -648,6 +655,7 @@ def evaluate(
     if not any(_judged(registry, fact, weak) for fact in current):
         return Verdict()
     from . import relation_census
+    from .governance import egress
 
     prior_facts = (
         semantic_contract.writer_authored_facts(prior, prior_corpus) if prior is not None else ()
@@ -716,11 +724,12 @@ def evaluate(
     ):
         if refused:
             fact = next(iter(refused.values()))
+            [target] = egress.link_targets_by_view(corpus.vault_root, page.path, [fact.raw_target])
             return Verdict(
                 Refusal(
                     _menu(page, corpus, prior_corpus, registry, fact, ties),
                     fact.raw_relation,
-                    fact.raw_target,
+                    target,
                     len(refused),
                     registry.link_key,
                     writer,
@@ -731,14 +740,16 @@ def evaluate(
             )
     if not weak_edges:
         return Verdict()
+    listed = list(weak_edges.values())[:MAX_LISTED_EDGES]
+    targets = egress.link_targets_by_view(corpus.vault_root, page.path, [fact.raw_target for fact in listed])
     edges = tuple(
         WeakEdge(
             fact.raw_relation,
-            fact.raw_target,
+            target,
             _menu(page, corpus, prior_corpus, registry, fact, ties),
             _between_entities(page, corpus, fact),
         )
-        for fact in list(weak_edges.values())[:MAX_LISTED_EDGES]
+        for fact, target in zip(listed, targets, strict=True)
     )
     if weak == "list":
         return Verdict(weak=edges, weak_count=len(weak_edges))

@@ -98,6 +98,11 @@ class _Client:
         return _open(self.vault, ref)
 
 
+def _code(client: _Client, tool: str, call: dict) -> str:
+    """The code that refuses `call`."""
+    return str(client._reply(tool, call)["error"]["code"]).upper()
+
+
 @pytest.fixture
 def client(vault: Path, monkeypatch) -> _Client:
     return _Client(vault, monkeypatch)
@@ -142,6 +147,35 @@ def test_a_refused_create_is_replaced_by_its_own_text_and_not_by_its_title(clien
     ferry, kiosk = source("Ferry", "Paid 12 at the pier."), source("Kiosk", "Paid 40 at the kiosk.")
     assert client.lists("INVALID_ARGUMENT", "save_source", {**ferry, **_REFUSED}, source("Ferry", "Paid 9 on board."))
     assert not client.lists("INVALID_ARGUMENT", "save_source", {**kiosk, **_REFUSED}, kiosk)
+
+
+def test_a_refused_create_is_replaced_by_the_same_page_with_what_the_refusal_asked_for(client: _Client) -> None:
+    """Defect: a page that landed with its missing summary or reason left the refused one listed as not saved."""
+    def skill(title: str, text: str, **more) -> dict:
+        return {"title": title, "type": "skill", "content": text, **more}
+
+    def note(title: str, fact: str, **more) -> dict:
+        return {"title": title, "content": f"# {title}\n\n## Observations\n\n- [fact] {fact}\n", **more}
+
+    summary = {"fields": {"summary": "Use when a ladder squeaks."}}
+    assert not client.lists(_code(client, "create_note", skill("Ladder care", "Oil the hinges.")), "create_note",
+                            skill("Ladder care", "Oil the hinges."), skill("Ladder care", "Oil the hinges.", **summary))
+    assert client.lists(_code(client, "create_note", skill("Gate care", "Oil the hinges.")), "create_note",
+                        skill("Gate care", "Oil the hinges."), skill("Gate care", "Paint the gate.", **summary))
+    assert not client.lists(_code(client, "create_note", note("Rug", "The fringe is loose.")), "create_note",
+                            note("Rug", "The fringe is loose."), note("Rug", "The fringe is loose.", **_ALONE))
+
+
+@pytest.mark.parametrize(("more", "holds"), [
+    ({"tags": ["shed"]}, True), ({"content": "The text of the page."}, False),
+    ({"passages": [{"text": "A part of the page."}]}, False), ({"files": ["gate.pdf"]}, False),
+    ({"adoption": {"handle": "gate"}}, False),
+], ids=["tags", "text", "passages", "files", "adoption"])
+def test_a_new_source_can_say_more_but_not_bring_its_own_content(more: dict, holds: bool) -> None:
+    kept = {"title": "Gate", "url": "https://example.test/gate", "source_kind": "article"}
+    custody = commands.save_custody(_command("capture_source"), kept)
+    assert custody is not None and custody.effect == "create"
+    assert write_intake_carried.carries(custody, {**kept, **more}, kept) is holds
 
 
 def test_a_text_that_was_refused_is_replaced_by_its_repair_and_not_by_another_text(client: _Client) -> None:

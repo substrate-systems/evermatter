@@ -1479,6 +1479,7 @@ def _apply_relation_edit(
             path=from_path,
             why=why,
             heading="Relations",
+            fixed_section_heading=True,
             section_position="append",
             new_string=bullet,
             expected_hash=expected_hash,

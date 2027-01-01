@@ -1825,6 +1825,7 @@ def find(
     dimension_check_out: dict[str, int] | None = None,
     dimension_groups_out: list[dimension_display.GroupRequest] | None = None,
     partial_coverage_out: list[str] | None = None,
+    pages_waiting_out: list[int | None] | None = None,
     unit_listing: unit_listing_module.UnitListing | None = None,
     released_out: set[str] | None = None,
     _catalog_admission: Any | None = None,
@@ -1863,6 +1864,11 @@ def find(
     scan appends `KEYWORD_SCAN_BOUND` instead, which the caller settles on its
     released hits with `settle_partial_coverage`. `STATEMENTS_WITHOUT_VECTOR`
     says that the filter admitted statements that only their words could match.
+
+    `pages_waiting_out`: optional caller-owned list. When pages that this search
+    ranks still wait for their vector, so that only their words could match, it
+    receives one entry: their number, or None for a caller who may not learn it.
+    It stays empty when the caller may read none of them. No such result is cached.
 
     `dimension_groups_out`: optional caller-owned list. When the filter asks for
     dimension groups (`structured_filters.requested_groups`) and the search
@@ -2223,6 +2229,11 @@ def find(
             )
         return key
 
+    if speakers:
+        from . import speaker_links
+
+        # A person page that a voice profile links to names that profile's speaker by its title or alias.
+        speakers = speaker_links.with_linked_names(vault_root, speakers)
     shortcuts = structured_filters.FilterShortcuts(
         types=tuple(types or ()),
         projects=tuple(projects or ()),
@@ -2384,6 +2395,7 @@ def find(
     degraded = degraded_out if degraded_out is not None else []
     failed = failed_out if failed_out is not None else []
     partial_coverage = partial_coverage_out if partial_coverage_out is not None else []
+    pages_waiting: list[int | None] = []
 
     def _note_projection_lag() -> None:
         with _span(
@@ -3175,7 +3187,10 @@ def find(
                 prepared_queries=_prepared_queries,
                 defer_finish=_defer_finish,
                 select_pages=select_pages,
+                pages_waiting_out=pages_waiting,
             )
+        if pages_waiting_out is not None:
+            pages_waiting_out.extend(count for count in pages_waiting if count != find_candidates.WAITING_UNTOLD)
 
     if mixed_widening is not None:
         source = (outside_selection.source if isinstance(outside_selection, _OutsideSelection)
@@ -3438,6 +3453,8 @@ def find(
             and not failed
             and not _budget_yielded()
             and not unproven_graph_key
+            # The drain can settle a waiting page without a new sidecar generation, which the key would miss.
+            and not pages_waiting
             and _publishable()
         ):
             with _FIND_CACHE_LOCK:
@@ -8602,6 +8619,7 @@ def _find_semantic(
     prepared_queries: find_candidates.PreparedQueryInputs | None = None,
     defer_finish: bool = False,
     select_pages: Callable[[list[str]], set[str]] | None = None,
+    pages_waiting_out: list[int | None] | None = None,
 ) -> list[Hit] | _SelectedHits:
     """Hybrid (BM25+vector) or vector-only mode.
 
@@ -8743,6 +8761,7 @@ def _find_semantic(
             prepared_queries=prepared_queries,
             shadow=(pending.shadow if pending is not None and not pending.empty else None),
             waiting=(pending.waiting if pending is not None else frozenset()),
+            pages_waiting_out=pages_waiting_out,
         )
     except lexstore.CatalogUnavailable as error:
         # `collect_candidates` lets only its ranking query's refusal out, so a deadline stop names that lane.
@@ -11172,10 +11191,13 @@ def writer_resolver_is_resident(vault_root: Path) -> bool:
     return find_corpus.store_serves(root) or _RESOLVER_CACHE.get(root) is not None
 
 
-def borrow_preview_resolver(vault_root: Path, *, schedule_rebuild: bool = True):
-    """Borrow the current file-mode resolver without hashing or waiting for a build."""
+def borrow_preview_resolver(vault_root: Path, *, schedule_rebuild: bool = True, wait: float = 0.0):
+    """Borrow the current file-mode resolver without hashing or waiting for a build.
+
+    `wait` bounds the seconds spent at each of the two locks that another reader may hold for a moment.
+    """
     root = Path(vault_root)
-    live = freshness.preview_reference_generation(root)
+    live = freshness.preview_reference_generation(root, wait=wait)
     if live is not None and (live[1] is None or live[3] is not None):
         return None
     if live is None:
@@ -11185,7 +11207,7 @@ def borrow_preview_resolver(vault_root: Path, *, schedule_rebuild: bool = True):
         if schedule_rebuild and (_RESOLVER_CACHE.get(root) is None or _RESOLVER_CHECKPOINTS.get(root) is None):
             _schedule_query_resolver_rebuild(root, require_checkpoint=True)
         return None
-    if not _RESOLVER_LOCK.acquire(blocking=False):
+    if not _RESOLVER_LOCK.acquire(timeout=wait):
         return None
     try:
         cached = _RESOLVER_CACHE.get(root)
@@ -11652,7 +11674,11 @@ def _writer_resolver_snapshot(
     # serves the cache; a whole-vault build runs far longer, and the store or corpus route below answers without
     # waiting for it. Without a budget the writer waits for that build: in file mode its next route is a disk
     # build, a second whole-vault resolver beside the one in flight.
-    peek_seconds = _WRITER_RESOLVER_PEEK_SECONDS if request_budget.current() is not None else None
+    # A bulk pass waits for it too, up to its deadline: no caller waits on its reply.
+    budget = request_budget.current()
+    peek_seconds = None if budget is None else _WRITER_RESOLVER_PEEK_SECONDS
+    if budget is not None and foreground_priority.in_bulk():
+        peek_seconds = max(peek_seconds, budget.remaining())
     # A fixed phase label; its one field names the route taken, a count.
     with call_spans.span("writer.resolver_snapshot", {}) as measured:
         for _attempt in range(attempts):
@@ -11943,6 +11969,18 @@ def on_resolver_files_changed(
                 _evict_recall_resolver(root)
 
 
+def recall_resolver_stands_at(vault_root: Path) -> tuple[int, int, str] | None:
+    """The store triple that the vault's resident recall resolver holds the names of, or None without one."""
+    from .vault_store.read import STORE_CHECKPOINT
+
+    resolved = Path(vault_root).resolve()
+    # Without the resolver lock, which this thread may hold: the patch checks the checkpoint again under it.
+    for key, checkpoint in list(_RECALL_RESOLVER_CHECKPOINTS.items()):
+        if checkpoint.instance_id == STORE_CHECKPOINT and key.resolve() == resolved:
+            return checkpoint.triple
+    return None
+
+
 def on_store_commit(
     vault_root: Path,
     before: tuple[int, int, str],
@@ -11970,6 +12008,15 @@ def on_store_commit(
         _advance_recall_resolver(root, before, after, list(entries), list(deleted))
     except Exception:  # noqa: BLE001 - the commit has landed; a resolver left behind is rebuilt by its next reader.
         log.debug("recall resolver left behind by a store commit", exc_info=True)
+    advance_corpus(root, before[1], after[1], paths)
+
+
+def advance_corpus(root: Path, before: int, after: int, paths: Iterable[str]) -> None:
+    """Move the resident corpus context over the commits from revision ``before`` to ``after``, which name ``paths``.
+
+    It asks for a build where the context cannot follow. A context that falls more than a page delta behind holds
+    every page save until that build ends, so each commit has to come here, whether a resolver follows it or not.
+    """
     try:
         from . import semantic_contract
         from .collection_store import runtime
@@ -11977,9 +12024,7 @@ def on_store_commit(
         # Its own span: the ledger shows what the corpus half costs a save, apart from the resolver's.
         with call_spans.span("store.cache_advance.corpus"):
             if not runtime.worker_writes_enabled():
-                semantic_contract.advance_corpus_for_store_commit(
-                    root, before[1], after[1], list(paths)
-                )
+                semantic_contract.advance_corpus_for_store_commit(root, before, after, list(paths))
             else:
                 advanced = False
                 paths = tuple(paths)

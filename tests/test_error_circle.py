@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import text
 
+from evermatter.cli_ops import OpError
 from evermatter.collection_store import connection
 
 _LOG_A_CIRCLE = """
@@ -45,10 +46,11 @@ def test_a_refusal_by_the_store_closes_no_circle(tmp_path: Path, monkeypatch) ->
     with connection.open_writer(path, lease_check=lambda: True) as writer:
         with closing(sqlite3.connect(path, isolation_level=None)) as other:
             other.execute("BEGIN IMMEDIATE")
-            with pytest.raises(sqlite3.OperationalError, match="locked") as held, writer.transaction():
+            with pytest.raises(OpError) as held, writer.transaction():
                 pass
         with pytest.raises(sqlite3.OperationalError) as wrong, writer.transaction():
             writer.execute(text("INSERT INTO nowhere VALUES (1)"))
 
     for refused in (held.value, wrong.value):
         assert refused.__cause__ is None and refused.__suppress_context__
+    assert held.value.code == connection.STORE_BUSY and held.value.details["committed"] is False

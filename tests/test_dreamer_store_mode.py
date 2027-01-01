@@ -412,7 +412,7 @@ def test_a_stale_review_pass_drops_a_deleted_page_and_names_an_edited_one(
         activation, "scan", lambda _root: SimpleNamespace(findings=findings, coverage=None)
     )
     key = (review_pass._canonical(stored), review_pass.ACTIVATION)
-    held = review_pass._compute(stored, key, review_pass._generation(stored))
+    held = review_pass._compute(review_pass._Worker(stored), key, review_pass._generation(stored))
     commit(writer, puts=(write.PagePut(ALPHA, body("Edited.")),))
     commit(writer, deletes=(write.PageDelete(BETA),))
 

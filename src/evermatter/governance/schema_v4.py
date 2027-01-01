@@ -14,11 +14,11 @@ import hashlib
 import hmac
 import json
 import sqlite3
-import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
+from .. import unicode_forms
 from . import authorization_sessions
 
 if TYPE_CHECKING:
@@ -48,7 +48,7 @@ class ActiveStateUnreadable(SchemaV4Error):
 def _text(value: object, name: str, *, maximum: int = _MAX_TEXT_BYTES) -> str:
     if not isinstance(value, str) or not value:
         raise SchemaV4Error(f"{name} must be non-empty bounded text")
-    if unicodedata.normalize("NFC", value) != value:
+    if unicode_forms.normalize("NFC", value) != value:
         raise SchemaV4Error(f"{name} must be NFC text")
     try:
         encoded = value.encode("utf-8")

@@ -121,6 +121,31 @@ def test_log_reads_keep_unprojected_history(vault):  # noqa: F811
         assert vault_module.read_log_entries(vault, "Knowledge Base/Notes/Alpha.md") == expected_history
 
 
+def test_the_last_write_of_a_page_comes_from_the_newest_stored_archive(vault):  # noqa: F811
+    """Catches an older write that is taken for the last one. A stored archive has no file to ask for its time, and its
+    name is a hash, so the store's own time has to say which archive is newer."""
+    from evermatter import vault as vault_module
+
+    page, archives = "Knowledge Base/Notes/Alpha.md", vault / "Knowledge Base/_archive/logs"
+    archives.mkdir(parents=True, exist_ok=True)
+    for token, day in (("0", "02"), ("f", "03"), ("7", "01")):
+        date = f"2025-01-{day}"
+        archive = archives / f"log-{token * 20}.md"
+        archive.write_text(vault_module.prepend_log_entry(
+            "# Log\n\n---\n", date_iso=date, op="edit", rel_path_no_ext=page.removesuffix(".md"), body="A write.",
+            provenance={"version": 1, "path": page, "operation_id": day, "server_at": f"{date}T00:00:00+00:00"},
+        ), encoding="utf-8")
+        rotated = 1_735_689_600 + int(day)
+        os.utime(archive, (rotated, rotated))
+    build_indexes(vault)
+    assert vault_module.latest_operation_id(vault, page) == "03"
+    assert migrate_apply(vault) == 0
+    for archive in archives.glob("log-*.md"):
+        archive.unlink()
+    with read.request_snapshot(vault):
+        assert vault_module.latest_operation_id(vault, page) == "03"
+
+
 def test_stored_page_keeps_the_file_timestamp(vault):  # noqa: F811
     """A direct page read must retain the exact advisory timestamp after migration."""
     rel = "Knowledge Base/Notes/Alpha.md"

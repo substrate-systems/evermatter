@@ -9,12 +9,14 @@ use regex::Regex;
 use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::Value;
+use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
 
 use crate::fold;
 use crate::json::J;
 use crate::protocol::Reason;
 use crate::read::Reader;
 use crate::recall::{pyjson, Recall};
+use crate::search::links::{Found, Links};
 use crate::search::pages::Pages;
 use crate::search::query::space;
 use crate::search::{calendar_day, graph, rank};
@@ -164,6 +166,9 @@ impl Page {
 
 /// The most rows of marked units that one block reads.
 const MOST_ROWS: i64 = 512;
+
+/// `semantic_units.MAX_CATEGORIES`.
+const MOST_CATEGORIES: usize = 32;
 
 pub struct Session<'a> {
     pub reader: &'a Reader<'a>,
@@ -431,7 +436,22 @@ impl<'a> Session<'a> {
     fn categories(&self, unit: &Unit) -> Result<Vec<String>, Reason> {
         let written = match (&unit.kind, unit.rows.get("category")) {
             (None, _) => unit.categories.iter().map(|(_, key)| (key.clone(), None)).collect(),
-            (Some(_), Some(Value::String(category))) if is_label(category) => vec![(units::label(category)?, None)],
+            (Some(_), Some(Value::String(categories))) => {
+                let mut seen = HashSet::new();
+                let mut written = Vec::new();
+                for label in categories.split(',') {
+                    if written.len() == MOST_CATEGORIES || !is_label(label) {
+                        return Err(Reason::PageUnported);
+                    }
+                    let key = units::label(label)?;
+                    // Compare authored keys before resolving aliases, as the parser's list validator does.
+                    if !seen.insert(key.clone()) {
+                        return Err(Reason::PageUnported);
+                    }
+                    written.push((key, None));
+                }
+                written
+            }
             (Some(_), Some(_)) => return Err(Reason::PageUnported),
             (Some(kind), None) => vec![(units::label(&unit.title)?, Some(kind))],
         };
@@ -461,21 +481,16 @@ impl<'a> Session<'a> {
         }
         for (at, unit) in units.iter().enumerate() {
             for target in &unit.targets {
-                // A name of a page needs the vault's link resolver, and the digest of an unnamed unit its history.
                 let inside = target.strip_prefix("[[").and_then(|rest| rest.strip_suffix("]]")).unwrap_or(target);
                 let named = inside.split('|').next().unwrap_or_default().trim_matches(space);
                 let Some((page, fragment)) = named.rsplit_once('#') else { continue };
                 let fragment = fragment.trim_matches(space);
-                if fragment.is_empty() {
+                if fragment.is_empty() || !self.names_here(page.trim_matches(space), path)? {
                     continue;
                 }
-                if !page.trim_matches(space).is_empty() {
-                    return Err(Reason::PageUnported);
-                }
+                // Currency resolves against admitted references. Its synthetic structure has no legacy fingerprints,
+                // so even a `unit-` fragment must name a current anchor exactly.
                 let anchor = fragment.strip_prefix('^').unwrap_or(fragment);
-                if anchor.starts_with("unit-") || anchor.contains(['#', '|', ']', '%']) {
-                    return Err(Reason::PageUnported);
-                }
                 let to = units.iter().position(|unit| unit.anchor == anchor).filter(|to| *to != at);
                 replaced.extend(to.map(|to| (to, at)));
             }
@@ -484,6 +499,23 @@ impl<'a> Session<'a> {
             units[*to].line.live = false;
         }
         Ok(replaced.into_iter().map(|(to, from)| (from, to)).collect())
+    }
+
+    /// `working_set_currency._target_fragment` compares the resolved page before it reads any unit anchor.
+    fn names_here(&self, page: &str, path: &str) -> Result<bool, Reason> {
+        if page.is_empty() {
+            return Ok(true);
+        }
+        // A URI or percent-encoded name passes through Python's reference and URL decoders before the lookup.
+        if page.contains(['%', ':', '#', '[', ']', '\\']) {
+            return Err(Reason::PageUnported);
+        }
+        let links = Links::new(self.reader, self.pages.silence()?, self.pages.behind()?, self.pages.passages).with_files();
+        match links.resolve(page)? {
+            Found::One(found) => Ok(found.path == path),
+            Found::Nothing => Ok(false),
+            Found::Unsure(_) => Err(Reason::PageUnported),
+        }
     }
 
     /// The replacements on one page that the store holds (`relationships.same_page_pairs`).
@@ -686,14 +718,18 @@ struct Rows {
 fn own_time(context: &str, deadline: &Regex) -> Result<String, Reason> {
     static DAY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[0-9]{4}-[0-9]{2}-[0-9]{2}").expect("a fixed pattern"));
     let text: String = context.chars().take(512).collect();
-    if text.chars().any(|c| !c.is_ascii() && c.is_numeric()) {
-        return Err(Reason::PageUnported);
-    }
-    let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
+    // Python's date parser takes ASCII alone, but the regexp bounds a match by Unicode decimal digits.
+    let digit = |edge: Option<char>| -> Result<bool, Reason> {
+        match edge {
+            Some(c) if fold::recent(c) => Err(Reason::PageUnported),
+            Some(c) => Ok(c.general_category() == GeneralCategory::DecimalNumber),
+            None => Ok(false),
+        }
+    };
     let mut from = 0;
     while let Some(found) = DAY.find_at(&text, from) {
         let (before, after) = (&text[..found.start()], &text[found.end()..]);
-        if digit(before.chars().next_back()) || digit(after.chars().next()) {
+        if digit(before.chars().next_back())? || digit(after.chars().next())? {
             // The pattern may start again within these digits.
             from = found.start() + 1;
             continue;
@@ -804,12 +840,16 @@ mod tests {
             // A newer pictograph is no letter in any version.
             ("\u{1fae8}by 2026-01-02", ""),
             ("12026-01-02", ""),
+            ("\u{663} 2026-01-02", "2026-01-02"),
+            ("\u{663}2026-01-02", ""),
+            ("2026-01-02\u{663}", ""),
+            ("\u{b2}2026-01-02", "2026-01-02"),
             ("2026-13-01 2026-02-28", "2026-02-28"),
         ] {
             assert_eq!(own_time(context, &deadline).unwrap(), day, "{context}");
         }
-        // A digit of another script, and a letter that the oldest Python does not know.
-        for context in ["\u{663} 2026-01-02", "\u{1e030}by 2026-01-02"] {
+        // A digit and a letter that the oldest Python does not know.
+        for context in ["\u{11f53}2026-01-02", "\u{1e030}by 2026-01-02"] {
             assert_eq!(own_time(context, &deadline), Err(Reason::PageUnported), "{context}");
         }
     }

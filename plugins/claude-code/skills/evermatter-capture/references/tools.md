@@ -38,6 +38,8 @@ has the same name as the write, call it first: it previews the write.
 | Look at a video's frames | `inspect_memory(operation="media.video", arguments={"path": "<video>", "start_sec": 0, "end_sec": 60})` | `at_sec` reads the one frame on screen at that time. [recall](recall.md) |
 | Measure a recording's audio | `inspect_memory(operation="media.audio", arguments={"path": "<recording>", "start_sec": 0, "end_sec": 30})` | Returns a spectrogram, levels, band energies and an `excerpt` link to pass on |
 | Check or repair media transcription | `media.status`; `media.process`; `media.retry` after fixing the recorded reason; `media.reprocess` with `language` when a finished transcript is wrong | These queue work and do not wait for it. Only `media.reprocess` replaces a finished transcript; the old text stays on a linked page |
+| Relay the owner's answer about a recurring unknown voice | `manage_memory(operation="voice_prints.answer", arguments={"voice": "<voice id>", "answer": "not_now"})`; or `"ignore"` or `"forget"` | Only when the owner answers in this conversation. No tool names a voice: [audit checks](audit-checks.md) |
+| Read or extend the names a vault lists for its recordings | `inspect_memory(operation="schema.inspect", arguments={"subject": "speech-terms"})` | Each entry's `label` is the term as spelled. [vocabulary](vocabulary.md) |
 | Audit, fix links, reconcile out-of-band edits, add ids, add capture metadata, convert originals | `maintenance.audit`, `maintenance.fix`, `maintenance.reconcile`, `maintenance.backfill_ids`, `maintenance.capture_metadata`, `maintenance.convert_originals` | A remote write runs as a job: [vault care](vault-care.md) |
 | Rename structured item files, merge tag variants, move or export a collection store | `maintenance.structured_files`, `maintenance.tag_variants`, `maintenance.adopt_local`, `maintenance.export` | [vault care](vault-care.md), [Planning and Records](planning-records.md) |
 | Find pages whose names drifted from their titles | `inspect_memory(operation="maintenance.name_drift")` | |
@@ -105,8 +107,10 @@ import keep the `upload_files` sequence below.
    yourself, and leave the file's hash and size out of the answer.
 
 A reply with no `send.ticket` comes from a server that needs an update: tell the person so and send
-nothing. When the client blocks the shell, answer only that you could not save the file because the
-client blocked the upload, and name no step.
+nothing. When the client blocks the shell, say that you could not save the file because the client
+blocked the upload, and name no step of the upload. Send neither the file nor its text in another way
+yourself; add only that the person can add it on their own: through `home_url` where the reply has it, or by a
+page link if they ask for one.
 
 For one file, use the sequence below only when an older server refuses the `upload` argument.
 A held upload works on a personal server and on Evermatter Cloud.
@@ -150,9 +154,11 @@ or link. Evermatter answered the call, so it is up; never report it as down.
 
 A client with no shell and no networked sandbox cannot send bytes. On a personal server, give the
 person the `page` link from the evidence call of step 3; they pick the file on the device that holds
-it. Otherwise tell the person the original was not kept. Only an attached file reaches a sandbox; an
-image pasted inline does not. A local client with a local token can run
-`evermatter attach <file> --lane source` (CLI only) and pass the printed handle in `files`.
+it. On Evermatter Cloud, give the `home_url` of the reply's `no_send` step: they choose "Add files"
+there, and the file is kept only when the filing reads `done`. Otherwise tell the person the original
+was not kept. Only an attached file reaches a sandbox; an image pasted inline does not. A local client
+with a local token can run `evermatter attach <file> --lane source` (CLI only) and pass the printed
+handle in `files`.
 
 A chat app often sends a re-encoded copy of a photo without its camera metadata. Send the original
 file when the capture time or place matters.

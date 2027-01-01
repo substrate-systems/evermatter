@@ -173,6 +173,7 @@ DECIDERS = {
         "epistemic_graph.py:GraphView._unit_parent_rows",
         "find.py:FreshnessSnapshot._named_cut",
         "find.py:_released_parents",
+        "find_candidates.py:_waiting_pages",
         "find_candidates.py:collect_candidates.score_listed",
         "find_candidates.py:collect_candidates.search_rows",
         f"{_EGRESS}:request_caller_cut",

@@ -54,6 +54,7 @@ from . import (
     request_budget,
     reserved_paths,
     stack_sites,
+    unicode_forms,
     view_lag,
 )
 from .cli_ops import target_unavailable
@@ -803,7 +804,7 @@ def sanitize_title_filename(title: str, max_length: int = SLUG_MAX_LENGTH) -> st
     """
     # NFKC is a closed Unicode rule. It runs before the filter so that a full-width colon
     # is read as the reserved colon it becomes.
-    normalized = unicodedata.normalize("NFKC", title)
+    normalized = unicode_forms.normalize("NFKC", title)
     kept: list[str] = []
     for character in normalized:
         # Whitespace is classified BEFORE the category filter. A tab is category
@@ -819,7 +820,7 @@ def sanitize_title_filename(title: str, max_length: int = SLUG_MAX_LENGTH) -> st
         else:
             kept.append(character)
     # Dropping a character can join a base to a mark that follows it, so normalise again.
-    collapsed = " ".join(unicodedata.normalize("NFKC", "".join(kept)).split())
+    collapsed = " ".join(unicode_forms.normalize("NFKC", "".join(kept)).split())
     if max_length and len(collapsed) > max_length:
         # Word boundary, matching what `slugify_title` does, so a truncated name
         # still ends on something readable.
@@ -843,7 +844,7 @@ def safe_name_parts(name: str) -> tuple[str, str]:
     It reads the file name, not the page title: the stem goes through the rule and the suffix stays. The stem
     is "" when the rule leaves no character of it.
     """
-    folded = unicodedata.normalize("NFKC", name)
+    folded = unicode_forms.normalize("NFKC", name)
     suffix = PurePosixPath(folded).suffix
     # A suffix that the rule would change, such as the lone dot of `Phase 1.`, is part of the stem.
     if suffix and sanitize_title_filename(suffix) != suffix:
@@ -1065,7 +1066,7 @@ def filename_adjusted_warning(
     """
     if not derives_title_name(slug, vault_root, dated=dated):
         return None
-    given = unicodedata.normalize("NFC", title).strip()
+    given = unicode_forms.normalize("NFC", title).strip()
     if final == date_prefix + given:
         return None
     name = corrected_title_name(title).name
@@ -1213,7 +1214,7 @@ def title_key(title: str) -> str:
     decomposed (or padded) finds the page whose title is stored composed. It does not
     case-fold: folding merges titles that differ (`ß` and `ss`).
     """
-    return unicodedata.normalize("NFC", title).strip().lower()
+    return unicode_forms.normalize("NFC", title).strip().lower()
 
 
 def display_title_from_bytes(raw: bytes, path: Path | str) -> str | None:
@@ -3864,6 +3865,9 @@ class _BatchWorkspace:
                                 held_fs.Chunks(lambda: chunks),
                                 expected_identity=expected_stable,
                                 expected_sha256=expected_content_hash,
+                                # A witness records the installed version. On Windows a linked file's version moves once
+                                # more when its first name goes, which is when the last handle on that name closes.
+                                rename_new=attempt_custody is not None,
                                 prepare=prepare_published,
                                 custody=attempt_custody.temporary if attempt_custody is not None else None,
                                 before_install=before_install if attempt_custody is not None or inverse_recheck is not None else None,
@@ -8510,7 +8514,7 @@ def canonical_variant(
     def rank(name: str) -> tuple[bool, bool, bool, int, str]:
         path = paths[name]
         return (
-            unicodedata.normalize("NFC", name) != name,
+            unicode_forms.normalize("NFC", name) != name,
             path not in declared and name not in registered,
             view is not None and name != asked and not view.holds_below(path),
             -counts[name],
@@ -11250,7 +11254,7 @@ def _store_case_names(
     stems = {
         spelled for key in keys for form in ("NFC", "NFD")
         for spelled in _seek_spellings(
-            stem_seek, "", unicodedata.normalize(form, key.rsplit("/", 1)[-1]), whole=True
+            stem_seek, "", unicode_forms.normalize(form, key.rsplit("/", 1)[-1]), whole=True
         )
     }
     tails: dict[str, tuple[str, ...]] = {}
@@ -12297,14 +12301,19 @@ def _machinery_markdown(vault_root: Path) -> list[str]:
     return found
 
 
+def _machinery_on_disk(root: Path) -> Mapping[str, list[str]]:
+    """The basename index of the files below the machinery folders, listed again only after `machinery_changed`."""
+    if (on_disk := _MACHINERY_ON_DISK.get(root)) is None:
+        on_disk = _MACHINERY_ON_DISK[root] = obsidian_links.build_index(_machinery_markdown(root))
+    return on_disk
+
+
 def _machinery_index(vault_root: Path) -> Mapping[str, list[str]]:
     """The basename index of every Markdown file below a machinery folder: the kept listing of the disk, and in a
     store-mode vault the stored pages too, read from the store's path index each time because a store commit
     changes them with no writer hook. Obsidian lists a stored page's file as well, so the two lists are joined."""
     root = Path(vault_root)
-    on_disk = _MACHINERY_ON_DISK.get(root)
-    if on_disk is None:
-        on_disk = _MACHINERY_ON_DISK[root] = obsidian_links.build_index(_machinery_markdown(root))
+    on_disk = _machinery_on_disk(root)
     stored = _machinery_stored(root)
     if not stored:
         return on_disk
@@ -12969,6 +12978,18 @@ def writer_link_visibility(vault_root: Path) -> Callable[[str], bool] | None:
     )
 
 
+_UNRESOLVED_LINK_LEAD, _UNRESOLVED_LINK_REST = "wikilink ", " does not resolve to any file in the vault"
+
+
+def unresolved_link_warning(target: str) -> str:
+    """The warning about a link that names no page the writer may see."""
+    return f"{_UNRESOLVED_LINK_LEAD}{target!r}{_UNRESOLVED_LINK_REST}"
+
+
+def is_unresolved_link_warning(text: str) -> bool:
+    return text.startswith(_UNRESOLVED_LINK_LEAD) and text.endswith(_UNRESOLVED_LINK_REST)
+
+
 def normalize_wikilink(
     target: str,
     vault_root: Path,
@@ -13391,9 +13412,7 @@ def _normalize_wikilink(
     # - otherwise (a bare name, or a title that holds a slash) → leave as-is: it is a
     #   forward reference to a title, which the title lookup tries later
     if strict:
-        raise UnresolvedWikilinkError(
-            f"wikilink {target!r} does not resolve to any file in the vault"
-        )
+        raise UnresolvedWikilinkError(unresolved_link_warning(target))
     if managed_split(cleaned) is not None:
         fallback = cleaned
     elif "/" in cleaned and _is_curated_top_level(vault_root, cleaned.split("/", 1)[0]):
@@ -13405,7 +13424,7 @@ def _normalize_wikilink(
         if "/" in cleaned and resolver is not None:
             if resolver_path_check(resolver, vault_root, visible)(cleaned):
                 fallback = managed_join(cleaned)
-    return fallback + anchor, (f"wikilink {target!r} does not resolve to any file in the vault"), None
+    return fallback + anchor, unresolved_link_warning(target), None
 
 
 #: The opening line of a fenced code block (``` or ~~~), with up to 3 leading spaces per CommonMark.
@@ -13996,6 +14015,9 @@ LOG_ROTATE_BYTES_DEFAULT = 128 * 1024
 # index.md's recent-activity list reads, while they fit in half the threshold.
 LOG_ROTATE_KEEP_ENTRIES = 50
 
+#: Most bytes of rotated archives that the search for the last write of one page reads, newest first.
+OPERATION_ID_ARCHIVE_BYTES = 8 * 1024 * 1024
+
 _LOG_ENTRY_START_RE = re.compile(r"^## \[", re.MULTILINE)
 
 
@@ -14215,27 +14237,32 @@ def plan_log_writes(
 
 
 def _operation_log_paths(vault_root: Path) -> list[Path]:
-    """The live log, then the rotated archives oldest first."""
+    """The live log, then archives in stable filename order. Token hashes tell no time."""
+    return [kb_root(vault_root) / "log.md", *sorted(_operation_archives(vault_root))]
+
+
+def _operation_archives(vault_root: Path) -> dict[Path, float | None]:
+    """The rotated logs. One that the store holds has the time of its write, and one that is a file has None."""
     root = kb_root(vault_root)
     from .vault_store import ownership
     from .vault_store import read as store_read
 
     # Rotation owns this fixed filename protocol; no page vocabulary is selected here.
-    archives = set((root / "_archive" / "logs").glob("log-*.md"))
+    archives: dict[Path, float | None] = dict.fromkeys((root / "_archive" / "logs").glob("log-*.md"))
     live = root / "log.md"
     if store_read.serves(vault_root, relative_posix(live, vault_root)):
         archives = {
-            path for path in archives
+            path: None for path in archives
             if ownership.classify(relative_posix(path, vault_root)) is not ownership.Ownership.PAGE
         }
         prefix = managed_join("_archive/logs/")
         with store_read.snapshot(vault_root) as view:
             archives.update(
-                vault_root / meta.path for meta in view.pages(prefix)
+                (vault_root / meta.path, meta.mtime) for meta in view.pages(prefix)
                 if "/" not in meta.path[len(prefix):]
                 and Path(meta.path).match("log-*.md")
             )
-    return [live, *sorted(archives)]
+    return archives
 
 
 def _operation_log_entries(text: str, parser: MarkdownIt) -> list[dict[str, Any]]:
@@ -14309,17 +14336,34 @@ def read_operation_log(vault_root: Path) -> dict[str, Any]:
 def latest_operation_id(vault_root: Path, path: str) -> str | None:
     """The `operation_id` of the newest logged write to `path`, or None when none carries one.
 
-    "Newest" is the largest server time among the provenance fences of the first log file
-    that holds one for `path`. Files are read newest first, the live log and then the
-    archives from the latest down, because rotation moves only the oldest entries out of the
-    live log. The scan stops at that file, so a recent write never reads the archives.
+    "Newest" is the largest server time in the first log file that names one for `path`. Files are read newest first,
+    the live log and then the archives by their time, because rotation moves only the oldest entries out of the live log.
+    The scan stops at that file, and it gives up past `OPERATION_ID_ARCHIVE_BYTES` of archives.
     """
-    paths = _operation_log_paths(vault_root)
+    live, archives = kb_root(vault_root) / "log.md", _operation_archives(vault_root)
+    times = {path: _file_time(path) if at is None else at for path, at in archives.items()}
     parser = MarkdownIt("commonmark")
-    for log_path in (paths[0], *reversed(paths[1:])):
+    named = json.dumps(path, ensure_ascii=False).replace("`", "\\u0060")  # as `prepend_log_entry` writes it
+    remaining = OPERATION_ID_ARCHIVE_BYTES
+    for log_path in (live, *sorted(times, key=times.__getitem__, reverse=True)):
         try:
-            text, _guard = read_guarded_text(vault_root, log_path)
+            if log_path == live:
+                text, _guard = read_guarded_text(vault_root, log_path)
+            elif remaining <= 0:
+                return None
+            else:
+                data, _guard = read_bounded_guarded_bytes(
+                    vault_root, relative_posix(log_path, vault_root), limit=remaining,
+                )
+                remaining -= max(len(data), LOG_ROTATE_BYTES_DEFAULT // 2)  # even a tiny segment costs a file open
+                text = data.decode("utf-8")
+        except PathGuardError as error:
+            if error.code == PATH_GUARD_UNSAFE and log_path != live:
+                return None  # an older archive could name an older write than this one
+            continue
         except (OSError, UnicodeError, ValueError):
+            continue
+        if named not in text:
             continue
         newest: tuple[str, str] | None = None
         for entry in _operation_log_entries(text, parser):
@@ -14335,6 +14379,14 @@ def latest_operation_id(vault_root: Path, path: str) -> str | None:
     return None
 
 
+def _file_time(path: Path) -> float:
+    """When the file was last written. A path without a file counts as newest."""
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return float("inf")
+
+
 def operation_log_lines(
     vault_root: Path, prefix: str, *, rotated_since: float | None = None, max_archive_bytes: int | None = None
 ) -> tuple[list[str], bool]:
@@ -14347,15 +14399,8 @@ def operation_log_lines(
     unread. A store-held archive has no file time and counts as newest. An absent log holds no line.
     """
     live, *archives = _operation_log_paths(vault_root)
-
-    def rotated_at(path: Path) -> float:
-        try:
-            return path.stat().st_mtime
-        except OSError:
-            return float("inf")
-
     chosen: list[Path] = []
-    for at, path in sorted(((rotated_at(path), path) for path in archives), key=lambda pair: pair[0], reverse=True):
+    for at, path in sorted(((_file_time(path), path) for path in archives), key=lambda pair: pair[0], reverse=True):
         if rotated_since is not None and at < rotated_since:
             break
         chosen.append(path)

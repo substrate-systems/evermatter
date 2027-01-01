@@ -381,6 +381,32 @@ def test_reply_keeps_the_call_before_a_word_lead(library, monkeypatch):
             pytest.fail("the reply lost the row without keeping its title and call")
 
 
+def test_the_row_that_the_message_names_stays_before_other_rows_and_later_leads(library, monkeypatch):
+    """The call that finds the row is worth less than the row: few agents make a second call."""
+    settings = records_digest.settings_for(library)
+    monkeypatch.setattr(records_digest, "settings_for", lambda _: replace(settings, max_chars=8000))
+    packet = recall(library, "when was I last at dr quills clinic?")
+    packet["records"]["entries"].append({
+        "collection": {"title": "Tools", "ref": "evermatter://memory/tools"}, "state": "ready",
+        "rows": [{"values": {"label": "A long description. " * 60}}]})
+    packet["task_context"] = {"candidates": [{"title": f"Lead {n}", "ref": "x" * 400} for n in range(5)]}
+    leads, dropped = {}, 0
+    with request_scope(owner_principal(surface="mcp")):
+        for limit in range(600, 6000, 100):
+            fit = recall_fit.fit(packet, {}, limit)
+            if fit is None:
+                continue
+            found = entries(fit.reply)
+            leads[limit] = len((fit.reply.get("task_context") or {}).get("candidates", ()))
+            if labels(fit.reply) == ["Dr. Quill's Clinic"]:
+                assert fit.reply["next_action"].get("state") != "records_query", fit.reply["next_action"]
+                dropped += 1
+                assert fit.reply["records"]["omitted"] == 1 and fit.reply["records"]["state"] == "partial"
+            elif len(found) < 2:
+                assert leads[limit] <= 1, (limit, "a later lead took the room of the row")
+    assert dropped > 5, leads
+
+
 def test_a_long_turn_and_an_unread_commit_report_the_gap(library, monkeypatch):
     assert "names" in " ".join(recall(library, "word " * 513)["limits"]).lower()
     row_name_index.reset(library)

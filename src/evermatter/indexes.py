@@ -16,7 +16,8 @@ import logging
 import os
 import re
 import stat
-from collections.abc import Callable, Mapping
+from collections import Counter, deque
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -40,6 +41,7 @@ from .vault import (
     escape_wikilinks_for_log,
     is_scan_skipped_runtime_name,
     kb_root,
+    markdown_lf,
     obsidian_uses_kb_root,
     read_guarded_text,
     render_wikilink_target,
@@ -164,7 +166,7 @@ def compute_updates(
 
     counts = _count_sources(sources_dir, vault_root=vault_root) if source_counts is None else dict(source_counts)
     sources_index_text, sources_index_guard = read_guarded_universal_text(vault_root, sources_index)
-    top_index_text, top_index_guard = read_guarded_universal_text(vault_root, top_index)
+    top_index_text, top_index_guard = read_guarded_text(vault_root, top_index)
     log_text, log_guard = read_guarded_universal_text(vault_root, log_file)
 
     sources_index_new = _update_sources_index(
@@ -195,7 +197,7 @@ def compute_updates(
     resolver = _landing_resolver(vault_root, rel_source_path)
     return IndexUpdate(
         sources_index_content=render_wikilinks_for_vault(sources_index_new, vault_root, resolver=resolver),
-        top_index_content=render_wikilinks_for_vault(top_index_new, vault_root, resolver=resolver),
+        top_index_content=top_index_new,
         log_content=render_wikilinks_for_vault(log_new, vault_root, resolver=resolver),
         trim_note=trim_note,
         sources_index_guard=sources_index_guard,
@@ -621,6 +623,15 @@ def _registry_descriptions(vault_root: Path | None) -> dict[str, str]:
         return {}
 
 
+#: What the list says of a folder of sources that nothing describes.
+OTHER_SOURCE_FOLDER_TEXT = "captured material"
+
+
+def source_folder_texts(vault_root: Path | None) -> dict[str, str]:
+    """What the index of sources says of each folder that the registry or this module describes."""
+    return {**_registry_descriptions(vault_root), **_LEGACY_FOLDER_DESCRIPTIONS}
+
+
 def _replace_by_type_section(
     text: str,
     *,
@@ -631,13 +642,10 @@ def _replace_by_type_section(
 ) -> str:
     """Rewrite the entire By-type list from disk counts so we don't drift."""
     rows: list[str] = []
-    known_descriptions = dict(_registry_descriptions(vault_root))
-    known_descriptions.update(_LEGACY_FOLDER_DESCRIPTIONS)
-    if folder_title not in known_descriptions:
-        known_descriptions[folder_title] = folder_description
+    known_descriptions = {folder_title: folder_description, **source_folder_texts(vault_root)}
 
     for name in sorted(counts.keys()):
-        desc = known_descriptions.get(name, "captured material")
+        desc = known_descriptions.get(name, OTHER_SOURCE_FOLDER_TEXT)
         # A folder has no page, so a `[[Sources/<name>/]]` link resolves to nothing: the row names the folder.
         rows.append(f"- {name} — {desc} ({counts[name]})")
 
@@ -689,71 +697,219 @@ def _update_top_index(
     date_iso: str,
     activity_summary: str,
 ) -> tuple[str, str | None]:
-    """Prepend Recent activity bullet (cap-50 trim) + rewrite the Sources Counts line."""
-    text, trim_note = _prepend_recent_activity(
-        text, date_iso=date_iso, summary=activity_summary
+    """Prepend one activity row and update the Sources count from the same parse."""
+    return _patch_top_index(
+        text, entries=((date_iso, activity_summary),), sources_counts=counts,
     )
-    text = _rewrite_sources_count(text, counts=counts)
-    return text, trim_note
 
 
 def _prepend_recent_activity(
     text: str, *, date_iso: str, summary: str
 ) -> tuple[str, str | None]:
-    """Insert `- <date> — <summary>` at the top of Recent activity. Trim to cap-50."""
-    header_idx = text.find(INDEX_RECENT_HEADER)
-    if header_idx == -1:
-        return text, None
-    # Find the comment block + blank line that precedes the list, then the list itself.
-    section_end = text.find("\n## ", header_idx + len(INDEX_RECENT_HEADER))
-    if section_end == -1:
-        section_end = len(text)
-    section = text[header_idx:section_end]
-    lines = section.splitlines()
-    # Locate where bullets start (first line beginning with "- ").
-    bullet_start = None
-    for i, line in enumerate(lines):
-        if line.startswith("- "):
-            bullet_start = i
-            break
-    if bullet_start is None:
-        # No bullets yet — append after the section.
-        new_section = section.rstrip("\n") + f"\n\n- {date_iso} — {summary}\n"
-        return text[:header_idx] + new_section + text[section_end:], None
-
-    bullets = [ln for ln in lines[bullet_start:] if ln.startswith("- ")]
-    preamble = lines[:bullet_start]
-
-    new_bullet = f"- {date_iso} — {summary}"
-    if new_bullet in bullets:
-        return text, None
-    bullets.insert(0, new_bullet)
-
-    trim_note: str | None = None
-    bullets, dropped = _capped(bullets)
-    if dropped:
-        bottom_excerpt = dropped[0]
-        # Pull just the date + first chunk of the dropped bullet for the note.
-        trim_note = (
-            f"(bottom entry drops off at cap-{RECENT_ACTIVITY_CAP}; "
-            f"trimmed {len(dropped)} this write — bottom was: {bottom_excerpt[:120]}…)"
-        )
-
-    new_section = "\n".join(preamble + bullets) + "\n"
-    return text[:header_idx] + new_section + text[section_end:], trim_note
+    return _patch_top_index(text, entries=((date_iso, summary),))
 
 
-SOURCES_COUNT_PATTERN = re.compile(r"^- Sources: .+$", re.MULTILINE)
-# Top-index Counts rows: `- Notes (research): 106` or `- Entities (person): 21`.
-_NOTES_COUNT_LINE = re.compile(
-    # Generated count-row format; the registry supplies each token's vocabulary.
-    r"^(- Notes \()([^)\n]+)(\): )(\d+)\s*$", re.MULTILINE
+_ROW_START = re.compile(r"- [0-9]{4}-[0-9]{2}-[0-9]{2} — `")
+_ROW_TITLE = re.compile(r'` \((?!evidence, )[^`]+ via (?:evermatter|exomem)\) — "')
+_TAG_TEXT = r"""(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")"""
+_ROW_TAGS = re.compile(rf"; tags: \[{_TAG_TEXT}(?:, {_TAG_TEXT})*\]\Z")
+_ROW_WITHOUT_TITLE = re.compile(
+    r"` \((?:evidence, [^`]+ via (?:evermatter|exomem)|Tier 2 create|adoption manifest)\)"
+    r"(?:(?<=manifest\)) — saved scan-first existing-vault report)?\Z"
+    r"|/` \(imported sources\) - copied [0-9]+ selected file\(s\) with original path/hash provenance\Z"
 )
-_ENTITIES_COUNT_LINE = re.compile(
-    r"^(- Entities \()([a-z-]+)(\): )(\d+)\s*$", re.MULTILINE
-)
-_NOTES_TOTAL_LINE = re.compile(r"^- Notes:\s*\d+\s*$", re.MULTILINE)
-_ENTITIES_TOTAL_LINE = re.compile(r"^- Entities:\s*\d+\s*$", re.MULTILINE)
+
+
+def _is_written_row(row: str) -> bool:
+    """Whether `row` is an activity row as a writer left it, with nothing added after its end.
+
+    A title may hold any mark, so only the text before it and the end of the row are read.
+    A row with words after its end was extended by hand: it stays, and the cap does not count it. Words that end in a
+    quotation mark read as a part of the title, so such a row can drop off.
+    """
+    if not _ROW_START.match(row):
+        return False
+    title = _ROW_TITLE.search(row)
+    if title is None:
+        return _ROW_WITHOUT_TITLE.search(row) is not None
+    return _ROW_TAGS.sub("", row[title.end():]).endswith('"')
+
+
+_SOURCES_TOTAL_LINE = re.compile(r"- Sources: [0-9]+(?: \(.*: [0-9]+\))?[ \t]*")
+_OTHER_TOTAL_LINE = re.compile(r"- (Notes|Entities): [0-9]+[ \t]*")
+_TYPE_COUNT_LINE = re.compile(r"(- (Notes|Entities) \(([^)]+)\): )[0-9]+[ \t]*")
+_IndexEdit = tuple[int, int, str]
+
+
+class _TopIndex:
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.starts, self.ends = markdown_regions.line_bounds(text)
+        self.newline = document_newline(text)
+        self.structure = markdown_regions.BlockStructure(text)
+        self.headings = tuple(self.structure.headings())
+
+    def offset(self, line: int) -> int:
+        return self.starts[line] if line < len(self.starts) else len(self.text)
+
+    def line(self, line: int) -> str:
+        return self.text[self.starts[line]:self.ends[line]]
+
+    def section(self, header: str) -> tuple[int, int] | None:
+        """The lines below `header`, or below the heading nearest to it that a person made of it.
+
+        The exact heading comes first, then one with a remark in parentheses, then any that starts with its words.
+        """
+        title = header.removeprefix("## ")
+        named = [(i, heading) for i, heading in enumerate(self.headings)
+                 if heading.level >= 2 and heading.title.startswith(title)]
+        if not named:
+            return None
+        found, heading = min(named, key=lambda pair: (
+            pair[1].title != title, pair[1].level != 2, not pair[1].title.startswith(f"{title} ("), pair[0]))
+        end = next((h.start for h in self.headings[found + 1:] if h.level <= heading.level), len(self.starts))
+        return heading.end, end
+
+    def items(self, section: tuple[int, int]) -> Iterable[tuple[int, int, str]]:
+        start, end = section
+        for token in self.structure.tokens:
+            if token.type == "list_item_open" and token.level == 1 and token.map is not None:
+                first, stop = token.map
+                if start <= first < end:
+                    # CommonMark already chose the list and marker. Peel off just that marker and its padding.
+                    content = self.line(first).lstrip(" \t").partition(token.markup)[2].strip(" \t")
+                    yield first, stop, content
+
+    def unextended(self, first: int, stop: int) -> bool:
+        # The item range can include blank separators. Leave those bytes in place.
+        return not self.text[self.offset(first + 1):self.offset(stop)].strip(" \t\r\n")
+
+    def insert_rows(self, section: tuple[int, int], first_item: int | None, rows: Iterable[str]) -> _IndexEdit:
+        newline = self.newline
+        rendered = newline.join(rows) + newline
+        if first_item is not None and not self.line(first_item).startswith(("  ", "\t", " \t")):
+            at = self.offset(first_item)
+            return at, at, rendered
+
+        # A new item would adopt an indented root block below it, even across a blank line.
+        # An empty root comment keeps that block independent when it is the first in the section.
+        at = self.offset(section[0])
+        before, after = self.text[:at], self.text[at:]
+        following = next((
+            self.line(i) for i in range(section[0], len(self.starts)) if self.line(i).strip(" \t")
+        ), "")
+        if following.startswith(("  ", "\t", " \t")):
+            rendered += newline + "<!-- -->" + newline
+        prefix = newline if before.endswith(("\r", "\n")) else newline * 2
+        suffix = "" if after.startswith(("\r", "\n")) or not after else newline
+        return at, at, prefix + rendered + suffix
+
+
+def _recent_activity_edits(
+    index: _TopIndex, entries: Iterable[tuple[str, str]],
+) -> tuple[list[_IndexEdit], str | None]:
+    edits: list[_IndexEdit] = []
+    section = index.section(INDEX_RECENT_HEADER)
+    if section is None:
+        return edits, None
+
+    items = list(index.items(section))
+    seen = Counter(content for _, _, content in items)
+    generated = deque(
+        (line, content) for line, stop, content in items
+        if _is_written_row(index.line(line)) and index.unextended(line, stop)
+    )
+    added: dict[str, None] = {}
+    trim_note = None
+    # Replay each write in input order. An entry evicted earlier in the batch can be added again.
+    for date, summary in entries:
+        one_line = markdown_lf(summary).replace("\n", " ").strip(" \t")
+        content = f"{date} — {one_line}"
+        if seen[content]:
+            continue
+        added[content] = None
+        seen[content] += 1
+        if not _is_written_row(f"- {content}"):
+            continue
+        generated.appendleft((None, content))
+        dropped = 0
+        while len(generated) > RECENT_ACTIVITY_CAP:
+            line, removed = generated.pop()
+            seen[removed] -= 1
+            if line is None:
+                del added[removed]
+            else:
+                edits.append((index.offset(line), index.offset(line + 1), ""))
+            dropped += 1
+        if dropped:
+            trim_note = (
+                f"(bottom entry drops off at cap-{RECENT_ACTIVITY_CAP}; "
+                f"trimmed {dropped} this write — bottom was: {('- ' + removed)[:120]}…)"
+            )
+
+    if added:
+        rows = (f"- {row}" for row in reversed(added))
+        edits.insert(0, index.insert_rows(section, items[0][0] if items else None, rows))
+    return edits, trim_note
+
+
+def _count_edits(
+    index: _TopIndex,
+    sources: Mapping[str, int] | None,
+    notes: Mapping[str, int] | None,
+    entities: Mapping[str, int] | None,
+) -> list[_IndexEdit]:
+    section = index.section(INDEX_COUNTS_HEADER)
+    inside = list(index.items(section)) if section is not None else []
+    # A row that a person moved is kept right where it stands. A total in the Counts section comes first.
+    elsewhere = [item for item in index.items((0, len(index.starts))) if item not in inside]
+    edits: list[_IndexEdit] = []
+    by_label = {"Notes": notes, "Entities": entities}
+    totals = {label: f"- {label}: {sum(counts.values())}" for label, counts in by_label.items() if counts is not None}
+    if sources is not None:
+        parts = ", ".join(f"{name.lower()}: {n}" for name, n in sorted(sources.items()))
+        suffix = f" ({parts})" if parts else ""
+        totals = {"Sources": f"- Sources: {sum(sources.values())}{suffix}", **totals}
+
+    for line, _, _ in (*inside, *elsewhere):
+        raw = index.line(line)
+        replacement = None
+        if _SOURCES_TOTAL_LINE.fullmatch(raw):
+            replacement = totals.pop("Sources", None)
+        elif match := _OTHER_TOTAL_LINE.fullmatch(raw):
+            replacement = totals.pop(match[1], None)
+        elif match := _TYPE_COUNT_LINE.fullmatch(raw):
+            counts = by_label[match[2]]
+            if counts is not None and (actual := counts.get(match[3])) is not None:
+                replacement = match[1] + str(actual)
+        if replacement is not None and replacement != raw:
+            edits.append((index.offset(line), index.ends[line], replacement))
+    if totals and section is not None:
+        edits.insert(0, index.insert_rows(section, inside[0][0] if inside else None, totals.values()))
+    return edits
+
+
+def _patch_top_index(
+    text: str,
+    *,
+    entries: Iterable[tuple[str, str]] = (),
+    sources_counts: Mapping[str, int] | None = None,
+    notes_counts: Mapping[str, int] | None = None,
+    entities_counts: Mapping[str, int] | None = None,
+) -> tuple[str, str | None]:
+    index = _TopIndex(text)
+    edits, trim_note = _recent_activity_edits(index, entries)
+    if sources_counts is not None or notes_counts is not None or entities_counts is not None:
+        edits.extend(_count_edits(index, sources_counts, notes_counts, entities_counts))
+    if not edits:
+        return text, trim_note
+    # Activity and Counts own disjoint ranges. Keep all other bytes, including mixed line endings.
+    pieces = []
+    cursor = 0
+    for start, end, replacement in sorted(edits, key=lambda edit: edit[:2]):
+        pieces.extend((text[cursor:start], replacement))
+        cursor = end
+    return "".join((*pieces, text[cursor:])), trim_note
 
 
 def _counts_as_entity(parts: tuple[str, ...] | list[str]) -> bool:
@@ -806,81 +962,6 @@ def _count_entities(
             1 for f in sub.rglob("*.md") if _counts_as_entity(f.relative_to(sub).parts)
         )
     return out
-
-
-def _rewrite_top_index_notes_and_entities_counts(
-    text: str,
-    *,
-    notes_counts: dict[str, int],
-    entities_counts: dict[str, int],
-) -> str:
-    """Rewrite per-type rows and ensure true Notes/Entities total rows."""
-    def _replace_notes(m: re.Match[str]) -> str:
-        type_key = m.group(2)
-        actual = notes_counts.get(type_key)
-        if actual is None:
-            return m.group(0)  # unknown type; leave alone
-        return f"{m.group(1)}{type_key}{m.group(3)}{actual}"
-
-    def _replace_entities(m: re.Match[str]) -> str:
-        type_key = m.group(2)
-        actual = entities_counts.get(type_key)
-        if actual is None:
-            return m.group(0)
-        return f"{m.group(1)}{type_key}{m.group(3)}{actual}"
-
-    text = _NOTES_COUNT_LINE.sub(_replace_notes, text)
-    text = _ENTITIES_COUNT_LINE.sub(_replace_entities, text)
-    text = _rewrite_or_insert_total_count(
-        text, label="Notes", total=sum(notes_counts.values()), pattern=_NOTES_TOTAL_LINE
-    )
-    text = _rewrite_or_insert_total_count(
-        text,
-        label="Entities",
-        total=sum(entities_counts.values()),
-        pattern=_ENTITIES_TOTAL_LINE,
-    )
-    return text
-
-
-def _rewrite_or_insert_total_count(
-    text: str, *, label: str, total: int, pattern: re.Pattern[str]
-) -> str:
-    line = f"- {label}: {total}"
-    if pattern.search(text):
-        return pattern.sub(line, text, count=1)
-    counts_idx = text.find(INDEX_COUNTS_HEADER)
-    if counts_idx == -1:
-        return text
-    section_end = text.find("\n## ", counts_idx + len(INDEX_COUNTS_HEADER))
-    if section_end == -1:
-        section_end = len(text)
-    prefix = text[:section_end].rstrip("\n")
-    suffix = text[section_end:]
-    return f"{prefix}\n{line}\n{suffix}"
-
-
-def _rewrite_sources_count(text: str, *, counts: dict[str, int]) -> str:
-    """Rewrite the `- Sources: <total> (<type>: <n>, ...)` line under Counts."""
-    total = sum(counts.values())
-    # Lowercase singular type name expected: "articles" not "Articles". Match the
-    # convention used in the existing file: lowercased folder name with trailing 's'
-    # already (Articles → articles, etc.). For new types: lowercase + plural-ish.
-    parts = ", ".join(
-        f"{name.lower()}: {n}" for name, n in sorted(counts.items())
-    )
-    new_line = f"- Sources: {total} ({parts})" if parts else f"- Sources: {total}"
-    if SOURCES_COUNT_PATTERN.search(text):
-        return SOURCES_COUNT_PATTERN.sub(lambda _match: new_line, text, count=1)
-    # Counts section exists but no Sources line — insert at top of Counts list.
-    idx = text.find(INDEX_COUNTS_HEADER)
-    if idx == -1:
-        return text  # No Counts section to update; quiet no-op.
-    body_start = text.find("\n\n", idx)
-    if body_start == -1:
-        return text
-    body_start += 2
-    return text[:body_start] + new_line + "\n" + text[body_start:]
 
 
 # ---------------- sub-folder index refresh ----------------
@@ -1380,6 +1461,7 @@ def compute_subindex_writes(
     vault_root: Path,
     *,
     top_index_text: str | None = None,
+    top_index_activity: Iterable[tuple[str, str]] = (),
     base_writes: Mapping[Path, PlannedWrite] | None = None,
     pending_paths: list[str] | None = None,
     include_unchanged: bool = False,
@@ -1396,6 +1478,9 @@ def compute_subindex_writes(
     an index into one guarded write instead of scheduling competing replacements.
     Disk reads still bind a guard for indexes with no base write. Otherwise the
     caller is responsible for re-reading the top index from disk later.
+
+    With `top_index_activity`, plan the activity rows in write order from the
+    same block parse as the Counts rows.
 
     `sources_counts` is a Sources census the caller already holds for the state
     before `pending_paths`; it replaces the walk, which a caller that commits many
@@ -1475,13 +1560,13 @@ def compute_subindex_writes(
     # Top index counts refresh (Sources + Notes + Entities rows).
     new_top_text: str | None = None
     if top_index_text is not None:
-        new_top_text = _rewritten_in_place(
+        new_top_text, _ = _patch_top_index(
             top_index_text,
-            lambda logical: _render_listing(
-                "top", logical, counts, vault_root=vault_root, owners=notes_owners, registry=entity_registry
-            ),
+            entries=top_index_activity,
+            sources_counts=sources_counts,
+            notes_counts=notes_counts,
+            entities_counts=entities_counts,
         )
-        new_top_text = render_wikilinks_for_vault(new_top_text, vault_root)
 
     # Sources/index.md refresh.
     sources_index = sources_index_path(vault_root)
@@ -1646,11 +1731,9 @@ def _render_listing(
 ) -> str:
     """A generated index's text (`top`, `sources`, `notes` or `entities`) with ``counts`` written into it."""
     if kind == "top":
-        return _rewrite_top_index_notes_and_entities_counts(
-            _rewrite_sources_count(logical, counts=counts.sources),
-            notes_counts=counts.notes,
-            entities_counts=counts.entities,
-        )
+        return _patch_top_index(
+            logical, sources_counts=counts.sources, notes_counts=counts.notes, entities_counts=counts.entities,
+        )[0]
     if kind == "sources":
         return _replace_by_type_section(
             logical,

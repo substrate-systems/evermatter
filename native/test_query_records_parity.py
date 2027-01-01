@@ -64,7 +64,7 @@ from evermatter import (
     structured_collections,
 )
 from evermatter import server as server_module
-from evermatter.collection_store import connection, ownership, served_import
+from evermatter.collection_store import connection, ownership, served_import, typed_storage
 from evermatter.collection_store import runtime as store_runtime
 from evermatter.governance import egress, lifecycle
 from evermatter.governance.principal import owner_principal, request_scope
@@ -399,9 +399,26 @@ def reply_alone(reply: dict) -> dict:
     return {key: value for key, value in reply.items() if key not in ("store", "reporting_detail")}
 
 
+async def with_its_links(ask) -> dict:
+    """Python's reply once its index of links is there. For a moment after a save it is not, and Python then leaves out a
+    link that it could not look up, or refuses to select on one. The engine reads the stored index and has no such moment."""
+    async with asyncio.timeout(60):
+        while True:
+            reply = await ask()
+            # Over REST the reply is one level down, and an error keeps its code in one of two places.
+            held = reply.get("data") or reply
+            error = reply.get("error") or {}
+            if "unresolved_links" not in held and "LINK_INDEX_WARMING" not in json.dumps(error):
+                return reply
+            await asyncio.sleep(0.2)
+
+
 async def python_query(client, args: dict) -> dict:
-    result = await client.call_tool("query_records", args, raise_on_error=False)
-    return reply_alone(result.structured_content)
+    async def ask() -> dict:
+        result = await client.call_tool("query_records", args, raise_on_error=False)
+        return reply_alone(result.structured_content)
+
+    return await with_its_links(ask)
 
 
 def at_no_time(reply: dict) -> dict:
@@ -437,8 +454,10 @@ class Asker:
 
     async def both_over_rest(self, args: dict) -> tuple[dict, read_engine_client.EngineReply]:
         """The body of Python's response, and the engine's reply to the door."""
-        response = await self.rest.post("/api/record_memory", json=leaf(args))
-        return response.json(), await asyncio.to_thread(self.query, args, rest=True)
+        async def ask() -> dict:
+            return (await self.rest.post("/api/record_memory", json=leaf(args))).json()
+
+        return await with_its_links(ask), await asyncio.to_thread(self.query, args, rest=True)
 
     async def agree_over_rest(self, args: dict, *, flat: read_engine_client.EngineReply) -> None:
         """The engine serves Python's reply over REST wherever it serves the ``flat`` one. It may hand back only what
@@ -1641,6 +1660,43 @@ def test_a_title_search_by_row_names_reads_each_kind_of_register_as_python_does(
             patched.setattr(lifecycle, "tombstoned_paths", lambda _root: frozenset({withdrawn}))
             assert await asker.agree({"title": "Quay"}) == "governance"
         assert await asker.agree({"title": "Quay"}, principal=lambda who: {**who, "is_owner": False}) == "not_owner"
+
+    ask(scenario)
+
+
+def test_a_title_finds_rows_of_every_format_that_a_store_may_hold(ask, vault_root, names_at_rest, monkeypatch):  # noqa: F811
+    """A collection keeps the row format that it was made with until it is migrated. The engine reads documents and the
+    present cells, and leaves the cells of the first format to Python."""
+    migrate = typed_storage.migrate_batch
+
+    async def older(client, encoding: str, path: str, manifest: str, rows: list[dict]) -> None:
+        def installed(conn, collection_id, fields, **kwargs):
+            return "ready" if encoding == "json-v1" else migrate(conn, collection_id, fields, **{**kwargs, "encoding": encoding})
+
+        with monkeypatch.context() as before:
+            before.setattr(typed_storage, "migrate_batch", installed)
+            await collection(client, path, manifest, rows)
+            await published(vault_root)
+
+    async def scenario(client, asker):
+        await collection(client, CHARTED_AT, CHARTS, [{"edition": "First", "name": "Quay"}])
+        signals = with_a_list_in_the_key(SIGNALS)
+        rows = [{"edition": "First", "name": "Quay", "tags": ["b", "a"], "sheet": 4, "checked": "2030-05-01"},
+                {"edition": "Second", "name": "QUAY", "tags": [], "remark": "Pale"}]
+        await older(client, "json-v1", SIGNALLED_AT, signals, rows)
+        await read_names(vault_root)
+        for named in ({}, {"collection": "Signals"}):
+            found = await asker.compare({"title": "Quay", **named}, f"documents {named}")
+            assert found["coverage"] == "complete", found
+            assert titles_of(found) == ["Quay"] * (1 if named else 2) + ["QUAY"], found
+        assert (await asker.compare({"title": "Gannet"}, "a miss"))["coverage"] == "complete"
+        # No projection holds a title that no name stands for, so the reply says that it was not looked for.
+        assert "Signals" in (await asker.compare({"title": "!!!"}, "signs"))["summary"]
+
+        await older(client, "typed-v1", PILOTS, LINKS, [{"pilot": "Quay"}])
+        await read_names(vault_root)
+        found = await asker.left({"title": "Quay"}, "title_names")
+        assert found["coverage"] == "complete" and len(found["matches"]) == 4, found
 
     ask(scenario)
 

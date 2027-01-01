@@ -2085,3 +2085,49 @@ def test_shutdown_during_watcher_recovery_does_not_launch_matrix_warm(tmp_path, 
         lambda **_kwargs: pytest.fail("shutdown launched fresh matrix warm work"),
     )
     activation._activate()
+
+
+def test_the_projector_refresh_waits_for_a_held_vault_and_gives_up_on_any_other_fault(tmp_path, monkeypatch):
+    """The takeover of a store holds the vault longer than one try; without the refresh its owner cannot save."""
+    from evermatter.cli_ops import OpError
+
+    monkeypatch.setattr(server_runtime, "PROJECTOR_REFRESH_RETRY_SECONDS", 0.01)
+    tries = []
+
+    def answer(*outcomes):
+        tries.clear()
+        left = list(outcomes)
+
+        def refresh(root):
+            tries.append(root)
+            outcome = left.pop(0) if len(left) > 1 else left[0]
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        monkeypatch.setattr(server_runtime, "refresh_obsolete_projector", refresh)
+        return server_runtime.LocalRuntimeActivation(tmp_path, deferred=True)
+
+    held = OpError("MUTATION_BUSY", "vault mutation boundary is busy")
+    activation = answer("current")
+    activation._start_projector_refresh(tmp_path)
+    assert len(tries) == 1 and activation.projector_refresh is None
+
+    activation = answer(held, held, held, "refreshed")
+    activation._start_projector_refresh(tmp_path)
+    activation.projector_refresh.join(10)
+    assert not activation.projector_refresh.is_alive() and len(tries) == 4
+
+    activation = answer(held, ValueError("a broken proposal"))
+    activation._start_projector_refresh(tmp_path)
+    activation.projector_refresh.join(10)
+    assert not activation.projector_refresh.is_alive() and len(tries) == 2
+    with pytest.raises(ValueError, match="a broken proposal"):
+        answer(ValueError("a broken proposal"))._start_projector_refresh(tmp_path)
+
+    activation = answer(held)
+    activation._start_projector_refresh(tmp_path)
+    assert activation.projector_refresh.is_alive()
+    activation._shutdown.set()
+    activation.projector_refresh.join(10)
+    assert not activation.projector_refresh.is_alive()

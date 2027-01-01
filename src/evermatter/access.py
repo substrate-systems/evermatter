@@ -33,7 +33,6 @@ import logging
 import os
 import posixpath
 import sqlite3
-import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -43,7 +42,7 @@ from typing import Any
 
 import yaml
 
-from . import kbdir, state_paths
+from . import kbdir, state_paths, unicode_forms
 from .kbdir import Layout, managed_root, managed_root_rel, managed_split, managed_split_parts
 
 log = logging.getLogger(__name__)
@@ -194,7 +193,7 @@ def _letters(name: str) -> str:
 
     Disks fold or ignore many other characters, and no two disks the same ones, so none of them counts.
     """
-    folded = unicodedata.normalize("NFKD", name).casefold().split(":", 1)[0]
+    folded = unicode_forms.normalize("NFKD", name).casefold().split(":", 1)[0]
     return "".join(char for char in folded if char.isascii() and char.isalnum())
 
 

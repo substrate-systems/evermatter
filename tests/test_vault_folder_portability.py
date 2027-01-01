@@ -515,13 +515,23 @@ def test_deleting_one_side_of_a_split_keeps_the_other_page_reference(vault: Path
     assert memory_refs.drift(vault) == []
 
 
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("Secret Garden/a.md", "secret garden/b.md"),
+        ("Caf\u00e9 Garden/a.md", "Cafe\u0301 Garden/b.md"),
+        ("Caf\u00e9 Garden.md", "Cafe\u0301 Garden.md"),
+        ("Cafe\u0301 Garden.md", "caf\u00e9 garden.md"),
+    ],
+    ids=["folder-case", "folder-accent", "file-accent", "file-accent-and-case"],
+)
 def test_the_export_reports_a_collision_code_without_paths(
-    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    first: str, second: str, vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Defect: the owner learns only EXPORT_FAILED and cannot tell what to fix."""
     notes = vault / "Knowledge Base" / "Notes"
-    _page(notes / "Secret Garden" / "a.md")
-    _page(notes / "secret garden" / "b.md")
+    _page(notes / first)
+    _page(notes / second)
 
     def enumerate_only(root: Path, *_args, **_kwargs):
         vault_portability._enumerate_source(root, vault_portability.PortabilityLimits())

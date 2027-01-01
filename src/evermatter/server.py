@@ -17,7 +17,7 @@ from collections.abc import Callable
 from contextlib import ExitStack, asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from copy import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial, wraps
 from pathlib import Path
 from typing import Any
@@ -90,15 +90,25 @@ class PreferredToolDiscovery(Transform):
     The grouped commands are registered because dispatch resolves a call to one, but a client
     sees only the tools of the public surface: the typed tools, the two doors, and the
     commands that keep their own spelling (`public_surface.PASSTHROUGH_COMMANDS`).
+
+    On Evermatter Cloud, OpenAI's apps get the list in `openai_tools` (`capabilities.current_tool_list`).
     """
 
     def __init__(self, passthrough_names: frozenset[str], vault_root: Path | None = None) -> None:
         self.passthrough_names = passthrough_names
         self.public_tools = {}
+        #: The typed tools of the list for OpenAI's apps. Empty on every server but Evermatter Cloud.
+        self.openai_tools = {}
         self.vault_root = vault_root
 
     async def list_tools(self, tools):
-        listed = [tool for tool in tools if tool.name in self.passthrough_names] + list(self.public_tools.values())
+        kept = [tool for tool in tools if tool.name in self.passthrough_names]
+        if self.openai_tools and capabilities.current_tool_list() == capabilities.OPENAI_LIST:
+            from . import openai_serving
+
+            listed = openai_serving.passthrough(kept) + list(self.openai_tools.values())
+        else:
+            listed = kept + list(self.public_tools.values())
         if self.vault_root is not None:
             from . import client_tool_lists
 
@@ -112,7 +122,8 @@ class PreferredToolDiscovery(Transform):
 
     async def get_tool(self, name, call_next, *, version=None):
         original = await call_next(name, version=version)
-        return original if original is not None else self.public_tools.get(name)
+        # `PublicCommandNameMiddleware` refuses a name that the caller's list lacks; its reply still needs the tool.
+        return original if original is not None else self.public_tools.get(name) or self.openai_tools.get(name)
 
 
 @contextmanager
@@ -146,12 +157,11 @@ class PublicCommandNameMiddleware(Middleware):
     """
 
     def __init__(self, commands, vault_root) -> None:
-        from .public_surface import PASSTHROUGH_COMMANDS, public_surface
+        from .public_surface import PASSTHROUGH_COMMANDS
 
         self.commands = commands
         self.vault_root = vault_root
-        self.surface = public_surface()
-        self.listed = self.surface.listed_names(commands)
+        self.listed: dict[str, tuple[str, ...]] = {}
         available = {command.name for command in commands}
         self.passthrough = {public: command for command, public in PASSTHROUGH_COMMANDS.items()
                             if command in available}
@@ -171,22 +181,27 @@ class PublicCommandNameMiddleware(Middleware):
             MCP_CREDENTIAL_PARAMETER,
             refuse_unverified_credential,
         )
+        from .public_surface import DOORS, public_surface
 
         name = context.message.name
+        tool_list = capabilities.current_tool_list()
+        surface = public_surface(tool_list)
+        listed = self.listed.setdefault(tool_list, surface.listed_names(self.commands))
         if name in self.passthrough:
             command = resolve_command(self.passthrough[name], self.commands)
             with _fault_names_public_tool(command.name, name):
                 return await call_next(context.copy(message=context.message.model_copy(update={"name": command.name})))
-        if name not in self.listed:
+        # A list without doors answers a call to one itself: it names the tool that does the same.
+        if name not in listed and not (surface.left_out is not None and name in DOORS.values()):
             await refuse_unverified_credential(self.vault_root, context)
             # NotFoundError would reach the client as the framework's fixed "Unknown tool" text,
             # which cannot name the tools that exist; a ToolError carries this message through.
-            raise ToolError(f"Unknown tool: {name!r}. This server lists: {', '.join(self.listed)}.")
+            raise ToolError(f"Unknown tool: {name!r}. This server lists: {', '.join(listed)}.")
         arguments = context.message.arguments or {}
         passthrough = frozenset({MCP_CREDENTIAL_PARAMETER})
         writes = False
         try:
-            command, flat = self.surface.resolve(
+            command, flat = surface.resolve(
                 name, arguments, self.commands, passthrough=passthrough,
                 strict=context.fastmcp_context.fastmcp.strict_input_validation,
             )
@@ -214,7 +229,7 @@ class PublicCommandNameMiddleware(Middleware):
         with ExitStack() as scopes:
             scopes.enter_context(_fault_names_public_tool(command.name, name))
             scopes.enter_context(rendering_scope(name, refusal, writes=writes))
-            if name in self.surface.tools:
+            if name in surface.tools:
                 # A typed call's kept row stores the arguments as its caller spelled them.
                 body = {key: value for key, value in arguments.items() if key not in passthrough}
                 scopes.enter_context(write_intake_kept.wire_call(name, command.name, body))
@@ -300,6 +315,27 @@ class RenderedRefusalMiddleware(Middleware):
         refusal.command = command
         return refusal
 
+    async def _completed(self, message):
+        """The call with the fields that the server writes itself, read under the caller's principal."""
+        from . import commands, write_intake_kept
+        from .command_surface import resolve_command
+        from .public_surface import public_surface
+
+        spelled = write_intake_kept.spelled_call()
+        surface = public_surface(capabilities.current_tool_list())
+        if self.vault_root is None or spelled is None or not surface.completes(spelled[0]):
+            return message
+        command = resolve_command(message.name, commands.product_commands_for("mcp"))
+
+        def complete():
+            with (
+                capabilities.active_surface(self.surface_descriptor)
+                if self.surface_descriptor is not None else nullcontext()
+            ):
+                return surface.completed(*spelled, command, dict(message.arguments or {}), self.vault_root)
+
+        return message.model_copy(update={"arguments": await to_thread.run_sync(complete)})
+
     async def on_call_tool(self, context, call_next):
         from . import cli_ops, write_intake_kept
         from .command_surface import (
@@ -312,11 +348,17 @@ class RenderedRefusalMiddleware(Middleware):
         )
 
         error = pending_rendering_refusal()
-        if error is None:
-            return await call_next(context)
-        error = await to_thread.run_sync(self._before_its_arguments, error)
-        request_id = mcp_request_id()
         writes = pending_rendering_refusal_writes()
+        if error is not None:
+            error = await to_thread.run_sync(self._before_its_arguments, error)
+        else:
+            try:
+                message = await self._completed(context.message)
+            except Exception as refused:  # noqa: BLE001 - one without a public refusal is raised again below
+                error, writes = refused, True
+            else:
+                return await call_next(context if message is context.message else context.copy(message=message))
+        request_id = mcp_request_id()
         if writes and isinstance(error, cli_ops.OpError):
             # The grouped write refusal comes from inside the lease, which adds these ids;
             # this refusal comes before any lease, so it holds no receipt.
@@ -414,20 +456,20 @@ class SaveNoticeMiddleware(Middleware):
         if write_intake.recall_settled():
             # The recall already holds its notice, in the form that its size left room for.
             return result
+        tool = await context.fastmcp_context.fastmcp.get_tool(context.message.name)
+        if not _takes_another_key(tool.output_schema):
+            return result
+
+        def with_notice(notice: str) -> Any:
+            return _rewrite_payload(result, lambda payload: write_intake_notice.with_save_notice(payload, notice))
+
         # The tool bound its surface for its own call only, and the notice names a tool: bind the surface that this
         # server lists, or the notice names a command that the agent does not have.
         with capabilities.active_surface(self.surface_descriptor):
             notice = await to_thread.run_sync(
-                write_intake_notice.save_notice, self.vault_root, effective_principal(),
+                write_intake_notice.save_notice, self.vault_root, effective_principal(), lambda: with_notice("") is not result,
             )
-        if notice is None:
-            return result
-        tool = await context.fastmcp_context.fastmcp.get_tool(context.message.name)
-        if not _takes_another_key(tool.output_schema):
-            return result
-        return _rewrite_payload(
-            result, lambda payload: write_intake_notice.with_save_notice(payload, notice),
-        )
+        return result if notice is None else with_notice(notice)
 
 
 class ReportingDetailMiddleware(Middleware):
@@ -487,6 +529,8 @@ class EvermatterFastMCP(FastMCP):
         kwargs["strict_input_validation"] = True
         kwargs["lifespan"] = _publishing_tool_input_schemas(kwargs.get("lifespan"))
         super().__init__(*args, **kwargs)
+        #: The surface with the tool list for OpenAI's apps, on Evermatter Cloud only (`build_server` sets it).
+        self.openai_surface: capabilities.ActiveSurfaceDescriptor | None = None
         self._http_runner: asyncio.Task | None = None
         self._app_lifespan: asyncio.Task | None = None
         self._closing_app_lifespan = False
@@ -498,22 +542,33 @@ class EvermatterFastMCP(FastMCP):
 
         Without a lookup the SDK runs a complete `tools/list` before every modern
         `tools/call` that carries arguments, only to find one `inputSchema`. The catalog is
-        fixed once the server is built and the same for every caller (no per-tool
-        authorization, and the only list-time middleware is FastMCP's own schema
+        fixed once the server is built and the same for every caller of one tool list (no
+        per-tool authorization, and the only list-time middleware is FastMCP's own schema
         dereferencing), so the schemas are read once from the listing itself and looked up
         by name. A name the listing does not advertise, such as a hidden grouped command,
         has no entry and stays unvalidated exactly as it was under the SDK's listing.
         """
-        tools = dedupe_with_versions(list(await self.list_tools()), lambda tool: tool.name)
-        schemas = {
-            tool.name: tool.to_mcp_tool(name=tool.name).model_dump(
-                by_alias=True, mode="json", exclude_none=True
-            )["inputSchema"]
-            for tool in tools
-        }
+        async def listed() -> dict[str, dict[str, Any]]:
+            tools = dedupe_with_versions(list(await self.list_tools()), lambda tool: tool.name)
+            return {
+                tool.name: tool.to_mcp_tool(name=tool.name).model_dump(
+                    by_alias=True, mode="json", exclude_none=True
+                )["inputSchema"]
+                for tool in tools
+            }
+
+        schemas = await listed()
+        lookup = schemas.get
+        if self.openai_surface is not None:
+            with capabilities.active_surface(self.openai_surface):
+                by_list = {capabilities.FULL_LIST: schemas, capabilities.OPENAI_LIST: await listed()}
+
+            def lookup(name: str) -> dict[str, Any] | None:
+                return by_list[capabilities.current_tool_list()].get(name)
+
         # FastMCP offers no public handle on the SDK server; `_mcp_server` is the only route to
         # its lookup. Set only now, so until the schemas exist the SDK keeps listing per call.
-        self._mcp_server.get_tool_input_schema = schemas.get
+        self._mcp_server.get_tool_input_schema = lookup
 
     def http_app(self, *args, stateless_http=None, **kwargs):
         import fastmcp
@@ -1618,12 +1673,11 @@ def build_server(
     tool_shape = DEFAULT_TOOL_SHAPE
     from .public_surface import PASSTHROUGH_COMMANDS, build_tools, public_surface
 
-    surface = public_surface()
     surface_descriptor = capabilities.ActiveSurfaceDescriptor(
         surface="mcp",
         profile="product-cloud" if cloud else "product",
         tier2_enabled=expose_tier2,
-        product_commands=surface.listed_names(product_commands),
+        product_commands=public_surface(capabilities.FULL_LIST).listed_names(product_commands),
         tool_shape=tool_shape,
         contributing_commands=tuple(product_commands),
         hand_registered_tools=tuple(
@@ -1638,6 +1692,16 @@ def build_server(
             for exclusion in commands_module.cloud_surface_exclusions(upload_bridge=upload_bridge)
         ) if cloud else (),
     )
+    if cloud:
+        from .openai_serving import OpenAIListMiddleware
+
+        mcp.openai_surface = replace(
+            surface_descriptor, tool_list=capabilities.OPENAI_LIST,
+            product_commands=public_surface(capabilities.OPENAI_LIST).listed_names(product_commands),
+        )
+        surface_descriptor = replace(surface_descriptor, for_openai=mcp.openai_surface)
+        # Outermost, so its check reads each reply as the app receives it.
+        mcp.add_middleware(OpenAIListMiddleware())
     stopped_reads.surface_descriptor = surface_descriptor
     # Outside the name binding, so a refusal of the call's arguments before dispatch carries the reporting choice too.
     mcp.add_middleware(ReportingDetailMiddleware(runtime.vault_root))
@@ -1709,6 +1773,8 @@ def build_server(
             mcp.tool(bound, **tool_kwargs)
 
     discovery.public_tools = build_tools(product_commands)
+    if cloud:
+        discovery.openai_tools = build_tools(product_commands, capabilities.OPENAI_LIST)
 
     register_adoption_mcp(mcp, vault_root=runtime.vault_root, surface_descriptor=surface_descriptor)
     skills_extension.register(mcp, vault_root=runtime.vault_root)
@@ -1861,12 +1927,7 @@ def register_adoption_mcp(mcp: FastMCP, *, vault_root: Path,
             text = doc["handoff"]["prompt_text"]
         except Exception:  # noqa: BLE001 - fall back to a minimal, still-useful prompt
             run_id = row.get("run_id", "")
-            text = (
-                f"Continue my Evermatter adoption run {run_id}. Call "
-                f"{capabilities.active_call_text('adoption_studio', {'action': 'work-item', 'run_id': run_id})} to load the "
-                "bounded, read-only context, then submit structured proposals via "
-                f"{capabilities.active_call_text('adoption_studio', {'action': 'propose', 'run_id': run_id})}."
-            )
+            text = adoption_run_module.continue_text(run_id)
         return _gated_adoption_egress(vault_root, "continue_adoption", text)
 
     @_resource_in_each_scheme(

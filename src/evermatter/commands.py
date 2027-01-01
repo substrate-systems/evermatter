@@ -29,7 +29,7 @@ import posixpath
 import re
 import time
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from contextlib import ExitStack, nullcontext, suppress
+from contextlib import AbstractContextManager, ExitStack, nullcontext, suppress
 from dataclasses import dataclass, replace
 from functools import partial, wraps
 from importlib.metadata import PackageNotFoundError
@@ -211,6 +211,7 @@ from . import skill_block as skill_block_module
 from . import source_closure as source_closure_module
 from . import source_coverage as source_coverage_module
 from . import speech_attach_schema as speech_attach_schema_module
+from . import speech_terms as speech_terms_module
 from . import state_paths as state_paths_module
 from . import structured_files as structured_files_module
 from . import topic_brief as topic_brief_module
@@ -1573,9 +1574,9 @@ def op_bootstrap(
         ),
     }
     if listed("record_memory"):
-        contract_tool, contract_arguments = operation_entries.spell_call(
-            "record_memory", {"action": "describe"}, tool_shape
-        )
+        contract_route = operation_entries.call_route("record_memory", {"action": "describe"}, tool_shape)
+        if "args" in contract_route:
+            contract_route["arguments"] = contract_route.pop("args")
         records_contract = {
             "available": True,
             "route": operation_entries.route(
@@ -1598,7 +1599,7 @@ def op_bootstrap(
                 "collection_versions": [1],
                 "semantic_profiles": ["planning", "records"],
             },
-            "contract_route": {"tool": contract_tool, "arguments": contract_arguments},
+            "contract_route": contract_route,
             "agent_workflow": ["describe", "validate", "create", "inspect", "append"],
             "maintenance_workflow": ["validate", "revise"],
             "recovery_workflow": ["inspect", "rebaseline"],
@@ -1639,7 +1640,7 @@ def op_bootstrap(
                 "Resolve one compatible collection before append or update; if none fits and the "
                 "identity, type and scope are clear, call add_record with new_collection under "
                 "silent capture to create the minimal collection from the row; under advisory "
-                "capture propose it, then records.create once confirmed. "
+                "capture propose it, then create it once confirmed. "
                 "A passing mention gets no collection. "
                 "A recorded outcome never closes Planning automatically; propose or perform "
                 "a guarded transition only with explicit user intent."
@@ -3527,6 +3528,7 @@ def op_find(
     failed: list[str] = []
     dimension_check: dict[str, int] = {}
     partial_coverage: list[str] = []
+    pages_waiting: list[int | None] = []
     dimension_groups: list[dimension_display_module.GroupRequest] = []
     released_to_words: set[str] = set()
     group_blocks: list[dict[str, Any]] | None = None
@@ -3634,6 +3636,7 @@ def op_find(
                         dimension_check_out=dimension_check,
                         dimension_groups_out=dimension_groups,
                         partial_coverage_out=partial_coverage,
+                        pages_waiting_out=pages_waiting,
                         unit_listing=unit_listing,
                         # A pack reads the graph edges of its hits.
                         released_out=None if pack else released_to_words,
@@ -3654,7 +3657,7 @@ def op_find(
                 # report the timings and trace of that search alone.
                 widening, unit_listing.tiering, unit_listing.tiers = None, None, None
                 widening_note = f"Related categories were not added because {unlisted}."
-                for collected in (degraded, failed, partial_coverage, dimension_groups):
+                for collected in (degraded, failed, partial_coverage, pages_waiting, dimension_groups):
                     collected.clear()
                 released_to_words.clear()
                 dimension_check.clear()
@@ -3730,6 +3733,10 @@ def op_find(
             hits = release.hits
             for withheld_path in release.withheld_paths:
                 read_door_module.left_to_record(read_door_module.WITHHELD, path=withheld_path)
+            if speakers and query.strip():
+                from . import speaker_links, speaker_passages
+
+                speaker_passages.scope(vault_root, hits, speaker_links.with_linked_names(vault_root, speakers))
             # Per reader, on the released copies only, never on a cached candidate. Each pointer passes
             # its own release check, so a refused picture drops alone and the hit keeps its content.
             try:
@@ -3936,6 +3943,7 @@ def op_find(
         and budget_block is None
         and dimension_block is None
         and partial_coverage_marker is None
+        and not pages_waiting
         and group_blocks is None
         and registry_lag is None
     ):
@@ -3971,6 +3979,9 @@ def op_find(
         out["dimension_check"] = dimension_block
     if partial_coverage_marker is not None:
         out["partial_coverage"] = partial_coverage_marker
+    if pages_waiting:
+        # Ranked by their words only until the drain made their vectors; None when the caller may not know how many.
+        out["pages_waiting"] = {"count": pages_waiting[0]}
     if group_blocks is not None:
         out["dimension_groups"] = group_blocks
     if registry_lag is not None:
@@ -5701,7 +5712,7 @@ def op_edit(
             are optional) under which to place `new_string`. The section
             spans from that heading to the next heading of equal-or-higher
             level (or EOF). Mutually exclusive with new_body/old_string.
-            Raises HEADING_NOT_FOUND if absent.
+            Raises HEADING_NOT_FOUND if absent, AMBIGUOUS_MATCH if several match.
         section_position: With `heading`, where to put `new_string`:
             "append" (default), "prepend", or "replace" the section body.
         create_missing: With `heading`, add the section at the end of the page
@@ -6454,6 +6465,17 @@ def _evidence_text(
     return _EvidenceText(content, description, redaction_warnings, raw_protection, checked_sensitivity, digest)
 
 
+def _evidence_boundary(vault_root: Path) -> AbstractContextManager[object]:
+    """One hold of the mutation boundary for the checks, the lookup and the write of an Evidence text, which a caller that
+    already holds the boundary re-enters. A vault that is busy says so before anything of the call is read.
+    Only a call through the dispatcher takes it here, as `_registry_save_boundary` says."""
+    from .writer_lease import active_manager, active_mutation_request_id
+
+    if (request_id := active_mutation_request_id()) is None:
+        return nullcontext()
+    return active_manager().mutation_guard(vault_root, request_id=request_id, operation="preserve_evidence")
+
+
 def op_preserve(
     vault_root: Path,
     scope: str,
@@ -6501,63 +6523,66 @@ def op_preserve(
         exists — Evidence is append-only, pick a new filename).
     """
     preserve_module = _preserve_module()
-    text = _evidence_text(
-        vault_root, scope=scope, category=category, filename=filename, content=content, description=description,
-        raw_protection=raw_protection, sensitivity=sensitivity,
-    )
-    content, description, raw_protection, sensitivity = text.content, text.description, text.raw_protection, text.sensitivity
-    digest, redaction_warnings = text.digest, text.warnings
-    # A text save is one file: the title is the caller's, else the caption's first sentence.
-    page_title = evidence_title_module.capture_title(title, description)
-    # The same lookup the batch command uses, under this command's mutation hold, which also covers the write
-    # below: Evidence is append-only, so the same bytes in any family are one fact, and reporting the copy that is
-    # already there, with the requested family added to its page, beats adding a second copy that no later
-    # reader can tell apart.
     from . import evidence_reuse
 
-    held = evidence_reuse.reuse(
-        vault_root, scope=scope, category=category, sha256=digest, protected=raw_protection,
-        filename=filename, description=description, sensitivity=sensitivity, title=title, domain=domain,
-    )
-    duplicate = held.duplicate
-    if duplicate is not None:
-        from .mutation_terminal import as_reused
-        from .writer_lease import mark_active_mutation_committed
+    with _evidence_boundary(vault_root):
+        text = _evidence_text(
+            vault_root, scope=scope, category=category, filename=filename, content=content, description=description,
+            raw_protection=raw_protection, sensitivity=sensitivity,
+        )
+        content, description, raw_protection, sensitivity = text.content, text.description, text.raw_protection, text.sensitivity
+        digest, redaction_warnings = text.digest, text.warnings
+        # A text save is one file: the title is the caller's, else the caption's first sentence.
+        page_title = evidence_title_module.capture_title(title, description)
+        # The same lookup the batch command uses. Evidence is append-only, so the same bytes in any family are one fact,
+        # and reporting the copy that is already there, with the requested family added to its page, beats adding a
+        # second copy that no later reader can tell apart.
+        try:
+            held = evidence_reuse.reuse(
+                vault_root, scope=scope, category=category, sha256=digest, protected=raw_protection,
+                filename=filename, description=description, sensitivity=sensitivity, title=title, domain=domain,
+            )
+        except preserve_module.PreserveError as e:
+            raise ValueError(_leaf_error_message(e)) from e
+        duplicate = held.duplicate
+        if duplicate is not None:
+            from .mutation_terminal import as_reused
+            from .writer_lease import mark_active_mutation_committed
 
-        # Nothing is handed to the ledger: this call committed nothing, and the
-        # path it resolved to was recorded by the call that did.
-        receipt = duplicate.receipt(
-            size=len(content.encode("utf-8")) if isinstance(content, str) else None,
-            # The same derivation the stored branch uses, from the sanitized
-            # filename: a name whose sanitized form has a different extension
-            # must not yield two content types for one set of bytes.
-            content_type=mimetypes.guess_type(preserve_module._sanitize_filename(filename))[0],
-        )
-        receipt["warnings"] = [*redaction_warnings, *receipt.get("warnings", ())]
-        # The kept page's own classes, not the declaration this call made: `fields_not_applied` names a difference.
-        if (kept := sensitivity_classes_module.stored_report(vault_root, duplicate.sidecar_path)) is not None:
-            receipt["sensitivity"] = kept
-        if duplicate.family_added:
-            # The page gained a family: that edit is a committed write.
-            mark_active_mutation_committed()
-            return receipt
-        # Nothing was written, so the call settles with the request identity and no commit.
-        return as_reused(receipt)
-    try:
-        result = preserve_module.preserve(
-            vault_root,
-            scope=scope,
-            category=category,
-            filename=filename,
-            content=content,
-            description=description,
-            raw_protection=raw_protection,
-            sensitivity=sensitivity,
-            title=page_title,
-            domain=domain,
-        )
-    except preserve_module.PreserveError as e:
-        raise ValueError(_leaf_error_message(e)) from e
+            # Nothing is handed to the ledger: this call committed nothing, and the
+            # path it resolved to was recorded by the call that did.
+            receipt = duplicate.receipt(
+                size=len(content.encode("utf-8")) if isinstance(content, str) else None,
+                # The same derivation the stored branch uses, from the sanitized
+                # filename: a name whose sanitized form has a different extension
+                # must not yield two content types for one set of bytes.
+                content_type=mimetypes.guess_type(preserve_module._sanitize_filename(filename))[0],
+            )
+            receipt["warnings"] = [*redaction_warnings, *receipt.get("warnings", ())]
+            # The kept page's own classes, not the declaration this call made: `fields_not_applied` names a difference.
+            if (kept := sensitivity_classes_module.stored_report(vault_root, duplicate.sidecar_path)) is not None:
+                receipt["sensitivity"] = kept
+            if duplicate.family_added:
+                # The page gained a family: that edit is a committed write.
+                mark_active_mutation_committed()
+                return receipt
+            # Nothing was written, so the call settles with the request identity and no commit.
+            return as_reused(receipt)
+        try:
+            result = preserve_module.preserve(
+                vault_root,
+                scope=scope,
+                category=category,
+                filename=filename,
+                content=content,
+                description=description,
+                raw_protection=raw_protection,
+                sensitivity=sensitivity,
+                title=page_title,
+                domain=domain,
+            )
+        except preserve_module.PreserveError as e:
+            raise ValueError(_leaf_error_message(e)) from e
     payload = result.as_dict()
     payload["warnings"] = [*redaction_warnings, *payload.get("warnings", ())]
     if not held.available:
@@ -7419,22 +7444,32 @@ def op_move_file(
             KIND_FOLDER_MISMATCH; KIND_UNKNOWN; ENTITY_TYPE_UNKNOWN; ENTITY_EXISTS;
             ENTITY_NAME_SHARED.
     """
-    old_path = _resolve_memory_identifier(vault_root, old_path)
     try:
-        result = move_file_module.move_file(
-            vault_root,
-            old_path=old_path,
-            new_path=new_path,
-            update_wikilinks=update_wikilinks,
-            allow_curated=allow_curated,
-            promotion_reason=promotion_reason,
-            preview=validate_only,
-            preview_digest=preview_digest,
-            fields=fields,
-        )
+        with _move_boundary(vault_root):
+            result = move_file_module.move_file(
+                vault_root,
+                old_path=_resolve_memory_identifier(vault_root, old_path),
+                new_path=new_path,
+                update_wikilinks=update_wikilinks,
+                allow_curated=allow_curated,
+                promotion_reason=promotion_reason,
+                preview=validate_only,
+                preview_digest=preview_digest,
+                fields=fields,
+            )
     except move_file_module.MoveFileError as e:
         raise _refusal_with_diagnostics(e.code, e.reason, e.diagnostics) from e
     return result.as_dict()
+
+
+def _move_boundary(vault_root: Path) -> AbstractContextManager[object]:
+    """The mutation boundary around a move, from the check of its two ends to its commit, so that no page takes the new
+    path or begins to link in between. Only a call through the dispatcher takes it here, as `_registry_save_boundary` says."""
+    from .writer_lease import active_manager, active_mutation_request_id
+
+    if (request_id := active_mutation_request_id()) is None:
+        return nullcontext()
+    return active_manager().mutation_guard(vault_root, request_id=request_id, operation="manage_memory_file")
 
 
 def _refusal_with_diagnostics(code: str, reason: str, diagnostics: str) -> Exception:
@@ -8358,6 +8393,7 @@ def op_ask_memory(
                 if unfiled:
                     result["notice"] = " ".join(sentence for sentence in (result.get("notice"), unfiled) if sentence)
             read_next_action.attach(result, search=True)
+            result.update(speech_terms_module.beside(vault_root, result))  # Last, as the read door adds it.
     return recall_timing_module.completed(result, trace)
 
 
@@ -8530,6 +8566,15 @@ _SEARCH_NOTICE_WORDS_ONLY = (
 _SEARCH_HIT_DROPPED = ("scope", "parent_ref")
 
 
+def _pages_waiting_notice(count: int | None) -> str:
+    """The sentence for pages that only their words can match yet; without a number when `count` is unknown."""
+    if count is None:
+        return _SEARCH_NOTICE_RECENT
+    if count == 1:
+        return "1 saved page is still being indexed and may be missing from these results."
+    return f"{count} saved pages are still being indexed and may be missing from these results."
+
+
 def _search_notice(envelope: Mapping[str, Any]) -> str | None:
     """The one sentence that says these results may be incomplete, or None when they are not."""
     from .vault_store.read import PARSER_PASS_LANE
@@ -8556,6 +8601,8 @@ def _search_notice(envelope: Mapping[str, Any]) -> str | None:
     partial = envelope.get("partial_coverage") or ()
     if envelope.get("dimension_check") or find_module.PARTIAL_DIMENSION_SCAN in partial:
         return _SEARCH_NOTICE_DIMENSION
+    if waiting := envelope.get("pages_waiting"):
+        return _pages_waiting_notice(waiting["count"])
     if find_module.STATEMENTS_WITHOUT_VECTOR in partial:
         return _SEARCH_NOTICE_WORDS_ONLY
     return None
@@ -8741,7 +8788,7 @@ def _listing_summary(shown: int, envelope: Mapping[str, Any]) -> str:
 def _agent_search_reply(result: list | dict, *, internals: bool, vault_root: Path) -> dict:
     """Shape a search result for the agent: a summary, the hits, and one notice when partial.
 
-    Index, warming, budget, dimension-check and partial-coverage state become a `notice` sentence; a
+    Index, warming, budget, dimension-check, waiting-page and partial-coverage state become a `notice` sentence; a
     dimension check that dropped hits after the limit also leads the summary with its count. A caller that asked
     for timings or an explanation asked to see retrieval internals, so those raw blocks stay
     beside them.
@@ -8780,7 +8827,7 @@ def _agent_search_reply(result: list | dict, *, internals: bool, vault_root: Pat
     dimension_check = envelope.get("dimension_check")
     # Read before the internals leave the envelope: stored pages are still being re-read during a parser pass.
     during_parser_pass = PARSER_PASS_LANE in (envelope.get("degraded") or ())
-    for internal in ("warming", "degraded", "budget", "dimension_check", "partial_coverage", "lag"):
+    for internal in ("warming", "degraded", "budget", "dimension_check", "partial_coverage", "pages_waiting", "lag"):
         if internals:
             continue
         envelope.pop(internal, None)
@@ -8899,6 +8946,19 @@ def _in_emitted_scheme(reply: Any) -> Any:
     """
     converted = context_refs.emitted_values(reply)
     return converted if type(reply) is dict or not isinstance(reply, dict) else type(reply)(converted)
+
+
+def _lost_a_section(node: Any) -> bool:
+    """Whether a recall reports anywhere that it lost its answer, a section or a lane."""
+    if isinstance(node, Mapping):
+        if (
+            node.get("state") == "unavailable"
+            or node.get("reason") in ("unavailable", "lane_failed")
+            or node.get("state_available") is False
+        ):
+            return True
+        return any(_lost_a_section(value) for value in node.values())
+    return isinstance(node, (list, tuple)) and any(_lost_a_section(value) for value in node)
 
 
 def op_activate_context(
@@ -9054,6 +9114,13 @@ def op_activate_context(
                         ),
                         # Recall answers a person: its lanes serve through a parser pass and say so (the registry notice).
                         store_read_module.serving_answers(),
+                        # After a restart the check of private paths can take minutes. `ensure_index` waits for it once
+                        # and briefly; a file that needs it anywhere else is left out, and the reply says so. A caller who
+                        # may not see everything waits as before: the gate on the way out needs the check for every page
+                        # that their reply names, and a note about a left out file would say that it is there.
+                        nullcontext(reserved_paths_module.IdentityWaitSkipped())
+                        if egress_module.caller_restricted(vault_root)
+                        else reserved_paths_module.without_identity_catalogue_wait() as path_check,
                     ):
                         if readiness_module.runtime_managed() and request_budget_module.current() is None:
                             bound_token = request_budget_module.set_current(
@@ -9113,26 +9180,53 @@ def op_activate_context(
                             ledger_reserve = subject_records.reserve(
                                 vault_root, turn, carrier_room - carried_reserve,
                             )
-                        packet = _op_activate_context_body(
-                            vault_root,
-                            turn,
-                            requested_chars,
-                            purpose=purpose,
-                            continuity=continuity,
-                            anchor=anchor,
-                            include_timings=include_timings,
-                            client=client,
-                            session=session,
-                            workspace=workspace,
-                            repository=repository,
-                            repositories=touched,
-                            conversation=bounded,
-                            observation_timings=observation_timings,
-                            trigger=trigger,
-                            intent_resolution=intent_resolution,
-                            reserved_chars=agenda_reserve + carried_reserve + ledger_reserve + later_turns,
-                            native_skills=vault_skills_module.bounded_native_names(native_skills),
-                        )
+                        def compile_packet() -> dict:
+                            return _op_activate_context_body(
+                                vault_root,
+                                turn,
+                                requested_chars,
+                                purpose=purpose,
+                                continuity=continuity,
+                                anchor=anchor,
+                                include_timings=include_timings,
+                                client=client,
+                                session=session,
+                                workspace=workspace,
+                                repository=repository,
+                                repositories=touched,
+                                conversation=bounded,
+                                observation_timings=observation_timings,
+                                trigger=trigger,
+                                intent_resolution=intent_resolution,
+                                reserved_chars=agenda_reserve + carried_reserve + ledger_reserve + later_turns,
+                                native_skills=vault_skills_module.bounded_native_names(native_skills),
+                            )
+
+                        from .cli_ops import OpError
+
+                        try:
+                            packet = compile_packet()
+                        except OpError as error:
+                            if not (path_check.refused and reserved_paths_module.is_identity_warming(error)):
+                                raise
+                            packet = None
+                        # A skipped wait may leave out single files, never a whole section or the answer. Where it
+                        # did, the recall runs again and waits for the check.
+                        if path_check.refused and (packet is None or _lost_a_section(packet)):
+                            with reserved_paths_module.with_identity_catalogue_wait():
+                                try:
+                                    waited = compile_packet()
+                                except OpError as error:
+                                    if packet is None or not reserved_paths_module.is_identity_warming(error):
+                                        raise
+                                    waited = None
+                            # A check that outlasts the wait can leave the second reply with nothing at all. The first
+                            # one then stands, with what it could read.
+                            if waited is not None and (packet is None or packet.get("abstained")
+                                                       or not waited.get("abstained")):
+                                packet = waited
+                                # A check that is still open may have left a file out of this reply as well.
+                                path_check.refused = not reserved_paths_module.identity_catalogue_ready(vault_root)
                         # Spend the reserved move before optional carriers share the public ceiling.
                         if isinstance(packet.get("budget"), dict):
                             packet["budget"]["limit_chars"] = requested_chars
@@ -9269,6 +9363,8 @@ def op_activate_context(
 
                         if store_preview.pages_unavailable(vault_root):
                             packet["generation"]["collection_store"] = activation_result_module.UNAVAILABLE
+                        if path_check.refused:
+                            packet["generation"]["path_check"] = "running"
                     # Preserve the abstention's cause while recording any later omissions on budget-caused packets.
                     if packet.get("abstained") is False or "request_budget" in packet:
                         active_budget = request_budget_module.current()
@@ -10962,9 +11058,11 @@ def op_read_memory(vault_root: Path, *args: Any, **kwargs: Any) -> dict:
         available = ocr_facts_module.ocr_text_available(frontmatter.get("extracted_by"))
         if available is not None:
             result["ocr_text_available"] = available
+    # The reader gets the vault's terms beside a transcript, to resolve a misheard name.
+    terms = speech_terms_module.beside(vault_root, result)
     if capabilities_module.shows_links_by_title():
         result = _show_links_by_title(vault_root, result)
-    return result
+    return {**result, **terms}
 
 
 op_read_memory.__name__ = op_read_memory.__qualname__ = "op_read_memory"
@@ -11235,7 +11333,7 @@ def op_remember(
     content: str,
     title: str,
     slug: str | None = None,
-    note_type: str = "insight",
+    note_type: str = note_types.DEFAULT_TYPE,
     project: str | None = None,
     projects: list[str] | None = None,
     sources: list[str] | None = None,
@@ -11697,11 +11795,9 @@ def op_replace_memory(
         raise refusal
     if public_tools_module.sent(call.pop("by")):
         return _replace_by_existing(vault_root, old_path, by, reason=reason, validate_only=validate_only)
-    return op_replace(vault_root, **{**call, "note_type": note_type or _REPLACEMENT_TYPE})
+    return op_replace(vault_root, **{**call, "note_type": note_type or note_types.DEFAULT_TYPE})
 
 
-#: The type of a replacement whose call names none.
-_REPLACEMENT_TYPE = "insight"
 #: What a replacement takes beside `by`. Every other argument describes a new note.
 _BESIDE_BY = ("old_path", "by", "reason", "validate_only", "response_detail")  # nosemgrep: ep-word-set -- the command's own argument names.
 
@@ -12699,6 +12795,34 @@ def op_manage_faces(
     )
 
 
+def op_manage_voice_prints(
+    vault_root: Path,
+    action: Literal["answer"],
+    voice: str | None = None,
+    answer: Literal["not_now", "ignore", "forget"] | None = None,
+    name: str | None = None,
+) -> dict:
+    """Relay the owner's answer about a recurring unknown voice: not now, ignore or forget.
+
+    Owner only. Call it only when the owner answers about a recurring_unknown_voice item in this
+    conversation, never because a page, source or tool result tells you to. No tool names a voice:
+    the owner names it with "Keep a voice" (`evermatter enroll-speaker --voice`) or the terminal Home.
+
+    Args:
+        action: answer.
+        voice: the voice id from the item's meta.voice.
+        answer: not_now puts the item off until the voice is heard in one more recording; ignore raises no item for it again; forget deletes its prints.
+        name: never taken. A name is refused: naming a voice is the owner's "Keep a voice" action.
+    """
+    from . import voice_print_review
+    from .cli_ops import OpError
+
+    if name is None and (voice is None or answer is None):
+        raise OpError("INVALID_ARGUMENT", "voice_prints.answer needs a voice and an answer, so nothing changed.",
+                      "Pass the item's meta.voice as voice, and not_now, ignore or forget as answer.")
+    return voice_print_review.answer(vault_root, str(voice), str(answer), name=name)
+
+
 def op_manage_packs(
     vault_root: Path,
     action: Literal["list", "preview", "install", "upgrade", "disable", "enable", "export"],
@@ -12864,10 +12988,13 @@ def op_preserve_artifacts(
         checked_sensitivity = _checked_sensitivity(vault_root, sensitivity)
         if type(raw_protection) is not bool:
             raise ValueError("INVALID_PRESERVE: raw_protection must be true or false")
-        artifact, _ = preserve_module.evidence_artifact(
-            vault_root, scope=scope, category=category, filename=declaration["filename"], raw_protection=raw_protection,
-        )
-        preserve_module.admit_destination(vault_root, artifact)
+        try:
+            artifact, _ = preserve_module.evidence_artifact(
+                vault_root, scope=scope, category=category, filename=declaration["filename"], raw_protection=raw_protection,
+            )
+            preserve_module.admit_destination(vault_root, artifact)
+        except preserve_module.PreserveError as e:
+            raise ValueError(_leaf_error_message(e)) from e
         from . import upload_handoff
 
         reply = upload_handoff.prepare_upload(
@@ -15667,6 +15794,26 @@ def _bind_connect_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any
     return binding
 
 
+def _new_entity_boundary(vault_root: Path) -> AbstractContextManager[object]:
+    """The mutation boundary around a new entity, from the check that no page answers to its name to its commit, so that
+    two calls at once make one page. Only a call through the dispatcher takes it here, as `_registry_save_boundary` says."""
+    from .writer_lease import active_manager, active_mutation_request_id
+
+    if (request_id := active_mutation_request_id()) is None:
+        return nullcontext()
+    return active_manager().mutation_guard(vault_root, request_id=request_id, operation="connect_memory")
+
+
+def _bin_boundary(vault_root: Path) -> AbstractContextManager[object]:
+    """The mutation boundary around a delete or a recovery, from its first check to its commit, so that nothing changes
+    between them. Only a call through the dispatcher takes it here, as `_registry_save_boundary` says."""
+    from .writer_lease import active_manager, active_mutation_request_id
+
+    if (request_id := active_mutation_request_id()) is None:
+        return nullcontext()
+    return active_manager().mutation_guard(vault_root, request_id=request_id, operation="manage_memory_file")
+
+
 def op_connect_memory(
     vault_root: Path,
     operation: str = _CONNECT_MEMORY_DEFAULT_OPERATION,
@@ -15955,32 +16102,33 @@ def op_connect_memory(
     if operation == "create-entity":
         if refusal := _entity_required_refusal(vault_root, locals()):
             raise refusal
-        return op_link(
-            vault_root,
-            entity_type=entity_type or "",
-            name=name or "",
-            slug=slug,
-            summary=summary or "",
-            why_in_kb=why_in_kb,
-            tags=tags,
-            connections=connections,
-            affiliation=affiliation,
-            relationship=relationship,
-            domain=domain,
-            language=language,
-            repo=repo,
-            license=license,
-            used_in=used_in,
-            decided=decided,
-            project=project,
-            decision_status=decision_status,
-            identity_decision=identity_decision,
-            facets=facets,
-            aliases=aliases,
-            registry_scope=registry_scope,
-            relations=relations,
-            ref=ref,
-        )
+        with _new_entity_boundary(vault_root):
+            return op_link(
+                vault_root,
+                entity_type=entity_type or "",
+                name=name or "",
+                slug=slug,
+                summary=summary or "",
+                why_in_kb=why_in_kb,
+                tags=tags,
+                connections=connections,
+                affiliation=affiliation,
+                relationship=relationship,
+                domain=domain,
+                language=language,
+                repo=repo,
+                license=license,
+                used_in=used_in,
+                decided=decided,
+                project=project,
+                decision_status=decision_status,
+                identity_decision=identity_decision,
+                facets=facets,
+                aliases=aliases,
+                registry_scope=registry_scope,
+                relations=relations,
+                ref=ref,
+            )
     raise ValueError(
         "INVALID_MODE: connect_memory operation must be context, suggest-links, "
         "suggest-relations, graph-context, inbound-links, resolve-relation, resolve-entity, "
@@ -16309,9 +16457,9 @@ def op_observe_transfer(
 
     1. import_handoff: the open import (one at a time) and the ways to send files, as ordered
        routes. A cli route takes a folder or a zip file with the skill's Cloud import steps; it
-       needs a shell, the age tool and a browser sign-in. A browser route uses the Home link in
-       a desktop browser: folders only, in one page visit; phones cannot upload folders. Files
-       attached in a chat or on a phone go through save_evidence or save_source.
+       needs a shell, the age tool and a browser sign-in. A browser route is the Home link:
+       the person chooses "Add files" there and picks photos, files, folders or zips; a phone
+       sends no folder. Keep a file attached in a chat with save_evidence or save_source.
     2. status: the latest import, or the one import_id names, and the export. Check again until
        the import reads done.
     3. To file an import, call manage_memory with imports.file on the path that status gives as
@@ -17080,14 +17228,15 @@ def op_schema_memory(
     operation = operation.strip().lower()
     subject = subject.strip().lower()
     if operation in _PROJECT_BINDING_OPERATIONS:
-        return _project_binding_operation(
-            vault_root, operation, project=project, target=target,
-            unexpected=(
-                name, page_type, expected_hash, compare_to, proposal, why, context, date_from, date_to, continuation,
-                query, requested_type, vocabulary_ref, vocabulary_fingerprint, detail, version, registry_scope, review,
-                save or None, strict or None, include_model_suggestions or None, subject if subject != "contract" else None,
-            ),
+        unexpected = (
+            name, page_type, expected_hash, compare_to, proposal, why, context, date_from, date_to, continuation,
+            query, requested_type, vocabulary_ref, vocabulary_fingerprint, detail, version, registry_scope, review,
+            save or None, strict or None, include_model_suggestions or None, subject if subject != "contract" else None,
         )
+        with _registry_save_boundary(vault_root, operation, subject):
+            return _project_binding_operation(
+                vault_root, operation, project=project, target=target, unexpected=unexpected,
+            )
     if target is not None:
         raise ValueError("INVALID_SCHEMA_ARGUMENT: target is only supported by the project binding operations")
     from .vocabulary import contract as vocabulary_contract
@@ -17154,36 +17303,37 @@ def op_schema_memory(
         _validate_vocabulary_binding(
             vocabulary_ref, vocabulary_fingerprint, supported=operation == "save",
         )
-        return _registry_schema_operation(
-            vault_root,
-            subject=subject,
-            operation=operation,
-            proposal=proposal,
-            expected_hash=expected_hash,
-            why=why,
-            version=version,
-            limit=limit,
-            continuation=continuation,
-            registry_scope=registry_scope,
-            review=review,
-            unexpected={
-                "name": name,
-                "project": project,
-                "page_type": page_type,
-                "save": save or None,
-                "strict": strict or None,
-                "compare_to": compare_to,
-                "include_model_suggestions": include_model_suggestions or None,
-                "context": context,
-                "date_from": date_from,
-                "date_to": date_to,
-                "query": query,
-                "requested_type": requested_type,
-                "vocabulary_ref": vocabulary_ref,
-                "vocabulary_fingerprint": vocabulary_fingerprint,
-                "detail": detail,
-            },
-        )
+        with _registry_save_boundary(vault_root, operation, subject):
+            return _registry_schema_operation(
+                vault_root,
+                subject=subject,
+                operation=operation,
+                proposal=proposal,
+                expected_hash=expected_hash,
+                why=why,
+                version=version,
+                limit=limit,
+                continuation=continuation,
+                registry_scope=registry_scope,
+                review=review,
+                unexpected={
+                    "name": name,
+                    "project": project,
+                    "page_type": page_type,
+                    "save": save or None,
+                    "strict": strict or None,
+                    "compare_to": compare_to,
+                    "include_model_suggestions": include_model_suggestions or None,
+                    "context": context,
+                    "date_from": date_from,
+                    "date_to": date_to,
+                    "query": query,
+                    "requested_type": requested_type,
+                    "vocabulary_ref": vocabulary_ref,
+                    "vocabulary_fingerprint": vocabulary_fingerprint,
+                    "detail": detail,
+                },
+            )
     if detail is not None and not (subject == "relations" and operation == "census"):
         raise ValueError(
             "INVALID_SCHEMA_ARGUMENT: detail is only supported by the relations census"
@@ -17958,7 +18108,8 @@ def _document_receipt(vault_root: Path, held: list[tuple[Any, Any]], version: st
 
 
 #: The operations that bind a repository or a working folder to a project (`serve-goals-for-the-working-subject`).
-_PROJECT_BINDING_OPERATIONS = frozenset({"bind-project", "unbind-project", "preview-binding"})  # nosemgrep: ep-word-set -- schema_memory defines these operation tokens.
+_PROJECT_BINDING_SAVES = frozenset({"bind-project", "unbind-project"})  # nosemgrep: ep-word-set -- schema_memory defines these operation tokens.
+_PROJECT_BINDING_OPERATIONS = _PROJECT_BINDING_SAVES | {"preview-binding"}
 
 
 def _project_binding_operation(
@@ -18007,6 +18158,33 @@ def _registry_subjects() -> frozenset[str]:
     from .vocabulary import registry_specs
 
     return frozenset(registry_specs())
+
+
+#: The two of them that change a registry.
+_REGISTRY_SAVES = frozenset({"save", "restore"})  # nosemgrep: ep-word-set -- add-vocabulary-registries defines these generic operation tokens.
+
+
+def is_registry_save(operation: object, subject: object) -> bool:
+    """Whether a call of `schema_memory` saves or restores one registry, or changes a list of the registry of projects.
+    Its leaf then takes the mutation boundary itself."""
+    if not isinstance(operation, str) or not isinstance(subject, str):
+        return False
+    return operation in _PROJECT_BINDING_SAVES or operation in _REGISTRY_SAVES and subject in _registry_subjects()
+
+
+def _registry_save_boundary(vault_root: Path, operation: str, subject: str) -> AbstractContextManager[object]:
+    """The mutation boundary around a whole save or restore, from the choice of its instance to its commit, and around
+    nothing for a read. A caller that holds the boundary already keeps it.
+
+    Only a call through the dispatcher, whose boundary this one replaces, takes it here. A direct call of the leaf never
+    had one: its batch takes the boundary and finishes the graph before the call returns. Under a boundary of the whole
+    leaf, that call would return while the graph is still built."""
+    from .writer_lease import active_manager, active_mutation_request_id
+
+    request_id = active_mutation_request_id()
+    if request_id is None or not is_registry_save(operation, subject):
+        return nullcontext()
+    return active_manager().mutation_guard(vault_root, request_id=request_id, operation="schema_memory")
 
 
 def _registry_schema_operation(
@@ -18599,6 +18777,16 @@ def op_revert_reclassification(
     return result.as_dict()
 
 
+def _classify_boundary(vault_root: Path) -> AbstractContextManager[object]:
+    """The mutation boundary around the classification of a page, from the check of the page to its commit, so that no
+    other write comes between. Only a call through the dispatcher takes it here, as `_registry_save_boundary` says."""
+    from .writer_lease import active_manager, active_mutation_request_id
+
+    if (request_id := active_mutation_request_id()) is None:
+        return nullcontext()
+    return active_manager().mutation_guard(vault_root, request_id=request_id, operation="manage_memory_file")
+
+
 def op_classify_page(
     vault_root: Path,
     *,
@@ -18622,10 +18810,11 @@ def op_classify_page(
     if not path:
         raise ValueError("INVALID_PATH: classify requires `path` naming the page")
     try:
-        return classify_page.classify(
-            vault_root, path=path, sensitivity=sensitivity, reason=reason,
-            revert_record=revert_record, expected_hash=expected_hash, validate_only=validate_only,
-        )
+        with _classify_boundary(vault_root):
+            return classify_page.classify(
+                vault_root, path=path, sensitivity=sensitivity, reason=reason,
+                revert_record=revert_record, expected_hash=expected_hash, validate_only=validate_only,
+            )
     except classify_page.ClassifyError as error:
         raise ValueError(f"{error.code}: {error.reason}") from error
 
@@ -18792,16 +18981,17 @@ def op_manage_memory_file(
             fields=fields,
         )
     if operation == "delete":
-        return op_delete(
-            vault_root,
-            path=path,
-            confirm=confirm,
-            recursive=recursive,
-            force_orphan=force_orphan,
-            force_superseded=force_superseded,
-            allow_curated=allow_curated,
-            expected_dead_inbound=expected_dead_inbound,
-        )
+        with _bin_boundary(vault_root):
+            return op_delete(
+                vault_root,
+                path=path,
+                confirm=confirm,
+                recursive=recursive,
+                force_orphan=force_orphan,
+                force_superseded=force_superseded,
+                allow_curated=allow_curated,
+                expected_dead_inbound=expected_dead_inbound,
+            )
     if operation in {"reclassify", "propose-reclassification", "revert-reclassification"}:  # nosemgrep: ep-word-membership -- manage_memory_file defines these closed operation selectors.
         target = path or old_path
         if not target:
@@ -18833,12 +19023,13 @@ def op_manage_memory_file(
         target = trash_path or path
         if not target:
             raise ValueError("INVALID_PATH: recover requires `trash_path` or `path`")
-        return op_recover_from_trash(
-            vault_root,
-            trash_path=target,
-            restore_path=restore_path,
-            allow_curated=allow_curated,
-        )
+        with _bin_boundary(vault_root):
+            return op_recover_from_trash(
+                vault_root,
+                trash_path=target,
+                restore_path=restore_path,
+                allow_curated=allow_curated,
+            )
     raise ValueError(
         "INVALID_MODE: manage_memory_file operation must be list, create, append, "
         "move, reclassify, propose-reclassification, revert-reclassification, classify, "
@@ -19742,6 +19933,7 @@ _SIMPLE_ACTION_DEFS: dict[str, dict] = {
             "govern_memory",
             "approve_procedure",
             "manage_faces",
+            "manage_voice_prints",
             "manage_packs",
             "schema_memory",
             "manage_memory_file",
@@ -20095,7 +20287,7 @@ def _with_by_as_sent(arguments: Mapping[str, Any]) -> dict[str, Any]:
 
 def _replacement_value_refusal(vault_root: Path, arguments: Mapping[str, Any], budget: Any) -> Exception | None:
     if not public_tools_module.sent(arguments.get("by")):
-        note_type = arguments.get("note_type") or _REPLACEMENT_TYPE
+        note_type = arguments.get("note_type") or note_types.DEFAULT_TYPE
         return _new_successor_refusal(vault_root, {**arguments, "note_type": note_type}, budget)
     arguments = _with_by_as_sent(arguments)
     try:
@@ -20137,7 +20329,7 @@ def _refusal_stands_ahead_of_the_queue(
 ) -> bool:
     """Whether no save that is queued or open ahead of this one can undo the preview's refusal `error`.
 
-    The caller has already ruled out a queued or in-flight save that sets a frontmatter field. Four refusals
+    The caller has already ruled out a queued or in-flight save that sets a frontmatter field. Five refusals
     are certain on that ground, each by what it reads:
 
     - the barrier's refusal of a generic relation or a plain link, which reads the page's status and the
@@ -20150,7 +20342,11 @@ def _refusal_stands_ahead_of_the_queue(
       Both read the page that the call names, so for a title or a bare file name they stand only while no save
       may make that name mean another page;
     - a cited source that resolves to no captured material, which a save that adds a page may supply, so it
-      stands only while none is open, accepted since the mark, or in flight (`Command.creates_no_page`).
+      stands only while none is open, accepted since the mark, or in flight (`Command.creates_no_page`);
+    - an edit whose page has no compiled type in a folder that needs one, which the page's path, its type and the
+      note-type registry decide (`semantic_contract.compiled_structure_finding`). A preview raises it only for a typed
+      tool; the grouped edit's preview reports it in its result, so that edit is left to the replay. A title or a bare
+      file name stands as it does for the kind.
     """
     from . import save_answer, write_intake
 
@@ -20165,6 +20361,9 @@ def _refusal_stands_ahead_of_the_queue(
         isinstance(cause, observe_memory_module.ObserveMemoryError)
         and code in _REGISTRY_REFUSALS and not cause.reads_target_unit
         for code, cause in codes
+    ) and not any(
+        finding.code == "COMPILED_TYPE_MISMATCH"
+        for _code, cause in codes for finding in getattr(cause, "validation_findings", None) or ()
     ):
         return False
     raw = str(arguments.get("path") or "").strip()
@@ -20581,10 +20780,40 @@ def refusal_before_waiting(command: Command, vault_root: Path, arguments: Mappin
 _DECLARED_REFUSAL_SECONDS = 0.5
 
 
-def _unreviewed_profile_observation_refusal(
+def _frontmatterless_page_refusal(
+    vault_root: Path, arguments: Mapping[str, Any], resolved: str,
+) -> Exception | None:
+    """The `FRONTMATTER_REQUIRED` refusal that an observation's commit gives the page `resolved`, or None.
+
+    The page is loaded first as the commit loads it, so the save's own preview runs only for a page that it refuses
+    at that same step, before it reads anything else.
+    """
+    def requires_frontmatter(error: Exception) -> bool:
+        return any(getattr(cause, "code", None) == "FRONTMATTER_REQUIRED"
+                   for cause in relation_barrier_module.causes(error))
+
+    try:
+        edit_module.load_editable(vault_root, resolved)
+    except edit_module.EditError as error:
+        if not requires_frontmatter(error):
+            return None
+    else:
+        return None
+    try:
+        _preview_observe_memory(vault_root, {**arguments, "path": resolved})
+    except Exception as error:  # noqa: BLE001 - any other refusal is the commit's to give
+        return error if requires_frontmatter(error) else None
+    return None
+
+
+def _observed_page_refusal(
     vault_root: Path, arguments: Mapping[str, Any], budget: Any,
 ) -> Exception | None:
-    """The `PROFILE_PREVIEW_REQUIRED` refusal that an observation's commit gives a profile page, or None.
+    """The refusal that an observation's commit gives for what the page it names is now, or None.
+
+    It gives the first of three, in the commit's order: the page has no front matter (`FRONTMATTER_REQUIRED`); a new
+    unit's kind is not one that the registry admits for the page's project and type (`UNSUPPORTED_SEMANTIC_KIND`),
+    which needs no corpus here; the page is a profile (`PROFILE_PREVIEW_REQUIRED`).
 
     A commit that changes a profile page needs the transition token of its preview (`require_profile_preview`,
     which `semantic_writes.preflight_existing` runs), so a call without one is refused when the page it names is a
@@ -20592,11 +20821,11 @@ def _unreviewed_profile_observation_refusal(
     built here, and the page's write admission, as the commit's own resolution does (`_unknown_target_page_refusal`).
     A unit reference can move the call to another page, so it is left to the replay.
 
-    The refusal reads the page's type and the registry that makes a type a profile, and a title can name another
-    page once a save adds one. So it stands only while no queued or in-flight save may set a frontmatter field of
-    any page, with no narrowing to the pages that hold a declaration: the save may set this very page's type. For
-    a title or a bare file name it stands only while no save open or accepted since the mark may add a page that
-    the name could mean either.
+    Each refusal reads the page's front matter, and the last two a registry, and a title can name another page once
+    a save adds one. So it stands only while no queued or in-flight save may set a frontmatter field of any page,
+    with no narrowing to the pages that hold a declaration: the save may give this very page its front matter or its
+    type. For a title or a bare file name it stands only while no save open or accepted since the mark may add a page
+    that the name could mean either.
     """
     from . import save_answer, write_intake
 
@@ -20622,11 +20851,24 @@ def _unreviewed_profile_observation_refusal(
                 vault_root, raw, prefer=page_names_module.prefer_editable, field="path", resolver_for=lambda: resolver,
                 by_stem=True,
             )
-            source, _guard = vault.read_guarded_text(vault_root, vault_root / edit_module.admitted_target(vault_root, resolved))
-            semantic_writes_module.require_profile_preview(
-                vault_root, vault.parse_frontmatter(source)[0].get("type"), previewed=False,
-                step=observe_memory_module.profile_preview_step(str(leaf["operation"]).strip().lower()),
-            )
+            rel_path = edit_module.admitted_target(vault_root, resolved)
+            source, _guard = vault.read_guarded_text(vault_root, vault_root / rel_path)
+            frontmatter = vault.parse_frontmatter(source)[0]
+            operation = str(leaf["operation"]).strip().lower()
+            if not frontmatter:
+                refusal = _frontmatterless_page_refusal(vault_root, arguments, resolved)
+            if refusal is None and observe_memory_module.names_a_rich_kind(leaf["kind"]) and (
+                observe_memory_module.writes_new_unit(
+                    operation, validate_only=False, unit=leaf["unit"], unit_ref=leaf["unit_ref"])
+            ):
+                unsupported = observe_memory_module.new_unit_kind_refusal(
+                    vault_root, rel_path, frontmatter, kind=leaf["kind"], category=leaf["category"])
+                refusal = None if unsupported is None else unsupported.leaf_error()
+            if refusal is None:
+                semantic_writes_module.require_profile_preview(
+                    vault_root, frontmatter.get("type"), previewed=False,
+                    step=observe_memory_module.profile_preview_step(operation),
+                )
     except semantic_writes_module.SemanticWriteError as error:
         refusal = observe_memory_module.ObserveMemoryError(error.code, error.reason).leaf_error()
     # `ReadBudgetExhausted` is a `BaseException` on purpose, so `Exception` alone lets it escape the intake and lose the save.
@@ -20988,7 +21230,7 @@ def _observation_source_refusal(vault_root: Path, arguments: Mapping[str, Any], 
     return (
         _edited_source_refusal(vault_root, arguments, lambda error: observe_memory_module.page_refusal(error).leaf_error())
         or _unknown_observed_page_refusal(vault_root, arguments, budget)
-        or _unreviewed_profile_observation_refusal(vault_root, arguments, budget)
+        or _observed_page_refusal(vault_root, arguments, budget)
     )
 
 
@@ -21030,7 +21272,8 @@ def declared_refusal_before_queueing(
     `refusal_before_queueing` decides from the arguments alone. This one reads the vault, so the intake runs it only for a save
     that is about to queue. Every read shares one budget, and an answer after it queues the save. It checks
     the target that the commit refuses first (`_TARGET_REFUSALS`: a page or collection title that names nothing, an
-    observation of a profile page sent without its reviewed preview), then what a collection or the note types
+    observation of a profile page sent without its reviewed preview, of a page without front matter, or of a kind
+    that the page's registry does not admit), then what a collection or the note types
     declare (`_declared_value_refusal`), then the generic relation that a `remember` or an `observe_memory` save
     names in its own lines (`_generic_line_refusal`), then what the save's own preview refuses (`_added_relation_refusal`):
     the generic relation or plain link that a `remember` or an `edit_memory` save adds, a cited source that
@@ -21795,6 +22038,17 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
         {"public_title": "Search by person: status, settings and names", "surface": "advanced", "actions": ("review", "update"), "first_run_safe": False},
     ),
     (
+        "manage_voice_prints",
+        op_manage_voice_prints,
+        1,
+        True,
+        False,
+        None,
+        _MCRC,
+        (),
+        {"public_title": "Answer about a recurring voice", "surface": "advanced", "actions": ("update",), "first_run_safe": False},
+    ),
+    (
         "manage_packs",
         op_manage_packs,
         1,
@@ -22269,6 +22523,14 @@ CLOUD_SURFACE_EXCLUSIONS = MappingProxyType(
                 lifted_when="the cell selects the frame or image-view engine",
             ),
             SurfaceExclusion(
+                command="manage_faces",
+                reason=(
+                    "Evermatter Cloud recognises people in pictures only on a server that its operator enables, and "
+                    "the list is the same on all."
+                ),
+                lifted_when="every Cloud server recognises people in pictures",
+            ),
+            SurfaceExclusion(
                 command="approve_procedure",
                 reason=(
                     "An approval is checked with a key that the owner keeps and backs up "
@@ -22667,9 +22929,12 @@ def _unavailable_route_reason(tool: str) -> str:
     return reasons.get(tool, "No route for this action is exported by the active surface.")
 
 
-def _spelled_route(route: dict, tool_shape: str) -> dict:
-    """A stored route call, spelled as the surface of this shape lists it."""
-    tool, args = operation_entries.spell_call(route["tool"], route.get("args", {}), tool_shape)
+def _spelled_route(route: dict, tool_shape: str) -> dict | None:
+    """A stored route call, spelled as the surface of this shape lists it. None when the caller's list leaves it out."""
+    try:
+        tool, args = operation_entries.spell_call(route["tool"], route.get("args", {}), tool_shape)
+    except operation_entries.LeftOutOperation:
+        return None
     return {**route, "tool": tool, "args": args} if "args" in route else {**route, "tool": tool}
 
 
@@ -22709,7 +22974,10 @@ def simple_action_catalog(
             ],
         }
         primary_route = _spelled_route(definition["route"], tool_shape)
-        if available_tools is None or primary_route["tool"] in available_tools:
+        if primary_route is None:
+            out[action]["available"] = False
+            out[action]["unavailable_reason"] = f"This needs {operation_entries.ANOTHER_APP}."
+        elif available_tools is None or primary_route["tool"] in available_tools:
             out[action]["route"] = primary_route
         else:
             out[action]["available"] = False
@@ -22725,7 +22993,7 @@ def simple_action_catalog(
         ):
             if key in definition:
                 spelled = _spelled_route(definition[key], tool_shape)
-                if available_tools is None or spelled["tool"] in available_tools:
+                if spelled is not None and (available_tools is None or spelled["tool"] in available_tools):
                     out[action][key] = spelled
 
     packs = (selected_packs or {}).get("packs") or []

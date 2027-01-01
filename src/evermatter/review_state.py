@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import context_refs, memory_refs
+from . import context_refs, memory_refs, page_ids
 from .kbdir import managed_join
 
 log = logging.getLogger(__name__)
@@ -1545,6 +1545,17 @@ def surfaced_family(
     )
     value = row.get("family") if isinstance(row, dict) else None
     return str(value) if value else None
+
+
+def surfaced_family_of(payload: dict[str, Any] | None, named: str) -> str | None:
+    """The family recorded for the item that a list showed with the short id `named`, if any."""
+    for key, row in ((payload or {}).get("surfaced") or {}).items():
+        review_id, _, signal_fingerprint = str(key).partition(":")
+        if isinstance(row, dict) and row.get("family") and (
+            page_ids.part_id(review_ref(review_id), signal_fingerprint) == named
+        ):
+            return str(row["family"])
+    return None
 
 
 # --------------------------------------------------------------------------

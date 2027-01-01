@@ -62,6 +62,7 @@ from . import (
     source_taxonomy,
     temporal,
     text_scripts,
+    unicode_forms,
 )
 from .asr_facts import LANGUAGE_MODE_MULTILINGUAL, AsrFacts
 from .capture_metadata import CaptureFacts
@@ -1211,11 +1212,10 @@ def preserve(
         if top_held and not raw_protection and effect_admitted(top_index):
             current_top, top_guard = read_guarded_text(vault_root, top_index)
             new_top, _trim_note = indexes._prepend_recent_activity(
-                with_newline(current_top, "\n"),
+                current_top,
                 date_iso=date_iso,
                 summary=activity_summary,
             )
-            new_top = with_newline(new_top, document_newline(current_top))
             # Evidence writes don't change Notes/Entities counts, but keeping
             # the sub-index refresh in the path makes drift impossible to
             # accumulate from any write op (cheap walk; no-op if already-fresh).
@@ -1345,6 +1345,13 @@ def preserve(
     finally:
         container_stack.close()
         artifact_stage.close()
+
+    from . import due_state, due_state_queue
+
+    # The page of a kept file is outstanding from the moment it lands, as a new Source is (`add`). Without a projection
+    # queue each member of an archive would save the whole projection, so there it waits for the next reconcile.
+    if due_state_queue.serves(vault_root):
+        due_state.refresh_after_writes(vault_root, [due_state.PageWrite(sidecar_rel)])
 
     from .media_store import enqueue_offload
 
@@ -2076,7 +2083,7 @@ def _may_cut(text: str, at: int) -> bool:
         and unicodedata.category(last) in ("Lo", "Mn", "Mc")
         and not last.isnumeric()
         and text_scripts.letter_script(last) != "Hang"
-        and not unicodedata.category(unicodedata.normalize("NFKD", text[at])[0]).startswith("M")
+        and not unicodedata.category(unicode_forms.normalize("NFKD", text[at])[0]).startswith("M")
     )
 
 
@@ -2890,12 +2897,16 @@ def _set_asr_facts(content: str, asr: AsrFacts | None) -> str:
         (_ASR_MODE_FIELD, text(asr.language_mode)),
         *languages,
         ("asr_decoding", text(asr.decoding)),
+        *([("asr_decoding_reason", text(asr.decoding_reason))] if asr.decoding_reason is not None else []),
         ("asr_speech_seconds", number(asr.speech_seconds, 2)),
         ("asr_duration_seconds", number(asr.duration_seconds, 2)),
         ("asr_policy", text(asr.policy)),
     ]
     if asr.unread_stretches is not None:
         fields.append(("asr_unread_stretches", str(asr.unread_stretches)))
+    if asr.lines_split is not None:
+        fields.append(("asr_lines_split", str(asr.lines_split)))
+        fields.append(("asr_lines_left_whole", str(asr.lines_left_whole or 0)))
     if asr.tracks_policy is not None:
         fields.append(("asr_tracks_policy", text(asr.tracks_policy)))
     if asr.tracks_skipped is not None:

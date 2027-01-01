@@ -17,7 +17,6 @@ import posixpath
 import re
 import threading
 import time
-import unicodedata
 from collections import ChainMap, OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import (
@@ -47,6 +46,7 @@ from . import (
     identity_change_log,
     private_state,
     request_budget,
+    unicode_forms,
 )
 from .cli_ops import OpError
 from .kbdir import (
@@ -92,6 +92,8 @@ FACE_INDEX_PATH = f"{FACES_DIRNAME}/index.sqlite"
 FACE_PEOPLE_PATH = f"{FACES_DIRNAME}/people.sqlite"
 # The receipt of the last face store delete: its time and counts, no face data. It outlives the face store.
 FACE_DELETION_DIRNAME = "face-deletion"
+VOICE_PRINTS_DIRNAME = "voice-prints"
+VOICE_PRINTS_PATH = f"{VOICE_PRINTS_DIRNAME}/prints.sqlite"
 # The vault's layout record decides which folder holds every page, so only `layout.write_record` and the relayout
 # write it. `layout.RECORD_NAME` reads the file name from here. The schema folder's name is the casefolded
 # `vault.SCHEMA_OVERLAY_DIRNAME`, which this module cannot import; a test keeps the two in step.
@@ -171,7 +173,7 @@ _DRIVE_RE = re.compile(r"^[a-zA-Z]:")
 
 def _fold(text: str) -> str:
     """The comparison key of a path component: compatibility-normalised, then case-folded."""
-    return unicodedata.normalize("NFKC", text).casefold()
+    return unicode_forms.normalize("NFKC", text).casefold()
 
 
 class PathDisposition(StrEnum):
@@ -831,6 +833,12 @@ _REGISTRY = (
         "face-deletion", "face_store", StatePlacement.EXTERNAL_STATE,
         rebuildable=False,
         trees=(FACE_DELETION_DIRNAME,),
+    ),
+    # Strangers' voiceprints: rebuildable, so no backup carries them and a restore keeps prints off (design D7).
+    InternalStateDescriptor(
+        "voice-prints", "voice_prints", StatePlacement.EXTERNAL_STATE,
+        rebuildable=True,
+        trees=(VOICE_PRINTS_DIRNAME,),
     ),
     InternalStateDescriptor(
         "source-custody", "source_custody", StatePlacement.VAULT_CANONICAL,
@@ -1753,7 +1761,7 @@ def _reserved_after_bounded_dot_collapse(value: object) -> PathClassification | 
     raw = os.fspath(value)
     if not isinstance(raw, str) or not raw or "\x00" in raw:
         return None
-    text = unicodedata.normalize("NFKC", raw).replace("\\", "/")
+    text = unicode_forms.normalize("NFKC", raw).replace("\\", "/")
     if text.startswith("/") or _DRIVE_RE.match(text) or ":" in text:
         return None
     parts = text.split("/")
@@ -1842,7 +1850,7 @@ def _leaf_spelling(value: object, *, physical: bool = False) -> tuple[str, str]:
             # Only the name found on disk (`physical=True`) opens such a file. A path the caller spelled never
             # opens or creates one, so no writer makes a name that today's naming rule refuses.
             raise ReservedPathLeafError("UNSAFE_PATH")
-        spelling = unicodedata.normalize("NFKC", spelling)
+        spelling = unicode_forms.normalize("NFKC", spelling)
     relative = spelling.replace("\\", "/")
     parent, separator, leaf = relative.rpartition("/")
     if not separator:
@@ -1878,7 +1886,7 @@ def _require_literal_source_entries(
     """A colon may name a source only when an exact entry names its held identity."""
     ancestors = () if parent_path == "." else tuple(parent_path.split("/"))
     for index, component in enumerate((*ancestors, leaf)):
-        if ":" not in unicodedata.normalize("NFKC", component):
+        if ":" not in unicode_forms.normalize("NFKC", component):
             continue
         container_path = "/".join(ancestors[:index]) or "."
         with filesystem.parent(container_path).require() as container:
@@ -2148,7 +2156,7 @@ def physical_spelling_refusal(vault_root: Path, value: object) -> tuple[str, str
     physical, refusal = physical_spelling(vault_root, value)
     if refusal is not None or physical is None:
         return refusal
-    if physical == unicodedata.normalize("NFKC", physical):
+    if physical == unicode_forms.normalize("NFKC", physical):
         return None
     return (
         "NON_CANONICAL_NAME",
@@ -4059,7 +4067,7 @@ def _classify_logical(value: object, *, allow_colon: bool = False) -> PathClassi
     raw = os.fspath(value)
     if not isinstance(raw, str) or not raw or "\x00" in raw:
         return _invalid("path spelling is invalid")
-    normal = unicodedata.normalize("NFKC", raw)
+    normal = unicode_forms.normalize("NFKC", raw)
     classified = _classify_spelling(normal, allow_colon=allow_colon)
     if classified.disposition is PathDisposition.RESERVED or raw == normal:
         return classified
@@ -4114,7 +4122,7 @@ def omission_code(value: str) -> str | None:
         return None
     if classification.invalid_code is not None:
         return classification.invalid_code
-    return None if _protected_alias(unicodedata.normalize("NFKC", value), streams=True) else REFUSED_NAME
+    return None if _protected_alias(unicode_forms.normalize("NFKC", value), streams=True) else REFUSED_NAME
 
 
 def _classify_spelling(text: str, *, allow_colon: bool) -> PathClassification:
@@ -4156,17 +4164,17 @@ def kept_as_written(value: str) -> bool:
     """
     # Per component: a fold that adds a separator (`＼`) keeps its NFKC key, so it is not kept as written.
     return any(
-        name_key(component) != unicodedata.normalize("NFKC", component)
+        name_key(component) != unicode_forms.normalize("NFKC", component)
         for component in value.replace("\\", "/").split("/")
     )
 
 
 def name_key(name: str) -> str:
     """The key under which a door finds one file name in its folder: `open_spelling` of one component."""
-    folded = unicodedata.normalize("NFKC", name)
+    folded = unicode_forms.normalize("NFKC", name)
     # A folder lookup keys every entry, so the grammar runs only where the NFC form could win: never for a
     # decomposed (NFD) name, whose NFC form is its NFKC form, and once per compatibility-character name.
-    if folded == name or unicodedata.normalize("NFC", name) == folded:
+    if folded == name or unicode_forms.normalize("NFC", name) == folded:
         return folded
     return _compatibility_name_key(name)
 
@@ -4177,9 +4185,9 @@ def _compatibility_name_key(name: str) -> str:
 
     The cache holds because the grammar refuses one component by its fixed spelling rules (`_classify_spelling`).
     """
-    folded = unicodedata.normalize("NFKC", name)
+    folded = unicode_forms.normalize("NFKC", name)
     if not changes_path_boundaries(name, folded) and _refused_name(folded):
-        composed = unicodedata.normalize("NFC", name)
+        composed = unicode_forms.normalize("NFC", name)
         if not _refused_name(composed):
             return composed
     return folded
@@ -4554,17 +4562,55 @@ _SCHEDULED_IDENTITY_WARMS: set[str] = set()
 _PROMOTION_IDENTITY_PROOFS: dict[str, object] = {}
 #: A standby's inventory that serves after promotion until the promoted worker's own proof replaces it.
 _CARRIED_IDENTITY_CATALOGUES: dict[str, IdentityCatalogue] = {}
-_SKIP_IDENTITY_CATALOGUE_WAIT: ContextVar[bool] = ContextVar("skip_identity_catalogue_wait", default=False)
+_WHOLE_BUDGET_IDENTITY_WAIT: ContextVar[bool] = ContextVar("whole_budget_identity_wait", default=False)
+
+
+@dataclass(slots=True)
+class IdentityWaitSkipped:
+    """What a read without a wait met. One inside another shares it, so the outer read hears of each refusal."""
+
+    refused: bool = False
+
+
+_SKIP_IDENTITY_CATALOGUE_WAIT: ContextVar[IdentityWaitSkipped | None] = ContextVar(
+    "skip_identity_catalogue_wait", default=None)
+
+
+def identity_wait_refused() -> bool:
+    """Whether the running read had to leave out a file that the private path check has not cleared yet."""
+    skipped = _SKIP_IDENTITY_CATALOGUE_WAIT.get()
+    return skipped is not None and skipped.refused
 
 
 @contextmanager
-def without_identity_catalogue_wait() -> Iterator[None]:
+def without_identity_catalogue_wait() -> Iterator[IdentityWaitSkipped]:
     """Keep the typed warming outcome when a read can serve other evidence."""
-    token = _SKIP_IDENTITY_CATALOGUE_WAIT.set(True)
+    skipped = _SKIP_IDENTITY_CATALOGUE_WAIT.get() or IdentityWaitSkipped()
+    token = _SKIP_IDENTITY_CATALOGUE_WAIT.set(skipped)
+    try:
+        yield skipped
+    finally:
+        _SKIP_IDENTITY_CATALOGUE_WAIT.reset(token)
+
+
+@contextmanager
+def with_identity_catalogue_wait() -> Iterator[None]:
+    """Wait for the check again, inside a read that skipped the wait and lost more than single files by it."""
+    token = _SKIP_IDENTITY_CATALOGUE_WAIT.set(None)
     try:
         yield
     finally:
         _SKIP_IDENTITY_CATALOGUE_WAIT.reset(token)
+
+
+@contextmanager
+def whole_budget_identity_wait() -> Iterator[None]:
+    """Let a read on its own worker, which no write or reply follows, wait for a build with all of its budget."""
+    token = _WHOLE_BUDGET_IDENTITY_WAIT.set(True)
+    try:
+        yield
+    finally:
+        _WHOLE_BUDGET_IDENTITY_WAIT.reset(token)
 
 
 class _IdentityBuildDeferred(foreground_priority.BulkCancelled):
@@ -4614,6 +4660,8 @@ def _flight_wait_seconds() -> float:
     budget = request_budget.current()
     if budget is None:
         return _FLIGHT_WAIT_SECONDS
+    if _WHOLE_BUDGET_IDENTITY_WAIT.get():
+        return min(_FLIGHT_WAIT_SECONDS, max(0.0, budget.remaining()))
     return min(
         _FLIGHT_WAIT_SECONDS,
         max(
@@ -5192,11 +5240,14 @@ def _baseline_identity_catalogue(vault_root: Path, *, background: bool = False) 
         schedule_identity_catalogue_warm(vault_root)
         # A caller holding either boundary would delay the background build by waiting. One with no
         # request budget, such as a REST route or a reconcile, waits up to the follower ceiling.
-        if (not _SKIP_IDENTITY_CATALOGUE_WAIT.get() and not foreground_priority._holds_a_boundary()
+        skipped = _SKIP_IDENTITY_CATALOGUE_WAIT.get()
+        if (skipped is None and not foreground_priority._holds_a_boundary()
                 and not _identity_coordination_active(vault_root)):
             if await_identity_catalogue_warm(vault_root, _flight_wait_seconds()):
                 cached = _warm_baseline_identity_catalogue(vault_root)
         if cached is None:
+            if skipped is not None:
+                skipped.refused = True
             raise OpError(
                 "MUTATION_WARMING", IDENTITY_WARMING_MESSAGE,
                 "Retry the same request after the private path check finishes.",
@@ -5619,7 +5670,7 @@ def _needs_fresh_physical_catalogue(values: tuple[object, ...]) -> bool:
         return False
     return any(
         isinstance(value, (str, os.PathLike))
-        and "~" in unicodedata.normalize("NFKC", os.fspath(value))
+        and "~" in unicode_forms.normalize("NFKC", os.fspath(value))
         for value in values
     )
 

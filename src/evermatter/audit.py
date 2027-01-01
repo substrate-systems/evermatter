@@ -126,7 +126,6 @@ import re
 import stat
 import sys
 import threading
-import unicodedata
 import weakref
 from collections import deque
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
@@ -164,6 +163,7 @@ from . import (
     source_coverage,
     source_taxonomy,
     temporal,
+    unicode_forms,
 )
 from . import entity_evidence as entity_evidence_module
 from . import entity_recurrence as entity_recurrence_module
@@ -211,6 +211,8 @@ CUSTODY_SOURCE = "custody_source"
 SOURCE_CORRECTION_UNANSWERED = "source_correction_unanswered"
 #: An outside edit whose folder or term a governed write would have spelled another way.
 OUTSIDE_NAME_ADVICE = "outside_name_advice"
+#: An unknown voice that recurs across recordings (`voice_print_review`); only the owner's prints raise it.
+RECURRING_UNKNOWN_VOICE = "recurring_unknown_voice"
 
 # These category names select implemented audit checks, not vault vocabulary.
 ALL_CATEGORIES: tuple[str, ...] = (
@@ -266,6 +268,7 @@ ALL_CATEGORIES: tuple[str, ...] = (
     # A folder split blocks a whole-vault export, and nothing else tells the owner it is there.
     "path_variants",
     OUTSIDE_NAME_ADVICE,
+    RECURRING_UNKNOWN_VOICE,
     # Two pages that claim to be the owner's own leave every agent without one to read.
     "owner_identity",
     # A skill that is broken or hidden still lists in the catalogue, so only the owner's audit says it is not served as written.
@@ -438,6 +441,13 @@ class AuditReport:
     #: collection id and claims signal, for the recompute to persist. Never
     #: serialized.
     backfill_cursors: dict | None = None
+    #: Internal: the checks that the budget stopped, and those that it left no time to start.
+    interrupted: frozenset[str] = frozenset()
+    skipped: frozenset[str] = frozenset()
+
+    @property
+    def unfinished(self) -> frozenset[str]:
+        return self.interrupted | self.skipped
 
     def as_dict(self) -> dict:
         value = {
@@ -654,15 +664,18 @@ def audit(
     status_basis: lifecycle_statuses.Basis | None = None,
     source_context: bool = True,
     budget: request_budget.RequestBudget | None = None,
-    collect_counts: bool = False,
+    collect_counts: bool | None = None,
     enrich_sensing: bool = True,
+    share_time: bool = True,
 ) -> AuditReport:
     """Scan the KB and return a structured findings report.
 
     `categories` filters which checks to run (default: all). Read-only.
     `today` is dependency-injectable for tests (used by unprocessed-source aging).
     `source_context=False` builds no reader context on an unprocessed-source finding.
-    `collect_counts` exposes check coverage even when running without a request budget.
+    `collect_counts` exposes the coverage of every check. The default does so under a budget; True does it
+    without one too, and False only names the checks that a budget cut.
+    `share_time=False` lets one check use all the time of the budget, also while others wait.
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     selected = set(categories) if categories else set(ALL_CATEGORIES)
@@ -683,8 +696,9 @@ def audit(
     release = _AUDIT_RELEASE_DEFAULT
     # An explicit entity-recurrence sweep reads only the pages that changed since the last one.
     from_store = selected == {"entity_recurrence"}
-    find_unreadable = collect_counts
-    collect_counts = collect_counts or budget is not None
+    find_unreadable = bool(collect_counts)
+    if collect_counts is None:
+        collect_counts = budget is not None
     corpus_complete = True
     unreadable: list[str] = []
     pages = []
@@ -748,7 +762,7 @@ def audit(
         if "coverage" in metadata:
             previous_metadata["coverage"] = dict(metadata["coverage"])
         # A check may use half of the time left while others wait, so a slow one ends as unfinished and they still run.
-        allowance = request_budget.current() if budget is not None and pending else None
+        allowance = request_budget.current() if budget is not None and share_time and pending else None
         reserve = allowance.remaining() / 2 if allowance else 0.0
         try:
             with (
@@ -1030,6 +1044,13 @@ def audit(
     with stage(OUTSIDE_NAME_ADVICE) as run:
         if run:
             findings.extend(_check_outside_name_advice(vault_root))
+    with stage(RECURRING_UNKNOWN_VOICE) as run:
+        if run:
+            try:
+                findings.extend(recurring_voice_findings(vault_root))
+            except Exception:  # noqa: BLE001 — an unreadable print store or undecidable release rules stop no other finding
+                log.warning("recurring voices could not be read; they are unknown", exc_info=True)
+                metadata.setdefault("coverage", {})[RECURRING_UNKNOWN_VOICE] = "unknown"
     with stage('owner_identity') as run:
         if run:
             owner_findings, owner_coverage = _check_owner_identity(vault_root)
@@ -1168,6 +1189,8 @@ def audit(
         metadata=metadata or None,
         role_state=role_state,
         backfill_cursors=backfill_cursors,
+        interrupted=frozenset(name for name, status in check_statuses.items() if status == "interrupted"),
+        skipped=frozenset(name for name, status in check_statuses.items() if status == "skipped"),
     )
 
 
@@ -1651,6 +1674,40 @@ def _check_outside_name_advice(vault_root: Path) -> list[AuditFinding]:
                 )
             )
     return sorted(findings, key=lambda finding: (finding.path, finding.detail))
+
+
+@call_spans.timed("audit.recurring_unknown_voice")
+def recurring_voice_findings(vault_root: Path) -> list[AuditFinding]:
+    """One item per unknown voice heard in at least `recurring_after` recordings that the caller can see.
+
+    The caller's walk filter decides which recordings count, so a recording it cannot see is absent and the item
+    is not raised for a caller who sees too few. `signal_version` is the count of recordings, so an item the owner
+    put off returns when the voice is heard in one more.
+    """
+    from . import voice_print_review
+    from .governance import egress
+
+    findings = []
+    for voice in voice_print_review.recurring(vault_root, keep=egress.release_walk_filter(vault_root)):
+        first, *others = voice.recordings
+        findings.append(AuditFinding(
+            category=RECURRING_UNKNOWN_VOICE,
+            severity="info",
+            path=first.path,
+            detail=f"An unknown voice speaks in {len(voice.recordings)} recordings; no voice profile names it.",
+            proposed_fix=(
+                f"Show the owner the quoted lines. To name the voice, the owner uses {voice_print_review.KEEP_ACTION}. "
+                "Otherwise relay the owner's answer with voice_prints.answer: not_now, ignore or forget."
+            ),
+            paths=[recording.path for recording in others],
+            meta={
+                "review_partition": f"voice:{voice.voice_id}",
+                "signal_version": len(voice.recordings),
+                "voice": voice.voice_id,
+                "recordings": [{"path": recording.path, "lines": list(recording.lines)} for recording in voice.recordings],
+            },
+        ))
+    return findings
 
 
 @call_spans.timed("audit.owner_identity")
@@ -6923,14 +6980,14 @@ def _record_observation_support(
         ):
             return {"support": "link"}
     matched = {
-        unicodedata.normalize("NFKC", str(term)).strip().casefold()
+        unicode_forms.normalize("NFKC", str(term)).strip().casefold()
         for term in matched_terms
     }
     key_terms = sorted(
         {
             term
             for name in manifest.schema.natural_key
-            if (term := unicodedata.normalize("NFKC", str(values.get(name) or ""))
+            if (term := unicode_forms.normalize("NFKC", str(values.get(name) or ""))
                 .strip()
                 .casefold())
             and term in matched

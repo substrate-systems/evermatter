@@ -33,6 +33,7 @@ from .. import (
     record_formats,
     records,
     request_budget,
+    save_settle,
     sensitivity_classes,
     state_paths,
     sync_providers,
@@ -558,7 +559,7 @@ class CollectionWriter:
             raise types.CollectionTypeError(
                 "COLLECTION_TYPE_VERSION_MISMATCH", "collection type differs from release"
             )
-        cache._remember(cache.contracts, key, (manifest, declared), 64)
+        cache.remember(cache.contracts, key, (manifest, declared), 64)
         return replace(manifest, audit_head=row["audit_head"], item_key_scheme=row["item_key_scheme"]), declared
 
     def _item(self, cid: str, key: str) -> dict[str, Any] | None:
@@ -1290,7 +1291,8 @@ class CollectionWriter:
     ):
         """One chained txn; a ``control`` txn keeps the collection's generation and manifest.
 
-        A ``requested`` view move is filename maintenance its caller asked for, so the caller is its actor.
+        A ``requested`` view move is filename maintenance its caller asked for, so the caller is its actor. A
+        ``requested`` transaction in a `writer_lease.mutation_step` is the command's own save.
         """
         self._publication.business_started = True
         if manifest.semantic_profile == "planning":
@@ -1306,6 +1308,8 @@ class CollectionWriter:
         committed_at = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         view_edit = (self._view_edit is not None or operation == "view_frame_edit"
                      or (operation == "view_move" and not requested)) and not control
+        if not view_edit and not control:
+            save_settle.turn(self.connection, requested=requested)
         recorded = edit_back.OPERATION if self._view_edit is not None and not control else operation
         event = {
             "transition_id": transition,
@@ -2292,6 +2296,47 @@ class CollectionWriter:
                 self.handle.release_cache.wrote_views(cid)
             self._execute("UPDATE projection_state SET state='pending' WHERE kind='history' AND state!='pending'")
             return inputs
+
+    def stale_history_pages(self, after, *, limit, pause=None):
+        """One window of written history pages after ``after`` that no longer hold their current render.
+
+        Returns those pages, each with the digest it was published under, and the place to go on from, None
+        after the last page. It writes nothing. ``pause`` ends a walk over a long history at a kept place, and
+        the next call goes on there. The pages of a collection that cannot be read or may not publish count as
+        stale: they wait as pending, and one such collection never holds the others."""
+        from . import history
+
+        with self.read_snapshot():
+            rows = self.connection.execute(
+                "SELECT collection_id,path,published_sha256,state FROM projection_state "
+                "WHERE kind='history' AND state!='pending' AND (collection_id,path)>(?,?) "
+                "ORDER BY collection_id,path LIMIT ?", (*after, limit)).fetchall()
+            if not rows:
+                return {}, None
+            cid = rows[0][0]
+            pages = {path: digest if state == "current" else None for owner, path, digest, state in rows if owner == cid}
+            try:
+                context = history.PageContext(self.connection, self.root, self._projection_manifest(cid),
+                                              cache=self.handle.release_cache, pause=pause)
+                current = dict(context.digests([path for path, digest in pages.items() if digest is not None]))
+                stale = {path for path, digest in pages.items() if digest is None or digest != current[path]
+                         or not context.exists(path)}
+            except history.Paused:
+                return {}, after
+            except Exception:  # noqa: BLE001 - the publication meets the same fault and reports it for that collection
+                stale = set(pages)
+            return {path: digest for owner, path, digest, _state in rows if owner == cid and path in stale}, (cid, [*pages][-1])
+
+    def queue_history_pages(self, pages):
+        """Queue these history pages, unless they were published again since they were read."""
+        with self._mutation(reconcile=True):
+            for cid, in self.connection.execute(
+                    "SELECT DISTINCT collection_id FROM projection_state WHERE path IN (SELECT value FROM json_each(?))",
+                    (json.dumps(sorted(pages)),)).fetchall():
+                self.handle.release_cache.wrote_views(cid)
+            for path, digest in pages.items():
+                self._execute("UPDATE projection_state SET state='pending' WHERE path=? AND kind='history' "
+                              "AND state!='pending' AND published_sha256 IS ?", (path, digest))
 
     def apply_view_edit(self, observation, found):
         """Apply one settled, valid view edit as ONE governed update through the ordinary leaf.
@@ -3738,6 +3783,7 @@ class CollectionWriter:
                     identity,
                     digest,
                     effects={"key": key, "payload_hash": payload, "sources": verified},
+                    requested=first,
                     _source_inputs=[version_sources.effect_input(key, payload, body, revived,
                         explicit=resolved_sources, prepared=origin_inputs)],
                     _timeline=[write.member(key)] if write.records_facts else None,

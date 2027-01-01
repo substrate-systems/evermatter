@@ -9,7 +9,6 @@ import os
 import secrets
 import sqlite3
 import threading
-import unicodedata
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack, contextmanager, nullcontext, suppress
@@ -23,6 +22,7 @@ from .. import (
     record_formats,
     request_budget,
     reserved_paths,
+    unicode_forms,
     vault,
 )
 from . import (
@@ -55,7 +55,7 @@ def _folder_fault(folder: str, windows: bool) -> graph_sync.PathFault | None:
     if folder == ".":
         return None  # the vault's own folder has no name to refuse
     if windows:
-        portable = graph_sync.relative_path_fault(unicodedata.normalize("NFC", folder))
+        portable = graph_sync.relative_path_fault(unicode_forms.normalize("NFC", folder))
         if portable is not None:
             return portable
     if not _stage_refused(folder):
@@ -401,7 +401,7 @@ class PublicationBatch:
         canonical = None
         backfilled = False
         contexts = []
-        for version, digest in pairs:
+        for version, digest in previous["source_pairs"]:
             matches = {}
             invalid = False
             for context in known:
@@ -800,30 +800,24 @@ class PublicationBatch:
                         aside_path = str(Path(publication.path).parent / aside)
                         # The aside can exist from here, also when the call fails, until `_record` registers it below.
                         self.unrecorded.add(aside_path)
-                        made = fs.rename(file, parent, aside) if os.name == "nt" else fs.link(file, parent, aside)
+                        # A rename and no link: a guarded read refuses a file that has a second name, also for a moment.
+                        made = fs.rename(file, parent, aside)
                         if not made.ok:
                             with suppress(Exception):  # a name that cannot be observed may be the aside
                                 if not reserved_paths._name_holds(fs, parent, aside, file.identity):
                                     self.unrecorded.discard(aside_path)
                         made.require()
-                        if os.name != "nt":
-                            fs.unlink(file).require()
                     with fs.file(parent, aside).require() as file:
                         self._record(aside_path, file.identity)
                 elif result.error.code != "MISSING":
                     raise result.error
                 if retired:
                     break
-                install = (
-                    fs.rename(stage, parent, target)
-                    if os.name == "nt"
-                    else fs.link(stage, parent, target)
-                )
+                install = fs.rename(stage, parent, target)
                 if install.ok:
-                    if os.name != "nt":
-                        fs.unlink(stage).require()
                     self._record(str(Path(publication.path).parent / stage_leaf), None)
-                    fs.flush_directory(parent).require()
+                    if os.name == "nt":  # the POSIX rename has flushed the folder
+                        fs.flush_directory(parent).require()
                     break
                 if install.error.code != "DESTINATION_EXISTS" or slot == 1:
                     raise install.error

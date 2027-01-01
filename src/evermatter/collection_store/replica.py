@@ -59,6 +59,8 @@ KEPT_WORKSPACE_AGE_SECONDS = 60 * 60
 #: Each kept workspace can hold a copy of the store. Publication allocates no new one while this many
 #: stay, so repeated interruptions cannot fill the disk; it resumes once the owner deletes them.
 KEPT_WORKSPACE_CAP = 2
+#: The bytes of a stage's first page: a copy has SQLite's default page size.
+_FIRST_PAGE = 4096
 #: The error code of a publication that kept workspaces hold.
 HELD_CODE = "COLLECTION_STORE_PUBLICATION_HELD"
 
@@ -160,17 +162,29 @@ def recorded_hold(vault_root):
     return None if row is None else _recorded_hold(row[0])
 
 
-def _empty_stage(workspace_leaf, name, *, regular, size, links):
-    """Whether ``name``, the only entry of the workspace ``workspace_leaf``, is a stage that holds no bytes.
+def _empty_stage(workspace_leaf, name, *, regular, links, start):
+    """Whether ``name``, the only entry of the workspace ``workspace_leaf``, is a stage that holds no store.
 
-    SQLite's rollback of a stage whose copy failed before its commit truncates the stage to zero
-    bytes, so its content can never prove it. Removing it loses nothing, as removing an empty
-    folder does. Only the stage that the workspace's own token names qualifies: a regular file
-    with one link and, being the only entry, no SQLite companion.
+    A copy is one transaction, and SQLite writes a new file's first page at its commit, never before. So a
+    copy that a killed process left in the middle starts with a blank page: no SQLite opens it, and its
+    content can never prove it. A rollback truncates the stage to zero bytes. Removing either loses
+    nothing, as removing an empty folder does. Only the stage that the workspace's own token names
+    qualifies: a regular file with one link and, being the only entry, no SQLite companion.
+    ``start()`` reads the file's first page (``_FIRST_PAGE`` bytes, or all of a shorter file).
     """
     token = workspace_leaf.removeprefix(WORKSPACE_PREFIX)
     return (_TOKEN.fullmatch(token) is not None and name == f"{snapshot._PREFIX}{token}.sqlite"
-            and regular and size == 0 and links == 1)
+            and regular and links == 1 and not any(start()))
+
+
+def _first_page(descriptor):
+    os.lseek(descriptor, 0, os.SEEK_SET)
+    return os.read(descriptor, _FIRST_PAGE)
+
+
+def _first_page_at(path):
+    with open(path, "rb", opener=lambda name, flags: os.open(name, flags | getattr(os, "O_NOFOLLOW", 0))) as file:
+        return file.read(_FIRST_PAGE)
 
 
 def keeps_entry(parent, leaf):
@@ -192,12 +206,12 @@ def keeps_entry(parent, leaf):
             # A directory entry's own stat withholds the link count (zero) on Windows; `lstat` reads it, as the
             # vault census does (`semantic_contract._file_entry`).
             info = os.lstat(entries[0].path)
+        return not _empty_stage(leaf, entries[0].name, regular=stat.S_ISREG(info.st_mode),
+                                links=info.st_nlink, start=lambda: _first_page_at(entries[0].path))
     except FileNotFoundError:
         return False
     except OSError:
         return True
-    return not _empty_stage(leaf, entries[0].name, regular=stat.S_ISREG(info.st_mode),
-                            size=info.st_size, links=info.st_nlink)
 
 
 def standing_hold(vault_root, conn):
@@ -447,6 +461,8 @@ class _Publisher:
         self.authority_check = authority_check
         self.deadline = deadline
         self.cancelled = cancelled
+        #: Ends a copy, and never a swap: between its two renames the vault has no replica at its name.
+        self.copy_ended = None
         self.metadata = _metadata(writer)
         self.identity = _head(self.metadata)
         self.epoch = self.metadata.get(schema.META_LEASE_EPOCH)
@@ -759,7 +775,7 @@ class _Publisher:
                 self.check(allow_diverged=True, effect=False)
                 self.filesystem.flush_directory(directory).require()
 
-    def file(self, leaf, *, required=False, parent=None, access="mutate"):
+    def file(self, leaf, *, required=False, parent=None, access="mutate", preserve_ambiguous=False):
         result = self.filesystem.file(parent or self.parent, leaf, access=access)
         if result.error is not None:
             if result.error.code == "MISSING":
@@ -772,6 +788,8 @@ class _Publisher:
         file = result.require()
         if file.identity.link_count != 1:
             file.close()
+            if preserve_ambiguous:
+                raise _Retry(_AMBIGUOUS_REPLICA)
             self.diverge(_AMBIGUOUS_REPLICA)
         self.locations[id(file)] = (parent or self.parent, leaf)
         return file
@@ -800,6 +818,9 @@ class _Publisher:
                 raise _Retry("publication file changed while hashing")
             witness.digest = found
         return found
+
+    def matches_digest(self, file, expected):
+        return expected is not None and self.digest(file) == expected
 
     def _progress(self):
         if self.cancelled is not None and self.cancelled():
@@ -988,15 +1009,16 @@ class _Publisher:
             leaf, other = next(names, None), next(names, None)
         if leaf is None or other is not None:
             return None
-        found = self.filesystem.file(workspace, leaf, access="identity")
+        found = self.filesystem.file(workspace, leaf)
         if found.error is not None:
             return None
         # Closed before any unlink: Windows finishes a deletion only when the last handle closes.
         with found.require() as file:
+            # The version comes first, so a write after it makes the unlink's proof fail.
             identity, version = file.identity, file.version()
-        if not _empty_stage(workspace_leaf, leaf, regular=identity.kind == "file", size=version.size,
-                            links=identity.link_count):
-            return None
+            if not _empty_stage(workspace_leaf, leaf, regular=identity.kind == "file", links=identity.link_count,
+                                start=lambda: _first_page(file.descriptor)):
+                return None
         return leaf, identity, version
 
     def retire_proven_stage(self, workspace, intent):
@@ -1123,14 +1145,14 @@ class _Publisher:
                 if stage is not None:
                     readers.enter_context(stage)
             target_digest = self.digest(target) if target is not None else None
-            if aside is not None and (predecessor is None or self.digest(aside) != predecessor):
+            if aside is not None and not self.matches_digest(aside, predecessor):
                 self.diverge(
                     "unexpected predecessor aside",
                     foreign=aside,
                     leaf=aside_leaf,
                     parent=self.workspace,
                 )
-            if stage is not None and self.digest(stage) != pending["sha256"]:
+            if stage is not None and not self.matches_digest(stage, pending["sha256"]):
                 self.diverge(
                     "unexpected publication stage",
                     foreign=stage,
@@ -1297,13 +1319,14 @@ class _Publisher:
             return None
         self.workspace = result.require()
         recorded = intent.get("workspace_identity")
-        if recorded is None or not held_fs._same_file_identity(
-            self.workspace.identity, held_fs.StableIdentity(**recorded)
-        ):
+        if recorded is None or self.workspace.identity.device != self.parent.identity.device:
             return "the abandoned workspace has a different identity; it was kept"
+        changed = not held_fs._same_file_identity(self.workspace.identity, held_fs.StableIdentity(**recorded))
         aside = f".exomem-collection-replica-aside-{intent['token']}"
         names = set(self.filesystem.iter_names(self.workspace))
         stage = f"{snapshot._PREFIX}{intent['token']}.sqlite"
+        if changed and (intent.get("phase") != "ready" or not names):
+            return "the abandoned workspace has a different identity; it was kept"
         if intent.get("phase") == "staging" and names:
             if names != {stage} or not self.retire_proven_stage(self.workspace, {**intent, "stage_leaf": stage}):
                 return "the abandoned stage has no verified content; its workspace was kept"
@@ -1314,12 +1337,17 @@ class _Publisher:
         with ExitStack() as owners:
             verified = {}
             for leaf in sorted(names):
-                file = owners.enter_context(self.file(leaf, required=True, parent=self.workspace))
+                file = owners.enter_context(self.file(
+                    leaf, required=True, parent=self.workspace, access="read" if changed else "mutate",
+                    preserve_ambiguous=changed,
+                ))
                 version = file.version()
                 expected = predecessor if leaf == aside else intent.get("sha256")
-                if expected is None or self.digest(file) != expected:
+                if not self.matches_digest(file, expected):
                     return "the abandoned workspace holds unverified replica bytes; it was kept"
                 verified[leaf] = (file, version)
+            if changed:
+                return "the abandoned workspace has a different identity and was kept. Its files match the recorded digests."
             for leaf, (file, version) in verified.items():
                 self.unlink_workspace_file(leaf, file, version)
                 file.close()
@@ -1571,7 +1599,7 @@ class _Publisher:
     def keeps_entries(self, leaf):
         """Whether the prefixed directory ``leaf`` keeps a name that the next attempt cannot retire.
 
-        An unreadable one counts as keeping. A lone stage that holds no bytes (``_empty_stage``)
+        An unreadable one counts as keeping. A lone stage that holds no store (``_empty_stage``)
         does not: the next attempt retires it, as it does an empty folder.
         """
         result = self.filesystem.parent((self.relative / leaf).as_posix(), access="read")
@@ -1591,7 +1619,7 @@ class _Publisher:
 
         An empty directory holds no bytes, so nothing keeps it for the owner; a copy that died before
         it staged anything would otherwise count toward the cap. Nor does a lone empty stage whose
-        removal the filesystem refused: it holds no bytes either, and ``standing_hold`` and doctor
+        removal the filesystem refused: it holds no store either, and ``standing_hold`` and doctor
         apply the same test (``keeps_entries``).
         """
         return [leaf for leaf in self.workspace_directories()
@@ -1671,6 +1699,8 @@ class _Publisher:
                 )
             self.record(artifact.path.name, staged.identity, parent=self.workspace)
         self.flush()
+        if self.copy_ended is not None and self.copy_ended():
+            raise _Stopped("the copy was ended before its swap")
         pending.update(phase="ready", sha256=artifact.file_sha256, **copied)
         ready = _json(pending)
         try:
@@ -1778,7 +1808,8 @@ def _publisher(root, writer, authority_check, deadline, cancelled):
 
 
 def publish_replica_concurrently(
-    vault_root, *, step, deadline, cancelled=None, lease=None, patience=5.0, stage_new=True, swap_retry=None,
+    vault_root, *, step, deadline, cancelled=None, copy_ended=None, lease=None, patience=5.0, stage_new=True,
+    swap_retry=None,
 ) -> PublicationResult:
     """Coalesced publication (A9) with witnessed, optimistic boundary steps.
 
@@ -1789,6 +1820,9 @@ def publish_replica_concurrently(
     byte verification and file fsync run outside canonical and identity exclusion.
     Each resumed step compares metadata, name topology and exact held versions
     before effects. A changed observation leaves the v2 intent for recovery.
+
+    ``cancelled`` stops the publication between any two steps. ``copy_ended`` ends only the copy: once the intent is
+    ready, this signal no longer stops the swap. An attempt that ends inside it is for the caller to take up again.
 
     With stage_new disabled, settle the recorded replica and verify filenames without building another copy.
     ``lease`` asks the coordinator and raises once the lease is lost; an unclaimed stage is retired only after it passes.
@@ -1811,6 +1845,9 @@ def publish_replica_concurrently(
         def stop():
             return serial.waiters > 0 or (cancelled is not None and cancelled())
 
+        def end_copy():
+            return stop() or (copy_ended is not None and copy_ended())
+
         unwatched.enter_context(_unwatched(serial, deadline, stop))
 
         with reserved_paths._subsystem_authority_scope(_OWNER):
@@ -1819,6 +1856,7 @@ def publish_replica_concurrently(
                 publisher = _publisher(root, writer, authority_check, deadline, stop)
                 del writer, authority_check
                 publisher.steps, publisher.step, publisher.patience = steps, step, patience
+                publisher.copy_ended = copy_ended
                 pending = _outcome(None, lambda: publisher.prepare(stage_new=stage_new),
                                    metadata=lambda: publisher.metadata)
                 publisher.writer = publisher.authority_check = None
@@ -1830,7 +1868,7 @@ def publish_replica_concurrently(
                     root,
                     directory=replica_path(root).parent / pending["workspace_leaf"],
                     deadline=deadline,
-                    cancelled=stop,
+                    cancelled=end_copy,
                     scratch_token=pending["token"],
                     cleanup=False,
                     workspace_identity=held_fs.StableIdentity(**pending["workspace_identity"]),
@@ -1988,7 +2026,9 @@ def _outcome(writer, attempt, *, metadata=None):
                 "diverged", reason=f"foreign preservation pending: {error.code}"
             )
         return PublicationResult("retry_pending", reason=error.code, stopped=_stopped(error))
-    except (_Retry, TimeoutError, held_fs.HeldFsError, OSError, sqlite3.OperationalError) as error:
+    except (_Retry, TimeoutError, held_fs.HeldFsError, OSError, sqlite3.OperationalError, OpError) as error:
+        if isinstance(error, OpError) and error.code != connection.STORE_BUSY:
+            raise
         if schema.META_REPLICA_DIVERGENCE in (metadata() if metadata else _metadata(writer)):
             return PublicationResult("diverged", reason=f"foreign preservation pending: {error}")
         return PublicationResult("retry_pending", reason=_reason(error), stopped=_stopped(error))

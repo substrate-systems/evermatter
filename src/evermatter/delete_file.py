@@ -25,7 +25,6 @@ import hashlib
 import json
 import logging
 import time
-import unicodedata
 from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass, field
@@ -44,6 +43,7 @@ from . import (
     semantic_contract,
     source_custody,
     trash_metadata,
+    unicode_forms,
 )
 from .fold_leaf import Placement
 from .governance import catalog_publication, graph_producer, lifecycle
@@ -118,7 +118,7 @@ class DeleteFileValidation:
 
 def planned_trash_path(vault_root: Path, rel_path: str, now: dt.datetime) -> str:
     """Choose the exact Trash path before a preview, held rename, or receipt uses it."""
-    sanitized = unicodedata.normalize("NFKC", managed_relative(rel_path).replace("/", "__"))
+    sanitized = unicode_forms.normalize("NFKC", managed_relative(rel_path).replace("/", "__"))
     name = trash_metadata.preserve_floor(rel_path, f"{now.strftime('%H%M%S')}-{sanitized}")
     trash_dir = kb_root(vault_root) / TRASH_SUBPATH / now.strftime("%Y-%m-%d")
     return (trash_dir / name).relative_to(vault_root).as_posix()

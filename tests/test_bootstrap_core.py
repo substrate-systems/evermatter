@@ -56,8 +56,9 @@ WORST_STORE_BLOCK = {
     "vault_id": "0" * 36,
     "label": "\U0001F5C2" * serving_vault.LABEL_MAX_CHARACTERS,
     "read_only": True,
-    "pending": 10**10 - 1,
-    "held": {"kept_saves": 10**10 - 1, "import_stages": 10**10 - 1, "projection_intents": 10**10 - 1},
+    "pending": 10**4 - 1,
+    "held": {"kept_saves": 10**4 - 1, "import_stages": 10**4 - 1, "projection_intents": 10**4 - 1,
+             "running_imports": 10**4 - 1},
 }
 
 #: Per-section ceilings: the measured size on the largest surface plus about 10%, on a
@@ -89,8 +90,9 @@ SECTION_BYTE_CEILINGS = {
     # Raised from 12,600 to 12,800 for the read door's Source lookup by web address and its catalog
     # route under `capture` (add-link-capture).
     # Raised from 12,800 to 13,000 for the catalog line of `search_public_transcripts` (12,945 bytes), which says when
-    # an agent asks the public search beside memory (research-a-question-across-videos).
-    "routing": 13_000,
+    # an agent asks the public search beside memory (research-a-question-across-videos), and to 13,100 for the line of
+    # `manage_voice_prints` (name-voices-and-terms-in-recordings).
+    "routing": 13_100,
     "adoption": 7_200,
     "envelope": 2_200,
     "epistemics": 5_800,
@@ -485,7 +487,7 @@ def test_vocabulary_bootstrap_teaches_life_dates_once(monkeypatch):
 
 def test_the_worst_store_block_is_the_widest_that_keeps_its_label():
     assert serving_vault.block_bytes(WORST_STORE_BLOCK) <= serving_vault.BLOCK_MAX_BYTES
-    wider = {**WORST_STORE_BLOCK, "pending": 10**11 - 1, "held": dict.fromkeys(WORST_STORE_BLOCK["held"], 10**11 - 1)}
+    wider = {**WORST_STORE_BLOCK, "pending": 10**5 - 1, "held": dict.fromkeys(WORST_STORE_BLOCK["held"], 10**5 - 1)}
     assert serving_vault.block_bytes(wider) > serving_vault.BLOCK_MAX_BYTES
 
 

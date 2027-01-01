@@ -221,7 +221,7 @@ impl Claims {
             let text = manifest(recall, &known.0)?.ok_or(Reason::StoreError)?;
             let title = header_text(&text, "title", recall.control)
                 .ok_or_else(|| recall.control.refusal(Reason::CollectionShape))?;
-            let claims = claims(&text, recall.control)?;
+            let claims = claims(&text, recall.control, || published(recall, &known.0))?;
             targets.extend(vocabulary.target(&known.0, &title, claims.iter().map(String::as_str)));
         }
         let claims = Arc::new(Claims { known: current, targets });
@@ -230,10 +230,41 @@ impl Claims {
     }
 }
 
+/// `views.manifest_view` writes the same claims in block form. The file reader checks its digest, but a
+/// published digest can still belong to the previous version while the store is replacing the file.
+fn published(recall: &Recall, path: &str) -> Result<String, Reason> {
+    let Recall { reader, pages, .. } = recall;
+    let current: bool = reader
+        .conn
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM collections c JOIN projection_state p \
+             ON p.collection_id = c.collection_id AND p.path = c.manifest_path \
+             WHERE c.manifest_path = ? AND p.kind = 'manifest' AND p.state = 'current' \
+             AND p.published_row_version = c.manifest_version AND p.published_sha256 IS NOT NULL)",
+        )
+        .and_then(|mut statement| statement.query_row([path], |row| row.get(0)))
+        .map_err(reader.fail(Reason::StoreError))?;
+    if !current {
+        return Err(Reason::CollectionShape);
+    }
+    pages.manifest_text(path)
+}
+
 /// The words in the lists of a manifest's `claims`. The rules of `match` hold for a page, not for a turn.
-fn claims(manifest: &str, control: &Control) -> Result<Vec<String>, Reason> {
-    let declared = header_value(manifest, "claims", control);
-    let lists = match declared.ok_or_else(|| control.refusal(Reason::CollectionShape))? {
+fn claims(
+    manifest: &str, control: &Control, view: impl FnOnce() -> Result<String, Reason>,
+) -> Result<Vec<String>, Reason> {
+    let read = |text: &str| header_value(text, "claims", control);
+    let declared = match read(manifest) {
+        Some(value) => value,
+        None => {
+            if let Some(reason) = control.stop_reason() {
+                return Err(reason);
+            }
+            read(&view()?).ok_or_else(|| control.refusal(Reason::CollectionShape))?
+        }
+    };
+    let lists = match declared {
         None | Some(Y::Null) => return Ok(Vec::new()),
         Some(Y::Map(lists)) => lists,
         Some(_) => return Err(Reason::CollectionShape),
@@ -286,6 +317,7 @@ mod tests {
                         type: [note]\ncapture: null\n---\n\n# Tide log\n";
         let live = Control::until(Instant::now() + Duration::from_secs(60));
         let words = ["tide", "moon phase", "harbour"].map(str::to_owned).to_vec();
+        let claims = |text: &str, control: &Control| super::claims(text, control, || panic!("no view needed"));
         assert_eq!(claims(manifest, &live), Ok(words));
         assert_eq!(claims("---\ntitle: Bare\n---\n", &live), Ok(Vec::new()));
         assert_eq!(claims("---\nclaims: tide\n---\n", &live), Err(Reason::CollectionShape));

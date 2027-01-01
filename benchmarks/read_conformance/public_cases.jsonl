@@ -47,6 +47,8 @@
 {"args": {"collection": "Harbor deliveries"}, "fixture": "governed", "id": "records-in-governed-vault", "op": "records", "principal": "owner"}
 {"args": {"turn": "What do we know about the harbor tides?"}, "fixture": "open", "id": "recall-turn", "op": "recall", "principal": "owner"}
 {"args": {"turn": "Naïve café 港口 hours"}, "fixture": "open", "id": "recall-unicode-turn", "op": "recall", "principal": "owner"}
+{"args": {"turn": "雲管理局亭"}, "fixture": "open", "id": "recall-contained", "op": "recall", "principal": "owner"}
+{"args": {"turn": "Zulvenの管理局を"}, "fixture": "open", "id": "recall-embedded", "op": "recall", "principal": "owner"}
 {"args": {"turn": ""}, "fixture": "open", "id": "recall-empty-turn", "op": "recall", "principal": "owner"}
 {"args": {}, "fixture": "open", "id": "recall-no-turn", "op": "recall", "principal": "owner"}
 {"args": {"no_such_argument": 1, "turn": "harbor tides"}, "fixture": "open", "id": "recall-unknown-argument", "op": "recall", "principal": "owner"}

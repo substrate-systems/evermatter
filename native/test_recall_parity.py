@@ -1100,7 +1100,7 @@ GAUGE = {
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)
 def test_the_public_recalls_are_answered(vault_root, engine, tmp_path, monkeypatch, packets):  # noqa: F811
     """The scoreboard's own turns on its own pages, and words of a script that writes no spaces. A name inside a longer
-    word of such a script, or glued to a Latin word, is Python's to find."""
+    word of such a script and a change of script must both be served exactly as Python answers."""
     monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1})
     public = [case.args["turn"] for case in cases.load(BENCHMARK / "public_cases.jsonl")
               if (case.op, case.fixture, set(case.args)) == ("recall", "open", {"turn"})]
@@ -1109,7 +1109,7 @@ def test_the_public_recalls_are_answered(vault_root, engine, tmp_path, monkeypat
     alone = ("\u7ba1\u7406\u5c40 hours", "\u6f6e\u4f4d", "When does \u6f6e\u4f4d change at the harbor?")
     # One has more words than the lookup of row names reads. Both engines answer it and say that they did not read all.
     assert any(len(turn.split()) > row_names.TURN_WORDS for turn in public)
-    same_parts(vault_root, engine, tmp_path, packets, GAUGE, (*public, *alone, *glued), glued,
+    same_parts(vault_root, engine, tmp_path, packets, GAUGE, (*public, *alone, *glued), carried=(),
                steps=fixtures.steps("open", fixtures.NESTED))
 
 

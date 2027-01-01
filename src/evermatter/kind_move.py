@@ -120,7 +120,7 @@ def move_call(old_path: str, new_path: str, fields: Mapping[str, Any], *, shape:
     call = {"operation": "move", "old_path": old_path, "new_path": new_path, "fields": dict(fields)}
     if shape is None:
         return capabilities.active_call_text("manage_memory_file", call)
-    return operation_entries.format_call(*operation_entries.spell_call("manage_memory_file", call, shape))
+    return operation_entries.call_text("manage_memory_file", call, shape)
 
 
 def refuse_kind_change(

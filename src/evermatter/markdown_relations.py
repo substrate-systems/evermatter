@@ -242,11 +242,6 @@ def is_relations_heading(title: str) -> bool:
     return _normalize_heading(title) == _normalize_heading(RELATIONS_HEADING)
 
 
-def heading_title(text: str) -> str:
-    """Title of a heading given with or without its `#` markers."""
-    return next((title for _line, _level, title in iter_headings([text])), text.strip())
-
-
 def heading_key(title: str) -> str:
     """Key under which two spellings of a heading name the same section."""
     return _normalize_heading(title)

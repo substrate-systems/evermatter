@@ -63,6 +63,7 @@ from . import (
     published_admission,
     read_door,
     request_budget,
+    reserved_paths,
     skills_context,
     source_corrections,
     source_taxonomy,
@@ -1375,6 +1376,8 @@ def _select(
     Budget before reading state: only candidate rows pay the current-state resolver's cost. The entries `unread` are
     left out and counted.
     """
+    from .cli_ops import OpError
+
     caller = prepared.caller
     # This request's copy: `owner.states` is shared and is never written.
     states = dict(owner.states)
@@ -1409,6 +1412,12 @@ def _select(
             ):
                 states.clear()
                 available = False
+            except OpError as error:
+                # The check of private paths has not cleared this entry's file. It goes without a state, which is not
+                # held, so a later request reads it. Only for an unrestricted caller: the gate on the way out needs the
+                # check for the page of an entry that a restricted caller's reply names.
+                if caller.restricted or not reserved_paths.is_identity_warming(error):
+                    raise
         return _map_item(view, row)
 
     try:
