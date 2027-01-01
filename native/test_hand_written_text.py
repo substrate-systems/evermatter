@@ -94,21 +94,25 @@ def index(seed: int) -> dict[str, Any]:
     return {"text": "# Index\n\n" + lines.choice(BLANKS).join(parts), "line": added, "kind": lines.choice([None, "note", "source"])}
 
 
-def total(text: str, label: str) -> int | None:
-    """The number in the only row of a list with that label, or None."""
-    found = re.findall(rf"^- {re.escape(label)}: ([0-9]+)[ \t]*$", text, re.MULTILINE)
-    return int(found[0]) if len(found) == 1 else None
+#: The rows that each kind of save counts in, as a save writes them.
+COUNTED = {None: [], "note": [r"- Notes: ([0-9]+)[ \t]*", r"- Notes \(insight\): ([0-9]+)[ \t]*"],
+           "source": [r"- Sources: ([0-9]+)(?: \(.*: [0-9]+\))?[ \t]*"]}
 
 
 def indexed(case: dict[str, Any]) -> tuple[str, str | None] | None:
-    """Python's text and what the log says of it, or None where the engine is told too little to count."""
+    """Python's text and what the log says of it, or None where the engine finds no row to count in, or cannot tell which."""
+    index = indexes._TopIndex(case["text"])
+    lines = [index.line(first) for first, _stop, _said in index.items((0, len(index.starts)))]
+    rows = [[found for line in lines if (found := re.fullmatch(form, line))] for form in COUNTED[case["kind"]]]
     counts: dict[str, Any] = {}
     if case["kind"] == "source":
+        if not rows[0]:
+            return None
         counts["sources_counts"] = {"letter": 3, "web": 1}
     elif case["kind"] == "note":
-        every, insights = total(case["text"], "Notes"), total(case["text"], "Notes (insight)")
-        if every is None or insights is None or every < insights:
+        if [len(found) for found in rows] != [1, 1]:
             return None
+        every, insights = (int(found[0][1]) for found in rows)
         counts["notes_counts"] = {"insight": insights + 1, "other": every - insights}
     date, summary = case["line"][2:].split(" — ", 1)
     return indexes._patch_top_index(case["text"], entries=[(date, summary)], **counts)
@@ -141,14 +145,7 @@ def test_an_index_keeps_what_people_wrote_in_it(binary, tmp_path):  # noqa: F811
     cases = [index(seed) for seed in range(3000)]
     python = [indexed(case) for case in cases]
     ours = made(binary, tmp_path, {"indexes": cases})["indexes"]
-    wrong, given_back = [], 0
-    for case, theirs, our in zip(cases, python, ours, strict=True):
-        if "refused" in our:
-            given_back += 1
-            # Python adds the row of the sources where there is none. The engine gives such a save back.
-            if theirs is not None and theirs[0].count("\n- Sources: ") == case["text"].count("\n- Sources: "):
-                wrong.append((case, theirs, our))
-        elif theirs is None or our != {"text": theirs[0], "trim": theirs[1]}:
-            wrong.append((case, theirs, our))
+    wrong = [(case, theirs, our) for case, theirs, our in zip(cases, python, ours, strict=True)
+             if our != ({"refused": "edge_check"} if theirs is None else {"text": theirs[0], "trim": theirs[1]})]
     assert not wrong, (len(wrong), min(wrong, key=lambda each: len(each[0]["text"])))
-    assert given_back < len(cases) / 2, "too few indexes to compare"
+    assert python.count(None) < len(cases) / 2, "too few indexes to compare"

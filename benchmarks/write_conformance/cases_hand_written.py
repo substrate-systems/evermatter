@@ -18,7 +18,6 @@ from .cases import (
     _create,
     _edit,
     _read,
-    _reply,
 )
 from .cases_sources import _keep
 
@@ -82,8 +81,10 @@ CASES: tuple[Case, ...] = (
         _read(_LISTS), _read(_LISTS, "history"),
     )),
     Case("create_note/hand_written_rows", (
-        _by_another(_ACTIVITY), _create("Post paint method", "Paint the post in May."), _create("Post oil method", "Oil the post in June."),
-        _read(_reply(1, "path")),
+        _by_another(_ACTIVITY),
+        _create("Post paint method", "## Observations\n- [finding] Paint holds on a dry post #harbor\n"),
+        _create("Post oil method", "## Observations\n- [finding] Oil lasts for a winter #harbor\n"),
+        _read("Post oil method"),
     )),
     Case("save_source/hand_written_rows", (
         _by_another(_ACTIVITY, _LETTERS), _keep("Post paint price", "Nine coins for a pot."), _keep("Post oil price", "Two coins for a can."),
