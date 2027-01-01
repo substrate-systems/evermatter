@@ -1261,8 +1261,10 @@ def test_a_save_that_goes_without_its_check_says_nothing_of_the_others_beside_a_
     """Defect: a page promises the usual way for the saves after this one, and a finding of the same save turned its command off."""
     monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
     token, ref = _wrong_save(vault)
+    now_ms = save_check._now_ms()
     hold = _finding(token, save_check.CHECKS_HOLD, check=None, page=None)
-    save_check._write(vault, save_check._read(vault) | {"found": [hold], "ran_out": ["1" * 32, "2" * 32, token]})
+    save_check._write(vault, save_check._read(vault) | {"found": [hold], "ran_out": ["1" * 32, "2" * 32, token],
+                                                       "stuck": {token: {"times": 5, "failed": 0, "since_ms": now_ms, "last_ms": now_ms}}})
     link = _link(_prepare(vault, ref, "dismiss"))
     usual = ("Saves after this", "In the usual way again")
     assert usual in write_intake_settle.preview(vault, link, details=True)["finding"]["facts"]
