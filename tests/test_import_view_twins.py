@@ -602,7 +602,7 @@ def _run_of(vault: Path, run_id: str) -> dict:
 
 def test_an_import_ends_with_nothing_left_out_before_its_pages_are_files(vault_backend: str, tmp_path: Path) -> None:
     """Catches a `finish` that looks for a filed page on the disk only: a store writes the page there later, so every text read as left out."""
-    vault = _materialize(tmp_path / "vault", {}, "external", "Notes/Nowhere/**")
+    vault = _materialize(tmp_path / "vault", LISTS, "external", "Notes/Nowhere/**")
     members = {"box/alder.md": b"# Alder\n\nWords of alder.\n", "box/birch.json": b'{"birch": 1}\n', CHAT: MEMBERS[CHAT]}
     assert stage_takeout(vault, members) == IMPORT_ID
     _reset()
@@ -620,7 +620,7 @@ def test_an_import_ends_with_nothing_left_out_before_its_pages_are_files(vault_b
 
 def test_finish_keeps_a_staged_text_that_its_committed_page_does_not_hold(vault_backend: str, tmp_path: Path) -> None:
     """Catches a staged copy that is removed for what a file says, while the page that the vault serves holds other text or is gone."""
-    vault = _materialize(tmp_path / "vault", {}, "external", "Notes/Nowhere/**")
+    vault = _materialize(tmp_path / "vault", LISTS, "external", "Notes/Nowhere/**")
     members = {f"box/{name}.md": f"# {name}\n\nWords of {name}.\n".encode() for name in ("alder", "birch", "cedar")}
     assert stage_takeout(vault, members) == IMPORT_ID
     _reset()
