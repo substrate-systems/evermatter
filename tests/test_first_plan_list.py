@@ -92,6 +92,32 @@ def test_a_write_that_breaks_off_leaves_no_half_a_list(tmp_path: Path, monkeypat
     assert _lists(root) == ["Planning/Inbox/_collection.md"]
 
 
+def test_a_second_setup_at_the_same_time_leaves_the_list_and_its_plan(tmp_path: Path) -> None:
+    root = tmp_path / "memory"
+    init.init_vault(root)
+    _promise(root)
+    before = _identity(root)
+
+    assert planning.write_first_collection(root) is None
+    assert _identity(root) == before
+    assert len(list((managed_root(root) / "Planning/Inbox").rglob("*.md"))) == 2
+
+
+def test_the_list_appears_only_with_its_items_folder(tmp_path: Path, monkeypatch) -> None:
+    """Catches a setup that stops before the items folder and leaves a list that refuses every plan."""
+    root = tmp_path / "memory"
+    seen, real = [], Path.replace
+
+    def told(self: Path, target):
+        if self.name == "_collection.md.partial":
+            seen.append([entry.name for entry in self.parent.iterdir() if entry.is_dir()])
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "replace", told)
+    init.init_vault(root)
+    assert seen == [["Items"]]
+
+
 def test_only_the_first_list_says_that_its_plans_are_the_owners(tmp_path: Path) -> None:
     root = tmp_path / "memory"
     init.init_vault(root)
@@ -102,4 +128,5 @@ def test_only_the_first_list_says_that_its_plans_are_the_owners(tmp_path: Path) 
 
     assert first.title == "Inbox"
     assert first.follow_up is not None and first.follow_up.vault_owner_default
-    assert "vault_owner_default" not in example
+    assert first.follow_up.vault_owner == ("me",)
+    assert "vault_owner:" not in example and "vault_owner_default" not in example

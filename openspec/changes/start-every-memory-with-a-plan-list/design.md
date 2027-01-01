@@ -28,7 +28,7 @@ A dated item adds `window_start` and `window_end` to a list that lacks them. The
 
 ### D5. Only the first list says that its plans are the owner's
 
-`write_first_collection` sets `follow_up.vault_owner_default`. The list is empty then, and it has no field for another person, so the default decides nothing that a person has stated. The example leaves the key out: somebody may copy it for a plan that several people share, and there the assistant must ask.
+`write_first_collection` sets `follow_up.vault_owner_default` and `vault_owner: [me]`. The list is empty then, so neither decides anything that a person has stated. Another name in `owner` says that the plan is somebody else's: the agenda counts it and does not ask whose it is. The example leaves the key out: somebody may copy it for a plan that several people share, and there the assistant must ask.
 
 ## Risks
 

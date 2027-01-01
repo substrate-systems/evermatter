@@ -562,7 +562,9 @@ def init_vault(
     if fresh_vault:
         from . import planning
 
-        created.append(planning.write_first_collection(vault_root).relative_to(vault_root).as_posix())
+        first_list = planning.write_first_collection(vault_root)
+        if first_list is not None:
+            created.append(first_list.relative_to(vault_root).as_posix())
 
     from .activation_manifest import ensure_manifest, manifest_path
 

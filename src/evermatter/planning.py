@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import re
+import shutil
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
@@ -794,33 +795,39 @@ def create_collection(
     )
 
 
-def write_first_collection(vault_root: Path) -> Path:
+def write_first_collection(vault_root: Path) -> Path | None:
     """Write the plan list that a new vault starts with, so that the first plan is an ordinary add.
 
     Only for a vault that is being created: it is a plain file write, as for the scaffold's pages. The create call
-    takes the writer's lease, and then the new vault's own migration to the store would refuse.
+    takes the writer's lease, and then the new vault's own migration to the store would refuse. None where the folder
+    is there already: a second setup at the same time may have put a list with a plan in it.
     """
     root = Path(vault_root)
     relative = managed_join(f"{record_governance.FIRST_PLANNING_FOLDER}/_collection.md")
     example = collections.manifest_authoring_contract()["examples"]["planning_work"]["manifest_text"]
-    # A plan that names nobody is the person's own here. A list made later from the example leaves that to its owner.
+    # A plan that names nobody, or the person as `me`, is their own here. A list made later from the example asks.
     example = example.replace("title: Intended work", "title: Inbox", 1).replace(
-        "\nfollow_up: {", "\nfollow_up: {vault_owner_default: true, ", 1,
+        "\nfollow_up: {", "\nfollow_up: {vault_owner: [me], vault_owner_default: true, ", 1,
     )
     text, _ = collections.assign_missing_id(example)
     manifest = collections.parse_manifest_bytes(root, relative, text.encode("utf-8"))
     path = root / relative
-    path.parent.mkdir(parents=True, exist_ok=True)
-    # Whole or not at all, and before the items folder: a repeated init does not mend half a list, and a leftover
-    # items folder would refuse the list that a person then creates here.
-    partial = path.with_name(f"{path.name}.partial")
+    folder = path.parent
+    folder.parent.mkdir(parents=True, exist_ok=True)
     try:
+        folder.mkdir()
+    except FileExistsError:
+        return None
+    # The list appears last and whole: a list without its items folder refuses every plan, and a repeated init does not
+    # mend half a list. Where a write fails, nothing stays that would refuse the list that a person then creates here.
+    try:
+        partial = path.with_name(f"{path.name}.partial")
         partial.write_text(_with_default_scaffold(text, manifest, vault_root=root), encoding="utf-8", newline="\n")
+        (root / manifest.storage.source).mkdir(parents=True)
         partial.replace(path)
     except OSError:
-        partial.unlink(missing_ok=True)
+        shutil.rmtree(folder, ignore_errors=True)
         raise
-    (root / manifest.storage.source).mkdir(parents=True, exist_ok=True)
     return path
 
 

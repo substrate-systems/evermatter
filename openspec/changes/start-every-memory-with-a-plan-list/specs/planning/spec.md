@@ -23,7 +23,7 @@ Planning SHALL come into a memory only through an explicit manifest, `create`, o
 
 ### Requirement: A new memory starts with a plan list
 
-Creating a new memory, local or in the Cloud, SHALL create one Planning collection at `Planning/Inbox` with an id of its own. It SHALL come from the shipped Planning example and SHALL count a plan that names nobody as the owner's. The example itself SHALL NOT say whose its plans are. Setting up an existing memory again SHALL create no Planning collection.
+Creating a new memory, local or in the Cloud, SHALL create one Planning collection at `Planning/Inbox` with an id of its own. It SHALL come from the shipped Planning example and SHALL count a plan that names nobody, or `me`, as the owner's. Where that folder exists already, creation SHALL leave it as it is. The example itself SHALL NOT say whose its plans are. Setting up an existing memory again SHALL create no Planning collection.
 
 #### Scenario: The first promise
 
@@ -44,6 +44,11 @@ Creating a new memory, local or in the Cloud, SHALL create one Planning collecti
 
 - **WHEN** the set-up of a Cloud cell runs again on its existing memory
 - **THEN** it creates no list
+
+#### Scenario: Two setups at once
+
+- **WHEN** a second setup of the same new memory reaches the list after the first one made it and saved a plan
+- **THEN** the list keeps its id and its plan
 
 #### Scenario: A list made later
 

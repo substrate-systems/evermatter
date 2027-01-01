@@ -147,6 +147,7 @@ from . import link_summary as link_summary_module
 from . import list_directory as list_directory_module
 from . import list_inbound_links as list_inbound_links_module
 from . import list_trash as list_trash_module
+from . import log_events as log_events_module
 from . import memory_context as memory_context_module
 from . import memory_refs as memory_refs_module
 from . import memory_schema as memory_schema_module
@@ -12755,8 +12756,9 @@ def op_session_profile(
                                 log.debug("session profile unavailable", exc_info=True)
                     if reply["state"] == domain_profiles.SESSION_UNAVAILABLE:
                         # Which kind of wait or failure, never a page, a domain or a folder.
-                        log.warning(
-                            "session profile unread: %s; waiting on %s", cause, build_record_module.warming_cause(),
+                        log_events_module.log_event(
+                            log, logging.WARNING, "session_profile_unread",
+                            fields={"cause": cause, "waiting_on": build_record_module.warming_cause()},
                         )
                     return _in_emitted_scheme(reply)
             finally:

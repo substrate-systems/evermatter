@@ -229,7 +229,7 @@ def test_the_log_says_why_no_profile_was_read_and_names_nothing_of_the_vault(bou
     def ask() -> None:
         caplog.clear()
         assert _ask(bound, ATLAS) == UNAVAILABLE, "the reply gives no reason"
-        said.append([r.getMessage() for r in caplog.records if r.getMessage().startswith("session profile unread")])
+        said.append([str(r.fields) for r in caplog.records if r.getMessage() == "session_profile_unread"])
 
     with monkeypatch.context() as patch:
         patch.setattr(context_catalogue, "ensure_unlisted", lambda *a, **k: (context_catalogue.WARMING, None, False))
@@ -253,7 +253,7 @@ def test_the_log_says_why_no_profile_was_read_and_names_nothing_of_the_vault(bou
 
         patch.setattr(context_catalogue.ContextCatalogue, "profile_ids", broken)
         ask()
-        everything = [r.getMessage() + (r.exc_text or "") for r in caplog.records if r.levelno >= logging.WARNING]
+        everything = [str(r.fields) + (r.exc_text or "") for r in caplog.records if r.levelno >= logging.WARNING]
     with monkeypatch.context() as patch:
         patch.setattr(egress, "guard_session_profile", lambda *a, **k: domain_profiles.session_reply("unavailable"))
         ask()
