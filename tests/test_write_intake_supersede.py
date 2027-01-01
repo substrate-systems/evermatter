@@ -5,6 +5,7 @@ OpenSpec keep-every-write-attempt, decision 15 (task 7.1).
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 import time
@@ -40,8 +41,10 @@ from test_write_no_loss import _command, _mcp, _mcp_call
 
 from evermatter import (
     commands,
+    page_names,
     write_intake,
     write_intake_access,
+    write_intake_bound_target,
     write_intake_settle,
     writer_lease,
 )
@@ -58,6 +61,7 @@ def patient(monkeypatch) -> None:
     """A busy machine is no reason for a row to stay: the store's short bounds are not what these cases are about."""
     for bound in ("WRITE_BOUND_SECONDS", "REFUSED_BOUND_SECONDS"):
         monkeypatch.setattr(kept, bound, 60.0)
+    monkeypatch.setattr(page_names, "_TITLES_BUILD_WAIT_SECONDS", 60.0)
 
 
 def _kept_rows(vault: Path) -> list[tuple]:
@@ -314,6 +318,30 @@ def test_a_refused_redeem_of_a_page_edit_says_when_only_a_dismissal_closes_it(
         name: value for name, value in {**edit, **refused, **corrected}.items() if value is not None})
     assert "error" not in landed, landed
     assert _open_kept(vault) == still_open
+
+
+def test_a_redeem_that_cannot_read_its_page_yet_says_to_send_it_again(vault: Path, monkeypatch) -> None:
+    """Defect: an edit just before left the page titles to be read again, and on a busy machine the redeem answered
+    that it could not verify its target and asked for a new edit."""
+    mcp = _mcp(monkeypatch)
+    _page(mcp)
+    edit = {"note": "Ladder", "why": "it changed", "unlinked_reason": "a page of its own"}
+    ref = _refused(mcp, "edit_note", {**edit, **_text("Who drivs?", "Tamlin drives.")})
+    redeem = {"operation": "review.redeem_save", "arguments": {"ref": ref, "overrides": {"old_text": "Who drives?"}}}
+
+    def not_ready(*_args, **_kwargs):
+        raise page_names.PageTitlesWarming()
+
+    with monkeypatch.context() as building:
+        building.setattr(write_intake_bound_target, "resolve", not_ready)
+        refused = _mcp_call(mcp, "manage_memory", redeem)["error"]
+
+    assert refused["code"] == "RETRIEVAL_INDEX_WARMING" and refused["kept"]["ref"] == ref
+    assert "new edit" not in json.dumps(refused)
+    assert _open_kept(vault) == 1
+    landed = _mcp_call(mcp, "manage_memory", redeem)
+    assert "error" not in landed, landed
+    assert _open_kept(vault) == 0
 
 
 def test_only_the_identical_edit_replaces_a_page_row_without_its_input(vault: Path, monkeypatch) -> None:

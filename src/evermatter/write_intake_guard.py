@@ -235,7 +235,8 @@ def hold(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str,
 
     Raises the changed reply where the merged call states another version of the same row, or
     where neither the keep nor the merged call states a version. Reads the row only for those
-    replies.
+    replies. A target that cannot be read at this moment raises that refusal: the same redeem can
+    run again, and a new edit would meet the same wait.
     """
     from . import write_intake_target
 
@@ -246,8 +247,8 @@ def hold(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str,
     unread = kept.target is None or None in kept.target
     # A key is stable, so the kept call's key read now is the key it was kept on: only a version
     # read after the reply could hold the redeem to a version that the save never meant.
-    kept_target = write_intake_target.key(vault_root, custody, kept.original) if unread else kept.target
-    target = write_intake_target.key(vault_root, custody, leaf)
+    kept_target = write_intake_target.key(vault_root, custody, kept.original, waits=True) if unread else kept.target
+    target = write_intake_target.key(vault_root, custody, leaf, waits=True)
     # A kept target that is unreadable now too cannot tell the same row from another one.
     if kept_target is None or target is None or target[1] is None:
         raise changed(vault_root, kept, None, unverified=unread)
@@ -322,13 +323,15 @@ def page_recorded(vault_root: Any, leaf: Mapping[str, Any], page: Any, *, dead_c
 
 def _hold_bound(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str, Any], kept: Kept) -> Held:
     """Compare a resolved target and hold the original values through the writer's guards."""
-    from . import cli_ops, observe_memory, write_intake_bound_target
+    from . import cli_ops, observe_memory, write_intake_bound_target, write_intake_target
 
     guards = kept.guard or {}
     try:
         target = write_intake_bound_target.resolve(vault_root, custody, leaf)
     except Exception as error:  # noqa: BLE001 - a failed read gives no authority or version for dispatch
         log.debug("a kept save's target could not be verified", exc_info=True)
+        if write_intake_target.soon(error):
+            raise
         if cli_ops.leaf_contract_code(error) in ("STALE_UNIT_REFERENCE", "SOURCE_CORRECTION_STALE"):
             raise changed(vault_root, kept, None) from None
         if isinstance(error, observe_memory.ObserveMemoryError) and _page_stands(vault_root, leaf, kept):

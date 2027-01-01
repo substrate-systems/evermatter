@@ -38,16 +38,25 @@ SUBJECT = "subject:"
 
 
 def key(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str, Any],
-        result: Mapping[str, Any] | None = None, *, for_resend: bool = False) -> Key | None:
+        result: Mapping[str, Any] | None = None, *, for_resend: bool = False, waits: bool = False) -> Key | None:
     """The target key of the save `leaf` makes, from its committed `result` where that names a row.
 
-    None where the call names no target. Never raises: an unreadable collection gives no key.
+    None where the call names no target. An unreadable collection gives no key; with `waits`, a read that only asks
+    to be tried again (`soon`) raises, for a caller who can say so.
     """
     try:
         return _key(vault_root, custody, leaf, result or {}, for_resend=for_resend)
-    except Exception:  # noqa: BLE001 - a key that cannot be read only leaves the row to the owner
+    except Exception as error:  # noqa: BLE001 - a key that cannot be read only leaves the row to the owner
+        if waits and soon(error):
+            raise
         log.debug("a save's target key could not be read", exc_info=True)
         return None
+
+
+def soon(error: Exception) -> bool:
+    """Whether a refused read says only that it cannot answer now: a busy store, or an index that is being built."""
+    return isinstance(error, OpError) and (
+        error.details.get("status") == "retryable" or "retry_after_ms" in error.details)
 
 
 def _key(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str, Any],

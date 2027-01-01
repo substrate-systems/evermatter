@@ -57,6 +57,7 @@ from evermatter import (
 )
 from evermatter import write_intake_kept as kept
 from evermatter.cli_ops import OpError
+from evermatter.collection_store import connection
 from evermatter.governance.principal import local_owner_principal, request_scope
 
 
@@ -311,6 +312,28 @@ def test_a_refused_page_edit_is_redeemed_with_the_corrected_text(vault: Path, mo
     assert "error" not in saved, saved["error"]["message"]
     assert saved["redeemed"]["state"] == "applied"
     assert "Tamlin borrowed it." in _mcp_call(mcp, "read_page", {"page": "Ladder"})["body"]
+
+
+def test_a_record_redeem_while_its_collection_is_busy_says_to_send_it_again(vault: Path, monkeypatch) -> None:
+    """Defect: a store that was busy for a moment made the redeem answer that its target could not be verified."""
+    setup_ledger_collection(vault)
+    mcp = _mcp(monkeypatch)
+    added = _add_ledger_row(mcp)
+    ref = _keep_ledger_edit(mcp, _ledger_rows(mcp)["quarterly-note"]["record_id"])
+    redeem = _redeem(ref, {"record": added["id"], "options": None})
+
+    def taken(*_args, **_kwargs):
+        raise connection.busy("another save is still running; retry shortly")
+
+    with monkeypatch.context() as busy:
+        busy.setattr(write_intake_target, "_row_key", taken)
+        refused = _mcp_call(mcp, "manage_memory", redeem)["error"]
+
+    assert refused["code"] == "COLLECTION_STORE_BUSY" and refused["kept"]["ref"] == ref
+    assert [(state, held) for state, _attempts, held in _rows(vault)] == [("kept", 1)]
+    landed = _mcp_call(mcp, "manage_memory", redeem)
+    assert "error" not in landed, landed
+    assert _ledger_rows(mcp)["quarterly-note"]["word_count"] == 60
 
 
 def test_a_record_key_edit_whose_keep_read_no_version_is_not_redeemed_over_a_later_save(
