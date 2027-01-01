@@ -104,6 +104,16 @@ def _erased(save: _Save, _writer, _patch):  # noqa: F811
     return ON_THE_MACHINE
 
 
+def _unreadable(name: Callable[[Path], Path]) -> Callable:
+    """A file of rules that nobody can read as rules."""
+    def limit(save: _Save, _writer, _patch):  # noqa: F811
+        file = name(save.root)
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("excluded: [\n  : {", encoding="utf-8")
+        return ON_THE_MACHINE
+    return limit
+
+
 def _is(who) -> Callable:
     return lambda _save, _writer, _patch: who
 
@@ -116,6 +126,8 @@ RULES = {
     "on the machine, the folder of the page closed": _closed("Notes", ON_THE_MACHINE),
     "on the machine, another folder closed": _closed("Private", ON_THE_MACHINE),
     "on the machine, an erased page": _erased,
+    "on the machine, a damaged access file": _unreadable(lambda root: root / "Knowledge Base" / "_access.yaml"),
+    "on the machine, a damaged rule of the policy": _unreadable(lambda root: policy.governance_root(root) / "scopes" / "invented.yaml"),
     "by the key, another folder closed": _closed("Private", BY_KEY),
     "by the key, a denied tag that the save lost": _denied('tags: ["quay"]', BY_KEY),
     "by the key, a denied scope of another folder": _denied('paths: ["Private/**"]', BY_KEY),
