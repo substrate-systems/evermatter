@@ -186,7 +186,7 @@ def test_the_retrieval_texts_keep_recall_the_miss_reading_and_the_skip():
     text = retrieve.REMINDER
     assert "search_memory" in text and "cite" in text
     assert "not found in that scope" in text
-    assert "skip" in text
+    assert "Skip chit-chat" in text
     assert "recall_context" in retrieve.REMINDER_POINTER
 
 

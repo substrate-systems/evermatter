@@ -327,6 +327,6 @@ def test_the_declaration_keeps_the_persons_comments(before, after):
     """Defect: the comments went with the old value, or kept the value below its key, where the read engine misses it."""
     text = planning_manifest().replace("lifecycle: active\n", f"lifecycle: active\n{before}", 1)
 
-    revised = automatic_collection.with_follow_up(text, {"deferred_until": "deferred_until"})
+    revised = automatic_collection.with_roles(text, "follow_up", {"deferred_until": "deferred_until"})
 
     assert revised == text.replace(before, after)
