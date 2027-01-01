@@ -34,7 +34,9 @@ from evermatter import (
     private_state,
     upload_handoff,
     upload_sessions,
+    write_intake_kept,
     write_intake_pins,
+    write_intake_redeem,
 )
 from evermatter.cli_ops import OpError
 from evermatter.governance import principal
@@ -69,7 +71,8 @@ class _Login:
         assert token is not None, "the access token no longer signs in"
         with pytest.MonkeyPatch.context() as request:
             request.setattr(dependencies, "get_access_token", lambda: token)
-            with principal.request_scope(principal.resolve_mcp_principal()) as who:
+            who = principal.resolve_mcp_principal()
+            with principal.request_scope(who):
                 yield who
 
     def ticket(self, data=_DATA, **options):
@@ -119,19 +122,25 @@ def _held(env, login, data=_DATA, **options):
 _DESTINATION = {"scope": "Case", "category": "Letters", "description": None}
 
 
-def _held_at_destination(env, login, monkeypatch):
-    """Send a file that should be saved as it arrives while the store is busy; return its status name and handle."""
+def _held_at_destination(env, login, monkeypatch, *, kept=False):
+    """Send a file that should be saved as it arrives while the store is busy; return its status name and its handle or kept row.
+
+    `kept` says whether the busy store could still keep the refused save's input. When it cannot, the file stays held.
+    """
     def busy(*args, **kwargs):
         raise OpError("MUTATION_BUSY", "busy")
 
     ticket = login.ticket(destination=_DESTINATION)
     with monkeypatch.context() as first:
         _replace_leaf(first, "preserve_artifacts", busy)
+        if not kept:
+            first.setattr(write_intake_kept, "keep_with_files",
+                          lambda *args, **kwargs: write_intake_kept.Keeping(None, not_kept="unavailable"))
         sent = _post(env, ticket, lane="evidence")
     assert sent.status_code == 201, sent.text
     status = login.status(ticket["status"])
-    assert status["state"] == "held", status
-    return ticket["status"], status["file"]
+    assert status["state"] == ("kept" if kept else "held"), status
+    return ticket["status"], status["kept_as"] if kept else status["file"]
 
 
 def _strip_login(vault, *stores):
@@ -161,6 +170,19 @@ def test_a_file_held_by_a_busy_save_is_saved_after_the_login_renewed(upload_env,
     assert login.status(name)["state"] == "saved"
     # The private ownership values never reach a reply.
     assert not {"binding", held_uploads.LOGIN_FIELD} & status.keys()
+
+
+def test_a_file_kept_by_a_busy_save_is_saved_after_the_login_renewed(upload_env, login, monkeypatch):  # noqa: F811
+    """The kept save took the file from its hold, and the status that names its redeem stays readable."""
+    name, row = _held_at_destination(upload_env, login, monkeypatch, kept=True)
+    login.renew()
+
+    assert login.status(name)["kept_as"] == row
+    with login.calling():
+        write_intake_redeem.redeem(login.vault, row, None)
+
+    status = login.status(name)
+    assert (status["state"], status["receipt"]["hash"]) == ("saved", hashlib.sha256(_DATA).hexdigest()), status
 
 
 def test_a_renewed_login_counts_and_cancels_its_waiting_file_once(upload_env, login):  # noqa: F811
@@ -308,16 +330,20 @@ def test_a_waiting_save_is_read_and_cancelled_by_the_renewed_login(upload_env, l
 
 def test_a_renewal_gives_a_login_no_second_hold_quota(upload_env, login, monkeypatch):  # noqa: F811
     monkeypatch.setattr(held_uploads, "HOLD_MAX_COUNT", 2)
+
+    def sized(data):  # the quota is checked at issue only for a file whose size is known
+        return login.ticket(data, size_bytes=len(data), filename="a.txt")
+
     first = _held(upload_env, login, b"one")
     _held(upload_env, login, b"two")
     login.renew()
     with pytest.raises(ValueError, match="HELD_UPLOAD_QUOTA"):
-        login.ticket(b"three")
+        sized(b"three")
     # Each hold is charged once, so the room that a redemption frees takes exactly one more file.
     assert login.redeem(first) == b"one"
     _held(upload_env, login, b"three")
     with pytest.raises(ValueError, match="HELD_UPLOAD_QUOTA"):
-        login.ticket(b"four")
+        sized(b"four")
     # Another login of the same person has its own room.
     _held(upload_env, _Login(upload_env), b"elsewhere")
 
