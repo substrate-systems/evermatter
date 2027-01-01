@@ -5,6 +5,45 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.268.0](https://github.com/substrate-systems/evermatter/compare/v0.267.0...v0.268.0) (2027-01-01)
+
+
+### Features
+
+* **cloud:** give ChatGPT and Codex a tool list of their own ([#4661](https://github.com/substrate-systems/evermatter/issues/4661)) ([60024b6](https://github.com/substrate-systems/evermatter/commit/60024b6f14a73d2ce9a2b227c0ac4bd7a28c4727))
+
+
+### Bug Fixes
+
+* **access:** find the cut links and hidden names of a page in one pass ([#4654](https://github.com/substrate-systems/evermatter/issues/4654)) ([411028c](https://github.com/substrate-systems/evermatter/commit/411028c1c979c46bf90d607af884ea9e8fca4f3b))
+* **cellctl:** start new cells in the store on every release ([#4660](https://github.com/substrate-systems/evermatter/issues/4660)) ([7d27874](https://github.com/substrate-systems/evermatter/commit/7d2787455d060d9c95f0db69141dcb216c5dda10))
+* **cloud:** run imports between requests, and refuse rules that match no app ([#4669](https://github.com/substrate-systems/evermatter/issues/4669)) ([ab8441f](https://github.com/substrate-systems/evermatter/commit/ab8441f8674f19651d929d2000f1be1215cfa57c))
+* **downloads:** serve stored originals with Starlette 1.11 ([#4657](https://github.com/substrate-systems/evermatter/issues/4657)) ([13a42a1](https://github.com/substrate-systems/evermatter/commit/13a42a106dbabe33ae580dde29de534160ed12e9))
+* **edits:** keep text written by hand, and say what a refused link could be ([#4655](https://github.com/substrate-systems/evermatter/issues/4655)) ([6c8ad5f](https://github.com/substrate-systems/evermatter/commit/6c8ad5f3b798018d76bcb06a424777c0c607caa4))
+* **imports:** check a filed text against its committed page, not its file ([#4662](https://github.com/substrate-systems/evermatter/issues/4662)) ([be464d8](https://github.com/substrate-systems/evermatter/commit/be464d8e961695ace82fcfa47c283970561203fa))
+* **links:** stop telling agents a plain observation can only cite its source ([#4645](https://github.com/substrate-systems/evermatter/issues/4645)) ([3d8c10b](https://github.com/substrate-systems/evermatter/commit/3d8c10b5c64449bc4f79162a0f802137d361158a))
+* **map:** draw the notes and links of a very large library ([#4652](https://github.com/substrate-systems/evermatter/issues/4652)) ([0dfac38](https://github.com/substrate-systems/evermatter/commit/0dfac388a710850ecfdecc7c3c031f18625bca63))
+* **media:** cut long texts without spaces at a character ([#4653](https://github.com/substrate-systems/evermatter/issues/4653)) ([38e1eef](https://github.com/substrate-systems/evermatter/commit/38e1eefeb4cfc006ffb817a7d766efaa6bbfac27))
+* **media:** let a service stop end the whole start scan ([#4670](https://github.com/substrate-systems/evermatter/issues/4670)) ([2eae2df](https://github.com/substrate-systems/evermatter/commit/2eae2df2f71849776f236f60bcb1ac291b4db0b3))
+* **recall:** show a named entry, and do not wait on an uncleared file ([#4632](https://github.com/substrate-systems/evermatter/issues/4632)) ([15e01d0](https://github.com/substrate-systems/evermatter/commit/15e01d0cee2016d88152cb8289b4234c6858b3c5))
+* **records:** keep history pages that are current when the service starts ([#4672](https://github.com/substrate-systems/evermatter/issues/4672)) ([9b43f4b](https://github.com/substrate-systems/evermatter/commit/9b43f4b1329b6df4916964141a778638e37541ab))
+* **replies:** show links in replies the way the page shows them ([#4677](https://github.com/substrate-systems/evermatter/issues/4677)) ([f0c55be](https://github.com/substrate-systems/evermatter/commit/f0c55be5693e64c8e29b04507f3ae34703c041b0))
+* **review:** say when the review list is not complete, and keep the checks that finished ([#4659](https://github.com/substrate-systems/evermatter/issues/4659)) ([c2ccd1c](https://github.com/substrate-systems/evermatter/commit/c2ccd1cf14b0d3a93680c457e2eff3a088c39d87))
+* **saves:** close a refused save by its corrected page, and save reserved sources on Windows ([#4616](https://github.com/substrate-systems/evermatter/issues/4616)) ([0a6aff5](https://github.com/substrate-systems/evermatter/commit/0a6aff58ab7a304b234bf1ca250a2a02c2fa95f7))
+* **saves:** refuse a queued save whose name moved to another page ([#4495](https://github.com/substrate-systems/evermatter/issues/4495)) ([33cb3d1](https://github.com/substrate-systems/evermatter/commit/33cb3d1ee87bc743d509dcef535d48ac4f3341bf))
+* **saves:** refuse wrong saves at once, and keep a save when the store is held ([#4650](https://github.com/substrate-systems/evermatter/issues/4650)) ([d0361d6](https://github.com/substrate-systems/evermatter/commit/d0361d6804f78025a4866ed95cd1ebce6f869b32))
+* **search:** rank a page that waits for its vector by its words ([#4667](https://github.com/substrate-systems/evermatter/issues/4667)) ([b8aa231](https://github.com/substrate-systems/evermatter/commit/b8aa2315f889fde802905f333c5aa52a1a9df17d))
+* **store:** settle held files, kept saves and interrupted moves without a person ([#4663](https://github.com/substrate-systems/evermatter/issues/4663)) ([bda9916](https://github.com/substrate-systems/evermatter/commit/bda9916be91f2cab1a2d56aa26f014ba5ae9b356))
+
+
+### Performance
+
+* **cloud:** ship the images with compiled Python bytecode ([#4664](https://github.com/substrate-systems/evermatter/issues/4664)) ([2e777dc](https://github.com/substrate-systems/evermatter/commit/2e777dcf05206d37a7cbe93372f46b2cafa62405))
+* **links:** read each family of suggested links in one step ([#4635](https://github.com/substrate-systems/evermatter/issues/4635)) ([fa45690](https://github.com/substrate-systems/evermatter/commit/fa45690bc29b648c59171df844f822c66deacc38))
+* **reads:** answer more recalls in the Rust engine ([#4644](https://github.com/substrate-systems/evermatter/issues/4644)) ([0b11afb](https://github.com/substrate-systems/evermatter/commit/0b11afbb6fb41bba26e5ded438d0ab78c13d97e8))
+* **store:** change a long page without working through all of it again ([#4665](https://github.com/substrate-systems/evermatter/issues/4665)) ([2cfee21](https://github.com/substrate-systems/evermatter/commit/2cfee21be4d40904b3f9fa4b52a51fc47b185643))
+* **text:** normalise long text in time that follows its length ([#4651](https://github.com/substrate-systems/evermatter/issues/4651)) ([73d6e98](https://github.com/substrate-systems/evermatter/commit/73d6e982e0c86d314b497823f83d4502fdebf703))
+
 ## [0.267.0](https://github.com/substrate-systems/evermatter/compare/v0.266.1...v0.267.0) (2026-12-30)
 
 
