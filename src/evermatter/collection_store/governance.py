@@ -2242,9 +2242,11 @@ class OperationAuthorization:
         from ..query_engine.selected_values import read_selected_tree
         from . import typed_storage
 
-        plan = self.field_plan(self.field_manifest(cid))
+        manifest = self.field_manifest(cid)
+        plan = self.field_plan(manifest)
         if plan.owner:
             return typed_storage.hydrate(self.conn, rows, check=check), snapshot
+        whole = self._whole_row_versions(cid, manifest, plan, [row["row_id"] for row in rows])
         layout = (typed_storage.require_layout(self.conn, cid)
                   if typed_storage.collection_encoding(self.conn, cid) != typed_storage.JSON_V1 else None)
         typed = {} if layout is None else typed_storage.selected_current_rows(
@@ -2261,10 +2263,30 @@ class OperationAuthorization:
             encoded = row["values_json"] = _json(values)
             row["body"] = ""
             # The bytes of `_json([cid, item_key, values])`, without encoding the values a second time.
-            row["public_version"] = hashlib.sha256(
+            row["public_version"] = whole.get(row["row_id"]) or hashlib.sha256(
                 f"[{head},{_json(row['item_key'])},{encoded}]".encode()).hexdigest()
+        if all(row["row_id"] in whole for row in rows):
+            return rows, snapshot
         visible = hashlib.sha256(_json(sorted((row["item_key"], row["public_version"]) for row in rows)).encode()).hexdigest()
         return rows, visible
+
+    def _whole_row_versions(self, cid, manifest, plan, row_ids) -> dict[int, str]:
+        """The stored version of each of ``row_ids`` whose stored values this caller is shown whole.
+
+        A save accepts only stored versions, and they tell a caller nothing about a row it already
+        reads in full. A row with a body, or a value the caller does not read, is left out.
+        """
+        from .. import record_formats
+
+        grammar = record_formats.log_grammar_tokens(manifest)
+        if not plan.holds_every_field(manifest) or (
+                grammar is not None and grammar.note_field is not None
+                and grammar.note_field not in manifest.schema.fields):
+            return {}
+        return {row_id: tokens.item_version(cid, key, row_version, payload_hash)
+                for row_id, key, row_version, payload_hash in self.conn.execute(
+                    "SELECT row_id,item_key,row_version,payload_hash FROM items "
+                    "WHERE body='' AND row_id IN (SELECT value FROM json_each(?))", (json.dumps(row_ids),))}
 
     @property
     def logical_vault_id(self) -> str:
