@@ -18,9 +18,13 @@ make the drain compare every stored page with the sidecar. That census judges on
 the store owns; the sidecar's rows for other files (collection layers, dot-folders, the vault
 outside the managed root) are not the store's to keep or to delete.
 
-The cursor moves only after every page that its audit rows name is stamped, purged or owed. A page
-whose attempt failed is owed: its stamp says so, readers withhold it, and a turn with nothing newer
-retries it.
+The cursor moves only after every page that its audit rows name is stamped, purged, owed or left to
+a newer row that a later turn meets. A page whose attempt failed is owed: its stamp says so, readers
+withhold it, and a turn with nothing newer retries it.
+
+A turn also puts a few pages of the newest audit rows before its own (`_put_saves_first`), or a page
+saved during a long import would wait until all of the import is done. The cursor does not move for
+them, so a later turn meets their rows again and skips the pages by their stamps.
 
 A stamp says which bytes a page's rows were cut from, not which parser cut them, and statement
 search serves only rows of the current parser version. So once per process, when the trail is level,
@@ -42,10 +46,11 @@ import sys
 import threading
 import time
 import weakref
+from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from .. import (
     index_paths,
@@ -80,6 +85,13 @@ PAGES_PER_TURN = 32
 PAGES_PER_PUBLICATION = 8
 OWED_RETRIES_PER_TURN = 4
 PURGES_PER_CALL = 512
+#: How many pages of the newest saves one turn puts before its other work, and how many of the newest
+#: audit rows it looks at to find them.
+SAVES_FIRST_PER_TURN = 4
+NEWEST_ROWS_PER_TURN = 4096
+#: How long a turn follows one plan before a newer save makes it plan again: on a slow machine a whole turn takes
+#: many minutes.
+SAVE_WAITS_SECONDS = 60.0
 #: Coverage records that one turn of the renewal walk reads.
 RECORDS_PER_TURN = 256
 #: How long after a renewal walk that left failed pages behind the next one starts.
@@ -313,6 +325,10 @@ class Drained:
     purged: int = 0
     owed: int = 0
     more: bool = False
+    #: The planned pages that the call got to, whatever became of them.
+    handled: int = 0
+    #: A newer save ended a slow plan before its last page: the call goes on with a new one.
+    cut: bool = False
     #: Why nothing ran: the vector backend is off or cannot load. The work stays where it was.
     blocked: str | None = None
 
@@ -354,6 +370,8 @@ class _Renewal:
 class _Plan:
     """One turn's pages, read from one store snapshot and the sidecar's cursor."""
 
+    #: The last audit seq that this plan has seen: a row past it is a save, which the next plan puts first.
+    level_seq: int
     #: Pages to (re)embed, in order.
     work: list[str] = field(default_factory=list)
     #: Pages the store no longer holds, or that no embedding walk reaches: their rows go.
@@ -362,9 +380,14 @@ class _Plan:
     reuse: dict[str, list[str]] = field(default_factory=dict)
     #: Where the cursor goes once every page above is handled; None for a retry of owed pages.
     cursor: tuple[int, int] | None = None
-    #: The audit seq that this plan follows: a row past it is a save, which the next plan puts first.
-    #: None for a census, which goes by path.
-    level_seq: int | None = None
+    #: How many pages the turn does before a newer save can end the plan. None where no backlog waits.
+    at_least: int = 0
+    #: The same for a plan that only runs long. With one page, steady saves of one page would hold up all others.
+    at_least_slow: int = 2
+    #: The commands with more pages waiting than a turn takes. Their own newer rows end no plan.
+    bulk: frozenset[str | None] = frozenset()
+    #: The saves that go first and whose rows, with those before them, do not wait for the pages behind them.
+    publish: set[str] = field(default_factory=set)
     #: The audit read stopped at its limit, so more rows may follow the cursor.
     more_audit: bool = False
     #: A retry took as many owed pages as one turn may, so more may be owed.
@@ -432,7 +455,19 @@ def drain(
         if blocked is not None:
             return Drained(blocked=blocked)
         with runtime_resources.parser_preparation(0) as waiting:
-            return _carry_out(vault_root, index, plan, stop, pages, publication, waiting)
+            done = _carry_out(vault_root, index, plan, stop, pages, publication, waiting)
+            while done.cut:
+                # Within the same turn: an overloaded machine rests after each one, however few pages it did.
+                plan = _plan(vault_root, index, audit_rows)
+                after = _carry_out(vault_root, index, plan, stop, pages - done.handled, publication, waiting)
+                done = replace(
+                    after,
+                    embedded=done.embedded + after.embedded,
+                    purged=done.purged + after.purged,
+                    owed=done.owed + after.owed,
+                    handled=done.handled + after.handled,
+                )
+            return done
 
 
 def _plan(vault_root: Path, index: EmbeddingIndex, audit_rows: int) -> _Plan:
@@ -442,35 +477,124 @@ def _plan(vault_root: Path, index: EmbeddingIndex, audit_rows: int) -> _Plan:
         seq = _followed_seq(view, cursor)
         if seq is None:
             return _census_plan(index, view)
-        rows = view.connection.execute(
-            "SELECT seq, revision, path, from_path FROM store_audit WHERE seq > ? "
-            "ORDER BY seq LIMIT ?",
-            (seq, audit_rows),
-        ).fetchall()
+        rows = _audit_rows(view, seq, audit_rows)
         if not rows:
             return _level_plan(index, view, seq)
-        plan = _Plan(
-            cursor=(rows[-1][1], rows[-1][0]), level_seq=rows[-1][0], more_audit=len(rows) == audit_rows
-        )
+        last = rows[-1]
+        plan = _Plan(_audit_head(view), cursor=(last.revision, last.seq), more_audit=len(rows) == audit_rows)
         named: dict[str, None] = {}
-        for _seq, _revision, path, from_path in rows:
-            named.pop(path, None)  # a page saved again counts from its last save
-            named[path] = None
-            if from_path is not None:
+        for row in rows:
+            named.pop(row.path, None)  # a page saved again counts from its last save
+            named[row.path] = None
+        # Past the cursor's rows, for the saves that go first.
+        newest = _newest_rows(view, last.seq)
+        moved = {row.path for row in rows if row.from_path is not None}
+        for row in newest:
+            if row.path not in moved:  # a moved page takes its old path's rows, which go with this turn
+                named.pop(row.path, None)  # a later turn meets this row, so steady saves do not hold the cursor
+        rows += newest
+        for row in rows:
+            if row.from_path is not None:
                 # The new path inherits what the old one had, itself moved or not.
-                plan.reuse[path] = [from_path, *plan.reuse.pop(from_path, [])]
-        stamps = index.store_stamps(named)
+                plan.reuse[row.path] = [row.from_path, *plan.reuse.pop(row.from_path, [])]
+        stamps = index.store_stamps({row.path for row in rows})
         _file_pages(plan, view, named, stamps)
         # The last page saved goes first: a long recording saved before it can take minutes.
         plan.work.reverse()
+        _put_saves_first(plan, view, rows, stamps, backlog=plan.more_audit)
         return plan
+
+
+class _AuditRow(NamedTuple):
+    """One audit row that names a page."""
+
+    seq: int
+    revision: int
+    path: str
+    #: The old path of a move.
+    from_path: str | None
+    #: Names the command that saved.
+    reason: str | None
+    #: Whether the row left the path without a page: a delete, or the old side of a move.
+    gone: int
+
+
+def _audit_rows(view: read.StoreSnapshot, after: int, limit: int) -> list[_AuditRow]:
+    """The next rows that name a page, oldest first."""
+    from .write import ENDS_A_LIFE
+
+    return [
+        _AuditRow(*row)
+        for row in view.connection.execute(
+            f"SELECT seq, revision, path, from_path, reason, {ENDS_A_LIFE} FROM store_audit "
+            "WHERE seq > ? AND path IS NOT NULL ORDER BY seq LIMIT ?",
+            (after, limit),
+        )
+    ]
+
+
+def _newest_rows(view: read.StoreSnapshot, after: int) -> list[_AuditRow]:
+    """The newest rows past `after`, as many as a turn looks at."""
+    return _audit_rows(view, max(after, _audit_head(view) - NEWEST_ROWS_PER_TURN), NEWEST_ROWS_PER_TURN)
+
+
+def _put_saves_first(
+    plan: _Plan,
+    view: read.StoreSnapshot,
+    rows: list[_AuditRow],
+    stamps: dict[str, StoreStamp],
+    *,
+    backlog: bool,
+) -> None:
+    """Put a few pages of the newest saves before the plan's work, so that none waits for a long import.
+
+    A command with more pages waiting than a turn takes is a bulk one, such as an import, and its pages go after
+    those of every other command. `backlog` says that more waits than the plan's own rows show.
+    """
+    waiting: dict[str, str | None] = {}
+    for row in rows:
+        waiting.pop(row.path, None)
+        stamp = stamps.get(row.path)
+        # A stamp of this save's revision or a later one: the drain read the page after it. A page that is gone, or
+        # that no embedding walk reaches, never gets a stamp, so it does not wait and counts for no command.
+        if not row.gone and (stamp is None or stamp.revision < row.revision) and embeddable(row.path):
+            waiting[row.path] = row.reason
+    plan.bulk = frozenset(reason for reason, count in Counter(waiting.values()).items() if count > PAGES_PER_TURN)
+    first: list[str] = []
+    for path in sorted(reversed(waiting), key=lambda rel: waiting[rel] in plan.bulk):
+        meta = view.page_meta(path)
+        if meta is not None and needs_vectors(stamps.get(path), _basis(meta)):
+            first.append(path)
+            if len(first) == SAVES_FIRST_PER_TURN:
+                break
+    # Notes saved together become searchable together.
+    plan.publish.update([path for path in first if waiting[path] not in plan.bulk][-1:])
+    rest = [path for path in plan.work if path not in first]
+    plan.work = first + rest
+    if first and backlog:
+        plan.at_least = len(first)
+        if rest:
+            # The second place is the backlog's own in every turn, for the page that has waited longest: the newest
+            # of the rest can be saves again, and saves that never stop would then hold up the backlog for ever.
+            places = {path: place for place, path in enumerate(waiting)}  # a page without one was saved before them
+            own = min(rest, key=lambda path: places.get(path, -1))
+            rest.remove(own)
+            plan.work = [first[0], own, *first[1:], *rest]
+            plan.at_least = 2
+            plan.publish.add(first[0])
 
 
 def _census_plan(index: EmbeddingIndex, view: read.StoreSnapshot) -> _Plan:
     """Every page against every stamp: the first pass, and the one after a migration or rollback."""
-    plan = _Plan(cursor=(view.revision, _audit_head(view)))
+    head = _audit_head(view)
+    plan = _Plan(head, cursor=(view.revision, head))
     stored = {meta.path: meta for meta in view.pages()}
-    _file_pages(plan, view, sorted(stored), index.store_stamps(), metas=stored)
+    stamps = index.store_stamps()
+    _file_pages(plan, view, sorted(stored), stamps, metas=stored)
+    _put_saves_first(plan, view, _newest_rows(view, 0), stamps, backlog=True)
+    if len(plan.work) <= PAGES_PER_TURN:
+        # Only a turn that does all of them moves the cursor, and saves that never stop would end each one.
+        plan.at_least_slow = PAGES_PER_TURN
     # A path that only the sidecar knows, and that the store would own (a page deleted before the
     # sidecar caught up), has no meta. The sidecar's rows for files the store does not own stay.
     plan.drop += sorted(path for path in index.row_paths() if path not in stored and owned(path))
@@ -484,7 +608,7 @@ def _level_plan(index: EmbeddingIndex, view: read.StoreSnapshot, seq: int) -> _P
     page that fails for good would otherwise keep every other page from its renewal. The walk's turns
     follow each other without a poll between them, so owed pages that all failed sit out a poll.
     """
-    plan = _Plan(level_seq=seq)
+    plan = _Plan(seq)
     walk = _walk_due(index)
     owed: list[str] = []
     outdated: list[tuple[str, str]] = []
@@ -533,10 +657,12 @@ def _advance_walk(walk: _Walk, reached: str | None, failed: bool) -> None:
         walk.rests_until = time.monotonic() + RENEWAL_REST_SECONDS
 
 
-def _save_waits(vault_root: Path, level_seq: int) -> bool:
-    """Whether the audit trail goes past the seq that the turn's plan follows."""
+def _save_waits(vault_root: Path, plan: _Plan) -> bool:
+    """Whether a command that is not a bulk one saved or removed a page after the plan was made."""
     with read.snapshot(vault_root) as view:
-        return _audit_head(view) > level_seq
+        return any(
+            row.reason not in plan.bulk and embeddable(row.path) for row in _newest_rows(view, plan.level_seq)
+        )
 
 
 def _file_pages(
@@ -569,13 +695,14 @@ def _carry_out(
     from .. import foreground_priority, semantic_drain
 
     embedded = owed = 0
+    began = time.monotonic()
     long_page = False
     batch: list[tuple[str, StoreStamp, ParentRows]] = []
     handled = 0
     renewal = plan.renewal
     renewing = renewal.pages if renewal is not None else {}
     reached = renewal.walk.after if renewal is not None else None
-    renewal_failed = False
+    renewal_failed = cut = False
     def flush() -> None:
         nonlocal embedded, owed, renewal_failed
         if not batch:
@@ -607,8 +734,10 @@ def _carry_out(
         for rel in foreground_priority.yielding_in_bulk(plan.work):  # a request runs ahead of each page
             if handled >= pages or (stop is not None and stop.is_set()):
                 break
-            save_first = (long_page or rel in renewing) and plan.level_seq is not None
-            if save_first and _save_waits(vault_root, plan.level_seq):
+            save_first = long_page or rel in renewing
+            slow = handled >= plan.at_least_slow and time.monotonic() - began >= SAVE_WAITS_SECONDS
+            if (save_first or slow) and handled >= plan.at_least and _save_waits(vault_root, plan):
+                cut = not save_first
                 break
             if rel in renewing:
                 reached = rel
@@ -645,6 +774,8 @@ def _carry_out(
                 over = waiting.reserved > runtime_resources.SEMANTIC_SMALL_RESERVE_BYTES
                 if long_page or len(batch) >= publication or over or other_model:
                     flush()
+            if rel in plan.publish:  # also when this page failed: those before it do not wait
+                flush()
     except foreground_priority.BulkCancelled:
         flush()  # The pages finished before the stop: a long one took minutes, and its rows are right.
         raise
@@ -674,6 +805,8 @@ def _carry_out(
         or plan.more_audit
         or (plan.retry_full and bool(embedded or purged))
         or walk_waits,
+        handled=handled,
+        cut=cut,
     )
 
 

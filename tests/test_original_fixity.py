@@ -36,6 +36,7 @@ from evermatter import (
     runtime_readiness,
 )
 from evermatter.governance.principal import library_scope
+from evermatter.vault_store import relationship_files
 
 TRANSCRIPT = b"Field recording, side A: the river gauge read 2.4 m at dawn.\n"
 DAMAGED = b"Field recording, side A: the river gauge read 9.9 m at dawn.\n"  # same size, other bytes
@@ -671,6 +672,80 @@ def test_a_line_added_after_a_text_original_s_fence_stays_reported_across_the_ne
 
     [finding] = _findings(vault)
     assert (finding.meta["state"], finding.path) == ("corrupt_no_copy", page.relative_to(vault).as_posix())
+
+
+def _with_block(page: bytes) -> bytes:
+    """The page as a store's projector writes it once the page has a relationship."""
+    return relationship_files.splice_block(page, ["### Stored relationships", "- survey supports -> 1"])
+
+
+@pytest.mark.parametrize("damage", (
+    lambda page: _with_block(page.replace(b"rose overnight", b"fell overnight")),
+    lambda page: _with_block(page.replace(b"rose overnight.\n", b"")),
+    lambda page: _with_block(page + b"An afterthought typed below the fence.\n"),
+    lambda page: _with_block(page) + b"An afterthought typed below the block.\n",
+    lambda page: _with_block(page).replace(b"supports -> 1", b"supports -> 2"),
+    lambda page: _with_block(page)[:-20],
+    lambda page: page[:page.index(b"rose overnight")],
+    lambda page: page.replace(b"The river", _with_block(b"") + b"The river"),
+), ids=("text changed", "text shortened", "line above the block", "line below the block", "block edited", "block cut",
+        "page cut", "block among the text"))
+def test_a_relations_block_hides_no_damage_and_stops_no_pass(vault: Path, damage) -> None:
+    """Catches a block that is set aside with something else, or one that no longer reads and ends the pass for every other original."""
+    page = _text_source(vault)
+    other = _stored(vault, "Recordings")
+    original_fixity.walk(vault)
+    assert original_fixity.run_pass(vault).outcomes == {"verified": 2}
+
+    before = page.read_bytes()
+    page.write_bytes(damage(before))
+    assert page.read_bytes() != before
+    assert original_fixity.run_pass(vault).outcomes == {"corrupt_no_copy": 1, "verified": 1}
+
+    [finding] = _findings(vault)
+    assert finding.path == page.relative_to(vault).as_posix() and other.read_bytes() == TRANSCRIPT
+
+
+@pytest.mark.parametrize("linked", (False, True), ids=("no relationship", "a relationship"))
+@pytest.mark.parametrize("text", (
+    _with_block(b"# Gauge survey\n\nThe river rose overnight.\n"),
+    b"The river rose overnight.\n<!-- evermatter:relations-end -->\nThat line ends a block.\n",
+    b"The river rose overnight.\n<!-- evermatter:relations are kept here -->\nThat line is a comment.\n",
+), ids=("a copy of a page with a block", "an end marker", "a start marker"))
+def test_a_marker_line_of_an_imported_text_belongs_to_the_text(vault: Path, text: bytes, linked: bool) -> None:
+    """Catches a check that takes a block out of the original itself, or that calls a text damaged for a marker line which it quotes."""
+    planned = {"title": "Gauge survey", "original_path": "Notes/gauge-survey.md",
+               "original_sha256": hashlib.sha256(text).hexdigest(), "original_bytes": len(text)}
+    page = vault / "Knowledge Base" / "Sources" / "Gauge survey.md"
+    sound = adopt.render_text_source(planned, text.decode(), date_iso="2026-11-01", collection=None).encode()
+    written = _with_block if linked else bytes
+    page.write_bytes(written(sound))
+    original_fixity.walk(vault)
+    assert original_fixity.run_pass(vault).outcomes == {"verified": 1}
+
+    for damaged in (sound.replace(b"rose overnight", b"fell overnight"), sound.replace(b"The river rose overnight.\n", b"")):
+        assert damaged != sound
+        page.write_bytes(written(damaged))
+        assert original_fixity.run_pass(vault).outcomes == {"corrupt_no_copy": 1}
+    page.write_bytes(written(sound))
+    assert original_fixity.run_pass(vault).outcomes == {"verified": 1}
+
+
+def test_the_next_pass_clears_a_report_that_a_relations_block_caused(vault: Path, monkeypatch) -> None:
+    """Catches a false report of damage that stays with the owner although its page is sound and nobody touches it again."""
+    page = _text_source(vault)
+    original_fixity.walk(vault)
+    original_fixity.run_pass(vault)
+    page.write_bytes(_with_block(page.read_bytes()))
+    with monkeypatch.context() as earlier:
+        # As the check read a page before it knew the block.
+        earlier.setattr(relationship_files, "strip_last_block", lambda page: page)
+        assert original_fixity.run_pass(vault).outcomes == {"corrupt_no_copy": 1}
+    [finding] = _findings(vault)
+    assert finding.meta["state"] == "corrupt_no_copy" and original_fixity.readiness(vault)["unresolved"] == 1
+
+    assert original_fixity.run_pass(vault).outcomes == {"verified": 1}
+    assert _findings(vault) == [] and original_fixity.readiness(vault)["unresolved"] == 0
 
 
 def test_a_linked_note_never_stops_the_walk_or_the_pass(vault: Path) -> None:

@@ -18,6 +18,8 @@ from test_adoption_series import _window
 from evermatter import (
     adoption_plan,
     adoption_run,
+    auth_sessions,
+    cli_ops,
     cloud_import_job,
     import_filing,
     import_stage,
@@ -578,7 +580,7 @@ def test_a_done_stage_lists_what_it_left_out_by_reason_and_counts_the_rest_as_re
     assert view["left_out"] == {
         "by_reason": {"outside_run": 2},
         "items": [{"path": ".draft.md", "code": "outside_run"}, {"path": "Archive/.old.md", "code": "outside_run"}],
-        "truncated": False,
+        "truncated": False, "files": 2,
     }
     assert view["progress"] == {
         "total": 5, "filed": len(FILES), "skipped_duplicates": 0, "failed": 0, "left_out": 2, "remaining": 0}
@@ -676,3 +678,154 @@ def test_the_filing_view_refuses_a_run_id_and_a_path_that_is_not_a_staged_folder
         with pytest.raises(adoption_run.AdoptionRunError) as refused:
             adoption_run.status(vault, view="filing", **kwargs)
         assert refused.value.code == "IMPORT_REQUEST_INVALID"
+
+
+def _ended_with_texts_left_out(vault: Path, monkeypatch, files: dict[str, bytes]) -> str:
+    """A stage that ended before the repair of finished imports: its texts are saved and its record lists them as `source_differs`."""
+    import_id = _stage(vault, files=files)
+    filer = import_filing.Filer(vault)
+    with monkeypatch.context() as earlier:
+        earlier.setattr(adoption_run, "_text_source_holds", lambda *_: False)
+        filer.register(import_id, principal=_owner(), surface=None)
+        _drive(filer, import_id)
+    import_filing._update(vault, import_id, lambda record: record.pop("compared", None) and None)
+    store = adoption_run.AdoptionRunStore(vault)
+    for listed in store.runs_at(f"_Imports/{import_id}"):
+        run = store.load_for_update(listed["run_id"])
+        for outcome in run["outcomes"].values():
+            outcome.pop("compared", None)
+        store.save(run)
+    assert import_filing.read_view(vault, import_id)["left_out"]["by_reason"] == {"source_differs": len(files)}
+    return import_id
+
+
+def test_a_finished_import_compares_its_copies_over_many_calls_without_a_stall(vault: Path, monkeypatch) -> None:
+    """Catches a filer that waits, or that parks an import with nothing left to file, because a comparison changes no count."""
+    files = {f"note-{number}.md": f"# Note {number}\n".encode() for number in range(adoption_run.FILING_STALL_CALLS + 3)}
+    import_id = _ended_with_texts_left_out(vault, monkeypatch, files)
+    _every_call_ends_for_a_waiting_writer(monkeypatch)
+    filer = import_filing.Filer(vault)
+    filer.scan()
+
+    unmoved, delays = 0, []
+    while (delay := filer.run_once(import_id)) is not None and len(delays) < 60:
+        delays.append(delay)
+        unmoved = max(unmoved, import_filing.read_record(vault, import_id)["unmoved"])
+
+    view = import_filing.read_view(vault, import_id)
+    assert view["state"] == "done" and view["left_out"]["by_reason"] == {} and set(delays) == {0.0}
+    assert unmoved < adoption_run.FILING_STALL_CALLS and "rate" not in view, view
+    assert not any((vault / "_Imports" / import_id / name).exists() for name in files) and len(_sources(vault)) == len(files)
+
+
+@pytest.mark.parametrize("answer", ("login", "refused", "warming", "stopped"))
+def test_a_finished_import_keeps_its_record_when_its_copies_cannot_be_compared_now(vault: Path, monkeypatch, answer: str) -> None:
+    """Catches an import with every file filed that asks the person for a login or for support, because the server could not compare."""
+    import_id = _ended_with_texts_left_out(vault, monkeypatch, {"a.md": b"# A\n"})
+    before = import_filing.read_view(vault, import_id)
+
+    def invoke(*_arguments: object) -> dict:
+        if answer == "stopped":
+            return {"filing": "stopped", "stop": {"code": "RUN_NOT_FOUND", "reason": "gone"}, "progress": None, "person": []}
+        raise cli_ops.OpError("MUTATION_WARMING" if answer == "warming" else "RUN_NOT_FOUND", "not now")
+
+    filer = import_filing.Filer(vault)
+    with monkeypatch.context() as faulty:
+        if answer == "login":
+            faulty.setattr(write_intake, "login_state", lambda _principal: auth_sessions.OriginLogin.NOT_VALID)
+        else:
+            faulty.setattr(filer, "_invoke", invoke)
+        assert filer.run_once(import_id) == (import_filing._FAULT_BACKOFF_SECONDS if answer == "warming" else None)
+    after = import_filing.read_view(vault, import_id)
+    if answer == "login":
+        assert after == before  # no call began
+    assert (after["state"], after["stop"], after["needs"], after["left_out"]) == ("done", None, [], before["left_out"])
+
+    filer.scan()
+    _drive(filer, import_id)
+    assert import_filing.read_view(vault, import_id)["left_out"]["by_reason"] == {}
+
+
+@pytest.mark.parametrize("answer", ("login", "refused"))
+def test_a_finished_import_asks_nothing_when_its_comparison_is_cut_off_after_the_first_call(vault: Path, monkeypatch, answer: str) -> None:
+    """Catches a record that stops being `done` at the first call of a comparison, so that the next one asks for a login or for support."""
+    import_id = _two_pages_left_out(vault, monkeypatch)
+    before = import_filing.read_view(vault, import_id)
+
+    def refused(*_arguments: object) -> dict:
+        raise cli_ops.OpError("RUN_NOT_FOUND", "not now")
+
+    filer = import_filing.Filer(vault)
+    filer.scan()
+    assert filer.run_once(import_id) == 0.0, "one call compared both pages, so nothing was cut off"
+    with monkeypatch.context() as faulty:
+        if answer == "login":
+            faulty.setattr(write_intake, "login_state", lambda _principal: auth_sessions.OriginLogin.NOT_VALID)
+        else:
+            faulty.setattr(filer, "_invoke", refused)
+        assert filer.run_once(import_id) is None
+    after = import_filing.read_view(vault, import_id)
+    assert (after["state"], after["stop"], after["needs"]) == ("done", None, []), after
+    assert (after["person"], after["left_out"], after["progress"]) == (before["person"], before["left_out"], before["progress"])
+
+    started = import_filing.Filer(vault)
+    started.scan()
+    _drive(started, import_id)
+    ended = import_filing.read_view(vault, import_id)
+    assert (ended["state"], ended["left_out"]["by_reason"], ended["person"]) == ("done", {}, [])
+
+
+def _two_pages_left_out(vault: Path, monkeypatch) -> str:
+    """An import of two pages of one text each: its comparison takes two calls."""
+    monkeypatch.setattr(adoption_run, "MAX_CANDIDATES_DEFAULT", 1)
+    return _ended_with_texts_left_out(vault, monkeypatch, {"a.md": b"# A\n", "b.md": b"# B\n"})
+
+
+def test_a_file_call_on_a_finished_import_reopens_its_record_only_for_new_files(vault: Path, monkeypatch) -> None:
+    """Catches an agent's `file` call that makes a finished import ask for a login again, and one whose new file nobody files."""
+    import_id = _two_pages_left_out(vault, monkeypatch)
+    before = import_filing.read_view(vault, import_id)
+    filer = import_filing.Filer(vault)
+
+    filer.register(import_id, principal=_owner(), surface=None)
+    assert import_filing.read_view(vault, import_id) | {"as_of": before["as_of"]} == before
+
+    (vault / "_Imports" / import_id / "c.md").write_bytes(b"# C\n")
+    filer.register(import_id, principal=_owner(), surface=None)
+    assert import_filing.read_view(vault, import_id)["state"] == "working"
+    _drive(filer, import_id)
+    assert import_filing.read_view(vault, import_id)["state"] == "done" and len(_sources(vault)) == 3
+
+
+def test_every_page_of_a_finished_import_reports_what_the_comparison_settled(vault: Path, monkeypatch) -> None:
+    """Catches a last page that still counts the texts of the earlier pages as left out, and offers to discard them."""
+    monkeypatch.setattr(adoption_run, "MAX_CANDIDATES_DEFAULT", 2)
+    files = {f"note-{number}.md": f"# Note {number}\n".encode() for number in range(6)}
+    import_id = _ended_with_texts_left_out(vault, monkeypatch, files)
+    filer = import_filing.Filer(vault)
+    filer.scan()
+    _drive(filer, import_id)
+
+    pages = [adoption_run.status(vault, run_id=page["run_id"]) for page in adoption_run.AdoptionRunStore(vault).runs_at(f"_Imports/{import_id}")]
+    assert len(pages) == 3
+    for page in pages:
+        assert (page["finish"]["consumed"], page["finish"]["residual"]["files"]) == (2, 0), page["finish"]
+        assert not {"review-residual", "discard"} & {action["action"] for action in page["next_actions"]}
+
+
+def test_the_filer_lists_a_finished_import_only_when_its_stage_still_holds_texts_to_compare(vault: Path, monkeypatch) -> None:
+    """Catches a start that calls `file` on every import that ever ended."""
+    listed = _ended_with_texts_left_out(vault, monkeypatch, {"a.md": b"# A\n"})
+    discarded = _ended_with_texts_left_out(vault, monkeypatch, {"b.md": b"# B\n"})
+    other = _stage(vault, files={"c.md": b"# C\n", ".draft.md": b"# draft\n"})
+    filer = import_filing.Filer(vault)
+    filer.register(other, principal=_owner(), surface=None)
+    _drive(filer, other)
+    shutil.rmtree(vault / "_Imports" / discarded)
+    kept = import_filing.read_record(vault, discarded)
+
+    started = import_filing.Filer(vault)
+    started.scan()
+
+    assert set(started._due) == {listed}
+    assert started.run_once(discarded) is None and import_filing.read_record(vault, discarded) == kept

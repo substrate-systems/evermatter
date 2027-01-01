@@ -28,6 +28,10 @@ _CHANGEABLE = ("roles", "untitled", "attachment", "words", "skip_labels")
 #: The attributes that every entry carries, whatever its parser.
 # nosemgrep: ep-word-set -- The registry schema's closed attribute names, not vocabulary.
 _COMMON = frozenset({"file_glob", "parser"})
+#: What an entry whose parser derives items may carry: the words for its items, so that a count of them reads as a sentence.
+_ITEM_NAMES = "item_names"
+#: The closed key set of `item_names`: the grammatical number.
+_NUMBERS = frozenset({"one", "other"})
 _MAX_LABEL_CHARS = 80
 _MAX_SKIP_LABELS = 64
 #: The longest file name or name limit an entry may state; a file name never passes 255 bytes, and a limit past it names nothing.
@@ -80,6 +84,9 @@ def _fact_shape(name: str, value: object, parser: str) -> str | None:
             and all(_one_line(role, 64) and _phrase(label) for role, label in value.items())
         )
         return None if ok else "roles maps each shown author role to one short display label"
+    if name == _ITEM_NAMES:
+        ok = isinstance(value, Mapping) and set(value) == _NUMBERS and all(_phrase(word) for word in value.values())
+        return None if ok else f"{_ITEM_NAMES} must give one short phrase for each of " + ", ".join(sorted(_NUMBERS))
     if name == "words":
         keys = PARSERS[parser].words
         ok = isinstance(value, Mapping) and set(value) == keys and all(_phrase(word) for word in value.values())
@@ -99,9 +106,12 @@ def _check(entry: registry.Entry, entries: Mapping[str, registry.Entry]) -> None
     if not _one_line(pattern, 255) or "/" in pattern or "\\" in pattern or pattern.startswith(".") or not pattern.strip("*?"):
         raise registry.RegistryError("INVALID_SOURCE_FORMAT: file_glob must be one file name pattern, such as conversations*.json")
     needed = _COMMON | PARSERS[parser].needs
-    if extra := sorted(set(attributes) - needed):
+    taken = needed if PARSERS[parser].read is None else needed | {_ITEM_NAMES}
+    if extra := sorted(set(attributes) - taken):
         raise registry.RegistryError(
-            f"INVALID_SOURCE_FORMAT: {parser} does not read {', '.join(extra)}; it reads {', '.join(sorted(needed))}")
+            f"INVALID_SOURCE_FORMAT: {parser} does not read {', '.join(extra)}; it reads {', '.join(sorted(taken))}")
+    if _ITEM_NAMES in attributes and (wrong := _fact_shape(_ITEM_NAMES, attributes[_ITEM_NAMES], parser)) is not None:
+        raise registry.RegistryError(f"INVALID_SOURCE_FORMAT: {wrong}")
     for name in sorted(needed - {"file_glob", "parser"}):
         if name not in attributes:
             raise registry.RegistryError(f"INVALID_SOURCE_FORMAT: {parser} needs {name}")
@@ -170,7 +180,7 @@ SPEC = registry.RegistrySpec(
     fields=frozenset({"label", "description", "status", "attributes"}),
     attributes=frozenset({
         *_COMMON, "item_keys", "item_kind", "root", "label_header", "suffix_word", "sidecar_name_limit", "media_name_limit",
-        "replaced", *_CHANGEABLE}),
+        "replaced", _ITEM_NAMES, *_CHANGEABLE}),
     immutable=frozenset({
         "attributes.file_glob", "attributes.item_keys", "attributes.parser", "attributes.item_kind", "attributes.root",
         "attributes.label_header", "attributes.suffix_word", "attributes.sidecar_name_limit", "attributes.media_name_limit",
@@ -225,6 +235,16 @@ def formats(vault_root: Path | None) -> tuple[SourceFormat, ...]:
             entry.attributes.get("media_name_limit", 0), dict(entry.attributes.get("replaced", {})))
         for entry in registry.load(SPEC, vault_root).active
     )
+
+
+def names(vault_root: Path | None) -> dict[str, tuple[str, dict[str, str] | None]]:
+    """Each entry's label and the words for its items, by key; None for an entry that gives no words.
+
+    A retired entry is among them: an import that began before the retirement still counts its items.
+    """
+    return {
+        key: (entry.label, dict(entry.attributes[_ITEM_NAMES]) if _ITEM_NAMES in entry.attributes else None)
+        for key, entry in registry.load(SPEC, vault_root).entries.items()}
 
 
 def open_export(path: Path) -> BinaryIO:

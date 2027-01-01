@@ -50,6 +50,8 @@ from .vault import (
     parse_frontmatter,
     slugify_with_truncation_check,
 )
+from .vault_store import mode
+from .vault_store import read as store_read
 
 IMPORTED_FOLDER = source_taxonomy.IMPORTED_PATH_LABEL
 # The code of a file above `client_artifacts.adoption_ceiling()`, on an inventory row, a skipped item and the residual.
@@ -172,18 +174,37 @@ def earlier_import_of(
     )
 
 
-def _source_pages(root: Path) -> list[Path]:
-    """Every Markdown page under Sources, in the order `read_import_index` reads them."""
+def _source_pages(root: Path) -> list[tuple[str, store_read.PageMeta | None]]:
+    """Every Markdown page under Sources by its vault-relative path, in the order `read_import_index` reads them.
+
+    Each comes with the store's metadata when the store holds the vault, else with None. The store lists a page from
+    its commit on; the page's file follows later, so a listing of the files would miss an import that was just filed.
+    """
+    return store_read.retry_once_on_not_active(
+        lambda: _stored_source_pages(root) if mode.store_mode_for_reads(root) else _source_files(root)
+    )
+
+
+def _source_files(root: Path) -> list[tuple[str, store_read.PageMeta | None]]:
     sources = kb_root(root) / "Sources"
-    pages: list[Path] = []
+    pages: list[tuple[str, store_read.PageMeta | None]] = []
     if not sources.is_dir():
         return pages
     for dirpath, dirnames, filenames in os.walk(sources):
         dirnames.sort()
-        pages.extend(
-            Path(dirpath) / name for name in sorted(filenames) if name.lower().endswith(".md")
-        )
+        folder = Path(dirpath).relative_to(root).as_posix()
+        pages.extend((f"{folder}/{name}", None) for name in sorted(filenames) if name.lower().endswith(".md"))
     return pages
+
+
+def _stored_source_pages(root: Path) -> list[tuple[str, store_read.PageMeta | None]]:
+    def as_walked(meta: store_read.PageMeta) -> tuple[list[str], str]:
+        *folders, name = meta.path.split("/")
+        return folders, name  # a folder's own pages come before those of its subfolders
+
+    with store_read.snapshot(root) as view:
+        metas = list(view.pages(f"{(kb_root(root) / 'Sources').relative_to(root).as_posix()}/"))
+    return [(meta.path, meta) for meta in sorted(metas, key=as_walked) if meta.path.lower().endswith(".md")]
 
 
 def source_page_paths(root: Path) -> list[str]:
@@ -192,10 +213,8 @@ def source_page_paths(root: Path) -> list[str]:
     Names only, no page is opened. The Sources index is left out: every filing rewrites it and it
     holds no import, so it must not move `sources_seal`.
     """
-    sources_index = kb_root(root) / "Sources" / "index.md"
-    return [
-        page.relative_to(root).as_posix() for page in _source_pages(root) if page != sources_index
-    ]
+    sources_index = (kb_root(root) / "Sources" / "index.md").relative_to(root).as_posix()
+    return [rel for rel, _meta in _source_pages(root) if rel != sources_index]
 
 
 def sources_seal(paths: Iterable[str]) -> str:
@@ -265,20 +284,28 @@ def mapping_fields(frontmatter: Mapping[str, Any], mapping: Mapping[str, str]) -
 def read_import_entries(root: Path, page: Path) -> list[EarlierImport]:
     """The earlier imports a Source page records: its first path, then each `also_imported_from` path.
 
-    A page that names no original and no mapping, or that cannot be read, gives none.
+    A page that names no original and no mapping, or that cannot be read, gives none. The store answers for a page
+    that it serves; a store that cannot be read raises.
     """
+    rel = page.relative_to(root).as_posix()
     try:
-        return page_import_entries(root, page)
+        meta = store_read.from_store(root, rel, lambda: store_read.owned_meta(root, rel))
+        return page_import_entries(root, page) if meta is None else _stored_import_entries(meta)
     except (OSError, held_fs.HeldFsError, reserved_paths.ReservedPathLeafError):
         return []
 
 
 def page_import_entries(root: Path, page: Path) -> list[EarlierImport]:
-    """`read_import_entries`, except that a page it cannot read raises the refusal instead of giving none."""
-    frontmatter = _leading_frontmatter(root, page)
-    if frontmatter is None:
-        return []
-    rel = page.relative_to(root).as_posix()
+    """The earlier imports that a page's file records; a file it cannot read raises the refusal instead of giving none."""
+    return _import_entries(page.relative_to(root).as_posix(), _leading_frontmatter(root, page) or {})
+
+
+def _stored_import_entries(meta: store_read.PageMeta) -> list[EarlierImport]:
+    """The earlier imports that a stored page records, from the front matter that the store keeps beside its body."""
+    return _import_entries(meta.path, json.loads(meta.frontmatter_json) if meta.frontmatter_json else {})
+
+
+def _import_entries(rel: str, frontmatter: Mapping[str, Any]) -> list[EarlierImport]:
     captured = str(frontmatter.get("captured") or "")
     digest = _text_field(frontmatter.get("original_sha256"))
     bound = originals.bound_path(frontmatter)
@@ -321,13 +348,13 @@ def page_import_entries(root: Path, page: Path) -> list[EarlierImport]:
 
 @dataclass(frozen=True, slots=True)
 class _SourcePage:
-    """What one Source page recorded, and the file state it was read at.
+    """What one Source page recorded, and the state it was read at: a stored page's content hash, or the file's stat.
 
     `signature` is None when the page must be read again on the next refresh: it could not be
-    read, or it changed too recently for its timestamps to prove a later change.
+    read, or its file changed too recently for its timestamps to prove a later change.
     """
 
-    signature: tuple[int, int, int, int] | None
+    signature: tuple[str | int, ...] | None
     entries: tuple[EarlierImport, ...]
 
 
@@ -350,7 +377,7 @@ def _refused_for_now(refusal: Exception) -> bool:
 def _refresh_import_index(
     root: Path, stop: Callable[[], bool] | None, floor: int | None = None
 ) -> tuple[list[EarlierImport], bool]:
-    """The index and whether the pass read every page, reading only the pages whose file signature moved.
+    """The index and whether the pass read every page, reading only the pages whose signature moved.
 
     Reading every Source page on every plan call cost the Sources the vault holds each time, which a plan that
     ends for a waiting writer pays again at each continuation. The signature rule is the note index's (`NoteIndex`).
@@ -366,16 +393,21 @@ def _refresh_import_index(
     pages: dict[str, _SourcePage] = {}
     index: list[EarlierImport] = []
     complete, read = True, 0
-    # A page the process knows costs one `lstat` and is never a stop point: a pass that ended here gives no index, so the
-    # call would plan nothing and the next call would walk the same pages again. The walk's cost per call is the
-    # follow-up change's to bound (design D1a, "What a writer waits for").
-    for page in _source_pages(root):
-        rel = page.relative_to(root).as_posix()
-        try:
-            info = page.lstat()
-        except OSError:
-            continue
-        signature = _page_signature(info)
+    # A page the process knows costs one `lstat`, and nothing in store mode. It is never a stop point: a pass that ended
+    # here gives no index, so the call would plan nothing and the next call would walk the same pages again. The walk's
+    # cost per call is the follow-up change's to bound (design D1a, "What a writer waits for").
+    for rel, meta in _source_pages(root):
+        page = root / rel
+        if meta is None:
+            try:
+                info = page.lstat()
+            except OSError:
+                continue
+            signature: tuple[str | int, ...] = _page_signature(info)
+            # The signature is taken before the read, so a change during the read shows next time.
+            settled = max(info.st_mtime_ns, info.st_ctime_ns) < settled_before
+        else:
+            signature, settled = (meta.sha256,), True
         seen = known.get(rel)
         if seen is None or seen.signature != signature:
             # Asked before a read, never before a page the process already knows.
@@ -383,10 +415,9 @@ def _refresh_import_index(
                 complete = False
                 break
             read += 1
-            # The signature is taken before the read, so a change during the read shows next time.
-            settled = max(info.st_mtime_ns, info.st_ctime_ns) < settled_before
             try:
-                seen = _SourcePage(signature if settled else None, tuple(page_import_entries(root, page)))
+                entries = page_import_entries(root, page) if meta is None else _stored_import_entries(meta)
+                seen = _SourcePage(signature if settled else None, tuple(entries))
             except (OSError, held_fs.HeldFsError, reserved_paths.ReservedPathLeafError) as refusal:
                 if stop is not None and _refused_for_now(refusal):
                     # The page was not read, so a pass that went on would call it a page with no imports and a plan
@@ -1197,6 +1228,7 @@ def plan_item(
     ceiling: int,
     vouched: tuple[import_stage.Identity, str] | None = None,
     seen: dict[tuple[str, bool, str], Mapping[str, Any]] | None = None,
+    from_export: bool = False,
 ) -> tuple[dict[str, Any], str | None] | dict[str, Any]:
     """Facts, identity and a frozen destination for one original; or a refusal dict.
 
@@ -1206,7 +1238,8 @@ def plan_item(
     `seen` holds the writes the plan has made so far, by digest, protection class and form (`seen_in_plan`);
     an original that repeats one gives `duplicate-of` and the same mapping. A text file and a file kept as an
     original are two forms, so neither is the other's duplicate, in the plan or in the vault. A write this call plans
-    joins `seen`. `reads` is the plan's `caller_reads`.
+    joins `seen`. `reads` is the plan's `caller_reads`. `from_export` says that the file is the text of an item
+    that the cell derived from an app export (`shares_source`).
     """
     with call_spans.span("adoption.plan_read"):
         read = read_facts(root, original_path, ceiling=ceiling, text_hint=text_hint, vouched=vouched)
@@ -1221,6 +1254,8 @@ def plan_item(
     }
     if text is not None:
         item.update(text_facts(original_path, text))
+        if from_export:
+            item["from_export"] = True
     else:
         item.update(
             title=Path(original_path).stem or original_path,
@@ -1290,25 +1325,24 @@ def plan_item(
     mapping = import_mapping(
         original_path, collection=collection, collection_path=item["collection_path"]
     )
+    if shares_source(item):
+        mapping = None
     first = (seen or {}).get((item["original_sha256"], protected, item["form"]))
     if first is not None:
         item.update(
-            action="duplicate-of", duplicate_of=first["original_path"], mapping=mapping,
+            action="duplicate-of", duplicate_of=first["original_path"], **({} if mapping is None else {"mapping": mapping}),
             target_path=first["target_path"], target_ref=first["target_ref"],
             artifact_path=first["artifact_path"],
         )
         return holds_source(item)
     with call_spans.span("adoption.plan_duplicates"):
-        lookup = duplicates.find_duplicate(
-            root, sha256=item["original_sha256"], lane=duplicates.SOURCES, protected=protected,
-            keeps_original=item["form"] == "artifact",
-        )
+        lookup = find_stored(root, item, protected=protected)
     if not lookup.available:
         item["duplicate_check_unavailable"] = True
     # A copy that the caller cannot write takes no mapping, so this import keeps a copy of its own.
     if lookup.hit is not None and access.writable_reason(root, lookup.hit.path) is None:
         item.update(
-            action="already-imported", mapping=mapping, target_path=lookup.hit.path,
+            action="already-imported", **({} if mapping is None else {"mapping": mapping}), target_path=lookup.hit.path,
             target_ref=context_refs.source_ref(lookup.hit.path),
             artifact_path=lookup.hit.payload.artifact_path,
         )
@@ -1333,6 +1367,34 @@ def plan_item(
     if seen is not None:
         seen.setdefault((item["original_sha256"], protected, item["form"]), item)
     return item, text
+
+
+def shares_source(item: Mapping[str, Any]) -> bool:
+    """Whether an item that repeats a stored text takes the Source that an earlier import made for it.
+
+    Only the text of a chat, a mail or a note that the cell derived from an app export does: it begins with its title,
+    and its file name is made from it. An attachment of it and any other text file keep a Source of their own, because
+    the name can be all that tells them apart, as with daily notes from one template. The shared Source stays as it is:
+    the record of each import says where its own copy was.
+    """
+    return bool(item.get("from_export")) and item["form"] == "text"
+
+
+def find_stored(root: Path, item: Mapping[str, Any], *, protected: bool) -> duplicates.DuplicateLookup:
+    """The Source that stores the item's exact bytes and that the item may take instead of a copy of its own."""
+    shares = shares_source(item)
+    lookup = duplicates.find_duplicate(
+        root, sha256=item["original_sha256"], lane=duplicates.SOURCES, protected=protected,
+        keeps_original=item["form"] == "artifact", needs_id=not shares, prefer=_made_by_an_import if shares else None,
+    )
+    if shares and lookup.hit is not None and not _made_by_an_import(lookup.hit):
+        return duplicates.DuplicateLookup(None)
+    return lookup
+
+
+def _made_by_an_import(found: duplicates.Duplicate) -> bool:
+    """Whether the page is the Source of an import, which holds the text between fences where `finish` compares it."""
+    return bool(page_mappings(found.payload.frontmatter))
 
 
 def allocate_source(

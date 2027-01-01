@@ -37,6 +37,7 @@ from test_managed_collections_migration import coordinator_url, loopback_coordin
 from test_vault_store_migration import ALPHA, BETA
 
 from evermatter import (
+    compiled_history,
     embedding_index,
     embeddings,
     find,
@@ -879,6 +880,222 @@ def test_a_save_during_a_long_transcript_is_embedded_before_the_next_one(stored,
     catch_up(stored)
     catch_up(stored)  # the next poll, which takes the pages that are still owed
     assert tried == ([first, ALPHA, second] if owed else [second, ALPHA, first])
+
+
+def imported(number: int) -> str:
+    return f"Knowledge Base/Notes/Imported {number:02}.md"
+
+
+def import_pages(writer_, numbers) -> list[str]:
+    """What an import leaves: more pages than a turn takes, all saved by one command."""
+    write.commit(writer_, write.StoreChange(write.Origin.GOVERNED, "import", puts=tuple(
+        write.PagePut(imported(number), note(f"Imported {number}", f"Buoy {number} was moored.")) for number in numbers
+    )))
+    return [imported(number) for number in numbers]
+
+
+@pytest.fixture
+def small_turns(monkeypatch):
+    """Turns of four pages that read six audit rows, so that a short import is a long backlog."""
+    monkeypatch.setattr(vectors, "PAGES_PER_TURN", 4)
+    return {"pages": 4, "audit_rows": 6}
+
+
+def proven(root, rel: str) -> bool:
+    stamp = index_of(root).store_stamps([rel]).get(rel)
+    return stamp is not None and not stamp.owed and stamp.sha256 == stored_sha(root, rel)
+
+
+def test_a_save_during_a_long_import_gets_its_vectors_in_the_next_turn(stored, writer, encoder, monkeypatch, small_turns):
+    """A note saved while an import waits stays out of the search by meaning for the hours that the whole import
+    takes, also when the import saves more pages after it."""
+    catch_up(stored)
+    pages = [*import_pages(writer, range(20)), ALPHA, *map(imported, range(20, 30))]
+    commit(writer, HARBOUR)
+    import_pages(writer, range(20, 30))
+    found = []
+    tried = watch_pages(monkeypatch, lambda _rel: found.append(proven(stored, ALPHA)))
+
+    vectors.drain(stored, **small_turns)
+    assert (tried[0], found[:2]) == (ALPHA, [False, True]), "nor does it wait for the page behind it"
+    assert not all(proven(stored, rel) for rel in pages)
+
+    catch_up(stored, **small_turns)
+    assert all(proven(stored, rel) for rel in pages)
+    assert sorted(tried) == sorted(pages), "each page is embedded once, and none is passed over"
+    with read.snapshot(stored) as view:
+        assert index_of(stored).store_cursor()[1] == vectors._audit_head(view)
+
+
+def test_a_page_renamed_or_deleted_during_a_long_import_keeps_its_vectors_or_loses_them(
+    stored, writer, encoder, small_turns
+):
+    """A move read before the rows of its old path: the page is encoded again, or the old path stays in the search."""
+    catch_up(stored)
+    old_texts = chunk_texts(stored, BETA)
+    pages = import_pages(writer, range(20))
+    renamed = "Knowledge Base/Notes/Renamed.md"
+    moves = (write.PageMove(BETA, MOVED), write.PageMove(pages[0], renamed))
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "tidy", moves=moves))
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "remove", deletes=(write.PageDelete(ALPHA),)))
+    encoder.texts.clear()
+
+    vectors.drain(stored, **small_turns)
+    assert chunk_texts(stored, MOVED) == old_texts and proven(stored, renamed)
+    assert not set(old_texts) & set(encoder.texts), "the new path reused the old path's vectors"
+
+    catch_up(stored, **small_turns)
+    assert sum("Buoy 0 " in text for text in encoder.texts) == 1, "a page moved before its turn is encoded once"
+    stamps = index_of(stored).store_stamps()
+    assert not {ALPHA, BETA, pages[0]} & {*stamps, *index_of(stored).row_paths()}
+    assert all(proven(stored, rel) for rel in [MOVED, renamed, *pages[1:]])
+
+
+def test_steady_saves_during_slow_turns_neither_wait_for_a_whole_turn_nor_stop_the_import(
+    stored, writer, encoder, monkeypatch, small_turns
+):
+    """On a slow machine one turn takes many minutes, so a save must not wait for its end. If each save went before
+    a page of the import, a page that is saved again and again would hold the import for ever. And the turn goes on
+    after each save: an overloaded machine rests after a turn, so many short ones would leave the import no time."""
+    monkeypatch.setattr(vectors, "SAVE_WAITS_SECONDS", 0.0)
+    turns = small_turns | {"pages": 12}
+    catch_up(stored)
+    pages = import_pages(writer, range(20))
+    commit(writer, HARBOUR)
+    tried = watch_pages(monkeypatch, lambda _rel: commit(writer, HARBOUR + b"\nLine %d.\n" % len(tried)))
+
+    assert vectors.drain(stored, **turns).more
+    assert (tried[::2], tried[1::2]) == ([ALPHA] * 6, pages[:6]), "one page of the import after each save"
+    for _ in pages:
+        if not all(proven(stored, rel) for rel in pages):
+            vectors.drain(stored, **turns)
+    assert all(proven(stored, rel) for rel in pages)
+
+
+def test_notes_saved_again_and_again_do_not_hold_up_an_import(stored, writer, encoder, monkeypatch):
+    """Twelve notes saved in rotation are always the newest pages without vectors. If they also took the place that
+    a turn keeps for the import, its pages would wait until the saves stop."""
+    monkeypatch.setattr(vectors, "SAVE_WAITS_SECONDS", 0.0)
+    monkeypatch.setattr(vectors, "PAGES_PER_TURN", 12)
+    catch_up(stored)
+    before = index_of(stored).store_cursor()
+
+    def save(number):
+        log = f"Log {number % 12:02}"
+        commit(writer, note(log, f"Line {number} of the log."), f"Knowledge Base/Notes/{log}.md")
+
+    pages = import_pages(writer, range(2))
+    for number in range(12):
+        save(number)
+    pages += import_pages(writer, range(2, 14))
+    tried = watch_pages(monkeypatch, lambda _rel: save(12 + len(tried)))
+
+    for _ in range(16):
+        if not all(proven(stored, rel) for rel in pages):
+            vectors.drain(stored, pages=4, audit_rows=14)
+    assert all(proven(stored, rel) for rel in pages)
+    assert index_of(stored).store_cursor() > before
+
+
+def test_the_newer_pages_of_an_import_do_not_end_its_plan_but_a_save_does(
+    stored, writer, encoder, monkeypatch, small_turns
+):
+    """An import that still files pages would else end the plan after each two of its own."""
+    monkeypatch.setattr(vectors, "SAVE_WAITS_SECONDS", 0.0)
+    catch_up(stored)
+    import_pages(writer, range(20))
+
+    def more_saves(_rel):
+        import_pages(writer, [20 + len(tried)])
+        if len(tried) == 3:
+            commit(writer, HARBOUR)
+
+    tried = watch_pages(monkeypatch, more_saves)
+    vectors.drain(stored, **small_turns | {"pages": 5})
+    assert tried == [imported(19), imported(0), imported(18), ALPHA, imported(1)]
+
+
+def test_a_note_goes_first_after_many_edits_by_the_same_command(stored, writer, encoder, monkeypatch):
+    """Each edit also saves a record of the page's history, which never gets vectors. Counted as pages that wait,
+    these records make a person's own edits look like an import, and the next note waits behind the real one."""
+    history = compiled_history.history_dir("evermatter://memory/00000000-0000-4000-8000-000000000001")
+    saved = "Knowledge Base/Notes/Zz.md"
+
+    def edit(*puts):
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "edit", puts=tuple(write.PagePut(rel, body) for rel, body in puts)
+        ))
+
+    catch_up(stored)
+    for number in range(40):
+        edit(
+            ((ALPHA, BETA)[number % 2], note("Edited", f"Line {number}.")),
+            (f"{history}/{number}.json", b'{"version": %d}\n' % number),
+        )
+        import_pages(writer, [number])
+    edit((saved, note("Zz", "A new buoy was moored.")))
+    import_pages(writer, [40, 41])
+    tried = watch_pages(monkeypatch)
+
+    vectors.drain(stored, pages=1)
+    assert tried == [saved]
+
+
+@pytest.mark.parametrize("audit_rows", [6, 256], ids=["backlog", "few_rows"])
+def test_notes_saved_together_do_not_wait_for_the_import_pages_behind_them(
+    stored, writer, encoder, monkeypatch, small_turns, audit_rows
+):
+    """Three notes saved together, of which one is found by meaning at once and the others many import pages later."""
+    catch_up(stored)
+    import_pages(writer, range(10))
+    notes = [ALPHA, BETA, "Knowledge Base/Notes/Zz.md"]
+    for number, rel in enumerate(notes):
+        commit(writer, note(f"Watch {number}", f"The keeper logged buoy {number}."), rel)
+    ready = []
+    tried = watch_pages(monkeypatch, lambda _rel: ready.append(sum(proven(stored, rel) for rel in notes)))
+
+    vectors.drain(stored, pages=6, audit_rows=audit_rows)
+    behind = 1 + max(tried.index(rel) for rel in notes)
+    assert tried[0] == notes[-1] and behind <= vectors.SAVES_FIRST_PER_TURN
+    assert ready[behind] == len(notes)
+
+
+def test_a_saved_page_that_fails_does_not_stop_the_import_and_is_tried_again(stored, writer, encoder, small_turns):
+    """The page that goes first fails: the import stops behind it, or nothing ever tries the page again."""
+    catch_up(stored)
+    pages = import_pages(writer, range(12))
+    commit(writer, HARBOUR)
+    encoder.refuse = "harbour"
+
+    vectors.drain(stored, **small_turns)
+    assert index_of(stored).store_stamps([ALPHA])[ALPHA].owed and ALPHA in vectors.withheld(stored, index_of(stored))
+    assert sum(proven(stored, rel) for rel in pages) == small_turns["pages"] - 1
+
+    encoder.refuse = None
+    catch_up(stored, **small_turns)
+    catch_up(stored)  # the next poll, which takes the pages that are still owed
+    assert all(proven(stored, rel) for rel in [ALPHA, *pages])
+
+
+def test_steady_saves_do_not_keep_a_first_pass_from_its_end(stored, writer, encoder, monkeypatch):
+    """The cursor moves only after every page of the first pass. Until then each search compares all stored pages."""
+    monkeypatch.setattr(vectors, "SAVE_WAITS_SECONDS", 0.0)
+    import_pages(writer, range(6))
+    tried = watch_pages(monkeypatch, lambda _rel: commit(writer, HARBOUR + b"\nLine %d.\n" % len(tried)))
+
+    vectors.drain(stored)
+    assert index_of(stored).store_cursor() is not None
+
+
+def test_a_save_during_the_first_pass_goes_before_the_pages_of_the_pass(stored, writer, encoder):
+    """After a restore the first pass takes hours on a large vault, and it goes by path."""
+    saved = "Knowledge Base/Notes/Zz.md"
+    vectors.drain(stored, pages=1)
+    commit(writer, note("Zz", "A new buoy was moored."), saved)
+
+    assert vectors.drain(stored, pages=1).more
+    assert index_of(stored).store_cursor() is None
+    assert proven(stored, saved)
 
 
 @pytest.mark.parametrize("count", OLDER_COUNTS)

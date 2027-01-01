@@ -14,6 +14,8 @@ import os
 import re
 import shutil
 import uuid
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import quote
 
@@ -29,22 +31,26 @@ from test_derived_identifier_egress import granted_writer as granted_writer
 from test_takeout_sidecars import ALBUM, photo, sidecar, stage_takeout
 
 from evermatter import (
+    adoption_plan,
     adoption_run,
     export_expansion,
+    import_filing,
     import_stage,
     import_windows,
     layout,
     lexstore,
     request_budget,
+    write_intake,
 )
-from evermatter.collection_store import preview
+from evermatter.collection_store import connection, preview, runtime
 from evermatter.governance import connector_boundary
 from evermatter.governance.principal import (
     RequestPrincipal,
     library_scope,
+    owner_principal,
     request_scope,
 )
-from evermatter.vault_store import mode, projector
+from evermatter.vault_store import mode, projector, relationship_files, relationships, write
 from evermatter.vault_store import read as store_read
 
 pytestmark = pytest.mark.timeout(900)
@@ -413,7 +419,7 @@ def test_a_guest_cannot_read_the_report_page_of_an_import_that_counts_every_file
     vault = _stage(tmp_path, "rule", "some")
     _to_the_end(vault, OWNER)
     listed = json.dumps(_call(vault, OWNER, "browse_memory", path=f"{KB}/_Adoption"))
-    reports = [f"{KB}/_Adoption/{name}" for name in sorted(set(re.findall(r"[\w-]+-adoption-run-[\w-]+\.md", listed)))]
+    reports = [f"{KB}/_Adoption/{name}" for name in sorted(set(re.findall(r"\d{4}-\d\d-\d\d-adoption-run-[\w-]+\.md", listed)))]
     assert reports, listed
     for report in reports:
         absent = f"{report[:-3]}-none.md"
@@ -611,8 +617,12 @@ def test_an_import_ends_with_nothing_left_out_before_its_pages_are_files(vault_b
     assert reply["filing"] == "done", reply
     if vault_backend == "store":
         assert not source_pages(vault), "a page is a file already, so this import does not show the fault"
-    residual = _run_of(vault, reply["run_id"])["finish"]["residual"]
-    assert residual["by_reason"] == {} and not _left(vault), residual
+    assert not _left(vault), "the import ended with texts left out"
+    # The reply names the import's last run. The app export brings a second scan, which also plans the texts that stayed
+    # behind. When every file of that run fails, it is closed and has no `finish`: that is why the folder is asked first.
+    last = _run_of(vault, reply["run_id"])
+    assert last.get("finish"), f"the import's last run has no finish: {last['phase']}"
+    assert last["finish"]["residual"]["by_reason"] == {}, last["finish"]["residual"]
 
 
 def test_finish_keeps_a_staged_text_that_its_committed_page_does_not_hold(vault_backend: str, tmp_path: Path) -> None:
@@ -648,3 +658,309 @@ def test_finish_keeps_a_staged_text_that_its_committed_page_does_not_hold(vault_
     assert ended["phase"] == "done" and _left(vault) == set(kept), reply
     assert {name: (vault / STAGE / name).read_bytes() for name in kept} == kept
     assert ended["finish"]["residual"]["by_reason"] == {"source_differs": {"files": 2, "bytes": sum(map(len, kept.values()))}}
+
+
+STORE = pytest.mark.parametrize("vault_backend", ("store",), indirect=True)
+TREES = ("alder", "birch", "cedar")
+
+
+def _staged_trees(tmp_path: Path, ruled: str = "Notes/Nowhere/**", extra: dict[str, bytes] | None = None) -> tuple[Path, dict[str, bytes]]:
+    vault = _materialize(tmp_path / "vault", {}, "external", ruled)
+    members = {f"box/{name}.md": f"# {name}\n\nWords of {name}.\n".encode() for name in TREES}
+    assert stage_takeout(vault, {**members, **(extra or {})}) == IMPORT_ID
+    _reset()
+    return vault, members
+
+
+def _applied(vault: Path) -> str:
+    """The run of the staged folder, applied by the owner in the calls of the step path, with no page a file yet in store mode."""
+    run_id = _before_projection(vault, "start", path=STAGE)["run_id"]
+    _before_projection(vault, "select", run_id=run_id, include=[STAGE])
+    _before_projection(vault, "plan", run_id=run_id)
+    plan_id = _run_of(vault, run_id)["plan"]["plan_id"]
+    reply = _before_projection(vault, "apply", run_id=run_id, plan_id=plan_id)
+    while reply.get("continuation"):
+        reply = _before_projection(vault, "apply", run_id=run_id, plan_id=plan_id, continuation=reply["continuation"])
+    assert _run_of(vault, run_id)["phase"] == "applied", reply
+    return run_id
+
+
+def _finished(vault: Path, run_id: str) -> dict:
+    """The whole run, once the calls of `finish` have closed it."""
+    reply = _before_projection(vault, "finish", run_id=run_id)
+    while reply.get("continuation"):
+        reply = _before_projection(vault, "finish", run_id=run_id, continuation=reply["continuation"])
+    ended = _run_of(vault, run_id)
+    assert ended["phase"] == "done", reply
+    return ended
+
+
+def _targets(vault: Path, run_id: str) -> dict[str, str]:
+    """The page of each tree, by the tree's name, as the run recorded it."""
+    outcomes = adoption_run.AdoptionRunStore(vault).load(run_id)["outcomes"]
+    return {name: outcomes[f"{STAGE}/box/{name}.md"]["target_path"] for name in TREES}
+
+
+def _edit_run(vault: Path, run_id: str, change: Callable[[dict], None]) -> None:
+    with library_scope(), backend_writer(vault):
+        store = adoption_run.AdoptionRunStore(vault)
+        run = store.load_for_update(run_id)
+        change(run)
+        store.save(run)
+
+
+def _forget_compared(run: dict) -> None:
+    for outcome in run["outcomes"].values():
+        outcome.pop("compared", None)
+
+
+def _ended_before_the_repair(vault: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    """An import that ended while `finish` found no page for any text: each is saved, and each is recorded as `source_differs`."""
+    run_id = _applied(vault)
+    with monkeypatch.context() as earlier:
+        earlier.setattr(adoption_run, "_text_source_holds", lambda *_: False)
+        _finished(vault, run_id)
+    _edit_run(vault, run_id, _forget_compared)
+    return run_id
+
+
+def _outcomes(vault: Path, run_id: str) -> dict[str, tuple]:
+    outcomes = adoption_run.AdoptionRunStore(vault).load(run_id)["outcomes"]
+    return {name: tuple(outcomes[f"{STAGE}/box/{name}.md"].get(key) for key in ("consumed", "stays")) for name in TREES}
+
+
+FILED, DIFFERS = (True, None), (None, "source_differs")
+
+
+@contextmanager
+def _server(vault: Path) -> Iterator[import_filing.Filer]:
+    """The filer of a server that starts: its scan has run, and the test makes its calls."""
+    _reset()
+    with runtime.one_reads_pool(vault), backend_writer(vault):
+        filer = import_filing.Filer(vault)
+        filer.scan()
+        yield filer
+
+
+def _run_filer(filer: import_filing.Filer) -> dict:
+    for _call_number in range(40):
+        if filer.run_once(IMPORT_ID) is None:
+            return import_filing.read_record(filer.vault_root, IMPORT_ID)
+    raise AssertionError("the filer still had a call to make")
+
+
+def _files_of(folder: Path) -> dict[str, bytes]:
+    return {path.relative_to(folder).as_posix(): path.read_bytes() for path in folder.rglob("*") if path.is_file()}
+
+
+def test_a_finished_import_that_left_out_saved_texts_is_put_right_at_the_next_start(
+    vault_backend: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Catches an import that ended with saved texts recorded as `source_differs` and that says so for ever, with their copies in the stage."""
+    vault, members = _staged_trees(tmp_path)
+    owner = write_intake.principal_record(owner_principal(surface="library"))
+    with monkeypatch.context() as earlier, _server(vault) as filer:
+        earlier.setattr(adoption_run, "_text_source_holds", lambda *_: False)
+        filer.register(IMPORT_ID, principal=owner, surface=None)
+        before = _run_filer(filer)
+        import_filing._update(vault, IMPORT_ID, lambda record: record.pop("compared", None) and None)
+    assert before["state"] == "done" and before["left_out"]["by_reason"] == {"source_differs": 3}, before
+    [run] = adoption_run.AdoptionRunStore(vault).runs_at(STAGE)
+    _edit_run(vault, run["run_id"], _forget_compared)
+    pages = _targets(vault, run["run_id"])
+    edited = page_bytes(vault, pages["cedar"]).replace(b"Words of cedar", b"Other words")
+    if vault_backend == "store":
+        assert not source_pages(vault), "a page is a file already, so this import does not show the fault"
+        write_page(vault, pages["cedar"], edited)
+        # The person moved this page since the import ended. Only the store says where it is.
+        _move_page(vault, pages["birch"], pages["birch"].replace("birch", "silver"))
+    else:
+        (vault / pages["cedar"]).write_bytes(edited)
+
+    with library_scope():
+        assert import_filing.read_view(vault, IMPORT_ID)["state"] == "done"
+        assert not adoption_run.filing_done(vault, STAGE, adoption_run.AdoptionRunStore(vault).runs_at(STAGE))
+    assert _outcomes(vault, run["run_id"]) == dict.fromkeys(TREES, DIFFERS), "a read compared the copies"
+    with _server(vault) as filer:
+        assert IMPORT_ID in filer._due
+        after = _run_filer(filer)
+
+    assert _outcomes(vault, run["run_id"]) == {"alder": FILED, "birch": FILED, "cedar": DIFFERS}
+    assert {name: (vault / STAGE / name).read_bytes() for name in _left(vault)} == {"box/cedar.md": members["box/cedar.md"]}
+    assert after["state"] == "done" and after["needs"] == [] and after["stop"] is None
+    assert after["left_out"] == {
+        "count": 1, "files": 1, "by_reason": {"source_differs": 1}, "items": [{"path": "box/cedar.md", "code": "source_differs"}], "truncated": False}
+    finish = _run_of(vault, run["run_id"])["finish"]
+    assert finish["residual"]["by_reason"] == {"source_differs": {"files": 1, "bytes": len(members["box/cedar.md"])}} and finish["consumed"] == 2
+
+    state = _files_of(adoption_run.AdoptionRunStore(vault).run_dir(run["run_id"]))
+    with _server(vault) as filer:
+        assert IMPORT_ID not in filer._due and filer.run_once(IMPORT_ID) is None
+    assert _before_projection(vault, "file", path=STAGE)["filing"] == "done"
+    assert _files_of(adoption_run.AdoptionRunStore(vault).run_dir(run["run_id"])) == state
+    assert import_filing.read_record(vault, IMPORT_ID) == after
+
+
+def _move_page(vault: Path, old: str, new: str) -> None:
+    with backend_writer(vault):
+        write.commit(preview.bound_writer(vault), write.StoreChange(
+            write.Origin.GOVERNED, "a person moves a page", moves=(write.PageMove(old, new),)))
+
+
+def test_a_comparison_that_stops_between_a_removal_and_its_record_is_settled_by_the_next_call(
+    vault_backend: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Catches a copy that is gone while its text still reads as left out, because the call that removed it kept no record."""
+    vault, _members = _staged_trees(tmp_path)
+    run_id = _ended_before_the_repair(vault, monkeypatch)
+    with monkeypatch.context() as stopped:
+        stopped.setattr(adoption_run.AdoptionRunStore, "save_changes", _stops)
+        assert "__error__" in _call(vault, OWNER, "adoption_studio", action="file", path=STAGE), "the call compared nothing"
+    assert not _left(vault) and _outcomes(vault, run_id) == dict.fromkeys(TREES, DIFFERS)
+
+    reply = _before_projection(vault, "file", path=STAGE)
+
+    assert reply["filing"] == "done" and _outcomes(vault, run_id) == dict.fromkeys(TREES, FILED)
+    assert adoption_run.unfiled_members(vault, IMPORT_ID) == []
+
+
+class _Stopped(Exception):
+    """No other code raises or catches it."""
+
+
+def _stops(*_arguments: object, **_named: object) -> None:
+    raise _Stopped
+
+
+def test_a_restricted_caller_compares_only_the_copies_that_it_sees(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a call that removes, counts or settles a staged file which its caller may not see."""
+    vault, _members = _staged_trees(tmp_path, "_Imports/*/box/birch.md")
+    run_id = _ended_before_the_repair(vault, monkeypatch)
+
+    replies = _to_the_end(vault, GUEST)
+
+    assert _outcomes(vault, run_id) == {"alder": FILED, "birch": DIFFERS, "cedar": FILED} and _left(vault) == {"box/birch.md"}
+    assert "box/birch.md" not in json.dumps(replies)
+    # The owner finished this page and has compared nothing since.
+    finish = _run_of(vault, run_id)["finish"]
+    assert finish["consumed"] == 2 and finish["residual"]["by_reason"]["source_differs"]["files"] == 1, finish
+    _to_the_end(vault, OWNER)
+    assert _outcomes(vault, run_id) == dict.fromkeys(TREES, FILED) and not _left(vault)
+
+
+def test_an_owner_reads_the_counts_of_a_page_whose_copies_a_restricted_caller_settled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a page that offers a review and a discard to its owner for ever, because the call of another caller settled its copies."""
+    vault, _members = _staged_trees(tmp_path)
+    run_id = _ended_before_the_repair(vault, monkeypatch)
+    assert {"review-residual", "discard"} <= {action["action"] for action in _run_of(vault, run_id)["next_actions"]}
+
+    _to_the_end(vault, GUEST)
+
+    assert _outcomes(vault, run_id) == dict.fromkeys(TREES, FILED) and not _left(vault)
+    seen = _run_of(vault, run_id)
+    assert seen["finish"]["consumed"] == 3 and seen["finish"]["residual"]["by_reason"] == {}, seen["finish"]
+    assert not {"review-residual", "discard"} & {action["action"] for action in seen["next_actions"]}
+
+
+def test_a_finish_that_stopped_after_its_removals_finds_the_pages_that_are_no_files_yet(
+    vault_backend: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Catches an index of imports that lists the files of Sources only: the copies are gone, and no page seems to hold their texts."""
+    vault, _members = _staged_trees(tmp_path)
+    run_id = _applied(vault)
+    with monkeypatch.context() as stopped:
+        stopped.setattr(adoption_run.AdoptionRunStore, "save", _stops)
+        assert "__error__" in _call(vault, OWNER, "adoption_studio", action="finish", run_id=run_id)
+    assert not _left(vault)
+
+    assert _finished(vault, run_id)["finish"]["consumed"] == 3
+    assert _outcomes(vault, run_id) == dict.fromkeys(TREES, FILED)
+    assert adoption_run.unfiled_members(vault, IMPORT_ID) == []
+
+
+@STORE
+def test_the_index_of_a_store_reads_no_page_and_equals_the_index_of_its_files(
+    vault_backend: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    vault, _members = _staged_trees(tmp_path)
+    run_id = _applied(vault)
+    adoption_plan._SOURCE_PAGES.clear()
+    with monkeypatch.context() as watched, library_scope():
+        for reader in ("page", "bodies", "iter_bodies", "body_prefixes"):
+            watched.setattr(store_read.StoreSnapshot, reader, _stops)
+        stored = adoption_plan.read_import_index(vault)
+        paths = adoption_plan.source_page_paths(vault)
+    assert {entry.path for entry in stored} == set(_targets(vault, run_id).values()) and not source_pages(vault)
+
+    _studio(vault, OWNER, "status", run_id=run_id)  # its pages become files
+    assert [rel for rel, _none in adoption_plan._source_files(vault) if not rel.endswith("Sources/index.md")] == paths
+    assert [entry for rel in paths for entry in adoption_plan.page_import_entries(vault, vault / rel)] == stored
+
+
+@STORE
+def test_a_page_deleted_in_the_store_keeps_its_staged_copy_while_its_file_is_still_there(vault_backend: str, tmp_path: Path) -> None:
+    """Catches a `finish` that believes the file which a deleted page leaves until the projector removes it."""
+    vault, members = _staged_trees(tmp_path)
+    run_id = _applied(vault)
+    _studio(vault, OWNER, "status", run_id=run_id)  # its pages become files
+    page = _targets(vault, run_id)["birch"]
+    with backend_writer(vault):
+        write.commit(preview.bound_writer(vault), write.StoreChange(
+            write.Origin.GOVERNED, "a person deletes a page", deletes=(write.PageDelete(page),)))
+    assert b"Words of birch" in (vault / page).read_bytes(), "the file already follows the store"
+
+    _finished(vault, run_id)
+
+    assert _outcomes(vault, run_id) == {"alder": FILED, "birch": DIFFERS, "cedar": FILED}
+    assert (vault / STAGE / "box/birch.md").read_bytes() == members["box/birch.md"]
+
+
+@STORE
+def test_a_store_that_cannot_be_read_fails_the_finish_and_removes_nothing(
+    vault_backend: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Catches a fault of the store that reads as a page which does not hold its text."""
+    vault, members = _staged_trees(tmp_path)
+    run_id = _applied(vault)
+
+    def unreadable(*_arguments: object) -> bytes:
+        raise connection.CollectionStoreError("COLLECTION_STORE_UNREADABLE", "the store cannot be read")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(store_read, "owned_bytes", unreadable)
+        assert "__error__" in _call(vault, OWNER, "adoption_studio", action="finish", run_id=run_id)
+    assert _left(vault) == set(members) and _outcomes(vault, run_id) == dict.fromkeys(TREES, (None, None))
+
+    _finished(vault, run_id)
+    assert _outcomes(vault, run_id) == dict.fromkeys(TREES, FILED) and not _left(vault)
+
+
+@STORE
+def test_a_page_whose_file_has_a_relations_block_still_holds_its_text(vault_backend: str, tmp_path: Path) -> None:
+    """Catches a comparison with the block that the projector adds to the file of a page with a stored relation."""
+    vault, _members = _staged_trees(tmp_path)
+    run_id = _applied(vault)
+    pages = _targets(vault, run_id)
+    with store_read.snapshot(vault) as view:
+        refs = {name: relationships.page_reference(view.page_meta(path).frontmatter_json) for name, path in pages.items()}
+    with backend_writer(vault):
+        write.commit(preview.bound_writer(vault), write.StoreChange(
+            write.Origin.GOVERNED, "a person relates two pages", relationship_change=relationships.Change(
+                actor="owner",
+                identities=tuple(relationships.UnitIdentity(f"{name}-id", pages[name], name, refs[name]) for name in ("alder", "birch")),
+                added=(relationships.Relationship("alder-link", "alder-id", "supports", "birch-id"),))))
+    _studio(vault, OWNER, "status", run_id=run_id)  # its pages become files
+    published = (vault / pages["alder"]).read_bytes()
+    assert relationship_files.strip_block(published) != published, "the file has no block, so this page does not show the fault"
+
+    _finished(vault, run_id)
+
+    assert _outcomes(vault, run_id) == dict.fromkeys(TREES, FILED)
+
+
+def test_the_count_of_read_media_does_not_need_the_pages_as_files(vault_backend: str, tmp_path: Path) -> None:
+    """Catches a `finish` that calls imported media unknown because the page of a photo is no file yet."""
+    vault, _members = _staged_trees(tmp_path, extra={"box/quay.jpg": photo("quay.jpg")})
+    coverage = _finished(vault, _applied(vault))["finish"]["coverage"]
+
+    assert sum(coverage["extraction"].values()) == 1 and "unknown" not in coverage["extraction"], coverage

@@ -26,7 +26,8 @@ import math
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections import Counter
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -166,7 +167,7 @@ def _fresh_record(
     return {
         "version": RECORD_VERSION, "import_id": import_id, "state": WORKING, "principal": principal,
         "surface": surface, "collection": collection, "seq": 0, "call": None, "next_action": None, "continuation": None,
-        "total": total, "progress": None, "left_out": None, "stop": None, "needs": [], "person": [],
+        "total": total, "progress": None, "exports": None, "left_out": None, "stop": None, "needs": [], "person": [],
         "mark": None, "unmoved": 0, "stalls": 0, "calls": [[time.time(), 0]] if baseline else [], "busy": [], "as_of": _now(),
     }
 
@@ -228,6 +229,12 @@ def read_view(vault_root: Path, import_id: str) -> dict:
 
     The record counts and names every file of the stage, and a poll judges no path. A restricted caller therefore reads
     the state alone, with a note of the call that counts the files which it may see.
+
+    `exports` is there once a call has read an app export: one row for each format. Before `done`, its `items` is what the
+    files list, so an item that two files hold counts twice. At `done`, `items` counts each text once, and `in_vault` says
+    how many of them are in the vault, stored now or before (see `_export_counts`). `reading` true at `done` says that a
+    file was not read to its end, as `partial` does: it can hold items that nobody counted. `left_out.files` is how many of
+    the left-out members are files, not items or an unread rest; a record of an earlier version does not have it.
     """
     from .governance import egress
 
@@ -246,9 +253,12 @@ def read_view(vault_root: Path, import_id: str) -> dict:
         "stop": record.get("stop"), "needs": record.get("needs") or [], "person": record.get("person") or [],
     }
     if record["state"] == DONE and record.get("left_out") is not None:
-        view["left_out"] = {key: record["left_out"][key] for key in ("by_reason", "items", "truncated") if key in record["left_out"]}
+        kept = ("by_reason", "items", "truncated", "files")
+        view["left_out"] = {key: record["left_out"][key] for key in kept if key in record["left_out"]}
     if record["state"] == DONE and record.get("sidecars") is not None:
         view["sidecars"] = record["sidecars"]
+    if exports := record.get("exports"):
+        view["exports"] = exports
     if (rate := _rate(record.get("calls") or [])) is not None:
         view["rate"] = rate
     # The filer holds this in memory, and it ends by itself with the quiet window: a record would claim it for good.
@@ -290,25 +300,75 @@ def _set_aside(vault_root: Path, import_id: str) -> int:
     return export_expansion.read(vault_root, import_id, whole=True).skipped
 
 
-def _finished_report(vault_root: Path, import_id: str) -> tuple[dict, dict | None]:
-    """The left-out members and resolved sidecar counts for a stage that just finished.
+def _export_counts(
+    vault_root: Path, import_id: str, texts: tuple[Mapping[str | None, int], Mapping[str | None, int]] | None = None,
+) -> list[dict]:
+    """One row for each app-export format of the stage: its registry words, the items that it holds and how many are in the vault.
+
+    `texts` are a finished stage's distinct transcripts by format: all of them, and those that are in the vault. An item
+    that could not be read has no transcript, so each one counts. Without `texts`, `items` is the sum over the files, which
+    costs no pass over the rows, and `in_vault` is None, which says that nobody counted yet: the counts of `progress` mix
+    the items with their attachments and the other files.
+    """
+    from . import export_expansion, source_formats
+
+    found = export_expansion.counts_by_format(vault_root, import_id)
+    named = source_formats.names(vault_root) if found else {}
+    return [
+        {
+            "format": row.format, "label": named[row.format][0], "item_names": named[row.format][1],
+            "items": row.items if texts is None else texts[0].get(row.format, 0) + row.failed,
+            "in_vault": None if texts is None else texts[1].get(row.format, 0), "failed": row.failed, "skipped": row.skipped,
+            "reading": row.reading, "partial": row.partial,
+        }
+        for row in found if row.format in named]
+
+
+def _finished_report(vault_root: Path, import_id: str) -> tuple[dict, dict | None, list[dict]]:
+    """The left-out members, the resolved sidecar counts and the app-export counts for a stage that just finished.
 
     A `done` stage is never filed again unless a caller files it again, so this is read once and stored; the
     view then answers without opening a run. Raises when the runs cannot be read, so the stage is not `done` yet.
     """
-    from . import adoption_run
+    from . import adoption_consume, adoption_run, export_expansion
 
-    unfiled, sidecars = adoption_run.unfiled_report(vault_root, import_id)
+    runs = adoption_run.AdoptionRunStore(vault_root).runs_of_stage(import_id)
+    unfiled, sidecars = adoption_run.unfiled_report(vault_root, import_id, runs)
     members = sorted(unfiled, key=lambda member: member["path"])
     by_reason: dict[str, int] = {}
     for member in members:
         by_reason[member["code"]] = by_reason.get(member["code"], 0) + 1
+    transcripts = export_expansion.transcript_texts(vault_root, import_id)
+    # Members that are no file of the person's: what expansion lists with no staged file, and an item's transcript.
+    no_file = len(export_expansion.unfiled(vault_root, import_id)) + sum(member["path"] in transcripts for member in members)
     left_out = {
-        "count": len(members), "by_reason": dict(sorted(by_reason.items())),
+        "count": len(members), "files": len(members) - no_file, "by_reason": dict(sorted(by_reason.items())),
         "items": [{"path": member["path"], "code": member["code"]} for member in members[:LEFT_OUT_ITEMS]],
         "truncated": len(members) > LEFT_OUT_ITEMS,
     }
-    return left_out, sidecars
+    # A text is in the vault when a run's outcome says that a Source holds one of its copies, stored now or before, and the
+    # report above does not list that copy as unfiled or unverified. A copy with no outcome does not count.
+    prefix = f"{import_stage.STAGE_DIR}/{import_id}/"
+    filed = {
+        path.removeprefix(prefix) for run in runs for path, outcome in (run.get("outcomes") or {}).items()
+        if outcome.get("status") in adoption_consume.FILED_STATUSES
+    } - {member["path"] for member in members}
+    found = Counter(key for key, _sha256 in set(transcripts.values()))
+    in_vault = Counter(key for key, _sha256 in {text for path, text in transcripts.items() if path in filed})
+    return left_out, sidecars, _export_counts(vault_root, import_id, (found, in_vault))
+
+
+def _owes_compare(vault_root: Path, record: dict) -> bool:
+    """Whether a `done` record still lists texts as `source_differs` that the repair of finished imports has not compared.
+
+    `file` compares them once more (`adoption_run._compare_again`), and the record of the call that ends has the mark
+    `compared`. A stage whose folder is gone holds no copy to compare, so its record stays as it is.
+    """
+    listed = ((record.get("left_out") or {}).get("by_reason") or {}).get("source_differs")
+    return (
+        bool(listed) and not record.get("compared")
+        and (vault_root / vault.IMPORT_STAGE_DIRNAME / record["import_id"]).is_dir()
+    )
 
 
 def _held(stop: dict | None) -> bool:
@@ -385,8 +445,10 @@ class Filer:
 
         The stored principal is the owner who asked for the filing. A principal that `write_intake.principal_record`
         refuses (a delegated session) is never passed here, so such a caller's stage stays foreground-only.
-        `fresh_stage` says nothing has filed the stage yet, so the record starts with a baseline for `rate`.
+        `fresh_stage` says nothing has filed the stage yet, so the record starts with a baseline for `rate`. A finished
+        stage that only owes a comparison stays `done` (`run_once`).
         """
+        finished = self._only_compares(import_id)
         with _RECORD_LOCK:
             record = read_record(self.vault_root, import_id)
             if record is not None and record["state"] == DISCARDED:
@@ -394,7 +456,11 @@ class Filer:
             if record is None:
                 total = _stage_total(self.vault_root, import_id)
                 record = _fresh_record(import_id, principal, surface, collection, total=total, baseline=fresh_stage)
+            elif finished and record["state"] == DONE:
+                record.update(principal=principal, surface=surface)
             else:
+                if record["state"] == DONE:
+                    record["exports"] = None  # its `in_vault` is of the last end; a stage in work keeps what it has found
                 record.update(
                     principal=principal, surface=surface, state=WORKING, stop=None, needs=[], person=[], busy=[],
                     left_out=None)
@@ -448,10 +514,11 @@ class Filer:
                 # A repeated agent call returns its stored reply, which is behind the record; if the handled count
                 # genuinely fell, the view would keep the higher counts while the agent files.
                 return False
-            record["progress"] = counts
+            record["progress"], record["exports"] = counts, exports
             _add_rate_sample(record, counts)
             return None
         try:
+            exports = _export_counts(self.vault_root, import_id)
             _update(self.vault_root, import_id, change)
         except Exception:  # noqa: BLE001 - a store fault must not fail the agent's own file call
             log.warning("import filer could not record the counts of an agent call on %s", import_id, exc_info=True)
@@ -516,7 +583,8 @@ class Filer:
         """List the stages to carry on: unfinished records, and the stages whose series file asks the cell to file.
 
         It reads records, receipts and one small series file each, never a stage's files. A record whose stage
-        was discarded ends `discarded`; one that is not finished carries on from its saved call.
+        was discarded ends `discarded`; one that is not finished carries on from its saved call. A finished one is
+        listed only while it owes a comparison (`_owes_compare`).
         """
         root = self.vault_root
         recorded: set[str] = set()
@@ -524,7 +592,7 @@ class Filer:
         for import_id in import_stage.stems(store):
             recorded.add(import_id)
             record = read_record(root, import_id)
-            if record is None or record["state"] in (DONE, DISCARDED):
+            if record is None or self._settled(record):
                 continue
             if self._discarded(import_id):
                 _update(root, import_id, lambda held: held.update(state=DISCARDED, stop=None, needs=[], person=[]))
@@ -555,6 +623,22 @@ class Filer:
             return
         self.register(import_id, principal=principal, surface=None, fresh_stage=True)
 
+    def _settled(self, record: dict) -> bool:
+        """Whether the filer has no call left to make on the stage of this record."""
+        if record["state"] == DONE:
+            return not _owes_compare(self.vault_root, record)
+        return record["state"] == DISCARDED
+
+    def _only_compares(self, import_id: str) -> bool:
+        """Whether the record is `done` and owes a comparison, and the stage holds nothing new to file."""
+        from . import adoption_run
+
+        record = read_record(self.vault_root, import_id)
+        return (
+            record is not None and record["state"] == DONE and _owes_compare(self.vault_root, record)
+            and adoption_run.nothing_to_file(self.vault_root, f"{vault.IMPORT_STAGE_DIRNAME}/{import_id}")
+        )
+
     def _discarded(self, import_id: str) -> bool:
         window = import_stage.window_record(self.vault_root, import_id)
         return window is not None and window.kind == import_stage.WINDOW_DISCARDED
@@ -567,12 +651,17 @@ class Filer:
         Returns the seconds until the stage is due again, or None when it leaves the list: it is `done` or
         `discarded`, or it is parked until a `file` call or a restart wakes it. A call that a crash left open
         is repeated exactly: the same number, continuation and identity.
+
+        A finished stage that owes a comparison takes the same call. Its record stays `done` to the last call of the
+        comparison, unless a call finds new files to file: an ended login or a refusal asks nothing of the person, whose
+        files are all filed.
         """
         from . import auth_sessions, write_intake
 
         record = read_record(self.vault_root, import_id)
-        if record is None or record["state"] in (DONE, DISCARDED):
+        if record is None or self._settled(record):
             return None
+        finished = record["state"] == DONE
         if (aside := self._agent_wait(import_id)) > 0.0:
             # An agent that files the stage takes the boundary at each of its calls, so a call of the filer's would end
             # after one turn for it, and pay the fixed cost of a call again. Not a stall, and no write: the stage
@@ -583,6 +672,8 @@ class Filer:
             if login is auth_sessions.OriginLogin.UNREADABLE:
                 return FIRST_BACKOFF_SECONDS
             if login is auth_sessions.OriginLogin.NOT_VALID:
+                if finished:
+                    return None  # the next `file` call of a valid login compares them
                 self._park(
                     import_id, STOP_LOGIN_ENDED, "the login that registered this import has ended",
                     person=[], needs=[{"need": NEED_LOGIN}])
@@ -591,12 +682,33 @@ class Filer:
             try:
                 reply = self._invoke(record, call, principal)
             except Exception as error:  # noqa: BLE001 - each outcome of a call is recorded
+                if finished:
+                    return self._stay_finished(import_id, error)
                 return self._after_error(import_id, error, call)
+        if finished and not (isinstance(reply, dict) and reply.get("filing") in (_REPLY_WORKING, _REPLY_DONE)):
+            return self._stay_finished(import_id, None)
         return self._after_reply(import_id, reply, call)
+
+    def _stay_finished(self, import_id: str, error: Exception | None) -> float | None:
+        """Leave a finished record `done`, with its report, after a call that did not compare.
+
+        A cell that is busy, warming or read-only is asked again; after any other answer the next start asks.
+        """
+        from . import cli_ops, write_intake
+
+        _update(self.vault_root, import_id, lambda held: held.update(call=None))
+        refusal = cli_ops.public_refusal(error) if error is not None else None
+        if refusal and refusal.get("code") in write_intake.RETRY_REFUSALS:
+            return _FAULT_BACKOFF_SECONDS
+        log.warning("import filer could not compare the copies of finished import %s", import_id, exc_info=error)
+        return None
 
     def _begin_call(self, import_id: str) -> dict:
         """Store the call before it runs: a number, the continuation and the collection it carries, and the attempt."""
         def change(record: dict) -> None:
+            if record["state"] == DONE:
+                # A comparison can run twice, so a crash needs no exact repeat; and `rate` would count the time since the end.
+                record.update(call=None, calls=[])
             if record["call"] is None:
                 record["seq"] += 1
                 record["call"] = {
@@ -662,27 +774,35 @@ class Filer:
         continuation = reply.get("continuation") if isinstance(reply.get("continuation"), str) else None
         stop = reply.get("stop") if isinstance(reply.get("stop"), dict) else None
         # Both are read before the record changes: a fault here leaves the call stored, and its repeat reads them again.
-        left_out, sidecars = _finished_report(self.vault_root, import_id) if filing == _REPLY_DONE else (None, None)
+        left_out, sidecars, exports = (
+            _finished_report(self.vault_root, import_id) if filing == _REPLY_DONE
+            else (None, None, _export_counts(self.vault_root, import_id)))
         needs = _stopped_needs(self.vault_root, reply, person) if filing == _REPLY_STOPPED else []
         total = _stage_total(self.vault_root, import_id)  # filing derives members from an app export, so the total grows
         set_aside = _set_aside(self.vault_root, import_id)
         from . import adoption_run
 
+        comparing = filing == _REPLY_WORKING and self._only_compares(import_id)
         # The mark of a `working` reply, as the Cloud CLI reads it: the same counts and position twice is no movement.
         mark = adoption_run.filing_mark(reply.get("progress")) if filing == _REPLY_WORKING else None
         stored_mark = None if mark is None else [list(mark[0]), mark[1]]
 
         def change(record: dict) -> None:
-            record.update(call=None, progress=counts, left_out=left_out, sidecars=sidecars, needs=needs, person=person, busy=[])
+            record["call"] = None
             repeated = stored_mark is not None and record.get("mark") == stored_mark
             record["unmoved"] = record.get("unmoved", 0) + 1 if repeated else 0
             if not repeated:
                 record["stalls"] = 0  # a call that moved, or any other reply, ends the run of stalls
             record["mark"] = stored_mark
+            if comparing:
+                return  # the record stays `done`, with its report, so that no later answer asks the person for anything
+            record.update(
+                progress=counts, exports=exports, left_out=left_out, sidecars=sidecars, needs=needs, person=person, busy=[])
             if total is not None:
                 record["total"] = total
                 record["set_aside"] = set_aside
             record["state"] = {_REPLY_WORKING: WORKING, _REPLY_STOPPED: PARKED, _REPLY_DONE: DONE}[filing]
+            record["compared"] = filing == _REPLY_DONE  # a `done` reply owes no comparison (`_owes_compare`)
             record["continuation"] = None if filing == _REPLY_DONE else continuation
             record["stop"] = stop if filing == _REPLY_STOPPED else None
             if counts is not None:
@@ -694,7 +814,7 @@ class Filer:
         if filing == _REPLY_WORKING:
             if record is not None and record["unmoved"] >= adoption_run.FILING_STALL_CALLS:
                 # Calling again at once would repeat this for ever, and keep the boundary busy while it does.
-                return self._stall(import_id, record["unmoved"])
+                return self._stay_finished(import_id, None) if comparing else self._stall(import_id, record["unmoved"])
             from .writer_lease import get_manager
 
             # The call released the boundary, and the next one asks for it at once. A writer that polls for it, above
