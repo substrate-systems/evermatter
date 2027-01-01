@@ -1811,7 +1811,7 @@ def publish_replica_concurrently(
     before effects. A changed observation leaves the v2 intent for recovery.
 
     ``cancelled`` stops the publication between any two steps. ``copy_ended`` ends only the copy: once the intent is
-    ready, the swap runs to its end, so that a stop never leaves the vault without a replica at its name.
+    ready, this signal no longer stops the swap. An attempt that ends inside it is for the caller to take up again.
 
     With stage_new disabled, settle the recorded replica and verify filenames without building another copy.
     ``lease`` asks the coordinator and raises once the lease is lost; an unclaimed stage is retired only after it passes.

@@ -7366,7 +7366,8 @@ def test_a_beginning_service_stop_ends_the_running_copy_and_starts_no_other(serv
     assert not list(collections.glob(f"{replica.WORKSPACE_PREFIX}*"))
 
 
-def test_a_stop_that_begins_inside_a_swap_lets_it_put_the_replica_at_its_name(service, monkeypatch):
+@pytest.mark.parametrize("attempt", ["goes on", "ends inside the swap"])
+def test_a_stop_that_begins_inside_a_swap_lets_it_put_the_replica_at_its_name(service, monkeypatch, attempt):
     """Prevents: a stop between the two renames that leaves the vault without its replica until the next start."""
     from evermatter import server_runtime
 
@@ -7383,6 +7384,8 @@ def test_a_stop_that_begins_inside_a_swap_lets_it_put_the_replica_at_its_name(se
         if options.get("capture") and not between.is_set():
             between.set()
             stopping.wait(20)
+            if attempt != "goes on":
+                raise replica._Retry("another owner holds the identity gate")
         return renamed
 
     monkeypatch.setattr(replica._Publisher, "rename", held_after_the_first_rename)

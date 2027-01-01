@@ -235,14 +235,16 @@ class _Publisher:
                 wait = WATCH_SECONDS if due is None else min(WATCH_SECONDS, due - now)
                 if wait > 0:
                     self.condition.wait(wait)
-            if manager._stop.is_set() or manager._store_closed or manager.store_copies_ended:
+            if manager._stop.is_set() or manager._store_closed:
+                return
+            if manager.store_copies_ended:
+                self.finish_swap()
                 return
             try:
                 self.tick()
             except Exception as error:  # noqa: BLE001 - transient errors leave the replica work pending
                 if manager.store_copies_ended:
-                    logger.info("the background copy of the collection store ended with the service")
-                    return
+                    continue
                 failure = (type(error), getattr(error, "code", None))
                 with self.condition:
                     if not self.foreign:
@@ -272,6 +274,26 @@ class _Publisher:
                     if self.failure is not None:
                         logger.info("collection store replica publication is no longer pending")
                     self.pause = self.failure = self.held = None
+
+    def finish_swap(self):
+        """Once the service has begun to stop: start no copy, but finish a swap that an attempt left half done.
+
+        Between its two renames the vault has no replica at its name. A busy gate or a lease check can end an attempt
+        there, and no later tick comes to take the swap up again.
+        """
+        runtime, manager = self.runtime, self.runtime.manager
+        while not manager._store_closed:
+            token = manager._fencing_token
+            try:
+                if token is None or not runtime.reporting_ready(token) or not runtime.swap_pending():
+                    logger.info("the background copy of the collection store ended with the service")
+                    return
+                manager._publish_collection_store(
+                    token, deadline=time.monotonic() + PUBLISH_CEILING_SECONDS, stage_new=False)
+            except Exception:  # noqa: BLE001 - the next look tries again, until the store closes
+                logger.debug("the collection store's replica still waits for its swap", exc_info=True)
+            if manager._stop.wait(WATCH_SECONDS):
+                return
 
     def tick(self):
         runtime, manager = self.runtime, self.runtime.manager
@@ -753,6 +775,11 @@ class CollectionStoreRuntime:
         return published is not None and published_epoch == epoch and (
             json.loads(published)["commit_seq"], json.loads(published)["head_hash"]
         ) == (head.commit_seq, head.head_hash)
+
+    def swap_pending(self):
+        """Whether a finished copy still waits for its swap, or stands inside it. A diverged store waits for its owner."""
+        pending, divergence = self._meta(schema.META_PENDING_REPLICA_PUBLICATION, schema.META_REPLICA_DIVERGENCE)
+        return divergence is None and pending is not None and json.loads(pending)["phase"] == "ready"
 
     def replica_state(self, signature):
         """``published`` for this instance's bytes, ``adopted`` for the bytes owner adopt-local recorded, else ``foreign``.

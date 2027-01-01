@@ -453,7 +453,7 @@ Mixed-authority marker installation SHALL be durable and no-clobber when absent.
 #### Scenario: Interrupted replica publication is recoverable
 - **WHEN** publication is interrupted during staging or after displacement or installation before digest promotion
 - **THEN** one pending record identifies the staging or ready phase, its exclusively owned workspace identity is committed before the first scratch byte, and recovery recognizes the pending snapshot and exact previous replica
-- **AND** a stage is removed only by the process that allocated it while that process still holds the exact allocation, or by any process when the stage's content proves that it is the intent's own copy, by the intent token, store identity and instance identity that the stage copied
+- **AND** a stage that can hold a store is removed only by the process that allocated it while that process still holds the exact allocation, or by any process when the stage's content proves that it is the intent's own copy, by the intent token, store identity and instance identity that the stage copied
 - **AND** every stage removal first confirms with the lease coordinator that the lease still holds; after a lost lease the stage stays for the next owner's recovery
 - **AND** in the ready phase, unknown workspace contents are retained without allocating another workspace
 - **AND** in the ready phase, a workspace with another file identity, as a restored or copied vault has, is taken over by recovery, and its files are installed or removed only when the recorded digests prove them; a workspace that is replaced while its publisher still holds it is retained

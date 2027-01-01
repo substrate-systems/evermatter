@@ -218,7 +218,7 @@ Recovery keeps the installed instance and uses normal publication recovery. A di
 
 ### D10. The empty-stage rule becomes a requirement
 
-The stopgap lets a lease-holding publication remove a workspace whose only entry is the stage that its own token names: a regular file of zero bytes with one link and no SQLite companion. SQLite's rollback of a stage leaves such a file, and its content can never prove whose copy it was. No spec text covers this rule, and the scenario "Interrupted replica publication is recoverable" keeps every stage that no proof covers. This change adds the rule as the requirement "An empty stage does not hold publication", which names the scenario that it narrows.
+The stopgap lets a lease-holding publication remove a workspace whose only entry is the stage that its own token names: a regular file with one link, no SQLite companion and a blank or missing first page. SQLite's rollback of a stage leaves a file of zero bytes, and a kill before the copy's commit leaves one with a blank first page, and its content can never prove whose copy it was. No spec text covers this rule, and the scenario "Interrupted replica publication is recoverable" keeps every stage that no proof covers. This change adds the rule as the requirement "An empty stage does not hold publication", which names the scenario that it narrows.
 
 ### D11. A new collection's first row commits with its create
 
