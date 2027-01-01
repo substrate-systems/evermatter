@@ -47,7 +47,7 @@ def requests(rng, cycles):
         }
         yield "page metadata", {
             **args,
-            "options": options | {"speakers": ["SOLIR"], "domains": ["tether-check"], "source_kinds": ["soundings"]},
+            "options": options | {"speakers": [], "domains": ["tether-check"], "source_kinds": ["soundings"]},
             "filters": {"page.type": {"$eq": "insight"}},
         }
         yield "category spelling", {**args, "options": {"categories": [rng.choice(["ＣＡＦÉ", "Café"])]}}
@@ -124,6 +124,12 @@ def test_queryless_lists_keep_pythons_replies(vault_root, engine, monkeypatch): 
                     await compare(case, {**args, "more": oracle["continuation"]})
             print(f"Compared {compared} requests with seed {seed}")
             assert not failures, json.dumps(failures, ensure_ascii=False, indent=2)
+
+            # Python also finds the speakers that a voice profile links to the named person, so a name goes back to it.
+            for named in ({"categories": ["fact"]}, {"list_categories": True}):
+                said = await asyncio.to_thread(
+                    engine_search, reader, vault_root, {"limit": 3, "options": named | {"speakers": ["Solir"]}})
+                assert (said.status, said.reason) == ("not_served", "args_unported"), (named, said)
 
             # An active access rule must send each shape back without a hit or a count from the engine.
             closed = f"{FOLDER}/Valve survey 03.md"

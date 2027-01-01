@@ -160,12 +160,11 @@ pub(super) fn arguments(args: &Value, default_limit: i64) -> Result<(Asked, &str
             ("exclude_file_types", Value::Null) => {}
             ("exclude_file_types", written) => asked.filters.set("exclude_file_types", written)?,
             ("speakers" | "source_kinds" | "domains", Value::Null) => {}
-            (name @ ("speakers" | "source_kinds" | "domains"), Value::Array(values)) if !asked.words => {
-                let field = match name {
-                    "speakers" => "page.speakers",
-                    "source_kinds" => "page.source_kind",
-                    _ => "page.domain",
-                };
+            // Python also finds the speakers whose voice profile is linked to a named person's page. This port does not read
+            // the profiles, so it refuses a name.
+            ("speakers", Value::Array(names)) if !asked.words && names.is_empty() => {}
+            (name @ ("source_kinds" | "domains"), Value::Array(values)) if !asked.words => {
+                let field = if name == "source_kinds" { "page.source_kind" } else { "page.domain" };
                 if !values.is_empty() {
                     shortcuts.insert(field.to_owned(), json!({"$in": values}));
                 }
