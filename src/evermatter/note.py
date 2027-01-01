@@ -964,10 +964,15 @@ def _meant_projects(
     vault_root: Path, project: str | None, projects: list[str] | None
 ) -> tuple[str | None, list[str] | None]:
     """The project arguments of a note as `project_keys.meant_keys` reads them."""
-    if project:
-        (project,) = project_keys_module.meant_keys(vault_root, [project])
-    if projects:
-        projects = list(dict.fromkeys(project_keys_module.meant_keys(vault_root, projects)))
+    field = "project"
+    try:
+        if project:
+            (project,) = project_keys_module.meant_keys(vault_root, [project])
+        field = "projects"
+        if projects:
+            projects = list(dict.fromkeys(project_keys_module.meant_keys(vault_root, projects)))
+    except project_keys_module.ProjectKeyTypoError as error:
+        raise NoteError("PROJECT_KEY_TYPO", [field], str(error)) from error
     return project, projects
 
 

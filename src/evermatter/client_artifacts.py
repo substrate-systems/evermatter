@@ -1365,7 +1365,7 @@ def _source_destination(
             return _destination(vault_root, *binding.segments)
         taxonomy = source_taxonomy.load_taxonomy(vault_root)
         # The writer's resolution, so the receipt names the folder `add` commits under.
-        kind = taxonomy.resolve_kind_for_write(raw_kind)
+        kind = taxonomy.resolve_kind_for_write(raw_kind, vault_root)
     except source_taxonomy.TaxonomyError as error:
         raise SafeFetchError("INVALID_SOURCE", str(error)) from error
     except vocabulary_resolution.VocabularyResolutionError as error:

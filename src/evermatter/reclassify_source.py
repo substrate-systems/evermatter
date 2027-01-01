@@ -661,7 +661,7 @@ def _projection(
     source's kind while the caller corrects it (`SourceTaxonomy.resolve_kind`).
     """
     if not domain:
-        kind_resolution = taxonomy.resolve_kind_for_write(kind, held_kind)
+        kind_resolution = taxonomy.resolve_kind_for_write(kind, vault_root, held_kind)
         return kind_resolution, None, _destination(vault_root, rel, kind_resolution, None)
     try:
         binding = vocabulary_resolution.resolve_source_domain(
@@ -670,7 +670,7 @@ def _projection(
     except vocabulary_resolution.VocabularyResolutionError as error:
         if supplied or error.code != "INVALID_DOMAIN_TAXONOMY":
             raise
-        kind_resolution = taxonomy.resolve_kind_for_write(kind, held_kind)
+        kind_resolution = taxonomy.resolve_kind_for_write(kind, vault_root, held_kind)
         domain_resolution = taxonomy.resolve_domain_for_write(domain)
         return (
             kind_resolution,
@@ -831,7 +831,7 @@ def _propose(
     proposed_kind: str | None = None
     kind_evidence: list[str] = []
     if source_kind is not None:
-        proposed_kind = taxonomy.resolve_kind_for_write(source_kind, current_kind).key
+        proposed_kind = taxonomy.resolve_kind_for_write(source_kind, vault_root, current_kind).key
         kind_evidence.append("supplied by the caller")
     elif current_kind in source_taxonomy.unchosen_kinds():
         # Deliberately no title or content heuristics. A kind guessed from a

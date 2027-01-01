@@ -672,9 +672,12 @@ def require_readable_registry(vault_root: Path) -> None:
 
 
 class ProjectKeyTypoError(InvalidProjectKeyError):
-    """A move of pages names a project that no page has, one letter from a project that exists (`refuse_near_key`).
+    """A call names a project that no page has, a letter or two from a project that exists.
 
-    A save never raises it: it takes the key it can only mean, or registers the new one and says so (`meant_keys`).
+    A move of pages always raises it (`refuse_near_key`).
+
+    A save raises it only where an access rule tells the two projects apart. Any other save takes the key it can only
+    mean, or registers the new one and says so (`meant_keys`).
     """
 
     def __init__(self, key: str, close_match: str, distance: int):
@@ -739,11 +742,24 @@ def refuse_near_key(registry: ProjectRegistry, key: str) -> None:
         raise ProjectKeyTypoError(key, near[0], _levenshtein(key, near[0]))
 
 
+def _told_apart(vault_root: Path, held: tuple[str, str], new: str) -> bool:
+    """Whether an access rule may judge a page of the `held` project (key, folder) otherwise than one of `new`."""
+    from .governance import membership
+
+    parent = project_folder_parent(vault_root)
+    above = "" if parent is None else parent.relative_to(vault_root).as_posix()
+    left, right = (f"{above}/{name}/" if above else "" for name in (held[1].strip("/"), _title_case_slug(new)))
+    return membership.told_apart(vault_root, (left, right), (held[0].lower(), new.lower()))
+
+
 def meant_keys(vault_root: Path, keys: Iterable[str]) -> list[str]:
     """Each project key as the save stores it, in order.
 
     A key that differs from a registered one only in case or separators is that one. Any other new key keeps its word in
     the form of a key, and the reply names a registered one that is close: `william` and `williams` can be two projects. A value that cannot be a key stays as it is, for the refusal that names the form.
+
+    A new key is refused when an access rule tells it from a registered one that is close: a slip must not take a page
+    out of its rule (`ProjectKeyTypoError`).
     """
     asked = list(keys)
     held = load_project_registry(vault_root).project_to_folder
@@ -760,6 +776,9 @@ def meant_keys(vault_root: Path, keys: Iterable[str]) -> list[str]:
             continue
         spelled = re.sub(r"[\s_]+", "-", key.strip().lower())
         new = spelled if _SLUG_RE.fullmatch(spelled) else key
+        for close in word_match.near_words(new, spellings, widely=True):
+            if _told_apart(vault_root, (close, held[close]), new):
+                raise ProjectKeyTypoError(new, close, _levenshtein(new, close))
         if near := word_match.near_words(new, spellings):
             word_match.note(
                 f"Its project is the new {new}, close to the known {near[0]}. If that is wrong, set the project on the page")
