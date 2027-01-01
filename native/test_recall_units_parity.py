@@ -91,6 +91,8 @@ PAGES = {
 TURNS = (
     "slipway winter rules",
     {"turn": "What are the slipway winter rules?", "conversation": {"focus": "crate number 3"}},
+    # Room for some of the rules and not for all of them.
+    compiled_at("slipway winter rules", 6_000),
     # The map leaves the turn's pages no room for a line, so nobody looks for their rules.
     compiled_at("What are the slipway winter rules?", 500),
     "Thanks!",
