@@ -32,7 +32,7 @@ The personal page and the gateway's page SHALL be served with `Cross-Origin-Open
 
 ### Requirement: A Cloud cell gives the link that its gateway serves
 
-A Cloud cell SHALL give the `page` link only when its gateway sends a pass with the request, and SHALL copy the pass into the link unchanged. A pass SHALL last at least 125 minutes, and only the cell SHALL judge when the link stops taking a file. The pass SHALL be encrypted, so that its holder reads no id of an account, a cell or a login in it. The gateway SHALL remove the header of the pass from what a client sends.
+A Cloud cell SHALL give the `page` link only when its gateway sends a pass with the request, and SHALL copy the pass into the link unchanged. A pass SHALL last at least 140 minutes, and only the cell SHALL judge when the link stops taking a file. The pass SHALL be encrypted, so that its holder reads no id of an account, a cell or a login in it. The gateway SHALL remove the header of the pass from what a client sends.
 
 #### Scenario: The gateway does not serve the page yet
 

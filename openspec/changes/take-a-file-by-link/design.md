@@ -27,7 +27,7 @@ An upload whose file only waits for a later call has no link: after the person's
 
 The origin is the origin of the upload's `endpoint`. The page, `POST /upload` and the status read are on that one origin. The fragment reaches no request and no server log.
 
-The secret is 64 hexadecimal digits, made by the cell. The server stores only its digest. The pass is made by the gateway. It is opaque to the cell and to the page, has at most 320 lowercase letters and digits, and is encrypted, so its holder reads no id in it. The gateway finds the cell, the login and an end time in it. What is inside is the gateway's choice. A pass lasts at least 125 minutes from the request that carried it: 60 for the send, 60 for the reads after it, and a margin. Only the cell judges when the link stops taking a file.
+The secret is 64 hexadecimal digits, made by the cell. The server stores only its digest. The pass is made by the gateway. It is opaque to the cell and to the page, has at most 320 lowercase letters and digits, and is encrypted, so its holder reads no id in it. The gateway finds the cell, the login and an end time in it. What is inside is the gateway's choice. A pass lasts at least 140 minutes from the request that carried it: 60 in which the link takes a file, 60 for the longest send, 15 for the reads after it, and a margin. Only the cell judges when the link stops taking a file.
 
 The gateway sends a fresh pass with each request to a cell, in the header `Evermatter-Upload-Page`, and removes that header from what a client sends. The cell copies the pass into the link. Without the header the cell gives no link and keeps the Home link of today, so either half can be released first. The route capsule does not change, and an older cell ignores the header.
 
@@ -98,7 +98,7 @@ Today `arriving` covers the whole time until the save settles. The server adds t
 | no room for the file now | there is no room for it right now |
 | every other refusal | Evermatter did not take this file |
 
-No refusal text of today is passed on. Some of them name a tool, the number of files that a login holds, or a stored page. A broken connection is recorded as `TOO_LARGE` today. It gets a code of its own, and the upload stays usable. Both halves end a send that brings no byte for 60 seconds, so a phone that lost its network does not hold the upload. Both halves also end a send after 15 minutes in all, which the cell counts from the claim. A sender that brings a byte now and then does not hold the upload longer. Such an end is the same as a broken connection: nothing is kept.
+No refusal text of today is passed on. Some of them name a tool, the number of files that a login holds, or a stored page. A broken connection is recorded as `TOO_LARGE` today. It gets a code of its own, and the upload stays usable. Both halves end a send that brings no byte for 60 seconds, so a phone that lost its network does not hold the upload. Both halves also end a send after 60 minutes in all, which the cell counts from the claim. A sender that brings a byte now and then does not hold the upload longer. Such an end is the same as a broken connection: nothing is kept.
 
 **The gateway's own answers** use the same form:
 
