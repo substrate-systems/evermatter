@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import os
 import re
+import ssl
 import sys
 import urllib.error
 import urllib.parse
@@ -50,9 +51,12 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def _open_request(request: urllib.request.Request, timeout: float):
     """Open `request` with no proxy and no redirect, so the credential reaches only its own URL."""
-    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect()).open(
-        request, timeout=timeout
-    )
+    handlers: list[urllib.request.BaseHandler] = [urllib.request.ProxyHandler({}), _NoRedirect()]
+    if request.type == "http":
+        # The opener reads the machine's certificates even for an address without TLS, which costs part of the short
+        # wait before a prompt. This context trusts none, so it could only refuse a TLS address.
+        handlers.append(urllib.request.HTTPSHandler(context=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)))
+    return urllib.request.build_opener(*handlers).open(request, timeout=timeout)
 
 
 def get(url: str, timeout: float, max_bytes: int) -> tuple[int, bytes]:
