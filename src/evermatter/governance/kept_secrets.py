@@ -7,8 +7,9 @@ page's bytes into text for a reply or an index (`find_corpus.parse_page` and the
 a marked page no body, and one read gives it back: `read_page`, to a caller without any restriction
 (`egress`). The Rust read engine refuses a page that holds the mark's key, so Python answers for it.
 
-ChatGPT neither keeps nor reads such a text, because OpenAI's rules for apps do not allow it.
-`chatgpt_calls` is the one place that knows this; delete it and its callers when the rule goes.
+ChatGPT neither keeps nor reads such a text, because OpenAI's rules for apps do not allow it. An app that Evermatter
+Cloud gives the tool list for OpenAI's directory keeps none either; Codex among them still reads one. `chatgpt_calls`
+and `may_ask_to_keep` are the two places that know this; delete them and their callers when the rule goes.
 """
 
 from __future__ import annotations
@@ -46,7 +47,7 @@ NOT_IMPORTED = (
 )
 
 _CHATGPT_REFUSAL = (
-    "OpenAI does not allow an app in ChatGPT to keep a password, a card number or another secret, so nothing "
+    "OpenAI does not allow this app to keep a password, a card number or another secret, so nothing "
     "was saved. Another app that is connected to this memory can keep it."
 )
 
@@ -356,10 +357,14 @@ def title_only(reply: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def chatgpt_calls() -> bool:
-    """Whether the calling app names itself as ChatGPT. An app that names itself otherwise is not caught."""
-    from .. import command_surface, privacy_log
+    """Whether ChatGPT calls: an app that names itself so, or any app but Codex on the tool list for OpenAI's directory.
 
-    return privacy_log.client_family(command_surface.mcp_caller_identity()["client_name"]) == "chatgpt"
+    On a personal server an app that names itself otherwise is not caught.
+    """
+    from .. import capabilities, command_surface, privacy_log
+
+    family = privacy_log.client_family(command_surface.mcp_caller_identity()["client_name"])
+    return family == "chatgpt" or family != "codex" and capabilities.current_tool_list() == capabilities.OPENAI_LIST
 
 
 def may_ask_to_keep() -> bool:
@@ -370,7 +375,7 @@ def may_ask_to_keep() -> bool:
 
 
 def chatgpt_refusal(vault_root: Path, arguments: Mapping[str, Any]) -> Exception | None:
-    """The refusal of a keep-secret save that ChatGPT sends, or None.
+    """The refusal of a keep-secret save from an app that may keep none, or None.
 
     It runs when the call arrives, so a busy save is refused before it can wait: the queue replays a save without the
     app that sent it. A correction names its page, so the page's own mark decides, and a correction of a page that
@@ -380,12 +385,12 @@ def chatgpt_refusal(vault_root: Path, arguments: Mapping[str, Any]) -> Exception
 
     option = arguments.get("keep_secret")
     correction = arguments.get("correction")
-    if option is False or option is None and correction is None or write_intake.intake_replay_running() or not chatgpt_calls():
+    if option is False or option is None and correction is None or write_intake.intake_replay_running() or may_ask_to_keep():
         return None
     refusal: Exception = OpError(
         "KEEP_SECRET_NOT_ALLOWED",
         _CHATGPT_REFUSAL,
-        "Tell the person why in one line. Do not send the text again from ChatGPT.",
+        "Tell the person why in one line. Do not send the text again from this app.",
         details={"status": "terminal", "committed": False},
     )
     if option is None:

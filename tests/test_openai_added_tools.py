@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 
 import pytest
@@ -138,6 +139,14 @@ def test_codex_on_cloud_is_offered_no_way_to_keep_a_secret_and_leaves_no_copy(ce
         assert "error" in refused and "kept" not in json.loads(json.loads(refused)["content"][0]["text"])["error"]
         rows = b"".join(path.read_bytes() for path in vault.rglob("*write-intake*") if path.is_file())
         assert b"brontosaur-lantern" not in rows
+
+        page = vault / "Knowledge Base/Sources/Notes/2027-01-01-locker.md"
+        page.parent.mkdir(parents=True, exist_ok=True)
+        page.write_text("---\ntype: source\nkept_on_request: true\n---\n\n# Locker\n\nfirst-word\n", encoding="utf-8")
+        corrected = await call(content="The locker opens with brontosaur-lantern.", options={"correction": {
+            "supersedes": "Knowledge Base/Sources/Notes/2027-01-01-locker.md", "reason": "the word changed",
+            "expected_hash": hashlib.sha256(page.read_bytes()).hexdigest()}})
+        assert "KEEP_SECRET_NOT_ALLOWED" in corrected, corrected
 
     _run(app, scenario)
 
