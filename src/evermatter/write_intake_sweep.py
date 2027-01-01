@@ -12,16 +12,18 @@ second row.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import Any
 
-from . import write_intake_target
+from . import save_settle, write_intake_target
+from .cli_ops import OpError
 
 log = logging.getLogger(__name__)
 
@@ -103,26 +105,69 @@ def _sweep_claims(root: Path, manager: Any, limit: int) -> int:
     return settled
 
 
+def _restore_unsaved(root: Path, key: str, listed: str, parts: Mapping[int, save_settle.Settled]) -> None:
+    """Put the uploads of a dead batch back that no save of it can store any more, before its row looks for them."""
+    from . import client_artifacts, held_uploads
+
+    held_uploads.restore_batch(root, (
+        client_artifacts.batch_part(key, index) for index in range(len(json.loads(listed)))
+        if index not in parts or not (parts[index].saved or parts[index].left)))
+
+
+def _landed_answer(decided: save_settle.Settled) -> dict[str, Any] | None:
+    """The answer that the core stored with the commit. A call of several files has none, so its files' rows stand for it."""
+    if not decided.saved or decided.parts is None:
+        return decided.result
+    answers = [decided.parts[index].result for index in sorted(decided.parts)]
+    if any(answer is None for answer in answers):
+        return None  # Python saved one of them, and its commit holds no answer
+    return {"files": [row for answer in answers for row in answer["leaf_result"]["files"]]}
+
+
 def _end_claim(root: Path, manager: Any, key: str, row: tuple[Any, ...], stored: str, holder: Any) -> bool:
     """End one dead claim that this sweep holds; False leaves it, with its input, for the next pass."""
     key_digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
     evidence = partial(manager.exact_commit_evidence, root, key_digest)
-    committed = manager.idempotency.claim_committed(row, evidence)
+    decided = None
+    if (token := manager.idempotency.open_token(key)) is not None:
+        try:
+            decided = save_settle.settle_claim(root, token)
+            if decided.parts is not None:
+                _restore_unsaved(root, key, token, decided.parts)
+        except (OpError, OSError):
+            return False  # the store or the held uploads cannot be asked now
+    committed = manager.idempotency.claim_committed(row, evidence) or decided is not None and decided.saved
+    # A call of several files that stopped between two of them landed in part, and its receipt says "outcome unknown".
+    is_cancelled = decided is not None and not decided.left and not any(part.saved for part in (decided.parts or {}).values())
     # The executing timestamp bounds inference after a create's owner disappeared.
     started = row[3]
     expires = started + manager.config.mutation_timeout_seconds + 2 * SWEEP_INTERVAL_SECONDS
     return (
-        _keep_claim(root, key, stored, committed, within_window=lambda: started <= manager.idempotency.clock() <= expires)
-        and manager.idempotency.settle_dead_claim(key, holder, evidence)
+        _keep_claim(root, key, stored, committed, cancelled=is_cancelled, left=decided is not None and decided.left,
+                    result=_landed_answer(decided) if decided is not None else None,
+                    within_window=lambda: started <= manager.idempotency.clock() <= expires)
+        and manager.idempotency.settle_dead_claim(
+            key, holder, evidence, decided, follow=partial(_follow, root, stored))
     )
 
 
+def _follow(root: Path, stored: str, settled: save_settle.Settled) -> dict[str, Any]:
+    """Do what comes after the commit of a save that the core made for the dead claim of the input ``stored``."""
+    from . import save_door, write_intake_kept
+
+    captured = write_intake_kept.Capture.decode(stored)
+    return save_door.follow_settled(root, captured.command, settled, login=captured.principal)
+
+
 def _keep_claim(vault_root: Path, key: str, stored: str, committed: bool, *,
-                within_window: Callable[[], bool]) -> bool:
+                within_window: Callable[[], bool], cancelled: bool = False, left: bool = False,
+                result: dict[str, Any] | None = None) -> bool:
     """Write the claim's row; whether the row exists now.
 
-    Commit evidence clears the input only for an operation that can prove the whole save without its reply.
-    An authoritative absent create target gives a safe resend.
+    Commit evidence clears the input only where the answer of the save, or its kind, accounts for the whole of it. An
+    authoritative absent create target gives a safe resend, and so does a save that the store holds as ``cancelled``
+    (`save_settle`): neither can have landed. A save that did not land and ``left`` a file in the vault gives none, whatever
+    its target says. ``result`` is the answer that the save core stored with its commit.
     """
     from . import (
         cli_ops,
@@ -136,10 +181,10 @@ def _keep_claim(vault_root: Path, key: str, stored: str, committed: bool, *,
 
     captured = write_intake_kept.Capture.decode(stored)
     custody, files = write_intake_kept.save_requirements(write_intake.command_named(captured.command), captured.leaf())
-    whole = whole_landing(custody, committed=True, files=files)
+    whole = whole_landing(custody, result, committed=True, files=files, full_reply=result is not None)
     unknown = writer_lease._mutation_outcome_unknown_error()  # noqa: SLF001
     ended = cli_ops.public_refusal(unknown) or {}
-    target = "unknown" if committed else _target_verdict(vault_root, captured, within_window=within_window)
+    target = "unknown" if committed or cancelled or left else _target_verdict(vault_root, captured, within_window=within_window)
     if committed and whole:
         attempt = captured.attempted(ended, told=False, claim_key=key, state=write_intake.APPLIED,
                                      outcome={"swept": True, "committed": True})
@@ -150,9 +195,11 @@ def _keep_claim(vault_root: Path, key: str, stored: str, committed: bool, *,
     elif target == "match" and whole:
         attempt = captured.attempted(ended, told=False, claim_key=key, state=write_intake.APPLIED,
                                      outcome={"swept": True, "inferred": True})
-    elif target == "absent" and within_window():
+    elif cancelled or target == "absent" and within_window():
         uncommitted = cli_ops.OpError(
-            write_intake_settle.NOT_LANDED_CODE, "The save did not create its destination.",
+            write_intake_settle.NOT_LANDED_CODE,
+            # What the store holds as cancelled may have been for a page that exists.
+            "Nothing was saved." if cancelled else "The save did not create its destination.",
             "Send the save again.", details={"committed": False},
         )
         attempt = captured.attempted(cli_ops.public_refusal(uncommitted) or {}, told=False, claim_key=key,
@@ -161,7 +208,8 @@ def _keep_claim(vault_root: Path, key: str, stored: str, committed: bool, *,
         attempt = captured.attempted(ended, told=False, claim_key=key, state=write_intake.FAILED,
                                      outcome={"swept": True, "outcome_unknown": True})
         # Classified while the call is in memory (OpenSpec settle-unknown-save-outcomes, decision 3).
-        attempt = replace(attempt, read_first=write_intake_kept.read_first_of(captured.command, captured.leaf()))
+        # A resend of a save that left its file in the vault would put a second one there, so the intake holds it back too.
+        attempt = replace(attempt, read_first=left or write_intake_kept.read_first_of(captured.command, captured.leaf()))
     # A crash row records how its save ended even past a cap, without its input (`Attempt.ending`).
     return write_intake_kept.keep_with_files(
         vault_root, replace(attempt, ending=True), borrow_holds=False,

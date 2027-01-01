@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
 
-from .. import cloud_cell
+from .. import capabilities, cloud_cell
 from .policy import Policy
 from .principal import OWNER_AUDIENCE
 from .transaction import GovernanceError
@@ -59,15 +59,17 @@ def withdrawal_note(kinds: Iterable[str], *, revocable: bool) -> str:
     `revocable` says whether this store takes the revocation of a grant; one with published policy does not.
     """
     ways = []
+    # OpenAI's list can pause a rule and has no tool for a grant or a scope.
+    elsewhere = "in another app connected to this memory, " if capabilities.current_tool_list() == capabilities.OPENAI_LIST else ""
     for kind in kinds:
         if kind == "rules":
             ways.append("suspend the rule")
         elif kind == "default_deny":
-            ways.append("propose the scope without `default_deny`")
+            ways.append(f"{elsewhere}propose the scope without `default_deny`")
         elif revocable:
-            ways.append("revoke the grant")
+            ways.append(f"{elsewhere}revoke the grant")
         else:
-            ways.append("propose the grant's file again for the audience `owner`, with `ceiling: 0` if it has a ceiling")
+            ways.append(f"{elsewhere}propose the grant's file again for the audience `owner`, with `ceiling: 0` if it has a ceiling")
     return ("These have no effect on Evermatter Cloud: every connected app can still read what you can read. "
             f"To withdraw them: {'; '.join(ways)}.")
 
