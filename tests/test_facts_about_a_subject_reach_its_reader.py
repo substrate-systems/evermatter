@@ -75,7 +75,8 @@ def _call(vault: Path, monkeypatch: pytest.MonkeyPatch, tool: str, arguments: di
 
 
 def _dog_lead(reply: dict[str, Any]) -> dict[str, Any]:
-    return next(item for item in reply["task_context"]["candidates"] if item["read_ref"] == DOG)
+    # A cut reply names a lead once, by the reference that opens its page, so its title identifies it here.
+    return next(item for item in reply["task_context"]["candidates"] if item["title"] == "Juniper")
 
 
 @pytest.fixture
