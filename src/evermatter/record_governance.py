@@ -545,6 +545,25 @@ def _inspection_key(value: Any) -> bool:
         and all(type(name) is str and _inspection_scalar(part) for name, part in value.items()))
 
 
+def valid_call_route(value: Any) -> bool:
+    """Whether ``value`` has a shape of `capabilities.active_call_route`: a call, or the app that can make it."""
+    if not isinstance(value, Mapping):
+        return False
+    if set(value) == {"use"}:
+        return type(value["use"]) is str
+    return set(value) == {"tool", "args"} and type(value["tool"]) is str and isinstance(value["args"], Mapping)
+
+
+def _unresolved_rest(value: Any) -> bool:
+    """Whether a cut list of unresolved values names its remaining rows by closed entries of one call each."""
+    return isinstance(value, list) and len(value) <= 16 and all(
+        isinstance(item, Mapping) and set(item) == {"reference", "shows", "call"}
+        and type(item["reference"]) is str and type(item["shows"]) is str
+        and valid_call_route(item["call"])
+        for item in value
+    )
+
+
 def inspection_references(value: Any) -> list[dict[str, Any]] | None:
     """Bounded declared-reference report entries: scalars and one level of bounded containers."""
     if not isinstance(value, list) or len(value) > 64:
@@ -567,6 +586,8 @@ def inspection_references(value: Any) -> list[dict[str, Any]] | None:
                 nested = {}
                 for k2, v2 in entry.items():
                     if _inspection_scalar(v2):
+                        nested[k2] = v2
+                    elif k2 == "rest" and _unresolved_rest(v2):
                         nested[k2] = v2
                     elif isinstance(v2, list) and len(v2) <= 64 and all(
                         isinstance(v3, Mapping) and set(v3) - {"value", "rows", "reference", "key"} == set()
@@ -3304,9 +3325,7 @@ def valid_presentation_shape(part: Mapping[str, Any]) -> bool:
         set(part) == expected | set(_PRESENTATION_REST)
         and type(part["omitted"]) is int
         and part["omitted"] > 0
-        and isinstance(following, Mapping)
-        and set(following) == {"tool", "args"}
-        and isinstance(following["args"], Mapping)
+        and valid_call_route(following)
     )
 
 

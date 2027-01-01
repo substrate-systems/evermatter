@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections import Counter
 from contextlib import closing
+from functools import partial
 
 from .. import context_refs
 from ..collection_store import connection, reference_index, typed_storage
@@ -26,7 +27,7 @@ from ..structured_collections import (
 )
 from . import reductions, reference_resolution, runtime
 from .errors import QueryError
-from .reference_resolution import unresolved_values
+from .reference_resolution import rest_calls, unresolved_values
 
 _WARN_VALUES = 5
 _EXAMPLE_VALUES = 5
@@ -35,9 +36,10 @@ _UNAVAILABLE = {"COLLECTION_NOT_FOUND", "QUERY_FIELD_UNAVAILABLE", "QUERY_UNAVAI
 
 def _check(session, collection_id, rows) -> dict | None:
     """Resolve every declaration the caller can check and count unresolved (reference, value) pairs."""
-    declarations = declared_references(session.admit_lookup(collection_id).manifest.schema)
+    manifest = session.admit_lookup(collection_id).manifest
+    declarations = declared_references(manifest.schema)
     pairs: Counter = Counter()
-    unavailable = []
+    unavailable, chains = [], []
     for declaration in declarations:
         try:
             bound = reference_resolution.bind(session, collection_id, declaration.dotted)
@@ -46,6 +48,7 @@ def _check(session, collection_id, rows) -> dict | None:
                 unavailable.append(declaration.dotted)
                 continue
             raise
+        chains.append((declaration.dotted, (bound,)))
         resolved = bound.resolve([value for row in rows for value in declaration.values(row)])
         for row in rows:
             pairs.update((declaration.dotted, value) for value in declaration.values(row)
@@ -54,7 +57,7 @@ def _check(session, collection_id, rows) -> dict | None:
         return None
     report = {}
     if pairs:
-        report["unresolved_values"] = unresolved_values(pairs)
+        report["unresolved_values"] = unresolved_values(pairs, partial(rest_calls, manifest, chains))
     if unavailable:
         report["unavailable"] = unavailable
     return report
@@ -144,7 +147,8 @@ def _check_reference(session, manifest, declaration, bound, *, sample_rows=0):
             lambda values: [value for value in values if value in failed_values], sample_rows,
         )
     else:
-        entry.update(distinct_values=len(distinct), unresolved_values=unresolved_values(pairs))
+        entry.update(distinct_values=len(distinct), unresolved_values=unresolved_values(
+            pairs, partial(rest_calls, manifest, [(declaration.dotted, (bound,))])))
     session.check()
     return entry
 
@@ -290,7 +294,9 @@ def _unresolved(unresolved: dict, *, whole_collection: bool) -> str:
                        for name, text in item.get("key", {}).items())
              for item in unresolved["values"][:_WARN_VALUES]]
     rest = unresolved["total"] - len(shown)
-    listed = ", ".join(shown) + (f", and {rest} more" if rest > 0 else "")
+    listed = ", ".join(shown) + (f", and {rest} more in reference_check.unresolved_values" if rest > 0 else "")
+    if unresolved.get("rest"):
+        listed += ", whose rest names the call for those it leaves out"
     if whole_collection:
         # A collection report counts every row, so it cannot say which of them an import wrote.
         return (f"REFERENCE_UNRESOLVED: the collection has {unresolved['total']} distinct value(s) that name "

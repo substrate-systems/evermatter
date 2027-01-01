@@ -505,7 +505,8 @@ def chapter(name: str | None) -> dict:
                           "an inverse entry reads warming until its source index is built",
             "combined": "every query that names references or filters a reduction carries combined: count, "
                         "unresolved_rows, excluded_unresolved and unresolved_values (bounded, with truncated "
-                        "and total); on a grouped result groups come whole on every page while "
+                        "and total; a cut list adds omitted, and rest in combined names the call that reads the "
+                        "rows of every unresolved value in the collection, whatever this query's filter); on a grouped result groups come whole on every page while "
                         "returned/has_more/next_cursor page the combined rows",
             "local_day": "a bucketed datetime uses its declared offset field; without one, its own numeric offset",
             "links": "a link to a page the caller cannot read is omitted from the row",

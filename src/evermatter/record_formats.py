@@ -476,26 +476,40 @@ def lists_file(vault_root: Path, manifest: collections.CollectionManifest, relat
     return found == digest and _file_row(manifest, frontmatter, marker) is not None
 
 
-def item_limit_refusal(vault_root: Path) -> collections.CollectionError:
-    """The refusal of a collection whose folder holds more entries than the file mode reads, with the way past it.
+def item_limit_refusal(vault_root: Path, maximum: int | None = None) -> collections.CollectionError:
+    """The refusal of a collection whose folder holds more than ``maximum`` entries, with the way past it.
 
-    The move into the store reads the same files under the same bound, so the surplus has to leave the folder first.
+    The file mode reads and changes ``_MAX_ITEM_FILES``. The move into the store reads each file once and so
+    takes the raw bound of the walk, ``_MAX_RAW_ITEM_ENTRIES``.
     """
+    maximum = _MAX_ITEM_FILES if maximum is None else maximum
+    moved = import_operation.route(vault_root)
+    smaller = (f"take files out of the folder until at most {_MAX_RAW_ITEM_ENTRIES:,} files and folders remain, keep them "
+               "elsewhere, and add their rows after the move")
+    if maximum > _MAX_ITEM_FILES:
+        return collections.CollectionError(
+            "RECORD_ITEM_LIMIT",
+            f"the collection's folder holds more than {maximum:,} files and folders, which is the most that the move into "
+            "the collection store reads",
+            {"maximum": maximum, "remediation": f"Before the move, {smaller}."},
+        )
     return collections.CollectionError(
         "RECORD_ITEM_LIMIT",
-        f"this collection keeps one file for each row, and its folder holds more than {_MAX_ITEM_FILES:,} files and "
-        "folders, which is the most that can be read or changed in files",
+        f"this collection keeps one file for each row, and its folder holds more than {maximum:,} files and folders, "
+        "which is the most that can be read or changed in files",
         {
-            "maximum": _MAX_ITEM_FILES,
-            "remediation": f"Take files out of the folder until at most {_MAX_ITEM_FILES:,} files and folders remain, and "
-                           "keep them elsewhere. The collection then opens again. To hold more rows, the owner then moves "
-                           f"it into the collection store: {import_operation.route(vault_root)}. After the move, add the "
-                           "rows of the files taken out.",
+            "maximum": maximum,
+            "remediation": f"To hold more rows, the owner moves the collection into the collection store: {moved}. If the "
+                           f"folder holds more than {_MAX_RAW_ITEM_ENTRIES:,} files and folders, first {smaller}.",
         },
     )
 
 
+@dataclass(slots=True)
 class MarkdownItemsAdapter(_BaseAdapter):
+    #: The files and folders one read takes; only the move into the store asks for more than the default.
+    max_files: int | None = field(default=None, kw_only=True)
+
     def read(self) -> AdapterSnapshot:
         manifest_version = self._manifest_version()
         source = self.source_path
@@ -508,7 +522,7 @@ class MarkdownItemsAdapter(_BaseAdapter):
             )
         except vault.PathGuardError as error:
             if error.code == "PATH_GUARD_LIMIT":
-                raise item_limit_refusal(self.vault_root) from error
+                raise item_limit_refusal(self.vault_root, self.max_files) from error
             raise collections.CollectionError(
                 "SOURCE_NOT_FOUND", "canonical item directory could not be read"
             ) from error
@@ -530,6 +544,7 @@ class MarkdownItemsAdapter(_BaseAdapter):
         pending = [root_guard]
         candidates = 0
         public_candidates = 0
+        most = _MAX_ITEM_FILES if self.max_files is None else self.max_files
         check = request_budget.current_checkpoint()
         while pending:
             directory_guard = pending.pop()
@@ -538,13 +553,13 @@ class MarkdownItemsAdapter(_BaseAdapter):
                     check()
                 candidates += 1
                 if candidates > _MAX_RAW_ITEM_ENTRIES:
-                    raise item_limit_refusal(self.vault_root)
+                    raise item_limit_refusal(self.vault_root, self.max_files)
                 if stat.S_ISDIR(entry.mode):
                     authorized = self._require_authorized(entry.relative_path)
                     if authorized:
                         public_candidates += 1
-                        if public_candidates > _MAX_ITEM_FILES:
-                            raise item_limit_refusal(self.vault_root)
+                        if public_candidates > most:
+                            raise item_limit_refusal(self.vault_root, self.max_files)
                         inventory.append((entry.relative_path, "directory", ""))
                     try:
                         child_guard = vault.DirectoryCensusGuard.capture(
@@ -559,8 +574,8 @@ class MarkdownItemsAdapter(_BaseAdapter):
                     pending.append(child_guard)
                 elif self._require_authorized(entry.relative_path):
                     public_candidates += 1
-                    if public_candidates > _MAX_ITEM_FILES:
-                        raise item_limit_refusal(self.vault_root)
+                    if public_candidates > most:
+                        raise item_limit_refusal(self.vault_root, self.max_files)
                     paths.append(entry.relative_path)
         paths.sort()
         for relative in paths:

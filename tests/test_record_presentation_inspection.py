@@ -5,8 +5,16 @@ from pathlib import Path
 import pytest
 from record_presentation_fixtures import ITEM_KEY, manifest_text, setup_collection, values
 
-from evermatter import record_formats, record_governance, records, vault, writer_lease
+from evermatter import (
+    record_formats,
+    record_governance,
+    record_memory,
+    records,
+    vault,
+    writer_lease,
+)
 from evermatter import structured_collections as collections
+from evermatter.cli_ops import OpError
 
 
 @pytest.fixture(autouse=True)
@@ -155,6 +163,54 @@ def test_inspection_late_stale_item_is_not_crowded_out_and_reads_do_not_write(
     assert [item["item_key"] for item in result["presentation"]["items"]] == [late.identity.key]
     assert result["presentation"]["counts"]["stale"] == 1
     assert before == after
+
+
+def _drifted(root: Path, count: int) -> tuple[collections.CollectionManifest, dict[str, Path]]:
+    """A collection whose ``count`` item pages were all edited by hand, and each page by its item key."""
+    manifest = setup_collection(root)
+    for index in range(count):
+        row = values()
+        row["observed_on"] = f"2026-08-{index + 10:02d}"
+        records.append_record(
+            root, manifest.path, item=row, item_key=f"{index + 1:08d}-1111-4111-8111-111111111111", why="seed"
+        )
+    loaded = collections.load_manifest(root, manifest.path)
+    pages = {}
+    for record in record_formats.load_adapter(root, loaded).read().records:
+        page = pages[record.identity.key] = root / record.source.path
+        page.write_text(page.read_text(encoding="utf-8").replace("Below threshold", "tampered", 1), encoding="utf-8")
+    return loaded, pages
+
+
+def test_a_cut_list_of_drifted_pages_continues_to_its_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each cut reply says how many are left and names the call for them; a page repaired on the way loses none."""
+    manifest, pages = _drifted(tmp_path, 5)
+    keys = sorted(pages)
+    monkeypatch.setattr(record_governance, "_PRESENTATION_FINDING_LIMIT", 2)
+
+    part = record_memory.record_memory(tmp_path, "inspect", collection=manifest.path)["presentation"]
+    assert part["truncated"] and part["omitted"] == 3 and part["counts"]["stale"] == 5
+    assert part["next"]["tool"] == "record_memory"
+    listed = [item["item_key"] for item in part["items"]]
+    repaired = pages[keys[0]]
+    repaired.write_text(repaired.read_text(encoding="utf-8").replace("tampered", "Below threshold", 1), encoding="utf-8")
+    while part["truncated"]:
+        part = record_memory.record_memory(tmp_path, **part["next"]["args"])["presentation"]
+        listed += [item["item_key"] for item in part["items"]]
+
+    assert listed == keys
+    assert "next" not in part and "omitted" not in part
+
+
+@pytest.mark.parametrize("token", ["", "drift", "drift:x:stale:key", "v1:some-query-cursor"])
+def test_inspection_refuses_a_continuation_that_it_did_not_give(tmp_path: Path, token: str) -> None:
+    manifest, _pages = _drifted(tmp_path, 1)
+    with pytest.raises(OpError) as refused:
+        record_memory.record_memory(tmp_path, "inspect", collection=manifest.path, continuation=token)
+    assert refused.value.code == "INVALID_RECORD_CONTINUATION"
+    assert "without one" in str(refused.value.as_public_dict())
 
 
 def test_inspection_authorizes_each_item_before_reading_it(

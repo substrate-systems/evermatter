@@ -4,6 +4,7 @@ The fixtures are the declaration tests': sites, skills and a diary whose fields 
 plus hours and leave fields for filtering and aggregates.
 """
 
+import functools
 import json
 
 import pytest
@@ -30,7 +31,7 @@ from test_governance_egress import _external, write_rule, write_scope
 
 from evermatter import structured_collections as collections
 from evermatter.governance.principal import owner_principal, request_scope
-from evermatter.query_engine import reference_rows, route, runtime
+from evermatter.query_engine import governed_sql, reference_report, reference_rows, route, runtime
 
 K1 = "00000000-0000-4000-8000-0000000000c1"
 K2 = "00000000-0000-4000-8000-0000000000c2"
@@ -450,6 +451,55 @@ def test_unresolved_values_is_bounded_and_reports_its_total(world):
     result = run(world, {"related": ["site"]})
     values = result["combined"]["unresolved_values"]
     assert len(values["values"]) == 20 and values["truncated"] and values["total"] == 26
+    assert values["omitted"] == 6
+
+
+def _sent(store, call):
+    """The reply to a named call, sent as the reply gives it, and its later pages."""
+    assert call["tool"] == "record_memory" and call["args"]["action"] == "query"
+    query, pages = dict(call["args"]["query"]), []
+    while True:
+        with request_scope(owner_principal()):
+            pages.append(route.run(store, call["args"]["collection"], query, facade_profile="records"))
+        if not pages[-1]["has_more"]:
+            return [item for page in pages for item in page["rows"]]
+        query["cursor"] = pages[-1]["next_cursor"]
+
+
+def test_the_call_for_the_rest_reads_every_unresolved_value(world):
+    """A cut list names a call that gives the values it left out, with the unresolved rows before all others."""
+    names = {f"gone-{index:02d}" for index in range(25)}
+    for index, name in enumerate(sorted(names)):
+        row(world, DIARY, f"00000000-0000-4000-8000-{index:012d}", {"title": f"gap {index:02d}", "site": name})
+    values = run(world, {"related": ["site"]})["combined"]["unresolved_values"]
+    [rest] = values["rest"]
+    assert rest["reference"] == "site"
+    rows = _sent(world, rest["call"])
+    sites = [item.get("site") for item in rows]
+    assert names | {"East-Gate"} <= set(sites)
+    assert sites[-1] == "North-Field"  # the one resolved row comes after them
+    with request_scope(owner_principal()):
+        report = reference_report.check_collection(world.root, world.handle.path, DIARY, handle=world.handle)
+    assert "rest" in json.dumps(report)
+
+
+def test_the_call_for_the_rest_reads_a_many_valued_reference(world):
+    """No order can put a many-valued reference's gaps first, so the call expands the reference in each row."""
+    names = {f"lost-{index:02d}" for index in range(25)}
+    for index, name in enumerate(sorted(names)):
+        row(world, DIARY, f"00000000-0000-4000-8000-{index:012d}",
+            {"title": f"gap {index:02d}", "skills": [{"skill_id": name}, {"skill_id": "welding"}]})
+    values = run(world, {"related": ["skills.skill_id"]})["combined"]["unresolved_values"]
+    assert values["omitted"] == 5
+    [rest] = values["rest"]
+    found = {item["value"] for entry in _sent(world, rest["call"])
+             for item in entry["related"]["skills.skill_id"].get("items", []) if item["state"] == "unresolved"}
+    assert found == names
+
+
+def test_a_short_list_of_unresolved_values_names_no_call(world):
+    values = run(world, {"related": ["site"]})["combined"]["unresolved_values"]
+    assert not values["truncated"] and not {"omitted", "rest"} & set(values)
 
 
 def test_shared_field_aggregates_do_not_double_count(world):
@@ -549,3 +599,25 @@ def test_groups_through_a_reference_refuse_an_order_by_a_field_that_is_neither_k
     error = refused(world, {"group_by": [{"field": "leave"}], "aggregates": {"n": {"op": "count"}},
                             "related": ["site"], "order_by": [{"field": "hours"}]})
     assert error.code in {"QUERY_FIELD_UNKNOWN", "QUERY_FIELD_UNAVAILABLE"}
+
+
+@pytest.mark.parametrize("sql", [False, True], ids=["sql-off", "sql-on"])
+def test_a_row_query_over_its_budget_names_only_a_step_that_serves_rows(world, monkeypatch, sql):
+    """Analytics refuses JSON rows, so a row query is sent there only as SQL, and only where SQL answers."""
+    off = runtime.QueryError("QUERY_UNAVAILABLE", "off")
+    monkeypatch.setattr(governed_sql, "availability_error", lambda: None if sql else off)
+    monkeypatch.setattr(route, "QueryLimits", functools.partial(runtime.QueryLimits, max_row_visits=1))
+    rows = {"select": ["title", "site.name"], "where": {"field": "hours", "op": "gt", "value": 0}}
+    over = refused(world, rows)
+    assert over.code == "QUERY_COST_LIMIT" and "1 row visits, the interactive profile's limit" in over.message
+    assert "lower page.limit" in over.repair
+    assert ('"sql": "<one SELECT>"' in over.repair) is sql
+
+    refused_rows = refused(world, {**rows, "execution_profile": "analytics"})
+    assert refused_rows.code == "QUERY_UNSUPPORTED" and "Remove execution_profile" in refused_rows.repair
+
+    groups = {"group_by": [{"field": "leave"}], "aggregates": {"n": {"op": "sum", "field": "hours"}}}
+    over = refused(world, groups)
+    assert over.code == "QUERY_COST_LIMIT" and '"execution_profile": "analytics"' in over.repair
+    monkeypatch.undo()
+    assert run(world, {**groups, "execution_profile": "analytics"})["groups"]  # the named step answers

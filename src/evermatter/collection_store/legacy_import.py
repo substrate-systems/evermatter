@@ -297,10 +297,22 @@ def importable(manifest: collections.CollectionManifest) -> bool:
     return manifest.storage.strategy in {"markdown-items", "markdown-log"}
 
 
+def _import_adapter(root, manifest):
+    """The reader of an import's source files.
+
+    A file collection past the bound that file reads and saves keep can only leave files through this
+    import, so the import reads up to the raw bound of the same walk instead.
+    """
+    adapter = record_formats.load_adapter(root, manifest)
+    if isinstance(adapter, record_formats.MarkdownItemsAdapter):
+        return replace(adapter, max_files=record_formats._MAX_RAW_ITEM_ENTRIES)
+    return adapter
+
+
 def capture_legacy_collection(
     root, manifest_path, *, audit: LegacyAuditSpool, presentation_operation=None
 ) -> CapturedLegacyCollection:
-    """Capture files without writes; adapters retain their existing source limits.
+    """Capture files without writes; the source limits are `_import_adapter`'s.
 
     Held state is materialized completely. Only audit history uses the bounded
     disk spool; this API makes no whole-migration constant-memory claim.
@@ -319,7 +331,7 @@ def capture_legacy_collection(
         raise CollectionStoreError(
             "COLLECTION_LEGACY_IMPORT_UNSUPPORTED", "dataset import is unsupported"
         )
-    snapshot = record_formats.load_adapter(root, manifest).read()
+    snapshot = _import_adapter(root, manifest).read()
     if any(record.ambiguous for record in snapshot.records):
         raise CollectionStoreError(
             "COLLECTION_LEGACY_IMPORT_DUPLICATE_ID", "ambiguous item identity"

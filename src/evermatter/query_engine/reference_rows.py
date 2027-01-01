@@ -29,7 +29,7 @@ from ..collection_store import row_ages, typed_storage
 from . import budget_advice, cursors, ir, reductions, row_predicates, typed_rows
 from .buckets import Accumulator
 from .errors import QueryError
-from .reference_resolution import unresolved_values
+from .reference_resolution import rest_calls, unresolved_values
 from .row_predicates import UNRESOLVED
 from .runtime import MAX_RESULT_BYTES, wire_bytes
 from .scalars import MISSING, ScalarValueError, scalar_key
@@ -315,7 +315,8 @@ class _Execution:
     def combined(self) -> dict:
         return {"count": self.count, "unresolved_rows": self.unresolved_rows,
                 "excluded_unresolved": self.excluded_unresolved,
-                "unresolved_values": unresolved_values(self.pairs)}
+                "unresolved_values": unresolved_values(self.pairs, functools.partial(
+                    rest_calls, self.session.admit_lookup(self.collection_id).manifest, self.chains))}
 
     def _expanded(self, bound, target) -> dict:
         """Every field of a resolved target that the caller may read, read when a page row needs it."""

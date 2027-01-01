@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
-from .. import state_paths
+from .. import capabilities, state_paths
 from .. import structured_collections as collections
 from ..collection_store import derived_rows, governance, reference_declarations, typed_storage
 from .errors import QueryError
@@ -39,18 +39,49 @@ class Target:
     item_key: str
 
 
-def unresolved_values(pairs: Counter) -> dict:
+def unresolved_values(pairs: Counter, rest: Callable[[set[str]], list[dict]] | None = None) -> dict:
     """The bounded list of distinct unresolved ``(reference, value)`` pairs, most rows first.
 
-    ``pairs`` counts the rows holding each pair. The result also holds how many pairs there are.
+    ``pairs`` counts the rows holding each pair. The result also holds how many pairs there are. A cut list
+    says how many it left out, and ``rest`` names for their references the calls that read them.
     """
     ranked = sorted(pairs.items(), key=lambda item: (-item[1], item[0][0], collections.reference_sort_key(item[0][1])))
     entries = [{"reference": name, "value": collections.reference_text(value), "rows": rows,
                 # A composite value adds what each key field held, so one shelfmark in two libraries lists twice.
                 **({"key": dict(value.parts)} if isinstance(value, collections.ReferenceValue) else {})}
                for (name, value), rows in ranked]
-    return {"values": entries[:MAX_UNRESOLVED_VALUES],
-            "truncated": len(entries) > MAX_UNRESOLVED_VALUES, "total": len(entries)}
+    left = entries[MAX_UNRESOLVED_VALUES:]
+    calls = rest({entry["reference"] for entry in left}) if left and rest is not None else []
+    return {"values": entries[:MAX_UNRESOLVED_VALUES], "truncated": bool(left), "total": len(entries),
+            **({"omitted": len(left)} if left else {}), **({"rest": calls} if calls else {})}
+
+
+def rest_calls(source: collections.CollectionManifest, chains, references: set[str]) -> list[dict]:
+    """For each of ``references``, the row query that reads every row whose value did not resolve.
+
+    ``chains`` are ``(dotted path, bound references along it)`` pairs. An order by the target's key, nulls
+    first, puts the unresolved rows before all others. A path through a many-valued reference is refused,
+    so there the query expands the reference in each row instead. A Planning collection takes no such
+    query, so it gets no call.
+    """
+    if source.semantic_profile == "planning":
+        return []
+    paths = {name: hops for name, hops in chains if {name, name.split(".", 1)[0]} & references}
+    calls = []
+    for name, hops in paths.items():
+        if any(other.startswith(f"{name}.") and len(paths[other]) > len(hops) for other in paths):
+            continue  # the longer path fails wherever this one does
+        query = {"version": 1, "select": list(hops[0].declaration.sources)}
+        if hops[0].many:
+            query["related"] = [{"field": name, "limit": 50}]
+            shows = "each row's related items say which of its values are unresolved"
+        else:
+            query["order_by"] = [{"field": f"{name}.{hops[-1].manifest.schema.natural_key[0]}", "nulls": "first"}]
+            shows = "the unresolved rows come first"
+        calls.append({"reference": name, "shows": f"{shows}; follow next_cursor",
+                      "call": capabilities.active_call_route(
+                          "record_memory", {"action": "query", "collection": source.path, "query": query})})
+    return calls
 
 
 def row_released(session, lookup, item_key: str) -> bool:
