@@ -405,3 +405,31 @@ def test_a_multi_range_download_stops_reading_when_the_client_disconnects(vault,
     again, error = _grant_stream(vault, grant)
     assert error is None
     assert b"".join(message["body"] for message in again if message["type"] == "http.response.body") == content
+
+
+@pytest.mark.parametrize("wanted", ["", RANGE, "bytes=0-9,100-199"])
+def test_a_head_request_gets_the_headers_of_the_download_and_reads_nothing(tmp_path, monkeypatch, wanted):
+    original = tmp_path / "original.txt"
+    original.write_bytes(b"x" * 5000)
+    held = types.SimpleNamespace(source_stat=original.stat(), size=5000)
+    reads = []
+    monkeypatch.setattr(reserved_paths, "read_held", lambda *_: reads.append(1) or b"")
+
+    async def answer(method):
+        scope = {"type": "http", "method": method, "headers": [(b"range", wanted.encode())] if wanted else []}
+        sent = []
+
+        async def send(message):
+            sent.append(message)
+
+        await server_transfer._HeldFileResponse(held, media_type="text/plain")(scope, _staying_client(), send)
+        return sent
+
+    start, *body = asyncio.run(answer("HEAD"))
+
+    assert body == [{"type": "http.response.body", "body": b"", "more_body": False}]
+    assert reads == []
+    headers = {name: value for name, value in start["headers"] if name != b"content-type"}
+    got = asyncio.run(answer("GET"))[0]
+    assert (start["status"], headers) == (got["status"], {
+        name: value for name, value in got["headers"] if name != b"content-type"})
