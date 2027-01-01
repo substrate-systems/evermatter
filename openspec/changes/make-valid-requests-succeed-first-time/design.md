@@ -4,7 +4,7 @@
 
 Labels have their own change. Ids, keys, titles, privacy classes, argument names and SQL text resolve as their own specifications say, and this change adds no reading to them. `INV-1041` is one letter away from `INV-1042`, and both can exist, so a reading there could change the wrong row.
 
-A column is safer: a wrong reading changes nothing and the reply names it. A changed letter is no slip, because two real names can differ by one letter, such as `contact` and `contract`. Only columns that the caller may see count. A reply that names two candidates could otherwise show a name that is withheld.
+A column is safer: a wrong reading changes nothing and the reply names it. A changed letter is no slip, and a letter added or left out counts only in a long word, because two short real names can be one letter apart, such as `contact` and `contract`. Only columns that the caller may see count. A reply that names two candidates could otherwise show a name that is withheld.
 
 The time of a row's last change stays out, because sorting by it can show that a withheld field changed.
 

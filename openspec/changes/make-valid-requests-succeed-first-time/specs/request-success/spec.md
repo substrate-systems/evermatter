@@ -2,7 +2,7 @@
 
 ### Requirement: A query column with one meaning is read
 
-A query SHALL answer when a column name in it leads to exactly one column that the caller may see, through case, space, hyphen, underscore, a declared alias, a plural or one typing slip. A slip is one letter added, one letter left out or two neighbouring letters exchanged. A changed letter, another first letter and any difference in a digit are no slip. The reply SHALL name the column that was used when the name had a slip. Every other input resolves as its own specification says, and this requirement adds no reading to it.
+A query SHALL answer when a column name in it leads to exactly one column that the caller may see, through case, space, hyphen, underscore, a declared alias, a plural or one typing slip. The reply SHALL name the column that was used when the name had a slip. Every other input resolves as its own specification says, and this requirement adds no reading to it.
 
 #### Scenario: A column has a slip
 
@@ -18,6 +18,25 @@ A query SHALL answer when a column name in it leads to exactly one column that t
 
 - **WHEN** a name is near one visible column and one column that the caller may not see
 - **THEN** the reply does not show that the withheld column exists
+
+#### Scenario: Two real names are one letter apart
+
+- **WHEN** a query names the column "contact" and the collection has only "contract"
+- **THEN** the query is refused and the reply names "contract" as the nearest column
+
+### Requirement: A typing slip in a column name has a narrow definition
+
+Two neighbouring letters exchanged SHALL count as a slip. One letter added or left out SHALL count as a slip only in a word of at least nine letters. A changed letter, another first letter and any difference in a digit MUST NOT count as a slip.
+
+#### Scenario: A letter is missing in a long word
+
+- **WHEN** a query names the column "measurment" and only "measurement" is near
+- **THEN** the query answers with "measurement" and the reply names that column
+
+#### Scenario: A digit differs
+
+- **WHEN** a query names the column "quarter_1" and the collection has only "quarter_2"
+- **THEN** the query is refused
 
 ### Requirement: A query accepts the id that its replies show
 
