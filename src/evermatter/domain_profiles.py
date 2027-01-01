@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import itertools
 import json
 import logging
 import os
@@ -115,12 +116,24 @@ def item_line(label: str, item: Mapping[str, Any]) -> str:
     return f"- profile {kind}: {body} [{handle}]" if handle else f"- profile {kind}: {body}"
 
 
+def page_of(line: Mapping[str, Any]) -> str:
+    """The reference of the page that a line stands on."""
+    return str(line.get("ref") or "").partition("#")[0]
+
+
+def by_page(lines: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The lines as texts that open with their kind, such as `[goal]`, under the page they stand on, named once."""
+    return [
+        {"ref": page, "lines": [line_text(line) for line in run]} for page, run in itertools.groupby(lines, key=page_of)
+    ]
+
+
 DEFINITIONS_FRAME = "- profile definitions: "
 DEFINITIONS_SEPARATOR = "; "
 
 
 def definition_text(item: Mapping[str, Any]) -> str:
-    """Show which lines use a page-specific definition."""
+    """Show which pages use a page-specific definition."""
     skill = f" (skill {item['skill']})" if item.get("skill") else ""
     refs = " ".join(f"[{ref}]" for ref in item.get("refs") or ())
     return " ".join(f"{item['category']}: {item['definition']}{skill} {refs}".split())
@@ -128,9 +141,10 @@ def definition_text(item: Mapping[str, Any]) -> str:
 
 def _define(block: dict[str, Any], room: int, meanings: list[tuple[str, dict[str, Any]]]) -> None:
     """Fit whole definitions after the lines. A bare key must never describe a different line."""
-    groups: dict[tuple, list[str]] = {}
+    groups: dict[tuple, dict[str, None]] = {}
     for ref, item in meanings:
-        groups.setdefault(tuple(item.items()), []).append(ref)
+        # A page reads its categories in one way, so its own reference covers all of its lines.
+        groups.setdefault(tuple(item.items()), {})[page_of({"ref": ref})] = None
     shared = semantic_language_registry.core_registry().core_categories
     definitions: list[dict[str, Any]] = []
     cost = len(DEFINITIONS_FRAME) + 1
@@ -141,7 +155,7 @@ def _define(block: dict[str, Any], room: int, meanings: list[tuple[str, dict[str
             continue
         # A client may still hold another page's meaning even if this turn refreshes only one profile.
         if item["category"] not in shared:
-            item["refs"] = refs
+            item["refs"] = list(refs)
         piece = len(definition_text(item)) + (len(DEFINITIONS_SEPARATOR) if definitions else 0)
         if cost + piece > room:
             omitted += 1
@@ -251,23 +265,28 @@ class Reading:
     selected: Mapping[str, domain_profile_selection.PageReading] = field(default_factory=dict)
     #: The selected domains that `budgets.profile_domains_max` cut, strongest first. The block lists each in `omitted`.
     cut_selected: tuple[str, ...] = ()
+    #: The domains that came close to a floor and that nothing else touched, strongest first, each with its reading. The
+    #: block names each in `omitted`.
+    near: Mapping[str, domain_profile_selection.PageReading] = field(default_factory=dict)
 
     def domains(self) -> list[str]:
         """The touched domains, each followed by its ancestors, nearest first, once each."""
         return _with_ancestors(self.taxonomy, self.touched)
 
     def basis_of(self, domain: str, *, scored: bool) -> dict[str, Any] | None:
-        """Why `domain` is in the block, by the first route that reaches it: the turn's selection, the subject, an ancestor.
+        """Why `domain` is in the block, by the first route that reaches it: the turn's selection, the subject, an ancestor,
+        a score that came close to its floor.
 
         None is a domain that no route of this reading reaches. `scored` is False for a caller from whom egress may
         withhold a line: a page's score follows all of its words, withheld ones included, so it would let that caller
         test a withheld word against the turn. Such a caller gets the route and the floor only.
         """
-        chosen = self.selected.get(domain)
-        if chosen is not None:
-            if not scored:
-                return {"route": chosen.route, "floor": chosen.floor}
-            return {"route": chosen.route, "score": round(chosen.score, 3), "floor": chosen.floor}
+        def scores(reading: domain_profile_selection.PageReading) -> dict[str, Any]:
+            score = {"score": round(reading.score, 3)} if scored else {}
+            return {"route": reading.route, **score, "floor": reading.floor}
+
+        if domain in self.selected:
+            return scores(self.selected[domain])
         if domain in self.subjects:
             return {"route": "subject"}
         # Before a cut subject: a subject domain the subject cap cut is in the block only as an ancestor, if at all.
@@ -276,7 +295,7 @@ class Reading:
                 return {"route": "ancestor", "of": touched}
         if domain in self.cut_subjects:
             return {"route": "subject"}
-        return None
+        return scores(self.near[domain]) if domain in self.near else None
 
 
 def read(
@@ -284,6 +303,7 @@ def read(
     lexical: domain_profile_selection.LexicalBasis | None = None, subject_domains: Sequence[str] = (),
 ) -> Reading:
     """The domains the turn touches: those whose profile page clears a floor in `domain_profile_selection`, and the subject's.
+    Those that came close to a floor are in `Reading.near`.
 
     The selection reads the turn vector the activation pass already holds, restricted to the caller's profile pages,
     and one keyword query for the pages that vector did not score. The keyword query reads the catalogue at the
@@ -309,11 +329,13 @@ def read(
     # broken install selects and serves nothing.
     semantic_floor = conventions.budget("profile_semantic_floor")
     lexical_floor = conventions.budget("profile_lexical_floor")
+    near_share = conventions.budget("profile_near_share")
     request_budget.checkpoint()
     selection = domain_profile_selection.select(
         root, [page.path for page in pages], turn, turn_vector, restricted=caller.restricted, lexical=lexical,
         semantic_floor=float("inf") if semantic_floor is None else semantic_floor,
         lexical_floor=float("inf") if lexical_floor is None else lexical_floor,
+        near_share=1.0 if near_share is None else near_share,
     )
     domain_of = {page.path: page.domain for page in pages}
     # Like the other limits, a missing cap reads as 0: a broken install touches no subject domain.
@@ -334,9 +356,14 @@ def read(
     direct = [domain for domain in picked if domain in named or domain in subjects]
     # The turn's domains come first, so that `profiles_max_chars` fits what the turn asked about before the subject's.
     touched = (*direct, *(domain for domain in subjects if domain not in direct))
+    close: dict[str, domain_profile_selection.PageReading] = {}
+    for path in selection.near:
+        if domain_of[path] not in chosen and domain_of[path] not in touched:
+            close.setdefault(domain_of[path], selection.readings[path])
     return Reading(
         taxonomy, tuple(pages), touched, selection.evidence, tuple(subjects),
         tuple(domain for domain in cut if domain not in touched), chosen, tuple(cut_selected),
+        dict(list(close.items())[:max(0, cap - len(named))]),
     )
 
 
@@ -404,12 +431,13 @@ def compile_block(
     The domains come from `reading`, or from one `read` of the turn when the caller holds none. `selection` on the
     block names the evidence read, so a turn without a vector shows as `lexical`.
 
-    A hidden page or unit changes no count, generation or expiry. Each profile fits whole lines within the vault's
-    `budgets.domain_profile_max_chars`, and together they fit `budgets.profiles_max_chars`. The block has its own
-    bound outside the request's `max_chars`. A profile the caller holds at its current generation is
-    `unchanged`: it spends none of the total. A profile that does not fit, or that a domain cap cut, is listed in
-    `omitted` by domain, label, page ref and basis, so the agent can read it on demand; the vault holds no limit on
-    how many profiles or levels exist.
+    A hidden page or unit changes no count, generation or expiry. A served profile is whole. The vault's
+    `budgets.profiles_max_chars` for all profiles, and `budgets.domain_profile_max_chars` for one, only stop a runaway
+    block: over them the longest lines are cut and marked (`_within`), and the weakest profiles are named instead. The
+    block has its own bound outside the request's `max_chars`. A profile the caller holds at its current generation is
+    `unchanged`: it spends none of the total. A profile that does not fit, that a domain cap cut, or that only came
+    close to a floor is listed in `omitted` by domain, label, page ref and basis, so the agent can read it on demand;
+    the vault holds no limit on how many profiles or levels exist.
 
     Each served or omitted entry carries `basis`, the route that put its domain there. It stays out of the entry's
     generation, so a changed score alone never resends a profile the caller holds.
@@ -438,10 +466,10 @@ def compile_block(
         direct = (domain for domain in reading.touched if domain in by_domain)
         order = list(dict.fromkeys((*direct, *inherited_order)))
     # A selected or subject domain that a cap cut is admitted like any other, so that a profile the caller cannot read
-    # leaves no trace, and then listed in `omitted` without being served. An ancestor of a touched domain is already
-    # served. A domain that both caps cut is listed once.
+    # leaves no trace, and then listed in `omitted` without being served. So is a domain that came close to a floor. An
+    # ancestor of a touched domain is already served. A domain with several of these reasons is listed once.
     cut = [
-        domain for domain in dict.fromkeys((*reading.cut_selected, *reading.cut_subjects))
+        domain for domain in dict.fromkeys((*reading.cut_selected, *reading.cut_subjects, *reading.near))
         if domain in by_domain and domain not in inherited_order
     ]
     domain_by_path = {page.path: domain for domain in (*order, *cut) for page in by_domain[domain]}
@@ -455,11 +483,10 @@ def compile_block(
     meanings: list[tuple[str, dict[str, Any]]] = []
     block = _empty(selection=reading.evidence)
     pinned: list[dict[str, Any]] = []
-    used = 0
-    stopped = False
+    owed: list[tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]], list[tuple[str, dict[str, Any]]]]] = []
     for domain in order:
         request_budget.checkpoint()
-        entry, units = _profile(root, caller, taxonomy, domain, admitted_by_domain.get(domain, ()), status_basis, each, today)
+        entry, units = _profile(root, caller, taxonomy, domain, admitted_by_domain.get(domain, ()), status_basis, today)
         if entry is None:
             continue
         # After the entry's generation: a changed score alone never resends a profile the caller already holds.
@@ -468,7 +495,7 @@ def compile_block(
         # A page the caller sees and whose units were admitted: the agent may read it on demand.
         unfit = {"domain": domain, "label": entry["label"], "ref": by_domain[domain][0].ref, "basis": basis}
         if not entry["lines"]:
-            # Lines were admitted and none fit the profile's own bound: it does not fit.
+            # Lines were admitted and none has a text to show.
             block["omitted"].append(unfit)
             pinned.extend(units)
             continue
@@ -478,19 +505,23 @@ def compile_block(
         if entry["generation"] == known.get(domain):
             block["profiles"].append({**entry, "state": "unchanged", "lines": []})
             continue
-        cost = sum(len(item_line(entry["label"], line)) + 1 for line in entry["lines"])
-        if stopped or used + cost > total:
-            # A weaker profile never passes over a stronger one that did not fit.
-            stopped = True
-            block["omitted"].append(unfit)
-            pinned.extend(units)
-            continue
         block["profiles"].append(entry)
-        meanings.extend(offered)
+        owed.append((entry, unfit, units, offered))
+    used, whole = 0, True
+    # After the generation: how much room there was never resends a profile.
+    for (entry, unfit, units, offered), kept in zip(owed, _within([entry for entry, *_ in owed], each, total), strict=True):
         pinned.extend(units)
-        used += cost
+        if not kept:
+            block["profiles"].remove(entry)
+            block["omitted"].append(unfit)
+            continue
+        whole = whole and kept == entry["lines"]
+        entry["omitted"] += len(entry["lines"]) - len(kept)
+        entry["lines"] = kept
+        meanings.extend(offered)
+        used += sum(_printed_chars(entry["label"], line) + 1 for line in kept)
     for domain in cut:
-        entry, units = _profile(root, caller, taxonomy, domain, admitted_by_domain.get(domain, ()), status_basis, each, today)
+        entry, units = _profile(root, caller, taxonomy, domain, admitted_by_domain.get(domain, ()), status_basis, today)
         if entry is not None:
             block["omitted"].append({
                 "domain": domain, "label": entry["label"], "ref": by_domain[domain][0].ref,
@@ -508,10 +539,46 @@ def compile_block(
     if any(entry["lines"] for entry in block["profiles"]):
         # Before the pin, which keys the block by its digest. An empty or wholly unchanged block says nothing new.
         block["about"] = _about(root, caller)
+    if notes := [*([] if whole else [NOTE_CUT]), *([NOTE_OMITTED] if block["omitted"] else [])]:
+        block["note"] = " ".join(notes)
     # A cut subject domain served as an ancestor, or with no profile here, is not this block's subject entry.
     _attribute(block, subjects, frozenset((*reading.subjects, *(domain for domain in reading.cut_subjects if domain in cut))))
     _pin(root, caller, block, pinned, requires_full_source=order != inherited_order and block["state"] == "ready")
     return block
+
+
+#: What a block says when it holds less than it knows of. A reply repeats it, since it is about that reply's own lists.
+NOTE_CUT = "These profiles were too long to send whole: a line that holds \u201c…\u201d is cut, and the page of its profile has every line."
+NOTE_OMITTED = "`omitted` names more profiles: read the page of each that fits this turn."
+
+
+def _within(profiles: Sequence[Mapping[str, Any]], each: int, total: int) -> list[list[dict[str, Any]]]:
+    """The lines of each profile that fit `each` and, together, `total`; none for a profile that is only named.
+
+    Everything is whole when it fits. Otherwise the last profiles are named until each line of the others may keep
+    `SESSION_LINE_MIN_CHARS`. A profile then cuts its longest lines to one common length, and an earlier one keeps what
+    the later ones do not need at that least length. So a new line at the end of a page is never the one that is lost,
+    but where not even the least length of every line fits.
+    """
+    costs = [[_printed_chars(entry["label"], line) + 1 for line in entry["lines"]] for entry in profiles]
+    least = [min(each, sum(min(cost, SESSION_LINE_MIN_CHARS) for cost in lines)) for lines in costs]
+    shown = len(profiles)
+    while shown > 1 and sum(least[:shown]) > total:
+        shown -= 1
+    kept: list[list[dict[str, Any]]] = [[] for _ in profiles]
+    for place, (entry, lines) in enumerate(zip(profiles[:shown], costs, strict=False)):
+        room = min(each, total - sum(least[place + 1:shown]))
+        limit = _common_limit(lines, room)
+        for whole in entry["lines"]:
+            # The line's own break counts beside the characters that it prints.
+            line = _shortened(entry["label"], whole, None if limit is None else max(limit, SESSION_LINE_MIN_CHARS) - 1)
+            cost = _printed_chars(entry["label"], line) + 1
+            if cost > room:
+                break
+            room -= cost
+            total -= cost
+            kept[place].append(line)
+    return kept
 
 
 #: The most characters of printed lines that one session profile holds, counted without their references.
@@ -932,23 +999,21 @@ class _SessionDomains:
 
 def _profile(
     root: Path, caller: Any, taxonomy: source_taxonomy.SourceTaxonomy, domain: str,
-    admitted: Sequence[working_set.LaneItem], status_basis: lifecycle_statuses.Basis, limit: int, today: date,
+    admitted: Sequence[working_set.LaneItem], status_basis: lifecycle_statuses.Basis, today: date,
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
     """One domain's profile entry and the units it was admitted as, or None when it has no admitted line to serve.
 
-    An entry with no lines is one whose admitted lines all exceeded `limit`.
+    The entry holds every line whole. One with no lines is one whose admitted lines have no text.
     """
     definition = taxonomy.domains.get(domain)
     label = definition.label if definition is not None else source_taxonomy.derive_label(domain)
-    key = (str(root), caller.binding, domain, _digest([label, session_units.identity(admitted)]), limit)
+    key = (str(root), caller.binding, domain, _digest([label, session_units.identity(admitted)]))
     with _LOCK:
         cached = _CACHE.get(key)
         if cached is not None and (cached[0] is None or today < cached[0]):
             _CACHE.move_to_end(key)
             return copy.deepcopy(cached[1]) or None, copy.deepcopy(cached[2])
-    served = session_units.serve(
-        admitted, status_basis, cost=lambda line: len(item_line(label, line)), limit=limit, today=today,
-    )
+    served = session_units.serve(admitted, status_basis, today=today)
     entry: dict[str, Any] | None = None
     if served.lines or served.omitted:
         entry = {

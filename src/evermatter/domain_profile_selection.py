@@ -1,4 +1,9 @@
-"""Which domain profiles a turn touches: retrieval restricted to the caller's profile pages.
+"""Which profiles may be related to a turn: retrieval restricted to the caller's profile pages.
+
+`select` is the whole decision, for every client and door: the turn and the profile pages go in, and the pages that
+may be related come out, each with the reading that says why. What a reply does with them is not decided here. A
+page that comes close to its floor without reaching it comes out apart, so that a reply can name it: the agent
+knows the conversation and decides which profile applies.
 
 Two readings score a profile page against the turn, and one of them selects it. A page that the semantic reading
 scored is selected by that score alone; a page it did not score (not yet embedded, or no encoder is resident) is
@@ -44,7 +49,7 @@ class LexicalBasis:
 
 @dataclass(frozen=True, slots=True)
 class PageReading:
-    """The reading that selected one page: `semantic` or `lexical`, the score it gave and the floor it reached."""
+    """The reading that scored one page: `semantic` or `lexical`, the score it gave and the floor it is held against."""
 
     route: str
     score: float
@@ -65,17 +70,20 @@ class Selection:
     """The profile pages the turn selected, strongest first, and the evidence that was read to select them.
 
     `evidence` is `semantic` when the vector reading scored any profile, `lexical` when only the keyword reading
-    ran, and `none` when neither ran. `readings` holds, for each selected page, the reading that selected it.
+    ran, and `none` when neither ran. `near` holds the pages that came close to their floor, strongest first.
+    `readings` holds the reading of each page in `pages` and in `near`.
     """
 
     pages: tuple[str, ...]
     evidence: str
     readings: Mapping[str, PageReading] = field(default_factory=dict)
+    near: tuple[str, ...] = ()
 
 
 def select(
     root: Path, paths: Collection[str], turn: str, turn_vector: Any, *,
     semantic_floor: float, lexical_floor: float, restricted: bool, lexical: LexicalBasis | None = None,
+    near_share: float = 1.0,
 ) -> Selection:
     """The pages among `paths` that clear their floor for `turn`: those selected by meaning first, each group ranked by
     score against its floor.
@@ -83,7 +91,8 @@ def select(
     A page the vector reading scored is selected only when that score reaches `semantic_floor`, and its keyword score
     neither selects nor ranks it: BM25 grows with the size of the vault, so one incidental shared word can reach
     `lexical_floor` on a large vault, where a cosine means the same on every vault. A page the vector reading did not
-    score is selected when its keyword score reaches `lexical_floor`.
+    score is selected when its keyword score reaches `lexical_floor`. A page that reaches only `near_share` of its
+    floor is in `near`.
 
     `paths` are the caller's own profile pages, so neither reading can name a page the caller cannot see. A
     restricted caller's lexical statistics are taken over those pages alone, so a hidden page moves no score.
@@ -108,6 +117,7 @@ def select(
         return Selection((), NONE)
     by_words = keywords or {}
     chosen: dict[str, PageReading] = {}
+    near: dict[str, PageReading] = {}
     for path in pages:
         if path in by_meaning:
             reading = PageReading(SEMANTIC, by_meaning[path], semantic_floor)
@@ -117,10 +127,19 @@ def select(
             continue
         if reading.score >= reading.floor:
             chosen[path] = reading
+        elif reading.score >= reading.floor * near_share:
+            near[path] = reading
+
+    def strongest_first(found: Mapping[str, PageReading]) -> tuple[str, ...]:
+        return tuple(sorted(
+            found, key=lambda path: (found[path].route != SEMANTIC, -found[path].strength, -found[path].score, path),
+        ))
+
     # A page selected by meaning ranks before one selected by words: cosine over its floor is bounded and BM25 over its
     # floor is not, so one scale would let an unembedded page's keyword score push a page the turn is about out of the cap.
-    ranked = sorted(chosen, key=lambda path: (chosen[path].route != SEMANTIC, -chosen[path].strength, -chosen[path].score, path))
-    return Selection(tuple(ranked), LEXICAL if semantic is None else SEMANTIC, {path: chosen[path] for path in ranked})
+    return Selection(
+        strongest_first(chosen), LEXICAL if semantic is None else SEMANTIC, {**chosen, **near}, strongest_first(near),
+    )
 
 
 def _semantic_scores(root: Path, pages: set[str], turn_vector: Any) -> dict[str, float] | None:

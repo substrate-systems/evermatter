@@ -17,7 +17,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from . import capabilities
+from . import capabilities, domain_profiles
 from .vocabulary_delta import STAGE as VOCABULARY_NOTICE_STAGE
 
 # --------------------------------------------------------------------------- #
@@ -197,7 +197,7 @@ BLOCK_KEEP: Mapping[str, frozenset[str]] = {
     # A served line's `categories` stay on it, inside the kept `lines`; their meanings and the count left out stay too.
     # `omitted` names each profile a cap or the budget cut, so a cut is never silent in the compact reply.
     "domain_profiles": frozenset({
-        "about", "profiles", "items", "category_definitions", "definitions_omitted", "omitted",
+        "about", "profiles", "items", "category_definitions", "definitions_omitted", "omitted", "note",
     }),
     "domain_registers": frozenset({"registers", "omitted"}),
 }
@@ -841,6 +841,15 @@ def _compact_block(name: str, block: Any) -> dict[str, Any] | None:
     return out
 
 
+def _paged(entry: Any) -> Any:
+    """A profile with each line as a text that opens with its kind, under the page it stands on, named once."""
+    lines = entry.get("lines") if isinstance(entry, Mapping) else None
+    # A reply that had no room for the long form holds its lines by page already.
+    if not isinstance(lines, list) or any(not isinstance(line, Mapping) or "lines" in line for line in lines):
+        return entry
+    return {**entry, "lines": domain_profiles.by_page(lines)}
+
+
 def _block_diagnostics(name: str, block: Any) -> dict[str, Any] | None:
     """The fields and per-item fields a full reply holds for one block."""
     if not isinstance(block, Mapping):
@@ -885,6 +894,9 @@ def project(packet: dict[str, Any], detail: str = "compact") -> dict[str, Any]:
             continue
         if key in BLOCK_KEEP:
             reduced = _compact_block(key, value)
+            if key == "domain_profiles" and detail != "full" and isinstance(reduced, dict):
+                # A `full` reply keeps each line's own fields, which `expand` puts back beside what was dropped.
+                reduced["profiles"] = [_paged(entry) for entry in reduced.get("profiles") or ()]
             if reduced is not None:
                 compact[key] = reduced
             elif detail == "full":

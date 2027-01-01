@@ -182,6 +182,7 @@ def _domains(root: Path) -> dict[str, Any]:
         "enabled": domain_profiles.enabled(),
         "semantic_floor": budget("profile_semantic_floor"),
         "lexical_floor": budget("profile_lexical_floor"),
+        "near_share": budget("profile_near_share"),
         "most_domains": max(0, int(budget("profile_domains_max") or 0)),
         "most_subjects": max(0, int(budget("profile_subject_domains_max") or 0)),
         "each": max(0, budget("domain_profile_max_chars") or 0),
@@ -206,6 +207,8 @@ def _domain_profiles(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
     return {
         **_domains(root),
         "about": domain_profiles._about(root, context_views.CallerView.current(root)),  # noqa: SLF001
+        "note_cut": domain_profiles.NOTE_CUT,
+        "note_omitted": domain_profiles.NOTE_OMITTED,
         "subjects": _subjects(root, source_taxonomy.load_taxonomy(root), args),
     }
 
