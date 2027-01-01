@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from evermatter import claims, embeddings, file_watcher, index_sync, originals, scene_frames
+from evermatter import embeddings, file_watcher, index_sync, originals, scene_frames
 from evermatter import delete_directory as delete_dir_module
 from evermatter import delete_file as delete_module
 from evermatter import reconcile as reconcile_module
@@ -538,11 +538,10 @@ def test_reconcile_missing_rows_do_not_create_clip_sidecar_when_disabled(
     """Missing Markdown cleanup stays model-free when no CLIP sidecar exists."""
     monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
     missing_rel = "Knowledge Base/Records/Health/items/missing.md"
-    claim_index = claims.ClaimIndex(vault)
-    with claim_index._connect() as conn:
+    with embeddings.get_embedding_index(vault)._connect() as conn:
         conn.execute(
-            "INSERT INTO claims(file_path, claim_text, checksum, vector, file_mtime) "
-            "VALUES (?, 'private', 'checksum', X'00', 0)",
+            "INSERT INTO chunks(file_path, chunk_idx, chunk_text, vector, file_mtime) "
+            "VALUES (?, 0, 'private', X'00', 0)",
             (missing_rel,),
         )
 

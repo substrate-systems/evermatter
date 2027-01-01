@@ -66,7 +66,12 @@ _VIEW_REPAIR = "Name a saved view as <view>@ref:<collection id>; inspecting the 
 
 
 def _default_enabled() -> bool:
-    return sql_policy.STRICT_NAMES and sql_worker.ENFORCES_LIMITS and cloud_cell.store_identity()["kind"] == "personal"
+    """On where the worker's limits hold and the process has one owner: a personal install or a Cloud cell.
+
+    A Cloud cell is one process, volume and resource limit per owner, so a statement can only slow its own
+    owner. Nothing here sets such limits for the older hosted cell, so that one keeps the explicit opt-in.
+    """
+    return sql_policy.STRICT_NAMES and sql_worker.ENFORCES_LIMITS and not cloud_cell.hosted_mode_enabled()
 
 
 def _state() -> tuple[bool, str | None]:

@@ -1,7 +1,7 @@
 """The `pair.relation` instrument on the admitted NLI pin.
 
-The same repository pin, resident-snapshot digest and local-only loader that
-admit the stance verifier (`claims.VERIFIER_PINS`), recorded as an instrument:
+The repository pin (`claims.VERIFIER_PINS`) names the exact resident snapshot and
+its digest, and loading is local only. It is recorded as an instrument:
 
 * The template `nli-pair-v1` feeds the two unit texts as a classification pair
   in both orders. There is no prompt and no generation, so vault text never

@@ -173,52 +173,6 @@ def test_missing_model_files_keep_installed_runtime_indexing_retryable(
     assert status.code == "embedding_model_load_failed"
 
 
-def test_embedding_legacy_bool_ignores_claim_auxiliary_only_failure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from evermatter import claims
-
-    target = tmp_path / "Knowledge Base" / "Notes" / "item.md"
-    target.parent.mkdir(parents=True)
-    target.write_text("# Item\n", encoding="utf-8")
-    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
-    readiness.reset()
-    monkeypatch.setattr(embeddings, "get_model", lambda: object())
-    page = SimpleNamespace(rel_path="Knowledge Base/Notes/item.md", frontmatter={})
-    monkeypatch.setattr(find_module._CACHE, "get", lambda *_args: page)
-    monkeypatch.setattr(embeddings, "_chunks_for_page", lambda *_args: ["item"])
-    monkeypatch.setattr(embeddings, "_embed_live_chunks", lambda chunks: [[1.0]])
-
-    class _Index:
-        def upsert_file(self, *_args) -> None:
-            return None
-
-        def delete_file(self, *_args) -> None:
-            return None
-
-        def upsert_semantic_units(self, *_args) -> None:
-            return None
-
-        def stored_states(self, _paths):
-            return {}
-
-    monkeypatch.setattr(embeddings, "get_embedding_index", lambda _root: _Index())
-    monkeypatch.setattr(claims, "claim_level_enabled", lambda: True)
-    monkeypatch.setattr(
-        claims,
-        "upsert_claims_after_write",
-        lambda *_args: (_ for _ in ()).throw(RuntimeError("private claim detail")),
-    )
-
-    status = embeddings.upsert_after_write_status(tmp_path, [target])
-
-    assert status.status == "degraded"
-    assert status.code == "embedding_auxiliary_failed"
-    assert "private claim detail" not in repr(status)
-    assert embeddings.upsert_after_write(tmp_path, [target]) is True
-
-
 def test_embedding_delete_status_distinguishes_disabled_completed_and_degraded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -372,6 +372,7 @@ class LocalRuntimeActivation:
         # last minutes after an upgrade. A busy save is queued only while the drainer runs.
         self._start_component("write intake", self._start_write_intake)
         self._start_component("dead-claim sweep", self._start_claim_sweep)
+        self._start_component("retired claim index", _discard_retired_claim_index)
         self._start_component("latency judge", self._start_latency_judge)
         self._start_component("read engine", self._start_read_engine_tries)
         self._start_component("derived drain", self._start_derived_drain)
@@ -1961,6 +1962,13 @@ def _create_file_watcher(vault_root: Path) -> Any | None:
     except Exception as exc:  # noqa: BLE001 - watcher must not break startup
         log.warning("file watcher unavailable; core service continuing: %s", exc)
         return None
+
+
+def _discard_retired_claim_index(vault_root: Path) -> None:
+    """Remove the claim index that an earlier version left, so that it keeps no text of a page withheld since."""
+    from . import claims
+
+    claims.discard_retired_index(vault_root)
 
 
 def _serve_listing_cache(vault_root: Path) -> None:

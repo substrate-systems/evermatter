@@ -841,11 +841,7 @@ def purge_semantic_only(
             "epistemic_graph",
             lambda: epistemic_graph.EpistemicGraphIndex(vault_root).delete_paths(graph_rels),
         )
-    if claims.sidecar_path(vault_root).exists():
-        succeeded &= _purge(
-            "claims",
-            lambda: claims.delete_after_remove(vault_root, rels),
-        )
+    succeeded &= _purge("claims", lambda: claims.discard_retired_index(vault_root))
     if index_paths.clip_sidecar_path(vault_root).exists():
         succeeded &= _purge(
             "clip",
@@ -2374,7 +2370,7 @@ def delete_after_remove(
     else:
         components.append(component)
     components.append(
-        _legacy_component("claims", lambda: claims.delete_after_remove(vault_root, md_rels))
+        _legacy_component("claims", lambda: claims.discard_retired_index(vault_root))
     )
     components.append(
         _legacy_component(
@@ -2540,7 +2536,7 @@ def converge_derived_component(
     if key not in _DERIVED_COMPONENT_REPORT_KEY:
         return False
     root = Path(vault_root)
-    from . import claims, derived_receipts, index_paths, mode, recall_policy, semantic_drain
+    from . import derived_receipts, index_paths, mode, recall_policy, semantic_drain
 
     # A page a newer batch carries is that batch's to converge. Replaying it here
     # races every later write: a shared page such as the vault log changes on each
@@ -2556,12 +2552,12 @@ def converge_derived_component(
     if service:
         semantic_paths = [root / path.rel_path for path in paths if path.after_hash is not None]
         if not os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS"):
-            semantic_drain.request(root, semantic_paths, edited=False, claims_required=key == DerivedComponent.CLAIMS.value and claims.claim_level_enabled())
+            semantic_drain.request(root, semantic_paths, edited=False)
         if key in {DerivedComponent.EMBEDDINGS.value, DerivedComponent.CLAIMS.value}:
+            # Claims stay in the closed receipt vocabulary, which earlier batches and versions share. No
+            # index of them is kept, so that component owes only the removal below.
             semantic_outcome = True
-            enabled = not os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS") and (
-                key != DerivedComponent.CLAIMS.value or claims.claim_level_enabled()
-            )
+            enabled = key == DerivedComponent.EMBEDDINGS.value and not os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS")
             for path in paths if enabled else ():
                 target = root / path.rel_path
                 if (
@@ -2570,7 +2566,7 @@ def converge_derived_component(
                     or not recall_policy.is_recall_candidate(root, target)
                 ):
                     continue
-                if not semantic_drain.publication_ready(root, path.rel_path, expected_hash=path.after_hash, claims_required=key == DerivedComponent.CLAIMS.value):
+                if not semantic_drain.publication_ready(root, path.rel_path, expected_hash=path.after_hash):
                     semantic_outcome = "pending"
                     break
             if not has_removals:

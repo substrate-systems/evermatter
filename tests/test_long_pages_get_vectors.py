@@ -267,17 +267,6 @@ def test_a_long_scan_or_import_fits_the_preparation_limit(tmp_path: Path, render
     )
 
 
-@pytest.mark.parametrize("line", ["a line\n", "12 " * 400, "\u0430" * 1_000 + "\n"])
-def test_the_claim_reader_keeps_the_general_charge_at_every_stage(tmp_path: Path, monkeypatch, line: str) -> None:
-    monkeypatch.setenv("EVERMATTER_CLAIM_LEVEL", "1")
-    source = HEAD + line * 50
-    page, chunks, state = cut(tmp_path, source)
-
-    held = charges(monkeypatch, source, page, chunks, state.occurrences)
-
-    assert held == general_charge(source, page, chunks, state.occurrences)
-
-
 def test_a_waiting_page_is_charged_for_the_text_it_keeps(tmp_path: Path) -> None:
     source = HEAD + "word " * 1_000 + "\N{GRINNING FACE}\n"
     _page, _chunks, state = cut(tmp_path, source)

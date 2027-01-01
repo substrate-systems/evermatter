@@ -902,6 +902,11 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
         purge_suppressed, purge_missing, missing_clip_orphans = _isolation_plan(vault_root, purge_census)
         report.semantic_missing_drift = missing_paths
         repair_succeeded = not report.semantic_suppressed_incomplete
+        if not dry_run:
+            from . import claims
+
+            # Nothing reads the retired index, so it goes whole, whichever pages it still holds.
+            repair_succeeded &= claims.discard_retired_index(vault_root)
         # A live raw Record is present, not missing.  Purge only the semantic
         # derivatives that should never have survived a policy transition; generic
         # delete routing would incorrectly remove its stable identity/reference rows.

@@ -93,10 +93,10 @@ def _small_parent(root: Path, path: Path) -> bool:
         return False
 
 
-def publication_ready(root: Path, rel: str, *, expected_hash: str | None = None, claims_required: bool = False) -> bool:
+def publication_ready(root: Path, rel: str, *, expected_hash: str | None = None) -> bool:
     with _LOCK:
         owner = _ACTIVE.get(_key(root))
-    return owner is not None and owner.publication_ready(rel, expected_hash=expected_hash, claims_required=claims_required)
+    return owner is not None and owner.publication_ready(rel, expected_hash=expected_hash)
 
 
 def signal(root: Path, paths: list[str] | tuple[str, ...] = ()) -> None:
@@ -134,7 +134,7 @@ def status(root: Path | None) -> dict[str, Any]:
         }
 
 
-def request(root: Path, paths: list[Path], *, edited: bool, claims_required: bool = False) -> int:
+def request(root: Path, paths: list[Path], *, edited: bool) -> int:
     """Durable handoff, then a coalesced hint to the existing recovery owner."""
     rels = []
     for path in paths:
@@ -142,7 +142,7 @@ def request(root: Path, paths: list[Path], *, edited: bool, claims_required: boo
             rel = path.relative_to(root).as_posix()
         except ValueError:
             continue
-        if edited or not publication_ready(root, rel, claims_required=claims_required):
+        if edited or not publication_ready(root, rel):
             rels.append(rel)
     receipts = (
         deferred_index.add_receipts(root, rels) if edited
@@ -410,7 +410,7 @@ class SemanticDrain:
                 self._hints.add(path)
         self._wake.set()
 
-    def publication_ready(self, rel: str, *, expected_hash: str | None = None, claims_required: bool = False) -> bool:
+    def publication_ready(self, rel: str, *, expected_hash: str | None = None) -> bool:
         with self._lock:
             proof = self._proofs.get(rel)
         if proof is None:
@@ -420,7 +420,7 @@ class SemanticDrain:
         return (
             proof is not None
             and (expected_hash is None or proof.guard.expected_content_hash == expected_hash)
-            and proof.current(self.root, claims_required=claims_required)
+            and proof.current(self.root)
         )
 
     def _inventory_turn(self) -> bool:

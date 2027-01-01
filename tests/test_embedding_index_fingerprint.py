@@ -13,8 +13,7 @@ was written by the English model at 768 dimensions: that is the only encoder
 recall ever shipped.
 
 Which sidecar serves is named by an active pointer beside it, so a new space
-can be built next to the serving one and swapped in atomically. The claims
-sidecar holds vectors in the same space and follows it.
+can be built next to the serving one and swapped in atomically.
 """
 
 from __future__ import annotations
@@ -25,7 +24,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from evermatter import claims, embedding_backend, embeddings, index_paths, readiness, recall_space
+from evermatter import embedding_backend, embeddings, index_paths, readiness, recall_space
 from evermatter import find as find_module
 from evermatter.embedding_index import EmbeddingIndex
 from evermatter.kbdir import kb_dirname
@@ -54,11 +53,9 @@ def vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     # loaded would stamp its fingerprint on every record.
     monkeypatch.setattr(embeddings, "_MODEL", None)
     embeddings.clear_embedding_indexes()
-    claims.clear_claim_indexes()
     find_module.clear_cache()
     yield root
     embeddings.clear_embedding_indexes()
-    claims.clear_claim_indexes()
     find_module.clear_cache()
 
 
@@ -350,52 +347,3 @@ def test_space_sidecars_and_the_pointer_are_reserved_for_the_embedding_index(suf
         PathDisposition.RESERVED,
         "embeddings-store",
     )
-
-
-# ------------------------------------------------------------------- the claims
-
-
-_CLAIM_PAGE = "Notes/Decisions/retry-budget.md"
-
-
-def _write_claim_page(vault: Path) -> Path:
-    page = vault / kb_dirname() / _CLAIM_PAGE
-    page.parent.mkdir(parents=True, exist_ok=True)
-    page.write_text(
-        "---\ntype: insight\ntitle: Retry budget\nstatus: active\nupdated: 2026-09-01\n---\n\n"
-        "# Retry budget\n\nClients retry at most three times before they give up.\n",
-        encoding="utf-8",
-    )
-    return page
-
-
-def test_the_claims_sidecar_follows_the_recall_space(
-    vault: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    page = _write_claim_page(vault)
-    rel = f"{kb_dirname()}/{_CLAIM_PAGE}"
-    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EVERMATTER_CLAIM_LEVEL", "1")
-    monkeypatch.setattr(embeddings, "MODEL_NAME", SPACE_A)
-    monkeypatch.setattr(embeddings, "_MODEL", None)
-    monkeypatch.setattr(embeddings, "embed_texts", _Encoder())
-    index = claims.get_claim_index(vault)
-    assert index.rebuild_all() == 1
-    _metadata, matrix = index.all_claims()
-    assert matrix.shape == (1, 8)
-    assert index.get_row(rel)[1].shape == (8,)
-    assert index.checksums()
-
-    monkeypatch.setattr(embeddings, "MODEL_NAME", SPACE_B)
-    # Rows of the old space are not current in the new one: nothing is served,
-    # and the incremental pass sees nothing it may skip.
-    assert index.checksums() == {}
-    assert index.get_row(rel) is None
-    metadata, matrix = index.all_claims()
-    assert metadata == [] and len(matrix) == 0
-
-    claims.upsert_claims_after_write(vault, [page])
-    assert index._get_row_unchecked(rel)[1].shape == (12,)
-    assert index.rebuild_all() == 1
-    _metadata, matrix = index.all_claims()
-    assert matrix.shape == (1, 12)

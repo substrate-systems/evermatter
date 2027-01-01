@@ -319,7 +319,6 @@ def test_bulk_defer_skips_only_proven_current_without_clearing_existing_receipt(
         ("disabled", "embeddings_disabled", False),
         ("deferred", "deferred_warmup", False),
         ("degraded", "embedding_upsert_failed", False),
-        ("degraded", "embedding_auxiliary_failed", False),
     ],
 )
 def test_replay_clears_only_completed_receipt(

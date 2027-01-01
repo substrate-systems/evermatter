@@ -241,7 +241,7 @@ def test_index_sync_reports_a_failed_semantic_purge_for_reconcile(
     assert report.reconcile_required
 
 
-def test_delete_after_move_purges_claim_and_semantic_receipt_but_keeps_identity_cleanup(
+def test_delete_after_move_drops_the_retired_claim_index_and_semantic_receipt_but_keeps_identity_cleanup(
     tmp_path: Path, monkeypatch
 ) -> None:
     from evermatter import claims, embeddings, epistemic_graph, find, lexstore, memory_refs
@@ -253,16 +253,8 @@ def test_delete_after_move_purges_claim_and_semantic_receipt_but_keeps_identity_
     old_rel = old.relative_to(tmp_path).as_posix()
     [receipt] = deferred_index.add_receipts(tmp_path, [old_rel])
     with sqlite3.connect(claims.sidecar_path(tmp_path)) as conn:
-        conn.execute(
-            "CREATE TABLE claims("
-            "file_path TEXT PRIMARY KEY, claim_text TEXT, checksum TEXT, vector BLOB, "
-            "page_type TEXT, status TEXT, file_mtime REAL)"
-        )
-        conn.execute("CREATE TABLE meta(key TEXT PRIMARY KEY, value INTEGER)")
-        conn.execute(
-            "INSERT INTO claims VALUES (?, 'stale claim', 'hash', X'00', 'insight', 'draft', 1)",
-            (old_rel,),
-        )
+        conn.execute("CREATE TABLE claims(file_path TEXT PRIMARY KEY, claim_text TEXT)")
+        conn.execute("INSERT INTO claims VALUES (?, 'stale claim')", (old_rel,))
         conn.commit()
     old.replace(moved)
     calls: list[tuple[str, list[str]]] = []
@@ -295,8 +287,7 @@ def test_delete_after_move_purges_claim_and_semantic_receipt_but_keeps_identity_
 
     report = index_sync.delete_after_remove(tmp_path, [old_rel])
 
-    with sqlite3.connect(claims.sidecar_path(tmp_path)) as conn:
-        assert conn.execute("SELECT file_path FROM claims").fetchall() == []
+    assert not claims.sidecar_path(tmp_path).exists()
     assert deferred_index.snapshot(tmp_path) == []
     assert calls == [("memory_refs", [old_rel]), ("resolver", [old_rel])]
     assert receipt.rel_path == old_rel

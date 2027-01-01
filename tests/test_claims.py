@@ -1,35 +1,31 @@
-"""Tests for claim-level hygiene (extraction + .claims.sqlite sidecar).
+"""Tests for claim extraction, the overlap advisory it once labelled, and the end of the claim index.
 
-Three lanes, all torch-free unless noted:
-- extraction: claim-bearing sections → a claim string (deterministic).
-- sidecar: checksum-keyed upsert / incremental skip / delete, exercised with
-  FAKE vectors (monkeypatched `embeddings.embed_texts`) so no model loads.
-- wiring: `detect_contradictions` attaches polarity under the gate, and stays
-  byte-identical to baseline when the gate is off.
-
-The one model-loading test (real bge claim vectors) import-skips without torch.
+- extraction: claim-bearing sections -> a claim string (deterministic, no model).
+- write path: `detect_contradictions` reports an overlap and carries no polarity.
+- retired index: `.claims.sqlite` from an earlier version never outlives a page's removal.
 """
 
 from __future__ import annotations
 
-import os
 import sqlite3
 from pathlib import Path
 
-import numpy as np
 import pytest
 
 from evermatter import (
     claims,
     corpus_aware,
-    embeddings,
     entity_types,
+    index_sync,
     note_types,
-    recall_space,
-    sidecar_store,
+    semantic_language_registry,
+    server_runtime,
 )
 from evermatter import (
     find as find_module,
+)
+from evermatter import (
+    reconcile as reconcile_module,
 )
 
 # ---------------- extraction (deterministic, torch-free) ----------------
@@ -160,260 +156,54 @@ def test_split_sections_separates_h1_and_h2() -> None:
     assert sections["why"] == "Body b"
 
 
-def test_checksum_stable_and_changes() -> None:
-    a = claims._checksum("X\n\nclaim one")
-    assert a == claims._checksum("X\n\nclaim one")   # stable
-    assert a != claims._checksum("X\n\nclaim two")   # sensitive to the claim
-
-
-# ---------------- gate ----------------
-
-
-def test_claim_level_gate_default_off(monkeypatch) -> None:
-    monkeypatch.delenv("EVERMATTER_CLAIM_LEVEL", raising=False)
-    assert claims.claim_level_enabled() is False
-
-
-def test_claim_level_gate_on(monkeypatch) -> None:
-    monkeypatch.setenv("EVERMATTER_CLAIM_LEVEL", "1")
-    assert claims.claim_level_enabled() is True
-
-
-# ---------------- sidecar (FAKE vectors — torch-free) ----------------
-
-
-def _fake_embed(texts, is_query=False):
-    """Deterministic unit-ish vectors so the sidecar round-trips without a model."""
-    out = np.zeros((len(texts), embeddings.VECTOR_DIM), dtype=np.float32)
-    for i, t in enumerate(texts):
-        out[i, hash(t) % embeddings.VECTOR_DIM] = 1.0
-    return out
-
-
-def _seed_claim_md(
-    vault: Path, rel: str, *, type_: str, h1: str, claim: str,
-    section: str = "Claim", status: str = "active", entity_type: str | None = None,
-) -> str:
-    p = vault / "Knowledge Base" / rel
-    p.parent.mkdir(parents=True, exist_ok=True)
-    fm = [f"type: {type_}", f"status: {status}", "created: 2026-01-01", "updated: 2026-01-01"]
-    if entity_type:
-        fm.append(f"entity_type: {entity_type}")
-    p.write_text(
-        "---\n" + "\n".join(fm) + "\n---\n\n"
-        f"# {h1}\n\n## {section}\n\n{claim}\n",
+def test_a_claim_never_falls_back_to_an_origin_carrier(vault: Path) -> None:
+    """With no claim section the lead paragraph is the claim, and a carrier is not prose."""
+    page_path = vault / "Knowledge Base" / "Notes" / "Insights" / "carrier-lead.md"
+    page_path.write_text(
+        "---\ntype: insight\nstatus: active\n---\n\n# Carrier lead\n\n"
+        '<!-- exomem-origin:v1 {"reason":"PRIVATEREASON"} -->\n\n'
+        "Plain lead paragraph.\n",
         encoding="utf-8",
     )
-    return f"Knowledge Base/{rel}"
+    page = find_module._CACHE.get(page_path, vault)
+
+    claim = claims.extract_claim_for_page(page, vault)
+
+    assert "Plain lead paragraph." in claim
+    assert "PRIVATEREASON" not in claim
 
 
-@pytest.fixture
-def _claims_on(monkeypatch):
-    monkeypatch.setenv("EVERMATTER_CLAIM_LEVEL", "1")
-    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setattr(embeddings, "embed_texts", _fake_embed)
-    claims.clear_claim_indexes()
-
-
-def test_sidecar_upsert_get_and_all(vault: Path) -> None:
-    idx = claims.ClaimIndex(vault)
-    vec = np.zeros(embeddings.VECTOR_DIM, dtype=np.float32)
-    vec[3] = 1.0
-    idx.upsert_many([("Knowledge Base/Notes/Insights/a.md", "T\n\nclaim", "sum1", vec, "insight", "active", 1.0)])
-    row = idx._get_row_unchecked("Knowledge Base/Notes/Insights/a.md")
-    assert row is not None
-    assert row[0] == "T\n\nclaim"
-    assert row[2] == "insight"
-    md, mat = idx._all_claims_unchecked()
-    assert len(md) == 1 and mat.shape == (1, embeddings.VECTOR_DIM)
-    assert idx.checksums() == {"Knowledge Base/Notes/Insights/a.md": "sum1"}
-    idx.delete("Knowledge Base/Notes/Insights/a.md")
-    assert idx.get_row("Knowledge Base/Notes/Insights/a.md") is None
-
-
-def test_upsert_claims_after_write_noop_when_gate_off(vault: Path, monkeypatch) -> None:
-    monkeypatch.delenv("EVERMATTER_CLAIM_LEVEL", raising=False)
-    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
-    _seed_claim_md(vault, "Notes/Insights/g.md", type_="insight", h1="G", claim="A claim.")
-    find_module.clear_cache()
-    claims.clear_claim_indexes()
-    claims.upsert_claims_after_write(vault, [vault / "Knowledge Base" / "Notes/Insights/g.md"])
-    # Gate off → no sidecar file is ever created.
-    assert not claims.sidecar_path(vault).exists()
-
-
-def test_upsert_claims_incremental_skips_unchanged(vault: Path, _claims_on) -> None:
-    _seed_claim_md(vault, "Notes/Insights/inc.md", type_="insight", h1="Inc", claim="Original claim.")
-    find_module.clear_cache()
-    path = vault / "Knowledge Base" / "Notes/Insights/inc.md"
-
-    calls = {"n": 0}
-    real = _fake_embed
-
-    def _spy(texts, is_query=False):
-        calls["n"] += 1
-        return real(texts, is_query=is_query)
-
-    import evermatter.embeddings as emod
-    orig = emod.embed_texts
-    emod.embed_texts = _spy
-    try:
-        claims.upsert_claims_after_write(vault, [path])
-        assert calls["n"] == 1  # first index → one encode
-        idx = claims.get_claim_index(vault)
-        assert "Knowledge Base/Notes/Insights/inc.md" in idx.checksums()
-
-        # Second call, page unchanged → checksum matches → NO re-embed.
-        claims.upsert_claims_after_write(vault, [path])
-        assert calls["n"] == 1
-
-        # Change the CLAIM → checksum differs → re-embed.
-        path.write_text(
-            "---\ntype: insight\nstatus: active\ncreated: 2026-01-01\nupdated: 2026-01-01\n---\n\n"
-            "# Inc\n\n## Claim\n\nA totally different claim now.\n",
-            encoding="utf-8",
-        )
-        find_module.clear_cache()
-        claims.upsert_claims_after_write(vault, [path])
-        assert calls["n"] == 2
-    finally:
-        emod.embed_texts = orig
-
-
-@pytest.mark.parametrize(
-    "build",
-    [
-        lambda vault, paths: claims.upsert_claims_after_write(vault, paths),
-        lambda vault, paths: claims.ClaimIndex(vault).rebuild_all(),
-    ],
-    ids=["after-write", "rebuild"],
-)
-def test_a_claim_build_loads_entity_types_once_whatever_its_page_count(
-    vault: Path, _claims_on, monkeypatch, build
-) -> None:
-    """Each entity page reads its claim sections from the registry the build loaded, never its own load."""
-    loads = []
-    real_load = entity_types.load_entity_types
-    monkeypatch.setattr(
-        entity_types, "load_entity_types", lambda *a, **k: loads.append(1) or real_load(*a, **k)
+def test_a_vault_kind_with_the_page_claim_trait_names_the_claim(vault: Path) -> None:
+    """A page's claim is read with the vault's own kinds, not only with the shipped ones."""
+    semantic_language_registry.save_registry(vault, {
+        "schema_version": 1,
+        "categories": {},
+        "kinds": {"thesis": {"description": "A page's one claim", "traits": ["page_claim"]}},
+    })
+    page_path = vault / "Knowledge Base" / "Notes" / "Insights" / "caches.md"
+    page_path.write_text(
+        "---\ntype: insight\nstatus: active\n---\n\n# Caches\n\nA lead paragraph.\n\n"
+        "## Thesis\n\nWarm caches cut tail latency.\n",
+        encoding="utf-8",
     )
 
-    def loads_for(names: list[str]) -> int:
-        paths = [
-            vault / _seed_claim_md(
-                vault, f"Decisions/{name}.md", type_="entity", h1=name, claim=f"Pick {name}.",
-                section="Decision", entity_type="decision",
-            )
-            for name in names
-        ]
-        find_module.clear_cache()
-        claims.clear_claim_indexes()
-        loads.clear()
-        build(vault, paths)
-        return len(loads)
+    claim = claims.extract_claim_for_page(find_module._CACHE.get(page_path, vault), vault)
 
-    one_page = loads_for(["lantern"])
-    four_pages = loads_for(["lantern", "harbour", "meadow", "quarry"])
-    assert claims.get_claim_index(vault).checksums().keys() >= {
-        f"Knowledge Base/Decisions/{name}.md" for name in ("harbour", "meadow", "quarry")
-    }
-    assert four_pages == one_page
+    assert claim == "Caches\n\nWarm caches cut tail latency."
 
 
-def test_only_a_claim_section_edit_changes_the_claim_identity(vault: Path) -> None:
-    """A cue-noun edit picks no claim, so it keeps the claim store complete; a claim-section edit does not."""
-
-    def save(**attributes) -> None:
-        row = {
-            "folder": "DesignDecisions",
-            "label": "Design decision",
-            "aliases": [],
-            "capture_guidance": "A design decision.",
-            "parent": "decision",
-            **attributes,
-        }
-        current = entity_types.load_entity_types(vault)
-        entity_types.save_registry(
-            vault,
-            {"schema_version": 1, "entity_types": {"design-decision": row}},
-            expected_hash=current.extension_hash if current.extensions else None,
-            observed_ids=(),
-        )
-
-    save(cue_nouns=["ruling"])
-    before = claims.claim_identity(vault)
-    save(cue_nouns=["ruling", "verdict"])
-    assert claims.claim_identity(vault) == before
-    save(cue_nouns=["ruling", "verdict"], claim_sections=["rationale"])
-    assert claims.claim_identity(vault) != before
+# ---------------- write path: an overlap, never a polarity ----------------
 
 
-def test_a_sectionless_entity_type_or_alias_keeps_the_claim_identity(vault: Path) -> None:
-    """A new type or alias that picks no claim section, which would otherwise rebuild and re-embed
-    every claim."""
-
-    def save(aliases: list[str]) -> None:
-        row = {
-            "folder": "FieldTeams",
-            "label": "Field team",
-            "aliases": aliases,
-            "capture_guidance": "A team that works on site.",
-            "parent": "organization",
-        }
-        current = entity_types.load_entity_types(vault)
-        entity_types.save_registry(
-            vault,
-            {"schema_version": 1, "entity_types": {"field-team": row}},
-            expected_hash=current.extension_hash if current.extensions else None,
-            observed_ids=(),
-        )
-
-    before = claims.claim_identity(vault)
-    save([])
-    assert claims.claim_identity(vault) == before
-    save(["crew"])
-    assert claims.claim_identity(vault) == before
-
-
-def test_upsert_claims_drops_non_compiled(vault: Path, _claims_on) -> None:
-    # A raw source is not a compiled conclusion → no claim row.
-    _seed_claim_md(vault, "Sources/Other/raw.md", type_="source", h1="Raw", claim="Just a capture.")
-    find_module.clear_cache()
-    claims.upsert_claims_after_write(vault, [vault / "Knowledge Base" / "Sources/Other/raw.md"])
-    idx = claims.get_claim_index(vault)
-    assert idx.get_row("Knowledge Base/Sources/Other/raw.md") is None
-
-
-def test_claim_text_for_page_live_extraction_fallback(vault: Path, monkeypatch) -> None:
-    # No sidecar built → falls back to live extraction from the parsed page.
-    monkeypatch.setenv("EVERMATTER_CLAIM_LEVEL", "1")
-    rel = _seed_claim_md(vault, "Notes/Insights/live.md", type_="insight", h1="Live", claim="Live extracted claim.")
-    find_module.clear_cache()
-    claims.clear_claim_indexes()
-    txt = claims.claim_text_for_page(vault, rel)
-    assert txt is not None and "Live extracted claim." in txt
-
-
-# ---------------- wiring: the write path invokes NO polarity classification ----------------
-
-
-def test_detect_contradictions_attaches_no_polarity_even_when_gated(vault: Path, monkeypatch) -> None:
-    """The claim-level gate no longer changes write-path advisories.
-
-    Write-time warning generation invokes no polarity classification at all: the
-    lane moved to the asynchronous audit sweep behind the admitted frozen
-    verifier, and `_refine_contradictions` left with it. Gate on, the emitted
-    advisory is the overlap kind with no polarity clause — exactly as on the
-    default path.
-    """
-    monkeypatch.setenv("EVERMATTER_CLAIM_LEVEL", "1")
+def test_detect_contradictions_reports_an_overlap_without_a_polarity(vault: Path, monkeypatch) -> None:
     monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
-    cand_rel = _seed_claim_md(
-        vault, "Notes/Insights/caching.md", type_="insight",
-        h1="Caching improves latency", claim="Caching improves latency.",
+    cand_rel = "Knowledge Base/Notes/Insights/caching.md"
+    (vault / cand_rel).write_text(
+        "---\ntype: insight\nstatus: active\ncreated: 2026-01-01\nupdated: 2026-01-01\n---\n\n"
+        "# Caching improves latency\n\n## Claim\n\nCaching improves latency.\n",
+        encoding="utf-8",
     )
     find_module.clear_cache()
-    claims.clear_claim_indexes()
     # precomputed keeps it torch-free (no _best_cosine_per_file / model).
     out = corpus_aware.detect_contradictions(
         vault,
@@ -422,11 +212,9 @@ def test_detect_contradictions_attaches_no_polarity_even_when_gated(vault: Path,
         precomputed={cand_rel: 0.85},
         top_n=10,
     )
-    assert len(out) == 1
-    assert not hasattr(out[0], "polarity")
-    assert out[0].as_dict() == {
-        "path": cand_rel, "title": "Caching improves latency", "cosine": 0.85
-    }
+    assert [found.as_dict() for found in out] == [
+        {"path": cand_rel, "title": "Caching improves latency", "cosine": 0.85}
+    ]
     warning = corpus_aware.overlap_warning(out[0])
     assert "claim-level check" not in warning
     assert "CONTRADICTS" not in warning
@@ -446,24 +234,6 @@ def test_write_path_carries_no_polarity_mechanism_at_all() -> None:
     }
 
 
-def test_detect_contradictions_gate_off_stays_byte_identical(vault: Path, monkeypatch) -> None:
-    monkeypatch.delenv("EVERMATTER_CLAIM_LEVEL", raising=False)
-    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
-    cand_rel = _seed_claim_md(
-        vault, "Notes/Insights/c2.md", type_="insight",
-        h1="Caching improves latency", claim="Caching improves latency.",
-    )
-    find_module.clear_cache()
-    claims.clear_claim_indexes()
-    out = corpus_aware.detect_contradictions(
-        vault, title="t", body="b", precomputed={cand_rel: 0.85}, top_n=10
-    )
-    assert len(out) == 1
-    # Byte-identical baseline: as_dict omits polarity, warning is the old string.
-    assert out[0].as_dict() == {"path": cand_rel, "title": "Caching improves latency", "cosine": 0.85}
-    assert "claim-level check" not in corpus_aware.overlap_warning(out[0])
-
-
 def test_overlap_warning_byte_identical_without_polarity() -> None:
     c = corpus_aware.DupCandidate(path="Notes/Insights/x", title="X", cosine=0.86)
     w = corpus_aware.overlap_warning(c)
@@ -474,297 +244,87 @@ def test_overlap_warning_byte_identical_without_polarity() -> None:
     )
 
 
-# ---------------- matrix cache: shared write-generation keying (mirrors #125) ----------------
-#
-# ClaimIndex is the THIRD occurrence of the WAL-mtime cache class (after
-# EmbeddingIndex/ClipIndex in PR #125): a WAL commit does not move the sidecar's
-# main-file mtime — a checkpoint does, at a moment no writer runs — so mtime
-# keying both spuriously reloads (checkpoint with no content change) AND goes
-# stale (uncheckpointed commit leaves the mtime unmoved). These lock the
-# migration onto the in-band write generation. All torch-free (fabricated
-# vectors); assertions count genuine full reloads, never wall-clock.
-#
-# ClaimIndex has NO in-place splice (unlike EmbeddingIndex/ClipIndex): its matrix
-# is small, so every local write NULLS the cache and the next read does one full
-# reload. The out-of-order-patch/contiguity tests therefore do not apply here —
-# there is no `_patch_cache`; the null-on-write behavior is asserted instead.
+# ---------------- the retired claim index ----------------
+
+_JOURNALS = ("-wal", "-shm", "-journal")
 
 
-def _fresh_vault(tmp_path: Path) -> Path:
-    vault = tmp_path / "vault"
-    (vault / "Knowledge Base").mkdir(parents=True)
-    return vault
+def _leave_claim_index(vault: Path, rel: str) -> list[Path]:
+    """The files that an earlier version's opt-in left, holding `rel`'s text."""
+    database = claims.sidecar_path(vault)
+    database.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(database)
+    connection.execute("CREATE TABLE claims(file_path TEXT PRIMARY KEY, claim_text TEXT)")
+    connection.execute("INSERT INTO claims VALUES (?, 'PRIVATE CLAIM')", (rel,))
+    connection.commit()
+    connection.close()
+    files = [database.with_name(database.name + suffix) for suffix in _JOURNALS]
+    for journal in files:
+        journal.write_bytes(b"PRIVATE CLAIM")
+    return [database, *files]
 
 
-def _cvec(*vals: float) -> np.ndarray:
-    out = np.zeros(embeddings.VECTOR_DIM, dtype=np.float32)
-    out[: len(vals)] = vals
-    return out
+def _page(vault: Path, name: str = "left-behind.md") -> tuple[Path, str]:
+    page = vault / "Knowledge Base" / "Notes" / "Insights" / name
+    page.write_text("---\ntype: insight\nstatus: active\n---\n\n# Left behind\n", encoding="utf-8")
+    return page, page.relative_to(vault).as_posix()
 
 
-def _claim_row(
-    file_path: str, vec: np.ndarray, *, checksum: str = "cs", mtime: float = 1.0
-) -> tuple[str, str, str, np.ndarray, str | None, str | None, float]:
-    """One `upsert_many` row: `(file_path, claim_text, checksum, vector,
-    page_type, status, mtime)`."""
-    return (file_path, f"{file_path}\n\nclaim", checksum, vec, "insight", "active", mtime)
+def test_deleting_a_page_removes_the_retired_index_and_its_journals(vault: Path) -> None:
+    page, rel = _page(vault)
+    files = _leave_claim_index(vault, rel)
+    page.unlink()
+
+    report = index_sync.delete_after_remove(vault, [rel])
+
+    assert [path for path in files if path.exists()] == []
+    assert next(item for item in report.components if item.component == "claims").outcome == "completed"
 
 
-def _count_loads(
-    monkeypatch: pytest.MonkeyPatch, idx: claims.ClaimIndex
-) -> dict[str, int]:
-    """Wrap `idx._load_all_rows` to count genuine full reloads (mirrors the
-    embedding-matrix cache tests)."""
-    calls = {"n": 0}
-    orig = idx._load_all_rows
+def test_withholding_a_page_removes_the_retired_index(vault: Path) -> None:
+    _page_path, rel = _page(vault)
+    files = _leave_claim_index(vault, rel)
 
-    def wrapped():
-        calls["n"] += 1
-        return orig()
+    index_sync.purge_semantic_only(vault, [rel])
 
-    monkeypatch.setattr(idx, "_load_all_rows", wrapped)
-    return calls
+    assert [path for path in files if path.exists()] == []
 
 
-def _bump_mtime(path: Path) -> None:
-    """Push the sidecar mtime clearly forward (coarse Windows resolution) WITHOUT
-    changing content — the WAL-checkpoint symptom in the small."""
-    st = path.stat()
-    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))
+def test_reconcile_removes_the_retired_index_and_a_dry_run_keeps_it(vault: Path) -> None:
+    """The page went while an earlier version or nothing was watching, so only reconcile sees it."""
+    files = _leave_claim_index(vault, "Knowledge Base/Notes/Insights/long-gone.md")
+
+    reconcile_module.reconcile(vault, dry_run=True)
+    assert all(path.exists() for path in files)
+
+    reconcile_module.reconcile(vault)
+    assert [path for path in files if path.exists()] == []
 
 
-def _make_legacy_claims_sidecar(
-    path: Path,
-    rows: list[tuple[str, str, str, list[float], str | None, str | None, float]],
-) -> None:
-    """Write an OLD `.claims.sqlite`: the `claims` table only, NO `meta` table —
-    exactly what a pre-generation binary left on disk."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path)
-    try:
-        conn.execute(
-            "CREATE TABLE claims (file_path TEXT NOT NULL PRIMARY KEY, "
-            "claim_text TEXT NOT NULL, checksum TEXT NOT NULL, vector BLOB NOT NULL, "
-            "page_type TEXT, status TEXT, file_mtime REAL NOT NULL)"
-        )
-        conn.executemany(
-            "INSERT INTO claims VALUES (?, ?, ?, ?, ?, ?, ?)",
-            [
-                (fp, ct, cs, _cvec(*v).tobytes(), pt, st, mt)
-                for fp, ct, cs, v, pt, st, mt in rows
-            ],
-        )
-        conn.commit()
-    finally:
-        conn.close()
+def test_service_start_removes_the_retired_index(vault: Path) -> None:
+    files = _leave_claim_index(vault, "Knowledge Base/Notes/Insights/long-gone.md")
+
+    server_runtime._discard_retired_claim_index(vault)
+
+    assert [path for path in files if path.exists()] == []
 
 
-def _claims_meta_exists(path: Path) -> bool:
-    conn = sqlite3.connect(path)
-    try:
-        return (
-            conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'"
-            ).fetchone()
-            is not None
-        )
-    finally:
-        conn.close()
+def test_a_vault_without_the_retired_index_is_untouched(tmp_path: Path) -> None:
+    assert claims.discard_retired_index(tmp_path) is True
+    assert not claims.sidecar_path(tmp_path).parent.exists()
 
 
-def test_claim_matrix_loads_once_and_is_reused(tmp_path, monkeypatch) -> None:
-    """A quiescent claim sidecar loads the matrix once, then every read reuses it."""
-    vault = _fresh_vault(tmp_path)
-    idx = claims.ClaimIndex(vault)
-    idx.upsert_many([_claim_row("a.md", _cvec(1, 0)), _claim_row("b.md", _cvec(0, 1))])
+def test_an_index_file_that_cannot_be_removed_is_reported_and_the_rest_still_goes(vault: Path) -> None:
+    page, rel = _page(vault)
+    database, wal, *others = _leave_claim_index(vault, rel)
+    wal.unlink()
+    wal.mkdir()  # `unlink` refuses a directory on every platform.
+    page.unlink()
 
-    count = _count_loads(monkeypatch, idx)
-    metadata = matrix = None
-    for _ in range(5):
-        metadata, matrix = idx._all_claims_unchecked()
-    assert count["n"] == 1  # loaded once, not per call
-    assert matrix.shape[0] == 2
-    assert [m[0] for m in metadata] == ["a.md", "b.md"]
+    report = index_sync.delete_after_remove(vault, [rel])
 
-
-def test_claim_utime_bump_alone_does_not_reload(tmp_path, monkeypatch) -> None:
-    """A sidecar mtime bump with NO content change must not invalidate the cache
-    (the WAL-checkpoint symptom). RED on the old mtime-keyed ClaimIndex."""
-    vault = _fresh_vault(tmp_path)
-    idx = claims.ClaimIndex(vault)
-    idx.upsert_many([_claim_row("a.md", _cvec(1, 0))])
-    idx._all_claims_unchecked()  # warm; cache keyed on generation
-
-    count = _count_loads(monkeypatch, idx)
-    _bump_mtime(idx.path)  # move mtime WITHOUT changing content
-    idx._all_claims_unchecked()
-    idx._all_claims_unchecked()
-    assert count["n"] == 0  # generation unchanged -> served from cache, no reload
-
-
-def test_claim_local_write_nulls_cache_then_reloads_once(tmp_path, monkeypatch) -> None:
-    """ClaimIndex has NO in-place splice — the small matrix is nulled on every
-    local write. Assert that behavior survives the generation migration: a write
-    drops the cache to None and the next read does exactly one converging reload."""
-    vault = _fresh_vault(tmp_path)
-    idx = claims.ClaimIndex(vault)
-    idx.upsert_many([_claim_row("a.md", _cvec(1, 0))])
-    idx._all_claims_unchecked()  # warm
-
-    count = _count_loads(monkeypatch, idx)
-    idx.upsert_many([_claim_row("b.md", _cvec(0, 1), mtime=2.0)])
-    with idx._lock:
-        assert idx._cache is None  # nulled on write, never spliced
-    metadata, matrix = idx._all_claims_unchecked()
-    assert count["n"] == 1  # one reload after the write
-    assert [m[0] for m in metadata] == ["a.md", "b.md"]
-    idx._all_claims_unchecked()
-    assert count["n"] == 1  # reused after the reload
-
-
-def test_claim_external_writer_detected_via_generation(tmp_path, monkeypatch) -> None:
-    """A second instance's write bumps the on-disk generation; the shared index
-    detects it and serves the new rows — with NO mtime bump needed."""
-    vault = _fresh_vault(tmp_path)
-    idx = claims.ClaimIndex(vault)
-    idx.upsert_many([_claim_row("a.md", _cvec(1, 0))])
-    idx._all_claims_unchecked()  # warm
-
-    count = _count_loads(monkeypatch, idx)
-    external = claims.ClaimIndex(vault)
-    external.upsert_many([_claim_row("b.md", _cvec(0, 1), mtime=2.0)])  # bumps DB generation
-
-    metadata, matrix = idx._all_claims_unchecked()
-    assert count["n"] == 1
-    assert [m[0] for m in metadata] == ["a.md", "b.md"]
-    idx._all_claims_unchecked()
-    assert count["n"] == 1  # second read reuses the reloaded cache
-
-
-def test_claim_external_delete_detected_via_generation(tmp_path, monkeypatch) -> None:
-    """An external delete bumps the generation; the row is dropped on next read."""
-    vault = _fresh_vault(tmp_path)
-    idx = claims.ClaimIndex(vault)
-    idx.upsert_many([_claim_row("a.md", _cvec(1, 0)), _claim_row("b.md", _cvec(0, 1))])
-    idx._all_claims_unchecked()  # warm
-
-    count = _count_loads(monkeypatch, idx)
-    external = claims.ClaimIndex(vault)
-    external.delete("a.md")  # bumps DB generation
-
-    metadata, matrix = idx._all_claims_unchecked()
-    assert count["n"] == 1
-    assert [m[0] for m in metadata] == ["b.md"]
-    assert matrix.shape[0] == 1
-
-
-def test_claim_sidecar_deleted_and_recreated_aba_detected_via_instance(
-    tmp_path, monkeypatch
-) -> None:
-    """F3 ABA guard: a sidecar deleted and recreated from scratch restarts its
-    (epoch, generation) counters, so a still-warm cache could coincidentally match
-    the NEW file's early tokens. The random `instance` nonce catches it even when
-    (epoch, gen) coincide."""
-    vault = _fresh_vault(tmp_path)
-    idx = claims.ClaimIndex(vault)
-    idx.upsert_many([_claim_row("old.md", _cvec(1, 0))])  # generation 1
-    idx._all_claims_unchecked()  # warm
-    old_instance = idx._cache.instance
-    old_gen = idx._cache.generation
-
-    count = _count_loads(monkeypatch, idx)
-    for suffix in ("", "-wal", "-shm"):
-        p = idx.path.with_name(idx.path.name + suffix)
-        if p.exists():
-            p.unlink()
-    fresh = claims.ClaimIndex(vault)
-    fresh.upsert_many([_claim_row("new.md", _cvec(0, 1), mtime=5.0)])  # new file's gen -> 1
-
-    new_epoch, new_gen, new_instance = sidecar_store.peek_sidecar_token(idx.path)
-    assert new_gen == old_gen  # (epoch, gen) ALONE would have looked "fresh"
-    assert new_instance != old_instance  # the instance nonce catches it
-
-    metadata, matrix = idx._all_claims_unchecked()
-    assert count["n"] == 1  # detected via instance mismatch -> reloaded
-    assert [m[0] for m in metadata] == ["new.md"]  # NEW file's rows, never stale "old.md"
-
-
-def test_claim_legacy_sidecar_migrates_and_mtime_fallback_invalidates(
-    tmp_path, monkeypatch
-) -> None:
-    """A pre-meta `.claims.sqlite` reads generation 0; the meta table migrates in
-    on first connect, the cache retains mtime-keyed invalidation (version-skew
-    fallback) until a gen-bumping write, and an mtime bump still invalidates."""
-    # A sidecar from before the record was written by the English model; a
-    # personal server now encodes recall with the multilingual one
-    # (tests/test_recall_switch.py).
-    monkeypatch.setattr(embeddings, "MODEL_NAME", "BAAI/bge-base-en-v1.5")
-    vault = _fresh_vault(tmp_path)
-    idx = claims.ClaimIndex(vault)
-    _make_legacy_claims_sidecar(
-        idx.path, [("a.md", "a.md\n\nclaim", "cs", [1, 0], "insight", "active", 1.0)]
-    )
-    assert not _claims_meta_exists(idx.path)  # legacy: no meta table yet
-
-    count = _count_loads(monkeypatch, idx)
-    metadata, matrix = idx._all_claims_unchecked()  # migrates meta, loads at generation 0
-    assert [m[0] for m in metadata] == ["a.md"]
-    assert idx._cache.generation == 0  # legacy sidecar reads generation 0
-    assert count["n"] == 1
-    assert _claims_meta_exists(idx.path)  # migration created the meta table
-
-    _bump_mtime(idx.path)  # gen==0 fallback: a bare mtime bump STILL invalidates
-    idx._all_claims_unchecked()
-    assert count["n"] == 2
-
-
-def test_claim_sidecar_uses_wal(tmp_path) -> None:
-    """WAL is what lets a reader proceed without blocking a concurrent writer."""
-    vault = _fresh_vault(tmp_path)
-    idx = claims.ClaimIndex(vault)
-    idx.upsert_many([_claim_row("a.md", _cvec(1, 0))])  # creates the sidecar
-    conn = sqlite3.connect(idx.path)
-    try:
-        mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
-    finally:
-        conn.close()
-    assert mode.lower() == "wal"
-
-
-# ---------------- semantic (model-loading) ----------------
-
-
-def test_rebuild_all_builds_real_claim_vectors(vault: Path, monkeypatch) -> None:
-    pytest.importorskip("sentence_transformers")
-    pytest.importorskip("torch")
-
-    monkeypatch.setenv("EVERMATTER_CLAIM_LEVEL", "1")
-    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
-    embeddings._IMPORT_FAILED = False
-    claims.clear_claim_indexes()
-    _seed_claim_md(vault, "Notes/Insights/real.md", type_="insight", h1="Real", claim="A real claim to embed.")
-    find_module.clear_cache()
-    idx = claims.ClaimIndex(vault)
-    n = idx.rebuild_all()
-    assert n >= 1
-    row = idx.get_row("Knowledge Base/Notes/Insights/real.md")
-    assert row is not None
-    assert row[1].shape == (recall_space.declared_dim(embeddings.MODEL_NAME),)
-    assert np.isfinite(row[1]).all()
-
-
-def test_a_claim_never_falls_back_to_an_origin_carrier(vault: Path) -> None:
-    """With no claim section the lead paragraph is the claim, and a carrier is not prose."""
-    page_path = vault / "Knowledge Base" / "Notes" / "Insights" / "carrier-lead.md"
-    page_path.write_text(
-        "---\ntype: insight\nstatus: active\n---\n\n# Carrier lead\n\n"
-        '<!-- exomem-origin:v1 {"reason":"PRIVATEREASON"} -->\n\n'
-        "Plain lead paragraph.\n",
-        encoding="utf-8",
-    )
-    page = find_module._CACHE.get(page_path, vault)
-
-    claim = claims.extract_claim_for_page(page, vault)
-
-    assert "Plain lead paragraph." in claim
-    assert "PRIVATEREASON" not in claim
+    outcome = next(item for item in report.components if item.component == "claims")
+    assert (outcome.outcome, outcome.code) == ("degraded", "reported_incomplete")
+    assert [path for path in (database, *others) if path.exists()] == []
+    wal.rmdir()
+    assert claims.discard_retired_index(vault) is True
