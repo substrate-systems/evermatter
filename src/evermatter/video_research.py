@@ -1034,10 +1034,12 @@ def _passages(call: _Call, topic: str, videos: Sequence[Video], *, of_maker: boo
     count = len(texts)
     plural = "" if count == 1 else "s"
     more = "" if len(ranking.passages) == 1 else "s"
+    beyond = f", and {len(ranking.further)} more that this reply names by their minute" if 0 < len(ranking.further) <= MAX_FURTHER else (
+        f", and {len(ranking.further)} more, of which this reply names {MAX_FURTHER} by their minute" if ranking.further else "")
     if not count:
         summary = f"None of the {len(videos)} videos found could be read now, so this says nothing about what they hold."
     elif ranking.passages:
-        summary = f"Read {count} video{plural} and found {len(ranking.passages)} passage{more}. Nothing was saved, and it cost nothing."
+        summary = f"Read {count} video{plural} and found {len(ranking.passages)} passage{more}{beyond}. Nothing was saved, and it cost nothing."
     elif ranking.too_common:
         said = ", ".join(f'"{word}"' for word in ranking.too_common)
         summary = (f"Most passages of the {count} videos read hold {said}, and none matches another word of the topic as "

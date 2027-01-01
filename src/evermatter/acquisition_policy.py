@@ -415,8 +415,9 @@ def marked_paid(markup: _Markup) -> bool:
 # --- Feeds --------------------------------------------------------------------------------------------------
 
 
-def feed_episodes(body: bytes) -> list[dict[str, str]] | None:
-    """Up to five `{title, enclosure_url}` of an RSS or Atom feed, or None when the body is no such feed."""
+def feed_episodes(body: bytes) -> tuple[list[dict[str, str]], int] | None:
+    """The first `MAX_FEED_EPISODES` episodes that an RSS or Atom feed offers over https, each with its title and the
+    address of its file, and how many more episodes with a file it holds. None when the bytes are no feed."""
     from defusedxml import ElementTree
     from defusedxml.common import DefusedXmlException
 
@@ -432,6 +433,7 @@ def feed_episodes(body: bytes) -> list[dict[str, str]] | None:
     if kind not in ("rss", "feed"):
         return None
     episodes: list[dict[str, str]] = []
+    held = 0
     entries = root.iter() if kind == "feed" else root.iter("item")
     for element in entries:
         if kind == "feed" and local(element.tag) != "entry":
@@ -445,9 +447,10 @@ def feed_episodes(body: bytes) -> list[dict[str, str]] | None:
                 url = child.get("url")
             elif kind == "feed" and name == "link" and child.get("rel") == "enclosure":
                 url = child.get("href")
-        if url and url.startswith("https://"):
+        held += bool(url)
+        if url and url.startswith("https://") and len(episodes) < MAX_FEED_EPISODES:
             episodes.append({"title": title[:200] or url, "enclosure_url": url})
-    return episodes
+    return episodes, held - len(episodes)
 
 
 # --- Main text ----------------------------------------------------------------------------------------------
