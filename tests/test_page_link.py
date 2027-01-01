@@ -274,7 +274,8 @@ def test_any_name_of_a_picked_file_is_stored(upload_env, open_link, sent, stored
     assert _page_send(upload_env, token, name=sent) == _row("saved")
 
     (file,) = _stored(upload_env[0], PHOTO)
-    assert file.suffix == (".exe" if stored else ".jpg")
+    # A name of which nothing is left has no ending to keep, and the file still gets a name of its own.
+    assert file.stem and file.suffix == {"..": "", "\u200b": ""}.get(sent, sent[-4:])
     assert all(character.isprintable() for character in file.name)
     if stored is not None and "Evidence" in file.parts:
         assert file.name == stored

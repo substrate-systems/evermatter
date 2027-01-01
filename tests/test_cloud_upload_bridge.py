@@ -368,7 +368,8 @@ def test_an_evidence_upload_with_a_place_has_a_status_here_that_settles_an_uncle
 
     several = _run(app, prepare_two)
     assert "saves_to" not in several and "status" not in several, several
-    assert all(ticket["saves_to"] and "status" not in ticket for ticket in several["tickets"]), several
+    names = [ticket["status"] for ticket in several["tickets"] if ticket["saves_to"]]
+    assert len(set(names)) == 2, several
     assert "the reply or that ticket has `saves_to`" in unclear
 
 

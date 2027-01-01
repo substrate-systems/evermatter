@@ -190,9 +190,11 @@ def test_each_proof_takes_its_own_request_alone(cell, caplog):  # noqa: F811
             assert await _send(client, headers) == _row("busy")
         for headers in (send_proof, bare):
             assert await _read(client, headers) == (503, _row("unknown", on="read")[1])
-        # A gateway that proves nothing shows in the log alone, one line for each request and no token in it.
-        lines = [record.getMessage() for record in caplog.records if "a page link's" in record.getMessage()]
-        assert [line.split(" was ")[0] for line in lines] == ["a page link's send"] * 3 + ["a page link's read"] * 2
+        # A gateway that proves nothing shows in the log alone, one line for each request and no token in it. Failure
+        # caught: a hosted cell blanks each line that is no catalogued event, so the line said nothing.
+        lines = [record for record in caplog.records if getattr(record, "event", None) == "cloud_page_without_proof"]
+        assert [line.fields for line in lines] == [{"request": "send"}] * 3 + [{"request": "read"}] * 2
+        assert {line.getMessage() for line in lines} == {"cloud_page_without_proof"}
         # The token of a page beyond ASCII is one more that nobody gave.
         odd = {**bare, "x-exomem-cloud-upload-ticket": (upload_page.TOKEN_PREFIX + "\xe9").encode("latin-1")}
         assert (await _send(client, odd))[0] == 503

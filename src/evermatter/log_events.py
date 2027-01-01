@@ -80,6 +80,7 @@ EVENT_CATALOG: dict[str, EventSpec] = {
     "cloud_request_credential": EventSpec(),
     "cloud_operation_check": EventSpec(),
     "cloud_service_notice_ignored": EventSpec(),
+    "cloud_page_without_proof": EventSpec(),
     "release_notes_unreadable": EventSpec(),
     "unlisted_tool_named": EventSpec(),
     "app_update_state_unwritable": EventSpec(),

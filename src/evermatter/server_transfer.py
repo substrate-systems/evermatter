@@ -47,6 +47,7 @@ from . import (
     disk_report,
     download_links,
     local_ingress,
+    log_events,
     media_capacity,
     media_store,
     multipart_upload,
@@ -2465,9 +2466,12 @@ def _read_only_answer(vault_root: Path, *, verified: bool) -> JSONResponse | Non
     return None
 
 
-def _log_unproved_page(what: str) -> None:
-    """Say that a page token came without the gateway's proof, which the person's page shows as a busy server only."""
-    log.warning("a page link's %s was refused: the gateway's proof for it is missing or not valid", what)
+def _log_unproved_page(request: str) -> None:
+    """Say that a page token came without the gateway's proof, which the person's page shows as a busy server only.
+
+    A catalogued event, because a hosted cell blanks the text of every other line.
+    """
+    log_events.log_event(log, logging.WARNING, "cloud_page_without_proof", fields={"request": request})
 
 
 def register_cloud_upload_route(mcp_app: FastMCP, *, vault_root: Path) -> None:
@@ -2516,7 +2520,8 @@ def register_cloud_upload_route(mcp_app: FastMCP, *, vault_root: Path) -> None:
         request_origin = cloud_origin.verify_request(
             request.headers, ticket=token, ticket_purpose=upload_page.STATUS_PURPOSE)
         if request_origin is None:
-            _log_unproved_page("read")
+            if upload_page.is_page_token(token):
+                _log_unproved_page("read")
             return _page_response(upload_page.no_answer())
         with cloud_origin.bound(request_origin):
             return await _page_status(vault_root, token)
