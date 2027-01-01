@@ -338,3 +338,39 @@ def test_a_list_in_the_natural_key_tells_namesakes_apart(books):
     assert [row["details"] for row in found["matches"]] == [
         {"edition": "First", "markings": ["ring"]}, {"edition": "First", "markings": ["ring", "dot"]}]
     assert len({row["record_ref"] for row in found["matches"]}) == 2
+
+
+@pytest.mark.parametrize("encoding", ["json-v1", "typed-v1"])
+def test_rows_of_an_older_format_are_found_by_their_title(books, monkeypatch, encoding):
+    """A collection keeps the row format that it was made with until it is migrated, which no release does by itself."""
+    from evermatter.collection_store import typed_storage
+
+    migrate = typed_storage.migrate_batch
+
+    def installed(conn, collection_id, fields, **kwargs):
+        return "ready" if encoding == "json-v1" else migrate(
+            conn, collection_id, fields, **{**kwargs, "encoding": encoding})
+
+    with monkeypatch.context() as older:
+        older.setattr(typed_storage, "migrate_batch", installed)
+        create(books, THIRD, "Archive", title_lookup=False, indexed=False)
+    assert typed_storage.collection_encoding(books.connection, THIRD) == encoding
+    add(books, THIRD, "Old", TITLE)
+    add(books, THIRD, "Older", "the glass harbor")
+    add(books, TWIN, "New")
+    assert row_name_index.run_pass(books.root)
+
+    found = lookup(books)
+    assert found["coverage"] == "complete", found
+    assert {row["details"]["edition"] for row in found["matches"]} == {"Old", "Older", "New"}
+    only = lookup(books, collection="Archive")
+    assert only["coverage"] == "complete" and [row["title"] for row in only["matches"]] == [TITLE, "the glass harbor"]
+    editions, cursor = [], {}
+    while True:
+        page = lookup(books, limit=1, **cursor)
+        editions += [row["details"]["edition"] for row in page["matches"]]
+        if "next_cursor" not in page:
+            break
+        cursor = {"continuation": page["next_cursor"]}
+    assert sorted(editions) == ["New", "Old", "Older"]
+    assert "No row has this title" in lookup(books, title="Never stored")["summary"]

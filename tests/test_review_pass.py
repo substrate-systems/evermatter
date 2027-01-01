@@ -35,6 +35,7 @@ from evermatter.cli_ops import OpError
 from evermatter.governance import egress, membership, policy
 from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 from tests.page_opens import pages_opened
+from tests.test_consolidated_tools import _build, _tool
 
 NOTES = "Knowledge Base/Notes/Insights"
 SOURCES = "Knowledge Base/Sources/Articles"
@@ -133,9 +134,9 @@ def _serve(vault: Path, warm_managed_cell) -> None:
     due_state.reconcile(vault)
 
 
-def _list(vault: Path, *, mode: str = "attention", limit: int = 0) -> dict:
+def _list(vault: Path, *, mode: str = "attention", limit: int = 0, **options: object) -> dict:
     return writer_lease.invoke_command(
-        _command("review_memory"), vault, mode=mode, limit=limit, state="all"
+        _command("review_memory"), vault, mode=mode, limit=limit, state="all", **options
     )
 
 
@@ -316,6 +317,483 @@ def test_a_listing_with_no_held_pass_runs_only_its_own_audit(
     assert not _from_held(listed)
     assert len(passes.in_requests()) == 1
     _wait_for(lambda: len(passes.background()) == 1)
+
+
+@pytest.mark.parametrize("finished", ["none", "some"])
+def test_a_listing_whose_checks_did_not_finish_says_so_and_counts_nothing(
+    vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch, finished: str
+) -> None:
+    """Defect: a listing that ran out of time gave no item and a total of 0, which reads as nothing to review."""
+    _unlinked_notes(vault, 3)
+    _serve(vault, warm_managed_cell)
+    real = audit.audit
+
+    def cut_short(root, *, categories, budget, **kwargs):
+        report = real(root, categories=["relation_debt"], budget=budget, **kwargs)
+        done = {"relation_debt"} if finished == "some" else set()
+        if not done:
+            report.findings.clear()
+        for name in set(categories) - done:
+            budget.note_skipped(f"audit.{name}")
+        report.skipped = frozenset(categories) - done
+        report.metadata = {"coverage": {name: "unknown" for name in set(categories) - done}}
+        return report
+
+    # An unnarrowed listing also shows items from stored rows, which no check of this call has to find.
+    only = {"categories": ["relation_debt"]} if finished == "none" else {}
+
+    def listing() -> dict:
+        token = request_budget.set_current(request_budget.RequestBudget(seconds=50))
+        try:
+            return _list(vault, **only)
+        finally:
+            request_budget.reset_current(token)
+
+    with request_scope(OWNER):
+        monkeypatch.setattr(audit, "audit", cut_short)
+        listed = listing()
+        monkeypatch.setattr(audit, "audit", real)
+        whole = listing()
+
+    assert bool(listed["items"]) == (finished == "some")
+    assert listed["total"] is None and listed["truncated"] is None and not listed.get("state_summary")
+    assert "could not be c" in listed["user_summary"]
+    assert ("not complete" in listed["user_summary"]) == (finished == "some")
+    assert "categories" in listed["note"]
+    assert "user_summary" not in whole and whole["total"] >= 3
+
+
+@contextmanager
+def _a_pass_that_cannot_finish(
+    monkeypatch: pytest.MonkeyPatch, cut: set[str] | None, *, requests_too: bool = False
+) -> Iterator[None]:
+    """The deadline of each background audit cuts the checks in `cut` (None: every check), as a slow check would."""
+    real = audit.audit
+
+    def run(*args, **kwargs):
+        if threading.current_thread().name != "exomem-review-pass" and not requests_too:
+            return real(*args, **kwargs)
+        lost = set(kwargs["categories"]) & (set(kwargs["categories"]) if cut is None else cut)
+        report = real(*args, **kwargs)
+        report.findings = [finding for finding in report.findings if finding.category not in lost]
+        report.interrupted = frozenset(lost)
+        report.metadata = report.metadata or {}
+        for name in lost:
+            report.metadata.setdefault("coverage", {})[name] = "unknown"
+            if kwargs.get("budget") is not None:
+                kwargs["budget"].note_truncated(f"audit.{name}")
+        return report
+
+    with monkeypatch.context() as patched:
+        patched.setattr(audit, "audit", run)
+        yield
+
+
+def test_a_pass_cut_at_its_deadline_keeps_the_checks_that_finished(
+    vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: a pass that ran out of time threw away the checks it had finished, and every list stayed empty."""
+    debt = _unlinked_notes(vault, 3)[0]
+    forecast = _note(vault, "forecast", FORECAST)
+    _serve(vault, warm_managed_cell)
+    _keep(monkeypatch)
+    with request_scope(OWNER), _a_pass_that_cannot_finish(monkeypatch, {"relation_debt"}):
+        _hold(vault)
+        listed = _list(vault)
+        finished = _list(vault, categories=["prediction_window"])
+        unfinished = _list(vault, categories=["relation_debt"])
+
+    assert _from_held(listed) and forecast in _paths(listed)
+    assert listed["total"] is None and listed["truncated"] is None and not listed.get("state_summary")
+    assert "not complete: 1 of its" in listed["user_summary"]
+    # A list that asked only for finished checks is whole, and one that asked only for the other runs it itself.
+    assert _from_held(finished) and "user_summary" not in finished and finished["total"] >= 1
+    assert not _from_held(unfinished) and debt in _paths(unfinished)
+
+
+def _decide(vault: Path, surface: str, item: dict) -> dict:
+    if surface == "id":
+        return _dismiss(vault, item["id"])
+    return writer_lease.invoke_command(
+        _command("triage_memory"), vault, ref=item["ref"], expected_fingerprint=item["fingerprint"],
+        action="dismiss", why="handled: resolved",
+    )
+
+
+@pytest.mark.parametrize("surface", ["id", "ref"])
+@pytest.mark.parametrize("cut", ["whole item", "one of its reasons"])
+def test_an_item_that_only_an_unfinished_check_shows_can_be_decided(
+    vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch, cut: str, surface: str
+) -> None:
+    """Defect: a list of the unfinished check alone showed the item, and each decision on it was refused."""
+    old = _note(vault, "old-claim", "# Old claim\n\nA settled fact.\n", updated="2024-01-01")
+    _serve(vault, warm_managed_cell)
+    _keep(monkeypatch)
+    with request_scope(OWNER):
+        reasons = set(_item(_list(vault), old)["categories"])
+        assert {"relation_debt", "stale_review"} <= reasons
+        lost = reasons if cut == "whole item" else {"relation_debt"}
+        with _a_pass_that_cannot_finish(monkeypatch, lost):
+            _hold(vault)
+            assert (old in _paths(_list(vault))) is (cut != "whole item")
+            shown = _item(_list(vault, categories=["relation_debt"]), old)
+            decided = _decide(vault, surface, shown)
+            debt = _item(_list(vault, categories=["relation_debt"]), old)
+            stale = _item(_list(vault, categories=["stale_review"]), old)
+
+    assert decided["state"] == "dismissed"
+    # The decision puts down the signal that the list showed, and no other signal of the page.
+    assert debt["state"] == "dismissed"
+    assert stale["state"] == "open"
+
+
+@pytest.mark.parametrize("surface", ["review_memory", "curation_work_item"])
+def test_an_item_of_an_unfinished_check_opens(
+    vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch, surface: str
+) -> None:
+    debt = _unlinked_notes(vault, 3)[0]
+    _serve(vault, warm_managed_cell)
+    _keep(monkeypatch)
+    with request_scope(OWNER):
+        item = _item(_list(vault), debt)
+        with _a_pass_that_cannot_finish(monkeypatch, set(item["categories"])):
+            _hold(vault)
+            opened = _open_item(vault, surface, item["ref"])
+
+    assert debt in json.dumps(opened)
+
+
+def test_an_id_that_names_nothing_is_missing_also_while_a_check_is_unfinished(
+    vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    debt = _unlinked_notes(vault, 3)[0]
+    _serve(vault, warm_managed_cell)
+    _keep(monkeypatch)
+    with request_scope(OWNER), _a_pass_that_cannot_finish(monkeypatch, {"relation_debt"}):
+        _hold(vault)
+        head, _, tail = _item(_list(vault, categories=["relation_debt"]), debt)["id"].partition(".")
+        with pytest.raises(OpError) as by_id:
+            _dismiss(vault, f"{'0' * len(head)}.{tail}")
+        with pytest.raises((OpError, ValueError), match="REVIEW_ITEM_NOT_FOUND"):
+            _open_item(vault, "review_memory", review_state.review_ref("0" * 24))
+
+    assert by_id.value.code == "ITEM_NOT_FOUND"
+
+
+@pytest.mark.parametrize("surface", ["review_memory", "curation_work_item", "id", "ref"])
+def test_an_item_that_an_unfinished_check_could_hold_is_never_called_missing(
+    vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch, surface: str
+) -> None:
+    """The look-up runs the unfinished check itself, and here its own time ends first too."""
+    debt = _unlinked_notes(vault, 3)[0]
+    _serve(vault, warm_managed_cell)
+    _keep(monkeypatch)
+    with request_scope(OWNER):
+        item = _item(_list(vault), debt)
+        with _a_pass_that_cannot_finish(monkeypatch, set(item["categories"]), requests_too=True):
+            _hold(vault)
+            token = request_budget.set_current(request_budget.RequestBudget(seconds=50))
+            try:
+                with pytest.raises(OpError) as refused:
+                    if surface in ("id", "ref"):
+                        _decide(vault, surface, item)
+                    else:
+                        _open_item(vault, surface, item["ref"])
+            finally:
+                request_budget.reset_current(token)
+
+    assert refused.value.code == "REVIEW_QUEUES_WARMING"
+    assert refused.value.details["diagnostics"]["review_pass"]["state"] == "partial"
+    assert "did not finish every check" in str(refused.value)
+    assert "can start in about" in refused.value.details["user_summary"]
+
+
+def test_a_pass_in_which_no_check_finished_is_abandoned(
+    vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _unlinked_notes(vault, 3)
+    _serve(vault, warm_managed_cell)
+    monkeypatch.setenv("EVERMATTER_REVIEW_PASS_QUIET_SECONDS", "0.1")
+    _keep(monkeypatch)
+    with _a_pass_that_cannot_finish(monkeypatch, None):
+        review_pass.start(vault)
+        _wait_for(lambda: review_pass.status(vault).state in ("abandoned", "held", "partial"))
+        with request_scope(OWNER):
+            listed = _list(vault)
+
+    assert review_pass.status(vault).state == "abandoned"
+    assert not _from_held(listed)
+
+
+def test_a_pass_with_unfinished_checks_is_tried_again_after_the_ordinary_gap_when_a_listing_asks(
+    vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch, passes: _Passes
+) -> None:
+    monkeypatch.setenv("EVERMATTER_REVIEW_PASS_QUIET_SECONDS", "0.1")
+    monkeypatch.setenv("EVERMATTER_REVIEW_PASS_GAP_FACTOR", "0.01")
+    _unlinked_notes(vault, 3)
+    _serve(vault, warm_managed_cell)
+    key = (review_pass._canonical(vault), review_pass.AUDIT)
+    with _a_pass_that_cannot_finish(monkeypatch, {"relation_debt"}):
+        review_pass.start(vault)
+        _wait_for(lambda: key in review_pass._HELD)
+        time.sleep(1.0)
+        unasked = len(passes.background())
+        with request_scope(OWNER):
+            partial = _list(vault)
+        _wait_for(lambda: len(passes.background()) >= 2)
+        _wait_for(lambda: review_pass.status(vault).state == "partial")
+        failures = review_pass._LAST[key].failures
+    with request_scope(OWNER):
+        _wait_for(lambda: "user_summary" not in _list(vault))
+        whole = _list(vault)
+
+    assert unasked == 1
+    assert "not complete" in partial["user_summary"]
+    assert failures == 0  # so the gap never doubles
+    assert _from_held(whole) and whole["total"] >= 3
+
+
+def _slow(
+    monkeypatch: pytest.MonkeyPatch, check: str, slow: Callable[[float], bool], *, requests_too: bool = False
+) -> None:
+    """Hold `check` in a background pass while `slow(seconds since it started)`. It heeds its deadline."""
+    real = getattr(audit, check)
+
+    def run(*args, **kwargs):
+        began = time.monotonic()
+        held = threading.current_thread().name == "exomem-review-pass" or requests_too and request_budget.current()
+        while held and slow(time.monotonic() - began):
+            request_budget.checkpoint()
+            time.sleep(0.02)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(audit, check, run)
+
+
+def test_a_check_that_needs_most_of_the_limit_finishes(
+    vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: a check could use only half of the time left while others waited, so the pass never finished it."""
+    _unlinked_notes(vault, 3)
+    _serve(vault, warm_managed_cell)
+    _keep(monkeypatch)
+    monkeypatch.setenv("EVERMATTER_REVIEW_PASS_QUIET_SECONDS", "0.1")
+    monkeypatch.setenv("EVERMATTER_REVIEW_PASS_LIMIT_SECONDS", "24")
+    _slow(monkeypatch, "_check_stale_review", lambda seconds: seconds < 15)
+    key = (review_pass._canonical(vault), review_pass.AUDIT)
+    review_pass.start(vault)
+    _wait_for(lambda: key in review_pass._HELD, timeout=60)
+
+    assert not review_pass._HELD[key].unfinished
+
+
+def _next_pass(vault: Path) -> review_pass._Pass:
+    """Let a read ask for a pass, or start the worker for the first one, and wait until the pass has ended."""
+    key = (review_pass._canonical(vault), review_pass.AUDIT)
+    last = review_pass._LAST.get(key)
+    if last is None:
+        review_pass.start(vault)
+    with request_scope(OWNER):
+        review_pass.view(vault, review_pass.AUDIT)
+    _wait_for(lambda: review_pass._LAST.get(key) is not last, timeout=60)
+    _wait_for(lambda: review_pass._WORKERS[key[0]].running is None)
+    assert review_pass._LAST[key].failures == 0
+    return review_pass._HELD[key]
+
+
+def _short_passes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EVERMATTER_REVIEW_PASS_QUIET_SECONDS", "0.1")
+    monkeypatch.setenv("EVERMATTER_REVIEW_PASS_GAP_FACTOR", "0.001")
+    monkeypatch.setenv("EVERMATTER_REVIEW_PASS_LIMIT_SECONDS", "12")
+
+
+def test_two_checks_that_never_fit_cost_the_passes_only_themselves(
+    vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: the quick checks behind the second slow one ran in no pass."""
+    _unlinked_notes(vault, 3)
+    _serve(vault, warm_managed_cell)
+    _short_passes(monkeypatch)
+    stuck = threading.Event()
+    stuck.set()
+    for check in ("_check_stale_review", "_check_relation_debt"):
+        _slow(monkeypatch, check, lambda _seconds: stuck.is_set())
+    real, runs = audit.audit, []
+
+    def run(*args, **kwargs):
+        if threading.current_thread().name == "exomem-review-pass":
+            runs.append(set(kwargs["categories"]))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(audit, "audit", run)
+    slow = {"stale_review", "relation_debt"}
+    first = _next_pass(vault)
+    assert len(runs) == 1 and first.unfinished & slow and first.unfinished - slow
+    _next_pass(vault)  # each slow check has now been stopped once
+    tried = []
+    for _ in range(3):
+        runs.clear()
+        assert _next_pass(vault).unfinished == slow
+        assert not slow & set().union(*runs[:-2]) and runs[-2] | runs[-1] == slow
+        tried.append(runs[-2])
+    # They take turns, so one that never fits does not keep the other from its try.
+    assert tried[0] == tried[2] != tried[1]
+    stuck.clear()
+    assert not _next_pass(vault).unfinished
+    with request_scope(OWNER):
+        whole = _list(vault)
+    assert "user_summary" not in whole and whole["total"] >= 3
+
+
+@pytest.mark.parametrize("requests_too", [False, True], ids=["slow in passes", "slow everywhere"])
+@pytest.mark.parametrize("stuck", [
+    ("_check_relation_debt",), ("_check_stale_review", "_check_corpus_contradictions"),
+], ids=["the check itself", "two checks before it"])
+def test_a_check_that_no_longer_finishes_is_named_although_an_earlier_pass_finished_it(
+    vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch, stuck: tuple[str, ...], requests_too: bool
+) -> None:
+    """Defect: the list served the older findings with a total, and refused each decision on an edited item."""
+    old = _note(vault, "old-fact", "# Old fact\n\nA measured fact.\n")
+    _serve(vault, warm_managed_cell)
+    _short_passes(monkeypatch)
+    holds = threading.Event()
+    for check in stuck:
+        _slow(monkeypatch, check, lambda _seconds: holds.is_set(), requests_too=requests_too)
+    assert not _next_pass(vault).unfinished
+    holds.set()
+    new = _unlinked_notes(vault, 3)
+    _serve(vault, warm_managed_cell)
+    with request_scope(OWNER):
+        _edit(vault, old)
+        for _ in range(3):
+            held = _next_pass(vault)
+            token = request_budget.set_current(request_budget.RequestBudget(seconds=20))
+            try:
+                listed = _list(vault, categories=["relation_debt"])
+            finally:
+                request_budget.reset_current(token)
+            if requests_too and stuck == ("_check_relation_debt",):
+                assert "could not be c" in listed["user_summary"] and listed["total"] is None
+            else:
+                assert {old, *new} <= set(_paths(listed)) and "user_summary" not in listed
+        if len(stuck) == 2:
+            assert "relation_debt" not in held.unfinished
+        if old in _paths(listed):
+            token = request_budget.set_current(request_budget.RequestBudget(seconds=30))
+            try:
+                decided = _decide(vault, "id", _item(listed, old))
+            finally:
+                request_budget.reset_current(token)
+            assert decided["state"] == "dismissed"
+
+
+@pytest.mark.parametrize("recorded", [True, False], ids=["the list was recorded", "not recorded"])
+@pytest.mark.parametrize("held", [True, False], ids=["part of a pass", "no pass"])
+@pytest.mark.parametrize("surface", ["id", "ref"])
+def test_a_shown_item_can_be_decided_while_another_check_is_slow(
+    vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch, surface: str, held: bool, recorded: bool
+) -> None:
+    """Defect: the look-up refused an item that it had found, because time ended for a check that nobody asked for."""
+    monkeypatch.setenv("EVERMATTER_MCP_REQUEST_BUDGET_SECONDS", "40")
+    request_budget.reset_resolution_cache()
+    mcp = _build(monkeypatch)
+    debt = _unlinked_notes(vault, 3)[0]
+    _serve(vault, warm_managed_cell)
+    _keep(monkeypatch)
+    real = audit._check_corpus_contradictions
+
+    def slow(*args, **kwargs):
+        while request_budget.current() is not None and threading.current_thread().name != "exomem-review-pass":
+            request_budget.checkpoint()
+            time.sleep(0.02)
+        return real(*args, **kwargs)
+
+    if not recorded:
+        for name in ("surfaced_family", "surfaced_family_of"):
+            monkeypatch.setattr(review_state, name, lambda *_args: None, raising=False)
+    with _a_pass_that_cannot_finish(monkeypatch, {"relation_debt", "corpus_contradictions"}):
+        if held:
+            _hold(vault)
+        monkeypatch.setattr(audit, "_check_corpus_contradictions", slow)
+        listed = _tool(mcp, "list_review_items", {"categories": ["relation_debt"]})
+        assert "user_summary" not in listed
+        if surface == "id":
+            shown = next(item for item in listed["items"] if debt in json.dumps(item))
+            decided = _tool(mcp, "decide_review_item", {
+                "review_item": shown["id"], "decision": "dismiss", "why": "handled: resolved", "detail": "full",
+            })
+        else:
+            with request_scope(OWNER):
+                shown = _item(_list(vault, categories=["relation_debt"]), debt)
+                token = request_budget.set_current(request_budget.RequestBudget(seconds=40))
+                try:
+                    decided = _decide(vault, surface, shown)
+                finally:
+                    request_budget.reset_current(token)
+
+    assert decided["state"] == "dismissed"
+
+
+@pytest.mark.parametrize("surface", ["id", "ref"])
+def test_a_look_up_runs_each_unfinished_check_once(
+    vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch, surface: str
+) -> None:
+    old = _note(vault, "old-claim", "# Old claim\n\nA settled fact.\n", updated="2024-01-01")
+    _serve(vault, warm_managed_cell)
+    _keep(monkeypatch)
+    ran: list[str] = []
+    real = audit.audit
+
+    def run(*args, **kwargs):
+        if threading.current_thread().name != "exomem-review-pass":
+            ran.extend(kwargs["categories"])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(audit, "audit", run)
+    cut = {"relation_debt", "stale_review", "question_aging"}
+    with request_scope(OWNER), _a_pass_that_cannot_finish(monkeypatch, cut):
+        _hold(vault)
+        # Two of the unfinished checks flag the page, so the look-up needs both, and the default union lacks the third.
+        shown = _item(_list(vault, categories=["relation_debt", "stale_review"]), old)
+        ran.clear()
+        decided = _decide(vault, surface, shown)
+
+    assert decided["state"] == "dismissed"
+    assert {"relation_debt", "stale_review"} <= set(ran) and len(ran) == len(set(ran))
+
+
+def test_a_list_that_is_not_complete_gives_no_number_of_all_its_items(
+    vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: the note kept "Showing top 2 of 7 review items (5 more not shown)" where the totals were left out."""
+    _unlinked_notes(vault, 5)
+    _serve(vault, warm_managed_cell)
+    _keep(monkeypatch)
+    with request_scope(OWNER), _a_pass_that_cannot_finish(monkeypatch, {"stale_review"}):
+        _hold(vault)
+        listed = _list(vault, limit=2)
+
+    assert listed["shown"] == 2 and listed["total"] is None and listed["truncated"] is None
+    assert "More are not shown; raise `limit`" in listed["note"]
+    assert not any(character.isdigit() for character in listed["note"].replace("top 2 review", ""))
+
+
+def test_a_list_that_no_background_review_covers_does_not_send_the_person_to_the_next_one(
+    vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _unlinked_notes(vault, 3)
+    _serve(vault, warm_managed_cell)
+    _keep(monkeypatch)
+    with request_scope(OWNER), _a_pass_that_cannot_finish(monkeypatch, {"duplicate_content"}, requests_too=True):
+        _hold(vault)
+        token = request_budget.set_current(request_budget.RequestBudget(seconds=50))
+        try:
+            listed = _list(vault, categories=["duplicate_content"])
+        finally:
+            request_budget.reset_current(token)
+
+    assert "could not be checked" in listed["user_summary"]
+    assert "background review" not in listed["user_summary"]
 
 
 def test_a_stale_listing_marks_an_edited_page(
@@ -661,8 +1139,8 @@ def _corpus_parse_that_cannot_finish(monkeypatch: pytest.MonkeyPatch) -> Iterato
     real = audit._parse_all
 
     def parse(*args, **kwargs):
-        if request_budget.current() is None:
-            return real(*args, **kwargs)  # the refresh worker has no deadline
+        if threading.current_thread().name == "exomem-review-pass":
+            return real(*args, **kwargs)  # only the call's own parse is slow
         started.append(args)
         while True:
             request_budget.checkpoint()
