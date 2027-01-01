@@ -242,6 +242,22 @@ The shipped text, and the `if_transfer_fails` of an upload that has a status, SH
 - **THEN** the status gives the hash of the file that was stored
 - **AND** the text tells the assistant to compare it and, as it differs, to say that its file is not kept
 
+### Requirement: A wrongly copied ticket is copied again
+
+When the address or the ticket of an upload has not the right shape, the block SHALL send nothing and say to copy both again and to run the command once more. The server's refusal of a ticket that it does not know SHALL name the comparison with the reply as the first step, and SHALL NOT tell whether the ticket was used, expired or unknown. The shipped text SHALL allow one repeat, and only then a new upload.
+
+#### Scenario: A character is missing or is no hexadecimal digit
+
+- **WHEN** the ticket in the command lacks one character, or holds a letter that is no hexadecimal digit
+- **THEN** the block sends nothing and says that the address or the ticket was not copied exactly
+- **AND** the same command with the exact ticket keeps the file
+
+#### Scenario: One digit is another digit
+
+- **WHEN** the ticket in the command has one wrong hexadecimal digit
+- **THEN** the server refuses it, keeps no byte, and says to compare the ticket with the reply first
+- **AND** the same command with the exact ticket keeps the file
+
 ### Requirement: The status tells that the server of an upload has ended
 
 The status of a local upload SHALL tell when the process that the upload needs has ended: over stdio the process that issued it, and on a local HTTP server the process that a send was arriving at. It SHALL then name the save called again as the next step, and SHALL NOT say that a file is still arriving or may still arrive. Where a save had begun and its outcome cannot be proven, the status SHALL say that it is not known. A process whose end cannot be proven SHALL count as running.

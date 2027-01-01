@@ -295,11 +295,13 @@ def test_a_ticket_of_another_process_is_refused_and_stays_usable(pipe, source_sc
     assert _post(own, b"%PDF another").status_code == 201
 
 
-def test_a_server_with_a_sign_in_refuses_the_ticket_of_a_stdio_server(pipe, source_schema, monkeypatch):
-    """Both serve one memory, and only the port of the issuing process takes its tickets."""
+@pytest.mark.parametrize("base_url", ["https://memory.example.com", None])
+def test_another_server_on_the_memory_refuses_the_ticket_of_a_stdio_server(
+        pipe, source_schema, monkeypatch, base_url):
+    """Only the port of the issuing process takes its tickets. Without a base URL, both servers also name the same
+    deployment, so nothing but that rule refuses the ticket."""
     reply = _upload(pipe, source_schema)
-    monkeypatch.setenv("EVERMATTER_BASE_URL", "https://memory.example.com")
-    app = FastMCP("server-with-a-sign-in")
+    app = FastMCP("another-server")
     server_transfer.register_transfer_routes(app, vault_root=pipe, media_worker=None)
 
     async def send():
@@ -308,7 +310,10 @@ def test_a_server_with_a_sign_in_refuses_the_ticket_of_a_stdio_server(pipe, sour
             return await client.post("/upload", headers={"Authorization": "Bearer " + reply["send"]["ticket"]},
                                      files={"file": ("voucher.pdf", b"%PDF another", "application/pdf")})
 
-    refused = asyncio.run(send())
+    with monkeypatch.context() as other_process:
+        if base_url is not None:
+            other_process.setenv("EVERMATTER_BASE_URL", base_url)
+        refused = asyncio.run(send())
 
     assert refused.status_code == 401, refused.text
     assert not _held(pipe) and not kept_bytes(pipe, b"%PDF another")

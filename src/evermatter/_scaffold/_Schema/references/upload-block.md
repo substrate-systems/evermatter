@@ -36,7 +36,7 @@ lane you asked for and the file's name. Never take the lane from the reply.
 
 Check every value that you copy from the reply before you run anything. Do not run the command when `url`,
 `ticket` or any other copied value holds a quote, a space or a character other than letters, digits and
-`-._:/[]`. Ask for a new reply instead.
+`-._:/[]`. Copy it again. When the reply itself holds such a value, ask for a new reply instead.
 
 ```sh
 ( f="$HOME/.evermatter/upload-block-@@UPLOAD_BLOCK_NAME@@.sh"; s=$(tr -d '\r' <"$f"); h=$(printf '%s\n' "$s" | { sha256sum || shasum -a 256; } 2>/dev/null); case $h in '') echo "Not kept this time: this sandbox has no sha256sum or shasum."; exit 2 ;; @@UPLOAD_BLOCK_SHA256@@*) T='TICKET' sh -c "$s" evermatter 'URL' '/absolute/path/of/the/file' ;; *) echo "Upload block mismatch."; exit 5 ;; esac )
@@ -77,6 +77,10 @@ repeat that sentence.
   make. A ticket that `upload_files` issued with no `size_bytes` keeps the default one-request limit, and the
   refusal then says to ask `upload_files` again with the file's `size_bytes` and name, which gets a ticket for parts.
   Exit 4 is only for a server that refused every route the upload has.
+- When the block says that a value was not copied exactly or that Evermatter refused this send, or the answer's
+  `reason` begins with "no usable upload handoff", compare your `URL` and `TICKET` with the reply, character for character, before you follow the `outcome`.
+  If they differ, run the command once more with exact copies: a wrong copy does not use up the upload. If they were
+  exact, or the second run is refused too, follow the `outcome`, or ask for a new upload. Never repeat more than once.
 - On exit 1 with "Whether it was saved is not known yet." or "it may have been saved", read `inspect_memory` with
   `operation` `uploads.status` and the `status` name from the reply's `diagnostics`.
 - Before you say that the file is kept because that status says so, compare its `hash`, or the `hash` in its
@@ -459,10 +463,12 @@ download() {
 case $f in sha256:*) f=${f#sha256:}; download ;; esac
 
 # Each value that came from the server or the agent is checked before any byte moves, and reaches the shell only as
-# one quoted word. The address ends in /upload.
-case $u in *[!]A-Za-z0-9._:/[-]*) not_kept 'the upload address was not valid' ;; esac
-case $u in */upload) ;; *) not_kept 'the upload address was not valid' ;; esac
-host_ok || not_kept 'the upload address was not valid'
+# one quoted word. The address ends in /upload. An assistant copies both values by hand, so a wrong shape can be a copy
+# with a mistake.
+bad='the address or the ticket was not copied exactly. Copy both again from the same reply, character for character, and run the command once more'
+case $u in *[!]A-Za-z0-9._:/[-]*) not_kept "$bad" ;; esac
+case $u in */upload) ;; *) not_kept "$bad" ;; esac
+host_ok || not_kept "$bad"
 # The ticket has one of four closed formats: a prefix, then a nonce of lowercase hexadecimal digits, which a Cloud
 # ticket precedes with its capsule and a colon. A ticket for parts only has its own prefix.
 cloud=
@@ -472,18 +478,18 @@ case $t in
   "$TICKET_PERSONAL_PARTS"*) r=${t#"$TICKET_PERSONAL_PARTS"}; parts_only=1 ;;
   "$TICKET_CLOUD"*) r=${t#"$TICKET_CLOUD"}; cloud=1 ;;
   "$TICKET_CLOUD_PARTS"*) r=${t#"$TICKET_CLOUD_PARTS"}; cloud=1; parts_only=1 ;;
-  *) not_kept 'the upload address was not valid' ;;
+  *) not_kept "$bad" ;;
 esac
-case $r in *[!0-9a-f:]*) not_kept 'the upload address was not valid' ;; esac
-[ "${#t}" -le "$MAX_TICKET" ] && [ "${#r}" -gt 0 ] || not_kept 'the upload address was not valid'
+case $r in *[!0-9a-f:]*) not_kept "$bad" ;; esac
+[ "${#t}" -le "$MAX_TICKET" ] && [ "${#r}" -gt 0 ] || not_kept "$bad"
 n=${r##*:}
-[ "${#n}" -eq "$NONCE" ] || not_kept 'the upload address was not valid'
+[ "${#n}" -eq "$NONCE" ] || not_kept "$bad"
 if [ -n "$cloud" ]; then
   cap=${r%:*}
-  case $cap in ''|*:*) not_kept 'the upload address was not valid' ;; esac
-  [ $((${#cap} % 2)) -eq 0 ] || not_kept 'the upload address was not valid'
+  case $cap in ''|*:*) not_kept "$bad" ;; esac
+  [ $((${#cap} % 2)) -eq 0 ] || not_kept "$bad"
 elif [ "$n" != "$r" ]; then
-  not_kept 'the upload address was not valid'
+  not_kept "$bad"
 fi
 case $lane in *[!a-z_-]*) not_kept 'the upload lane was not valid' ;; esac
 command -v curl >/dev/null 2>&1 || not_kept 'this sandbox has no curl'

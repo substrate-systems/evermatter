@@ -29,6 +29,7 @@
 ## 4. Texts
 
 - [x] 4.1 Change the row for exit 3 in `references/upload-block.md` for a loopback address. Before the assistant says that a file is kept because `uploads.status` says so, tell it to compare the digest there with its file's, for every address.
+- [x] 4.1a Say that an address or a ticket was not copied exactly, in the block and in the server's refusal, and allow one repeat with an exact copy. Test a missing character, a letter that is no hexadecimal digit and another digit, on a personal server and through the gateway double. A wrong digit in the part that only the gateway reads is tested against the double.
 - [x] 4.2 Update `references/tools.md`, `docs/capture-original-files.md` with what stays exposed, and the generated copies.
 
 ## 5. Part 3: the page

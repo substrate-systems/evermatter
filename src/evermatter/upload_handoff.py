@@ -52,10 +52,13 @@ STORE_DIRNAME = "upload-handoffs"
 # A downgraded worker can only look up a nonce in the legacy store.
 _SOURCE_TICKET_STORE = "source-upload-handoffs"
 UNAVAILABLE_REASON = "no usable upload handoff"
-#: The upload route's content-free refusal for a ticket it cannot use: a new upload is always a valid way on.
-TICKET_UNUSABLE_REASON = f"{UNAVAILABLE_REASON}; request a new one with upload_files"
+#: The upload route's content-free refusal for a ticket it cannot use. A ticket copied with a mistake gets it too, so it
+#: names that check first, and a new upload is always a valid way on.
+TICKET_UNUSABLE_REASON = (
+    f"{UNAVAILABLE_REASON}; compare the ticket with the reply first, then request a new one with upload_files")
 #: Every refused `/upload` claim's reason: neutral, because a save-bound send cannot use `upload_files`.
-REFUSED_CLAIM_REASON = f"{UNAVAILABLE_REASON}. Request a new handoff before trying again"
+REFUSED_CLAIM_REASON = (
+    f"{UNAVAILABLE_REASON}. Compare the ticket with the reply first, then request a new handoff before trying again")
 #: A one-shot ticket's sends: a send that keeps nothing leaves the ticket usable, up to this many sends in all.
 MAX_SENDS = 5
 #: A claimed ticket is spent when its send may have kept bytes, so such a refusal says so.

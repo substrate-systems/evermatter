@@ -12,6 +12,8 @@ Three parts, each released on its own:
 2. **A stdio server takes the bytes over this computer's own address.** While an upload is open, it listens on `127.0.0.1` at a free port and serves the upload's routes and nothing else. The assistant sends the file with the same step as everywhere.
 3. **The person can send the file from a page at the same address.** So a client without a shell, and Windows without `sh`, can keep a file too. This part needs the server half of `take-a-file-by-link` and starts after it.
 
+The same texts change in two more points, for every upload. The assistant compares the hash in an upload's status with its file's before it calls the file kept. An address or a ticket that was copied with a mistake is copied again, once, before a new upload is asked for.
+
 ## Impact
 
 - `upload_handoff.py`, `held_uploads.py`, `file_routes.py`, `server.py`, `server_transfer.py`, which keeps its routes, and two new modules: `local_uploads.py` for the two callers, and `stdio_uploads.py` for the listener.

@@ -2466,7 +2466,7 @@ def _reused_upload_answer(vault_root: Path, receipt: Mapping[str, Any], status: 
 def handoff_unavailable() -> JSONResponse:
     return JSONResponse({
         "outcome": upload_handoff.outcome_sentence(
-            "Not sent: no usable upload handoff; this upload can no longer be used."),
+            "Not sent: this ticket opens no upload here."),
         "code": "UPLOAD_HANDOFF_UNAVAILABLE", "reason": upload_handoff.TICKET_UNUSABLE_REASON}, status_code=401)
 
 
