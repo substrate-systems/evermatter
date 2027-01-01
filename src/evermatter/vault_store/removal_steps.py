@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections.abc import Iterator
 from contextlib import closing, suppress
 from pathlib import Path, PurePosixPath
@@ -305,6 +306,55 @@ def receipts(task: Task) -> None:
         if conn.execute(naming, (names,)).fetchone():
             raise Unfinished("a save that names it has not finished")
         truncate(conn)
+
+
+def journals(task: Task) -> None:
+    """Forget each save of the core that names the Source: its journal, its outcome and its result.
+
+    A journal holds the whole request and the earlier text of each page that its save replaced. The daily audit ends the
+    same three after 30 days (`save_audit_expiry`), and it checks no save without them.
+    """
+    from .. import save_audit, save_findings, save_settle
+
+    with task.read() as conn:
+        names = json.loads(task.binds(conn)["names"])
+    names += [name.removesuffix(".md") for name in names if name.endswith(".md")]
+    # A JSON text holds a name with its quotation marks and backslashes escaped.
+    forms = sorted({form for name in names for form in (name, json.dumps(name, ensure_ascii=False)[1:-1])})
+    folder = save_audit.journals_of(task.root)
+    holders: dict[str, list[Path]] = {}
+    for path in (*folder.glob("*.*"), *folder.glob(f"{save_findings.HELD_DIRNAME}/*.*")):
+        if task.stopped():
+            raise Unfinished("the service stopped")
+        with suppress(FileNotFoundError):  # the core removes old journals while it saves
+            held = path.read_bytes()
+            if any(form.encode() in held for form in forms):
+                holders.setdefault(path.name.partition(".")[0], []).append(path)
+
+    def forget(writer: CollectionWriter) -> int:
+        outcome, result = save_settle.OUTCOME, save_settle.RESULT
+        # A token begins with its time. An older save without an outcome has ended, and none of it is in the store.
+        running = f"{int((time.time() - _SAVE_ENDS_SECONDS) * 1000):012x}"
+        with writer.handle.transaction(collection_free=True) as tx:
+            named = {token for (token,) in tx.execute(
+                "SELECT substr(key, ?) FROM store_meta WHERE key GLOB ? AND EXISTS "
+                "(SELECT 1 FROM json_each(?) AS form WHERE instr(store_meta.value, form.value))",
+                (len(result) + 1, f"{result}*", json.dumps(forms)),
+            )}
+            settled = {token for token in holders.keys() | named if token < running or tx.execute(
+                "SELECT 1 FROM store_meta WHERE key = ?", (outcome + token,)).fetchone()}
+            for token in settled:  # the journal goes first, so that a stop in between leaves the outcome for the next run
+                for path in holders.get(token, ()):
+                    path.unlink(missing_ok=True)
+            tx.executemany("DELETE FROM store_meta WHERE key = ?", [(kind + token,) for token in settled for kind in (outcome, result)])
+        return len((holders.keys() | named) - settled)
+
+    if task.store(forget):
+        raise Unfinished("a save that names it has not finished")
+
+
+#: No save of the core runs this long.
+_SAVE_ENDS_SECONDS = 3600.0
 
 
 def projections(task: Task) -> None:

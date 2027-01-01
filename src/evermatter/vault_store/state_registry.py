@@ -86,6 +86,7 @@ STATE: dict[str, Database | Files] = {
     ".working-set.sqlite": Database("the index of what a turn is about", _of(sidecar_registry.WORKING_SET)),
     ".context-catalogue.sqlite": Database("the list of pages that a turn can use", _of(sidecar_registry.CONTEXT_CATALOGUE)),
     ".record-words.sqlite": Database("the index of words in Records", _of(sidecar_registry.RECORD_WORDS)),
+    ".row-names.sqlite": Database("the index of names in Records", _of(sidecar_registry.ROW_NAMES)),
     ".dataset-values.sqlite": Database("the index of values in tables", {
         "value_fields": Rows(f"rowid IN (SELECT id FROM fields WHERE record_id IN ({_DATASET_RECORD}))"),
         "value_compact": Rows(f"rowid IN ({_DATASET_RECORD})"),
@@ -176,6 +177,9 @@ STATE: dict[str, Database | Files] = {
         **_SQLITE}, step="saves"),
     ".write-intake-inputs/": Files("the saves that wait", Step("saves")),
     "kept-files/": Files("the saves that wait", Step("saves")),
+    "save-core/": Files("the journals of recent saves", Step("journals")),
+    "save-audit/scratch-*/": Files("the copy of the store that a check of saves reads", Whole()),
+    "save-audit/": Files("the results of the checks of saves", _NAMES),
     **dict.fromkeys(("held-uploads/", "upload-sessions/", "source-upload-sessions/", "upload-handoffs/",
                      "source-upload-handoffs/", "upload-status/"), Files("the uploads that wait", Step("uploads"))),
     **dict.fromkeys(("link-acquisition/", "link-acquisition-staging/", "link-comments/"),
@@ -194,6 +198,12 @@ STATE: dict[str, Database | Files] = {
         **_all(_OWNERS, "people", "group_people", "threshold_overrides", "face_setting", "groups", "meta"),
         **_SQLITE}, step="media"),
     "faces/": Files("the faces in pictures", Empty("locks and settings")),
+    "voice-prints/prints.sqlite": Database("the voices in recordings", {
+        "prints": places.referring("source_ref"),
+        # What a recording gave before its result was filed names no page. Losing it costs that recording its prints.
+        "waiting": places.EVERY_ROW,
+        "voices": Empty("a number, a date and a state"), "consent": NO_PAGE, **_SQLITE}),
+    "voice-prints/": Files("the voices in recordings", Empty("locks and settings")),
     "face-deletion/": Files("the record of deleted faces", Empty("dates and counts")),
     ".media-previews/": Files("the previews", Step("media")),
     "media-progress/": Files("the transcription in progress", Step("media")),
@@ -264,6 +274,12 @@ STATE: dict[str, Database | Files] = {
     "relation-census/": Files("the count of links by kind", _NAMES),
     "client-skill-copies/": Files("the skills that each app has", NO_PAGE),
     "client-tool-lists/": Files("the tools that each app has", NO_PAGE),
+    # Copies of public pages that end by themselves after hours or days. A later question reads the page again.
+    "video-captions/": Files("the captions of public videos", Whole()),
+    "public-page-replies/": Files("the public pages read in the last hours", Whole()),
+    "public-page-spending/": Files("what the reads of public pages have cost", NO_PAGE),
+    ".media-restore-throughput": Files("how fast originals came back", NO_PAGE),
+    "audit-counts.json": Files("the counts of the daily check", NO_PAGE),
     ".media-storage-record": Files("the space that media files use", NO_PAGE),
     ".app-update-notices.json": Files("notices of new releases", NO_PAGE),
     "..app-update-notices.json.*.tmp": Files("notices of new releases", NO_PAGE),

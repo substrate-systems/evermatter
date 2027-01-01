@@ -240,6 +240,7 @@ def test_the_records_rows_that_cite_the_source_are_on_the_list(service, browser)
     assert still(service, ROWS)["left"] == [entry]
 
     with closing(sqlite3.connect(connection.store_path(service))) as conn, conn:
+        conn.execute("DROP TRIGGER items_never_deleted")  # the product deletes no row; here a collection is gone
         conn.execute("DELETE FROM item_rows")
     nothing_stays(service)
 

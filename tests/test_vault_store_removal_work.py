@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import sqlite3
+import time
 from contextlib import closing
 
 import pytest
@@ -27,6 +28,8 @@ from evermatter import (
     kbdir,
     memory_refs,
     original_pool,
+    save_audit,
+    save_settle,
     schema,
     sidecar_store,
     source_corrections,
@@ -117,6 +120,36 @@ def test_no_byte_of_the_source_is_left(stored, served, writer):  # noqa: F811
 
     assert holding(stored) == {}
     assert marker.state == removal.REMOVED, marker.work
+
+
+def test_a_save_of_the_core_goes_with_its_journal_its_outcome_and_its_result(stored, served, writer):  # noqa: F811
+    """Defect: a journal keeps the text that its save replaced, or the daily audit reports a save without its journal."""
+    settle(stored, writer)
+    now = f"{int(time.time() * 1000):012x}"
+    ours, held, told, other, running = (at + end * 20 for at, end in zip(["019b00000000"] * 4 + [now], "abcde", strict=True))
+    journals = save_audit.journals_of(stored)
+    (journals / "held").mkdir(parents=True)
+    page = json.dumps({"path": SOURCE, "raw": "zqwumbat"})
+    for name, line in ((ours, page), (f"held/{held}", page), (told, "{}"), (other, '{"path": "Another.md"}'), (running, page)):
+        (journals / f"{name}.jsonl").write_text(line + "\n")
+    with writer.handle.transaction(collection_free=True) as tx:
+        tx.executemany("INSERT INTO store_meta(key, value) VALUES (?, ?)", [
+            (kind + token, value) for token in (ours, held, told, other)
+            for kind, value in ((save_settle.OUTCOME, save_settle.SAVED),
+                                (save_settle.RESULT, page if token == told else save_settle.BY_PYTHON))])
+    remove(stored)
+
+    # The save that still runs can write its text again, so the removal waits for its end.
+    assert work(stored, writer).state != removal.REMOVED
+    left = {path.stem for path in journals.rglob("*.jsonl")}
+    assert left == {other, running}
+    assert {key for (key,) in store_rows(stored, "SELECT key FROM store_meta WHERE key GLOB 'core.*'")} == {
+        save_settle.OUTCOME + other, save_settle.RESULT + other}
+
+    with writer.handle.transaction(collection_free=True) as tx:
+        tx.execute("INSERT INTO store_meta(key, value) VALUES (?, ?)", (save_settle.OUTCOME + running, save_settle.SAVED))
+    assert work(stored, writer).state == removal.REMOVED
+    assert {path.stem for path in journals.rglob("*.jsonl")} == {other}
 
 
 def left_of(root, marker):

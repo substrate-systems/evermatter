@@ -172,7 +172,8 @@ STEPS: dict[str, Work] = {
     "media": Work("the previews, the faces and the transcription in progress", "removal_steps:media"),
     "replicas": Work("the copies in media stores that can delete them", "removal_replicas:replicas", after=("media",)),
     "receipts": Work("the answers kept for a repeated request", "removal_steps:receipts"),
+    "journals": Work("the journals and the results of recent saves", "removal_steps:journals"),
     "projections": Work("the copies that a sharing rule releases", "removal_steps:projections"),
     "embeddings": Work("the search by meaning", "removal_steps:embeddings", after=("mentions",)),
-    "store": Work("the store's pages and its search index", "removal_steps:store", after=("files",)),
+    "store": Work("the store's pages and its search index", "removal_steps:store", after=("files", "journals")),
 }
