@@ -315,6 +315,14 @@ The reasons: every line that goes is counted in `limits`, and the check of a sec
 
 The second half of proof 1 is missed by the order itself: asked again with the token, a reply can lose a later lead. The caller then holds the stance, so there is room for the first row of the agreed follow-ups with its whole rule, and that row comes back before a lead after the third (decision 11).
 
+## Narrowed plan after the fourth rejected review round
+
+The product code is the patch that a review has approved. The last rejection is not about it: after `main` was merged in, one test still asked for a map row at a size that the sentence on where durable material is found had taken.
+
+- This change makes no further product edit. What remains is the test expectations that the decisions above alter on purpose: a cut reply names a lead by one reference, a default reply may keep the map, and a restricted map needs a larger size to hold a row.
+- The restricted-map test keeps what it guards: no withheld page is decided at any size, and the reply is the same with and without the withheld pages.
+- A defect that a later check finds in the product code goes to its own change. It does not grow this one.
+
 ## Rejected alternatives
 
 - **A reserved share of the reply for standing lines.** It takes room also when nothing is owed, and a share is wrong for both a short and a full stance.
