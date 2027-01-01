@@ -136,6 +136,40 @@ fn decider(command: Command) -> Option<Decide> {
     }
 }
 
+impl Command {
+    /// Whether the command files a Source, or an original that one can rest on. A store that names removed Sources takes
+    /// such a save from Python alone, which knows each of them by its keys.
+    pub fn files_a_source(self) -> bool {
+        match self {
+            Command::SaveSource
+            | Command::SaveEvidence
+            | Command::ReserveSourceCapture
+            | Command::SettleSourceCapture
+            | Command::ManageMemoryFile
+            | Command::ManagePacks => true,
+            Command::AddObservation
+            | Command::EditNote
+            | Command::SaveEpisode
+            | Command::CreateNote
+            | Command::SupersedeNote
+            | Command::AddRecord
+            | Command::EditRecord
+            | Command::AddPlanItem
+            | Command::EditPlanItem
+            | Command::ChangeRecords
+            | Command::DecideReviewItem
+            | Command::DismissSaves
+            | Command::MemorySettings
+            | Command::ConfigureMemory
+            | Command::ConnectMemory
+            | Command::SchemaMemory
+            | Command::CreateGuardedNote
+            | Command::SupersedeGuardedNote
+            | Command::SetGuardedNoteStatus => false,
+        }
+    }
+}
+
 pub enum Decision {
     /// Commit this plan, then give the terminal that it stored.
     Commit(Box<Plan>),
@@ -204,6 +238,9 @@ pub enum Refusal {
     /// The side file of a page in the bin says more than a delete of this release writes. Another change has taken a
     /// statement out of the page, and whether such a page may come back is not decided.
     StatementRemoved,
+    /// The save files a Source or an original, and the store names a Source that its owner removed for good
+    /// (`txn::removed`). Whether it is this one, Python decides.
+    SourcesRemoved,
     /// The private journal could not keep the request and the old bytes, or no folder can take the record of a pointer
     /// write.
     Journal,
@@ -265,6 +302,7 @@ impl Refusal {
             Refusal::BytesUnkept => "bytes_unkept",
             Refusal::SideFile => "side_file",
             Refusal::StatementRemoved => "statement_removed",
+            Refusal::SourcesRemoved => "sources_removed",
             Refusal::Journal => "journal",
             Refusal::StoreDiverged => "store_diverged",
             Refusal::NoIds => "no_ids",

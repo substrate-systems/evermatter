@@ -125,7 +125,7 @@ def test_the_names_of_one_call_are_not_kept_for_the_next(tmp_path: Path, monkeyp
     class Kept:
         root = tmp_path
 
-        def state(self, _owners: object, _asked: object) -> dict:
+        def state(self, *_given: object) -> dict:
             return kept
 
     monkeypatch.setattr(save_state_fields_note.entity_candidates, "claimed_names", lambda _root, names: dict.fromkeys(names, ("a.md",)))

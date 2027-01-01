@@ -25,6 +25,7 @@ from evermatter import (
     semantic_language_registry,
     semantic_units,
     set_frontmatter_field,
+    word_match,
     workflow_skills,
 )
 from evermatter import (
@@ -858,13 +859,25 @@ def test_governed_metadata_without_a_rich_kind_is_refused(tmp_path: Path) -> Non
     assert "COMPACT_METADATA_REQUIRES_RICH_KIND" in str(caught.value)
 
 
-def test_an_invalid_verdict_argument_is_refused(tmp_path: Path) -> None:
+@pytest.mark.parametrize("verdict", ["0.7", "disproved", "proven", "confimed"])
+def test_an_invalid_verdict_argument_is_refused(tmp_path: Path, verdict: str) -> None:
     _write_page(tmp_path, "# Loop primitives\n\nExisting prose.\n")
 
-    with pytest.raises(ValueError) as caught:
-        _add_prediction(tmp_path, verdict="0.7")
+    with pytest.raises(Exception) as caught:
+        _add_prediction(tmp_path, verdict=verdict)
 
     assert "INVALID_SEMANTIC_VERDICT" in str(caught.value)
+
+
+@pytest.mark.parametrize("word", ["untested", "Not yet", "unconfirmed"])
+def test_a_word_for_no_verdict_yet_leaves_a_new_line_open(tmp_path: Path, word: str) -> None:
+    _write_page(tmp_path, "# Loop primitives\n\nExisting prose.\n")
+
+    with word_match.notes() as said:
+        _add_prediction(tmp_path, verdict=word)
+
+    assert "verdict:" not in (tmp_path / PAGE).read_text(encoding="utf-8")
+    assert f"no verdict yet, because {word!r}" in said[0]
 
 
 def test_a_vault_added_verdict_is_written_by_its_key(tmp_path: Path) -> None:

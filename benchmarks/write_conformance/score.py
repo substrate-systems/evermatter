@@ -26,9 +26,10 @@ READS = "no save that it is asked for"
 _ABOUT_THE_SAVE = frozenset({
     "answered", "approval", "args_unported", "case_twin", "citations", "class_scope", "collection_shape",
     "dependents", "derivation_behind", "edge_check", "excluded_pages", "folders_unsafe", "governance",
-    "index_building", "index_value", "lineage_owed", "log_rotation", "move_pending", "name_rule", "name_unresolved",
+    "graph_behind", "index_building", "index_value", "lineage_owed", "log_rotation", "move_pending", "name_rule", "name_unresolved",
     "not_owner", "page_unported", "path_failed", "path_held", "policy_change", "projected_links", "registry_skew",
-    "replaced", "reserved_tree", "shape_history", "side_file", "statement_removed", "surface", "vault_layout",
+    "replaced", "reserved_tree", "shape_history", "side_file", "sources_removed", "statement_removed", "surface",
+    "vault_layout",
 })
 #: The one save that the engine may not end in its time on a slow machine: it moves more than a thousand entries of the log
 #: to an archive page. Python then makes it, as it does for a person. Only the step is named, so any other late save is a fault.

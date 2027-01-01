@@ -825,6 +825,7 @@ def _destination_registry(
         except project_keys.InvalidProjectFolderError as error:
             raise _error("INVALID_RELOCATION", str(error)) from error
     try:
+        project_keys.refuse_near_key(project_keys.load_project_registry(root), to_project)
         key_plan = project_keys.plan_project_keys(
             root, [to_project], folders={to_project: folder} if folder else None
         )

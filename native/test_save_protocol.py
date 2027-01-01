@@ -179,6 +179,7 @@ def test_a_state_that_does_not_fit_the_core_is_refused_with_what_is_wrong(client
     ("manage_memory_file", {"operation": "files.classify", "arguments": {
         "path": "Jetty.md", "why": "Update the log.", "add": ["sealed"]}}),
     ("connect_memory", {"operation": "connections.create_entity", "arguments": {"ref": "Jetty"}}),
+    ("connect_memory", {"operation": "connections.accept_relation", "arguments": {"vocabulary_decision": {}}}),
     ("schema_memory", {"operation": "schema.unheard", "arguments": {}}),
     ("manage_packs", {"operation": "pack.export", "detail": "full", "arguments": {}}),
     ("add_record", {"collection": "Lamps", "item": {}, "options": {"unheard": None}}),
@@ -202,6 +203,7 @@ def test_a_valid_call_that_the_core_does_not_carry_out_is_no_bad_frame(client, s
     ("manage_memory_file", "files.delete", {"classify", "lifecycle"}),
     ("manage_memory_file", "files.recover", {"classify", "lifecycle"}),
     ("connect_memory", "connections.create_entity", {"hub"}),
+    ("connect_memory", "connections.accept_relation", {"accept"}),
     ("schema_memory", "schema.save", {"binding", "schema"}),
     ("schema_memory", "schema.bind_project", {"binding", "schema"}),
     ("manage_packs", "pack.export", set()),

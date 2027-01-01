@@ -2383,44 +2383,6 @@ def _check_frozen_verifier() -> DoctorCheck:
     )
 
 
-def _check_sqlite_vec() -> DoctorCheck:
-    """vec0 backend availability: package import + a live loadability probe.
-
-    `warn`, never `fail` — an importable package can still be unloadable when this
-    Python's sqlite3 was compiled without loadable-extension support, and in every
-    unavailable case vector search soft-falls back to the exact in-memory scan.
-    """
-    if not _module_available("sqlite_vec"):
-        return _check(
-            "dep.sqlite-vec",
-            "warn",
-            "sqlite-vec is not installed; vector search uses the in-memory scan.",
-            "Install with `uv sync --extra embeddings` for SQL-native vector KNN "
-            "inside the sidecars.",
-        )
-    try:
-        import sqlite_vec
-
-        conn = sqlite3.connect(":memory:")
-        try:
-            conn.enable_load_extension(True)
-            sqlite_vec.load(conn)
-            conn.enable_load_extension(False)
-            version = conn.execute("SELECT vec_version()").fetchone()[0]
-        finally:
-            conn.close()
-    except (AttributeError, sqlite3.Error) as e:
-        return _check(
-            "dep.sqlite-vec",
-            "warn",
-            f"sqlite-vec is installed but this Python cannot load it ({e}); "
-            "vector search uses the in-memory scan.",
-            "This Python's sqlite3 lacks loadable-extension support; use a CPython "
-            "build with extension loading enabled.",
-        )
-    return _check("dep.sqlite-vec", "pass", f"sqlite-vec loads (vec_version {version}).")
-
-
 def _check_embeddings_disabled() -> DoctorCheck:
     if os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS"):
         variable = _setting_spelling("EVERMATTER_DISABLE_EMBEDDINGS")
@@ -5188,7 +5150,7 @@ def _doctor_report(
         if extra == "embeddings":
             probe = _gpu_probe()
             checks.extend([_check_torch_cuda(probe), _check_torch_device(probe)])
-        checks.extend([_check_models_cache(), _check_model_residency(), _check_sqlite_vec()])
+        checks.extend([_check_models_cache(), _check_model_residency()])
         mps_headroom = _check_mps_headroom()
         if mps_headroom is not None:
             checks.append(mps_headroom)

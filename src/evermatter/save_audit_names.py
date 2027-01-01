@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from . import (
+    entity_types,
     episode_capture,
     homes,
     kbdir,
@@ -29,6 +30,8 @@ from . import (
     page_ids,
     page_names,
     recap_folder,
+    relation_registry,
+    relation_review,
     save_state_notes,
     vault,
 )
@@ -160,7 +163,7 @@ class Names:
         head = page_ids.id_head(identity, path)
         if page_ids.is_page_id(raw) and raw.partition(".")[0] == head:
             return self._alone(identity)
-        key, titled = vault.title_key(raw), self._titled(raw, revision, path)
+        key, titled = vault.title_key(raw), [*self.titled(raw, revision, path).values()]
         title = vault.display_title_from_bytes(text.encode(), path)
         if title and vault.title_key(title) == key:
             return TARGET if titled else None
@@ -191,7 +194,7 @@ class Names:
         """What is open where a request names a page by the ``identity`` that it has: whether a copy of it has the same."""
         return TARGET if identity is not None and self.by_identity.get(identity, "") is None else None
 
-    def _titled(self, title: str, revision: int, but: str) -> list[bool | None]:
+    def titled(self, title: str, revision: int, but: str) -> dict[str, bool | None]:
         """For each page but one that has ``title`` now: whether it certainly stood with it just before ``revision``."""
         key = vault.title_key(title)
         rows = self._conn.execute(
@@ -201,8 +204,8 @@ class Names:
         waiting = derivation.pending_paths(self._conn, [path for path, _held in rows])
         found = {path: (path not in waiting and stands and held is not None and held < revision) or None
                  for path, held in rows if (stands := self.stood(path, revision)) is not False}
-        found |= {path: None for path, held in self.loose.items() if path != but and held and vault.title_key(held) == key}
-        return [*found.values()]
+        return found | {path: None for path, held in (self.loose or {}).items()
+                        if path != but and held and vault.title_key(held) == key}
 
     # --- links --------------------------------------------------------------------------------
 
@@ -359,6 +362,76 @@ class Places:
             return None
         return note_types.Basis(self._root, owner_local=True).resolve(name).note_type
 
+    def entity_type(self, name: str, revision: int | None, at: float | None) -> entity_types.EntityTypeDefinition | None:
+        """The type of an Entity by the vault's registry where that is still what it was at the save, and else a shipped one."""
+        is_sure = self._is_as_it_was(revision, at)
+        return (entity_types.load_entity_types(self._root) if is_sure else entity_types.core_registry()).resolve(name)
+
+    def relations(self, revision: int | None, at: float | None) -> tuple[relation_registry.RelationRegistry, bool]:
+        """The vault's relations where they are still what they were at the save, and else the shipped ones; and which it is."""
+        # An accepted suggestion leaves its own review among the settings, a moment after the commit.
+        is_sure = self._is_as_it_was(revision, at, records=kbdir.managed_join("/".join(relation_review.REVIEW_FOLDER)))
+        return (relation_registry.load_registry(self._root) if is_sure else relation_registry.core_registry()), is_sure
+
+    def of_entity(
+        self, path: str, revision: int, args: Mapping[str, Any], definition: entity_types.EntityTypeDefinition, clock: Clock,
+        left: list[str],
+    ) -> Iterator[str]:
+        """What is wrong with the place of the page at ``path`` of the new Entity that ``args`` ask for, and whether another
+        active Entity had its name, which Python makes no second page for unless the request says that it is another thing."""
+        folder, title = kbdir.managed_join(entity_types.ENTITIES_FOLDER), str(args.get("name") or "").strip()
+        if args.get("identity_decision") is None:
+            holders = [stands and self._was_active(other, revision)
+                       for other, stands in self._names.titled(title, revision, path).items()
+                       if stands is not False and other.startswith(f"{folder}/")]
+            if True in holders:
+                yield TAKEN_NAME
+                return
+            left.extend([PLACE] * (None in holders))
+        slug = args.get("slug")
+        if slug is None and self._root is None:
+            left.append(PLACE)
+            return
+        styles = (None,) if slug is not None else dict.fromkeys((vault.derived_filename_style(self._root)[0], *vault.FILENAME_STYLES))
+        by_style = {style: [(name_in(style, title) if style else str(slug), "")] for style in styles}
+        yield from self._of_place(path, f"{folder}/{definition.folder}", by_style, revision, clock, left)
+
+    def _was_active(self, path: str, revision: int) -> bool | None:
+        """Whether the Entity at ``path`` was active just before ``revision``. None where its page changed since."""
+        row = self._conn.execute("SELECT frontmatter_json, revision FROM store_pages WHERE path = ?", (path,)).fetchone()
+        if row is None or row[1] >= revision:
+            return None
+        # The one status under which an Entity answers to its name (`entity_candidates.resolve_entity_candidate`).
+        return str(json.loads(row[0] or "{}").get("status") or "").casefold() == "active"
+
+    def _of_place(
+        self, path: str, folder: str, by_style: Mapping[str | None, Iterable[tuple[str, str]]], revision: int, clock: Clock,
+        left: list[str], *, is_word: bool = False,
+    ) -> Iterator[str]:
+        """What is wrong with the ``folder`` and the file name of a new page at ``path``. ``by_style`` has the names that the
+        writer can give it, those of the style that the service has now first. ``is_word``: the folder is one of the registry."""
+        stands, _, name = path.rpartition("/")
+        wrong = []
+        if vault.vault_name_key(stands) != vault.vault_name_key(folder):
+            if is_word:
+                left.append(PLACE)
+            else:
+                wrong.append(OTHER_FOLDER)
+        elif stands != folder:
+            left.append(PLACE)  # a folder of the vault can have another spelling
+        verdicts = [self.of_a_name(stands, name.removesuffix(".md"), each, revision, path, style=style)
+                    for style, each in by_style.items()]
+        if TAKEN_NAME in verdicts:
+            yield TAKEN_NAME
+        elif (verdict := verdicts[0]) == OTHER_NAME and all(each == OTHER_NAME for each in verdicts):
+            wrong.append(verdict)
+        elif verdict is not None:  # a number, or a name in the style that the service was not set to
+            left.append(PLACE if verdict == OTHER_NAME else verdict)
+        if wrong and not self._is_as_it_was(revision, clock.at):
+            left.append(SETTINGS_CHANGED)
+        else:
+            yield from wrong
+
     def of_note(
         self, path: str, revision: int, title: str, definition: note_types.NoteType | None, stored: Mapping[str, Any],
         older: str | None, clock: Clock, left: list[str], *, is_replaced: bool = False,
@@ -371,7 +444,6 @@ class Places:
         if is_replaced:
             yield TAKEN_NAME
             return
-        folder, _, name = path.rpartition("/")
         try:
             if self._root is None or definition is None:
                 raise ValueError("only the vault knows the type")
@@ -384,26 +456,9 @@ class Places:
         if not places:
             left.append(PLACE)
             return
-        wrong = []
-        if vault.vault_name_key(folder) != vault.vault_name_key(places[0][0]):
-            if definition.partition == "domain" and layout.of(self._root) is not layout.Layout.ROOT:
-                left.append(PLACE)  # the folder of a domain is a word of the vault's registry
-            else:
-                wrong.append(OTHER_FOLDER)
-        elif folder != places[0][0]:
-            left.append(PLACE)  # a folder of the vault can have another spelling
-        verdicts = [self.of_a_name(folder, name.removesuffix(".md"), [place[1:] for place in each], revision, path, style=style)
-                    for style, each in by_style.items()]
-        if TAKEN_NAME in verdicts:
-            yield TAKEN_NAME
-        elif (verdict := verdicts[0]) == OTHER_NAME and all(each == OTHER_NAME for each in verdicts):
-            wrong.append(verdict)
-        elif verdict is not None:  # a number, or a name in the style that the service was not set to
-            left.append(PLACE if verdict == OTHER_NAME else verdict)
-        if wrong and not self._is_as_it_was(revision, clock.at):
-            left.append(SETTINGS_CHANGED)
-        else:
-            yield from wrong
+        is_word = definition.partition == "domain" and layout.of(self._root) is not layout.Layout.ROOT
+        names = {style: [place[1:] for place in each] for style, each in by_style.items()}
+        yield from self._of_place(path, places[0][0], names, revision, clock, left, is_word=is_word)
 
     def of_a_name(
         self, folder: str, stem: str, plains: Iterable[tuple[str, str]], revision: int, own: str, *, style: str | None = None,

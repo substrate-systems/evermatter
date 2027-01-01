@@ -236,6 +236,27 @@ def test_a_commit_moves_the_census_to_the_one_that_a_walk_of_the_files_gives(tmp
         assert fields(corpus.identity_census) == fields(walked.identity_census), drawn
 
 
+@pytest.mark.parametrize("folder", ["trash", "_trash"])
+def test_a_page_in_the_trash_is_no_page_of_the_followed_corpus(tmp_path, folder):
+    """Defect that this guards: after a deletion in a vault of files, the service takes the deleted page for a page of the
+    vault, or its identity for one in use, until the next full build."""
+    kept, gone = f"{KB}/Notes/alpha.md", f"{KB}/{folder}/gone.md"
+    for rel in (kept, gone):
+        (tmp_path / rel).parent.mkdir(parents=True)
+    (tmp_path / kept).write_text("# Alpha\n", encoding="utf-8")
+    corpus = semantic_contract._build_corpus_context_with_census(tmp_path)[0]
+    (tmp_path / gone).write_text(f"---\nexomem_id: {IDENTITIES[0]}\n---\n\n# Gone\n", encoding="utf-8")
+
+    followed = semantic_contract._reconcile_markdown_delta(
+        tmp_path, corpus, (gone,), relation_definitions=relation_registry.core_registry(),
+        language=semantic_language_registry.load_registry(tmp_path),
+    )
+
+    walked = semantic_contract._build_corpus_context_with_census(tmp_path)[0]
+    assert set(followed.pages) == set(walked.pages) == {kept}
+    assert fields(followed.identity_census) == fields(walked.identity_census)
+
+
 def test_the_work_of_one_saved_page_does_not_grow_with_the_vault(tmp_path, monkeypatch):
     """Defect that this guards: each save reads every entry of the census and every fact of the corpus again, so the
     answer to a saved page comes later the more pages a vault has. The same page is saved into a small and into a

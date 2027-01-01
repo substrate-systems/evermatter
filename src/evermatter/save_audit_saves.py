@@ -52,6 +52,9 @@ class Save:
     created: frozenset[str] = frozenset()
     #: The references of the pages that a recap is about, as the core settled them.
     about: tuple[str, ...] | None = None
+    #: The revision and the hash of each page that kept every byte while its relations changed, or None where no journal says
+    #: them. The store's trail has no row for such a page at the save's revision, and `wrote` leaves it out.
+    kept: dict[str, tuple[int, str] | None] = field(default_factory=dict)
 
     @property
     def named(self) -> frozenset[str]:
@@ -127,11 +130,12 @@ def _read_result(token: str, raw: bytes) -> Save | None:
     about = next((tuple(intent["episode_recorded"]["about"]) for intent in result.get("intents", ()) if "episode_recorded" in intent), None)
     moved = tuple((old, new) for intent in result.get("intents", ()) for old, new in intent.get("moved", ()))
     beside = next((intent["beside"] for intent in result.get("intents", ()) if "beside" in intent), None)
-    texts = [*wrote, *created, *(about or ()), *(path for move in moved for path in move), *([] if beside is None else [beside])]
+    kept = [path for intent in result.get("intents", ()) for path in intent.get("kept", ())]
+    texts = [*wrote, *kept, *created, *(about or ()), *(path for move in moved for path in move), *([] if beside is None else [beside])]
     if not (all(isinstance(each, str) for each in texts) and isinstance(leaf, dict) and type(revision) in (int, type(None))):
         raise ValueError("not a result of the save core")
-    return Save(token, NO_JOURNAL, path, tuple(_hashes(reply)), leaf, frozenset(wrote), revision, moved=moved, beside=beside,
-                created=frozenset(created), about=about)
+    return Save(token, NO_JOURNAL, path, tuple(_hashes(reply)), leaf, frozenset(wrote) - {*kept}, revision, moved=moved,
+                beside=beside, created=frozenset(created), about=about, kept=dict.fromkeys(kept))
 
 
 def _lines(order: Order, token: str) -> list[dict[str, Any]]:
@@ -148,10 +152,10 @@ def _lines(order: Order, token: str) -> list[dict[str, Any]]:
 def _with_journal(order: Order, save: Save, unread: list[tuple[str, str]]) -> Save:
     try:
         request, *pages = _lines(order, save.token)
-        return replace(save, command=str(request["command"]), replaced={
-            line["path"]: (int(line["revision"]), hashlib.sha256(line["body"].encode()).hexdigest())
-            for line in pages if "original" not in line
-        }, originals={str(line["original"]): str(line["sha256"]) for line in pages if "original" in line})
+        held = {line["path"]: (int(line["revision"]), hashlib.sha256(line["body"].encode()).hexdigest())
+                for line in pages if "original" not in line}
+        kept = {path: held.pop(path, None) for path in save.kept}
+        return replace(save, command=str(request["command"]), replaced=held, kept=kept, originals={str(line["original"]): str(line["sha256"]) for line in pages if "original" in line})
     except FileNotFoundError:
         unread.append(("journal_missing", save.token))
     except (OSError, *_DAMAGED):

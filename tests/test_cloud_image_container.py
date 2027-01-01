@@ -85,7 +85,11 @@ def _docker(args: list[str], *, check: bool = True) -> subprocess.CompletedProce
     return result
 
 
-def _start_server(name: str) -> str:
+def _settings(environment: dict[str, str] | None) -> list[str]:
+    return [part for name, value in (environment or {}).items() for part in ("-e", f"{name}={value}")]
+
+
+def _start_server(name: str, environment: dict[str, str] | None = None) -> str:
     _docker(
         [
             "run",
@@ -115,6 +119,7 @@ def _start_server(name: str) -> str:
             f"EVERMATTER_CLOUD_CELL_TOKEN={TOKEN}",
             "-e",
             "EVERMATTER_VAULT_PATH=/data/vault",
+            *_settings(environment),
             IMAGE_TAG,
         ]
     )
@@ -125,7 +130,7 @@ def _start_server(name: str) -> str:
     return f"http://{address}:8765"
 
 
-def _run_cell_init() -> dict:
+def _run_cell_init(environment: dict[str, str] | None = None) -> dict:
     result = _docker(
         [
             "run",
@@ -143,6 +148,7 @@ def _run_cell_init() -> dict:
             f"{VOLUME}:/data",
             "-e",
             "EVERMATTER_CLOUD_CELL=1",
+            *_settings(environment),
             IMAGE_TAG,
             "cell-init",
             "--vault",
@@ -379,6 +385,66 @@ def _assert_no_phrase_leak(server_container: str, phrases: list[str]) -> None:
         )
 
 
+#: Runs inside the serving container, as its user. It says which limits the engine has, and then lowers the one for memory
+#: and opens connections, each of which needs a thread, until the engine finds no room and ends.
+_PAST_ITS_LIMIT = """
+import glob, json, resource, socket, time
+from pathlib import Path
+
+def command(process):
+    try:
+        return (process / "cmdline").read_bytes().split(b"\\0")
+    except OSError:
+        return [b""]
+
+child = next(process for process in Path("/proc").iterdir()
+             if process.name.isdigit() and command(process)[0].endswith(b"evermatter-read"))
+pid, (path,) = int(child.name), glob.glob("/tmp/reads-*/*.sock")
+data, core = (resource.prlimit(pid, name) for name in (resource.RLIMIT_DATA, resource.RLIMIT_CORE))
+resource.prlimit(pid, resource.RLIMIT_DATA, (1 << 20, data[1]))
+held, until = [], time.monotonic() + 30
+while child.exists() and time.monotonic() < until:
+    line = socket.socket(socket.AF_UNIX)
+    try:
+        line.connect(path)
+        held.append(line)
+    except OSError:
+        pass
+    time.sleep(0.05)
+print(json.dumps({"data": data[0], "core": core[0], "ended": not child.exists()}))
+"""
+
+
+def _read_engine(health_url: str, holds, *, timeout: float = 90.0) -> dict:
+    """What the health-only port says of the read engine, once it ``holds``."""
+    deadline, said = time.monotonic() + timeout, {}
+    with httpx.Client(timeout=5.0, trust_env=False) as client:
+        while time.monotonic() < deadline:
+            try:
+                said = client.get(health_url).json().get("read_engine") or {}
+                if said and holds(said):
+                    return said
+            except (httpx.HTTPError, ValueError):  # Not up yet, or no JSON.
+                pass
+            time.sleep(0.5)
+    raise AssertionError(f"the read engine never got there: {said}")
+
+
+def _assert_engine_lives_and_ends_alone(server: str, base_url: str) -> None:
+    """The optional read engine starts with the read-only root and without capabilities, and has its own limit of memory.
+    When that is reached it ends alone: the container and its worker go on, and the next engine starts."""
+    health_url = base_url.replace(":8765", ":8766") + "/health/ready"
+    first = _read_engine(health_url, lambda said: said["attached"])
+    assert first["commands"] == {"read_memory": "shadow", "record_memory": "off"}, first
+    started = _docker(["inspect", "--format", "{{.State.StartedAt}} {{.State.Pid}}", server]).stdout
+    found = json.loads(_docker(["exec", server, "python", "-c", _PAST_ITS_LIMIT]).stdout.splitlines()[-1])
+    assert found == {"data": first["engine"]["data_limit_bytes"], "core": 0, "ended": True}
+    later = _read_engine(health_url, lambda said: said["attached"] and said["engine"]["restarts"] > 0)
+    assert later["engine"]["restarts_by_reason"] == {"exited": 1}, later
+    assert _docker(["inspect", "--format", "{{.State.StartedAt}} {{.State.Pid}}", server]).stdout == started
+    assert "read_engine" not in httpx.get(f"{base_url}/health/ready", timeout=5.0, trust_env=False).json()
+
+
 def test_cloud_image_end_to_end_under_production_shaped_constraints() -> None:
     containers: list[str] = []
     network_created = False
@@ -547,6 +613,31 @@ def test_cloud_image_end_to_end_under_production_shaped_constraints() -> None:
 
         # ---- step 9: zero phrase hits outside /data/vault, none in logs ----
         _assert_no_phrase_leak(server_2, [PHRASE_REMEMBER, PHRASE_ASK])
+
+        # ---- step 10: the vault moves into the store, and the optional read engine serves beside the worker ----
+        _docker(["rm", "-f", server_2], check=False)
+        containers.remove(server_2)
+        moved = _run_cell_init({
+            "EVERMATTER_CLOUD_CELL_ID": CELL_ID, "EVERMATTER_CLOUD_STORE_MIGRATION": "migrate:0123abcd"})
+        assert moved["vault_store"]["mode"] == "store", moved
+        server_3 = f"lanea-r2-server3-{RUN_ID}"
+        containers.append(server_3)
+        base_url = _start_server(server_3, {
+            "EVERMATTER_CLOUD_HEALTH_PORT": "8766",
+            "EVERMATTER_CLOUD_READ_ENGINE": "on",
+            "EVERMATTER_READ_DOOR_READ_MEMORY": "shadow",
+        })
+        ready_ok, ready_statuses = _wait_for_http(f"{base_url}/health/ready", timeout=90.0)
+        assert ready_ok, f"never became ready in store mode: {ready_statuses}"
+        _assert_engine_lives_and_ends_alone(server_3, base_url)
+        with httpx.Client(base_url=base_url, timeout=30.0, trust_env=False) as client:
+            assert _mcp_initialize(client).status_code == 200
+            deadline = time.monotonic() + 90.0  # The store can still derive what a search reads.
+            while PHRASE_REMEMBER not in json.dumps(kept := _mcp_call_tool(
+                    client, name="search_memory", arguments={"query": PHRASE_REMEMBER}, request_id=2)):
+                assert time.monotonic() < deadline, kept
+                time.sleep(1.0)
+        _assert_no_phrase_leak(server_3, [PHRASE_REMEMBER, PHRASE_ASK])
 
     finally:
         for name in containers:

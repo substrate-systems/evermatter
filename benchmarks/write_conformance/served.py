@@ -352,9 +352,11 @@ class Served(Python):
                     core._boundary, generation=writer_lease._commit_generation_path(manager.config.state_dir, vault))
                 return core.grant(manager)
 
-            def state(self, owners: tuple[str, ...], asked: Iterable[str] = ()) -> dict[str, dict[str, Any]]:
+            def state(
+                self, owners: tuple[str, ...], asked: Iterable[str] = (), files: object = None,
+            ) -> dict[str, dict[str, Any]]:
                 """What the route states. A part that it kept too long is a fault of this run."""
-                held = super().state(owners, asked)
+                held = super().state(owners, asked, files)
                 if next(asks) % RECHECK_EVERY:
                     return held
                 paths = held["inputs"]["places"]["paths"]

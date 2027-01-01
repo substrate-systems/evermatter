@@ -164,7 +164,7 @@ JUDGED: dict[str, Judged] = {  # nosemgrep: ep-word-dict -- the commands, operat
          "links.relation", "links.page", "kind", "as_of", "verdict", "unit", "span"),
         ("why", "retire_units", "unlinked_reason", "review", "preview", "detail"),
         operations=("replace_text", "replace_section append", "replace_section prepend", "replace_section replace", "set_tags",
-                    "set_fields", "edit_observation", "supersede_observation")),
+                    "set_fields", "edit_observation", "edit_observation links", "supersede_observation", "link_observation")),
     "create_note": Judged(
         ("title", "content", "type", "project", "projects", "sources", "tags", "domain", "fields", "sensitivity"),
         ("unlinked_reason", "suggest_links", "review", "preview", "detail"),
@@ -192,6 +192,14 @@ JUDGED: dict[str, Judged] = {  # nosemgrep: ep-word-dict -- the commands, operat
         ("scope", "category", "name", "text", "files.file_id", "files.mime_type", "files.file_name", "files.diarize",
          "files.tracks", "description", "title", "domain"),
         ("files.download_url", "detail"), ("upload.path", "upload.filename", "sensitivity", "options"), ("text", "files")),
+    "connections.create_entity": Judged(
+        ("entity_type", "name", "summary", "slug", "why_in_kb", "tags", "aliases", "connections", "relations", "identity_decision",
+         "affiliation", "relationship", "domain", "language", "repo", "license", "used_in", "decided", "project",
+         "decision_status"),
+        ("detail",), ("entity_family", "registry_scope", "facets", "ref")),
+    # What a person sees of a suggestion has a mark of its own, which no later index gives again.
+    "connections.accept_relation": Judged(
+        ("ref", "path", "expected_hash", "requested_relation"), ("expected_fingerprint", "why")),
     "files.move": Judged(
         ("old_path", "new_path", "update_wikilinks"), ("allow_curated", "preview_digest", "detail"),
         ("fields", "promotion_reason", "validate_only")),
@@ -202,6 +210,12 @@ JUDGED: dict[str, Judged] = {  # nosemgrep: ep-word-dict -- the commands, operat
         ("path", "sensitivity", "revert_record", "reason", "expected_hash", "validate_only"), ("detail",)),
     # A copy at a path of the machine lies outside the vault, where the audit does not look.
     "pack.export": Judged(("pack", "selection", "accept"), ("detail",), ("to",)),
+    "schema.save": Judged(
+        ("subject", "proposal", "expected_hash", "why"), ("detail",),
+        ("name", "registry_scope", "review", "vocabulary_ref", "vocabulary_fingerprint")),
+    "schema.restore": Judged(("subject", "version", "expected_hash", "why"), ("detail",), ("registry_scope", "review")),
+    "schema.bind_project": Judged(("project", "target"), ("detail",)),
+    "schema.unbind_project": Judged(("target",), ("detail",)),
 }
 
 
@@ -244,7 +258,7 @@ MEMORY_BYTES = 1 << 30
 
 def edit_operation(args: Mapping[str, Any]) -> str | None:
     """The name of an edit as `save_route._ACCEPTED` spells it: its action, with the place for the text of a section, and
-    apart when it gives an observation its links, which has no rule."""
+    apart when it gives an observation its links, which the core saves in another way."""
     action = args.get("action")
     if action == "edit_observation" and args.get("links") is not None:
         return "edit_observation links"

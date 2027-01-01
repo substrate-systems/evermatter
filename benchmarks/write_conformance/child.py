@@ -51,6 +51,8 @@ _LOOKED_AT: Collection[str] | None = None
 #: A drawn run ends after this many saves in a row that Python made for one reason, and after its first few when none of
 #: them was the engine's: it would compare nothing.
 _IN_A_ROW, _FIRST = 10, 5
+#: The tools that need the pages in memory, and the switch that keeps them out of it.
+_SUGGESTS, _NO_CORPUS = frozenset({"list_review_items", "decide_review_item"}), "EVERMATTER_DISABLE_CORPUS_CACHE"
 #: A case begins after a pause without saves, for which Python has a reminder (`capture_sweep`), and so does each step of
 #: it after that many others.
 PAUSE_EVERY = 5
@@ -84,6 +86,27 @@ def _set_up(work: Path, state_root: Path | None, *, resident: bool) -> None:
 
     environment.isolate(work, state_root, resident=resident)
     os.environ["EVERMATTER_MUTATION_TIMEOUT"] = str(QUIET_SECONDS)
+
+
+@asynccontextmanager
+async def _with_corpus(vault: Path, tool: str) -> AsyncIterator[None]:
+    """The pages in memory for a call that lists or takes a suggested relation, as a service holds them.
+
+    The twins hold none (`environment.isolate`), and no suggestion is made without them.
+    """
+    kept = os.environ.get(_NO_CORPUS)
+    if tool not in _SUGGESTS or kept is None:
+        yield
+        return
+    from evermatter import semantic_contract
+
+    del os.environ[_NO_CORPUS]
+    try:
+        await asyncio.to_thread(semantic_contract.publish_store_corpus, vault)
+        yield
+    finally:
+        os.environ[_NO_CORPUS] = kept
+        await asyncio.to_thread(semantic_contract.evict_corpus_context, vault)
 
 
 @asynccontextmanager
@@ -564,7 +587,7 @@ async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, An
                 unasked.append(str(absent))
                 return False
             started, again = time.perf_counter(), 0
-            async with order.reply_first():
+            async with _with_corpus(vault, step.tool), order.reply_first():
                 if step.tool == histories.ANOTHER:
                     await asyncio.to_thread(between.before, vault, step.meanwhile)
                     outcome = serve.Outcome(False, {})

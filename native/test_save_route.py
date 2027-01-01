@@ -26,7 +26,7 @@ from read_door_service import Service, result_of
 from test_read_door_service import created, page_of, store_mode_service
 from test_read_engine import built_engine  # noqa: F401
 
-from evermatter import access, kbdir, record_formats, save_route
+from evermatter import access, kbdir, record_formats, reporting_detail, save_route, save_settings
 from evermatter.governance import policy
 from evermatter.mutation_lock import VaultMutationCoordinator
 from evermatter.mutation_terminal import CAPTURE_SWEEP_NEXT
@@ -71,12 +71,13 @@ FAULTS = """
 import os, signal, threading
 from pathlib import Path
 from evermatter import activation_manifest, capture_sweep, kbdir, prominence, read_engine_client, save_protocol, save_route
-from evermatter import save_check, semantic_contract, write_intake_kept
+from evermatter import save_check, semantic_contract, service_manager, write_intake_kept
 from evermatter.governance import catalog_publication, policy
 
 save_route._OPEN = tuple(save_route.commands())  # the commands that a release still keeps in the service too
 save_route.not_ready = dict  # and the operations that the daily audit has no rule for
 save_check.BEHIND_SAVES = 1 << 30  # a test sends more saves in a moment than a person, and few tests are about the checks
+service_manager.Supervisor.__init__.__kwdefaults__.update(restart_limit=1000)  # the worker of a module ends at each crash test
 save_route._ACCEPTED.pop("manage_memory_file", None)  # and the kinds of change to a file that it still leaves to Python
 write_intake_kept.WRITE_BOUND_SECONDS = 5.0  # as `tests/conftest.py` has it: no test here is about that time
 sent = save_protocol.SaveClient.save
@@ -224,6 +225,8 @@ def _confirmed(send: Callable[[], dict]) -> dict:
     ran, as on a machine that is too busy for that check. The save may be made by then, so this needs the key."""
     for _ in range(5):
         reply = send()
+        if isinstance(reply.get("result"), dict):
+            reply = reply["result"]  # MCP wraps the answer of a tool that declares no fields of its own
         if (reply.get("error") or {}).get("code") != "AUTHORIZATION_CHANGED_BEFORE_RESULT":
             break
         time.sleep(0.5)
@@ -415,7 +418,7 @@ def test_a_policy_that_changes_in_a_save_gives_the_save_to_python(service: Servi
 
 
 @pytest.mark.parametrize(("gate", "reason"), [
-    ("manifest", "activation_manifest"), ("catalog", "governance_catalog"), ("corpus", "corpus_warming")])
+    ("manifest", "activation_manifest"), ("catalog", "governance_catalog")])
 def test_a_save_that_python_refuses_whatever_its_page_is_not_the_cores(service: Service, gate: str, reason: str) -> None:
     """Catches a page that the core saves while Python would refuse it, another answer than Python's own for it, and a
     refusal that keeps every later save from the core."""
@@ -447,6 +450,27 @@ def test_a_save_that_python_refuses_whatever_its_page_is_not_the_cores(service: 
     _on_core(service, page)
 
 
+def test_the_core_saves_while_python_still_reads_its_corpus(service: Service) -> None:
+    """Catches a person who waits after each start of the service until Python has read every page, which the core does not
+    need, and a remark that stands twice because Python's own save of it was kept for later."""
+    page, text = service.pages[1], "The invented winch met a corpus that nobody had read"
+    _on_core(service, page)
+    refuses = service.root / "refuses"
+    refuses.write_text("corpus")
+    try:
+        before = _made(service)
+        result = result_of(service.post_mcp("add_observation", {
+            "note": page, "category": "finding", "text": f"{text}.",
+            "unlinked_reason": "An invented remark stands alone."}, service.owner))
+        assert not result.get("isError"), result
+        assert _made(service) - before == {"core": 1}, service.tail()
+        assert _times(service, page, text) == 1
+    finally:
+        refuses.unlink()
+    _until_none_waits(service)
+    assert _times(service, page, text) == 1
+
+
 def test_an_edit_does_not_tell_the_title_of_a_page_that_the_owner_shut_out(service: Service) -> None:
     """Catches a core that still reads a link by the title of an excluded page: an edit then takes a guessed title for
     the text of the link, and the caller learns that the guess is right. Python saves while a folder is excluded, and the
@@ -461,10 +485,10 @@ def test_an_edit_does_not_tell_the_title_of_a_page_that_the_owner_shut_out(servi
     page = created(service, "Open rota", "Signed as in [[Night rota]].")["path"]
     _on_core(service, page)
     before, words = _made(service, "edit_note"), ["Signed", "Inked", "Dated", "Counted", "Noted", "Sealed"]
-    for old, new in itertools.pairwise(words):  # Python makes an edit while its corpus still follows the change before it
+    for old, new in itertools.pairwise(words):
         assert "STRING_NOT_FOUND" not in edited(f"{old} as in [[Night rota]]", f"{new} as in [[Night rota]]")
     now = _made(service, "edit_note") - before
-    assert now["core"] and set(now) <= {"core", "corpus_warming"}, f"control: the core reads the link by its title: {dict(now)}"
+    assert set(now) == {"core"}, f"control: the core reads the link by its title: {dict(now)}"
     rules = kbdir.managed_root(service.root / "vault") / access.ACCESS_FILENAME
     rules.write_text(f"excluded: [{hidden.removeprefix('Knowledge Base/')!r}]\n", encoding="utf-8")
     try:
@@ -677,6 +701,27 @@ def test_what_a_caller_says_of_the_version_it_read_is_checked(service: Service) 
     assert _made(service, "create_note") - before == {"args_unported": 2}
 
 
+def test_the_advice_of_a_note_names_the_tool_of_the_app_that_saved_it(service: Service) -> None:
+    """Catches advice that names a tool the asking app does not have, because another app saved a note before it."""
+    _on_core(service, created(service, "Advised pier", "The invented pier is green.")["path"])
+
+    def advised(title: str, *, listed: bool) -> str:
+        note = {"title": title, "unlinked_reason": "An invented remark stands alone.",
+                "content": f"# {title}\n\n## Observations\n\n- [operating constraint] The {title.lower()} is green.\n"}
+        before = _made(service, "create_note")
+        if listed:
+            reply = service.mcp("create_note", {**note, "type": "insight"}, service.owner)
+        else:
+            reply = service.post_rest("remember", {**note, "note_type": "insight"}).json()
+        assert _made(service, "create_note") - before == {"core": 1}, (reply, _by_writer(service, "create_note"))
+        return json.dumps(reply)
+
+    listed, grouped = "inspect_memory(operation='connections.suggest_relations')", "connect_memory(operation='suggest-relations')"
+    for title, is_listed in (("North berth", True), ("South berth", False), ("East berth", True)):
+        said = advised(title, listed=is_listed)
+        assert (listed in said, grouped in said) == (is_listed, not is_listed), said
+
+
 def test_a_kept_edit_that_is_sent_again_is_held_to_the_page_that_it_was_kept_on(service: Service) -> None:
     """Catches a redeem whose guard the core never hears of, so it lands over what somebody saved in the meantime.
 
@@ -791,9 +836,10 @@ def test_python_saves_on_where_the_core_stopped(service: Service) -> None:
     _on_core(service, page)
     heard, made = _by_the_core(service, "add_observation", creaked)
     _, episode = _by_the_core(service, "save_episode", lambda number: recap(f"Oiled the invented tiller {number}"))
+    before = _made(service, "add_record")
     moor("red", new_collection={"natural_key": ["buoy"]})  # Python's, with the store to itself, so the core closes
     _until_none_waits(service)
-    assert {*_made(service, "add_record")} == {"collection_shape"}
+    assert {*(_made(service, "add_record") - before)} == {"collection_shape"}
     _by_the_core(service, "add_record", lambda number: moor(f"green {number}"))
 
     kept, worker, began = _made(service), service.pid("worker"), time.monotonic()
@@ -1120,3 +1166,53 @@ def test_a_protected_original_is_not_its_writable_page(service: Service) -> None
     finally:
         rules.unlink()
         _switch(service, "on", "save_evidence")
+
+
+#: Two changes of each settings file, by the name that the service counts it under.
+SETTINGS = {
+    "involvement": ({"involvement": "light"}, {"involvement": "maximal"}),
+    "time_zone": ({"time_zone": "America/New_York"}, {"time_zone": "Europe/Tallinn"}),
+    "reporting_detail": tuple({"reporting_detail": value} for value in reporting_detail.CHOICES),
+    "permission": ({"link_suggestions": "off"}, {"link_suggestions": "advisory"}),
+    "notice": ({"notices": {"activation-naming": "quiet"}}, {"notices": {"activation-naming": "off"}}),
+}
+
+
+def test_the_settings_of_the_person_are_changed_by_the_core(service: Service) -> None:
+    """Catches a setting that the service never asks the core for, a file that is not the one of Python, and a reader that
+    goes on with the earlier value."""
+    _on_core(service, service.pages[0])
+
+    asked = itertools.count()
+
+    def call(**arguments: Any) -> dict[str, Any]:
+        # Without a key of its own, an equal call within some minutes is a retry and gets the first answer again.
+        key = f"invented-setting-{next(asked)}" if arguments else None
+        reply = service.mcp("memory_settings", arguments, service.owner, key=key)
+        assert "error" not in reply, (reply, service.tail())
+        return {setting["name"]: setting["value"] for setting in reply["settings"]}
+
+    def counts(metric: str, label: str) -> Counter[tuple[str, str]]:
+        return Counter({(said["operation"], said.get(label, "core")): entry["value"]
+                        for entry in service.get("/metrics.json").json()["counters"]
+                        if entry["name"] == metric and (said := entry["labels"])["command"] in save_settings.COMMANDS})
+
+    def shows(shown: dict[str, Any], change: dict[str, Any]) -> bool:
+        (name, given), = change.items()
+        return shown[name].items() >= given.items() if isinstance(given, dict) else shown[name] == given
+
+    assert not counts(save_route.SAVES_METRIC, "reason")  # the switch is off
+    _switch(service, "on", *save_settings.COMMANDS)
+    try:
+        for change in itertools.chain(*(changes * 3 for changes in SETTINGS.values())):
+            assert shows(call(change=change), change) and shows(call(), change), change
+        made, back = counts(save_route.SAVES_METRIC, "reason"), counts(save_route.READ_BACK_METRIC, "found")
+        # The first change of a file that is not there, and one that waits too long on a busy machine, are Python's.
+        assert {operation for (operation, by), count in made.items() if by == "core" and count} == {*SETTINGS}, (made, service.tail())
+        assert {found for _, found in back} == {save_settings.EQUAL}, back
+        assert sum(back.values()) == sum(count for (_, by), count in made.items() if by == "core") >= 15, made
+    finally:
+        _switch(service, "off", *save_settings.COMMANDS)
+    call(change={"involvement": "balanced"})
+    call(reset=["notices", "time_zone", "reporting_detail", "link_suggestions"])
+    assert counts(save_route.SAVES_METRIC, "reason") == made  # Python alone again

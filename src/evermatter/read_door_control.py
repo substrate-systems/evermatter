@@ -14,6 +14,8 @@ Only the worker writes the vault's state, so the door asks and tells over this s
 - **state.** What a recall reads of the worker's memory, sent before the door needs it (``read_door_state``). Only a door
   that answers recalls opens it. Each lease answer names the number that the door has to hold.
 - **marks.** For a shadowed read, the door asks what the worker's own read left to record (``read_door.marks_of``).
+- **coordinator.** A records read asks who owns the collection store. The worker holds the credential for that, so it asks
+  the lease coordinator at once and states the answer. Each thread of the door that asks opens one.
 
 One JSON object per line, but for the entries of a state message. The door names its release first, and the worker
 refuses another release's door.
@@ -29,7 +31,9 @@ import queue
 import socket
 import threading
 import time
+import urllib.error
 from collections.abc import Callable
+from email.message import Message
 from pathlib import Path
 from typing import Any
 
@@ -122,6 +126,9 @@ def _serve(sock: socket.socket, manager: Any, vault_root: Callable[[], Path]) ->
             elif hello.get("link") == "marks":
                 for line in lines:
                     _send(sock, {"marks": read_door.marks_of(json.loads(line)["copy"])})
+            elif hello.get("link") == "coordinator":
+                for _ in lines:
+                    _send(sock, _coordinator(manager))
             else:
                 for line in lines:
                     _record(vault_root(), json.loads(line))
@@ -129,6 +136,17 @@ def _serve(sock: socket.socket, manager: Any, vault_root: Callable[[], Path]) ->
             return  # the door ended; its lease ended with it
         except Exception:  # noqa: BLE001 - a door's link never takes the worker with it
             log.warning("the read door's link failed", exc_info=True)
+
+
+def _coordinator(manager: Any) -> dict[str, Any]:
+    """What the lease coordinator states of itself now, or the HTTP status with which it refused this worker."""
+    from .cli_ops import OpError
+
+    try:
+        return {"status": manager.client.stated()}
+    except OpError as error:
+        cause = error.__context__
+        return {"refused": cause.code if isinstance(cause, urllib.error.HTTPError) else None}
 
 
 def _count_half_recorded(vault_root: Callable[[], Path]) -> None:
@@ -193,7 +211,13 @@ def _serve_lease(sock: socket.socket, lines: Any, manager: Any, vault_root: Call
             _count_half_recorded(vault_root)
 
 
-def _record(root: Path, intent: dict[str, Any]) -> None:
+def record_cell_read(root: Path, intents: list[dict[str, Any]]) -> None:
+    """Keep the caller's identity and correlation in the worker after a cell read."""
+    for intent in intents:
+        _record(root, intent, in_worker=True)
+
+
+def _record(root: Path, intent: dict[str, Any], *, in_worker: bool = False) -> None:
     """Record one thing a door-served request left to record, through the function the worker's own read calls."""
     from . import (
         call_ledger,
@@ -211,9 +235,10 @@ def _record(root: Path, intent: dict[str, Any]) -> None:
 
     kind, client = intent.pop("kind", None), intent.pop("client", None)
     try:
-        # A door serves the owner only, so what it leaves to record is the owner's.
-        with (command_surface.mcp_request_correlation(intent.pop("request_id", None) or "unknown"),
-              principal.library_scope()):
+        # Only the separate door needs to restore the owner's context.
+        request_id = intent.pop("request_id", None) or "unknown"
+        with (contextlib.nullcontext() if in_worker else command_surface.mcp_request_correlation(request_id),
+              contextlib.nullcontext() if in_worker else principal.library_scope()):
             if kind == "query_log":
                 # A page read and a recall name their tool; a search is the other row that this log keeps.
                 tool = intent.pop("tool", None)
@@ -268,6 +293,8 @@ class Link:
         #: None once a question went unanswered.
         self._marks_lines: Any = self._marks_sock.makefile("rb")
         self._marks_lock = threading.Lock()
+        #: Each thread that asks for the coordinator's status has a link of its own, so that no read waits for another's.
+        self._asks = threading.local()
         self._queue: queue.Queue[bytes] = queue.Queue(QUEUE)
         self.lease: read_gate.Lease | None = None
         #: The number of the recall state that the worker named last, and when that is too old (``state``).
@@ -377,6 +404,37 @@ class Link:
                 self._marks_lines = None
                 self._marks_sock.close()
                 return None
+
+    def coordinator(self, seconds: float) -> dict[str, Any]:
+        """The lease coordinator's status, which the worker asks for with its credential now (``coordinator_status``)."""
+        end = time.monotonic() + seconds
+        for kept in (True, False):  # the worker may have closed a link that was idle, so a new one asks once more
+            sock = getattr(self._asks, "sock", None) if kept else None
+            if sock is None:
+                if kept:
+                    continue
+                sock = self._asks.sock = self._connect("coordinator")
+            try:
+                sock.settimeout(max(0.001, end - time.monotonic()))
+                _send(sock, {"ask": "status"})
+                with sock.makefile("rb", buffering=0) as lines:
+                    line = lines.readline()
+                if not line:
+                    raise ConnectionResetError("the worker closed the link")
+                answer = json.loads(line)
+            except (OSError, ValueError) as error:
+                # The answer to this question may still come, so the next one is asked over a new link.
+                self._asks.sock = None
+                sock.close()
+                if kept and isinstance(error, ConnectionError):
+                    continue
+                raise OSError("the worker did not state the coordinator's status") from error
+            if "status" in answer:
+                return answer["status"]
+            if answer["refused"] is None:
+                raise OSError("the lease coordinator did not answer the worker")
+            raise urllib.error.HTTPError("", answer["refused"], "the lease coordinator refused the worker", Message(), None)
+        raise OSError("the worker did not state the coordinator's status")
 
     def record(self, intents: list[dict[str, Any]]) -> None:
         """Queue what a served request left to record. Never waits: a full queue drops and counts."""

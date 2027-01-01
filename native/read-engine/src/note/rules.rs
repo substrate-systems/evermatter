@@ -64,6 +64,8 @@ pub struct Rules {
     /// no more than that two pages are related.
     pub untyped: Finding,
     pub generic: Finding,
+    /// The advice for a note that nothing connects, as the app that asks spells the call.
+    pub relate: String,
     /// What an answer says of the registry of the relations, whatever the page states.
     pub registry_findings: Vec<Finding>,
     /// The folder of the relation reviews, the one of the history entries, and the log.

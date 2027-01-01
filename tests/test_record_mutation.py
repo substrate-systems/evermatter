@@ -660,7 +660,8 @@ def test_append_preserves_committed_batch_publication_state(
     assert raised.value.committed is True
 
 
-def test_append_refuses_manual_equal_item_without_a_correlated_transition(tmp_path: Path) -> None:
+def test_an_append_of_a_manual_equal_item_replays_and_names_no_transition(tmp_path: Path) -> None:
+    """A person wrote the item, so the reply says that it is there and claims no save behind it."""
     from evermatter import records
 
     fixture = copy_vehicle_maintenance_fixture(tmp_path)
@@ -668,19 +669,20 @@ def test_append_refuses_manual_equal_item_without_a_correlated_transition(tmp_pa
     manifest = _manifest(tmp_path, fixture)
     parsed = record_formats.load_adapter(tmp_path, manifest).read()
     manual = parsed.records[0]
+    before = {path: path.read_bytes() for path in tmp_path.rglob("*.md")}
 
-    with pytest.raises(collections.CollectionError) as raised:
-        records.append_record(
-            tmp_path,
-            manifest.path,
-            item=manual.values,
-            item_key=manual.identity.key,
-            expected_container_hash=parsed.snapshot,
-            why="do not label a manual item as replayed",
-            body=manual.body,
-        )
+    replayed = records.append_record(
+        tmp_path,
+        manifest.path,
+        item=manual.values,
+        item_key=manual.identity.key,
+        expected_container_hash=parsed.snapshot,
+        why="send the manual item again",
+        body=manual.body,
+    )
 
-    assert raised.value.code == "RECORD_ID_CONFLICT"
+    assert replayed["outcome"] == "replayed" and replayed["audit_correlation"] is None
+    assert {path: path.read_bytes() for path in tmp_path.rglob("*.md")} == before
 
 
 def test_item_body_audit_shaped_prose_does_not_forge_an_audit_marker(tmp_path: Path) -> None:

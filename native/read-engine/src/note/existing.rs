@@ -145,6 +145,13 @@ pub fn dropped<'a>(
     Ok(dropped)
 }
 
+/// How many warnings stand at the top of an answer. One in a part of it does not count (`mutation_terminal`).
+fn counted(answer: &J) -> usize {
+    let J::Obj(fields) = answer else { return 0 };
+    let listed = fields.iter().find(|(name, _)| name == "warnings").map(|(_, listed)| listed);
+    listed.map_or(0, |listed| if let J::Arr(listed) = listed { listed.len() } else { 0 })
+}
+
 fn reading(store: &Connection, inputs: &Inputs, path: &str, text: String) -> Result<parse::Reading, Refusal> {
     let place = inputs.place(store, path)?;
     page::read_text(text, place, inputs)
@@ -318,7 +325,10 @@ impl Sides<'_> {
         let relating =
             if is_reviewed { relating(store, &held.path, &self.after.title, inputs)? } else { BTreeSet::new() };
         let stated = stated(store, (self.after, note), &relating, names, &mut others)?;
-        let edges = held.edges.iter().filter(|edge| is_reviewed || edge.source.0 == held.path);
+        let retired = edit.relations.iter().flat_map(|change| &change.change.retired);
+        let retired: HashSet<&str> = retired.map(|retired| retired.id.0.as_str()).collect();
+        let edges = held.edges.iter().filter(|edge| !retired.contains(edge.id.as_str()));
+        let edges = edges.filter(|edge| is_reviewed || edge.source.0 == held.path);
         let relations = Relations::of(edges.chain(gained), stated, note, &mut others)?;
         let (route, basis) = rules.routing.advice(store, self.after, units, inputs, rules)?;
 
@@ -357,7 +367,10 @@ impl Sides<'_> {
         // Python refuses a preview of another save.
         require(edit.review.is_none_or(|preview| preview.token == token), ArgsUnported)?;
         let named = |path: &str| PageRef::new(path).ok_or_else(|| back(PageUnported));
-        let entry = HistoryEntry::keep(
+        // A save of relations alone keeps the text, so there is no older version of it and no transition between two.
+        let is_kept = held.base.sha256 == self.after.source_hash;
+        require(!is_kept || edit.named.is_none() && edit.review.is_none(), PageUnported)?;
+        let entry = || HistoryEntry::keep(
             Change {
                 transition: HistoryId(id.clone()),
                 of: named(&held.path)?,
@@ -374,7 +387,8 @@ impl Sides<'_> {
                 release: given.release.clone(),
             },
             self.before.reading.stored.as_bytes(),
-        )?;
+        );
+        let entry = (!is_kept).then(entry).transpose()?;
         let title = inputs.layout.relative(held.path.strip_suffix(".md").unwrap_or(&held.path));
         let (operation, second, told) = edit.logged;
         let heading = format!("## [{second}] {operation} | {title}");
@@ -385,9 +399,11 @@ impl Sides<'_> {
             Archive::Token(token) | Archive::Untold(token) => token,
         };
         let rotated = rotate(store, inputs, &mut log, &rules.log, Some(archive))?;
-        let covers = log.iter().map(Write::page).chain([entry.page()]).cloned().collect();
-        let mut writes = Vec::new();
-        if let Some((reviews, standing)) = &reviewed {
+        let covers = log.iter().map(Write::page).chain(entry.as_ref().map(HistoryEntry::page)).cloned().collect();
+        let (mut writes, mut lifecycle) = (Vec::new(), None);
+        if let Some((_, standing)) = reviewed.as_ref().filter(|_| is_kept) {
+            require(!matches!(standing, Standing::Stated { .. }), PageUnported)?;
+        } else if let Some((reviews, standing)) = &reviewed {
             if let Standing::Stated { page, body } = standing {
                 writes.push(Write::State { page: page.clone(), base: None, body: body.clone() });
             }
@@ -396,18 +412,24 @@ impl Sides<'_> {
                 base: reviews.slot.clone(),
                 record: Prepared::new(transition.slot(note, &token, standing), covers),
             });
+            lifecycle = Some(if reviews.slot.is_none() { "new" } else { "replace_committed" });
         }
         writes.extend(log);
-        writes.push(Write::History(entry));
-        let kept_by = HistoryId(id.clone());
-        writes.push(Write::Replace { page: named(&held.path)?, base: held.base.clone(), body, kept_by });
+        let (page, base) = (named(&held.path)?, held.base.clone());
+        writes.extend(match entry {
+            None => vec![Write::Kept { page, base }],
+            Some(entry) => {
+                vec![Write::History(entry), Write::Replace { page, base, body, kept_by: HistoryId(id.clone()) }]
+            }
+        });
 
         let saved = terminal::Saved {
             operation: edit.operation,
             note: self.note,
             after: &self.after.source_hash,
             written: writes.iter().map(|write| write.page().as_str().to_owned()).collect(),
-            standing: reviewed.as_ref().map(|(reviews, standing)| (standing, reviews.slot.is_none())),
+            standing: reviewed.as_ref().map(|(_, standing)| standing),
+            lifecycle,
             relations: &relations,
             token: &token,
         };
@@ -419,7 +441,7 @@ impl Sides<'_> {
         }
         let answer = |route: &Route| -> Result<J, Refusal> {
             let leaf = leaf(saved.semantic(route)?, &warnings)?;
-            Ok(committed(given, ("path", J::str(&note.path)), warnings.len(), leaf, &[route.mark()]))
+            Ok(committed(given, ("path", J::str(&note.path)), counted(&leaf), leaf, &[route.mark()]))
         };
         let known = answer(&Route::Known(route.as_ref()))?;
         // The turn does not wait for a new comparison. It only looks whether the rows still stand.

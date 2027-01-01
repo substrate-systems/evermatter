@@ -223,6 +223,8 @@ uv run --extra embeddings python scripts/latency_curve.py --embeddings --rerank 
 
 ## Vector backend at scale (10k–50k notes, sqlite-vec vs in-memory scan)
 
+The sqlite-vec search and its binary quantization, with the `--vec-backend` option, have since been removed; vector search is the in-memory scan, and the rest of this section is history.
+
 The `add-sqlite-vec-backend` change moved the vector lane's default onto vec0
 virtual tables inside the embedding sidecar (`EVERMATTER_VEC_BACKEND=auto`), with the
 in-memory numpy scan as kill switch and fallback. That swap was gated on measured

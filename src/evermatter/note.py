@@ -340,6 +340,12 @@ def _plan_navigation(root: Path, entries: Sequence[_NavigationEntry]) -> _Naviga
     return _NavigationPlan(tuple(writes), tuple(warnings), log_plan.rotation_note)
 
 
+def relation_debt_advice() -> str:
+    """What an answer tells of a note that nothing connects, spelled for the surface that serves the call."""
+    return ("review relation debt with `"
+            + capabilities.active_call_text("connect_memory", {"operation": "suggest-relations"}) + "`")
+
+
 def _build_write_feedback(
     *,
     vault_root: Path,
@@ -438,9 +444,7 @@ def _build_write_feedback(
                 "compilation remains unassessed"
             )
     if relation_debt:
-        next_actions.append(
-            "review relation debt with `connect_memory(operation='suggest-relations')`"
-        )
+        next_actions.append(relation_debt_advice())
     if not next_actions:
         next_actions.append("no immediate structural follow-up")
 
@@ -558,10 +562,9 @@ def _legacy_note(
 
     # Apply the type's default status if the caller didn't specify one.
     type_definition = _definition_for_write(vault_root, note_type)
-    if type_definition.key != note_type.strip().casefold():
-        note_type = type_definition.key
-    if status is None:
-        status = type_definition.statuses[0]
+    note_type = type_definition.key
+    status = note_types.new_note_status(type_definition, status)
+    project, projects = _meant_projects(vault_root, project, projects)
 
     # Auto-register unknown project keys BEFORE validation. This is usually
     # driven through an LLM, so the writer shouldn't force a hand-edit of
@@ -590,12 +593,6 @@ def _legacy_note(
                     candidates,
                     category=project_category or "uncategorized",
                 )
-            except project_keys_module.ProjectKeyTypoError as e:
-                raise NoteError(
-                    code="PROJECT_KEY_TYPO",
-                    missing=["project" if e.key == project else "projects"],
-                    reason=str(e),
-                ) from e
             except ValueError as e:
                 raise NoteError("INVALID_NOTE", ["project"], str(e)) from e
         else:
@@ -615,14 +612,6 @@ def _legacy_note(
                             f"Auto-registered project key {cand!r} (folder: "
                             f"{new_folder!r}{cat_note})."
                         )
-                except project_keys_module.ProjectKeyTypoError as e:
-                    # Surface as a typed validation error — the agent's natural
-                    # recovery is to re-call with the suggested key.
-                    raise NoteError(
-                        code="PROJECT_KEY_TYPO",
-                        missing=["project" if cand == project else "projects"],
-                        reason=str(e),
-                    ) from e
                 except (
                     project_keys_module.UnreadableProjectKeysError,
                     project_keys_module.NoPlaceForProjectKeyError,
@@ -972,6 +961,17 @@ class _Err:
 
 _ISO_DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _BRIDGE_SCOPE_PATTERN = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
+
+
+def _meant_projects(
+    vault_root: Path, project: str | None, projects: list[str] | None
+) -> tuple[str | None, list[str] | None]:
+    """The project arguments of a note as `project_keys.meant_keys` reads them."""
+    if project:
+        (project,) = project_keys_module.meant_keys(vault_root, [project])
+    if projects:
+        projects = list(dict.fromkeys(project_keys_module.meant_keys(vault_root, projects)))
+    return project, projects
 
 
 def _definition_for_write(vault_root: Path, note_type: Any) -> note_types.NoteType:
@@ -2193,10 +2193,13 @@ def note(
         topics = list(_carried_topics)
     type_basis = note_types.Basis(root)
     type_definition = type_basis.resolve_input(note_type).require()
-    if type_definition is not None and type_definition.key != note_type.strip().casefold():
+    if type_definition is not None:
         note_type = type_definition.key
-    if status is None:
-        status = type_definition.statuses[0] if type_definition is not None else "active"
+    if type_definition is not None:
+        status = note_types.new_note_status(type_definition, status)
+    elif status is None:
+        status = "active"
+    project, projects = _meant_projects(root, project, projects)
 
     key_candidates = [value for value in ([project] + list(projects or [])) if value]
     token_value: semantic_writes.DraftToken | None = None
@@ -2248,12 +2251,6 @@ def note(
             category=project_category or "uncategorized",
             replay_introductions=replay,
         )
-    except project_keys_module.ProjectKeyTypoError as error:
-        raise NoteError(
-            "PROJECT_KEY_TYPO",
-            ["project" if error.key == project else "projects"],
-            str(error),
-        ) from error
     except ValueError as error:
         raise NoteError("INVALID_NOTE", ["project"], str(error)) from error
 

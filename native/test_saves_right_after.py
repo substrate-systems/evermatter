@@ -27,7 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "benchmarks"))
 
 from write_conformance import cli, served  # noqa: E402
 
-from evermatter import save_audit, save_route  # noqa: E402
+from evermatter import save_audit, save_route, save_state_accept  # noqa: E402
 
 pytestmark = [
     pytest.mark.timeout(1200),
@@ -45,6 +45,8 @@ CASES = {
     "edits of an observation": (
         "edit_note/edit_observation", "edit_note/edit_each_form", "edit_note/claim_by_claim",
         "edit_note/supersede_observation", "edit_note/supersede_what_a_line_says", "edit_note/supersede_by_name"),
+    "links of an observation": ("edit_note/link_claim", "edit_note/links_of_a_line", "edit_note/links_of_a_claim"),
+    "Entities and suggested relations": ("connect_memory/each_type", "connect_memory/related", "connect_memory/accepted"),
     "other saves": (
         "add_observation/plain", "add_observation/linked", "create_note/plain", "create_note/linked", "supersede_note/plain",
         "save_episode/new_and_revised", "add_record/plain", "edit_record/plain", "add_plan_item/plain", "edit_plan_item/plain"),
@@ -52,13 +54,16 @@ CASES = {
         "save_source/plain", "save_source_file/plain", "save_evidence/plain_text", "save_evidence_file/rows"),
     "files and packs": (
         "manage_memory_file/delete_plain", "manage_memory_file/move", "manage_memory_file/classify", "manage_packs/skill"),
+    "registries and bindings": ("schema_memory/forms", "schema_memory/binding"),
 }
 #: The arguments whose text a page gets, and those whose values a row gets.
 TEXTS, VALUES = ("text", "content", "new_text", "summary"), ("item", "changes", "fields")
 #: The argument of each operation of the write door that names what the save does: which page goes, comes back or gets a name,
-#: which class it gets, and what the pack holds.
+#: which class it gets, what the pack holds, and for a registry why it changed, which text its caller had read, and what is bound.
 NAMED = {"files.delete": "path", "files.recover": "trash_path", "files.move": "new_path", "files.classify": "sensitivity",
-         "pack.export": "selection"}
+         "pack.export": "selection", "connections.create_entity": "name", save_state_accept.OPERATION: "requested_relation",
+         "schema.save": "why", "schema.restore": "expected_hash", "schema.bind_project": "project",
+         "schema.unbind_project": "target"}
 
 
 def _accepted() -> set[tuple[str, str]]:
@@ -69,8 +74,14 @@ def _accepted() -> set[tuple[str, str]]:
 
 
 def _group(command: str, operation: str) -> str:
+    if command == "connect_memory":
+        return "Entities and suggested relations"
+    if operation in ("link_observation", "edit_observation links"):
+        return "links of an observation"
     if command in ("save_source", "save_evidence"):
         return "kept texts and files"
+    if command == "schema_memory":
+        return "registries and bindings"
     if operation in NAMED:
         return "files and packs"
     if command != "edit_note":

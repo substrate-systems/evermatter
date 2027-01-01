@@ -24,6 +24,7 @@ from test_vault_store_served import call, store_thread, stored, worker_writes  #
 
 from evermatter import (
     access,
+    capabilities,
     due_state,
     due_state_queue,
     held_fs,
@@ -176,6 +177,21 @@ def test_the_owner_turns_the_question_off(door):
          why=f"intentional: {WHY}")
 
     assert door.settled()["routing"]["is_quiet"] is True
+
+
+def test_the_advice_of_a_note_is_spelled_for_the_app_that_asks(door, monkeypatch):
+    """Catches a call in an answer that the asking app does not have, because another app asked before it: the registries
+    stand, so everything else of this part is kept from one save to the next."""
+    said = []
+    for shape in ("public", "grouped", "public"):
+        monkeypatch.setattr(capabilities, "current_tool_shape", lambda shape=shape: shape)
+        said.append({name: door.now()[name] for name in ("untyped", "generic", "relate")})
+    public, grouped, again = said
+
+    assert "`inspect_memory(operation='connections.suggest_relations')`" in public["relate"]
+    assert "`connect_memory(operation='suggest-relations')`" in grouped["relate"]
+    assert public["untyped"] != grouped["untyped"]
+    assert again == public
 
 
 def test_a_page_in_the_trash_is_a_file_that_an_editor_lists(door):
@@ -608,6 +624,30 @@ def test_a_remark_names_the_page_inputs_of_its_state(door, monkeypatch):
     assert project_keys.registry_relpath(door.root) in seen
     assert not {path for path in seen if not path.startswith(tuple(trail["read_from"]))
                 or path.startswith(tuple(trail["not_from"]))}, sorted(seen)
+
+
+def test_a_state_takes_the_census_of_the_watch_and_walks_only_without_one(door, monkeypatch):
+    """Catches a save that walks each folder of the vault once more for what its watch has just seen, and a state that keeps
+    the files of an earlier census."""
+    walks = []
+    census = semantic_contract._disk_page_census
+    monkeypatch.setattr(semantic_contract, "_disk_page_census", lambda root: walks.append(root) or census(root))
+
+    def stated(files: object = None) -> dict[str, Any]:
+        with request_scope(owner_principal(surface="mcp")), read.snapshot(door.root) as view:
+            return door.kept.at(view, save_route._PORTED["add_observation"], (), files)["inputs"]
+
+    seen = census(door.root)
+    stated(seen)  # a part that is read for the first time may walk
+    walks.clear()
+    stated(seen)
+    assert not walks
+    loose = door.root / "Beside the store.md"
+    loose.write_text("# An invented page beside the store\n", encoding="utf-8")
+    assert loose.name not in json.dumps(sorted(stated(seen)["loose_files"]))
+    assert loose.name in json.dumps(sorted(stated(census(door.root))["loose_files"]))
+    walks.clear()
+    assert loose.name in json.dumps(sorted(stated()["loose_files"])) and walks
 
 
 def test_a_remark_reads_no_index_page_after_another_save(door, monkeypatch):

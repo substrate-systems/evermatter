@@ -1,7 +1,7 @@
 """Text embedding vector sidecar store.
 
-This module owns the `.embeddings.sqlite` lifecycle: chunk vectors, matrix
-caching, and sqlite-vec fallback behavior. Model loading and encoding stay in
+This module owns the `.embeddings.sqlite` lifecycle: chunk vectors and matrix
+caching. Model loading and encoding stay in
 `embeddings.py`; this file is storage only.
 """
 
@@ -43,10 +43,8 @@ from . import (
     reserved_paths,
     semantic_index,
     sidecar_store,
-    vecstore,
 )
 from .cli_ops import OpError
-from .vector_index_common import vec_gate
 
 if TYPE_CHECKING:
     from .vault_store.read import SidecarCut
@@ -1345,17 +1343,13 @@ class EmbeddingIndex:
     invalidated by an in-band WRITE GENERATION (a `meta` row bumped inside every
     write's own transaction), NOT the sidecar mtime — see the generation-meta
     note above for why WAL-checkpoint timing makes mtime keying both spuriously
-    miss and go stale. When the vec0 backend is active (`vecstore`), `search()` is served by a
-    SQL-native KNN over shadow tables in the same sidecar instead, and this
-    matrix stays cold — `all_vectors()` remains for audit's all-pairs sweep
-    and the numpy fallback.
+    miss and go stale.
 
     numpy-lite (2026-07-04): the cache holds ONLY `(file_path, chunk_idx)`
     metadata + the float32 matrix — chunk TEXT is never resident. Text was
-    most of the numpy backend's memory bill at scale (~2GB of a ~3.5GB RSS at
+    most of the scan's memory bill at scale (~2GB of a ~3.5GB RSS at
     200k chunks); the top-k winners' texts are point-lookups on the
-    `(file_path, chunk_idx)` PRIMARY KEY at search time, exactly how the vec0
-    path already hydrates metadata by rowid.
+    `(file_path, chunk_idx)` PRIMARY KEY at search time.
     """
 
     DISK_BLOCK_ROWS = 2048
@@ -1421,12 +1415,6 @@ class EmbeddingIndex:
         self._terms_counts: passage_terms.Counts | None = None
         #: Matrix served or loaded: the use signal the idle reaper watches.
         self._hits = 0
-        # vec0 backend state (see vec_gate): sync memo + per-instance retirement.
-        # The vec0 column is declared at the sidecar's own width; see `_vec_prepare`.
-        self._vec = vecstore.SqliteVecStore("chunks", "vector", VECTOR_DIM, "vec_chunks")
-        self._vec_ready: bool | None = None
-        self._vec_quant_synced = False
-        self._vec_failed = False
 
     def _connect(self, path: Path | None = None) -> sqlite3.Connection:
         with reserved_paths._subsystem_authority_scope("embedding_index"):
@@ -1581,15 +1569,6 @@ class EmbeddingIndex:
             self._matrix_invalidation = object()
             with self._chunk_receipts_lock:
                 self._chunk_receipts.clear()
-        if identity is None:
-            return
-        if self._vec.dim != identity.dim:
-            self._vec = vecstore.SqliteVecStore("chunks", "vector", identity.dim, "vec_chunks")
-        if previous != identity:
-            # A new record re-runs the vec0 sync check, which redeclares a
-            # column of another width.
-            self._vec_ready = None
-            self._vec_quant_synced = False
 
     def _observe_identity(
         self,
@@ -1623,16 +1602,6 @@ class EmbeddingIndex:
         with self._lock:
             self._observe_identity(identity, token, same_instance=True)
             self._invalidate_before((self._identity_token or token)[:3])
-
-    def _vec_prepare(self, conn: sqlite3.Connection) -> bool:
-        """Whether vec0 may be synced now: only once the sidecar has a width.
-
-        A vec0 column is declared at a fixed width, so a sidecar holding no
-        vectors yet must not declare one; its first write records the width
-        and then syncs.
-        """
-        del conn
-        return self._identity is not None
 
     def _admit(self, conn: sqlite3.Connection, dim: int) -> None:
         """Record or check the vector space before rows of width `dim` are written."""
@@ -1707,11 +1676,7 @@ class EmbeddingIndex:
         try:
             if chunks:
                 self._admit(conn, np.asarray(vectors).shape[1])
-            vec_on = vec_gate(self, conn)
             with conn:
-                if vec_on:
-                    # BEFORE the blob delete — the subquery needs the old rowids.
-                    self._vec.dual_delete(conn, "file_path = ?", (rel_path,))
                 conn.execute("DELETE FROM chunks WHERE file_path = ?", (rel_path,))
                 if chunks:
                     rows = [
@@ -1724,8 +1689,6 @@ class EmbeddingIndex:
                         "VALUES (?, ?, ?, ?, ?)",
                         rows,
                     )
-                    if vec_on:
-                        self._vec.dual_insert(conn, "file_path = ?", (rel_path,))
                 # Bump the write generation INSIDE this txn — declaring the path
                 # it changed, so a reader one generation behind can catch up from
                 # the log instead of full-loading — then read back the FULL
@@ -1760,18 +1723,6 @@ class EmbeddingIndex:
             identity = producer
         recall_space.write_identity(conn, identity)
         return identity
-
-    def _publication_vec(
-        self, conn: sqlite3.Connection, identity: recall_space.SpaceIdentity | None
-    ) -> vecstore.SqliteVecStore | None:
-        """Prepare a local mirror without committing or publishing process state."""
-        if identity is None or self._vec_failed or vecstore.backend() == "numpy":
-            return None
-        mirror = vecstore.SqliteVecStore("chunks", "vector", identity.dim, "vec_chunks")
-        if not mirror.try_load(conn):
-            return None
-        mirror.ensure_synced_in_transaction(conn, quant=vecstore.quant_mode() == "binary")
-        return mirror
 
     def _invalidate_before(self, token: tuple[int, int, int]) -> None:
         """Retain compatible immutable rows for verified catch-up after publication."""
@@ -1847,10 +1798,7 @@ class EmbeddingIndex:
                     rows for _state, rows in unit_rows
                 ):
                     stored = self._admit_producer(conn, identity)
-                mirror = self._publication_vec(conn, stored)
                 for path, chunks, vectors, mtime in replacements:
-                    if mirror is not None:
-                        mirror.dual_delete(conn, "file_path = ?", (path,))
                     conn.execute("DELETE FROM chunks WHERE file_path = ?", (path,))
                     conn.executemany(
                         "INSERT INTO chunks VALUES (?, ?, ?, ?, ?)",
@@ -1865,8 +1813,6 @@ class EmbeddingIndex:
                             for i, chunk in enumerate(chunks)
                         ),
                     )
-                    if mirror is not None:
-                        mirror.dual_insert(conn, "file_path = ?", (path,))
                 for state, rows in unit_rows:
                     self._replace_occurrences(conn, state, rows)
                 if replacements:
@@ -2194,8 +2140,8 @@ class EmbeddingIndex:
 
         This intentionally never calls :meth:`_connect` for an absent sidecar:
         policy changes and disabled-model writes must be able to clean stale rows
-        without creating derived state.  The chunk and semantic-unit tables (and
-        vec0's chunk mirror) move together under one transaction. With
+        without creating derived state.  The chunk and semantic-unit tables
+        move together under one transaction. With
         ``unless_changed_from``, a path whose stored state no longer matches the
         token captured before the work that chose this purge is left untouched.
         """
@@ -2212,8 +2158,6 @@ class EmbeddingIndex:
         removed = 0
         purged_paths: list[str] = []
         try:
-            vec_on = vec_gate(self, conn)
-
             def purge_selected(selected: list[str]) -> tuple[int, list[str]]:
                 count = 0
                 removed_paths: list[str] = []
@@ -2230,8 +2174,6 @@ class EmbeddingIndex:
                     ).fetchone()
                     if not chunk_count and not unit_count and covered is None:
                         continue
-                    if vec_on and chunk_count:
-                        self._vec.dual_delete(conn, "file_path = ?", (rel_path,))
                     conn.execute("DELETE FROM chunks WHERE file_path = ?", (rel_path,))
                     conn.execute(
                         "DELETE FROM semantic_unit_vectors WHERE parent_path = ?",
@@ -3594,10 +3536,8 @@ class EmbeddingIndex:
     ) -> list[tuple[str, int, str | ChunkRef, float]]:
         """Top-k chunk hits: list of `(file_path, chunk_idx, chunk_text, score)`.
 
-        Backend ladder: vec0 KNN in the sidecar when available (full-precision by
-        default — exact, rank-identical to the scan below; binary+rescore when
-        `EVERMATTER_VEC_QUANT=binary`), otherwise the in-memory numpy scan. Every vec
-        failure mode falls through to the scan — search never breaks on vec0.
+        An exact scan of the in-memory matrix, or of the stored rows block by
+        block under `chunk_scoring_mode == "disk"`.
 
         Under an allowed-paths filter the scan SCORES FIRST AND MASKS SECOND:
         one BLAS pass over the whole cached matrix, then `-inf` onto the
@@ -3639,13 +3579,6 @@ class EmbeddingIndex:
                     hydrate=True,
                     defer_text=defer_text,
                 )[0]
-        if allowed_paths is None and not withheld and cut is None and population_out is None:
-            vec_hits = (
-                self._vec_search(query_vec, k, defer_text=True, encoded_for=encoded_for)
-                if defer_text else self._vec_search(query_vec, k)
-            )
-            if vec_hits is not None:
-                return vec_hits
         resident = self.require_resident_matrix() if defer_cold_load else None
         if defer_text:
             resident = resident if resident is not None else self._all_vector_snapshot()
@@ -3702,7 +3635,7 @@ class EmbeddingIndex:
             mask, k_ceiling = self._without_paths(metadata, mask, resident.stale_paths)
         if withheld:
             # A store-mode vault's store does not vouch for these pages' rows, so they score -inf
-            # exactly like the stale rows above (the vec0 scan cannot mask, so it was skipped).
+            # exactly like the stale rows above.
             mask, k_ceiling = self._without_paths(metadata, mask, withheld.paths)
         k_eff = min(k, k_ceiling)
         if k_eff <= 0:
@@ -4674,68 +4607,6 @@ class EmbeddingIndex:
         finally:
             conn.close()
 
-    def _vec_search(
-        self, query_vec: np.ndarray, k: int, *, defer_text: bool = False,
-        encoded_for: Any = _UNSPECIFIED_SPACE,
-    ) -> list[tuple[str, int, str | ChunkRef, float]] | None:
-        """vec0 KNN, or None when the backend can't serve (the scan takes over).
-
-        Never creates the sidecar file on a read path (a missing sidecar keeps the
-        historical `[]`-via-scan semantics), and never raises: a runtime vec
-        failure logs, retires vec for this instance, and returns None.
-        """
-        if self._vec_failed or vecstore.backend() == "numpy" or vecstore.load_failed():
-            return None
-        if not self.path.exists():
-            return None
-        try:
-            conn = self._connect()
-            try:
-                if not vec_gate(self, conn):
-                    return None
-                # The gate may commit while synchronizing the mirror. Score,
-                # rescore and map rowids only after it, in one read snapshot.
-                conn.execute("BEGIN")
-                proof = None
-                if defer_text:
-                    token = self._build_token(conn)
-                    identity = recall_space.read_identity(conn, tables=_VECTOR_TABLES)
-                    if encoded_for is not _UNSPECIFIED_SPACE:
-                        recall_space.require_same_space(SimpleNamespace(identity=identity), encoded_for, query_vec)
-                    if token[1] > 0:
-                        proof = ChunkProof(self, token[:3], identity)
-                quant = vecstore.quant_mode() == "binary"
-                pairs = self._vec.knn(conn, query_vec, k, quant=quant)
-                if not pairs:
-                    return []
-                ids = [rid for rid, _ in pairs]
-                placeholders = ",".join("?" * len(ids))
-                text_column = "NULL" if proof is not None else "chunk_text"
-                rows = conn.execute(
-                    f"SELECT rowid, file_path, chunk_idx, {text_column} FROM chunks "
-                    f"WHERE rowid IN ({placeholders})",
-                    ids,
-                ).fetchall()
-                by_id = {r[0]: r for r in rows}
-                return [
-                    (by_id[rid][1], by_id[rid][2],
-                     ChunkRef(proof, by_id[rid][1], by_id[rid][2]) if proof is not None else by_id[rid][3], score)
-                    for rid, score in pairs
-                    if rid in by_id
-                ]
-            finally:
-                conn.close()
-        except recall_space.VectorSpaceMismatch:
-            raise
-        except Exception as e:  # noqa: BLE001 — vec failure must never break search
-            log.warning(
-                "vec search failed for %s (%s); falling back to the in-memory scan",
-                self.path,
-                e,
-            )
-            self._vec_failed = True
-            return None
-
     def file_mtimes(self, paths: AbstractSet[str] | None = None) -> dict[str, float]:
         """Map each indexed `file_path` → its max stored `file_mtime` (one query).
 
@@ -5143,10 +5014,6 @@ class EmbeddingIndex:
                     conn, ((path, True) for path in picture_paths),
                     dict.fromkeys(picture_paths, picture_terms_module.PICTURE_TERMS_VERSION),
                 )
-                mirror = self._publication_vec(conn, producer)
-                if mirror is not None:
-                    mirror.wipe(conn)
-                    mirror.repopulate_all(conn)
                 sidecar_store.bump_generation_for_reset(conn, CHUNK_PATH_LOG)
                 sidecar_store.bump_meta(conn, "epoch")
                 sidecar_store.bump_generation_for_reset(conn, UNIT_PATH_LOG)

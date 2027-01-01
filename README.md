@@ -65,7 +65,7 @@ irm https://raw.githubusercontent.com/substrate-systems/evermatter/main/scripts/
 
 On Linux and Windows the line installs `uv`, installs Evermatter, and walks you through `evermatter setup`,
 which wires up **every agent client on the machine** — Claude Code and Codex both
-get the MCP server, all ten skills, and the capture/retrieve hooks.
+get the MCP server, all eleven skills, and the capture/retrieve hooks.
 
 Safe to run again later — it skips whatever's already done. If it can't prompt
 you interactively (e.g. run from another script), it prints the exact command to
@@ -699,7 +699,6 @@ substitute. What "absent" means, per tier:
 | --- | --- | --- |
 | Semantic search | `--extra embeddings` | Keyword/BM25 retrieval; every surface still answers. |
 | Media extraction | `--extra media` | Server-side OCR/ASR/PDF extraction is skipped; the model-driven upload `text` path still works. |
-| Vector KNN (`sqlite-vec`) | with `embeddings` | Exact in-memory scan over the same vectors; identical results, more work. |
 | Frozen stance verifier | `--extra nli` | Review-queue entries carry **no** model polarity label — never a differently-produced label under the verifier's name. Write responses, rankings, and every other surface are byte-identical to a build with no verifier tier at all; only `evermatter doctor` names the absence. The verifier runs only under an exact pinned revision and artifact-manifest digest, a versioned label map, and a green bounded multilingual fixture set, and it labels review-queue entries only. Hosted cells do not install or enable it. |
 
 Every setting takes the `EVERMATTER_` prefix. The earlier `EXOMEM_` and `KB_MCP_`

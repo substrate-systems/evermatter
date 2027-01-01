@@ -201,16 +201,39 @@ def test_registered_aliases_resolve_to_the_canonical_key(
     assert _frontmatter(vault, result.path)["source_type"] == "research-report"
 
 
-def test_a_near_miss_kind_is_refused_and_names_its_correction(
-    vault: Path, source_schema: schema_module.SourceSchema
+@pytest.mark.parametrize("kind", ["plan", "boat", "lab-article"])
+def test_a_new_kind_that_is_a_word_of_its_own_is_saved(
+    vault: Path, source_schema: schema_module.SourceSchema, kind: str
 ) -> None:
-    taxonomy = st.core_taxonomy()
-    with pytest.raises(st.TaxonomyTypoError) as exc:
-        taxonomy.resolve_kind("articl")
-    assert exc.value.close_match == "article"
-    assert "source-taxonomy.yaml" in str(exc.value)
-    with pytest.raises(add_module.AddError):
-        _capture(vault, source_schema, source_type="articl", title="Typo kind")
+    """Defect: any kind within two edits of a known one was refused, so the short word `plan` read as `law`."""
+    _capture(vault, source_schema, source_type="law", title="Tenancy act")
+
+    result = _capture(vault, source_schema, source_type=kind, title="Greenhouse layout")
+
+    assert _frontmatter(vault, result.path)["source_type"] == kind
+
+
+@pytest.mark.parametrize(("typed", "meant"), [
+    ("artcile", "article"), ("transcirpt", "session"), ("corresponndence", "correspondence"), ("corespondence", "correspondence"),
+])
+def test_what_can_only_be_a_slip_of_a_known_kind_is_that_kind(typed: str, meant: str) -> None:
+    read = st.core_taxonomy().resolve_kind(typed)
+
+    assert (read.key, read.slip_from) == (meant, typed)
+
+
+@pytest.mark.parametrize(("typed", "near"), [
+    ("bok", "book"), ("artcle", "article"), ("articlet", "article"), ("corespondance", "correspondence"),
+])
+def test_any_other_word_near_a_known_kind_is_a_new_kind_that_names_it(
+    vault: Path, source_schema: schema_module.SourceSchema, typed: str, near: str
+) -> None:
+    """Defect: the save was refused for the nearness alone, and the caller had to send the same material twice."""
+    assert st.core_taxonomy().resolve_kind(typed).close_match == near
+
+    result = _capture(vault, source_schema, source_type=typed, title="A small article")
+
+    assert _frontmatter(vault, result.path)["source_type"] == typed
 
 
 def test_a_near_miss_domain_warns_instead_of_refusing(
@@ -306,7 +329,7 @@ def test_a_confidently_supplied_unknown_kind_is_never_demoted(
         vault, source_schema, source_type="research-report", domain="travel",
         title="Autumn airfare investigation",
     )
-    assert _frontmatter(vault, result.path)["source_type"] not in st.UNCHOSEN_KINDS
+    assert _frontmatter(vault, result.path)["source_type"] not in st.unchosen_kinds()
     assert f"{KB}/Sources/Other" not in result.path
 
 
@@ -1079,7 +1102,7 @@ def test_bootstrap_teaches_the_open_vocabulary_contract(vault: Path) -> None:
         assert axis in block["contract"]
     assert "open" in block["contract"].lower()
     assert "fallback_rule" not in block
-    for unchosen in st.UNCHOSEN_KINDS:
+    for unchosen in st.unchosen_kinds():
         assert repr(unchosen) in block["kind_rule"]
 
 
@@ -1101,7 +1124,7 @@ def test_bootstrap_no_longer_publishes_the_fallback_as_the_capture_default(
     capture = payload["simple_actions"]["capture"]
     assert capture["route"]["tool"] == "capture_source"
     assert capture["route"]["args"] == {}
-    assert not any(kind in str(capture["route"]) for kind in st.UNCHOSEN_KINDS)
+    assert not any(kind in str(capture["route"]) for kind in st.unchosen_kinds())
     # The capture action names all three axes in the prose it already publishes
     # and points at the block carrying the openness rule, so the compact payload
     # never says it twice and never pays for a key of its own.
@@ -1220,7 +1243,7 @@ def test_the_capture_alias_never_supplies_the_fallback_on_the_callers_behalf() -
     low-confidence classification rather than an absent one.
     """
     argv = _capture_alias_argv(["Body text.", "--title", "Untyped capture"])
-    assert not st.UNCHOSEN_KINDS & set(argv)
+    assert not st.unchosen_kinds() & set(argv)
     assert "--source-type" not in argv
     assert "--source-kind" not in argv
 
@@ -1341,17 +1364,17 @@ def test_a_near_miss_domain_on_any_capture_tool_warns_naming_the_registered_key_
     # Failure caught: a one-letter slip in a domain either refused the capture or filed it under a
     # second key with no word that a registered key was one letter away.
     _capture(
-        vault, source_schema, source_type="article", domain="kilns", title="Kiln primer",
+        vault, source_schema, source_type="article", domain="metalwork", title="Metalwork primer",
         url="https://example.com/kiln",
     )
-    name, arguments = _domain_calls("kiln")[tool]
+    name, arguments = _domain_calls("metalwerk")[tool]
     before = set(vault.rglob("*.md"))
 
     result = _typed_call(vault, name, arguments, source_schema)
 
-    assert "kiln" in _page_added_by(vault, before)["topics"]
+    assert "metalwerk" in _page_added_by(vault, before)["topics"]
     assert any(
-        "DOMAIN_NEAR_MISS" in warning and "kilns" in warning for warning in result["warnings"]
+        "DOMAIN_NEAR_MISS" in warning and "metalwork" in warning for warning in result["warnings"]
     )
 
 

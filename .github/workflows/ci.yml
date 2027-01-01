@@ -1331,6 +1331,7 @@ jobs:
           door: native/test_review_state_generated.py native/test_review_state_writers.py native/test_review_state_races.py
           door: native/test_review_state_faults.py native/test_review_advisory_family.py native/test_review_due_entry.py
           door: native/test_review_lists_generated.py native/test_photo_saves.py
+          door: native/test_links_saved.py native/test_settings_writers.py
           PARTS
           test -s "$RUNNER_TEMP/lines"
           xargs .venv/bin/python -m pytest -q -p conftest -n 4 --dist worksteal --timeout=600 < "$RUNNER_TEMP/lines"

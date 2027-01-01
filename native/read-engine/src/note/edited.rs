@@ -239,6 +239,16 @@ fn keeps_blocks(above: &str, below: &str) -> bool {
     !joined.iter().any(goes_on) && read(&joined, first) == read(&parsed(below, true), 0)
 }
 
+/// Whether at most one section stands below this title, with the title alone on the line of its heading.
+pub fn is_one_at_most(body: &str, title: &str) -> bool {
+    let mut held = outline(body, true).into_iter().filter(|held| key(&held.title) == key(title));
+    let is_alone = |held: &Heading| {
+        let line = body.split('\n').nth(held.line).unwrap_or_default();
+        line.trim_start_matches('#').strip_prefix(' ') == Some(title)
+    };
+    held.next().is_none_or(|first| is_alone(&first)) && held.next().is_none()
+}
+
 /// `edit.apply_section_edit`: the body with `content` in the section below `heading`. A page without the section gets
 /// one when `is_made` holds. What Python refuses goes back to it: it names the headings that fit, or says that the new
 /// text would take in the text below it.

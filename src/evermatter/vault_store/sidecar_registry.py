@@ -31,8 +31,12 @@ def _excluded(reason: str, *tables: str) -> dict[str, Excluded]:
 
 
 def _vec0(table: str) -> tuple[str, ...]:
-    """A vec0 table of one vector column, with the storage tables that sqlite-vec keeps for it."""
-    # nosemgrep: ep-word-set -- sqlite-vec fixes these storage-table suffixes; a version that adds one fails the walk.
+    """A vec0 table of one vector column, with the storage tables that sqlite-vec kept for it.
+
+    No release writes these tables any more. A sidecar of an install that once had the sqlite-vec search on still
+    holds them, so the walk must go on passing over their names.
+    """
+    # nosemgrep: ep-word-set -- sqlite-vec fixed these storage-table suffixes, and nothing creates new ones.
     return (table, *(f"{table}_{suffix}" for suffix in ("rowids", "chunks", "info", "vector_chunks00")))
 
 
@@ -44,8 +48,8 @@ EMBEDDINGS: dict[str, Cut | Excluded] = {
            "the index's chunk readers (EmbeddingIndex._search, search_many, page_scorer) at released_pages; find's "
            "semantic ranking lane at named_pages (D8)", "chunks"),
     **_cut(_RELEASED, "search_semantic_units and the unit mask that it builds", "semantic_unit_vectors"),
-    **_excluded("the vec0 mirror of chunks: a caller with a page cut never takes the vec0 shortcut, and ranks the cut "
-                "chunk matrix instead", *_vec0("vec_chunks"), *_vec0("vec_chunks_bin")),
+    **_excluded("the vec0 mirror of chunks that an earlier release wrote: nothing reads or writes it",
+                *_vec0("vec_chunks"), *_vec0("vec_chunks_bin")),
     **_excluded("the vector stamps: a path, a hash and a revision and no text; every caller's withheld check reads them",
                 "store_page_vectors"),
     **_excluded("a build's staging rows, which no reader serves before the build publishes them as chunk and unit rows",

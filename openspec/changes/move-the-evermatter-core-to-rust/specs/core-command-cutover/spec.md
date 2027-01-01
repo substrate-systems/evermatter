@@ -235,13 +235,28 @@ The switch of a read SHALL belong to one service and rest on what that service c
 
 ### Requirement: A release ships a proven read on
 
-A release SHALL ship a read `off` until a service has served it with `on` for seven days, over one upgrade, with at least 1,000 comparisons and without a difference that forbids the switch. A later release SHALL ship it `on`, and SHALL keep the position that a service has set itself.
+A release SHALL ship a read `off` until a service has served it with `on` over one upgrade, no difference that forbids the switch is open, and every difference that was found is repaired and has a test. A release that ships a read `on` SHALL compare a sample of the replies that the door serves with Python's, SHALL withdraw the command after a wrong reply, and SHALL keep the position that a service has set itself.
 
 #### Scenario: A command is proven for everybody
 
-- **WHEN** a service has served a read for seven days, over one upgrade, with 1,000 comparisons, and no difference forbade the switch
+- **WHEN** a service has served a read over one upgrade, and each difference that was found is repaired and has a test
 - **THEN** the next release ships that read `on`, and its notes name the undo
 - **AND** a service that has set the switch to `off` keeps it `off`
+
+### Requirement: A read stays off where the engine has no place
+
+A read that a release ships `on` SHALL stay `off` by default on a computer without the memory for the engine, and in a cloud or hosted cell until that has a decision of its own.
+
+#### Scenario: A local service with no setting for the core
+
+- **WHEN** a managed service starts on a Linux computer with enough memory, and its owner has set nothing for the engine
+- **THEN** the engine answers page reads and records queries
+- **AND** every other command stays in Python
+
+#### Scenario: A cloud cell with no setting for the core
+
+- **WHEN** a cloud cell starts with nothing set for the engine
+- **THEN** Python answers every read
 
 ### Requirement: A release ships a save on only after a recorded decision
 
@@ -484,7 +499,7 @@ A command that went back to Python, by itself or by the owner, SHALL stay there 
 
 ### Requirement: The owner can withdraw a command, and the status names each withdrawn one
 
-The service's owner SHALL be able to give a command back to Python without a restart of the service, and SHALL be told when a restart of the core's door would undo that. The status SHALL name each command that went back, the release that gave it back and what still forbids it. When the door cannot read which commands these are, Python SHALL answer every command.
+Outside a Cloud cell, the service's owner SHALL be able to give a command back to Python without a restart of the service, and SHALL be told when a restart of the core's door would undo that. The status SHALL name each command that went back, the release that gave it back and what still forbids it. When the door cannot read which commands these are, Python SHALL answer every command.
 
 #### Scenario: The owner sees a wrong reply first
 
@@ -964,11 +979,11 @@ A release SHALL name each save command that a service can switch on. Every other
 
 ### Requirement: A command that is switched off costs nothing
 
-The switch of a command SHALL be `off` by default until the command is proven for everybody. While every switch is `off`, the service SHALL NOT start a process of the core, SHALL NOT copy a request, and SHALL NOT write a file that only the core or its shadow uses.
+The switch of a command SHALL be `off` by default until a release ships the command `on`. While every switch is `off`, the service SHALL NOT start a process of the core, SHALL NOT copy a request, and SHALL NOT write a file that only the core or its shadow uses.
 
-#### Scenario: A new release runs with the defaults
+#### Scenario: A service runs with the engine off
 
-- **WHEN** a release that ships every command `off` starts with no setting for the core
+- **WHEN** a service starts whose owner has switched the engine off
 - **THEN** the service runs the same processes and writes the same files as without the core
 
 ### Requirement: The core proves a row's history before it commits
@@ -1012,6 +1027,21 @@ The core SHALL refuse a save, with nothing written, in each state of the store w
 
 - **WHEN** a release adds a row to the store by which Python's writer refuses every save, and the core does not look for it
 - **THEN** the test of the two writers fails
+
+### Requirement: A Source that its owner removed does not come back through the core
+
+While the store names a Source that its owner removed for good, the core SHALL refuse every save that files a Source or an original, every operation on a file and every export of a pack, with nothing written and the reason `sources_removed`. Python SHALL make the save in the same call, because it alone knows which Source was removed. The core SHALL ask inside the committing transaction. Notes, observations, recaps, records and plan items SHALL go on through the core.
+
+#### Scenario: A Source is removed while another one is saved
+
+- **WHEN** an owner removes a Source for good between the core's plan for a new Source and its commit
+- **THEN** the core's save leaves nothing
+- **AND** Python makes the save in the same call, or refuses it for a reason of its own
+
+#### Scenario: The store has never removed a Source
+
+- **WHEN** the store has no table of removed Sources, or an empty one
+- **THEN** the core files the Source
 
 ### Requirement: The core hands back a collection with an option that it does not know
 
@@ -2056,6 +2086,162 @@ The core's program SHALL ship in a package of its own, at the version of the mai
 - **WHEN** the index holds a file of the package at the release's version, and it is not the GitHub release's copy
 - **THEN** the release run fails and names the file
 - **AND** the main package still goes out
+
+### Requirement: A Cloud cell can use the engine inside its serving container
+
+The Cloud image SHALL include the matching native binary and licence notices. A serving store cell with
+`EVERMATTER_CLOUD_READ_ENGINE=on` SHALL supervise the child offline, within the cell's resource and filesystem limits.
+The HTTP worker SHALL retain authentication, the writer lease, the terminal filter and the receipt.
+
+#### Scenario: A running child fails
+
+- **WHEN** the installed engine exits or stops answering
+- **THEN** the health-only port says that the engine is not attached and why, the worker restarts it and Python answers reads
+- **AND** a worker able to read and save stays ready during recovery
+- **AND** a normal stop ends both processes and drains saves within the pod's termination grace period
+
+#### Scenario: A setting has no effect
+
+- **WHEN** a setting names the engine or one of its commands, and the engine does not run
+- **THEN** the health-only port's reply names the reason and the mode that each command has
+- **AND** a read that the engine did not finish leaves its reason in the call ledger, without a word of the request
+
+#### Scenario: A cell returns to Python
+
+- **WHEN** a cell starts with the setting absent, off or unrecognised, or the image lacks the binary
+- **THEN** Python serves the same store without a child, a download or a readiness dependency on the engine
+- **AND** the cell setting alone has no effect outside Cloud
+
+#### Scenario: A person takes one command back
+
+- **WHEN** an operator sets one command of a cell to off and the cell restarts
+- **THEN** the old worker drains its saves, and the new one answers that command with Python
+- **AND** the other command follows its own setting
+
+### Requirement: The engine cannot take a Cloud cell down
+
+The worker SHALL give the engine a limit of memory that the kernel enforces, before the engine gets any work. It SHALL end an
+engine that it cannot limit. No fault of the optional engine or of its comparison SHALL stop the worker's start, and Python
+SHALL answer every read then.
+
+#### Scenario: The engine takes too much memory
+
+- **WHEN** the engine reaches its limit
+- **THEN** it ends alone, and the worker goes on with its saves and reads
+- **AND** the worker starts another engine, and the health-only port counts the restart and its reason
+
+#### Scenario: The engine cannot start
+
+- **WHEN** a step of the start of the engine or of the comparison fails
+- **THEN** the worker becomes ready and serves, and the health-only port says that the start failed
+- **AND** the log names the step and the kind of error, without a text of the error
+
+### Requirement: A Cloud cell offers the engine only an owner's reads
+
+The worker SHALL offer only unrestricted, gateway-proved owner page reads and record queries over MCP.
+Each command SHALL default to off and select shadow or on independently with its read door switch.
+Only on SHALL permit a native reply. The process switch alone SHALL leave all answers to Python.
+Search, recall, writes and unsupported requests SHALL stay in Python.
+
+#### Scenario: An assistant reads after a save
+
+- **WHEN** a signed request queries a collection with a pending write from that login
+- **THEN** the worker checks its own queue and releases no native reply missing the write
+- **AND** it rechecks the verified login, access and writer generation before committing a native read receipt
+
+#### Scenario: The cell refuses a login
+
+- **WHEN** the worker refuses the presented credentials
+- **THEN** the request reaches neither the engine nor a fallback command
+
+#### Scenario: A large vault has just started
+
+- **WHEN** the worker prepares a large vault after a start and an offered read arrives
+- **THEN** the preparation gives way to the read, as it does for a command that Python serves
+
+### Requirement: A Cloud cell compares both programs on the owner's own reads
+
+A cell SHALL compare the engine's reply with Python's on the owner's verified reads of a command in shadow, and on a sample
+of the replies that it serves natively. The rules of the personal service's door SHALL judge them. No caller SHALL wait for
+a comparison. No backup SHALL hold what the comparison keeps.
+
+#### Scenario: A command in the shadow
+
+- **WHEN** the owner reads a page and the command is in shadow
+- **THEN** the caller has Python's whole reply before the engine is asked, with the same login, for the same read
+- **AND** a request that arrives while one is compared is counted as not compared and is not queued
+- **AND** a read by anybody else leaves neither a row nor a count
+
+#### Scenario: A served reply is wrong
+
+- **WHEN** Python's answer shows that a sampled native reply was wrong, and a second read of both confirms it
+- **THEN** Python answers every read of that command for the rest of the release, also after a restart
+- **AND** the engine answers nobody while the worker cannot read which commands were given back
+- **AND** the next release compares the command in shadow before it serves it again
+
+#### Scenario: Something changes between the two reads
+
+- **WHEN** a save or a change of an access rule lies between the two reads of a pair
+- **THEN** both programs are asked once more before the difference counts
+- **AND** a page that only the shadowed engine named is no page too many once Python's next answer names it too, under the same rules of access
+- **AND** neither is asked once the login of that request has ended
+
+#### Scenario: What a comparison keeps
+
+- **WHEN** a pair is compared
+- **THEN** the store holds a digest of the request, and under no setting does the store or the log hold a word of the request or of a reply
+- **AND** a read that only the comparison asks for writes no receipt
+- **AND** a serving cell deletes a row after 14 days
+- **AND** once no command is compared any more the rows are deleted, and the counts and the withdrawn commands stay
+
+#### Scenario: The cell is busy, short of memory or about to stop
+
+- **WHEN** the worker serves other requests, is short of memory, loses the engine or stops
+- **THEN** it ends or leaves out the comparison, counts why, and serves every caller as it would without one
+
+### Requirement: A Cloud cell's own comparisons open each command
+
+A command of a cell whose setting is on SHALL run in shadow until the cell's own comparisons in the running release allow it. They
+allow it after at least 20 full comparisons, while no difference forbids a switch and no possible page too many is undecided.
+A warning that the evidence is small SHALL keep no command back.
+
+#### Scenario: A cell starts with a command on
+
+- **WHEN** a command is on and the cell has too few comparisons of it in the running release
+- **THEN** Python answers its callers, and the command is compared as in shadow
+- **AND** the engine answers them once the comparisons allow it, without a restart
+
+#### Scenario: A served reply differs and nothing confirms it
+
+- **WHEN** a sampled native reply differs in a way that forbids a switch, and the second read does not confirm it
+- **THEN** the command runs in shadow for the rest of the release
+
+#### Scenario: The comparisons cannot be read or are gone
+
+- **WHEN** the worker cannot read the cell's comparisons, or the cell was restored from a backup, which holds none
+- **THEN** Python answers every read until the cell has comparisons again that allow the command
+
+#### Scenario: The engine is late again and again
+
+- **WHEN** the engine was late for three replies of a command in a row
+- **THEN** Python answers the next callers at once, and the engine is tried again after a rest
+
+### Requirement: The health-only port says how the engine of a Cloud cell does
+
+The readiness reply of the health-only port SHALL give the engine's memory, limit and restarts by reason. For each command it
+SHALL give the mode, what keeps it from the callers, and apart from that the warnings. It SHALL give the pairs that were
+compared, equal, different and undecided, the waits with the command on, and since when and why it is withdrawn. The main port
+SHALL say none of this.
+
+#### Scenario: An operator decides about a command
+
+- **WHEN** an operator asks the health-only port of a cell that compares a command
+- **THEN** the reply holds all of these parts, and no word of a request or of a reply
+
+#### Scenario: Somebody asks the main port
+
+- **WHEN** a readiness request reaches the cell's main port
+- **THEN** the reply does not name the engine
 
 ### Requirement: A save opening records where both writers stand
 

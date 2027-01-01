@@ -407,9 +407,11 @@ def test_owner_off_during_a_save_and_restart_during_its_rebuild(tmp_path, built_
 
         lost = "The engine's answer dropped after it saved."
         (service.root / "fault").write_text("lost")
-        _observe(service, page, lost, key="lost-answer")
+        answer = _observe(service, page, lost, key="lost-answer")
         sent.append(("lost-answer", page, lost))
-        assert _times(service, page, lost) == 1
+        if answer.get("state") == "queued":  # a busy service said that it makes the save later
+            service.until(lambda: _times(service, page, lost) > 0, 45)
+        assert _times(service, page, lost) == 1, answer
         service.until(core_accepted, 120)
 
         held = service.root / "hold-repair"
@@ -433,8 +435,10 @@ def test_owner_off_during_a_save_and_restart_during_its_rebuild(tmp_path, built_
                     pass
         assert elapsed < 5, f"Python's next save took {elapsed:.3f}s from off"
         assert _made(service)["core"] == core_before_off
-        _observe(service, page, statement, key="withdrawn-save")
+        answer = _observe(service, page, statement, key="withdrawn-save")
         sent.extend((("withdrawn-save", page, statement), ("python-next", chart, next_text)))
+        if answer.get("state") == "queued":
+            service.until(lambda: _times(service, page, statement) > 0, 45)
         assert _times(service, page, statement) == 1
         assert _times(service, chart, next_text) == 1
         _until_store(service, "rebuilding", 30)
@@ -574,11 +578,13 @@ def _packed(service, name):
 
 def _command(kind):
     """The command that the owner switches for this kind of save: its own name, or the one of its operation."""
-    return save_route._OPERATIONS.get(kind, kind)
+    return {"link_observation": "edit_note", "decide_review_item": "connect_memory"}.get(kind) or save_route._OPERATIONS.get(kind, kind)
 
 
 def _spelled(kind, arguments):
     """The tool and the arguments by which a caller asks for this kind of save."""
+    if kind == "link_observation":
+        return "edit_note", {"action": kind, **arguments}
     return ("manage_memory", {"operation": kind, "arguments": arguments}) if "." in kind else (kind, arguments)
 
 
@@ -596,6 +602,20 @@ def _id_of(service, collection, title, query="query_records"):
     return next(row["id"] for row in rows if row["title"] == title)
 
 
+def _suggested(service, title):
+    """The id by which a caller accepts the relation that is suggested for the page with this title."""
+    found = []
+
+    def listed():
+        queue = service.mcp("list_review_items", {"queue": "relation_suggestions", "limit": 200}, service.owner)
+        found.extend(item["id"] for group in queue.get("groups", ()) for item in group["items"]
+                     if item["from"].removesuffix(".md").endswith(f"/{title}"))
+        return bool(found)
+
+    service.until(listed, 60)
+    return found[0]
+
+
 @pytest.mark.timeout(1200, method="signal")
 @pytest.mark.parametrize("moves", [False, True], ids=["all_but_the_move", "the_move_last"])
 def test_one_save_of_each_kind_is_rebuilt_as_python_writes_it(tmp_path, built_engine, moves):  # noqa: F811
@@ -610,7 +630,8 @@ def test_one_save_of_each_kind_is_rebuilt_as_python_writes_it(tmp_path, built_en
         service.start()
         service.owner, service.intake = service.token(), service.run(INTAKE)
         page = created(service, "Invented tide checks", "Keep a list of tide observations.")["path"]
-        created(service, "Invented tide chart", "A chart of high water.")
+        chart = created(service, "Invented tide chart", "A chart of high water.")["path"]
+        claims = created(service, "Invented tide claims", "Keep what the survey supposes.")["path"]
         plans = manifest_path("planning")
         for operation, path, text in (
                 ("plans.create", plans, dated_plan().replace("strategy: markdown-items", "strategy: sqlite")),
@@ -631,6 +652,11 @@ def test_one_save_of_each_kind_is_rebuilt_as_python_writes_it(tmp_path, built_en
             created(service, f"Early tide table {number}", f"Table {number} was read from the pier.")
             _save(service, "add_record", {"collection": SOUNDINGS, "why": "Record an invented sounding.", "item": {
                 "title": f"Kept sounding {number}", "begins": "2030-01-01", "chart": "[[Invented tide chart]]"}}, f"kept-{number}")
+            _save(service, COMMAND, {
+                "note": claims, "category": "finding", "kind": "hypothesis", "anchor": f"claim-{number}",
+                "text": f"Station {number} runs late.", "unlinked_reason": "An invented remark stands alone."}, f"claim-{number}")
+            saved(service, "create_note", {"title": f"Tide round {number}", "type": "insight", "content": (
+                f"Round {number} follows [[Invented tide chart]].\n\n## Observations\n- [finding] Round {number} is long.\n")})
         _save(service, "add_plan_item", {"collection": plans, "why": "Queue the invented outing.", "item": {
             "title": "Kept outing", "kind": "outcome", "status": "active", "commitment": "committed", "horizon": "week",
             "window_start": "2030-01-02", "window_end": "2030-01-03"}}, "kept-outing")
@@ -682,6 +708,15 @@ def test_one_save_of_each_kind_is_rebuilt_as_python_writes_it(tmp_path, built_en
                 "note": page, "action": "replace_text", "why": "An invented change.",
                 "old_text": f"Keep {number or 'a'} list of tide observations.", "new_text": f"Keep {number + 1} list of tide observations.",
                 "unlinked_reason": "An invented remark stands alone."}),
+            # The page of the claim keeps its text, so no entry of the audit names it.
+            ("link_observation", lambda number: {
+                "note": claims, "unit": f"claim-{number}", "kind": "hypothesis", "why": "An invented change.",
+                "links": [{"relation": "supports", "page": chart}]}),
+            ("connections.create_entity", lambda number: {
+                "entity_type": "concept", "name": f"Invented tide lamp {number}", "summary": f"Lamp {number} of the survey."}),
+            ("decide_review_item", lambda number: {
+                "review_item": _suggested(service, f"Tide round {number}"), "decision": "accept", "relation": "refines",
+                "why": "The text says so."}),
             ("supersede_note", lambda number: {
                 "note": f"Early tide table {number}", "title": f"Later tide table {number}", "why": "An invented change.",
                 "content": f"Table {number} was read from the quay.\n\n## Observations\n- [finding] Low water at {number}.\n",
@@ -739,9 +774,10 @@ def test_one_save_of_each_kind_is_rebuilt_as_python_writes_it(tmp_path, built_en
         last = {kind: number for _, kind, _, number in sent}
         made = [page_of(service, f"{title} {last[command]}")["path"]
                 for command, title in (("create_note", "Invented tide log"), ("supersede_note", "Later tide table"),
-                                       ("save_source", "Pier letter"), ("save_evidence", "Pier lamp hours"))]
+                                       ("save_source", "Pier letter"), ("save_evidence", "Pier lamp hours"),
+                                       ("connections.create_entity", "Invented tide lamp"), ("decide_review_item", "Tide round"))]
         classed, binned_title = f"{folder}/Named pier card {last['files.classify']}.md", f"Old pier list {last['files.delete']}"
-        spoiled_pages = (page, recap, *made, papers[last["files.recover"]], classed)
+        spoiled_pages = (page, recap, claims, *made, papers[last["files.recover"]], classed)
         left = (f"{folder}/{binned_title}.md", binned[last["files.recover"]])
         if moves:
             spoiled_pages += (f"{folder}/Moved pier card {last['files.move']}.md",)
@@ -752,7 +788,7 @@ def test_one_save_of_each_kind_is_rebuilt_as_python_writes_it(tmp_path, built_en
                         f"{plans}: Outing {last['add_plan_item']}"]
         service.stop()
         assert not _still_named(service, left)
-        service.environment |= {"SPOILED_PAGES": json.dumps(spoiled_pages), "SPOILED_LINKS": json.dumps((index, pier)),
+        service.environment |= {"SPOILED_PAGES": json.dumps(spoiled_pages), "SPOILED_LINKS": json.dumps((index, pier, claims)),
                                 "SPOILED_ROWS": json.dumps(spoiled_rows), "SPOILED_CLASSES": classed,
                                 "SPOILED_LEFT": json.dumps(dict.fromkeys(left, page)), "NAMED_BY_PATH": json.dumps(NAMED_BY_PATH)}
         assert service.run(PLANT_KIND_FAULTS)

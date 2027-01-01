@@ -53,6 +53,9 @@ COLUMNS = {
     (STORE, "store_audit"): ("seq", "path", "sha256", "revision", "from_path", "operation"),
     (STORE, "store_meta"): ("key", "value"),
     (STORE, "held_candidates"): ("held_id", "view_path"),
+    (STORE, "store_relationships"): ("id", "source_unit_id"),
+    (STORE, "store_relationship_history"): ("relationship_id", "revision", "action"),
+    (STORE, "store_unit_ids"): ("id", "parent_path"),
 }
 OLD, NEW = b"# Tide log\n- it was high\n", b"# Tide log\n- it was low\n"
 TOKEN = Address(STORE, "store_meta", ("revision_token",))
@@ -506,6 +509,21 @@ def test_a_repeat_is_proved_only_by_a_page_that_the_store_holds() -> None:
     assert "the reply says saved" in _judged({}, {"path": "Insights/Gone page.md", "idempotent": True})["unproved"]
 
 
+def test_a_link_that_leaves_the_page_alone_is_proved_by_the_page_that_has_it() -> None:
+    link = {Address(STORE, "store_relationships", ("a",)): ("a", "unit"),
+            Address(STORE, "store_unit_ids", ("unit",)): ("unit", PAGE),
+            Address(STORE, "store_relationship_history", ("a", 2, "add")): ("a", 2, "add")}
+    for reply, proved in (({"path": PAGE}, True), ({"path": "Insights/Other page.md"}, False)):
+        assert ("the reply says saved" not in _judged(link, reply).get("unproved", "")) is proved
+    unsaid = {address: row for address, row in link.items() if address.table != "store_relationship_history"}
+    assert "the reply says saved" in _judged(unsaid)["unproved"]
+
+
+def test_a_reply_that_names_its_page_by_the_title_is_proved_by_that_page_only() -> None:
+    for reply, proved in (({"title": "Tide log"}, True), ({"title": "Other page"}, False), ({"kind": "log"}, False)):
+        assert ("the reply says saved" not in _judged(SAVE, reply).get("unproved", "")) is proved
+
+
 def test_a_discarded_row_is_proved_only_by_the_refusal_that_is_gone() -> None:
     # The history says nothing of it, because it was never part of the collection.
     row, page = Address(STORE, "held_candidates", ("a",)), "Records/Tide log/Held/a.md"
@@ -516,6 +534,13 @@ def test_a_discarded_row_is_proved_only_by_the_refusal_that_is_gone() -> None:
 
 def test_a_changed_page_without_its_audit_row_is_unproved() -> None:
     assert "no store_audit row" in _judged(_without(_audit(PAGE, NEW, 2)[0]))["unproved"]
+
+
+def test_a_page_that_has_its_text_and_revision_still_needs_no_audit_row() -> None:
+    """The page that a link led to gets a new time when the link is withdrawn."""
+    for body, revision, proved in ((OLD, 1, True), (OLD, 2, False), (NEW, 1, False)):
+        found = _judged({**_without(PAGE_AT, _audit(PAGE, NEW, 2)[0]), **dict([_page(PAGE, body, revision)])})
+        assert ("no store_audit row" not in found.get("unproved", "")) is proved
 
 
 def test_a_page_that_is_gone_needs_an_audit_row_that_deletes_it() -> None:
@@ -709,6 +734,31 @@ def test_a_row_whose_owner_gets_another_name_is_read_though_nothing_touched_it(
         assert seen == whole.look()
         assert (seen[Address(STORE, "cells", ("c/k2", "f"))], seen[Address(STORE, "cells", ("c/k9", "f"))]) == (
             None, ("c/k9", "f", "two"))
+        assert (checked.add(seen, captured.before)[1], checked.end()) == ([], [])
+
+
+def test_a_text_that_stands_while_its_entry_changes_is_read_under_the_new_name(
+    copy: tuple[Path, Path, Path], tmp_path: Path,
+) -> None:
+    """A full-text row is named by all of its entry's columns where the entry has no key, and one of them is the page's hash.
+    A core that writes only what differs leaves the text alone, and the capture once kept it under the old name."""
+    vault, state, store = copy
+    with closing(sqlite3.connect(store)) as conn:
+        conn.executescript("""CREATE TABLE semantic_units(parent_path TEXT, hash TEXT);
+            CREATE VIRTUAL TABLE unit_fts USING fts5(stemmed);
+            INSERT INTO semantic_units VALUES ('a.md', 'one'), ('b.md', 'one');
+            INSERT INTO unit_fts(rowid, stemmed) VALUES (1, 'tide'), (2, 'pier');""")
+    keep, watch, places = tmp_path / "kept", Watch(), {"vault": vault, "state": state}
+    Undo([vault, state], store, keep)
+    with closing(_writer(store, watch)) as conn:
+        whole, checked = Whole(Camera(places, store)), Recorded(Camera(places, store))
+        captured = Captured(Camera(places, store), store, watch, kept_copy(keep, [vault, state]))
+        captured.ready()
+        conn.execute("UPDATE semantic_units SET hash = 'two' WHERE parent_path = 'a.md'")
+        seen = captured.look()
+        assert seen == whole.look()
+        texts = {address.key: row for address, row in seen.items() if address.table == "unit_fts"}
+        assert texts == {("a.md", "one"): None, ("a.md", "two"): ("tide",)}
         assert (checked.add(seen, captured.before)[1], checked.end()) == ([], [])
 
 

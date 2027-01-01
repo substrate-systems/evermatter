@@ -1,15 +1,11 @@
-"""An agent names what a source is; nothing new lands in a catch-all.
+"""A source is saved at the first call; a kind that nobody named stays open and visible.
 
-The defect this binds: a capture with no kind, or with `other`, landed in
-`Sources/Other`, and an agent refused for another reason (a video transcript
-with no URL) picked `other` to get past the refusal. Now:
+The defects this binds: a capture with no kind, or with `other`, landed unseen in
+`Sources/Other`; and a capture refused for its missing kind was sent twice or lost. Now:
 
-- an agent-facing capture with no kind, or with `other` or `unclassified`, is
-  refused before anything is written, and the refusal lists the vault's known
-  kinds with their use counts so the agent can choose;
-- a capture with no agent in the loop (the terminal UI, the hosted capture box,
-  an out-of-band upload, a legacy-vault import) is recorded as `unclassified`,
-  and every later capture reports the vault's unclassified sources as debt;
+- a capture with no kind, or with `other` or `unclassified`, is saved as `unclassified`,
+  and its reply asks for the kind with one call on the saved page;
+- every later capture reports the vault's unclassified sources as debt;
 - a legacy `Sources/Other` page stays readable, findable and filterable.
 
 Every fixture here is synthetic.
@@ -19,6 +15,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import re
 import shutil
 from pathlib import Path
 
@@ -28,9 +25,9 @@ from test_connector_boundary import configured_boundary as configured_boundary
 from test_connector_boundary import sources_inbox_writer as sources_inbox_writer
 
 from evermatter import adopt as adopt_module
-from evermatter import commands, mutation_terminal, product_invoke
+from evermatter import commands, mutation_terminal
 from evermatter import schema as schema_module
-from evermatter.cli_ops import OpError
+from evermatter import vault as vault_module
 from evermatter.governance.principal import library_scope
 from evermatter.tui.backend import EvermatterBackend
 
@@ -56,71 +53,50 @@ def _committed_envelope(leaf: object) -> dict:
     terminal = mutation_terminal.committed_terminal(
         leaf, request_id="r", receipt_id=None, idempotency_key=None
     )
-    return mutation_terminal.project_terminal(terminal, "compact")
+    return mutation_terminal.project_terminal(terminal, "compact", outcome_verb="saved")
 
 
 # ---------------------------------------------------------------------------
-# Agent-facing capture names a kind
+# A capture without a kind is saved, and its reply asks for the kind
 # ---------------------------------------------------------------------------
-def test_a_kindless_agent_capture_is_refused_with_the_known_kinds_and_writes_nothing(
-    vault: Path, source_schema: schema_module.SourceSchema
-) -> None:
-    before = _vault_files(vault)
-
-    with pytest.raises(OpError) as refused:
-        commands.op_capture_source(
-            vault, source_schema, content="Raw notes from a call.", title="Loose capture"
-        )
-
-    error = refused.value.as_public_dict()
-    assert error["code"] == "SOURCE_KIND_REQUIRED"
-    known = error["known_source_kinds"]
-    # The fixture vault files two Articles, one Book and one Session: the counts
-    # are read from the vault, most used first.
-    assert known[0] == {"kind": "article", "sources": 2}
-    assert {"kind": "book", "sources": 1} in known
-    assert {"kind": "session", "sources": 1} in known
-    counts = [entry["sources"] for entry in known]
-    assert counts == sorted(counts, reverse=True)
-    assert len(known) <= 30
-    # A kind no agent may choose is never offered.
-    assert not {"other", "unclassified", "episode"} & {entry["kind"] for entry in known}
-    # The refusal says what each count counts and where it came from.
-    assert "Sources/" in error["known_source_kinds_counted"]
-    assert error["remediation"]
-    assert _vault_files(vault) == before
-
-
-def test_a_restricted_caller_counts_only_the_sources_it_may_see(
-    vault: Path, source_schema: schema_module.SourceSchema
-) -> None:
-    """A count is an aggregate: a withheld source must not show up in it."""
-    from test_governance_egress import SCOPE_ID, _external, write_rule
-
-    from evermatter.governance import egress, membership, policy
-    from evermatter.governance.principal import request_scope
-
-    scope = vault / KB / "_Governance" / "scopes" / "withheld.yaml"
-    scope.parent.mkdir(parents=True, exist_ok=True)
-    scope.write_text(
-        f"governance_version: 1\nid: {SCOPE_ID}\nname: Withheld\n"
-        'paths: ["Sources/Articles/2026-05-04-best-egcg-supplements.md"]\n',
-        encoding="utf-8",
+def _settle(vault: Path, step: str, kind: str) -> dict:
+    """Send the one call that `step` names, with `kind` for the material."""
+    text = step[step.index("manage_memory_file("):]
+    path = re.search(r"path='([^']+)'", text).group(1)
+    assert "operation='reclassify'" in text and path in step
+    return commands.op_manage_memory_file(
+        vault, operation="reclassify", path=path, source_kind=kind, reason="read the content",
     )
-    write_rule(vault, ceiling=0)
-    policy._CACHE.clear()
-    membership.clear_memo()
-    egress.clear_decision_memo()
 
-    with request_scope(_external()), pytest.raises(OpError) as refused:
-        commands.op_capture_source(
-            vault, source_schema, content="Raw notes from a call.", title="Loose capture"
+
+@pytest.mark.parametrize("unchosen", [None, "other", "unclassified"])
+def test_a_capture_without_a_chosen_kind_is_saved_and_its_reply_asks_for_the_kind(
+    vault: Path, source_schema: schema_module.SourceSchema, unchosen: str | None
+) -> None:
+    with library_scope():
+        out = commands.op_capture_source(
+            vault, source_schema, content="Raw notes from a call.", title="Loose capture", source_kind=unchosen,
         )
+        reply = _committed_envelope(out)
 
-    assert {"kind": "article", "sources": 1} in refused.value.details["known_source_kinds"]
+    path = out["source"]["path"]
+    assert path.startswith(f"{KB}/Sources/Unclassified/")
+    assert _frontmatter(vault, path)["source_type"] == "unclassified"
+    assert "its kind is still open" in reply["user_summary"]
+    step = reply["next_action"]
+    assert path in step and "do not save again" in step
+    # The reply itself asks, so no count of other open sources rides beside it.
+    assert "structure_suggestion" not in reply
+
+    settled = _settle(vault, step, "field-notebook")
+    moved = settled["path"]
+    assert moved.startswith(f"{KB}/Sources/Field Notebook/")
+    assert _frontmatter(vault, moved)["source_type"] == "field-notebook"
+    assert "Raw notes from a call." in (vault / moved).read_text(encoding="utf-8")
+    assert not (vault / path).exists()
 
 
-def test_owner_connector_source_counts_and_capture_debt_ignore_hidden_sources(
+def test_owner_connector_capture_debt_ignores_hidden_sources_and_each_can_settle_its_own(
     sources_inbox_writer, vault: Path, tmp_path: Path,
 ) -> None:
     """A limited owner can capture publicly without learning another connector's source debt."""
@@ -142,19 +118,11 @@ def test_owner_connector_source_counts_and_capture_debt_ignore_hidden_sources(
             "title: Private source\n---\n\nPrivate source canary.\n",
         )
 
-    refusals = {name: [] for name in clients}
     advisories = {name: [] for name in clients}
     for root in (vault, hidden):
         authority = state_migration.assert_offline_migration_authority(source="isolated source-kind twin")
         state_migration.arm_connector_boundary_offline(root, authority=authority)
         source_schema = schema_module.load_source_schema(root)
-        before = _vault_files(root)
-        for name, who in clients.items():
-            with principal.request_scope(who), pytest.raises(OpError) as refused:
-                commands.op_capture_source(root, source_schema, title="Public session", content="Public meeting notes.")
-            refusals[name].append(refused.value.as_public_dict())
-        assert _vault_files(root) == before
-
         for name, who in clients.items():
             content = f"Public meeting notes captured by the {name} connector."
             with principal.request_scope(who):
@@ -170,11 +138,18 @@ def test_owner_connector_source_counts_and_capture_debt_ignore_hidden_sources(
             assert content in (root / path).read_text()
             advisories[name].append(terminal.get("structure_suggestion"))
 
-    assert refusals["limited"][0] == refusals["limited"][1]
-    assert refusals["limited"][0]["code"] == "SOURCE_KIND_REQUIRED"
-    assert {"kind": "article", "sources": 2} in refusals["limited"][0]["known_source_kinds"]
-    assert refusals["full"][0] == refusals["limited"][0]
-    assert {"kind": "article", "sources": 3} in refusals["full"][1]["known_source_kinds"]
+        # Each connector saves without a kind and can follow the step that its own reply names.
+        for name, who in clients.items():
+            with principal.request_scope(who):
+                loose = commands.op_capture_source(
+                    root, source_schema, title=f"Loose {name} notes", content=f"Loose notes of the {name} connector.",
+                )
+                assert _frontmatter(root, loose["source"]["path"])["source_type"] == "unclassified"
+                settled = _settle(root, loose["next_action"], "session")
+            assert _frontmatter(root, settled["path"])["source_type"] == "session"
+            # The limited connector's source stays in its inbox, where its capture went.
+            assert settled["path"].startswith(f"{KB}/Sources/{'Inbox/limited/' if name == 'limited' else ''}Sessions/")
+
     assert advisories["full"][0] is None
     assert advisories["full"][1]["kind"] == "source_classification_debt"
     assert advisories["full"][1]["unclassified_sources"] == 1
@@ -182,42 +157,83 @@ def test_owner_connector_source_counts_and_capture_debt_ignore_hidden_sources(
     assert advisories["limited"] == [None, None]
 
 
-@pytest.mark.parametrize("unchosen", ["other", "unclassified"])
-def test_an_agent_cannot_choose_a_kind_that_records_no_choice(
-    vault: Path, source_schema: schema_module.SourceSchema, unchosen: str
-) -> None:
-    before = _vault_files(vault)
-
-    with pytest.raises(OpError) as refused:
-        commands.op_capture_source(
-            vault, source_schema, content="Raw notes.", title="Catch-all capture",
-            source_kind=unchosen,
-        )
-
-    assert refused.value.code == "SOURCE_KIND_REQUIRED"
-    assert refused.value.details["known_source_kinds"]
-    assert _vault_files(vault) == before
-
-
-def test_a_kindless_file_capture_is_refused_before_any_byte_is_fetched(
-    vault: Path,
-    source_schema: schema_module.SourceSchema,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from evermatter import client_artifacts
-
-    fetched: list[object] = []
-    monkeypatch.setattr(
-        client_artifacts, "stage_artifact", lambda *args, **kwargs: fetched.append(args)
+def test_a_named_kind_adds_nothing_to_the_reply(vault: Path, source_schema) -> None:
+    out = commands.op_capture_source(
+        vault, source_schema, content="Raw notes.", title="Named capture", source_kind="article-notes",
     )
 
-    with pytest.raises(OpError, match="SOURCE_KIND_REQUIRED"):
-        commands.op_capture_source(
-            vault, source_schema, title="Attached manual",
-            files=[{"download_url": "https://files.example/1", "file_id": "f1"}],
-        )
+    assert "kind_open" not in out
+    assert "still open" not in _committed_envelope(out)["user_summary"]
 
-    assert fetched == []
+
+def test_an_add_without_a_kind_is_saved_with_the_same_statement(vault: Path, source_schema) -> None:
+    out = commands.op_add(vault, source_schema, content="The terms.", title="Pasted terms")
+
+    assert _frontmatter(vault, out["path"])["source_type"] == "unclassified"
+    assert "still open" in out["kind_open"] and out["path"] in out["next_action"]
+
+
+@pytest.mark.usefixtures("duplicate_index")
+def test_a_text_sent_again_with_its_kind_gets_the_call_that_sets_it(vault: Path, source_schema) -> None:
+    """The text is already there, so the second save changes nothing: the step carries the kind it named."""
+    call = {"content": "Raw notes from a call.", "title": "Loose capture"}
+    with library_scope():
+        first = commands.op_capture_source(vault, source_schema, **call)
+        again = commands.op_capture_source(vault, source_schema, **call, source_kind="session")
+        third = commands.op_capture_source(vault, source_schema, **call)
+
+    assert again["mutated"] is False
+    assert again["source"]["path"] == first["source"]["path"]
+    assert "source_kind='session'" in again["next_action"]
+    # Without a kind the second save differs from the first in nothing.
+    assert third["mutated"] is False and third["fields_not_applied"] == []
+    assert "source_kind='<what it is>'" in third["next_action"]
+
+
+def test_a_correction_keeps_an_open_kind_open_and_still_asks(vault: Path, source_schema) -> None:
+    first = commands.op_capture_source(vault, source_schema, content="Raw notes.", title="Loose capture")
+    fixed = commands.op_capture_source(
+        vault, source_schema, content="Raw notes, corrected.", title="Loose capture",
+        correction={
+            "supersedes": first["source"]["path"], "reason": "one line was cut off",
+            "expected_hash": vault_module.content_hash((vault / first["source"]["path"]).read_text(encoding="utf-8")),
+        },
+    )
+
+    assert "still open" in fixed["kind_open"]
+    assert fixed["source"]["path"] in fixed["next_action"]
+
+
+def test_a_source_that_gets_its_first_kind_takes_that_kinds_sensitivity(vault: Path, source_schema) -> None:
+    """A capture that names the kind is labelled at once; naming it afterwards must not leave the page open."""
+    registry = vault / KB / "_Schema" / "source-taxonomy.yaml"
+    front = yaml.safe_load(registry.read_text(encoding="utf-8")) if registry.exists() else {"version": 1}
+    front.setdefault("source_kinds", {})["lab-report"] = {
+        "description": "a laboratory result", "path_label": "Lab Reports", "sensitivity": ["health"],
+    }
+    registry.write_text(yaml.safe_dump(front), encoding="utf-8")
+    out = commands.op_capture_source(vault, source_schema, content="Ferritin 80.", title="Panel")
+
+    settled = _settle(vault, out["next_action"], "lab-report")
+
+    assert _frontmatter(vault, settled["path"])["sensitivity"] == ["health"]
+    assert any("health" in warning for warning in settled["warnings"])
+
+
+def test_a_file_without_a_kind_is_saved_and_its_reply_asks_for_the_kind(
+    vault: Path, source_schema, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    from test_write_intake import _fetch_figures
+
+    fetched = _fetch_figures(monkeypatch, tmp_path)
+    out = commands.op_capture_source(
+        vault, source_schema, title="Attached manual",
+        files=[{"download_url": "https://files.example/a", "file_id": "file-a"}],
+    )
+
+    assert fetched == ["file-a"]
+    assert "still open" in out["kind_open"], out
+    assert "Sources/Unclassified/" in out["next_action"]
 
 
 def test_a_new_slug_registers_and_lands_in_its_projected_folder(
@@ -257,7 +273,7 @@ def test_a_url_refusal_names_what_to_capture_instead(
 
 
 # ---------------------------------------------------------------------------
-# No agent in the loop: recorded as unclassified, reported as debt
+# Every way in: recorded as unclassified, reported as debt
 # ---------------------------------------------------------------------------
 def test_the_terminal_ui_records_a_kindless_thought_as_unclassified(vault: Path) -> None:
     backend = EvermatterBackend(str(vault))
@@ -417,19 +433,6 @@ def test_a_restricted_caller_gets_no_debt_count(
     assert "structure_suggestion" not in leaf["source"]
 
 
-def test_programmatic_capture_cannot_reuse_the_tui_exception(vault: Path) -> None:
-    EvermatterBackend(str(vault)).capture_thought("Fix the tap.", "Tap")
-    before = _vault_files(vault)
-
-    with pytest.raises(OpError, match="SOURCE_KIND_REQUIRED"):
-        product_invoke.invoke_product(
-            "capture_source", {"title": "Agent call", "content": "A programmatic capture."},
-            vault_root=vault,
-        )
-
-    assert _vault_files(vault) == before
-
-
 def test_hosted_nonowner_gets_no_debt_advisory(vault: Path, source_schema) -> None:
     from evermatter.governance.principal import request_scope, resolve_rest_principal
 
@@ -441,62 +444,6 @@ def test_hosted_nonowner_gets_no_debt_advisory(vault: Path, source_schema) -> No
         )
 
     assert "structure_suggestion" not in leaf["source"]
-
-
-@pytest.mark.parametrize("failure", ["folder", "root-list", "entry-stat"])
-def test_unreadable_kind_counts_are_unknown_without_blocking_a_corrected_capture(
-    vault: Path, source_schema, monkeypatch: pytest.MonkeyPatch, failure: str,
-) -> None:
-    import os
-
-    sources = vault / KB / "Sources"
-    before = _vault_files(vault)
-    scandir = os.scandir
-    iterdir = Path.iterdir
-    stat = Path.stat
-
-    def unreadable_scan(path):
-        if Path(path) == sources / "Articles":
-            raise PermissionError("synthetic unreadable folder")
-        return scandir(path)
-
-    def unreadable_list(path):
-        if path == sources:
-            raise PermissionError("synthetic unreadable root")
-        return iterdir(path)
-
-    def unreadable_stat(path, *args, **kwargs):
-        if path == sources / "Articles":
-            raise PermissionError("synthetic unreadable entry")
-        return stat(path, *args, **kwargs)
-
-    with monkeypatch.context() as patch:
-        if failure == "folder":
-            patch.setattr(os, "scandir", unreadable_scan)
-        elif failure == "root-list":
-            patch.setattr(Path, "iterdir", unreadable_list)
-        else:
-            patch.setattr(Path, "stat", unreadable_stat)
-        with pytest.raises(OpError) as refused:
-            commands.op_capture_source(
-                vault, source_schema, title="Field report", content="Three nests."
-            )
-
-    details = refused.value.details
-    rows = details["known_source_kinds"]
-    assert {"kind": "article", "sources": None} in rows
-    assert details["known_source_kinds_state"] == (
-        "failed" if failure == "root-list" else "incomplete"
-    )
-    assert rows == sorted(
-        rows, key=lambda row: (row["sources"] is None, -(row["sources"] or 0), row["kind"])
-    )
-    assert _vault_files(vault) == before
-    saved = commands.op_capture_source(
-        vault, source_schema, title="Field report", content="Three nests.",
-        source_kind="field-notebook",
-    )
-    assert saved["source"]["path"]
 
 
 def test_incomplete_debt_scan_does_not_change_a_committed_capture(

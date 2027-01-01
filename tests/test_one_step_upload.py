@@ -209,14 +209,12 @@ def test_an_invalid_document_form_is_refused_before_issuing_a_ticket(upload_env,
 
 
 @pytest.mark.parametrize("sent", [{"upload": {"path": "/data/recording.wav"}}, {"content": "The harbor light was out.\n"}])
-@pytest.mark.parametrize(("key", "says"), [
-    ("Harbor Light", "is not a valid slug .*Use 'harbor-light'"), ("project-alhpa", "a typo of existing key 'project-alpha'")])
 def test_a_project_key_that_no_save_takes_is_refused_by_name_before_any_ticket(  # noqa: F811
-    upload_env, source_schema, key, says, sent,  # noqa: F811
+    upload_env, source_schema, sent,  # noqa: F811
 ):
     """The file arrived first, and the save then failed without a word about the project."""
-    with pytest.raises(ValueError, match=f"INVALID_SOURCE: project key '{key}' .*{says}"):
-        _save_source(upload_env, source_schema, projects=[key], **sent)
+    with pytest.raises(ValueError, match="INVALID_SOURCE: project key 'Harbor&Light' is not a valid slug"):
+        _save_source(upload_env, source_schema, projects=["Harbor&Light"], **sent)
 
 
 def test_a_compound_source_with_an_import_id_gets_no_ticket(upload_env, source_schema, monkeypatch):  # noqa: F811
@@ -324,10 +322,13 @@ def test_an_upload_names_its_title_and_domain_so_the_arrival_titles_and_files_th
     assert "purchases" in page.split("---")[1]
 
 
-def test_an_upload_whose_domain_is_close_to_a_registered_one_says_so_in_the_call_s_reply(upload_env):  # noqa: F811
+def test_an_upload_whose_domain_is_close_to_a_registered_one_says_so_in_the_call_s_reply(
+    upload_env, monkeypatch, tmp_path,  # noqa: F811
+):
     # Failure caught: only the file's arrival named the registered key, in a reply that the agent does not see.
-    reply = _save_evidence(upload_env, upload={"path": "/data/receipt.png"}, domain="photograph")
-    assert any("photography" in warning for warning in reply["warnings"]), reply
+    reply = _over_mcp(upload_env, monkeypatch, tmp_path, "save_evidence", {
+        "scope": "Test", "category": "Audio", "upload": {"path": "/data/receipt.png"}, "domain": "photograph"})
+    assert "photography, read from 'photograph'" in json.dumps(reply), reply
 
 
 def test_an_upload_with_an_unusable_domain_is_refused_before_a_claim_is_issued(upload_env):  # noqa: F811

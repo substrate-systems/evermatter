@@ -1963,46 +1963,18 @@ def _read_target(vault_root: Path, path: str) -> tuple[str, str]:
     return read
 
 
-def _require_committable(
-    review: Mapping[str, Any], validation: Mapping[str, Any], *, relation_pending: bool
-) -> None:
-    """Refuse a create or supersede step the leaf would refuse at commit.
-
-    The review is held back from the leaf's validation, so the leaf cannot object
-    to it there. A review the page does not need is no refusal: the leaf drops it
-    at commit and says so in its warnings.
-    """
-    _refuse_blocked(
-        validation.get("contract_result"), relation_answered=bool(review) or relation_pending
-    )
-
-
-def _refuse_blocked(contract_result: Any, *, relation_answered: bool) -> None:
+def _checked_contract(contract_result: Any) -> dict[str, bool]:
     """Refuse at proposal a step whose leaf validation says its commit will block.
 
-    A relation-disposition finding is set aside when the step answers it with a
-    review the leaf could not see, and deferred to execution when the step links to
-    a page an earlier step creates, which the leaf can judge only once that page
-    exists. A truncated finding list cannot show that nothing else blocks.
+    For any other step, what the plan's preview says about the page: `not_linked_yet` when the step
+    leaves it without a link, which no step is refused for.
     """
-    from . import semantic_contract
-
     result = dict(contract_result or {})
     if not result.get("should_block"):
-        return
-    findings = list(result.get("blocking_findings") or [])
-    if relation_answered:
-        findings = [
-            finding
-            for finding in findings
-            if tuple(finding.get("resolved_rule") or ())
-            != semantic_contract.RELATION_DISPOSITION_RULE
-        ]
-        if not findings and not dict(result.get("omitted_counts") or {}).get("blocking_findings"):
-            return
+        return {"not_linked_yet": True} if result.get("not_linked_yet") is True else {}
     detail = "; ".join(
         f"{finding.get('code')} at {finding.get('path')}: {finding.get('detail')}"
-        for finding in findings
+        for finding in result.get("blocking_findings") or []
     )
     raise _error(
         "SEMANTIC_CONTRACT_BLOCKED",
@@ -2236,7 +2208,6 @@ def _prepare_step(
     step: Mapping[str, Any],
     ordinal: int,
     *,
-    relation_pending: bool = False,
     projection: Any = None,
     chain: _Chain | None = None,
 ) -> dict[str, Any]:
@@ -2301,7 +2272,7 @@ def _prepare_step(
                     canonical_json({"vocabulary_preparation": preflight.evidence}),
                 )
             validation = preflight.as_dict()
-            _require_committable(review, validation, relation_pending=relation_pending)
+            contract = _checked_contract(validation.get("contract_result"))
             path = normalize_target_path(validation["destination"], field="destination")
             if not _guarded_absent(vault_root, path):
                 raise _error("CURATION_BINDING_STALE", f"create destination {path!r} exists")
@@ -2311,6 +2282,7 @@ def _prepare_step(
                 "draft_hash": validation["draft_hash"],
                 "draft_token": validation["draft_token"],
                 "destination": validation["destination"],
+                **contract,
                 **review,
             }
             if review:
@@ -2374,8 +2346,8 @@ def _prepare_step(
                 vault_root, path=path, why=args["why"], operation=operation
             )
             semantic = dict(validation.get("semantic") or {})
-            _refuse_blocked(semantic.get("contract_result"), relation_answered=relation_pending)
             prepared = {
+                **_checked_contract(semantic.get("contract_result")),
                 "transition_token": semantic.get("transition_token"),
                 "relation_review_hash": semantic.get("relation_review_hash"),
             }
@@ -2430,12 +2402,13 @@ def _prepare_step(
                     "CURATION_VOCABULARY_PREPARATION_REQUIRED",
                     canonical_json({"vocabulary_preparation": preparation}),
                 )
-            _require_committable(review, validation, relation_pending=relation_pending)
+            contract = _checked_contract(validation.get("contract_result"))
             prepared = {
                 "draft_id": validation["draft_id"],
                 "draft_hash": validation["draft_hash"],
                 "draft_token": validation["draft_token"],
                 "destination": validation["destination"],
+                **contract,
                 **review,
             }
             if review:
@@ -2682,6 +2655,7 @@ def _prepare_step(
                     # The inverse move's bytes: the line delta back to the pre-step page.
                     "restore": duplicate_fold._delta(source, after_text),  # noqa: SLF001
                 }
+                disconnected = list(validation.disconnected)
             else:
                 current = chain.text(vault_root, path)
                 before_hash = text_content_hash(current)
@@ -2698,7 +2672,7 @@ def _prepare_step(
                 # this one names its old path again by then.
                 if chain.inverse_moves is None:
                     chain.inverse_moves = semantic_writes.ProjectedMoves(vault_root)
-                chain.inverse_moves.refuse_blocked(
+                judgements = chain.inverse_moves.refuse_blocked(
                     old_path=path,
                     new_path=destination,
                     source=current,
@@ -2706,6 +2680,11 @@ def _prepare_step(
                     projection=chain.projection(),
                 )
                 prepared = {"destination": destination}
+                disconnected = semantic_writes.disconnected_pages(
+                    judgements, move_module.mover_view(vault_root).visible
+                )
+            if disconnected:
+                prepared["disconnected"] = disconnected
             expected_absent = True
             after_hash = text_content_hash(after_text)
             exact[destination] = after_text
@@ -2921,7 +2900,7 @@ def _prepare_manifest(
     and a step that gives a relation disposition while it links to a page an
     earlier step creates (that link is its relation once the page exists). A
     step whose leaf validation already blocks is refused too
-    (`_refuse_blocked`). Relocation steps, which remove pages, are refused
+    (`_checked_contract`). Relocation steps, which remove pages, are refused
     before any step runs (`_require_plan_relocation_history`).
 
     A step of `_CHAINED_STEP_KINDS` may bind a page that an earlier step leaves at
@@ -3024,7 +3003,6 @@ def _prepare_manifest(
                     vault_root,
                     step,
                     ordinal,
-                    relation_pending=bool(related),
                     projection=projection,
                     chain=chain,
                 )
@@ -3258,17 +3236,25 @@ def seal_proposal(
 
     if "plan" in created and egress.caller_restricted(root):
         created = {**created, "plan": {**created["plan"], "binding_manifest": [
-            _without_neighbours(item) for item in created["plan"]["binding_manifest"]]}}
+            _without_neighbours(item, _caller_view(root)) for item in created["plan"]["binding_manifest"]]}}
     warnings = _plan_warnings(prepared.binding_manifest)
     return {**created, "warnings": warnings} if warnings else created
 
 
-def _without_neighbours(item: Mapping[str, Any]) -> Mapping[str, Any]:
+def _without_neighbours(item: Mapping[str, Any], keep: Callable[[str], bool] | None) -> Mapping[str, Any]:
     """A binding as a restricted caller reads it. Each sealed rename lists endings of the names of files beside it,
-    which nothing judged for that caller."""
-    if not isinstance(prepared := item.get("prepared"), Mapping) or "renames" not in prepared:
+    which nothing judged for that caller, and a sealed move names the pages it disconnects as its proposer saw them."""
+    return _named_pages_kept({
+        **item, "prepared": {key: value for key, value in prepared.items() if key != "renames"}
+    } if isinstance(prepared := item.get("prepared"), Mapping) else item, keep)
+
+
+def _named_pages_kept(item: Mapping[str, Any], keep: Callable[[str], bool] | None) -> Mapping[str, Any]:
+    """A binding that names, of the pages its move disconnects, those that `keep` admits."""
+    prepared = item.get("prepared")
+    if keep is None or not isinstance(prepared, Mapping) or "disconnected" not in prepared:
         return item
-    return {**item, "prepared": {key: value for key, value in prepared.items() if key != "renames"}}
+    return {**item, "prepared": {**prepared, "disconnected": list(filter(keep, prepared["disconnected"]))}}
 
 
 #: The arguments of a step that name pages as a link does, by path, title or reference. A facet is one when its
@@ -3475,9 +3461,10 @@ def _plan_warnings(binding_manifest: Iterable[Mapping[str, Any]]) -> list[str]:
 
     A repoint step whose catalogue lookup could not answer leaves prose mentions of the old
     paths unchecked (`repoint_links.prepare`). A create-entity step saves its entity without the
-    edges the relation barrier refuses (`link`).
+    edges the relation barrier refuses (`link`). A page without a link commits all the same, and so does a
+    move or its undo that leaves one without a connection.
     """
-    from . import path_mentions, relation_barrier
+    from . import path_mentions, relation_barrier, semantic_writes
 
     items = [item for item in binding_manifest if isinstance(item.get("prepared"), Mapping)]
     warnings = (
@@ -3489,6 +3476,12 @@ def _plan_warnings(binding_manifest: Iterable[Mapping[str, Any]]) -> list[str]:
         if left_out := item["prepared"].get("relations_left_out"):
             outcome = relation_barrier.left_out_outcome(left_out, preview=True)
             warnings.append(f"Step {item['step_id']}: {outcome}.")
+        if item["prepared"].get("not_linked_yet"):
+            page = item["effect_after"][0]["path"]
+            warnings.append(f"Step {item['step_id']}: the plan leaves {page} without a link to another page.")
+        warnings += semantic_writes.disconnected_warnings(
+            f"Step {item['step_id']}", item["prepared"].get("disconnected", ())
+        )
     return warnings
 
 
@@ -3788,11 +3781,12 @@ def _shown_steps(
     for index, item in enumerate(bindings):
         if readable is None:
             if all(map(opened, _bound_pages(item))):
+                bindings[index] = _named_pages_kept(item, opened)
                 continue
         elif item["step_id"] not in committed and _reads_binding(root, item, readable):
             place = kinds[item["step_id"]]
             steps[place], bindings[index] = _links_by_view(
-                root, plan, steps[place], _without_neighbours(item))
+                root, plan, steps[place], _without_neighbours(item, readable))
             continue
         named = {"step_id": item["step_id"], "kind": item["kind"]}
         steps[kinds[item["step_id"]]] = {**named, "args": marker}
@@ -7910,11 +7904,13 @@ def _propose_compensation(root: Path, *, run_id: str) -> dict[str, Any]:
             raise _error(blockers[0]["code"], blockers[0]["reason"])
         store._create_plan_at(store.plan_path(run_id), sealed)
         run = _sealed_run(store, run_id, projection)
+    # An undo puts back the text that the steps which ran took out, so its own steps count as steps that ran.
+    steps, bindings = _shown_steps(root, sealed, lambda: {step["step_id"] for step in sealed["steps"]})
+    if warnings := _plan_warnings(bindings):
+        run = {**run, "warnings": warnings}
     if derived_by is not None:
         # The undo of a derived run is as large as the run: the person approves its summary.
         return {**run, "summary": derived_summary(sealed)}
-    # An undo puts back the text that the steps which ran took out, so its own steps count as steps that ran.
-    steps, bindings = _shown_steps(root, sealed, lambda: {step["step_id"] for step in sealed["steps"]})
     return {**run, "plan": {**sealed, "steps": steps, "binding_manifest": bindings}}
 
 

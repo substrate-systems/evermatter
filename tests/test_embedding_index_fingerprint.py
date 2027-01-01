@@ -62,19 +62,11 @@ def vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     find_module.clear_cache()
 
 
-@pytest.fixture(params=["numpy", "sqlite-vec"])
-def backend(request, monkeypatch: pytest.MonkeyPatch) -> str:
-    if request.param == "sqlite-vec":
-        pytest.importorskip("sqlite_vec")
-    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", request.param)
-    return request.param
-
-
 # --------------------------------------------------------------- the sidecar
 
 
 def test_a_1024_dim_sidecar_round_trips_with_its_width_read_from_the_sidecar(
-    vault: Path, backend: str, monkeypatch: pytest.MonkeyPatch
+    vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(embeddings, "MODEL_NAME", M3)
     first = _unit_rows(1, 2, 1024)
@@ -88,8 +80,6 @@ def test_a_1024_dim_sidecar_round_trips_with_its_width_read_from_the_sidecar(
     assert reader.dim == 1024
     hits = reader.search(first[1], k=2)
     assert (hits[0][0], hits[0][1], hits[0][2]) == ("Knowledge Base/a.md", 1, "beta")
-    if backend == "sqlite-vec":
-        assert reader._vec.dim == 1024 and reader._vec_ready
     metadata, matrix = reader.all_vectors()
     assert matrix.shape == (3, 1024) and len(metadata) == 3
     [[best, *_rest]] = reader.search_many(second, k=1, admits=lambda _path: True)

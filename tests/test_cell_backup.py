@@ -6,7 +6,7 @@ import signal
 import subprocess
 import sys
 import time
-from contextlib import suppress
+from contextlib import closing, suppress
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import get_args
@@ -14,7 +14,7 @@ from uuid import UUID
 
 import pytest
 
-from evermatter import cell_backup
+from evermatter import cell_backup, read_door_shadow, reserved_paths
 from evermatter.__main__ import main
 
 CELL = "abcdefghijklmnop"
@@ -111,6 +111,22 @@ def test_backup_covers_the_paths_and_excludes_the_restore_drill_reads(job, monke
     assert sorted(excludes) == sorted(STATE_BACKUP_EXCLUDES)
     # Without a media edge, the backed-up paths end the command.
     assert [arg.replace(data, "/data", 1) for arg in backup[-len(BACKUP_PATHS):]] == list(BACKUP_PATHS)
+
+
+def test_no_backup_holds_the_comparison_of_the_two_read_programs(job, repository, vault):
+    """Catches the digests of a person's requests in a backup, where no deletion and no age limit reaches them."""
+    for home in ("evermatter", "exomem"):
+        state = job / "data/host/.local/state" / home / "state/vault-key"
+        state.mkdir(parents=True)
+        for name in reserved_paths.READ_COMPARISON_NAMES:
+            (state / name).write_bytes(b"digest")
+        (state / "kept").write_bytes(b"other state")
+    with closing(read_door_shadow.Shadow(vault)) as shadow:
+        assert {file.name for file in shadow.path.parent.glob(f"{shadow.path.name}*")} <= set(reserved_paths.READ_COMPARISON_NAMES)
+    snapshot = backed_up(job, "none")
+    held = subprocess.run(["restic", "ls", snapshot], capture_output=True, check=True, text=True).stdout.splitlines()
+    assert sum(line.endswith("/state/vault-key/kept") for line in held) == 2, "control"
+    assert not [line for line in held if "read-door-shadow" in line]
 
 
 def test_cellctl_renders_only_the_retentions_and_restore_point_tag_this_job_accepts(monkeypatch):
@@ -382,7 +398,6 @@ def test_bad_vault_is_different_from_a_vault_check_that_could_not_run(job, monke
 
 def store_volume(job, monkeypatch):
     import sqlite3
-    from contextlib import closing
 
     from evermatter import cell_lease, state_migration, state_paths
     from evermatter.collection_store import connection, derived_rows, schema

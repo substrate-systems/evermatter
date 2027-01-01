@@ -173,7 +173,6 @@ def test_a_lagging_matrix_never_serves_rows_or_text_of_a_path_changed_since_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     idx = _warm_index(tmp_path)
-    idx._vec_failed = True  # an unfiltered search scans the matrix, not the vec0 mirror
     monkeypatch.setattr(idx, "start_corpus_matrix_load", lambda: None)  # hold the lag for the whole test
     _lag_behind_another_writer(idx, "a.md", "new a", [0, 1])
     query = _pad([1, 0])

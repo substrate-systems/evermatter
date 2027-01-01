@@ -42,12 +42,12 @@ PARTS = {
         "review_B1", "review_R1", "review_R2", "review_R3",
     )),
     "doors": ("loadfile", (
-        "read_door_faults", "read_door_recall", "read_door_search", "read_door_service", "read_engine",
+        "cell_read_engine", "read_door_faults", "read_door_recall", "read_door_search", "read_door_service", "read_engine",
         "read_engine_store_swap", "recheck_H1", "review_H1", "damaged_stores", "save_protocol",
     )),
 }
-#: `test_recall_day_time.py` measures time on an idle computer, and no workflow runs it.
-IN_NO_PART = ("recall_day_time",)
+#: These two measure time, so only `latency-measurements.yml` runs them, each night.
+IN_NO_PART = ("recall_day_time", "read_times")
 
 #: These modules have their own fixtures and run without those of the service tests.
 ALONE = ("native/test_read_engine.py", "native/test_save_protocol.py")

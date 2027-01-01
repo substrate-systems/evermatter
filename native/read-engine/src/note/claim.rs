@@ -87,6 +87,8 @@ pub struct Claim {
     pub(super) asked: Asked,
     /// Whether the call says which tags the claim has.
     has_tags: bool,
+    /// Whether the call says which relations a changed claim has. Those that it does not name then go.
+    pub has_links: bool,
     /// The kind that the call gives. A line has none.
     kind: Option<Option<String>>,
     /// The verdict and the days that the call gives. An empty one takes the claim's own away.
@@ -100,7 +102,8 @@ pub struct Claim {
 impl Claim {
     /// A call that names a claim and says nothing new of it.
     pub fn plain(act: Act, asked: Asked, why: String) -> Claim {
-        Claim { act, asked, has_tags: false, kind: None, verdict: None, check_by: None, as_of: None, why }
+        let (has_tags, has_links) = (false, false);
+        Claim { act, asked, has_tags, has_links, kind: None, verdict: None, check_by: None, as_of: None, why }
     }
 }
 
@@ -112,6 +115,17 @@ pub(super) enum Asked {
     Read(String),
     /// By words of its line.
     Words(String),
+}
+
+/// Where a changed claim stands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// Its page says it already, and keeps every byte.
+    Same,
+    /// In its own place, under a heading this deep.
+    Own(usize),
+    /// Where a new one of its kind goes, once Python took it out.
+    New,
 }
 
 /// The older claim.
@@ -129,11 +143,10 @@ pub fn read(act: Act, args: &Value, inputs: &Inputs, rules: &Rules) -> Result<(C
     let is_assessed = act == Act::Assess;
     let has_rows = wire.verdict.is_some() || wire.check_by.is_some();
     let has_words = wire.category.is_some() || wire.tags.is_some() || wire.context.is_some() || wire.as_of.is_some();
-    // Python gives a changed claim these relations instead of the ones that it has, or beside them.
     let has_links = wire.links.is_some();
     let is_taken = match act {
         Act::Supersede => !has_rows,
-        Act::Update => wire.check_by.is_none() && !has_links,
+        Act::Update => wire.check_by.is_none(),
         Act::Assess => has_rows && !has_words && !has_links,
     };
     require(is_taken, ArgsUnported)?;
@@ -181,7 +194,7 @@ pub fn read(act: Act, args: &Value, inputs: &Inputs, rules: &Rules) -> Result<(C
     };
     let verdict = wire.verdict.map(|verdict| args::verdict(Some(verdict), inputs)).transpose()?;
     let (kind, check_by) = (named.then_some(kind), day(wire.check_by)?);
-    Ok((call, Claim { act, asked, has_tags, kind, verdict, check_by, as_of, why: wire.why }))
+    Ok((call, Claim { act, asked, has_tags, has_links, kind, verdict, check_by, as_of, why: wire.why }))
 }
 
 impl Claim {
@@ -233,9 +246,8 @@ impl Claim {
 }
 
 impl Old<'_> {
-    /// Gives the changed claim what it has and the caller leaves out, and says how deep its heading stands where it
-    /// keeps its place. None for one that Python takes out and puts where a new one of its kind goes. Its tags and
-    /// its context stay only where the text and the kind do.
+    /// Gives the changed claim what it has and the caller leaves out, and says where it stands then. Its tags and its
+    /// context stay only where the text and the kind do.
     pub fn complete_words(
         &self,
         claim: &Claim,
@@ -243,7 +255,7 @@ impl Old<'_> {
         body: &str,
         inputs: &Inputs,
         rules: &Rules,
-    ) -> Result<Option<usize>, Refusal> {
+    ) -> Result<Place, Refusal> {
         let (old, new) = (self.unit, &mut call.observation);
         require(old.relations.is_empty(), PageUnported)?;
         let mut was = self.said();
@@ -283,8 +295,11 @@ impl Old<'_> {
                 new.context = new.context.take().or_else(|| was.context.clone());
             }
         }
-        // Python leaves the page alone when the claim stays the same.
-        require(*new != was, ArgsUnported)?;
+        if *new == was {
+            // Python leaves the page alone then, and only the relations of the claim can change.
+            require(claim.has_links && old.anchor.is_some(), ArgsUnported)?;
+            return Ok(Place::Same);
+        }
         if new.kind.is_none() {
             // A line holds no rows. The registry says which kind holds a day when the caller names none.
             require(new.verdict.is_none() && new.check_by.is_none(), ArgsUnported)?;
@@ -292,41 +307,45 @@ impl Old<'_> {
             if call.dates > 0 {
                 require(claim.kind.is_none(), ArgsUnported)?;
                 new.kind = Some(rules.dated_kind.clone().ok_or_else(|| back(ArgsUnported))?);
-                return Ok(None);
+                return Ok(Place::New);
             }
             require(lines(&new.content).len() == 1, ArgsUnported)?;
         }
         let (is_line, level) = (new.kind.is_none(), old.level.unwrap_or(LEVEL));
         if old.form == Form::Compact {
             // The lines below it would fall into a unit with a heading.
-            return Ok(is_line.then_some(LEVEL));
+            return Ok(if is_line { Place::Own(LEVEL) } else { Place::New });
         }
         let place = [old.span.start, old.span.end].map(|at| byte(body, at));
         let is_whole = level == LEVEL || level > LEVEL && observation::is_whole(body, place, level);
         // Python lifts a deeper unit outside the section of the observations when its words change.
         let is_held = level == LEVEL || claim.act == Act::Assess || observation::is_held(body, place[0]);
         require(is_whole && is_held, PageUnported)?;
-        Ok((level == LEVEL || !is_line).then_some(level))
+        Ok(if level == LEVEL || !is_line { Place::Own(level) } else { Place::New })
     }
 
-    /// The body of the page with `claim` in the place of the old one (`_replace_unit`), its heading `level` deep, or
-    /// without the old one and with `claim` where a new one goes.
+    /// The body of the page with `claim` in the place of the old one (`_replace_unit`), or without the old one and with
+    /// `claim` where a new one goes.
     pub fn replaced(
         &self,
         body: &str,
         claim: &Observation,
         name: &str,
-        (level, is_dated): (Option<usize>, bool),
+        (place, is_dated): (Place, bool),
     ) -> Option<String> {
         let (start, end) = (byte(body, self.unit.span.start), byte(body, self.unit.span.end));
         let (before, after) = (&body[..start], &body[end..]);
-        let Some(level) = level else {
-            let content = match &claim.kind {
-                None => claim.content.clone(),
-                Some(_) => self.with_block_names(body, &claim.content)?,
-            };
-            let body = format!("{before}{}", after.strip_prefix('\n').unwrap_or(after));
-            return observation::placed(&body, &Observation { content, ..claim.clone() }, is_dated, name);
+        let level = match place {
+            Place::Same => return Some(body.to_owned()),
+            Place::Own(level) => level,
+            Place::New => {
+                let content = match &claim.kind {
+                    None => claim.content.clone(),
+                    Some(_) => self.with_block_names(body, &claim.content)?,
+                };
+                let body = format!("{before}{}", after.strip_prefix('\n').unwrap_or(after));
+                return observation::placed(&body, &Observation { content, ..claim.clone() }, is_dated, name);
+            }
         };
         let text = match &claim.kind {
             None => observation::line(claim, name),

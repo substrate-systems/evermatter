@@ -38,8 +38,8 @@
 # photography, media, food, research, and business. Neither list is the
 # permitted set — they are defaults.
 #
-# There is no catch-all kind. `unclassified` marks a capture made with no agent
-# to classify it, and `other` is the retired catch-all on legacy pages; no new
+# There is no catch-all kind. `unclassified` marks a capture whose kind nobody
+# has named yet, and `other` is the retired catch-all on legacy pages; no new
 # capture chooses either.
 schema_version: 1
 source_kinds: {}

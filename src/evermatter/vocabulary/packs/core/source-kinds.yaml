@@ -3,10 +3,12 @@
 # `_Schema/source-taxonomy.yaml` and new keys auto-register on first use.
 #
 # `path_label` is the kind's directory under `Sources/`; `requires_url` marks a kind whose capture
-# names where it came from. Two attributes are pack-only: `reserved_path` marks a kind that only the
+# names where it came from. Three attributes are pack-only: `reserved_path` marks a kind that only the
 # server files, so its `path_label` folder belongs to it alone and nothing is moved or reclassified
 # into or out of it; `working_context` marks a kind whose pages are the agent's own working record
-# rather than captured material, which the write-burst count of working-set heat skips.
+# rather than captured material, which the write-burst count of working-set heat skips; `unchosen`
+# marks a kind that says that nobody has named one yet. A capture that names no kind is filed under
+# the active `unchosen` kind, and its reply asks for the kind.
 schema_version: 1
 registry: source-kinds
 entries:
@@ -91,10 +93,10 @@ entries:
     attributes: {path_label: Audio}
   unclassified:
     label: Unclassified
-    description: captured with no agent to classify it; needs a kind
-    attributes: {path_label: Unclassified}
+    description: saved before anyone named what it is; needs a kind
+    attributes: {path_label: Unclassified, unchosen: true}
   other:
     label: Other
     description: the retired catch-all; needs a kind
     status: deprecated
-    attributes: {path_label: Other}
+    attributes: {path_label: Other, unchosen: true}

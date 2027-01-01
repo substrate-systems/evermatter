@@ -95,7 +95,7 @@ def _carrier_review_action(root: Path, kb_present: bool) -> dict | None:
         return None
     from . import context_catalogue
 
-    route = 'review_memory(mode="vocabulary")'
+    route = capabilities.active_call_text("review_memory", {"mode": "vocabulary"})
     unknown = {
         "action": "review-topic-carriers",
         "status": "unknown",
@@ -468,7 +468,7 @@ def _provenance_lines(
 def _kind_lines(planned: Mapping[str, Any]) -> tuple[str, list[str]]:
     """``(source_type, domain lines)`` from the item's classification."""
     classification = planned.get("classification") or {}
-    kind = classification.get("source_kind") or source_taxonomy.UNCLASSIFIED_KIND
+    kind = classification.get("source_kind") or source_taxonomy.open_kind()
     domain = classification.get("domain")
     return kind, [f"domain: {domain}"] if domain else []
 

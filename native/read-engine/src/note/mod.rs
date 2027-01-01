@@ -4,6 +4,7 @@
 //! work out exactly gives the call back before anything is written, and so does every call that a rule of the vault
 //! refuses: Python words that refusal.
 
+mod accepted;
 mod append;
 pub mod args;
 mod claim;
@@ -49,10 +50,10 @@ use std::sync::Arc;
 use rusqlite::{params, Connection, OptionalExtension};
 
 use self::args::Observation;
-use self::claim::Act;
+use self::claim::{Act, Place};
 use self::existing::{Archive, Edit, Held, Sides};
 use self::page::{stored, Side};
-use self::relations::{Link, Others};
+use self::relations::{Earlier, Link, Others};
 use self::rules::Rules;
 use crate::derive::inputs::Inputs;
 use crate::derive::interpret::recognised;
@@ -61,7 +62,7 @@ use crate::derive::parse::Reading;
 use crate::derive::pyjson::{dumps, UNICODE_COMPACT};
 use crate::derive::temporal::DateTime;
 use crate::derive::units::{is_anchor, Form, Unit};
-use crate::edge::text::observation;
+use crate::edge::text::{observation, Body};
 use crate::json::J;
 use crate::moves;
 use crate::protocol::Reason::{self, ArgsUnported, Governance, NameUnresolved, PageUnported, VaultLayout};
@@ -76,8 +77,8 @@ const COMMAND: &str = "observe_memory";
 /// each one, so that an answer without it cannot pass for one that had nothing to say.
 ///
 /// The names are the answer's fields, and a structure question's kind. Python's other steps have nothing to say here:
-/// a promotion is for a relation that the text of an Entity's page gains, and that call goes back to Python. A new
-/// file name follows a new title (`plan` keeps the title).
+/// a promotion is for a relation to another Entity that the text of an Entity's page gains, and that call goes back to
+/// Python (`stated::gained`). A new file name follows a new title (`plan` keeps the title).
 const ADVICE_SKIPPED: [&str; 6] = [
     "ownership",           // the pages that were asked are in a file beside the store
     "note_cohesion",       // so are the decisions on this question
@@ -205,8 +206,11 @@ pub(crate) fn check_frame(request: &Request) -> Result<(), crate::save::wire::Ba
     }
 }
 
-/// The one operation of the public command that saves a page. Every other one goes back.
+/// The two operations of the public command that save a page. Every other one goes back.
 pub fn connect_memory(request: &Request, store: &Connection) -> Result<Decision, Refusal> {
+    if accepted::is_asked(&request.args) {
+        return Ok(Decision::Commit(Box::new(accepted::plan(request, store)?)));
+    }
     hub::decide(request, store)
 }
 
@@ -257,8 +261,8 @@ fn observed(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     });
     let mut links = links.collect::<Result<Vec<_>, Refusal>>()?;
     // This engine does not write the sources of a line into the header of its page.
-    let is_line = claim.is_none() && call.observation.kind.is_none();
-    require(!is_line || !relations::are_citations(&links, inputs, rules), ArgsUnported)?;
+    let are_citations = relations::are_citations(&links, inputs, rules);
+    require(claim.is_some() || call.observation.kind.is_some() || !are_citations, ArgsUnported)?;
     let mut linked = links::written(&call.observation.content, names.names(), &inputs.layout, &rules.editor)?;
     require(args::is_plain(&linked.text, rules), ArgsUnported)?;
     call.observation.content = std::mem::take(&mut linked.text);
@@ -277,7 +281,8 @@ fn observed(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     let (mut stored, mut unnamed) = (Cow::from(&held.text.stored), None);
     let (anchor, text) = match &old {
         Some((claim, old)) if claim.act != Act::Supersede => {
-            let level = old.complete_words(claim, &mut call, &held.text.body, inputs, rules)?;
+            let place = old.complete_words(claim, &mut call, &held.text.body, inputs, rules)?;
+            require(call.observation.kind.is_some() || !are_citations, ArgsUnported)?;
             let name = match &old.unit.anchor {
                 Some(anchor) => anchor.clone(),
                 None => {
@@ -290,8 +295,12 @@ fn observed(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
             };
             require(!is_reserved(store, &side, &name)?, PageUnported)?;
             known.retain(|unit| !std::ptr::eq(*unit, old.unit));
-            let body = old.replaced(&held.text.body, &call.observation, &name, (level, call.dates > 0));
-            (name, body.and_then(|body| observation::rebuilt(&stored, &body, &given.day)))
+            if place == Place::Same {
+                (name, Some(Body::kept(stored.as_ref())))
+            } else {
+                let body = old.replaced(&held.text.body, &call.observation, &name, (place, call.dates > 0));
+                (name, body.and_then(|body| observation::rebuilt(&stored, &body, &given.day)))
+            }
         }
         _ => {
             if let Some((_, old)) = &old {
@@ -331,13 +340,19 @@ fn observed(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     let mut ids = given.ids();
     let mut others = Others::new(store, inputs, rules);
     let note = Side::of(&after, rules)?;
-    let relations = match links.as_slice() {
-        [] => None,
-        links => {
-            let told = (given.audience.as_str(), claim.as_ref().map(|claim| claim.why.as_str()));
-            Some(relations::added(store, &note, &anchor, links, &mut others, &mut ids, told)?)
-        }
+    // An edit that names the relations of a claim names all of them, also none.
+    let names_all = claim.as_ref().is_some_and(|claim| claim.act == Act::Update && claim.has_links);
+    let relations = if names_all || !links.is_empty() {
+        let earlier = if names_all { Earlier::Go } else { Earlier::Never };
+        let told = (given.audience.as_str(), claim.as_ref().map(|claim| claim.why.as_str()));
+        relations::changed(store, &note, (&anchor, earlier), &links, &mut others, &mut ids, told)?
+    } else {
+        None
     };
+    // Python saves nothing for a call that changes neither the page nor a relation.
+    let is_moved = |change: &relations::Added| !change.change.added.is_empty() || !change.change.retired.is_empty();
+    require(before.source_hash != after.source_hash || relations.as_ref().is_some_and(is_moved), ArgsUnported)?;
+    linked.warnings.extend(relations.iter().flat_map(|change| change.kept.iter().cloned()));
     let reason = review::kept(call.reason.as_deref(), &after, rules, &mut linked.warnings)?;
     let step = claim.as_ref().map_or("add", |claim| claim.act.step());
     let note = terminal::Note { rules, inputs, side: &note, units: &units };

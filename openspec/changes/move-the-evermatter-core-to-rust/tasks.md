@@ -62,7 +62,7 @@ Each task closes when its piece's own change archives. That change holds the pie
 - [x] 3.3 Compare live reads in shadow, and count what blocks the switch.
   - Proof: `tests/test_read_door_shadow.py`, and in `native/test_read_door_service.py` an engine that is wrong on purpose and one that is out of time.
 - [x] 3.4 Cost nothing while the switches are off.
-  - Proof: `test_with_the_defaults_a_service_runs_and_writes_nothing_for_a_door` in `native/test_read_door_service.py` finds each process and each file in a service with a shadow, and none of them with the defaults.
+  - Proof: `test_a_service_runs_and_writes_nothing_for_a_door_that_is_off_and_reads_with_one_by_default` in `native/test_read_door_service.py` finds each process and each file in a service with a shadow, and none of them with the engine off.
 - [ ] 3.5 Read the counts of the shadow for page reads and records queries in the release that will serve: every difference, and the reasons for replies without a full comparison. Then switch the two on.
 - [ ] 3.6 On the first day after each switch, read the samples, the share of each form that the engine handed back, and each `worker_busy` read.
 - [x] 3.7 Before the first switch: compare a sample of the replies that the door has served with the worker's, and count them as the shadow does, so that every later release is judged live too.
@@ -75,12 +75,14 @@ Each task closes when its piece's own change archives. That change holds the pie
   - Proof: `tests/test_read_door_on.py` offers a read as the launcher of 0.259.0 does, and withdraws and clears a command. `tests/test_read_door_end.py` has a door that keeps no samples. `tests/test_unattended_install.py` refreshes a launcher that lacks the read door.
 - [x] 3.15 Take a withdrawal over to the next release: the command runs in the shadow there, although its switch says on, until `blocks_a_switch` of that release is empty, its warnings included, or its owner clears it.
   - Proof: `tests/test_read_door_on.py` has two releases with one store: a command that comes back after enough equal replies, one with a wrong reply in the shadow, the owner's decision in both directions with a third release after it, and the way back to the release that was wrong.
-- [ ] 3.9 Turn the two commands on for the installed service, one at a time, each when it has what design D10 asks for.
+- [x] 3.9 Turn the two commands on for the installed service, one at a time, each when it has what design D10 asks for.
+  - Proof: both serve the installed service, and the defaults of a local managed service on Linux follow the changed rule of D10 (*Whose evidence*): `read_engine_defaults.py`, `tests/test_read_engine_defaults.py`, and a real service with nothing set in `native/test_read_door_service.py`.
 - [x] 3.10 Publish the engine with each release and keep it in a folder of its own beside the service, without making a release or an install depend on it (design D11).
   - Proof: `test_the_read_engine_cannot_hold_up_or_fail_a_release`, `test_a_retry_publishes_the_engine_wheels_of_the_first_build` and `tests/test_read_engine_install.py`. Release 0.259.0 has its wheels on PyPI.
 - [x] 3.11 Every install and upgrade on Linux fetches the engine of its own release from PyPI, with a check of who published it, and goes on without it when that fails (design D11).
   - Proof: `tests/test_read_engine_install.py` with invented wheels and the real uv, also for an engine that comes after the upgrade; `test_an_engine_that_comes_later_starts_without_a_restart_of_the_service`, `test_a_staged_release_fetches_its_read_engine_and_goes_on_without_it`, and `test_every_release_path_fetches_the_read_engine_and_ends_well_without_it`.
-- [ ] 3.12 Take the lease credential from the door again: the worker states the owner of the collection store over the control link. Do this before `on` becomes anybody's default (design D10).
+- [x] 3.12 Take the lease credential from the door again: the worker states the owner of the collection store over the control link. Do this before `on` becomes anybody's default (design D10).
+  - Proof: `test_the_worker_asks_the_coordinator_for_a_door_that_holds_no_credential`, `test_the_engine_and_the_door_get_no_secret_that_they_do_not_need`, and `test_a_door_reads_the_collections_without_the_credential_of_the_lease` with a real service.
 - [ ] 3.16 Serve the hook's recall over REST under a name and a switch of its own, within half of the hook's time limit (design D10). The code is there; this stays open until the command has the three results of design D10.
 
 ## 4. Reads 2, search (design D10)
@@ -115,7 +117,8 @@ Each task closes when its piece's own change archives. That change holds the pie
   - Proof: `tests/test_read_door_judge_parts.py`, `tests/test_read_door_recall.py`, and the session sequence in `native/test_read_door_recall.py`.
 - [ ] 5.5 Serve what the hook of a coding agent asks over REST: its recalls (`/api/recall_context`) and its searches (`/api/search_memory`). The recalls are done: the door has a route and a switch of their own for them (`activate_context_rest`, off by default), and the judge reads their replies. The searches have a route and a switch of their own too (`ask_memory_rest`, off by default), for the form that the hook sends. Close the task when both are on and their replies agree on a real service.
 - [ ] 5.6 Run recalls in shadow in the service, and check the time limit as in 4.4. Read the reasons for replies without a full comparison first. Turn recalls on when the command has what D10 asks for.
-- [ ] 5.7 Give the engine a timed series of its own in `latency-measurements.yml`, for page reads, records queries, searches and recalls, and run `native/test_recall_day_time.py` there. This comes before `on` is the default of any read command.
+- [x] 5.7 Give the engine a timed series of its own in `latency-measurements.yml`, for page reads, records queries, searches and recalls, and run `native/test_recall_day_time.py` there. This comes before `on` is the default of any read command.
+  - Proof: the job `read-engine-latency` and `native/test_read_times.py`.
 - [x] 5.8 Have the worker send the English word sets of `recall/anaphora.rs` and the due-word pattern of `recall/units/session.rs` in the frame, so that a changed list has one place.
   - Proof: `test_a_recall_sends_each_word_class_that_the_engine_reads` in `tests/test_read_engine_literals.py`, `test_a_warm_engine_follows_a_changed_grammar_word` in `native/test_recall_conversation_parity.py`, and `test_a_warm_engine_follows_a_changed_deadline_word` in `native/test_recall_units_parity.py`.
 - [ ] 5.9 Before Python's core paths retire: port each form of the four commands that goes back to Python today, or take it out of the command by a decision of its own. The reason in the status stands in brackets. Where one argument alone sends a request back, the reason ends with the name of the argument, as in `args_unported_more`.
@@ -141,7 +144,6 @@ Each task closes when its piece's own change archives. That change holds the pie
   - Proof: `test_a_wrong_word_beside_what_a_summary_says_of_saves_is_a_difference` and the tests after it in
     `tests/test_read_door_shadow.py`.
 - [ ] 5.18 Decide together in Python and Rust how to read a legal child table when its row schema requires a cell that no column shows. Python can withhold the collection because the projected row lacks the required cell.
-
 - [ ] 5.19 Check the release records for each search and recall page before filtering. Keep withholding evidence even when Python cannot answer.
 - [ ] 5.20 Compare retained entries, fit evidence, receipts, and logged scores. Let a complete worker read judge the original packet whole when the worker's first reply was cut short.
   - Proof for both tasks: `tests/test_read_door_judge_parts.py`, and for 5.19 `tests/test_read_door_release_store.py` with a store that the product wrote. For 5.20 also `tests/test_find_referents_envelope.py`.
@@ -150,6 +152,19 @@ Each task closes when its piece's own change archives. That change holds the pie
 - [ ] 5.23 Decide whether a second read may settle a line that the door's own release alone took out beside a worker that was cut short. Today it counts against the engine at once, also when the cut reply never held that line.
 - [ ] 5.27 Decide whether a command that was withdrawn for a proven wrong reply may come back on the next release's own comparisons alone.
 - [ ] 5.28 Give the latency judge a limit below one second for the commands that the core serves.
+
+## Cloud cells (design D19)
+
+- [x] C1 Build the matching engine and notices into the Cloud image. The build of the image starts the engine without a network.
+- [x] C2 Share the worker's sign-in, gate, release checks and save queue for page reads and row queries. Prove Python fallback.
+- [x] C3 Exercise child failure, readiness, shutdown during a save and rollback. Measure the worker, engine and whole cell under load.
+- [ ] C4 Before rollout, wire the setting through the platform and qualify both commands on the serving image under D10.
+  - Conditions of the first shadow: the image gives the engine its kernel limit (C6). The cell's own peak and that limit fit into the pod's memory grant together, or the grant grows by the limit. The controller and the image that keep the comparison's file out of the backups are both out.
+  - Add the three settings to the controller, first for named cells and then for all alike, because each cell opens its commands by its own comparisons. Write the operator's steps with them: how to set a command to `off`, what the restart interrupts, and where to see the result.
+  - Run both commands in shadow in the first cells and read `read_engine` on their health-only port. Before a command is set to `on`, a person reads its warnings, `if_on_ms` and `late_if_on`.
+  - Before `record_memory` is `on` in any cell, measure it at saturation with overlapping queries and saves, and measure there what a native try costs when Python answers in the end.
+- [x] C5 Compare both programs inside a cell, in the shadow and for a sample of the served replies. Give a command back when a served reply is confirmed wrong, and say the counts on the health-only port.
+- [x] C6 Start the engine in the container test, with a read-only root and no capabilities. Lower its memory limit there, and see it end alone while the container serves on.
 
 ## 6. Closure
 

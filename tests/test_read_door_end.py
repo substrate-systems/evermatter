@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, suppress
 from pathlib import Path
 from types import SimpleNamespace
@@ -27,9 +28,12 @@ from evermatter import (
     read_door_serve,
     read_engine_client,
 )
+from evermatter.cli_ops import OpError
 from evermatter.governance import receipts, store
+from evermatter.lease_coordinator import start_embedded
 from evermatter.read_door_process import FINISH_SECONDS, LEAVE_SECONDS, LOCK_SECONDS, Door
 from evermatter.read_door_supervisor import ReadDoorSupervisor
+from evermatter.writer_lease import LeaseConfig, LeaseCoordinatorClient
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="no read door runs on Windows")
 
@@ -474,3 +478,44 @@ def test_a_door_of_an_earlier_release_is_offered_no_read_to_serve(tmp_path, says
     assert door.reason == (None if offered else "door_keeps_no_samples")
     door._answered({"release": "1.0.0", "waiting": None, "routes": read_door.Routes().as_json(), "shadowed": None})
     assert door.reason is None, "with no command on there is nothing to compare"
+
+
+def test_the_worker_asks_the_coordinator_for_a_door_that_holds_no_credential(tmp_path, monkeypatch):
+    """Catches a door that needs the writer's credential to read a collection, one that is told an older owner, and one
+    that cannot say whether the coordinator refused or was away."""
+    door = threading.current_thread()
+    monkeypatch.setattr(read_door, "in_door", lambda: threading.current_thread() is door)
+    monkeypatch.setenv(read_door.CONTROL_ENV, str(tmp_path / "control"))
+
+    def client(token: str | None) -> LeaseCoordinatorClient:
+        return LeaseCoordinatorClient(LeaseConfig(url=coordinator.url, vault_id="main", replica_id="r", token=token))
+
+    with closing(start_embedded(tmp_path / "leases.sqlite", bearer_token="right", operator_token=None)) as coordinator:
+        manager = SimpleNamespace(client=client("right"))
+        with monkeypatch.context() as worker:
+            worker.setattr(read_door, "in_door", lambda: False)
+            read_door_control.listen(manager, lambda: tmp_path)
+        link = object.__new__(read_door_control.Link)
+        link._path, link._asks = tmp_path / "control", threading.local()
+        monkeypatch.setattr(read_door, "_coordinator", link.coordinator)
+
+        asks = client(None)
+        assert asks.status().holder is None
+        with ThreadPoolExecutor(1) as elsewhere:
+            assert elsewhere.submit(lambda: manager.client.acquire()).result().granted
+        assert asks.status().holder == "r"
+        with pytest.raises(RuntimeError, match="nothing but its status"):
+            asks.acquire()
+
+        link._asks.sock.shutdown(socket.SHUT_RDWR)  # as after a worker that closed an idle link
+        assert asks.status().holder == "r"
+        manager.client = client("wrong")
+        with pytest.raises(OpError) as refused:
+            asks.status()
+        assert read_door_serve.fault(refused.value) == "coordinator_refused"
+        manager.client = client("right")
+        assert asks.status().holder == "r"
+    with pytest.raises(OpError) as away:
+        asks.status()
+    assert read_door_serve.fault(away.value) == "coordinator_unavailable"
+    link._asks.sock.close()

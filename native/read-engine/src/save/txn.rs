@@ -192,6 +192,10 @@ fn turn(
         stages.fill(&plan)?;
         stages.note(&plan.writes, journal)?;
     }
+    // Asked of the plan that is committed, in the transaction that commits it: a removal can end between the two.
+    if (order.command.files_a_source() || plan.writes.iter().any(Write::is_file)) && removed(&tx)? {
+        return Err(Refusal::SourcesRemoved);
+    }
     let images = canonical::images(&tx, &plan)?;
     for image in &images {
         if let Some(before) = &image.before {
@@ -250,6 +254,10 @@ fn turn(
         ("created", named(|write| matches!(write, Write::Create { .. }))),
         ("governed", plan.governed.take().map_or(J::Null, J::Str)),
     ];
+    // Such a page has no row in the trail of this revision, and the audit looks for none.
+    if plan.writes.iter().any(|write| matches!(write, Write::Kept { .. })) {
+        pages.push(("kept", named(|write| matches!(write, Write::Kept { .. }))));
+    }
     if let Some((from, to)) = super::moved::paths(&images) {
         pages.push(("moved", J::Arr(vec![J::Arr(vec![J::str(from), J::str(to)])])));
     }
@@ -390,6 +398,15 @@ fn unfenced(store: &Connection) -> Result<(), Refusal> {
         }
     }
     Ok(())
+}
+
+/// Whether the store names a Source that its owner removed for good. Only Python knows such a Source by its keys, and
+/// forgets one that the owner saves again on purpose, so one row leaves every save of a Source to it. A store has the
+/// table once its release can remove a Source.
+fn removed(store: &Connection) -> Result<bool, Refusal> {
+    let holds = |ask: &str| store.query_row(ask, [], |row| row.get::<_, bool>(0));
+    Ok(holds("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'store_removals')")?
+        && holds("SELECT EXISTS(SELECT 1 FROM store_removals)")?)
 }
 
 fn stamp(tx: &Connection, turn: &Turn) -> Result<Stamp, Refusal> {

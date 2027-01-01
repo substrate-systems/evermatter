@@ -228,6 +228,8 @@ def _page_of(terminal: Mapping[str, Any]) -> str:
 def _advised(root: Path, terminal: Mapping[str, Any], said: Mapping[str, Any]) -> dict[str, Any]:
     """The answer of a page's save, with the place that the request's worker puts the advice in."""
     leaf = terminal["leaf_result"]
+    if "edit" in leaf:  # an accepted relation answers around the edit that it made
+        return {**leaf, "edit": _advised(root, {**terminal, "leaf_result": leaf["edit"]}, said)}
     holder = next((name for name in ("creation", "semantic") if name in leaf), None)
     slot = _defer(root, _Advice(
         root, said.get("page_ref"), _page_of(terminal), said.get("created", ()), said.get("named_before"),

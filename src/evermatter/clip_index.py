@@ -1,8 +1,8 @@
 """CLIP visual vector sidecar store.
 
 This module owns the `.clip.sqlite` lifecycle: image vectors, video keyframe
-vectors, matrix caching, and sqlite-vec fallback behavior. CLIP model loading and
-encoding stay in `embeddings.py`; this file is storage only.
+vectors and matrix caching. CLIP model loading and encoding stay in
+`embeddings.py`; this file is storage only.
 """
 
 from __future__ import annotations
@@ -16,8 +16,7 @@ from typing import Any, NamedTuple, TypeVar
 
 import numpy as np
 
-from . import access, chance_band, index_paths, reserved_paths, sidecar_store, vecstore
-from .vector_index_common import vec_gate
+from . import access, chance_band, index_paths, reserved_paths, sidecar_store
 
 _T = TypeVar("_T")
 
@@ -91,10 +90,6 @@ class ClipIndex:
         self._lock = threading.RLock()
         #: Matrix served or loaded: the use signal the idle reaper watches.
         self._hits = 0
-        self._vec = vecstore.SqliteVecStore("images", "vector", CLIP_DIM, "vec_images")
-        self._vec_ready: bool | None = None
-        self._vec_quant_synced = False
-        self._vec_failed = False
 
     def _connect(self, path: Path | None = None) -> sqlite3.Connection:
         with reserved_paths._subsystem_authority_scope("clip_index"):
@@ -213,13 +208,8 @@ class ClipIndex:
         """Store one image vector, preserving any video keyframe rows."""
         conn = self._connect()
         try:
-            vec_on = vec_gate(self, conn)
             with conn:
                 self._claim_space(conn)
-                if vec_on:
-                    self._vec.dual_delete(
-                        conn, "file_path = ? AND frame_ts IS NULL", (rel_path,)
-                    )
                 conn.execute(
                     "DELETE FROM images WHERE file_path = ? AND frame_ts IS NULL",
                     (rel_path,),
@@ -229,10 +219,6 @@ class ClipIndex:
                     "VALUES (?, NULL, ?, ?)",
                     (rel_path, vector.astype(np.float32).tobytes(), mtime),
                 )
-                if vec_on:
-                    self._vec.dual_insert(
-                        conn, "file_path = ? AND frame_ts IS NULL", (rel_path,)
-                    )
                 sidecar_store.bump_meta(conn, "generation")
                 own_epoch, own_gen, own_instance = sidecar_store.read_meta_token(conn)
         finally:
@@ -256,11 +242,8 @@ class ClipIndex:
             return
         conn = self._connect()
         try:
-            vec_on = vec_gate(self, conn)
             with conn:
                 self._claim_space(conn)
-                if vec_on:
-                    self._vec.dual_delete(conn, "file_path = ?", (rel_path,))
                 conn.execute("DELETE FROM images WHERE file_path = ?", (rel_path,))
                 conn.executemany(
                     "INSERT INTO images (file_path, frame_ts, vector, file_mtime) "
@@ -270,8 +253,6 @@ class ClipIndex:
                         for ts, vec in frames
                     ],
                 )
-                if vec_on:
-                    self._vec.dual_insert(conn, "file_path = ?", (rel_path,))
                 sidecar_store.bump_meta(conn, "generation")
                 own_epoch, own_gen, own_instance = sidecar_store.read_meta_token(conn)
         finally:
@@ -359,7 +340,6 @@ class ClipIndex:
             return 0
         conn = self._connect(target)
         try:
-            vec_on = vec_gate(self, conn)
             with conn:
                 removed = 0
                 for rel_path in paths:
@@ -368,8 +348,6 @@ class ClipIndex:
                     ).fetchone()
                     if exists is None:
                         continue
-                    if vec_on:
-                        self._vec.dual_delete(conn, "file_path = ?", (rel_path,))
                     conn.execute("DELETE FROM images WHERE file_path = ?", (rel_path,))
                     removed += 1
                 if removed:
@@ -644,47 +622,6 @@ class ClipIndex:
         """Read-only `(epoch, generation, instance)` token for `.clip.sqlite`."""
         return sidecar_store.sidecar_cache_token(index_paths.clip_sidecar_path(vault_root))
 
-    def _vec_search(
-        self, query_vec: np.ndarray, k: int
-    ) -> list[tuple[str, float | None, float]] | None:
-        """sqlite-vec KNN, or None when the backend cannot serve."""
-        if self._vec_failed or vecstore.backend() == "numpy" or vecstore.load_failed():
-            return None
-        if not self.path.exists():
-            return None
-        try:
-            conn = self._connect()
-            try:
-                if not vec_gate(self, conn):
-                    return None
-                quant = vecstore.quant_mode() == "binary"
-                pairs = self._vec.knn(conn, query_vec, k, quant=quant)
-                if not pairs:
-                    return []
-                ids = [rid for rid, _ in pairs]
-                placeholders = ",".join("?" * len(ids))
-                rows = conn.execute(
-                    "SELECT rowid, file_path, frame_ts FROM images "
-                    f"WHERE rowid IN ({placeholders})",
-                    ids,
-                ).fetchall()
-                by_id = {r[0]: r for r in rows}
-                return [
-                    (by_id[rid][1], by_id[rid][2], score)
-                    for rid, score in pairs
-                    if rid in by_id
-                ]
-            finally:
-                conn.close()
-        except Exception as e:  # noqa: BLE001
-            log.warning(
-                "vec search failed for %s (%s); falling back to the in-memory scan",
-                self.path,
-                e,
-            )
-            self._vec_failed = True
-            return None
-
     def search(
         self,
         query_vec: np.ndarray,
@@ -693,10 +630,6 @@ class ClipIndex:
         allowed_paths: set[str] | None = None,
     ) -> list[tuple[str, float | None, float]]:
         """Top-k visual hits: `(file_path, frame_ts, score)` by cosine similarity."""
-        if allowed_paths is None:
-            vec_hits = self._vec_search(query_vec, k)
-            if vec_hits is not None:
-                return vec_hits
         return self._brute_force(query_vec, k, allowed_paths, None).hits
 
     def search_above_chance(
@@ -712,10 +645,8 @@ class ClipIndex:
 
         The chance level is measured from every indexed image, not from `allowed_paths`: a
         filter chooses which images may be returned, and does not change what an unrelated
-        match scores. The in-memory scan alone sees that whole population. The KNN backend
-        returns k rows, so it is never used here and the band is never bypassed. An alpha
-        outside (0, 1) has no chance level, so it switches the band off instead of failing
-        the lane.
+        match scores. An alpha outside (0, 1) has no chance level, so it switches the
+        band off instead of failing the lane.
         """
         band = (alpha, min_population) if 0.0 < alpha < 1.0 else None
         return self._brute_force(query_vec, k, allowed_paths, band)

@@ -252,12 +252,15 @@ def saves(*titles: str | None, form: int = write_intake_recall.WHOLE, named: boo
                for ref, title in zip(refs, titles, strict=False)]
     waiting = [{"ref": ref, "state": write_intake.QUEUED, "command": "create_note"} for ref in refs[len(titles):]]
     names = [title or "untitled (create_note)" for title in titles]
-    own = [*(() if kept else names[later:]), *["untitled (create_note)"] * queued]
+    # A failed save whose outcome is known is not saved; the others are not confirmed.
+    lost_names = [] if kept or unsure else names[later:]
+    own = [*(names[later:] if unsure else ()), *["untitled (create_note)"] * queued]
     held = names if kept else []
     block = {
         "state": "ready", "summary": "", write_intake._SPOKEN: "",
         write_intake._FACTS: write_intake.UnsettledFacts(
-            wording={"names": own, "own": len(own), "kept_names": held, "kept": len(held),
+            wording={"names": own, "own": len(own), "refused_names": lost_names,
+                     "refused": len(lost_names), "kept_names": held, "kept": len(held),
                      "later_names": names[:later], "later": later, "cloud": cloud}, current=len(refs), past=past,
             cloud=cloud, offers=not unsure and not cloud, retired=False, landed=frozenset(),
             refusals={ref: write_intake_notice.refusal_text("No date.", reason) for ref in refs[:len(titles)]
@@ -455,7 +458,7 @@ def test_a_wrong_word_beside_what_a_summary_says_of_saves_is_a_difference(wrong,
 
 UNLIKE_ITS_BLOCK = [
     lambda said: said.replace("Fog log", "Hidden moorings"),
-    lambda said: said.replace("2 saves", "3 saves"),
+    lambda said: said.replace("2 earlier saves", "3 earlier saves"),
     lambda said: "Memory found one lead.",
 ]
 
@@ -740,6 +743,51 @@ def test_a_warm_up_needs_a_full_read_before_it_can_count_as_equal():
 def shadow(vault):
     with closing(Shadow(vault)) as made:
         yield made
+
+
+def test_a_comparison_that_ended_leaves_its_counts_and_no_row(shadow):
+    """Catches a digest that stays in the file, a count that is lost with its row, a retry that counts twice, and a
+    command that returns to the engine because its rows were deleted."""
+    digests = ("kiln-digest", "choir-digest", "hive-digest")
+    shadow.keep([
+        Read("read_memory", compared=Compared("same"), input=digests[0]),
+        Read("read_memory", copy="first", compared=Compared("differs", ("truth", "$.reply.title:value")), input=digests[1]),
+        Read("record_memory", reason="slots", input=digests[2])], [Tally("read_memory", "busy", 3)])
+    shadow.keep([Read("read_memory", compared=Compared("same"), input=digests[1])], [], retry_of="first")
+    shadow.withdraw("record_memory", "2026-03-01T08:00:00+00:00", ["truth"])
+
+    def told():
+        found = {}
+        for command in ("read_memory", "record_memory"):
+            of = shadow.this_release(command)
+            found[command] = (of["compared"], of["same"]["count"], of["differs"]["count"], of["not_compared"],
+                              {reason: part["count"] for reason, part in of["handed_back"].items()},
+                              "truth" in str(of["blocks_a_switch"]))
+        return found
+
+    before, gone = told(), shadow.withdrawn()
+    assert before["read_memory"][:3] == (2, 1, 1), before
+    assert shadow.forget_rows()
+    assert shadow._connection.execute("SELECT count(*) FROM reads").fetchone() == (0,)
+    assert told() == before
+    assert shadow.withdrawn() == gone
+    files = b"".join(file.read_bytes() for file in shadow.path.parent.glob(f"{shadow.path.name}*"))
+    assert not [digest for digest in digests if digest.encode() in files]
+    assert shadow.forget_rows(), "nothing is left to do a second time"
+
+
+def test_only_the_rows_from_before_a_time_go(shadow, monkeypatch):
+    """Catches an age limit that takes the newer rows too, one that loses a count, and a digest that stays in the file."""
+    for now, digest in ((1000.0, "kiln-digest"), (2000.0, "choir-digest"), (3000.0, "hive-digest")):
+        monkeypatch.setattr(read_door_shadow.time, "time", lambda now=now: now)
+        shadow.keep([Read("read_memory", compared=Compared("same"), input=digest),
+                     Read("read_memory", compared=Compared("differs", ("truth",)), input=digest)], [])
+    assert shadow.forget_rows(before=2000.0)
+    assert {digest for (digest,) in shadow._connection.execute("SELECT input FROM reads")} == {"choir-digest", "hive-digest"}
+    found = shadow.this_release("read_memory")
+    assert (found["same"]["count"], found["differs"]["count"], found["distinct_inputs"]) == (3, 3, 2)
+    files = b"".join(file.read_bytes() for file in shadow.path.parent.glob(f"{shadow.path.name}*"))
+    assert b"kiln-digest" not in files and b"choir-digest" in files
 
 
 def test_the_status_counts_every_owners_read_and_says_why_each_was_handed_back(shadow, vault):

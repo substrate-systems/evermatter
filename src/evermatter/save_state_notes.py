@@ -36,6 +36,7 @@ from . import (
     lifecycle_statuses,
     memory_refs,
     memory_schema,
+    note,
     note_types,
     page_fields,
     positions,
@@ -221,11 +222,14 @@ def _lets_the_engine_relate(relations: relation_registry.RelationRegistry, own: 
     return by_itself.isdisjoint(own) and all(finding["severity"] == "warning" for finding in relations.findings)
 
 
-def missing() -> dict[str, dict[str, object]]:
-    """What an answer says of a note that no typed relation connects, in the words of the surface that serves the call."""
+def missing() -> dict[str, object]:
+    """What an answer says of a note that no typed relation connects, in the words of the surface that serves the call.
+
+    Two apps spell the same call in different ways, so this is stated for each save and never kept for the next one."""
     page = SimpleNamespace(path="")
     return {"untyped": semantic_contract._typed_edge_absent(page).as_dict(),
-            "generic": semantic_contract._authored_all_generic(page).as_dict()}
+            "generic": semantic_contract._authored_all_generic(page).as_dict(),
+            "relate": note.relation_debt_advice()}
 
 
 def editor(vault_root: Path) -> dict[str, object]:
@@ -255,7 +259,8 @@ def watch(vault_root: Path) -> save_watch.Watch | None:
 
     made = save_watch.Watch(vault_root, look, lambda: save_state_records.standing(vault_root, registries),
                             lambda: save_state_records.standing(vault_root, folders))
-    return None if made.seen[0] is None else made
+    made.census = made.seen[0]
+    return None if made.census is None else made
 
 
 class Titles:
@@ -720,7 +725,6 @@ def rules(vault_root: Path) -> dict[str, object]:
                   "is_profile": key in basis.keys(note_types.profile)}
             for key in basis.keys(lambda _type: True)
         },
-        **missing(),
         "reviews": managed_join("/".join(relation_review.REVIEW_FOLDER)),
         "history": compiled_history.history_root(),
         "log": managed_join("log.md"),
@@ -738,6 +742,7 @@ def rules(vault_root: Path) -> dict[str, object]:
 def state(vault_root: Path, store: sqlite3.Connection) -> dict[str, object]:
     return {
         **rules(vault_root),
+        **missing(),
         "editor": editor(vault_root),
         "loose": loose(vault_root, store),
         "has_torn_file": has_torn_file(vault_root, store),

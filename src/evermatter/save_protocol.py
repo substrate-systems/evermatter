@@ -28,7 +28,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from . import __version__, read_engine_client, request_budget, save_place, save_reply
+from . import __version__, read_engine_client, read_gate, request_budget, save_place, save_reply
 from .governance.principal import effective_principal
 from .read_engine_client import EngineFailure
 
@@ -237,6 +237,34 @@ class SaveClient(read_engine_client.ReadEngineClient):
             return SaveReply(UNSETTLED, reason)
         self._checkin(connection)
         return reply
+
+    def setting(self, change: dict[str, Any], *, budget_ms: int) -> dict[str, Any]:
+        """Ask for one change of a settings file (`save_settings`). The ``status`` of the answer is `SAVED`, `REFUSED` with
+        a ``reason``, or `UNSETTLED`. The core writes nothing after ``budget_ms``."""
+        deadline = time.monotonic() + (budget_ms + self.hard_bound_ms) / 1000
+        until = read_gate.boot_clock() + budget_ms / 1000
+        frame = {"id": f"s{os.getpid()}-{next(self._save_ids)}", "op": "setting", "until_ns": int(until * 1e9), "change": change}
+        # Nothing was sent when one of these two fails.
+        try:
+            body = read_engine_client._encoded(frame)
+        except (ValueError, TypeError):
+            return {"status": REFUSED, "reason": "unencodable"}
+        try:
+            connection = self._checkout(deadline)
+        except (EngineFailure, OSError) as failure:
+            reason = getattr(failure, "reason", "engine_exit")
+            self._fail(None, reason)
+            return {"status": REFUSED, "reason": reason}
+        try:
+            answer = connection.call(frame, deadline, body=body)
+            if answer.get("op") != "setting" or answer.get("status") not in (SAVED, REFUSED, UNSETTLED):
+                raise EngineFailure("engine_protocol")
+        except (EngineFailure, OSError) as failure:
+            reason = getattr(failure, "reason", "engine_exit")
+            self._lost(connection, reason)
+            return {"status": UNSETTLED, "reason": reason}
+        self._checkin(connection)
+        return answer
 
     # -- the grant ---------------------------------------------------------------------------------------
 

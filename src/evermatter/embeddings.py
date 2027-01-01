@@ -47,7 +47,6 @@ from . import (
     recall_space,
     runtime_heap,
     runtime_resources,
-    vecstore,
 )
 from .clip_index import CLIP_DIM as CLIP_DIM
 from .clip_index import ClipIndex
@@ -56,7 +55,6 @@ from .embedding_index import VECTOR_DIM as VECTOR_DIM  # the legacy width, re-ex
 from .perceptual_hash import average_hash as _avg_hash
 from .perceptual_hash import hamming as _hamming
 from .perceptual_hash import hash_bits as _hash_bits
-from .vector_index_common import vec_gate as _vec_gate
 
 log = logging.getLogger(__name__)
 
@@ -1888,25 +1886,6 @@ def embed_activation_passages(texts: list[str]) -> np.ndarray:
         )
 
 
-def vector_backend_active(vault_root: Path) -> bool:
-    """True when the vec0 backend would serve vector search for this vault now.
-
-    Consults the same ladder `search()` uses (kill switch, load memo, per-instance
-    sync state) without running a query. Warm-up branches on this: prime the vec
-    tables when True, the in-memory matrix when False. Never creates the sidecar.
-    """
-    if vecstore.backend() == "numpy" or vecstore.load_failed():
-        return False
-    idx = get_embedding_index(vault_root)
-    if idx._vec_failed or not idx.path.exists():
-        return False
-    conn = idx._connect()
-    try:
-        return _vec_gate(idx, conn)
-    finally:
-        conn.close()
-
-
 def peek_embedding_index(vault_root: Path) -> EmbeddingIndex | None:
     """Read an existing serving index without locking, creating or promoting one.
 
@@ -3025,7 +3004,7 @@ def _published_generation_vectors_with_space(
         return np.zeros((0, recall_space.current_dim()), dtype=np.float32), None
     try:
         index = get_embedding_index(vault_root)
-        stored, _units, space = index.stored_text_vectors_with_space(rel_path)
+        stored, _units, space = index.stored_text_vectors_with_space(rel_path, chunks=chunks, units=())
         if any(chunk not in stored for chunk in chunks):
             return None
         return np.asarray([stored[chunk] for chunk in chunks], dtype=np.float32), space

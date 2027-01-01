@@ -180,6 +180,22 @@ def test_custody_seen_by_a_worker_is_what_the_read_engine_finds_in_the_file_it_i
     assert session_emission.custody_mark_file(vault) == str(runtime_state.vault_file(runtime_state.EMISSION_FILE, vault))
 
 
+def test_cell_shares_only_the_custody_mark_with_its_child(tmp_path, vault, monkeypatch):
+    from evermatter import read_engine_client
+
+    monkeypatch.setattr(runtime_state, "worker_directory", lambda: None)
+    monkeypatch.setattr(read_engine_client, "cell_client", read_engine_client.ReadEngineClient(tmp_path / "engine"))
+    assert session_emission.shared(vault) is None
+    assert not pending_recall.custody_observed(vault)
+    mark = session_emission.custody_mark_file(vault)
+    assert mark == str(runtime_state.vault_file(runtime_state.EMISSION_FILE, vault, tmp_path))
+    snapshot = SimpleNamespace(snapshot_generation=1, paths=())
+    assert pending_recall._accept_custody_snapshot(pending_recall._key(vault), snapshot)  # noqa: SLF001
+    pending_recall.reset()
+    assert pending_recall.custody_observed(vault)
+    assert session_emission.shared(vault) is None
+
+
 def test_the_service_manager_forgets_the_ledger_when_the_service_starts(
     runtime, vault, monkeypatch
 ):

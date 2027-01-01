@@ -54,14 +54,6 @@ def backfill_ids_route() -> tuple[str, str]:
     )
 
 
-def relation_review_stable_id_remediation() -> str:
-    preview, apply = backfill_ids_route()
-    return (
-        f"Preview {preview}; resolve identity issues, then confirm: run "
-        f"{apply} with dry_run=false, its plan_id and a why; re-read and validate."
-    )
-
-
 def _not_found_remediation() -> str:
     # `_listed_tool` falls back to the grouped command's own name, which a surface that lists no tool for it
     # cannot call, so this names only a tool that the serving surface lists.
@@ -123,15 +115,14 @@ _REMEDIATION: dict[str, str | Callable[[], str]] = {
         "Re-read the exact unit and retry with its current reference/fingerprint."
     ),
     "AMBIGUOUS_UNIT_REFERENCE": ("Re-read the parent and select one exact current unit reference."),
-    "RELATION_REVIEW_STABLE_ID_REQUIRED": relation_review_stable_id_remediation,
     "PATH_GUARD_UNSAFE": (
         "A vault file failed a safety check. Retry once shortly. If it repeats, ask the vault "
         "owner to check the server log, which names the file."
     ),
     "INVALID_RELATION_REVIEW": (
-        "Send relation_disposition=reviewed_none and relation_review_reason alone to "
-        "commit in one call; with a validated transition_token or draft, add its "
-        "relation_review_hash. Send none when the page needs no relation review."
+        "The relation review is optional: send the write without it, or send "
+        "relation_disposition=reviewed_none and relation_review_reason; with a validated "
+        "transition_token or draft, add its relation_review_hash."
     ),
     "COMPACT_RELATIONS_REQUIRE_RICH_KIND": (
         "Select an explicit governed rich kind or author a canonical note-level relation; a provenance link, such as the Source it came from, is recorded on the page."
@@ -193,7 +184,10 @@ _REMEDIATION: dict[str, str | Callable[[], str]] = {
     ),
     "PLAN_NOT_FOUND": "Re-read the collection and select one exact plan_id.",
     "AMBIGUOUS_PLAN": "Repair duplicate Planning IDs before mutating this collection.",
-    "PLAN_ID_CONFLICT": "Use a new plan_id or retry the identical original add.",
+    "PLAN_ID_CONFLICT": (
+        "Read the plan item that has this ID. If it is the same thing, edit it by its current id. "
+        "If it is another one, add it with another plan_id that tells the two apart."
+    ),
     "STALE_PLAN_CONTAINER": "Re-read the collection and retry with its current container hash.",
     "STALE_PLAN_ITEM": "Re-read the exact plan and retry with its current item version.",
     "INVALID_PLAN_RELATION": "Use valid authorized same-collection Planning relationships.",
@@ -215,7 +209,10 @@ _REMEDIATION: dict[str, str | Callable[[], str]] = {
         "Have the cell operator inspect and quarantine stale private transaction residue, "
         "then retry the unchanged request."
     ),
-    "RECORD_ID_CONFLICT": "Use a new record ID or re-read the existing record before retrying.",
+    "RECORD_ID_CONFLICT": (
+        "Read the row that has this ID. If it is the same thing, edit it by its current id. "
+        "If it is another one, save it with another item_key that tells the two apart."
+    ),
     "RECORD_NATURAL_KEY_CONFLICT": (
         "Update the named existing item instead of appending a second one for the same key. "
         "If the collection already holds two items under that key, update one of the named "

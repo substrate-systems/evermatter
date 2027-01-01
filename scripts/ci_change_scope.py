@@ -83,7 +83,7 @@ _DOCS_TREES = ("docs", "openspec")
 # whose rules the engine repeats for a save are not in the list: `builds_the_engine` finds them.
 NATIVE_PATHS = (
     "native/", "benchmarks/read_conformance/", "benchmarks/write_conformance/", "scripts/ci_change_scope.py",
-    "src/evermatter/read_door", "src/evermatter/read_engine", "src/evermatter/read_gate.py", "src/evermatter/reply_",
+    "src/evermatter/cell_read_", "src/evermatter/cloud_cell.py", "src/evermatter/read_door", "src/evermatter/read_engine", "src/evermatter/read_gate.py", "src/evermatter/reply_",
     "src/evermatter/save_", "src/evermatter/collection_store/history.py", "src/evermatter/collection_store/timeline.py",
     "src/evermatter/collection_store/tokens.py", "src/evermatter/collection_store/writer.py",
     # Decides what a read may show.

@@ -25,7 +25,7 @@ Both lanes are lean-install lanes, so this module adds no dependency and loads
 no extension: FTS5 and the trigram tokenizer ship inside CPython's bundled
 SQLite (trigram needs SQLite >= 3.34; CPython 3.11 bundles >= 3.37).
 
-Freshness follows the vec0 template, hardened to the digest-strength bar the
+Freshness is held to the digest-strength bar the
 python rungs already meet (`test_bm25_sees_rename`: an out-of-band
 `os.replace` preserves count AND max-mtime). Writers/watcher/reconcile
 dual-write through `upsert_after_write` / `delete_after_remove`. A search
@@ -44,7 +44,7 @@ query, via a ladder ordered by cost:
    rename heals incrementally; a full-signature-only change rebuilds so a
    preserved-mtime content replacement cannot bless stale FTS rows.
 
-Availability is a ladder, decided per process (the `vecstore` idiom):
+Availability is a ladder, decided per process:
 - `EVERMATTER_LEXICAL_BACKEND` = `auto` (default) | `fts5` | `python` (kill
   switch). Policy lives in the module-level `search_*` entry points; the
   store class is mechanism.
@@ -7940,6 +7940,27 @@ def corpus_paths(vault_root: Path) -> list[Path]:
     return list(members)
 
 
+def corpus_outside(vault_root: Path, held: Collection[str]) -> tuple[list[str], int]:
+    """The paths of that corpus that `held` lacks, and how many Markdown files the walks reached.
+
+    A `held` page is left out before the recall policy is asked about it: the sweep of a vault whose
+    pages the store holds would otherwise ask about each of them, twice, for answers that it drops.
+    """
+    from .vault import relative_posix
+
+    left: set[Path] = set()
+
+    def skip(path: Path) -> bool:
+        # On Windows the two walks can spell one page in two ways, which only a comparison of paths sees.
+        if path not in left and relative_posix(path, vault_root) not in held:
+            return False
+        left.add(path)
+        return True
+
+    members, _signatures = LexicalStore(vault_root)._walk_entries(skip=skip)
+    return [relative_posix(path, vault_root) for path in members], len(left) + len(members)
+
+
 class LexicalStore:
     """Mechanism for ONE vault's lexical sidecar: schema, sync, dual-write,
     and the two search primitives. Policy (backend env, probe) lives in the
@@ -10018,12 +10039,13 @@ class LexicalStore:
         self._synced[scope] = checkpoint_state(delta.to)
         return True
 
-    def _walk_entries(self, cancel: threading.Event | None = None):
+    def _walk_entries(self, cancel: threading.Event | None = None, skip: Callable[[Path], bool] | None = None):
         """One pass over both walks: membership flags + file signatures.
 
         A set ``cancel`` stops the walk between files with
         `_CatalogueBuildCancelled`, so a discarded standby's build does not first
-        finish walking the whole vault.
+        finish walking the whole vault. A file that ``skip`` names is no member,
+        and the recall policy is not asked about it.
         """
         from . import find as find_module
         from . import freshness as freshness_module
@@ -10039,12 +10061,12 @@ class LexicalStore:
         if kb.is_dir():
             for p in foreground_priority.yielding_in_bulk(find_module._walk_md(kb)):
                 check()
-                if not recall_policy.is_recall_candidate(self.vault_root, p):
+                if (skip is not None and skip(p)) or not recall_policy.is_recall_candidate(self.vault_root, p):
                     continue
                 members.setdefault(p, [False, False])[0] = True
         for p in foreground_priority.yielding_in_bulk(walk_vault_md(self.vault_root)):
             check()
-            if not recall_policy.is_recall_candidate(self.vault_root, p):
+            if (skip is not None and skip(p)) or not recall_policy.is_recall_candidate(self.vault_root, p):
                 continue
             members.setdefault(p, [False, False])[1] = True
         signatures: dict[Path, freshness_module.FileSignature] = {}

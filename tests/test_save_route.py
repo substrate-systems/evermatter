@@ -45,6 +45,7 @@ from evermatter import (
     save_door,
     save_protocol,
     save_route,
+    save_settings,
     save_settle,
     save_state_files,
     save_watch,
@@ -68,11 +69,13 @@ PORTED = (
     "edit_record", "manage_memory_file", "manage_packs", "save_episode", "save_evidence", "save_source", "schema_memory",
     "supersede_note",
 )
-#: What this release lets a service switch on. The rows taken back, the new Entity pages and the schema stay here.
+#: What this release lets a service switch on. The rows taken back stay here.
 OPEN = (
-    "add_observation", "add_plan_item", "add_record", "create_note", "edit_note", "edit_plan_item", "edit_record",
-    "manage_memory_file", "manage_packs", "save_episode", "save_evidence", "save_source", "supersede_note",
+    "add_observation", "add_plan_item", "add_record", "connect_memory", "create_note", "edit_note", "edit_plan_item", "edit_record",
+    "manage_memory_file", "manage_packs", "save_episode", "save_evidence", "save_source", "schema_memory", "supersede_note",
 )
+#: The commands that change settings files, which are no saves of the store.
+SETTINGS = save_settings.COMMANDS
 #: The operation that stands for each command of the write door: one that the daily audit has a rule for, if it has any.
 OPERATION = {
     public: next((name for name in save_route._operations(public) if name in save_audit.JUDGED), save_route._operations(public)[0])
@@ -115,7 +118,7 @@ def _states() -> list[str]:
 def test_every_command_is_off_until_someone_switches_it_on(sound_sqlite: None) -> None:
     """Catches a release that sends saves to the core on a machine where nobody asked for it."""
     assert sorted(save_route.commands()) == list(PORTED)
-    assert [save_route.state(command) for command in PORTED] == ["off"] * len(PORTED)
+    assert {save_route.state(command) for command in (*PORTED, *SETTINGS)} == {"off"}
 
 
 @pytest.fixture
@@ -174,8 +177,9 @@ def test_no_setting_sends_a_command_to_the_core_that_the_release_does_not_open(
     assert sent_to_the_core(tmp_path) == {*OPEN}
 
     assert save_route.status()["commands"] == {
-        **dict.fromkeys(PORTED, {"state": "off", "reason": "not_open"}), **dict.fromkeys(OPEN, {"state": "on"})}
-    for closed in ("schema_memory", "change_records"):
+        **dict.fromkeys(PORTED, {"state": "off", "reason": "not_open"}), **dict.fromkeys(OPEN, {"state": "on"}),
+        **dict.fromkeys(SETTINGS, {"state": "off"})}
+    for closed in ("connect_memory", "change_records"):
         with pytest.raises(SystemExit) as refused:
             cli.main(["save-core", "on", "add_observation", closed])
         assert refused.value.code == 2 and f"keeps {closed} in the service" in capsys.readouterr().err
@@ -204,6 +208,28 @@ def test_one_word_stops_every_command_from_the_next_save_on(
     assert sent_to_the_core(tmp_path) == set()
     assert cli.main(["save-core", "on", "edit_record", "save_episode"]) == 0
     assert sent_to_the_core(tmp_path) == {"edit_record", "save_episode"}
+
+
+@pytest.mark.parametrize("command", SETTINGS)
+def test_a_settings_command_asks_the_core_by_its_own_switch(
+    tmp_path: Path, state_dir: Path, sound_sqlite: None, command: str, sent_to_the_core: Callable[[Path], set[str]],
+) -> None:
+    """Catches a settings command that goes to the core with another one's switch or after ``off``, and one that is sent
+    as a save of the store."""
+    def asked() -> dict[str, tuple[str, Path] | None]:
+        made = {}
+        for name in SETTINGS:
+            leaf = SimpleNamespace(name=name, leaf=lambda _root, name=name: made.update({name: save_settings._SERVED.get()}))
+            assert save_route.run(SimpleNamespace(), leaf, (tmp_path,), {}, key=None, public_key=None) == (None, None)
+        assert sent_to_the_core(tmp_path) == set() and not save_settings.is_served()
+        return made
+
+    nobody = dict.fromkeys(SETTINGS)
+    assert asked() == nobody
+    assert cli.main(["save-core", "on", command]) == 0
+    assert asked() == {**nobody, command: (command, tmp_path.resolve())}
+    assert cli.main(["save-core", "off"]) == 0
+    assert asked() == nobody
 
 
 @pytest.mark.parametrize("command", PORTED)
@@ -770,28 +796,20 @@ def test_python_refuses_pages_and_sources_while_the_governance_catalog_does_not_
         "governance_catalog", "the core is asked", *["governance_catalog"] * 3]
 
 
-def test_python_refuses_a_page_while_the_corpus_is_not_read_yet(
-    before_the_page: Callable[[str], str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+def test_a_page_goes_to_the_core_while_the_corpus_is_not_read_yet(
+    before_the_page: Callable[[str], str], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Catches a page that the core saves after a start, or after a wide change, while Python's own save would have its
-    caller wait. Where Python would build the corpus itself, it refuses nothing and the route builds none."""
-    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+    """Catches a save that waits after a start, or after a wide change, for a corpus that only Python's own save judges by,
+    and a save that pays for the walk of the vault by which that corpus is found."""
     monkeypatch.setattr(runtime, "_WORKER_WRITES", True)
-    semantic_contract.reset_corpus_context_cache()
-    built = []
-    build = semantic_contract.build_corpus_context
-    monkeypatch.setattr(semantic_contract, "build_corpus_context", lambda *given, **more: built.append(1) or build(*given, **more))
-    assert before_the_page("add_observation") == "the core is asked" and not built
     monkeypatch.setattr(runtime, "on_store_thread", lambda _root: True)
-    assert [before_the_page(command) for command in GATED] == ["corpus_warming"] + ["the core is asked"] * 4
-    assert built == [1]
+    semantic_contract.reset_corpus_context_cache()
 
-    def torn(*_given: object, **_more: object) -> None:
-        raise activation_manifest.ActivationManifestError(activation_manifest.MANIFEST_PAGE_UNREADABLE, "an invented page")
+    def built(*_given: object, **_more: object) -> None:
+        raise AssertionError("the route asked for the corpus")
 
-    # A page that nobody can read refuses every note of Python's, and is no fault of the route.
-    monkeypatch.setattr(semantic_contract, "build_corpus_context", torn)
-    assert [before_the_page(command) for command in GATED] == ["page_unported"] + ["the core is asked"] * 4
+    monkeypatch.setattr(semantic_contract, "_build_corpus_context_with_census", built)
+    assert [before_the_page(command) for command in GATED] == ["the core is asked"] * len(GATED)
 
 
 def test_the_status_says_what_the_serving_process_counted(
@@ -802,7 +820,7 @@ def test_the_status_says_what_the_serving_process_counted(
     monkeypatch.setenv("EVERMATTER_SAVE_CORE_SAVE_EPISODE", "on")
     off, on = {"state": "off"}, {"state": "on"}
     assert resource_status.collect()["save_core"] == {
-        "as_of": None, "commands": {**dict.fromkeys(PORTED, off), "save_episode": on}, "not_ready": save_route.not_ready()}
+        "as_of": None, "commands": {**dict.fromkeys((*PORTED, *SETTINGS), off), "save_episode": on}, "not_ready": save_route.not_ready()}
 
     # The count without an operation is of an earlier release.
     for labels, saves in ((("save_episode", {"by": "core"}), 2), (("save_episode", {"operation": "save_episode", "by": "core"}), 1),
@@ -810,8 +828,12 @@ def test_the_status_says_what_the_serving_process_counted(
                           (("edit_note", {"operation": "edit_note set_tags", "by": "core"}), 2),
                           (("edit_note", {"operation": "edit_note replace_text", "by": "core"}), 4),
                           (("edit_note", {"operation": "edit_note replace_text", "by": "python", "reason": "no_lease"}), 1),
+                          (("memory_settings", {"operation": "notice", "by": "core"}), 2),
+                          (("memory_settings", {"operation": "notice", "by": "python", "reason": "differs"}), 1),
                           (("a_later_command", {"operation": "a_later_command", "by": "core"}), 9)):
         metrics.inc_counter(save_route.SAVES_METRIC, {"command": labels[0], **labels[1]}, saves)
+    for found, files in (("equal", 2), ("different", 1)):
+        metrics.inc_counter(save_route.READ_BACK_METRIC, {"command": "memory_settings", "operation": "notice", "found": found}, files)
     for took in (8, 30, 40):
         metrics.observe_duration_ms(save_route.TURN_METRIC, took, {"command": "save_episode"})
     metrics.observe_duration_ms(save_route.HANDED_BACK_METRIC, 12, {"command": "save_episode"})
@@ -822,6 +844,9 @@ def test_the_status_says_what_the_serving_process_counted(
     unused = {**off, "core": 0, "python": {}, "operations": {}, "turn_ms": None, "handed_back_ms": None}
     assert said["commands"] == {
         **dict.fromkeys(PORTED, unused),
+        "configure_memory": {**unused, "read_back": {}},
+        "memory_settings": {**unused, "core": 2, "python": {"differs": 1}, "operations": {"notice": {"core": 2, "python": {"differs": 1}}},
+                            "read_back": {"equal": 2, "different": 1}},
         "edit_note": {**unused, "core": 6, "python": {"no_lease": 1}, "operations": {
             "edit_note set_tags": {"core": 2, "python": {}}, "edit_note replace_text": {"core": 4, "python": {"no_lease": 1}}}},
         "save_episode": {**on, "core": 3, "python": {"no_lease": 1}, "operations": {"save_episode": {"core": 3, "python": {"no_lease": 1}}},
@@ -831,11 +856,13 @@ def test_the_status_says_what_the_serving_process_counted(
     counts = "3 saves by the core, 1 by Python (no_lease 1), each 12.0 ms later on average because the core was asked first"
     edits = ("edit_note: off, 6 saves by the core, 1 by Python (no_lease 1); edit_note replace_text 4 by the core, 1 by Python; "
              "edit_note set_tags 2 by the core, 0 by Python")
+    settings = ("memory_settings: off, 2 saves by the core, 1 by Python (differs 1); notice 2 by the core, 1 by Python; "
+                "read back 1 different, 2 equal")
     lines = save_route.lines(said)
-    assert sorted(lines) == [edits, f"save_episode: on, {counts}"]
+    assert sorted(lines) == [edits, settings, f"save_episode: on, {counts}"]
     # After its switch went off, the owner still sees that the core saved here.
     said["commands"]["save_episode"]["state"] = "off"
-    assert sorted(save_route.lines(said)) == [edits, f"save_episode: off, {counts}"]
+    assert sorted(save_route.lines(said)) == [edits, settings, f"save_episode: off, {counts}"]
 
 
 def test_a_command_whose_saves_the_audit_cannot_judge_is_shown_as_not_ready(
@@ -852,6 +879,11 @@ def test_a_command_whose_saves_the_audit_cannot_judge_is_shown_as_not_ready(
     assert {*lacking["manage_memory_file"]} == {
         "files.delete.recursive", "files.delete.allow_curated", "files.move.fields", "files.move.promotion_reason", "files.move.validate_only"}
     assert lacking["manage_packs"] == ["pack.export.to"]
+    assert {*lacking["connect_memory"]} == {
+        f"connections.create_entity.{name}" for name in ("entity_family", "registry_scope", "facets", "ref")}
+    assert {*lacking["schema_memory"]} == {
+        *(f"schema.save.{name}" for name in ("name", "registry_scope", "review", "vocabulary_ref", "vocabulary_fingerprint")),
+        "schema.restore.registry_scope", "schema.restore.review"}
     assert (lacking["save_source"], lacking["save_evidence"]) == (["upload", "sensitivity"], ["upload", "sensitivity", "options"])
 
     assert cli.main(["save-core", "on", "add_record", "save_episode"]) == 0
@@ -865,7 +897,7 @@ def test_a_command_whose_saves_the_audit_cannot_judge_is_shown_as_not_ready(
 #: The edits that the audit judges by their requests, so the core may make them.
 JUDGED_EDITS = (
     "replace_text", "replace_section append", "replace_section prepend", "replace_section replace", "set_tags", "set_fields",
-    "edit_observation", "supersede_observation",
+    "edit_observation", "edit_observation links", "supersede_observation", "link_observation",
 )
 
 
@@ -1115,8 +1147,14 @@ def test_an_append_to_a_file_stays_with_python() -> None:
     ("manage_memory_file", "files.append", {"path": "Papers/Bell.md", "content": "x"}, "operation_unproven"),
     ("manage_packs", "pack.export", {"pack": "bells", "selection": {}}, "core"),
     ("manage_packs", "pack.export", {"pack": "bells", "selection": {}, "to": "out"}, "argument_unproven"),
+    ("schema_memory", "schema.save", {"subject": "bells", "proposal": {}, "expected_hash": "none", "why": "New."}, "core"),
+    ("schema_memory", "schema.save", {"subject": "bells", "proposal": {}, "registry_scope": "own"}, "argument_unproven"),
+    ("schema_memory", "schema.restore", {"subject": "bells", "version": "1", "expected_hash": "none", "why": "Old."}, "core"),
+    ("schema_memory", "schema.restore", {"subject": "bells", "version": "1", "review": "seen"}, "argument_unproven"),
+    ("schema_memory", "schema.bind_project", {"project": "bells", "target": "/srv/bells"}, "core"),
+    ("schema_memory", "schema.unbind_project", {"target": "/srv/bells"}, "core"),
 ])
-def test_the_core_gets_the_file_and_pack_saves_that_have_a_rule(
+def test_the_core_gets_the_saves_of_the_write_door_that_have_a_rule(
     sound_sqlite: None, monkeypatch: pytest.MonkeyPatch, command: str, operation: str, arguments: dict, maker: str,
 ) -> None:
     """Catches a deletion, a move or an export in a form that no rule of the audit reads, and that the core makes nevertheless
@@ -1239,7 +1277,7 @@ def test_the_core_is_asked_again_with_the_places_that_it_lacked(pages: int, plac
 
     held, known = {"path": "a staged file"}, dict[str, dict]()
 
-    def state(_owners: tuple[str, ...], pages: list[str]) -> dict[str, dict]:
+    def state(_owners: tuple[str, ...], pages: list[str], _files: object) -> dict[str, dict]:
         known.update({page: {} for page in pages if page != placeless})
         return {**known}
 

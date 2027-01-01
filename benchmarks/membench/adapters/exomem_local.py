@@ -128,7 +128,6 @@ def lexical_profile(name: str = "neutral-lexical") -> Profile:
             # the retrieval floor makes the failure loud rather than silent.
             "EVERMATTER_DISABLE_CLIP": "1",
             "EVERMATTER_DISABLE_QUERY_LOG": "1",
-            "EVERMATTER_VEC_BACKEND": "numpy",
             "EVERMATTER_LEXICAL_BACKEND": "python",
         },
     )
@@ -452,11 +451,10 @@ class ExomemLocalAdapter:
         if cites and not paths:
             return False, f"none of {cites} were captured; cannot link the chain"
 
-        # exomem refuses an active compiled note with no qualifying typed
-        # relation (SEMANTIC_CONTRACT_BLOCKED / RELATION_DISPOSITION_MISSING).
-        # That requirement is the product being strict about exactly what this
-        # altitude measures, so it is satisfied with a real `derived_from` edge
-        # per cited source rather than waived with a reviewed-none disposition:
+        # exomem saves a compiled note without a typed relation with a warning.
+        # The relation is exactly what this altitude measures, so the note
+        # carries a real `derived_from` edge per cited source and no
+        # reviewed-none disposition:
         # the edge IS the citation chain, and asserting "no relation applies"
         # would discard the thing under test.
         content = op["content"]

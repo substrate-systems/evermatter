@@ -32,7 +32,7 @@ def test_proposed_relation_review_completes_validation_without_persisting_conten
     )
     page = tmp_path / relative
     page.parent.mkdir(parents=True)
-    # The page lies past the activation boundary with no relation decision, so a write needs one.
+    # The page lies past the activation boundary with no relation decision, so a write can record one.
     activation_manifest.ensure_manifest(tmp_path)
     page.write_text(original)
     current = semantic_index.current_parent_index_state(tmp_path, relative, source=original).document.units[0]
@@ -63,13 +63,13 @@ def test_proposed_relation_review_completes_validation_without_persisting_conten
 
     before = {path.relative_to(tmp_path): path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
     first = validate()
-    assert first["contract_result"]["should_block"] is True
+    assert first["contract_result"]["relation_disposition"]["kind"] == "missing"
     reviewed = validate(
         relation_disposition="reviewed_none",
         relation_review_reason="The complete corpus has this single page and no distinct relation target.",
     )
     assert reviewed["mutated"] is False
-    assert reviewed["contract_result"]["should_block"] is False
+    assert reviewed["contract_result"]["relation_disposition"]["kind"] == "reviewed_none"
     if route == "append":
         assert reviewed["after_hash"] == vault.content_hash(proposed)
     assert {path.relative_to(tmp_path): path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()} == before

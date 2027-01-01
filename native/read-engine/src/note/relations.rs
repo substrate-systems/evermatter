@@ -1,7 +1,7 @@
 //! The relations between units and pages that the store holds: those that a note has and gains, and what each one says
 //! for the note (`unit_edges`, `semantic_contract.stored_relationship_fact`). `stated` has the ones in a page's text.
 
-use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
+use std::collections::{btree_map::Entry, BTreeMap, BTreeSet, HashSet};
 
 use rusqlite::{params, Connection, OptionalExtension, Row, Rows};
 
@@ -16,8 +16,9 @@ use crate::derive::inputs::Inputs;
 use crate::derive::pyjson::{dumps, Style};
 use crate::derive::resolve::{name_key, title_key, without_suffix};
 use crate::derive::unicode::{casefold, strip};
+use crate::derive::work;
 use crate::json::J;
-use crate::model::{End, PageRef, Placement, Relation, RelationChange, RelationId, Unit, UnitId};
+use crate::model::{End, PageRef, Placement, Relation, RelationChange, RelationId, Retirement, Unit, UnitId};
 use crate::protocol::Reason::{ArgsUnported, NameUnresolved, PageUnported};
 use crate::save::derived::DEPENDENTS;
 use crate::save::plan::Base;
@@ -216,13 +217,27 @@ impl<'a> Others<'a> {
     }
 }
 
-/// What the save adds for the links of one new unit.
+/// What the save changes for the links of one unit.
 pub struct Added {
     pub change: RelationChange,
+    /// The relations that the unit gains.
     pub edges: Vec<Edge>,
     pub reads: Vec<(PageRef, Base)>,
     /// What the save's token binds of the change (`plan_change`).
     pub digest: String,
+    /// The relations that Python leaves the unit, though the call does not name them: what it replaces.
+    pub kept: Vec<String>,
+}
+
+/// What becomes of the relations that the unit has already.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Earlier {
+    /// It has none: the unit is new, or its line gets a place for them.
+    Never,
+    /// They stay beside the new ones.
+    Stay,
+    /// The call names the whole list, so the others go.
+    Go,
 }
 
 /// One relation that the new unit states: to another page, or to a unit there or on the note itself.
@@ -242,24 +257,34 @@ pub fn are_citations(links: &[Link], inputs: &Inputs, rules: &Rules) -> bool {
     !links.is_empty() && links.iter().all(is_citation)
 }
 
-/// `unit_edges.plan_change` for a unit that no relation has yet.
-pub fn added(
+/// `unit_edges.plan_change`. None for a unit that has no relation and gets none.
+pub fn changed(
     store: &Connection,
     note: &Side,
-    anchor: &str,
+    (anchor, earlier): (&str, Earlier),
     links: &[Link],
     others: &mut Others,
     ids: &mut Ids,
     (actor, reason): (&str, Option<&str>),
-) -> Result<Added, Refusal> {
+) -> Result<Option<Added>, Refusal> {
     // The revision of the pages and of their relations, which the commit compares with the unit's.
     let seen_at = store.query_row("SELECT revision FROM store_mode WHERE id = 1", [], |row| row.get(0))?;
-    require(known(store, note, anchor)?.is_none(), PageUnported)?;
-    let source = UnitId(ids.take()?.to_owned());
+    let was_known = known(store, note, anchor)?;
+    require(was_known.is_none() || earlier != Earlier::Never, PageUnported)?;
+    if links.is_empty() && was_known.is_none() {
+        return Ok(None);
+    }
+    let (source, units) = match &was_known {
+        Some(id) => (id.clone(), Vec::new()),
+        None => {
+            let id = UnitId(ids.take()?.to_owned());
+            (id.clone(), vec![unit_at(note, anchor, id)?])
+        }
+    };
     let mut change = RelationChange {
         actor: actor.to_owned(),
         reason: reason.map(str::to_owned),
-        units: vec![unit_at(note, anchor, source.clone())?],
+        units,
         seen: vec![source.clone()],
         seen_at,
         ..RelationChange::default()
@@ -315,14 +340,40 @@ pub fn added(
         };
         let (id, whole) = (id.as_ref().map(|id| id.0.as_str()), id.is_none());
         let (own_path, own_ref) = (whole.then_some(path.as_str()), whole.then_some(page_ref.as_str()));
-        wanted.insert(shown([Some(label), id, own_path, own_ref]), (label, link, target));
+        let key = Key::of([Some(label), id, own_path, own_ref]);
+        wanted.insert(shown([Some(label), id, own_path, own_ref]), (label, link, target, key));
         let told = [Some(label), Some(path.as_str()), unit.as_deref(), Some(page_ref.as_str())];
         targets.push(told.map(|part| part.map(str::to_owned)));
     }
     // One page can have two names in the call, and Python's token binds each.
     require(wanted.len() == links.len(), ArgsUnported)?;
+    let (mut held, mut last_retired) = (BTreeSet::new(), 0);
+    let (mut kept, mut gone) = (Vec::new(), Vec::new());
+    if was_known.is_some() {
+        let keys: HashSet<&Key> = wanted.values().map(|(.., key)| key).collect();
+        for Holds { id, key, end } in holds(store, &source)? {
+            if keys.contains(&key) {
+                held.insert(key);
+            } else if earlier == Earlier::Go {
+                let label = key.0[0].clone().unwrap_or_default();
+                if others.rules.replacement.relations.contains(&label) {
+                    kept.push(format!("The link {label} -> {end} stays: an edit does not remove it."));
+                } else {
+                    gone.push(id);
+                }
+            }
+        }
+        for (.., key) in wanted.values() {
+            last_retired = last_retired.max(retired_at(store, &source, key)?);
+        }
+    }
+    change.retired = gone.iter().map(|id| Retirement { id: RelationId(id.clone()), successor: None }).collect();
+    gone.sort();
     let mut edges = Vec::new();
-    for (label, link, target) in wanted.into_values() {
+    for (label, link, target, key) in wanted.into_values() {
+        if held.contains(&key) {
+            continue;
+        }
         let id = ids.take()?.to_owned();
         change.added.push(Relation {
             id: RelationId(id.clone()),
@@ -347,14 +398,58 @@ pub fn added(
         J::str(&note.path),
         J::str(anchor),
         J::Arr(targets.collect()),
-        J::Arr(Vec::new()),
+        J::Arr(gone.iter().map(J::str).collect()),
         J::Arr(guards.collect()),
-        // The last revision that retired one of these relations: none did, because the unit is new.
-        J::Int(0),
+        // The last revision that retired one of these relations.
+        J::Int(last_retired),
     ]);
     let digest = hex_digest(dumps(&sealed, COMPACT).as_bytes());
     let reads = read.into_iter().map(|(path, base)| Ok((page(&path)?, base)));
-    Ok(Added { change, edges, reads: reads.collect::<Result<_, Refusal>>()?, digest })
+    Ok(Some(Added { change, edges, reads: reads.collect::<Result<_, Refusal>>()?, digest, kept }))
+}
+
+/// A relation as its row names it: the label, and the other end by the unit or by the page and its reference
+/// (`Relationship.key`).
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct Key([Option<String>; 4]);
+
+impl Key {
+    fn of(parts: [Option<&str>; 4]) -> Key {
+        Key(parts.map(|part| part.map(str::to_owned)))
+    }
+}
+
+/// A relation that a unit has.
+struct Holds {
+    id: String,
+    key: Key,
+    /// Its other end, as Python names it to the caller.
+    end: String,
+}
+
+/// Every active relation that the unit states, in Python's order (`relationships.outgoing_unit`).
+fn holds(store: &Connection, unit: &UnitId) -> Result<Vec<Holds>, Refusal> {
+    let mut rows = store.prepare(
+        "SELECT r.id, r.relation_type, r.target_unit_id, r.target_page_path, r.target_page_ref, \
+           coalesce(t.parent_path || '#' || t.anchor, r.target_page_path) \
+         FROM store_relationships r LEFT JOIN store_unit_ids t ON t.id = r.target_unit_id \
+         WHERE r.source_unit_id = ?1 AND r.retired_revision IS NULL ORDER BY r.relation_type, r.id",
+    )?;
+    let holds = rows.query_map([&unit.0], |row| {
+        let key = Key([row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?]);
+        Ok(Holds { id: row.get(0)?, key, end: row.get(5)? })
+    })?;
+    let holds = holds.collect::<Result<Vec<_>, _>>()?;
+    work::add(holds.len());
+    Ok(holds)
+}
+
+/// The revision that last took this relation from the unit, or 0 (`relationships.last_retirement`).
+fn retired_at(store: &Connection, unit: &UnitId, Key([label, other, page, page_ref]): &Key) -> Result<i64, Refusal> {
+    let last = "SELECT coalesce(max(retired_revision), 0) FROM store_relationships \
+                WHERE source_unit_id = ?1 AND relation_type = ?2 AND target_unit_id IS ?3 \
+                AND target_page_path IS ?4 AND target_page_ref IS ?5 AND retired_revision IS NOT NULL";
+    Ok(store.query_row(last, params![unit.0, label, other, page, page_ref], |row| row.get(0))?)
 }
 
 /// `repr` of a tuple whose texts have no character that `repr` spells in another way.

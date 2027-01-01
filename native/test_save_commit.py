@@ -17,7 +17,9 @@ import re
 import sqlite3
 import subprocess
 import sys
+from collections import Counter
 from contextlib import closing
+from itertools import product
 from pathlib import Path
 from typing import Any
 
@@ -234,12 +236,11 @@ def parts_of_the_log(running: Process) -> tuple[dict[str, list[Any]], dict[str, 
 
 def test_each_save_over_a_long_log_leaves_pythons_rows_and_writes_few_of_them(template):  # noqa: F811
     """Catches a row or a full text of an entry that stood before the save and is not the one that Python writes, and a
-    save that writes those of every entry anew. The first save does so, because Python left no number free above them."""
+    save that writes those of every entry anew. The first save does so, because Python left no number free above them.
+    Each later one moves the line of every entry, so it changes each row once, and no full text that stays the same."""
     count = 200
     entries = "".join(f"\n## [2026-01-02] note | Tide mark {number}\n\n> The mark at pier {number} was read.\n" for number in range(count))
     text = "SELECT CAST(body AS TEXT) FROM store_pages WHERE path = ?"
-    # Each write of a unit's row or of its full text leaves one row here.
-    journal = "SELECT coalesce(max(seq), 0) FROM catalogue_changes"
     another = (*_note("Rope survey", "Rope was counted along the breakwater.")[1:], "rope-survey")
     with arranged(template) as (root, url), serve(root, url) as running:
         def put_by_python(log: str) -> None:
@@ -247,23 +248,39 @@ def test_each_save_over_a_long_log_leaves_pythons_rows_and_writes_few_of_them(te
                 assert python.ask("put", LOG, log) is True
             assert running.ask("settle")
 
+        def written(table: str) -> Counter[int]:
+            """How often the row with each number was written since the last save."""
+            return Counter(number for number, in in_store(root, "SELECT number FROM writes WHERE part = ?", table))
+
+        # The change journal of the store cannot tell a row from a full text: each write of either leaves two rows there.
+        in_store(root, "CREATE TABLE writes(part TEXT, number INTEGER)")
+        for (table, number), event in product((("semantic_units", "rowid"), ("unit_fts_content", "id")), ("INSERT", "UPDATE", "DELETE")):
+            at = f"{'OLD' if event == 'DELETE' else 'NEW'}.{number}"
+            in_store(root, f"CREATE TRIGGER wrote_{table}_{event} AFTER {event} ON {table} "
+                           f"BEGIN INSERT INTO writes VALUES ('{table}', {at}); END")
+
         ((log,),) = running.ask("rows", text, LOG)
         assert LOG_TOP in log
         put_by_python(log.replace(LOG_TOP, LOG_TOP + entries, 1))
-        written = []
-        for number, call in enumerate((NOTE, OBSERVE, another)):
-            stood = parts_of_the_log(running)[1]
+        for turn, call in enumerate((NOTE, OBSERVE, another)):
+            old_rows, stood = parts_of_the_log(running)
             assert len(stood["semantic_units"]) >= count, "the entries of the log are no units any more"
-            ((before,),) = running.ask("rows", journal)
+            in_store(root, "DELETE FROM writes")
             said = running.ask("core", "none", save_protocol.new_token(), None, *call)
             assert "revision" in said, said
-            ((after,),) = running.ask("rows", journal)
-            written.append(after - before)
-            numbers = parts_of_the_log(running)[1]
+            units, texts = written("semantic_units"), written("unit_fts_content")
+            rows, numbers = parts_of_the_log(running)
             assert len(numbers["semantic_units"]) > len(stood["semantic_units"]), "the save left no entry in the log"
-            assert number == 0 or all(set(stood[table]) <= set(numbers[table]) for table in PARTS), call
+            before, after = (dict(zip(at["semantic_units"], (unit[0] for unit in of["semantic_units"]), strict=True))
+                             for at, of in ((stood, old_rows), (numbers, rows)))
+            if turn == 0:
+                assert units.keys() >= before.keys() | after.keys() and texts.keys() >= after.keys(), "a write was not seen"
+            else:
+                assert all(set(stood[table]) <= set(numbers[table]) for table in PARTS), call
+                same = {number for number, full_text in before.items() if after[number] == full_text}
+                assert len(same) >= count and not same & texts.keys(), (call, sorted(same & texts.keys()))
+                assert max(units[number] for number in before) == 1, (call, units.most_common(3))
             assert running.ask("settle")
-        assert written[0] > 3 * count and max(written[1:]) < 2 * count, written
 
         rows, _numbers = parts_of_the_log(running)
         ((log,),) = running.ask("rows", text, LOG)
@@ -296,13 +313,16 @@ FENCES = {
 }
 #: The rows that a save of Python asks for and that forbid nothing: what the store is, and how far its commits and its
 #: passes have come. The two named "legacy" are the ends of the range that a read of all the other rows leaves out. The
-#: last three say which release derived the rows. The thread that saves a row asks for them between two calls, where it
-#: looks once a second for derived rows that are behind (`rederive.pending`), so not every run sees them.
+#: last four say which release derived the rows, and the last one under which limit on the categories of a unit. The
+#: thread that saves a row asks for them between two calls, where it looks once a second for derived rows that are behind
+#: (`rederive.pending`), so not every run sees them. They tell a later pass which pages to derive again, and Python
+#: refuses no save for them. The core gives a save back under another limit
+#: (`test_a_store_whose_rows_follow_another_category_limit_is_pythons_to_save`).
 ASKED_TOO = {
     "commit_seq", "instance_id", "lease_epoch", "lineage", "schema_version", "store_head_hash", "store_id",
     "core.commits", "core.revisions", "vault_store_overlay_revision", "vault_store_registry_revision",
     "legacy-original:", "legacy-original;",
-    "vault_store_owner_schema", "vault_store_parser_version", "vault_store_admission_version",
+    "vault_store_owner_schema", "vault_store_parser_version", "vault_store_admission_version", "vault_store_category_limit",
 }
 
 

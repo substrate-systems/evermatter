@@ -111,15 +111,14 @@ rewind one line · `s` skip an optional step.
 ## Governed write-back
 
 Saving an insight (`w` on Ask, or Capture's insight kind) writes through
-`create_note`. Two governed rules are handled for you, visibly:
+`create_note`. Two things are handled for you, visibly:
 
 - every compiled note needs at least one semantic unit — the editor pre-fills
   an editable `## Observations` line, and if a draft has none, one is appended
   restating the title;
-- a new page without a qualifying typed relation needs an explicit relation
-  disposition — the TUI runs the validate→commit draft flow and records your
-  confirmation as a `reviewed_none` disposition with an audit reason. Connect
-  the note properly later via `evermatter connect` or the Review Studio.
+- a new page that links to no other page saves in one step, and the TUI says that
+  it is not linked yet. It waits in the `unlinked` review queue. Connect it later
+  via `evermatter connect` or the Review Studio.
 
 ## Local vs Hosted
 

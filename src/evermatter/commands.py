@@ -1550,8 +1550,9 @@ def op_bootstrap(
         "preview": "call create_note with preview=true to read the semantic feedback without writing",
         "commit": "after review, call create_note again without preview; the write validates the same bytes again",
         "unlinked": (
-            "when no truthful link applies, send a bounded unlinked_reason; "
-            "never fabricate one or infer review from missing links"
+            "a note without a link saves and waits in the unlinked queue; link a related page that the text "
+            "names, with a specific kind when the text says it; never ask the person which "
+            "pages relate; unlinked_reason is optional and records why no link applies"
         ),
         "generic": (
             "a write that adds a generic relation is refused with GENERIC_RELATION_REFUSED, "
@@ -1570,8 +1571,7 @@ def op_bootstrap(
     }
     public_reviewed_existing_edit = {
         "rule": (
-            "if refused for relation review, send the edit again with unlinked_reason when no "
-            "truthful link applies; preview=true shows the review without writing"
+            "an edit needs no link to save; preview=true shows its review without writing"
         ),
     }
     if listed("record_memory"):
@@ -2041,7 +2041,7 @@ def op_bootstrap(
             ),
             "next_action": "Follow `next_action` when present.",
         },
-        "workflow_skills": workflow_skills_module.bootstrap_entries(),
+        "workflow_skills": workflow_skills_module.bootstrap_entries(_unsearchable()),
         "authoring_contract": {
             "canonical_loop": [
                 "search_memory for prior notes and sources",
@@ -2301,11 +2301,11 @@ def op_bootstrap(
                     "draft_hash plus draft_token; changed drafts must be validated again"
                 ),
                 "reviewed_none": (
-                    "when no truthful relation applies, send "
+                    "optional: a note without a link saves and waits in the unlinked queue. Link a page that "
+                    "the text names, with a specific kind when it says one; never ask the person which "
+                    "pages relate. To record that none applies, send "
                     'relation_disposition="reviewed_none" and a bounded '
-                    "relation_review_reason; a validated draft also sends its "
-                    "relation_review_hash; "
-                    "never fabricate a none decision or infer review from missing relations"
+                    "relation_review_reason, never fabricated; a validated draft adds relation_review_hash"
                 ),
                 "generic": (
                     "a write that adds a generic relation is refused with GENERIC_RELATION_REFUSED, "
@@ -2327,50 +2327,9 @@ def op_bootstrap(
                 if public else
                 {
                     "rule": (
-                        "if refused for relation review, re-send the edit with "
-                        "relation_disposition reviewed_none and a reason when no truthful "
-                        "relation applies; a validated edit adds transition_token and "
-                        "relation_review_hash"
+                        "an edit needs no link to save; reviewed_none and a reason are optional; a validated "
+                        "edit adds transition_token and relation_review_hash, as generic always does"
                     )
-                }
-                if profile == "compact"
-                else {
-                    "validate_call": {
-                        "tool": "edit_note",
-                        "arguments": {
-                            "path": layout_module.example_note_path("Research", "example.md"),
-                            "why": "refresh relation review",
-                            "operation": {
-                                "kind": "replace_string",
-                                "old_string": "before",
-                                "new_string": "after",
-                                "validate_only": True,
-                            },
-                        },
-                    },
-                    "commit_call": {
-                        "tool": "edit_note",
-                        "arguments": {
-                            "path": layout_module.example_note_path("Research", "example.md"),
-                            "why": "refresh relation review",
-                            "operation": {
-                                "kind": "replace_string",
-                                "old_string": "before",
-                                "new_string": "after",
-                                "transition_token": "<returned transition_token>",
-                                "relation_disposition": "reviewed_none",
-                                "relation_review_hash": "<returned relation_review_hash>",
-                                "relation_review_reason": (
-                                    "No honest typed relation applies."
-                                ),
-                            },
-                        },
-                    },
-                    "rule": (
-                        "if refused, re-send the edit with reviewed_none and a bounded "
-                        "reason; a validated edit adds semantic.transition_token and "
-                        "semantic.relation_review_hash"
-                    ),
                 }
             ),
         },
@@ -2524,6 +2483,10 @@ def op_bootstrap(
     }
 
     if profile in ("full", "diagnostics"):
+        def upload_call(lane: str) -> str:
+            return call_text("transfer_artifact", {
+                "operation": "upload", "lane": lane, "hold": True, "expected_sha256": "<sha256>"})
+
         payload["examples"] = [
             {
                 "goal": "safe existing-vault adoption",
@@ -2531,11 +2494,11 @@ def op_bootstrap(
             },
             {
                 "goal": "cheap proactive recall",
-                "call": "search_memory(query='...', detail='compact', rerank=false)",
+                "call": call_text("ask_memory", {"query": "...", "detail": "compact", "rerank": False}),
             },
             {
                 "goal": "reason across top matches",
-                "call": "search_memory(query='...', deep=true)",
+                "call": call_text("ask_memory", {"query": "...", "deep": True}),
             },
             {
                 "goal": "capture a durable conclusion",
@@ -2548,33 +2511,32 @@ def op_bootstrap(
             {
                 "goal": "preserve attached binary files when the client supplies file handles",
                 "call": (
-                    "preserve_artifacts(scope='...', category='...', files=["
-                    "{'download_url': 'https://...', 'file_id': '...', "
-                    "'mime_type': 'image/png', 'file_name': 'receipt.png'}])"
+                    call_text("preserve_artifacts", {"scope": "...", "category": "...", "files": [
+                        {"download_url": "https://...", "file_id": "...",
+                         "mime_type": "image/png", "file_name": "receipt.png"}]})
                 ),
             },
             {
                 "goal": "preserve an attached original with its transcription",
                 "call": (
-                    "preserve_artifacts(scope='...', category='...', files=[<handle>], "
-                    "transcriptions=[{'file_id': '<handle file_id>', 'text': '...'}])"
+                    call_text("preserve_artifacts", {"scope": "...", "category": "...", "files": ["<handle>"],
+                                                     "transcriptions": [{"file_id": "<handle file_id>", "text": "..."}]})
                 ),
             },
             {
                 "goal": "preserve a local client's file",
                 "call": (
-                    "transfer_artifact(operation='upload', lane='evidence', hold=true, expected_sha256='<sha256>'), "
-                    "send the file with the skill's upload block, then pass the returned `file` handle in "
-                    "preserve_artifacts(files=[...]); lane 'source' for capture_source"
+                    upload_call("evidence") + ", send the file with the skill's upload block, then pass the returned "
+                    "`file` handle in " + call_text("preserve_artifacts", {"files": ["<returned file>"]})
+                    + "; lane 'source' for " + operation_entries.tools_text("capture_source", tool_shape)
                 ),
             },
             {
                 "goal": "preserve binaries when the client cannot supply file handles",
                 "call": (
-                    "transfer_artifact(operation='upload', lane='source', hold=true, "
-                    "expected_sha256='<sha256>'), then send the file with the skill's upload block, then "
-                    "capture_source(files=[<returned file>], expected_sha256=...); "
-                    "success requires its receipt"
+                    upload_call("source") + ", then send the file with the skill's upload block, then "
+                    + call_text("capture_source", {"files": ["<returned file>"], "expected_sha256": "<sha256>"})
+                    + "; success requires its receipt"
                 ),
             },
         ]
@@ -4635,12 +4597,9 @@ def _resolve_source_kind_argument(
 ) -> str:
     """Collapse the two names for the source-kind axis into the kind to file under.
 
-    Neither supplied is refused for an agent and recorded as `unclassified` when no
-    agent is in the loop (`add.capture_kind`).
+    Neither supplied leaves the kind open (`add.capture_kind`).
     """
-    return add_module.capture_kind(
-        vault_root, _supplied_source_kind(source_type, source_kind), unattended=_unattended_capture()
-    )
+    return add_module.capture_kind(vault_root, _supplied_source_kind(source_type, source_kind))
 
 
 def _supplied_source_kind(source_type: str | None, source_kind: str | None) -> str | None:
@@ -4668,13 +4627,6 @@ def _supplied_source_kind(source_type: str | None, source_kind: str | None) -> s
         except source_taxonomy.TaxonomyError as exc:
             raise ValueError(f"INVALID_SOURCE: {exc}") from exc
     return supplied_kind or supplied_type or None
-
-
-def _unattended_capture() -> bool:
-    """Whether an explicit human adapter bound this capture, without a wire flag."""
-    from . import source_taxonomy
-
-    return source_taxonomy.is_human_capture()
 
 
 def _add_source(
@@ -4792,10 +4744,11 @@ def op_add(
         {path, warnings}. On schema violation, raises a structured error
         with code=INVALID_SOURCE, the missing fields, and the reason.
     """
-    return _add_source(
+    kind = _resolve_source_kind_argument(vault_root, source_type, source_kind)
+    out = _add_source(
         vault_root,
         source_schema,
-        kind=_resolve_source_kind_argument(vault_root, source_type, source_kind),
+        kind=kind,
         content=content,
         title=title,
         slug=slug,
@@ -4806,6 +4759,28 @@ def op_add(
         projects=projects,
         raw_protection=raw_protection,
     )
+    if add_module.kind_is_open(kind):
+        pages = source_coverage_module.released_source_paths(vault_root, [out["path"]])
+        _ask_for_open_kind(vault_root, out, pages, kind, {out["path"]: (out["ref"],)})
+    return out
+
+
+def _ask_for_open_kind(
+    vault_root: Path, out: dict, pages: Sequence[str], kind: str | None, source_refs: Mapping[str, Sequence[str]],
+) -> None:
+    """State in a capture's reply that the kind of its saved `pages` is open, with the one call that sets it.
+
+    `kind` is what this call filed under; a real one here was not applied, because the page was already there.
+    """
+    if not (waiting := add_module.open_kind_pages(vault_root, pages)):
+        return
+    out["kind_open"], step = add_module.open_kind_reply(waiting, None if add_module.kind_is_open(kind) else kind)
+    out["next_action"] = " ".join(filter(None, (step, out.get("next_action"))))
+    from . import source_result_attribution
+
+    if source_result_attribution.active():
+        refs = tuple(ref for page in waiting for ref in source_refs.get(page, ()))
+        source_result_attribution.bind(out, refs, paths=(("kind_open",), ("next_action",)))
 
 
 def op_audit(
@@ -6102,7 +6077,8 @@ def op_replace(
                     predecessor_hash=predecessor_hash,
                 ),
             )
-            value["relation_review_hash"] = value["draft_hash"]
+            if value["relation_review_hash"] is not None:
+                value["relation_review_hash"] = value["draft_hash"]
             return value
 
         effective_draft_hash = draft_hash
@@ -6811,8 +6787,8 @@ def op_note(
         draft_id: Draft identity returned by validate_only.
         draft_hash: Exact reviewed draft hash returned by validate_only.
         draft_token: Opaque destination/date token returned by validate_only.
-        relation_disposition: Reviewed relation outcome for commit, usually
-            reviewed_none when no honest relation exists.
+        relation_disposition: Optional reviewed relation outcome for commit;
+            reviewed_none records that no honest relation exists.
         relation_review_hash: Draft hash covered by the relation review.
         relation_review_reason: Audit reason for a reviewed-none disposition.
         vocabulary_decision: After a vocabulary_preparation response, submit its
@@ -9043,6 +9019,9 @@ def op_activate_context(
     # `workspace`, `repository` and `repositories` have one other reader: the domain profiles
     # block, which finds the projects they name and touches their domains. None
     # enters the packet, the token or the log, and the repositories reach nothing else.
+    # `client`, `session` and `workspace` have one other reader, before this call: a REST or CLI recall that holds
+    # the keys a hook derives gets its calls spelled as the public tools, because the agent that reads it holds those
+    # (`capabilities.for_hook`).
     # An agent without hooks knows its folder, not its key: an absolute path becomes the key its folder binding holds.
     from . import late_recall, project_binding, read_next_action
     from .vault_store import read as store_read_module
@@ -12036,7 +12015,7 @@ def op_capture_source(
     hold=true, expected_sha256=...) then send the file with the skill's upload block.
     A Cloud cell without transfer_artifact needs handles. Over stdio,
     send a text file's whole text in content; a binary file cannot be kept there.
-    source_kind is required.
+    Without source_kind the Source is saved, and the reply asks you for its kind.
 
     Args:
         content: Authored text, or supply files or passages.
@@ -12206,7 +12185,8 @@ def op_capture_source(
     # kind keeps its predecessor's.
     kind = (
         None if metadata_only and not named_kind
-        else str(carried["source_type"]) if not named_kind and carried.get("source_type")
+        else add_module.capture_kind(vault_root, str(carried["source_type"]))
+        if not named_kind and carried.get("source_type")
         else _resolve_source_kind_argument(vault_root, source_type, source_kind)
     )
     if upload is not None:
@@ -12361,6 +12341,10 @@ def op_capture_source(
     # presentation step. A custody_only Source is safekeeping, not material a note cites.
     if out.get("mutated") is not False and custody_only is not True:
         out["next_action"] = _SAVE_SOURCE_PRESENTED_NEXT
+    # A new text page has the kind this call resolved. A file or a reused text can be a page that was already
+    # there, and a correction can keep an open kind, so those pages are read.
+    if add_module.kind_is_open(kind) or stores_original or out.get("mutated") is False:
+        _ask_for_open_kind(vault_root, out, cite_as, kind, source_refs)
     return out
 
 
@@ -15800,9 +15784,10 @@ def _bind_connect_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any
     return binding
 
 
-def _new_entity_boundary(vault_root: Path) -> AbstractContextManager[object]:
+def _connect_boundary(vault_root: Path) -> AbstractContextManager[object]:
     """The mutation boundary around a new entity, from the check that no page answers to its name to its commit, so that
-    two calls at once make one page. Only a call through the dispatcher takes it here, as `_registry_save_boundary` says."""
+    two calls at once make one page, and around an accepted relation, from the check of its suggestion to its commit. Only
+    a call through the dispatcher takes it here, as `_registry_save_boundary` says."""
     from .writer_lease import active_manager, active_mutation_request_id
 
     if (request_id := active_mutation_request_id()) is None:
@@ -16032,19 +16017,20 @@ def op_connect_memory(
                 raise ValueError(msg) from e
             return result.as_dict()
 
-        return relation_queue_module.accept(
-            vault_root,
-            ref=ref,
-            expected_hash=expected_hash,
-            why=why,
-            expected_fingerprint=expected_fingerprint,
-            source_path=(
-                page_names_module.resolve_page(vault_root, path, field="path") if path else path
-            ),
-            requested_relation=requested_relation,
-            bound=vocabulary_ref is not None and vocabulary_fingerprint is not None,
-            edit_memory=_accept_relations_edit,
-        )
+        with _connect_boundary(vault_root):
+            return relation_queue_module.accept(
+                vault_root,
+                ref=ref,
+                expected_hash=expected_hash,
+                why=why,
+                expected_fingerprint=expected_fingerprint,
+                source_path=(
+                    page_names_module.resolve_page(vault_root, path, field="path") if path else path
+                ),
+                requested_relation=requested_relation,
+                bound=vocabulary_ref is not None and vocabulary_fingerprint is not None,
+                edit_memory=_accept_relations_edit,
+            )
     if operation == "suggest-relations":
         # Relation proposals are owner work (see `op_suggest_relations`);
         # refused before the path is resolved.
@@ -16113,7 +16099,7 @@ def op_connect_memory(
     if operation == "create-entity":
         if refusal := _entity_required_refusal(vault_root, locals()):
             raise refusal
-        with _new_entity_boundary(vault_root):
+        with _connect_boundary(vault_root):
             return op_link(
                 vault_root,
                 entity_type=entity_type or "",
@@ -16315,8 +16301,9 @@ def op_adoption_studio(
             with none is refused.
         view: For run `status`, summary by default; inventory, selection, plan,
             outcomes or stale pages. Full is the explicit browser compatibility view.
-            `filing` takes the staged `path` and no run_id: state, progress, left_out (when done), stop,
-            needs, person and rate of the cell's own filing; `unknown` is not zero.
+            `filing` takes the staged `path` and no run_id: state, progress, left_out (when done; `files` of
+            them are files, the others export items or unread rests), exports (one row per export format: the
+            items found and, when done, `in_vault`), stop, needs, person and rate of the cell's own filing; `unknown` is not zero.
         offset: For status pages, a zero-based row offset.
         limit: For status pages, from 1 to 100 rows, also bounded by response bytes.
         revision: For status pages, the preceding summary's revision; restart paging if it changed.
@@ -20415,9 +20402,8 @@ def _added_relation_refusal(
     both resident and current: a preview that had to build either would hold the request thread for the whole
     vault, and the budget is spent before that build ends. A link to a page that does not resolve is allowed by
     the barrier, so the save queues. A preview that fails any other way, or runs out of `budget`, leaves the
-    save to its replay. So does a contract refusal such as a missing relation disposition: the preview of a
-    note returns a review for it and refuses only at the commit, and what satisfies it (a link into the page,
-    the vault's bootstrap state) is written by other saves.
+    save to its replay. So does a contract refusal, which the preview of a note returns as findings and which
+    refuses only at the commit.
 
     The barrier judges the page's status and the target's kind, and a queued or in-flight save that sets a
     frontmatter field (`Command.sets_any_frontmatter_field`, whichever page it names) can change either before
@@ -20636,26 +20622,10 @@ def _note_argument_refusal(arguments: Mapping[str, Any]) -> Exception | None:
 
 
 def _source_kind_refusal(vault_root: Path, arguments: Mapping[str, Any]) -> Exception | None:
-    """The leaf's refusal of a capture whose kind names conflict or that names no kind, or None.
-
-    Only those two are decided here: whether a named kind records a choice depends on the vault's
-    taxonomy, which a queued save could change, so the leaf decides that. A correction keeps its
-    predecessor's kind, which only the leaf reads. The missing-kind refusal lists the kinds with
-    counts taken only over the pages this caller may see, so it carries nothing the caller may not see.
-    """
-    if arguments.get("correction") is not None:
-        return None
+    """The leaf's refusal of a capture whose two kind names conflict, or None."""
     try:
-        supplied = _supplied_source_kind(arguments.get("source_type"), arguments.get("source_kind"))
+        _supplied_source_kind(arguments.get("source_type"), arguments.get("source_kind"))
     except ValueError as error:
-        return error
-    if supplied is not None:
-        return None
-    from .cli_ops import OpError
-
-    try:
-        add_module.capture_kind(vault_root, None, unattended=_unattended_capture())
-    except OpError as error:
         return error
     return None
 
@@ -20890,7 +20860,8 @@ def _observed_page_refusal(
                     operation, validate_only=False, unit=leaf["unit"], unit_ref=leaf["unit_ref"])
             ):
                 unsupported = observe_memory_module.new_unit_kind_refusal(
-                    vault_root, rel_path, frontmatter, kind=leaf["kind"], category=leaf["category"])
+                    vault_root, rel_path, frontmatter, kind=leaf["kind"], category=leaf["category"],
+                    verdict=leaf["verdict"], check_by=leaf["check_by"], relations=leaf["relations"])
                 refusal = None if unsupported is None else unsupported.leaf_error()
             if refusal is None:
                 semantic_writes_module.require_profile_preview(
@@ -21197,8 +21168,8 @@ def _unknown_predecessor_refusal(vault_root: Path, arguments: Mapping[str, Any],
 
 
 #: The fields of a record or plan save that send it down a route of its own before its collection title is judged: an
-#: edit by row id binds its row first, and a save that adds fields or starts a collection creates what it names.
-_OWN_ROUTE_FIELDS = ("item_id", "new_fields", "new_collection")  # nosemgrep: ep-word-set -- closed facade field names.
+#: edit by row id binds its row first, and a save that starts a collection creates what it names.
+_OWN_ROUTE_FIELDS = ("item_id", "new_collection")  # nosemgrep: ep-word-set -- closed facade field names.
 
 
 def _unknown_collection_title_refusal(profile: str) -> Callable[[Path, Mapping[str, Any], Any], Exception | None]:
@@ -21209,8 +21180,8 @@ def _unknown_collection_title_refusal(profile: str) -> Callable[[Path, Mapping[s
     collection with `INVALID_COLLECTION_PATH` (`collection_refs.unknown_title_refusal`), a path that ends in no
     manifest name with the same code, and a manifest path that names no file with `COLLECTION_NOT_FOUND`
     (`collection_refs.unmanifested_path_refusal`). A save that names its collection by reference or id, or by a
-    manifest path that a file holds, costs nothing here. A save that starts a collection or adds
-    fields, and an edit by `item_id`, whose binder answers first, are left to the replay. The refusal stands only while
+    manifest path that a file holds, costs nothing here. A save that starts a collection, one whose `new_fields` the
+    commit refuses first, and an edit by `item_id`, whose binder answers first, are left to the replay. The refusal stands only while
     no save open at the mark, accepted since it or in flight may bring a collection into being
     (`write_intake.collection_titles_given`): for a title, a save that gives another title does not count, and one
     whose title cannot be read does; for a path, any save that may change a declaration counts, because the queue keeps
@@ -21229,6 +21200,8 @@ def _unknown_collection_title_refusal(profile: str) -> Callable[[Path, Mapping[s
             if judge(vault_root, collection, budget, profile=profile) is not None or budget.remaining() <= 0:
                 return collection_refs.create_running()
         if not isinstance(collection, str) or any(arguments.get(name) is not None for name in _OWN_ROUTE_FIELDS):
+            return None
+        if arguments.get("new_fields") is not None and not record_memory_module.names_carried_fields(arguments):
             return None
         titled = collection_refs.names_a_title(collection)
         if not titled and "/" not in collection:

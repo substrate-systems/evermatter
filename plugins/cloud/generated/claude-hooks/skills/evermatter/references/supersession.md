@@ -70,8 +70,7 @@ If you swapped the two, undo it with `edit_note(action="set_fields")`, one field
 send the right call:
 
 1. On the page that was marked by mistake, set `superseded_by` to `[]`, then `status` to what it was.
-2. On the other page, set `supersedes` to what it was, or to `[]`. If that was its only link, add
-   `unlinked_reason`.
+2. On the other page, set `supersedes` to what it was, or to `[]`.
 
 ## Supersede one claim
 

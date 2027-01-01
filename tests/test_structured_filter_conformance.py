@@ -265,14 +265,11 @@ def _vector(first: float, second: float = 0.0) -> np.ndarray:
     return value
 
 
-@pytest.mark.parametrize("requested_backend", ["numpy", "sqlite-vec"])
-def test_heterogeneous_filter_eligibility_is_identical_for_vector_backends(
+def test_heterogeneous_filter_eligibility_holds_in_vector_search(
     conformance_vault: Path,
     monkeypatch: pytest.MonkeyPatch,
-    requested_backend: str,
 ) -> None:
     monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "numpy")
     index = embeddings.get_embedding_index(conformance_vault)
     for position, name in enumerate(PROBE_METADATA):
         index.upsert_file(
@@ -282,10 +279,6 @@ def test_heterogeneous_filter_eligibility_is_identical_for_vector_backends(
             float(position + 1),
         )
 
-    # Filtered search has a proven exact numpy implementation even when the
-    # optional sqlite-vec backend is requested. It must not run an unfiltered
-    # vec0 query and post-hoc trim a bounded top-k result.
-    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", requested_backend)
     observed_searches: list[tuple[set[str], set[str]]] = []
     original_search = index.select_chunks
 
@@ -305,10 +298,6 @@ def test_heterogeneous_filter_eligibility_is_identical_for_vector_backends(
 
     monkeypatch.setattr(index, "select_chunks", observed_search)
 
-    def forbidden_unfiltered_vec_query(*_args: object, **_kwargs: object) -> None:
-        pytest.fail("filtered vector search must not call unfiltered vec0 KNN")
-
-    monkeypatch.setattr(index, "_vec_search", forbidden_unfiltered_vec_query)
     monkeypatch.setattr(
         embeddings,
         "embed_texts",

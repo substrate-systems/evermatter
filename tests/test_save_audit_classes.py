@@ -125,7 +125,7 @@ def test_the_audit_reads_the_records_where_the_service_has_the_core_leave_them(h
         store_grant=lambda: (("store", "instance", 1), 1.0), _mutation_coordinator_for=lambda _root: lock,
         config=SimpleNamespace(enabled=False, state_dir=tmp_path))
     client = SimpleNamespace(is_open=True, grant=lambda **given: granted.update(given))
-    route = SimpleNamespace(root=harbour.root, client=client, _turn=nullcontext(), _silent=0)
+    route = SimpleNamespace(root=harbour.root, client=client, _turn=nullcontext(), is_silent=lambda: False)
     save_route.Route.grant(route, manager)
 
     path = harbour.at("Skiff")

@@ -595,7 +595,7 @@ def test_a_row_is_found_by_its_id_and_shows_what_stands_beside_every_row_where_i
             ["item_version", "ambiguous", "note", "inferred", "record_id", "collection_id"],
         ):
             shown = await asker.compare({"collection": CID, "columns": columns, "sort_by": "vessel"}, str(columns))
-            assert list(shown["rows"][0])[:len(set(columns))] == list(dict.fromkeys(columns)), "control"
+            assert list(shown["rows"][0])[:len(set(columns)) + 1] == ["id", *dict.fromkeys(columns)], "control"
         for args in (
             {"columns": ["vessel", "parent_record_id"]}, {"sort_by": "record_id"},
             {"filters": [{"column": "item_version", "value": rows[0]["item_version"]}]},
@@ -823,7 +823,7 @@ def test_a_child_row_shows_the_columns_that_its_table_declares_and_no_other_cell
             "Dawn": ["voyage", "tons", "rig", "cargo", "stops"], "Ebb": ["voyage", "rig", "cargo", "stops"],
         }.items():
             row = next(row for row in shown if row["voyage"] == name)
-            assert list(row)[:len(fields)] == fields and [] in (row["cargo"], row["stops"]), row
+            assert list(row)[:len(fields) + 1] == ["id", *fields] and [] in (row["cargo"], row["stops"]), row
         sloop = {"column": "rig", "value": "sloop"}
         for args in (
             {"columns": ["stops"]}, {"columns": ["tons", "cargo", "record_id", "voyage", "stops"]}, {"limit": 2},

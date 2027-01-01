@@ -63,7 +63,7 @@ def run(
 
 def _export_boundary(root: Path, action: str) -> AbstractContextManager[object]:
     """The mutation boundary around an export, from the check of the caller to the zip's name. The dispatcher takes it for
-    every other action. Only a call through the dispatcher takes it here, as `commands._new_entity_boundary` says."""
+    every other action. Only a call through the dispatcher takes it here, as `commands._connect_boundary` says."""
     if action != "export" or (request_id := writer_lease.active_mutation_request_id()) is None:
         return nullcontext()
     return writer_lease.active_manager().mutation_guard(root, request_id=request_id, operation=OPERATION)

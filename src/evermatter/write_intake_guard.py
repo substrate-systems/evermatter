@@ -24,7 +24,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
-from . import collection_refs, operation_entries, page_ids, structured_collections
+from . import (
+    collection_profiles,
+    collection_refs,
+    operation_entries,
+    page_ids,
+    structured_collections,
+)
 from .cli_ops import OpError
 
 log = logging.getLogger(__name__)
@@ -74,7 +80,7 @@ def recorded(vault_root: Any, custody: operation_entries.Custody,
     values = _stated(custody, leaf)
     if values or not custody.names_row_by_key_alone(leaf):
         return values
-    current = _current(vault_root, custody, leaf, ())
+    current = current_row(vault_root, custody, leaf, ())
     item_ref = next(guard for guard in custody.guard if guard.reading == "item_ref")
     return {_name(item_ref): current.id} if current is not None else None
 
@@ -102,10 +108,12 @@ class Current:
     values: dict[str, Any]
     #: The fields that the read decision withheld from this caller, named with no value.
     withheld: list[str]
+    #: The row's key, which names it at every version; empty for another kind of target.
+    key: str = ""
 
 
-def _current(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str, Any],
-             fields: tuple[str, ...]) -> Current | None:
+def current_row(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str, Any],
+                fields: tuple[str, ...]) -> Current | None:
     """One read of the row that `leaf` names, by the profile's own query; None where it is absent.
 
     If the field projection is refused, ask for the readable projection and keep only the fields
@@ -118,7 +126,7 @@ def _current(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[
     try:
         row = write_intake_target.find_row(vault_root, custody, leaf,
                                            [collection_refs.ITEM_VERSION_COLUMN, *fields])
-    except structured_collections.CollectionError as error:
+    except (structured_collections.CollectionError, OpError) as error:  # the store's read, or the command's own query
         if not fields or error.code != "INVALID_RECORD_QUERY_FIELD":
             raise
         row = write_intake_target.find_row(vault_root, custody, leaf, None)
@@ -128,7 +136,8 @@ def _current(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[
     if item_id is None:
         raise OpError("ITEM_SCAN_INCOMPLETE", "Evermatter could not read the target row's version.")
     values = {field: row[field] for field in fields if field in row}
-    return Current(item_id, values, [field for field in fields if field not in row])
+    key = row[collection_profiles.profile_for(custody.profile).item_id_property]
+    return Current(item_id, values, [field for field in fields if field not in row], key)
 
 
 def _fields(custody: operation_entries.Custody, leaf: Mapping[str, Any]) -> tuple[str, ...]:
@@ -226,7 +235,8 @@ def hold(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str,
 
     Raises the changed reply where the merged call states another version of the same row, or
     where neither the keep nor the merged call states a version. Reads the row only for those
-    replies.
+    replies. A target that cannot be read at this moment raises that refusal: the same redeem can
+    run again, and a new edit would meet the same wait.
     """
     from . import write_intake_target
 
@@ -237,8 +247,8 @@ def hold(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str,
     unread = kept.target is None or None in kept.target
     # A key is stable, so the kept call's key read now is the key it was kept on: only a version
     # read after the reply could hold the redeem to a version that the save never meant.
-    kept_target = write_intake_target.key(vault_root, custody, kept.original) if unread else kept.target
-    target = write_intake_target.key(vault_root, custody, leaf)
+    kept_target = write_intake_target.key(vault_root, custody, kept.original, waits=True) if unread else kept.target
+    target = write_intake_target.key(vault_root, custody, leaf, waits=True)
     # A kept target that is unreadable now too cannot tell the same row from another one.
     if kept_target is None or target is None or target[1] is None:
         raise changed(vault_root, kept, None, unverified=unread)
@@ -257,13 +267,13 @@ def hold(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str,
         # later save wrote has changed since, and no version shows which values came after the keep.
         stated = None if kept.written_since else _stated(custody, leaf)
         if stated is None:
-            raise changed(vault_root, kept, _current(vault_root, custody, leaf, _fields(custody, kept.original)),
+            raise changed(vault_root, kept, current_row(vault_root, custody, leaf, _fields(custody, kept.original)),
                           unverified=True)
         holds = next((stated.get(_name(g)) for g in custody.guard if g.reading == "item_ref"), None)
         return Held(_named_by_id(custody, leaf), True, holds)
     if _states_another_version(custody, leaf, guards):
         fields = _fields(custody, kept.original)
-        raise changed(vault_root, kept, _current(vault_root, custody, leaf, fields))
+        raise changed(vault_root, kept, current_row(vault_root, custody, leaf, fields))
     holds = next((guards.get(_name(g)) for g in custody.guard if g.reading == "item_ref"), None)
     if custody.names_row_by_key_alone(kept.original):
         # A key states no version, so none is written: a merged call with no row id meets the
@@ -313,13 +323,15 @@ def page_recorded(vault_root: Any, leaf: Mapping[str, Any], page: Any, *, dead_c
 
 def _hold_bound(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str, Any], kept: Kept) -> Held:
     """Compare a resolved target and hold the original values through the writer's guards."""
-    from . import cli_ops, observe_memory, write_intake_bound_target
+    from . import cli_ops, observe_memory, write_intake_bound_target, write_intake_target
 
     guards = kept.guard or {}
     try:
         target = write_intake_bound_target.resolve(vault_root, custody, leaf)
     except Exception as error:  # noqa: BLE001 - a failed read gives no authority or version for dispatch
         log.debug("a kept save's target could not be verified", exc_info=True)
+        if write_intake_target.soon(error):
+            raise
         if cli_ops.leaf_contract_code(error) in ("STALE_UNIT_REFERENCE", "SOURCE_CORRECTION_STALE"):
             raise changed(vault_root, kept, None) from None
         if isinstance(error, observe_memory.ObserveMemoryError) and _page_stands(vault_root, leaf, kept):
@@ -515,7 +527,7 @@ def has_changed(vault_root: Any, custody: operation_entries.Custody, held: Held,
     if held.holds is None or code not in (collection_refs.ROW_STALE, "STALE_RECORD"):
         return None
     try:
-        current = _current(vault_root, custody, held.leaf, _fields(custody, kept.original))
+        current = current_row(vault_root, custody, held.leaf, _fields(custody, kept.original))
     except Exception:  # noqa: BLE001 - a failed read cannot reveal any current values
         log.debug("a stale redeem could not read the target", exc_info=True)
         current = None

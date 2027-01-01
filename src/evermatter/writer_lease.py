@@ -59,6 +59,7 @@ from . import (
     save_settle,
     sidecar_store,
     unicode_forms,
+    word_match,
     write_advice,
 )
 from . import capabilities as capabilities_module
@@ -3315,6 +3316,10 @@ class LeaseCoordinatorClient:
     def status(self) -> LeaseRecord:
         return self._request("GET", "", None)
 
+    def stated(self) -> dict[str, Any]:
+        """The status as the coordinator states it, for a read door that asks this worker for it."""
+        return self._request_json("GET", self._lease_route(), None, contract_route="/v1/vaults/<id>/lease")
+
     def anonymous_status_code(self) -> int:
         """Return the native HTTP result without sending the writer credential."""
         request = urllib.request.Request(f"{self.config.url}{self._lease_route()}")
@@ -3609,9 +3614,9 @@ class LeaseCoordinatorClient:
             connection.close()
 
     def _json_request(self, method: str, route: str, body: dict | None) -> urllib.request.Request:
-        """The only place that adds the credential to a request. In the read door it builds the status read alone."""
-        if read_door.in_door() and (method, route) != ("GET", self._lease_route()):
-            raise RuntimeError("the read door asks the lease coordinator for its status only")
+        """The only place that adds the credential to a request. The read door has none, so it builds no request."""
+        if read_door.in_door():
+            raise RuntimeError("the read door asks the lease coordinator nothing but its status, through the worker")
         url = f"{self.config.url}{route}"
         headers = {"Accept": "application/json", "User-Agent": _COORDINATOR_USER_AGENT}
         data = None
@@ -3667,9 +3672,12 @@ class LeaseCoordinatorClient:
         *,
         contract_route: str,
     ) -> dict[str, Any]:
-        request = self._json_request(method, route, body)
+        by_worker = read_door.in_door() and (method, route) == ("GET", self._lease_route())
+        request = None if by_worker else self._json_request(method, route, body)
         try:
-            if method == "GET" and (check := request_budget.store_read_checkpoint()) is not None:
+            if by_worker:
+                payload = read_door.coordinator_status(self._request_timeout())
+            elif method == "GET" and (check := request_budget.store_read_checkpoint()) is not None:
                 payload = self._read_passive_json(request, check)
             else:
                 payload = self._read_json(request)
@@ -8007,31 +8015,54 @@ class LeaseManager:
         if runtime is not None:
             read_gate.publish(runtime.root, runtime.door_state())
 
-    def door_lease(self, slots: int):
+    def publish_cell_gate(self) -> None:
+        """The HTTP lifespan starts after the worker took its lease and opened the store."""
+        with self._lock:
+            self._publish_door()
+
+    def cell_lease_current(self, lease: read_gate.Lease) -> bool:
+        """Never wait behind a writer transition that is itself waiting for this read."""
+        if not self._lock.acquire(blocking=False):
+            return False
+        try:
+            runtime = self._collection_store
+            served = runtime.door_state() if runtime is not None else None
+            return (served is not None and served[2] == lease.fencing_token
+                    and (not self.config.enabled or self._grant_fresh()))
+        finally:
+            self._lock.release()
+
+    def door_lease(self, slots: int, *, wait_seconds: float | None = None):
         """A read door's lease on the served store (``read_gate``): ``slots`` windows that expire no later than
-        this grant stays fresh. None while no admitted store is served or no grant is fresh. The control socket's
-        handler reports the door's oldest window on it and ends it when that socket ends."""
+        this grant stays fresh. None while no admitted store is served or no grant is fresh, and when the
+        manager is still busy after ``wait_seconds``. The control socket's handler reports the door's oldest
+        window on it and ends it when that socket ends."""
         from .collection_store import reader_gate
 
         runtime = self._collection_store
-        if runtime is None or (held := self.store_grant()) is None:
+        if runtime is None or (held := self.store_grant(wait_seconds=wait_seconds)) is None:
             return None
         served, expires = held
         return reader_gate.gate_for(runtime.path).lease(
             read_gate.Lease(slots, expires, served[2]), runtime.path)
 
-    def store_grant(self) -> tuple[tuple[str, str, int], float] | None:
+    def store_grant(self, *, wait_seconds: float | None = None) -> tuple[tuple[str, str, int], float] | None:
         """The served store's id, instance and fencing token, and the second of `read_gate.boot_clock` until which this
-        process's grant on it stays fresh. None while no admitted store is served or no grant is fresh."""
+        process's grant on it stays fresh. None while no admitted store is served or no grant is fresh, and when the
+        manager is still busy after ``wait_seconds``."""
         runtime = self._collection_store
         if runtime is None:
             return None
-        with self._lock:
+        if not self._lock.acquire(timeout=-1 if wait_seconds is None else max(0.0, wait_seconds)):
+            return None
+        try:
             served = runtime.door_state()
             if served is None or self.config.enabled and not self._grant_fresh():
                 return None
             granted = self._granted_at if self.config.enabled else read_gate.boot_clock()
             return served, granted + self.config.ttl_seconds - self._renew_interval_seconds()
+        finally:
+            self._lock.release()
 
     def _grant_fresh(self) -> bool:
         """With the lock held: whether the held grant will outlast the next renewal.
@@ -9036,11 +9067,14 @@ class LeaseManager:
                     with (
                         nullcontext() if worker_terminal else write_advice.suspended(),
                         write_advice.unserved() as unserved,
+                        word_match.notes() as words_read,
                     ):
                         leaf_result, core_terminal = save_route.run(
                             self, command, injected, kwargs,
                             key=key, public_key=effective_public_idempotency_key,
                         )
+                    if words_read and isinstance(leaf_result, dict):
+                        leaf_result["words_read"] = words_read
                     if vocabulary_binding is not None and not _ACTIVE_MUTATION_COMMITTED.get():
                         from . import vocabulary_application
 
@@ -9759,10 +9793,11 @@ class LeaseManager:
             and is_registry_save(kwargs.get("operation"), kwargs.get("subject", "contract"))
             and not os.environ.get("EVERMATTER_WIDE_MUTATION_BOUNDARY")
         )
-        # A new entity (`commands._new_entity_boundary`): the same, around the check of its name and the save.
-        narrow_new_entity = (
+        # A new entity and an accepted relation (`commands._connect_boundary`): the same, around the check of the name
+        # or of the suggestion and the save.
+        narrow_connect = (
             command.name == "connect_memory"
-            and kwargs.get("operation") == "create-entity"
+            and kwargs.get("operation") in ("create-entity", "accept-relation")  # nosemgrep: ep-word-membership -- operations
             and not os.environ.get("EVERMATTER_WIDE_MUTATION_BOUNDARY")
         )
         # A move (`commands._move_boundary`): the same, from the check of its two ends to its commit.
@@ -9838,7 +9873,7 @@ class LeaseManager:
             or narrow_source_text_commit
             or narrow_relation_registry_commit
             or narrow_registry_save
-            or narrow_new_entity
+            or narrow_connect
             or narrow_move
             or narrow_classify
             or narrow_pack_export

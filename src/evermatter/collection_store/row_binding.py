@@ -107,8 +107,12 @@ def named_version(writer, row, item_id: str, *, written, body_given: bool, corre
     past or corrected, the given body is unchanged, and the row was not retracted in between. A correction that names
     no field writes the fields of the write it corrects. Any other stale edit raises STALE_ITEM, which names the
     current id and what moved. A version that the store does not keep, or that two versions could be, proves nothing.
+
+    The row's own key names no version, so it does not say what its caller read. It stands for the version that added
+    the row: an edit by key applies only when nothing that it writes moved since then, so every read of the row showed
+    the same values there. Any other edit by key raises ITEM_ID_IS_KEY.
     """
-    from .. import collection_refs
+    from .. import collection_profiles, collection_refs
     from .. import structured_collections as collections
     from . import timeline, typed_storage
 
@@ -116,12 +120,17 @@ def named_version(writer, row, item_id: str, *, written, body_given: bool, corre
     current = page_ids.part_id(key, writer._version(row))
     if current == item_id:
         return None
+    by_key = collection_refs.is_record_key(item_id)
 
     def stale(moved=()):
+        if by_key:
+            label = collection_profiles.profile_for(writer._facade_profile or "records").item_id_property
+            reason, details = collection_refs.moved_since_added(item_id, label, current, moved)
+            return collections.CollectionError(collection_refs.KEY_NAMED, reason, details)
         reason, details = collection_refs.stale_row(item_id, current, moved)
         return collections.CollectionError(collection_refs.ROW_STALE, reason, details)
 
-    kept = [
+    kept = _added(conn, cid, key, row_id) if by_key else [
         (version, token) for version, digest in conn.execute(
             "SELECT DISTINCT version_after,hash_after FROM audit_effects WHERE row_id=? AND version_after IS NOT NULL "
             "AND hash_after IS NOT NULL", (row_id,))
@@ -130,6 +139,8 @@ def named_version(writer, row, item_id: str, *, written, body_given: bool, corre
     if len(kept) != 1:
         raise stale()
     (named, token), = kept
+    if named == row["row_version"]:
+        return None  # The row still has the version that added it, so its key names the current one.
     if conn.execute("SELECT 1 FROM audit_effects WHERE row_id=? AND effect='retract' AND version_before>=? LIMIT 1",
                     (row_id, named)).fetchone() is not None:
         raise stale()
@@ -146,6 +157,17 @@ def named_version(writer, row, item_id: str, *, written, body_given: bool, corre
     if moved:
         raise stale(moved)
     return token
+
+
+def _added(conn, cid, key, row_id) -> list[tuple[int, str]]:
+    """The version that added the row, with its token; empty for a row that came from files, which the
+    store never saw added."""
+    first = conn.execute(
+        "SELECT version_after,hash_after,effect,version_before FROM audit_effects "
+        "WHERE row_id=? AND version_after IS NOT NULL ORDER BY txn_id LIMIT 1", (row_id,)).fetchone()
+    if first is None or first[1] is None or first[3] is not None or first[2] == "update":
+        return []
+    return [(first[0], tokens.item_version(cid, key, first[0], first[1]))]
 
 
 def read_keyed_row(writer, collection, key, *, profile, columns):

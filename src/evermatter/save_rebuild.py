@@ -22,7 +22,15 @@ from typing import TYPE_CHECKING, NamedTuple
 from . import mode
 from .cli_ops import OpError
 from .collection_store import connection
-from .vault_store import canonicity, derivation, name_mention_pass, ownership, path_keys, write
+from .vault_store import (
+    canonicity,
+    derivation,
+    name_mention_pass,
+    ownership,
+    path_keys,
+    relationships,
+    write,
+)
 from .vault_store import mode as vault_mode
 
 if TYPE_CHECKING:
@@ -340,8 +348,24 @@ def batch(
         "SELECT seq, path, from_path FROM store_audit WHERE seq > ? AND seq <= ? ORDER BY seq LIMIT ?",
         (after, window.audit_end, limit),
     ).fetchall()
-    paths = list(dict.fromkeys(path for _seq, *both in entries for path in both if path is not None))
-    return paths, entries[-1][0] if entries else window.audit_end
+    through = entries[-1][0] if entries else window.audit_end
+    paths = [path for _seq, *both in entries for path in both if path is not None]
+    return list(dict.fromkeys([*paths, *_linked(conn, after, through)])), through
+
+
+def _linked(conn: sqlite3.Connection, after: int | str | None, through: int | str | None) -> list[str]:
+    """The pages at both ends of each link of an observation that came or went between these two audit entries.
+
+    Such a link leaves the text of both pages alone, so the audit has no entry of them, and the core derived rows of both.
+    """
+    units, links = relationships.unit_source(conn), relationships.edge_source(conn)
+    return [path for pair in conn.execute(
+        f"SELECT source.parent_path, coalesce(target.parent_path, link.target_page_path) FROM {links} AS link "  # noqa: S608 - names of this code
+        "JOIN (SELECT min(revision) AS low, max(revision) AS high FROM store_audit WHERE seq > ? AND seq <= ?) AS span "
+        "ON link.created_revision BETWEEN span.low AND span.high OR link.retired_revision BETWEEN span.low AND span.high "
+        f"JOIN {units} AS source ON source.id = link.source_unit_id "
+        f"LEFT JOIN {units} AS target ON target.id = link.target_unit_id ORDER BY link.id",
+        (after, through)) for path in pair if path is not None]
 
 
 def _redo(tx: sqlite3.Connection, path: str) -> None:
@@ -414,6 +438,9 @@ def _page_debt(conn: sqlite3.Connection, window: Window) -> bool:
             "SELECT EXISTS (SELECT 1 FROM store_derivation_queue WHERE attempts < ?) "
             "OR EXISTS (SELECT 1 FROM scope_set_queue) OR EXISTS (SELECT 1 FROM graph_name_mention_pass_entities)",
             (derivation.ATTEMPTS,)).fetchone() == (1,)
+    waits = {path for (path,) in conn.execute("SELECT path FROM store_derivation_queue WHERE attempts < ?", (derivation.ATTEMPTS,))}
+    if waits and not waits.isdisjoint(_linked(conn, window.audit_start, window.audit_end)):
+        return True
     return conn.execute(
         "SELECT 1 FROM store_audit AS a WHERE a.seq > ? AND a.seq <= ? AND "
         "(EXISTS (SELECT 1 FROM store_derivation_queue AS q WHERE q.path IN (a.path, a.from_path) AND q.attempts < ?) "

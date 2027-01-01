@@ -2010,6 +2010,8 @@ def turn_effect(command: Any, arguments: Mapping[str, Any]) -> str | None:
     (`may_change_declaration`), such as an append that creates a collection or adds a field, counts as an update: a
     later save of another login may name what it declares. So does an append that pins its container's version
     (`Custody.pins`): another login's append there would make it refuse as stale.
+
+    A row's privacy label is the one field that an append may bring and stay an append (`_brings_its_label_alone`).
     """
     from .commands import save_custody
 
@@ -2020,9 +2022,50 @@ def turn_effect(command: Any, arguments: Mapping[str, Any]) -> str | None:
         return None
     if custody is None:
         return None
-    if may_change_declaration(command, arguments) or custody.pinned(arguments):
+    if custody.pinned(arguments) or _leans_on_the_label_field(custody, arguments):
+        return "update"
+    if may_change_declaration(command, arguments) and not _brings_its_label_alone(custody, arguments):
         return "update"
     return custody.effect
+
+
+def _row_label(custody: Any, arguments: Mapping[str, Any]) -> tuple[bool, Any]:
+    """Whether a new row carries the field of its privacy label, and the value there."""
+    from . import sensitivity_classes
+
+    item = arguments.get(custody.values) if custody.values else None
+    has = isinstance(item, Mapping) and sensitivity_classes.FIELD in item
+    return has, item[sensitivity_classes.FIELD] if has else None
+
+
+def _brings_its_label_alone(custody: Any, arguments: Mapping[str, Any]) -> bool:
+    """Whether an append declares the field of its row's privacy label and nothing else.
+
+    Any two rows of any two logins then end the same in either order. Every such append declares the same optional
+    list, whichever comes first, a row without the label is valid with the field and without it, and an append that
+    carries the label without declaring it keeps strict order (`_leans_on_the_label_field`).
+    """
+    from . import operation_entries, sensitivity_classes
+
+    declared = {name for name in operation_entries.DECLARATION_FIELDS if arguments.get(name) is not None}
+    _has, label = _row_label(custody, arguments)
+    return (custody.effect == _OVERTAKEN_EFFECT and declared == {"new_fields"}
+            and arguments["new_fields"] == [sensitivity_classes.FIELD]
+            and isinstance(label, list) and all(isinstance(key, str) for key in label))
+
+
+def _leans_on_the_label_field(custody: Any, arguments: Mapping[str, Any]) -> bool:
+    """Whether an append saves only where an earlier save declared the field of its row's privacy label.
+
+    A held row that it resumes may carry the label, and its values cannot be read here.
+    """
+    from . import sensitivity_classes
+
+    if custody.effect != _OVERTAKEN_EFFECT or custody.values is None:
+        return False
+    names = arguments.get("new_fields")
+    return (_row_label(custody, arguments)[0] or arguments.get("held") is not None) and not (
+        isinstance(names, list) and sensitivity_classes.FIELD in names)
 
 
 def _claim_head(vault_root: Path) -> _Claim | float | None:
@@ -5025,15 +5068,29 @@ _KEPT_CHECK = ("A later save to the same place may already include this input. "
 def _unsettled_sentence(names: Sequence[str], own: int, can_gather: bool = False,
                         kept_names: Sequence[str] = (), kept: int = 0, *, cloud: bool = False,
                         later_names: Sequence[str] = (), later: int = 0, past: int = 0,
-                        for_person: bool = False, unnamed: int = 0) -> str:
+                        for_person: bool = False, unnamed: int = 0,
+                        refused_names: Sequence[str] = (), refused: int = 0) -> str:
     """What the reply says about the caller's own saves; failed saves it cannot act on are in the diagnostics.
 
+    `own` counts the saves whose outcome is open: they wait, nobody knows whether they landed, or they landed and a
+    later step failed. `refused` counts the failed saves that are known not to be saved.
     `past` counts failed and kept saves whose naming window has ended: the sentence counts them and names the review
     that lists them, with no title or reference. Only when it counts nothing else does it say when to tell the person.
     `for_person` leaves out the instructions to the agent. With no names a sentence counts its saves, and `unnamed`
     says how many of them the reply leaves unnamed.
     """
     sentences = []
+    if cloud:
+        # A chat client gets one neutral sentence for both.
+        names, own, refused = [*refused_names, *names], own + refused, 0
+    if refused:
+        listed = f": {', '.join(refused_names)}" if refused_names else ""
+        if refused_names and refused > len(refused_names):
+            listed += f" and {refused - len(refused_names)} more"
+        sentences.append(
+            f"{refused} earlier {_plural(refused, 'save', 'saves')} failed and {_plural(refused, 'is', 'are')} "
+            f"not saved{listed}."
+        )
     if own:
         # An older save outside the index is counted but not named.
         listed = f": {', '.join(names)}" if names else ""
@@ -5073,7 +5130,7 @@ def _unsettled_sentence(names: Sequence[str], own: int, can_gather: bool = False
     if past:
         from . import write_intake_notice
 
-        only_past = "" if own or later or kept else f" {write_intake_notice.PAST_IS_NOT_NEWS}"
+        only_past = "" if own or refused or later or kept else f" {write_intake_notice.PAST_IS_NOT_NEWS}"
         sentences.append(f"{past} earlier {_plural(past, 'save', 'saves')} failed; {review_route()} lists "
                          f"{_plural(past, 'it', 'them')}.{only_past}")
     if can_gather and not cloud:
@@ -5257,6 +5314,11 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
             failed_rows, queued_rows, kept_rows = [], [], []
             kept_source, kept_where = _kept_past_grace()
             own_queued, own_kept, own_later = 0, 0, 0
+            # The caller's failed saves whose outcome is unknown; they never retire and have no naming window.
+            own_unknown = conn.execute(
+                "SELECT COALESCE(SUM(n), 0) FROM intake_unknown_counts "
+                f"WHERE scope IN ({', '.join('?' for _scope in scopes)})", scopes,
+            ).fetchone()[0] if _has_table(conn, "intake_unknown_counts") else None
             # The caller's counted saves whose naming window has ended, which the rows below leave out, and
             # whether one of them can be dismissed with others.
             past_failed, past_later, past_kept, gather_past = split.older, 0, 0, False
@@ -5349,7 +5411,7 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
     from . import write_intake_pins
     from .write_intake_settle import shared_dismissal_allowed
 
-    saves, refusals, landed = [], {}, set()
+    saves, refusals, landed, unresolved = [], {}, set(), set()
     # A counted save past its window offers the dismissal too: its reply has no name to offer it by.
     can_gather = gather_past
     for row in rows[:_UNSETTLED_LIMIT]:
@@ -5373,6 +5435,7 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                 save.update(write_intake_kept.overrides_not_kept(row["overrides_not_kept"]))
         elif row["unresolved"]:
             # Every cell gives the same step, picked by the stored mark; no stored arguments are read (decision 7).
+            unresolved.add(save["ref"])
             save["committed"] = None
             save["next_step"] = unknown_step(row["title"], read_first=bool(row["read_first"]))
         elif row["error_code"] == NOT_LANDED_CODE or (
@@ -5393,12 +5456,19 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
         saves.append(save)
     names = {save["ref"]: save.get("title") or f"untitled ({save['command']})" for save in saves}
     # The later-save sentence asks the agent to read the failed save's content, which only a reader of stored
-    # details on a local service can do; any other reader keeps the plain "not confirmed" sentence.
+    # details on a local service can do; any other reader keeps the plain sentences.
     later = named_later if details and not cloud else 0
+    # A failed save whose outcome is known is not saved; the others are not confirmed. A store that does not count the
+    # unknown ones calls only those of `saves` not saved.
+    known_lost = {save["ref"] for save in saves if save["state"] == FAILED and not (later and save.get("later_save"))
+                  } - landed - unresolved
+    open_failed = len(landed) + (len(unresolved) if own_unknown is None else own_unknown)
+    refused = len(known_lost) if own_unknown is None else max(0, named_own - own_queued - later - open_failed)
     wording = dict(
-        names=[names[save["ref"]] for save in saves
-               if save["state"] != KEPT and not (later and save.get("later_save"))],
-        own=named_own - later,
+        names=[names[save["ref"]] for save in saves if save["state"] != KEPT and save["ref"] not in known_lost
+               and not (later and save.get("later_save"))],
+        own=named_own - later - refused,
+        refused_names=[names[save["ref"]] for save in saves if save["ref"] in known_lost], refused=refused,
         kept_names=[names[save["ref"]] for save in saves if save["state"] == KEPT], kept=named_kept, cloud=cloud,
         later_names=[names[save["ref"]] for save in saves if save.get("later_save")], later=later,
     )
@@ -6632,7 +6702,8 @@ def read(
             summary = (f"Partly saved: {progress[0]} of {progress[1]} files are stored. "
                        "Send the failed files again; dismiss this receipt to free the copies it keeps.")
         outcome = view.get("outcome")
-        if view["state"] == APPLIED and (lead := _records_row_lead(outcome)) is not None:
+        lead = _records_row_lead(outcome) if view["state"] == APPLIED else None
+        if lead is not None:
             summary = lead
         unresolved = outcome.get("links_without_page") if view["state"] == APPLIED and isinstance(outcome, dict) else None
         if isinstance(unresolved, list) and unresolved and isinstance(unresolved[0], str):
@@ -6641,9 +6712,14 @@ def read(
             if len(unresolved) > 1:
                 summary += " Its outcome lists the other link values like it."
         if view["state"] == APPLIED and isinstance(outcome, dict) and outcome.get("mutated") is False:
-            summary = "The queued save completed without making a new change. Check its result below."
+            # A Records row that was already saved says so in its own outcome, which `lead` holds.
+            summary = lead or "The queued save completed without making a new change. Check its result below."
             if outcome.get("capture_outcome") == "reused":
                 summary = "This source was already saved. The queued save made no new change."
+        if lead is None and view["state"] == APPLIED and isinstance(outcome, dict) and isinstance(
+            read := outcome.get("words_read"), list
+        ):
+            summary = ". ".join((summary.rstrip("."), *(line.rstrip(".") for line in read if isinstance(line, str)))) + "."
         if view["state"] == FAILED and view.get("error", {}).get("cause") == write_intake_access.UNKNOWN_EFFECT and (
             progress is not None and progress[0]
         ):

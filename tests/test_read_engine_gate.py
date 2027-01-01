@@ -188,10 +188,9 @@ def test_a_release_upgraded_in_place_does_not_find_the_engine_of_the_one_before(
 #: One name for each way a setting of the service holds a secret, and what the door needs of them.
 _SECRETS = ("EVERMATTER_UPLOAD_TOKEN", "HF_TOKEN", "OPENAI_API_KEY", "B2_APPLICATION_KEY",
             "RESTIC_PASSWORD", "AWS_SECRET_ACCESS_KEY", "Evermatter_Mcp_Token", "EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN",
-            "SENTRY_DSN")
+            "SENTRY_DSN", "EXOMEM_WRITER_LEASE_TOKEN")
 _NEEDED = ("EVERMATTER_JWT_SIGNING_KEY", "KB_MCP_JWT_SIGNING_KEY", "EVERMATTER_OAUTH_STORAGE_TOKEN", "GITHUB_CLIENT_SECRET",
-           "EVERMATTER_REST_API_KEY", "EVERMATTER_CLOUD_CELL_TOKEN", "EVERMATTER_CLOUD_PROOF_PUBLIC_KEY",
-           "EXOMEM_WRITER_LEASE_TOKEN")
+           "EVERMATTER_REST_API_KEY", "EVERMATTER_CLOUD_CELL_TOKEN", "EVERMATTER_CLOUD_PROOF_PUBLIC_KEY")
 
 
 def test_the_engine_and_the_door_get_no_secret_that_they_do_not_need(tmp_path, monkeypatch):

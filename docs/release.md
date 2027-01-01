@@ -607,7 +607,11 @@ and run the step alone:
 "$python" -I -m evermatter.read_engine_install
 ```
 
-The engine runs only once the service's owner has switched it on. That takes two things, once:
+A local managed service on Linux with at least 7 GiB of memory answers page reads and records queries from the engine by
+itself, when its owner has set none of the four settings `EVERMATTER_READ_ENGINE`, `EVERMATTER_READ_ENGINE_MEMORY_MB`,
+`EVERMATTER_READ_DOOR_READ_MEMORY` and `EVERMATTER_READ_DOOR_RECORD_MEMORY`. `EVERMATTER_READ_ENGINE=off` and a restart of
+the service leave every read to Python. Everything else runs only once the service's owner has switched it on, and so does
+the engine for an owner who has set one of the four. That takes two things, once:
 
 - **The launcher's version.** The launcher starts the engine and the door, and an upgrade with a handoff replaces only
   the worker. `<launcher-python> -m evermatter --version` must name 0.259.0 or later for `shadow`, and 0.260.0 or
@@ -634,7 +638,7 @@ The engine runs only once the service's owner has switched it on. That takes two
   ```
 
   The last seven are for page reads, records queries, searches and recalls, and then for recalls, searches and records
-  queries over REST. A command without its line is off, and `ASK_MEMORY` does not switch the searches over REST. The
+  queries over REST. Once one of the four is set, a command without its line is off, and `ASK_MEMORY` does not switch the searches over REST. The
   launcher and the worker must both be of a release that has the command's setting.
 
   Over REST the door answers only the searches that the hook of a coding agent sends to `/api/search_memory`. Of
@@ -730,7 +734,7 @@ reply is proven wrong.
    still starts serves nothing yet, and its status names no command. Repeat the call until it succeeds.
 3. *On again.* Post the name alone: `-d 'read_memory'`. Do it when the difference is explained and
    repaired in the release that your service runs.
-4. *Off for good.* Set the command to `shadow` or `off`, or remove `EVERMATTER_READ_ENGINE`, and restart the service.
+4. *Off for good.* Set the command to `shadow` or `off`, or `EVERMATTER_READ_ENGINE` to `off`, and restart the service.
 5. *Delete what the comparison kept.* `.read-door-shadow.sqlite` in the vault's state folder holds the requests whose
    replies differed, without what looks like a credential. Of a turn, a conversation and the people and speakers of a
    search it holds only the length. Once every command is `off` and the service has restarted, delete it with its `-wal`

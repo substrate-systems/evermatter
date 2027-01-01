@@ -10,14 +10,12 @@ import sqlite3
 from contextlib import closing
 
 import numpy as np
-import pytest
 
 from evermatter import (
     context_catalogue,
     embeddings,
     passage_terms,
     record_word_index,
-    vecstore,
     working_set_index,
 )
 from evermatter.embedding_index import CHUNK_PATH_LOG, EmbeddingIndex, _ensure_store_stamps
@@ -48,22 +46,44 @@ def embedding_sidecar(root, monkeypatch):
 
 def test_every_table_of_an_embedding_sidecar_has_a_registry_entry_and_a_new_one_fails_the_walk(tmp_path, monkeypatch):
     """Defect: a table that joins the embedding sidecar with no decision whether its readers take the page cut."""
-    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "numpy")
     with closing(embedding_sidecar(tmp_path, monkeypatch)) as conn:
         assert store_guard.unclassified(conn, sidecar_registry.EMBEDDINGS) == []
         conn.execute("CREATE TABLE a_table_with_no_entry(file_path TEXT)")
         assert store_guard.unclassified(conn, sidecar_registry.EMBEDDINGS) == ["a_table_with_no_entry"]
 
 
-def test_the_vec0_mirror_of_an_embedding_sidecar_has_registry_entries(tmp_path, monkeypatch):
-    """Defect: the sqlite-vec backend's mirror tables, which only an install with the extension creates, join the
-    sidecar unclassified."""
-    pytest.importorskip("sqlite_vec")
-    vecstore.reset_load_memo()
-    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "sqlite-vec")
-    monkeypatch.setenv("EVERMATTER_VEC_QUANT", "binary")
-    with closing(embedding_sidecar(tmp_path, monkeypatch)) as conn:
-        assert vecstore.SqliteVecStore("chunks", "vector", embeddings.VECTOR_DIM, "vec_chunks").try_load(conn)
+def leave_vec0_tables(path):
+    """Leave in a sidecar what the removed sqlite-vec search left there: its two virtual tables, declared without the
+    extension, and the ordinary tables that the extension kept each one's rows in."""
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("PRAGMA writable_schema=ON")
+        for table, column in (("vec_chunks", "float[768] distance_metric=cosine"), ("vec_chunks_bin", "bit[768]")):
+            conn.execute(
+                "INSERT INTO sqlite_master(type, name, tbl_name, rootpage, sql) VALUES ('table', ?, ?, 0, ?)",
+                (table, table, f"CREATE VIRTUAL TABLE {table} USING vec0(embedding {column})"),
+            )
+            for suffix in ("rowids", "chunks", "info", "vector_chunks00"):
+                conn.execute(f"CREATE TABLE {table}_{suffix}(held BLOB)")
+                conn.execute(f"INSERT INTO {table}_{suffix} VALUES (x'00')")
+        conn.commit()
+
+
+def test_a_sidecar_that_holds_vec0_tables_still_opens_takes_writes_and_is_searched(tmp_path, monkeypatch):
+    """Defect: the sidecar of an install that once had the sqlite-vec search on stops working, or fails the schema
+    walk, now that nothing can load the extension."""
+    embedding_sidecar(tmp_path, monkeypatch).close()
+    path = EmbeddingIndex(tmp_path).path
+    leave_vec0_tables(path)
+    rows = np.zeros((2, embeddings.VECTOR_DIM), dtype=np.float32)
+    rows[0, 0] = rows[1, 1] = 2.0  # above the page's own row of ones
+
+    index = EmbeddingIndex(tmp_path)
+    index.upsert_file("Knowledge Base/Lamp.md", ["oil", "glass"], rows, 1.0)
+    assert index.search(rows[1], k=1)[0][:3] == ("Knowledge Base/Lamp.md", 1, "glass")
+    assert index.purge_paths_if_present(["Knowledge Base/Lamp.md"]) == 1
+    assert index.rebuild_all() == 1
+    assert len(index.search(rows[0], k=5)) == 1
+    with closing(index._connect()) as conn:
         assert {"vec_chunks", "vec_chunks_bin"} <= {name for (name,) in conn.execute("SELECT name FROM sqlite_master")}
         assert store_guard.unclassified(conn, sidecar_registry.EMBEDDINGS) == []
 

@@ -95,10 +95,11 @@ CALLS: dict[str, list[Step]] = {
         add("Moored pier", "A line after the relations"),
         change("Moored pier", "link_observation", span="after the relations", kind="hypothesis", links=[
             {"relation": "supports", "page": TIDE}, {"relation": "contradicts", "page": ROSTER}]),
-        # A claim with a heading keeps the page as it is, and the door then has no page to warm.
-        linked("Moored pier", "one", CAFE, "page_unported", kind="hypothesis"),
-        linked("Moored pier", "one", CAFE, "args_unported"),
-        linked("Moored pier", "one", CAFE, "page_unported", kind="hypothesis"),  # it has the relation already
+        # A claim with a heading keeps the page as it is.
+        linked("Moored pier", "one", CAFE, kind="hypothesis"),
+        linked("Moored pier", "one", CAFE, "args_unported"),  # it has the relation already
+        linked("Moored pier", "one", TIDE, relation="contradicts"),
+        linked("Moored pier", "one", ROSTER, "args_unported", kind="decision"),
     ],
     "linked_back": [
         ("read_page", {"page": TIDE}, None),
@@ -151,8 +152,10 @@ CALLS: dict[str, list[Step]] = {
         claim("Bound pier", "Tar keeps the rope", "kept", relation=("supports", TIDE)),
         listed("Bound pier"),
         removed("Bound pier", shown(2, "named_id_2"), "page_unported", unlinked_reason=None),
-        removed("Bound pier", shown(2, "named_id_2")),
-        removed("Bound pier", shown(2, "named_id_1"), unlinked_reason=None),
+        claim("Bound pier", "Pitch keeps the rope", "pitch", relation=("supports", TIDE)),
+        listed("Bound pier"),
+        removed("Bound pier", shown(5, "named_id_2")),
+        removed("Bound pier", shown(5, "named_id_1"), unlinked_reason=None),
     ],
     # Lines of the same words, with a name and without one.
     "removed_equal": [

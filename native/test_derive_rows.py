@@ -620,3 +620,25 @@ def test_a_changed_row_is_found(engine, derived, tmp_path, change):
         assert conn.execute(change).rowcount == 1
     result = compared(engine, copy, inputs, REFUSED)
     assert result.returncode == 1, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("is_listed", [True, False], ids=["a collection", "no collection any more"])
+def test_the_rows_of_a_collections_own_page_are_no_left_overs(engine, derived, tmp_path, is_listed):
+    """The page of a collection is its manifest, which `store_pages` does not hold, so a comparison that asks there alone
+    reports a difference in every memory with a list. Rows that no page and no collection has any more stay a difference."""
+    store, inputs = derived
+    copy, manifest = tmp_path / "store.sqlite", "Knowledge Base/Records/Tides/_collection.md"
+    copy.write_bytes(store.read_bytes())
+    with closing(sqlite3.connect(copy)) as conn, conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS collections(manifest_path TEXT NOT NULL UNIQUE)")
+        columns = [name for _, name, *_ in conn.execute("PRAGMA table_info(pages)") if name not in ("path", "id")]
+        conn.execute(f"INSERT INTO pages(path, {', '.join(columns)}) SELECT ?, {', '.join(columns)} FROM pages LIMIT 1", (manifest,))
+        if is_listed:
+            conn.execute("PRAGMA ignore_check_constraints = ON")
+            needed = [name for _, name, _, notnull, *_ in conn.execute("PRAGMA table_info(collections)")
+                      if notnull and name != "manifest_path"]
+            conn.execute(f"INSERT INTO collections({', '.join(['manifest_path', *needed])}) VALUES ({', '.join('?' * (1 + len(needed)))})",
+                         (manifest, *([1] * len(needed))))
+    result = compared(engine, copy, inputs, REFUSED)
+    assert result.returncode == (0 if is_listed else 1), result.stdout + result.stderr
+    assert ("without a page" in result.stdout) is not is_listed, result.stdout

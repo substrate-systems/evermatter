@@ -100,7 +100,7 @@ fn targets<'a>(plan: &'a Plan) -> BTreeSet<Target<'a>> {
         }
         found.insert(match write {
             Write::Original { .. } | Write::Beside { .. } => Target::Original(path),
-            Write::Create { .. } | Write::Replace { .. } | Write::History(_) | Write::Shared { .. }
+            Write::Create { .. } | Write::Replace { .. } | Write::Kept { .. } | Write::History(_) | Write::Shared { .. }
             | Write::Anchors { .. } | Write::Superseded { .. } | Write::State { .. } | Write::Prepared { .. }
             | Write::Pointed { .. } | Write::Moved { .. } | Write::Relinked { .. } | Write::Registry(_) => {
                 Target::Page(path)

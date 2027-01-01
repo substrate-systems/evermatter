@@ -201,16 +201,26 @@ def _readable_integer(text):
         raise ValueError(f"it holds a whole number too long to read ({len(text)} characters)") from None
 
 
+_STRICT = {"object_pairs_hook": _unique_settings, "parse_constant": _invalid_constant, "parse_float": _finite_number,
+           "parse_int": _readable_integer}
+
+
 def config_state() -> tuple[dict | None, str | None]:
     """The config as the strict reader sees it: its object, or None and the cause, never the file's path.
 
     An empty object is a new installation. A repeated key or a non-standard constant can hide an
     opt-out, so they make the file unreadable here; unrelated machine settings keep `read_config`.
     """
-    return _load_config(
-        strict=True, object_pairs_hook=_unique_settings, parse_constant=_invalid_constant, parse_float=_finite_number,
-        parse_int=_readable_integer,
-    )
+    return _load_config(strict=True, **_STRICT)
+
+
+def config_in(content: bytes) -> dict | None:
+    """The settings in the bytes of a config file, as `config_state` reads them, or None for an unreadable one."""
+    try:
+        data = json.loads(content.decode("utf-8"), **_STRICT)
+    except (ValueError, RecursionError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def read_config_if_valid() -> dict | None:
@@ -492,19 +502,19 @@ class ConfigBusy(UnreadableConfig):
 def changed_config() -> Iterator[dict]:
     """Yield the settings, and replace the whole config file with them at the end: synced, then renamed into place.
 
-    The one writer of this shared file: `mode`, `prominence`, the dreamer setting, the delegation envelope and the
-    switches of the save core each change it in here. Only one program at a time does, so none writes back what another
-    has just turned off. A power cut leaves the old file or the new one, never a truncated one that `read_config` would
-    read as `{}`. Nothing is written when the block raises.
+    The writer of this shared file, beside the Rust core, which changes the delegation envelope under the same lock
+    (`save_settings`): `mode`, `prominence`, the dreamer setting, the delegation envelope and the switches of the save
+    core each change it in here. Only one program at a time does, so none writes back what another has just turned off.
+    A power cut leaves the old file or the new one, never a truncated one that `read_config` would read as `{}`. Nothing
+    is written when the block raises.
     """
     from filelock import FileLock, Timeout
 
     path = config_path()
-    # Replace the link's target, not the link: a regular file in its place would leave the target unread.
-    target = path.resolve() if path.is_symlink() else path
+    target, lock = config_place()
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
-        turn = FileLock(target.with_name(f".{target.name}.lock")).acquire(timeout=CONFIG_LOCK_SECONDS)
+        turn = FileLock(lock).acquire(timeout=CONFIG_LOCK_SECONDS)
     except Timeout:
         raise ConfigBusy(path) from None
     with turn:
@@ -513,8 +523,21 @@ def changed_config() -> Iterator[dict]:
             raise UnreadableConfig(path, problem)
         data = read_config()
         yield data
-        # A number the strict reader accepts, such as 1e400, must not come back as Infinity, which it refuses.
-        durable_write.replace_text(target, json.dumps(data, indent=2, allow_nan=False))
+        durable_write.replace_text(target, config_text(data))
+
+
+def config_place() -> tuple[Path, Path]:
+    """The config file that a writer replaces, and the lock file of its writers, which the Rust core takes too."""
+    path = config_path()
+    # Replace the link's target, not the link: a regular file in its place would leave the target unread.
+    target = path.resolve() if path.is_symlink() else path
+    return target, target.with_name(f".{target.name}.lock")
+
+
+def config_text(data: dict) -> str:
+    """The text of the config file, as every writer spells it."""
+    # A number the strict reader accepts, such as 1e400, must not come back as Infinity, which it refuses.
+    return json.dumps(data, indent=2, allow_nan=False)
 
 
 # --------------------------------------------------------------- live application

@@ -117,6 +117,23 @@ def append(store, title, count=1, cid=CID):
     return store.append_record(cid, item={"title": title, "count": count}, why="observe")["item_key"]
 
 
+def test_a_key_edits_no_row_that_was_retracted_since_it_was_added(store):
+    """What a caller read before the retraction says nothing about the row that came back."""
+    create(store)
+    key = append(store, WRONG)
+
+    def edit():
+        with preview_store(store.root, store.handle), pytest.raises(OpError) as refused:
+            record_memory(store.root, "update", collection=CID, item_id=key, changes={"count": 5}, why="recount")
+        return refused.value
+
+    retract(store, key)
+    assert edit().code == "ITEM_NOT_FOUND"
+    store.append_record(CID, item={"title": WRONG, "count": 1}, item_key=key, why="observe")
+    back = edit()
+    assert back.code == "ITEM_ID_IS_KEY" and "moved_fields" not in back.details
+
+
 # --- T1 the row leaves current state ---------------------------------------------------------
 
 

@@ -1165,13 +1165,13 @@ def link(
     declared_facets = _validated_facets(registry, definition, facets, date_fields=date_fields)
     from . import project_keys as project_keys_module
 
+    if project:
+        (project,) = project_keys_module.meant_keys(vault_root, [project])
     try:
         key_plan = project_keys_module.plan_project_keys(
             vault_root,
             [project] if "project" in definition.optional_frontmatter and project else [],
         )
-    except project_keys_module.ProjectKeyTypoError as error:
-        raise LinkError("PROJECT_KEY_TYPO", ["project"], str(error)) from error
     except ValueError as error:
         raise LinkError("INVALID_LINK", ["project"], str(error)) from error
     now = today or temporal.now()

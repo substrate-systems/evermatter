@@ -309,22 +309,36 @@ def place_row_id(row: dict[str, Any], found: str, *, declared: Container[str] = 
     """Put a row's id under the first of `ROW_ID_SLOTS` that neither the row nor a ``declared`` field holds.
 
     ``declared`` names the collection's fields where a row can leave one out, as a version-1 row does.
+    The id comes first, before the row's key, as in the compiled engine: an agent that edits the row takes the first
+    value that looks like an id.
     """
     slot = next((name for name in page_ids.ROW_ID_SLOTS if name not in row and name not in declared), None)
     if slot is not None:
-        row[slot] = found
+        _put_before(row, row, slot, found)
+
+
+#: The names under which the receipt of a row write carries the row's key.
+_RECEIPT_KEYS = ("item_key", "plan_id")
+
+
+def _put_before(reply: dict[str, Any], names: Container[str], name: str, value: object) -> None:
+    """Put `name` before the first of `names` that the reply has, or last when it has none."""
+    rest = dict(reply)
+    place = next((index for index, held in enumerate(rest) if held in names), len(rest))
+    reply.clear()
+    reply.update([*list(rest.items())[:place], (name, value), *list(rest.items())[place:]])
 
 
 def mark_receipt(receipt: dict[str, Any], key: object, version: object) -> None:
     """Put on a committed row write's reply the id that the next edit of the row takes, under `id`.
 
     The id is the row's key at the version this write committed, which the reply already carries as
-    `item_key` and `after_item_hash`. A reply carries no collection columns, so `id` cannot collide
-    with one and `row_id` is never needed. A write that leaves no row at a version (a retraction) or
-    commits no single row names none.
+    `item_key` and `after_item_hash`, and it stands before the key. A reply carries no collection
+    columns, so `id` cannot collide with one and `row_id` is never needed. A write that leaves no row at a
+    version (a retraction) or commits no single row names none.
     """
     if isinstance(key, str) and isinstance(version, str):
-        receipt[page_ids.ROW_ID_SLOTS[0]] = page_ids.part_id(key, version)
+        _put_before(receipt, _RECEIPT_KEYS, page_ids.ROW_ID_SLOTS[0], page_ids.part_id(key, version))
 
 
 def id_head(item_id: str) -> str:
@@ -360,9 +374,10 @@ def unbindable_row_refusal(item_id: object, *, profile: str) -> OpError | None:
         return error
     if is_record_key(named):
         # The binder refuses a bare key whatever the rows hold (`bound_row`), so a busy save must not queue one.
+        # Whether a row has the key is not read here; `row_refusal.add_row_now` names the row's id where it can.
         label = collection_profiles.profile_for(profile).item_id_property
         return OpError(
-            "ITEM_ID_IS_KEY",
+            KEY_NAMED,
             f"{item_id} is shaped like a {label}, not a row id. A {label} names no version of its row, so it cannot guard an edit. "
             f"Edit by the row's {ID_SLOT_RULE}. A query returns it beside {label}, and it changes with each edit.",
         )
@@ -371,21 +386,43 @@ def unbindable_row_refusal(item_id: object, *, profile: str) -> OpError | None:
     return no_such_row(named)
 
 
-def stale_row(item_id: str, current: str, moved: Sequence[str] = ()) -> tuple[str, dict[str, Any]]:
+def stale_row(
+    item_id: str, current: str, moved: Sequence[str] = (), *, reread: bool = True
+) -> tuple[str, dict[str, Any]]:
     """The reason and the details of the `STALE_ITEM` refusal of `item_id`, whose row now has the id `current`.
 
-    `moved` names what an edit by that id writes and a later change also wrote, where the store can tell.
+    `moved` names what an edit by that id writes and a later change also wrote, where the store can tell. Without
+    `reread`, the caller gives the row's values itself (`row_refusal`), so the reason asks for no query.
     """
+    from .structured_collections import listed_within
+
+    retry = " Query it again and retry with the current id." if reread else ""
     if not moved:
-        return (f"id {item_id} is stale: the row has changed and now has id {current}. "
-                "Query it again and retry with the current id."), {"current_id": current}
-    return (f"id {item_id} is stale: a later change also wrote {', '.join(moved)}, which this edit writes, and the "
-            f"row now has id {current}. Query it again and retry with the current id."
-            ), {"current_id": current, "moved_fields": list(moved)}
+        return f"id {item_id} is stale: the row has changed and now has id {current}.{retry}", {"current_id": current}
+    return (f"id {item_id} is stale: a later change also wrote {listed_within(moved)}, which this edit writes, and the "
+            f"row now has id {current}.{retry}"), {"current_id": current, "moved_fields": list(moved)}
+
+
+def key_reason(item_id: str, label: str) -> str:
+    """Why the key of a row that the caller may read cannot edit it."""
+    return f"{item_id} is the row's {label}. It names the row but no version of it, so it cannot guard an edit."
+
+
+def moved_since_added(item_id: str, label: str, current: str, moved: Sequence[str]) -> tuple[str, dict[str, Any]]:
+    """The reason and the details of the refusal of an edit by the row's key that writes what changed since the add."""
+    from .structured_collections import listed_within
+
+    reason = key_reason(item_id, label)
+    details: dict[str, Any] = {"current_id": current}
+    if moved:
+        reason += f" A change since the row was added wrote {listed_within(moved)}, which this edit writes."
+        details["moved_fields"] = list(moved)
+    return f"{reason} The row now has id {current}.", details
 
 
 def bound_row(
-    item_id: str, matches: Sequence[tuple[str, str]], snapshot: str | None, *, profile: str, stale_ok: bool = False
+    item_id: str, matches: Sequence[tuple[str, str]], snapshot: str | None, *, profile: str, stale_ok: bool = False,
+    key_ok: bool = False,
 ) -> dict[str, str]:
     """The binding `item_id` stands for among the readable rows that carry its head (`id_head`).
 
@@ -393,26 +430,27 @@ def bound_row(
     ones, so a withheld row answers as an absent one. `snapshot` is the container hash the
     query of that read returned. A row's key is no row id: it is refused for a row the caller may
     read, and answers as no row otherwise. A stale id is refused unless `stale_ok`: a reader of the
-    row, which needs no version guard, takes the head's row at its current version.
+    row, which needs no version guard, takes the head's row at its current version. `key_ok` binds a readable row's
+    key the same way, for a caller that holds the edit to the version that added the row.
     """
     key_named = memory_refs.normalize_id(item_id)
     if key_named is not None:
-        if any(key == key_named for key, _ in matches):
+        named = [match for match in matches if match[0] == key_named]
+        if named and not key_ok:
             label = collection_profiles.profile_for(profile).item_id_property
             raise OpError(
-                "ITEM_ID_IS_KEY",
-                f"{item_id} is the row's {label}. It names the row but no version of it, so it cannot guard an "
-                f"edit. Edit by the row's {ID_SLOT_RULE}. A query returns it beside {label}, and it changes "
-                "with each edit.",
+                KEY_NAMED,
+                f"{key_reason(item_id, label)} Edit by the row's {ID_SLOT_RULE}. A query returns it beside {label}, "
+                "and it changes with each edit.",
             )
-        matches = []
+        matches = named
     if not matches:
         raise no_such_row(item_id)
     if len(matches) > 1 or snapshot is None:
         raise OpError("AMBIGUOUS_ITEM", f"id {item_id} names more than one row of this collection.")
     key, version = matches[0]
     current = page_ids.part_id(key, version)
-    if current != item_id and not stale_ok:
+    if current != item_id and not stale_ok and key_named is None:
         reason, details = stale_row(item_id, current)
         raise OpError(ROW_STALE, reason, details=details)
     return {"item_key": key, "expected_item_version": version, "expected_container_hash": snapshot}
@@ -462,22 +500,24 @@ def bind_item(
 #: left to the save itself.
 ROW_NOT_FOUND = "ITEM_NOT_FOUND"
 ROW_STALE = "STALE_ITEM"
+#: The refusal of a row's permanent key where an edit needs a row id.
+KEY_NAMED = "ITEM_ID_IS_KEY"
 
 
 def snapshot_row_refusal(
-    vault_root: Path, selector: str, item_id: str, *, profile: str, stale_ok: bool = False
+    vault_root: Path, selector: str, item_id: str, *, profile: str, stale_ok: bool = False, key_ok: bool = False
 ) -> tuple[OpError | None, dict[str, str] | None]:
     """The refusal or the binding of `item_id` in the served snapshot, read by the store's binder.
 
     Run inside `decide_on_declaration`'s read. `(None, None)` where the binder cannot answer or its
-    refusal is not one the snapshot proves. `stale_ok` binds a stale id, for a caller that holds the edit to the
-    version it names.
+    refusal is not one the snapshot proves. `stale_ok` binds a stale id and `key_ok` a row's key, for a caller that
+    holds the edit to the version it names.
     """
     from .collection_store import preview
 
     try:
         named = row_reference(item_id, profile=profile)
-        bound = preview.bind_row(vault_root, selector, named, profile=profile, stale_ok=stale_ok)
+        bound = preview.bind_row(vault_root, selector, named, profile=profile, stale_ok=stale_ok, key_ok=key_ok)
     except OpError as error:
         return (error if error.code in (ROW_NOT_FOUND, ROW_STALE) else None), None
     return None, bound
@@ -513,7 +553,10 @@ def file_row_binding(
 
 
 class DeclaredValueError(OpError):
-    """A busy save's value refusal that the declaration and the supplied values decide, whatever row the save edits.
+    """A busy save's refusal that no open save can lift, unless it changes the declaration.
+
+    The declaration and the supplied values decide it, whatever row the save edits. An edit by key is another case:
+    what changed since the row was added stays changed (`KEY_NAMED`).
 
     No queued save can change a value this refuses except by changing the declaration, so the busy intake gives it once
     no queued save may change the declaration, whether or not other saves are open

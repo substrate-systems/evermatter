@@ -35,6 +35,8 @@ class Watch:
         self._glanced, self._stamps = glance(), folders()
         #: The listing that the first look was taken from, for a state that is read from the same one.
         self.listing: VaultListing | None = None
+        #: The census of the files beside the store in the first look, in the same way.
+        self.census: object = None
 
     @property
     def looked_at(self) -> int | None:

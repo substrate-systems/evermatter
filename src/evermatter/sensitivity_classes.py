@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import capabilities, word_match
 from .vault import kb_root, parse_frontmatter
 from .vocabulary import registry
 
@@ -67,6 +68,16 @@ SPEC = registry.RegistrySpec(
 )
 
 
+def _save_steps() -> str:
+    """The two calls that register a class, written the way the serving surface spells them."""
+    inspect = capabilities.active_call_text("schema_memory", {"subject": SPEC.name, "operation": "inspect"})
+    save = capabilities.active_call_text("schema_memory", {
+        "subject": SPEC.name, "operation": "save", "expected_hash": "<hash>", "why": "<reason>",
+        "proposal": {"upsert": {"<class>": {"label": "<name>", "description": "<what it covers>"}}},
+    })
+    return f"read the hash with {inspect}, then {save}."
+
+
 def active_keys(vault_root: Path | None) -> tuple[str, ...]:
     """The keys a page may carry: every active entry, in registry order.
 
@@ -96,7 +107,7 @@ def policy_keys(vault_root: Path) -> tuple[str, ...]:
 
 
 def validated(
-    vault_root: Path | None, supplied: object, carried: Iterable[object] = ()
+    vault_root: Path | None, supplied: object, carried: Iterable[object] = (), *, as_keys: bool = False
 ) -> tuple[str, ...]:
     """The canonical classes of a supplied list, or a refusal that names the registered keys.
 
@@ -104,6 +115,9 @@ def validated(
     once and the list keeps the caller's order. An empty list is no class. `carried` is what the
     page or row being written already holds: a deprecated class in it stays, because a revert never
     strips a label, but a write cannot add one.
+
+    A caller stores the keys that this returns and never the words that were sent, because a policy reads the keys.
+    One that keeps the sent text, such as a manifest, passes `as_keys`: then a plural is no key.
     """
     if supplied is None:
         return ()
@@ -116,15 +130,24 @@ def validated(
     classes: list[str] = []
     for raw in supplied:
         key = registry.token(raw) if isinstance(raw, str) else ""
+        if key not in permitted and isinstance(raw, str) and not as_keys:
+            key = _meant(raw, permitted) or key
         if key not in permitted:
             raise SensitivityError(
                 UNKNOWN_CODE,
                 f"{raw!r} is not a registered sensitivity class. The registered classes are "
-                f"{', '.join(known)}. When none of them fits, save a new one with "
-                "schema_memory(subject='sensitivity-classes') first")
+                f"{', '.join(known)}. When none of them fits, save a new one first: {_save_steps()}")
         if key not in classes:
             classes.append(key)
     return tuple(classes)
+
+
+def _meant(raw: str, permitted: Iterable[str]) -> str | None:
+    """The class that `raw` names in another spelling. A near word is refused: another class has other readers.
+
+    A plural names a shipped class only, because `partner` and `partners` can be two classes of a person.
+    """
+    return word_match.same_word(raw, word_match.known(permitted), active_keys(None))
 
 
 def takes_list(field: Any) -> bool:

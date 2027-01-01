@@ -393,9 +393,11 @@ def test_a_link_only_source_does_not_stop_the_download_that_gives_the_link_its_c
     vault, client, _transport = service
     canonical = f"http://127.0.0.1:{site.port}/posts/743933"
 
-    async def cite() -> None:
+    index(vault)
+
+    async def cite() -> str:
         async with client:
-            await client.call_tool(
+            saved = await client.call_tool(
                 "save_source",
                 {
                     "title": "A paid video post",
@@ -405,9 +407,9 @@ def test_a_link_only_source_does_not_stop_the_download_that_gives_the_link_its_c
                     "detail": "full",
                 },
             )
+            return saved.structured_content["cite_as"][0]
 
-    asyncio.run(cite())
-    index(vault)
+    index(vault, asyncio.run(cite()))
 
     code, out, err = _save(site, service, capsys, "--note", "for the talk")
 

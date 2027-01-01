@@ -30,6 +30,7 @@ from typing import Any
 
 from read_conformance.intents import Signature
 
+from evermatter import lexstore
 from evermatter.stored_rows import (
     REPORT,
     STORE,
@@ -294,7 +295,7 @@ def _renamed(held: sqlite3.Connection, now: sqlite3.Connection, touched: Mapping
     """The keys of the rows that refer to a row whose name the step changed, by table.
 
     An address names such a row by that name (`stored_rows.SURROGATES`). So it moves although no statement touched the row, as
-    each name of a page does when the page goes to another place.
+    each name of a page does when the page goes to another place. A full-text row is named by the row whose number it has.
     """
     found: dict[str, set[Row]] = {}
     kinds = tables(now)
@@ -316,6 +317,18 @@ def _renamed(held: sqlite3.Connection, now: sqlite3.Connection, touched: Mapping
                     for conn in (held, now):
                         if table in tables(conn):
                             found.setdefault(table, set()).update(conn.execute(query, (moved,)))
+    for index, parent in lexstore.FULLTEXT_PARENT_TABLES.items():
+        if parent not in touched or not {index, parent} <= kinds.keys() & tables(held).keys():
+            continue
+        columns, declared = key_columns(now, parent)
+        by = " AND ".join(f'"{name}" IS ?' for name in declared) or "rowid IS ?"
+        numbered = f'SELECT rowid FROM "{parent}" WHERE {by}'
+        chosen = ", ".join(f'"{name}"' for name in declared or columns)
+        named = f'SELECT {chosen} FROM "{parent}" WHERE rowid = ?'
+        numbers = {number for conn in (held, now) for key in touched[parent] for number in conn.execute(numbered, key)}
+        moved = {number for number in numbers if held.execute(named, number).fetchone() != now.execute(named, number).fetchone()}
+        if moved:
+            found.setdefault(index, set()).update(moved)
     return found
 
 

@@ -322,7 +322,6 @@ def _index_cosines(vault: Path, warm_managed_cell, monkeypatch) -> dict[str, flo
 
     from evermatter import embeddings
 
-    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "numpy")
     index = embeddings.get_embedding_index(vault)
 
     def vector(score: float):

@@ -59,9 +59,11 @@ def with_field_set(
 
 
 def with_section_changed(
-    before: Page, now: Page, args: Mapping[str, Any], heading: str, new: str, clock: Clock, judge: JudgeLink,
+    before: Page, now: Page, args: Mapping[str, Any], heading: str, new: str, clock: Clock, judge: JudgeLink, *,
+    is_fixed: bool = False,
 ) -> tuple[Page, list[str]]:
     """The page ``before`` with the ``new`` words in the section under ``heading``, and what ``judge`` says of their links.
+    ``is_fixed``: the section is the first one of relations, however it is called.
 
     The writer keeps every other character of the page, the blank lines at its end too.
     """
@@ -70,7 +72,8 @@ def with_section_changed(
         raise Unsettled("matched_by_title")  # a caller may read the page of a link by its title
     try:
         text = edit.place_in_section(
-            before.below, heading, args.get("position") or "append", new, marked, create_missing=bool(args.get("create_missing")))
+            before.below, heading, args.get("position") or "append", new, marked,
+            create_missing=bool(args.get("create_missing")), fixed_heading=is_fixed)
     except edit.EditError:
         raise Wrong(PYTHON_REFUSES) from None
     page, said = with_text(before, now, text, clock, judge)

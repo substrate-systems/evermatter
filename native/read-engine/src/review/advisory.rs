@@ -200,6 +200,10 @@ pub(super) fn state_name(refusal: state::Refusal) -> &'static str {
         State::Change(Change::StateUnreadable) => "state_unreadable",
         State::Change(Change::StampSpelling) => "stamp_spelling",
         State::Change(Change::CompactionMarker) => "compaction_marker",
+        State::Change(Change::Offer) => "offer",
+        State::Change(Change::Unrecorded) => "unrecorded",
+        State::Change(Change::Late) => "late",
+        State::Change(Change::Moved) => "moved",
     }
 }
 

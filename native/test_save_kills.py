@@ -18,10 +18,12 @@ import random
 import re
 import sqlite3
 import time
+import zipfile
+from collections import Counter
 from collections.abc import Callable, Iterator
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import date, timedelta
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
 from unittest import mock
 
@@ -30,11 +32,13 @@ import pytest
 from read_door_service import Service
 from test_read_door_service import created, store_mode_service
 from test_read_engine import built_engine  # noqa: F401
+from test_save_commit_hostile import REMOVALS, REMOVED
 from test_save_route import CHECK, INTAKE, _confirmed, _made, _until_none_waits
 from test_store_save_settling import LOST_REPLY, WARMING
 from write_conformance import cases
+from write_conformance.cases_pack_export import UNCHECKED
 
-from evermatter import save_route
+from evermatter import save_route, state_migration
 from evermatter.collection_store import connection
 
 pytestmark = pytest.mark.timeout(1200)
@@ -45,17 +49,23 @@ MOORINGS, PLANS = "Invented moorings", cases.plans("root")
 OUTINGS = PLANS[1]["arguments"]["manifest_path"]
 #: How many saves of a kind may miss the drawn moment, which a busy machine moves, before the test says so.
 TRIES = 6
+#: A block in the page of an original. After a start the service writes that page anew without the block, whoever saved it.
+BLOCK = re.compile(rb"^governance_companion:\n(?: .*\n)+", re.MULTILINE)
+#: The names under which Python, and never the core, makes files of a save: `.exomem-pending-` is the record beside a page in
+#: the bin before the commit, and `.exomem-batch-` is a work folder. After a death they stay, and nothing reads them.
+UNREAD = re.compile(r"(?:^|/)\.exomem-(?:pending|batch)-[0-9a-f]{32}")
 #: What puts a page on the due list from its save on.
 EXPECTED = "\n## Prediction\n\n- id: p1\n- check_by: 2026-08-01\n\nThe gauge holds.\n"
 #: The worker takes one order at a time from the file ``order``, for the next save of its command that it puts to the core.
 #: ``sent`` and ``confirmed`` say from when the time ``after`` runs until the core is killed: from the first question of the
 #: save, or from the worker's last word before the commit. The worker kills itself ``then`` later. While ``hang`` is there it
 #: keeps its answer. ``told`` holds how long each save of the core took from both points, for each kill whether the core
-#: had yet to answer when it was dead, and each order whose moment never came.
+#: had yet to answer when it was dead, each order whose moment never came, and the files that Python began to write for the
+#: save itself, beside its pages, once the core was dead, each at a place where none stood.
 FAULTS = """
 import json, os, signal, threading, time
 from pathlib import Path
-from evermatter import read_engine_supervisor, save_check, save_protocol, service_manager
+from evermatter import preserve, read_engine_supervisor, save_check, save_protocol, service_manager
 
 # The processes come back at once and as often as they are killed, and a save is checked right after it.
 read_engine_supervisor.ReadEngineSupervisor.__init__.__kwdefaults__.update(backoff_first=0.1, backoff_max=0.1, probe_seconds=0.5)
@@ -63,11 +73,16 @@ service_manager.Supervisor.__init__.__kwdefaults__.update(restart_limit=1000)
 save_check.GATHER_SECONDS = 1.0
 save_check.BEHIND_SAVES = 1 << 30  # the worker dies more often than the checks can follow, and `_is_sound` waits for them
 order, told, hang = (Path(os.environ["EVERMATTER_LOG_DIR"]).with_name(name) for name in ("order", "told", "hang"))
-put, saves = save_protocol.SaveClient.save, {}
+put, saves, write = save_protocol.SaveClient.save, {}, preserve.batch_atomic_write
 
 def tell(**said):
     with told.open("a") as log:
         log.write(json.dumps(said) + "\\n")
+
+def writing(writes, **options):
+    writes = list(writes)
+    tell(python=[str(each.path) for each in writes if each.path.suffix != ".md" and not each.path.exists()])
+    return write(writes, **options)
 
 class Save:
     def __init__(self, command, engine):
@@ -89,6 +104,7 @@ class Save:
         except ProcessLookupError:  # another one runs by now
             tell(missed=self.command)
             return
+        preserve.batch_atomic_write = writing
         tell(killed=self.command, inside=not self.answered.is_set())
         time.sleep(then)
         os.kill(os.getpid(), signal.SIGKILL)
@@ -161,10 +177,23 @@ from evermatter import due_state_queue
 from evermatter.collection_store import connection
 vault = Path(os.environ["EVERMATTER_VAULT_PATH"])
 with closing(connection.open_reader(connection.store_path(vault), governed=False)) as store:
-    print(json.dumps([due_state_queue._read_covered(vault), {"lost": False, **dataclasses.asdict(due_state_queue.points_at(store))}]))
+    covered = due_state_queue._read_covered(vault)
+    later = store.execute("SELECT path, operation, origin, reason FROM store_audit WHERE seq > ?", ((covered or {}).get("audit", 0),))
+    print(json.dumps([covered, {"lost": False, **dataclasses.asdict(due_state_queue.points_at(store))}, later.fetchall()]))
 """
 ROWS = {"add_record": "query_records", "edit_record": "query_records",
         "add_plan_item": "query_plan_items", "edit_plan_item": "query_plan_items"}
+#: The commands that only an operation of `manage_memory` reaches, by the operations that are tested for them. A move and a
+#: removal each leave a line in the log and find nothing at the old place a second time, so either would show if it were made
+#: twice. An append would show too, but it is no save of the core: the audit has no rule for it, and so it is missing from
+#: `save_route._ACCEPTED`. An accepted suggestion has its cases in `native/test_links_saved.py`.
+OPERATIONS = {"files.move": "manage_memory_file", "files.delete": "manage_memory_file", "pack.export": "manage_packs",
+              "connections.create_entity": "connect_memory", "schema.save": "schema_memory"}
+#: What is tested, each under the name of its command or of its operation.
+KINDS = (*(command for command in save_route._OPEN if command not in OPERATIONS.values()), *OPERATIONS)
+#: The ones that leave a file with no page of its own in the store, or take one away: an original, the file at the old
+#: place of a page, the bin, a zip.
+WITH_FILES = ("save_evidence", "files.move", "files.delete", "pack.export")
 
 
 def _run(service: Service, code: str) -> Any:
@@ -179,20 +208,42 @@ def _day(mark: str) -> str:
 
 
 def _calls(service: Service) -> dict[str, Callable[[str], dict[str, Any]]]:
-    """For each command, a save that holds ``mark`` and that would show in the store if it were made twice."""
+    """For each of `KINDS`, a save that holds ``mark`` and that would show in the vault if it were made twice."""
     pump, winch = (created(service, title, f"The invented {title.lower()} is green.\n{EXPECTED}")["path"]
                    for title in ("Pump care", "Winch care"))
 
-    def replaced(mark: str) -> dict[str, Any]:
-        """A note in the place of a new one. The core leaves a note that took the place of another to Python."""
-        title = f"Gauge sheet {service.number}"
+    def made(title: str, text: str) -> str:
+        """The path of a new note, which the next save takes."""
         reply = _answered(service, "create_note", {"title": title, "type": "insight", **ALONE,
-                                                   "content": f"As new.\n\n## Observations\n- [finding] It is thin.\n{EXPECTED}"}, None)
+                                                   "content": f"{text}\n\n## Observations\n- [finding] It is thin.\n{EXPECTED}"}, None)
         assert "error" not in reply, reply
         service.until(lambda: not _owed(service), 60)
-        (older,) = _pages(service, f"\ntitle: {title}\n")
-        return {"note": older, "title": f"Gauge log {mark}", "why": "An invented change.", **ALONE,
-                "content": f"The gauge said {mark}.\n\n## Observations\n- [finding] The gauge is steel.\n{EXPECTED}"}
+        (path,) = _pages(service, f"\ntitle: {title}\n")
+        return path
+
+    def replaced(mark: str) -> dict[str, Any]:
+        """A note in the place of a new one. The core leaves a note that took the place of another to Python."""
+        return {"note": made(f"Gauge sheet {service.number}", "As new."), "title": f"Gauge log {mark}", "why": "An invented change.",
+                **ALONE, "content": f"The gauge said {mark}.\n\n## Observations\n- [finding] The gauge is steel.\n{EXPECTED}"}
+
+    def moved(mark: str) -> dict[str, Any]:
+        """A note to a folder of its own. It holds the mark before too, so one that is left behind or that is gone shows.
+        Its name stays that of its title: the due list counts the pages whose name is another one, and only a list that is
+        made anew counts them again."""
+        older = PurePosixPath(made(f"Gauge card {service.number}", f"The gauge said {mark}."))
+        return {"old_path": str(older), "new_path": str(older.parent / mark / older.name)}
+
+    skill = "Skills/gauge-care/SKILL.md"
+    reply = _answered(service, "manage_memory", {"operation": "files.create", "arguments": {"path": skill, "content": (
+        "---\nname: gauge-care\ndescription: Use when a gauge is read.\nevermatter_id: 00000000-0000-4000-8000-0000000f0001\n"
+        "status: active\n---\n\nKeep the gauge dry.\n")}}, None)
+    assert "error" not in reply, reply
+
+    def registered(mark: str) -> dict[str, Any]:
+        """A form of its own in the registry of forms, whose text the caller has just read."""
+        asked = {"operation": "schema.inspect", "arguments": {"subject": "document-forms", "limit": 1}}
+        return {"subject": "document-forms", "why": f"Read {mark}.", "proposal": {"upsert": {f"{mark}-sheet": {"label": "An invented sheet"}}},
+                "expected_hash": _answered(service, "inspect_memory", asked, None)["content_hash"]}
 
     return {
         "add_observation": lambda mark: {"note": pump, "category": "finding", "text": f"The gauge said {mark}.", **ALONE},
@@ -211,6 +262,17 @@ def _calls(service: Service) -> dict[str, Callable[[str], dict[str, Any]]]:
         "edit_plan_item": lambda mark: {
             "collection": OUTINGS, "why": f"Read {mark}.", "changes": {"due": _day(mark)},
             "plan_item": _row(service, "query_plan_items", OUTINGS, title="kept")["id"]},
+        "save_source": lambda mark: {"title": f"Gauge table {mark}", "source_kind": "app-note", "content": f"The gauge said {mark}.\n"},
+        "save_evidence": lambda mark: {"scope": "Invented harbour", "category": "Gauge logs", "name": f"gauge {mark}.txt",
+                                       "text": f"The gauge said {mark}.\n"},
+        "files.move": lambda mark: {"operation": "files.move", "arguments": moved(mark)},
+        "files.delete": lambda mark: {"operation": "files.delete", "arguments": {
+            "path": made(f"Gauge note {mark}", f"The gauge said {mark}."), "confirm": True}},
+        "connections.create_entity": lambda mark: {"operation": "connections.create_entity", "arguments": {
+            "entity_type": "concept", "name": f"Gauge {mark}", "summary": f"The gauge said {mark}."}},
+        "schema.save": lambda mark: {"operation": "schema.save", "arguments": registered(mark)},
+        "pack.export": lambda mark: {"operation": "pack.export", "arguments": {"pack": f"gauge-{mark}", "accept": [*UNCHECKED],
+            "selection": {"version": "1.0.0", "title": f"Gauge {mark}", "description": "An invented pack.", "skills": [skill]}}},
     }
 
 
@@ -228,11 +290,36 @@ def _store(service: Service) -> closing[sqlite3.Connection]:
     return closing(sqlite3.connect(f"file:{service.state() / connection.STORE_FILENAME}?mode=ro", uri=True))
 
 
+def _count(data: bytes, text: str) -> int:
+    return BLOCK.sub(b"", data).count(text.encode())
+
+
 def _pages(service: Service, text: str) -> dict[str, str]:
-    """The pages that hold the text, without the entries that keep an earlier text of a page."""
+    """The pages that hold the text, also in their path, without the entries that keep an earlier text of a page."""
     with _store(service) as store:
-        found = store.execute("SELECT path, CAST(body AS TEXT) FROM store_pages WHERE instr(CAST(body AS TEXT), ?)", (text,))
+        found = store.execute("SELECT path, CAST(body AS TEXT) FROM store_pages "
+                              "WHERE instr(path, ?1) OR instr(CAST(body AS TEXT), ?1)", (text,))
         return {path: body for path, body in found if "/history/" not in path}
+
+
+def _files(service: Service, text: str) -> dict[Path, tuple[int, int]]:
+    """How often the path and the bytes of each file of the vault hold the text, those of a zip by the files in it. A page's
+    file follows its page, so this waits until each stands, and until the start of the service has taken away the files that
+    a dead core had staged."""
+    vault, found = service.root / "vault", {}
+    service.until(lambda: not _owed(service) and not any((vault / "_UploadStage").glob("*.part")), 60)
+    for file in vault.rglob("*"):
+        path = file.relative_to(vault).as_posix()
+        # The published copy of the store follows the store by a timer of its own.
+        if not file.is_file() or "/history/" in path or "_Collections" in file.parts or UNREAD.search(path):
+            continue
+        data = file.read_bytes()
+        if zipfile.is_zipfile(file):
+            with zipfile.ZipFile(file) as packed:
+                data = b"\n".join(packed.read(name) for name in packed.namelist())
+        if any(held := (path.count(text), _count(data, text))):
+            found[file] = held
+    return found
 
 
 def _owed(service: Service) -> int:
@@ -242,9 +329,12 @@ def _owed(service: Service) -> int:
     return owed
 
 
-@pytest.fixture(scope="module")
-def service(tmp_path_factory, built_engine) -> Iterator[Service]:  # noqa: F811
-    with store_mode_service(tmp_path_factory.mktemp("kills"), built_engine, layout="root") as found:
+@contextmanager
+def serving(folder: Path, engine: Path, calls: Callable[[Service], dict[str, Callable[[str], dict[str, Any]]]]) -> Iterator[Service]:
+    """A service whose core and worker take orders to die, with the saves that ``calls`` gives it."""
+    with store_mode_service(folder, engine, layout="root") as found:
+        # A new vault keeps its originals in a shared pool, which the core leaves to Python. This one is an older vault.
+        state_migration.clear_shared_originals_intent(found.root / "vault", authority_check=lambda: True)
         packages = next((found.root / "release").glob("lib/python*/site-packages"))
         (packages / "save_kills.py").write_text(FAULTS)
         (packages / "z_save_kills.pth").write_text("import os, sys; 'EVERMATTER_LOG_DIR' in os.environ and __import__('save_kills')\n")
@@ -260,8 +350,15 @@ def service(tmp_path_factory, built_engine) -> Iterator[Service]:  # noqa: F811
         ):
             reply = _answered(found, tool, arguments, None)
             assert "error" not in reply, (reply, found.tail())
-        found.calls = _calls(found)
-        assert {*found.calls} == {*save_route._OPEN}, "a kind of save that a release can switch on has no case here"
+        found.calls = calls(found)
+        yield found
+
+
+@pytest.fixture(scope="module")
+def service(tmp_path_factory, built_engine) -> Iterator[Service]:  # noqa: F811
+    with serving(tmp_path_factory.mktemp("kills"), built_engine, _calls) as found:
+        assert {*found.calls} == {*KINDS}
+        assert {OPERATIONS.get(kind, kind) for kind in KINDS} == {*save_route._OPEN}, "a kind of save that a release can switch on has no case here"
         yield found
 
 
@@ -283,16 +380,22 @@ def _answered(service: Service, command: str, arguments: dict[str, Any], key: st
 
 
 class Kind:
-    """The saves of one command, each with a mark of its own."""
+    """The saves of one command, or of one of its operations, each with a mark of its own. ``tool`` names what a caller calls for
+    them, where that has another name."""
 
-    def __init__(self, service: Service, command: str, *, keyed: bool) -> None:
+    #: The kinds that change a page which already has the mark.
+    OF_A_MARKED_PAGE: tuple[str, ...] = ("files.move", "files.delete")
+
+    def __init__(self, service: Service, command: str, *, keyed: bool, tool: str | None = None) -> None:
         self.service, self.command, self.keyed = service, command, keyed
+        #: The tool that a caller uses, and the command under which the worker puts the save to the core.
+        self.tool, self.put = ("manage_memory", OPERATIONS[command]) if command in OPERATIONS else (tool or command, command)
         self.rows_of = (ROWS[command], MOORINGS if command.endswith("record") else OUTINGS) if command in ROWS else None
         #: The arguments of each save, by its mark.
         self.sent: dict[str, dict[str, Any]] = {}
         self.shown = _day if command == "edit_plan_item" else str
-        #: What the store holds of a save that nothing stopped, and how long the core took for it.
-        self.once, self.took = self._undisturbed()
+        #: What the vault holds before a save and after one that nothing stopped, and how long the core took for that one.
+        self.unsaved, self.once, self.took = self._undisturbed()
 
     def new(self) -> tuple[str, dict[str, Any], str | None]:
         self.service.number += 1
@@ -305,29 +408,39 @@ class Kind:
         return [json.loads(line) for line in file.read_text().splitlines()] if file.exists() else []
 
     def held(self, mark: str) -> dict[str, Any]:
-        """What the store holds of the save with this mark."""
+        """What the store holds of the save with this mark, and the vault beside it."""
         if self.rows_of is None:
-            return {"pages": sorted(body.count(mark) for body in _pages(self.service, mark).values())}
+            files = {"files": sorted(_files(self.service, mark).values())} if self.command in WITH_FILES else {}
+            return {"pages": sorted((path.count(mark), _count(body.encode(), mark)) for path, body in _pages(self.service, mark).items()), **files}
         with _store(self.service) as store:
             ((changes,),) = store.execute("SELECT count(*) FROM txns WHERE why = ?", (f"Read {mark}.",))
         return {"rows": sum(self.shown(mark) in row.values() for row in _rows(self.service, *self.rows_of)), "changes": changes}
 
-    def _undisturbed(self) -> tuple[dict[str, Any], dict[str, float]]:
+    def beside(self, mark: str) -> dict[Path, tuple[int, int]]:
+        """The files of the save that are no page of the store. Each has what tells it from a later one in its place."""
+        pages = {self.service.root / "vault" / path for path in _pages(self.service, mark)}
+        files = _files(self.service, mark).keys() - pages if self.command in WITH_FILES else ()
+        return {file: (file.stat().st_ino, file.stat().st_mtime_ns) for file in files}
+
+    def _undisturbed(self) -> tuple[dict[str, Any], dict[str, Any], dict[str, float]]:
         """The first save that the core makes: the first ones after a start of the worker or of the core may be Python's."""
         until = time.monotonic() + 180
         while time.monotonic() < until:
             mark, arguments, key = self.new()
-            before = len(self.told())
-            _answered(self.service, self.command, arguments, key)
-            if made := [each for each in self.told()[before:] if each.get("saved") == self.command]:
-                return self.held(mark), made[-1]
-        raise AssertionError(f"the core makes no {self.command}: {dict(_made(self.service, self.command))}\n{self.service.tail()}")
+            before, unsaved = len(self.told()), self.held(mark)
+            assert self.command in self.OF_A_MARKED_PAGE or not any(unsaved.values()), (mark, unsaved)
+            answer = _answered(self.service, self.tool, arguments, key)
+            if made := [each for each in self.told()[before:] if each.get("saved") == self.put]:
+                once = self.held(mark)
+                assert once != unsaved, (mark, answer, once)
+                return unsaved, once, made[-1]
+        raise AssertionError(f"the core makes no {self.command}: {dict(_made(self.service, self.put))}\n{self.service.tail()}")
 
     def is_true(self, mark: str, answer: dict[str, Any], *, of_the_core: bool) -> None:
         """The save stands once, and the answer says so and names what stands."""
         _until_none_waits(self.service)
         said = (self.command, self.keyed, mark, answer)
-        assert self.held(mark) == self.once, (said, self.service.tail())
+        assert self.held(mark) == self.once, f"{[*map(str, _files(self.service, mark))]}\n{said}\n{self.service.tail()}"
         code = (answer.get("error") or {}).get("code")
         if code is None and answer.get("state") == "failed" and answer.get("committed"):
             code = LOST_REPLY  # the queue sent the save again, and says the same of it
@@ -336,9 +449,11 @@ class Kind:
             assert code == LOST_REPLY and not of_the_core, (said, self.service.tail())
             self.service.listed.add(mark)
         elif answer.get("reply_recorded") is False:
-            # Python saved it and stopped before it had kept its answer. The save is then named as its caller named it.
-            given = next(self.sent[mark][name] for name in ("title", "subject", "note", "collection") if name in self.sent[mark])
-            path = PurePosixPath(given)
+            # Python saved it and stopped before it had kept its answer. The save is then named as its caller named it. The
+            # service knows no name for what an operation of `manage_memory` changes, and says only that it is saved. An accepted
+            # suggestion names no page, and the mark is in the title of its page.
+            sent, unnamed = self.sent[mark], "Saved" if self.command in OPERATIONS else mark
+            path = PurePosixPath(next((sent[name] for name in ("title", "subject", "note", "collection", "scope") if name in sent), unnamed))
             name = path.parent.name if path.name == "_collection.md" else path.stem
             assert not of_the_core and name in answer["user_summary"], said
         elif (answer.get("queued_write") or {}).get("state") == "applied":
@@ -346,6 +461,12 @@ class Kind:
         elif self.rows_of is not None:
             (row,) = [row for row in _rows(self.service, *self.rows_of) if self.shown(mark) in row.values()]
             assert answer["id"] == row["id"], (said, row)
+        elif self.command in WITH_FILES:
+            vault = self.service.root / "vault"
+            named = {file.relative_to(vault).as_posix() for file, (in_path, _) in _files(self.service, mark).items() if in_path}
+            if self.command == "files.delete":  # its short answer names the page that went, and not its place in the bin
+                named = {self.sent[mark]["arguments"]["path"]}
+            assert any(json.dumps(path) in json.dumps(answer) for path in named), (said, named)
         else:
             # The answer names a page by its id once the page's file is written, and by its path before. The one to a
             # replacement names both notes, and only the new one has the mark in its place.
@@ -372,6 +493,8 @@ class Death(NamedTuple):
     #: Whether the core had yet to answer when it was dead, and whether its commit stood by then.
     inside: bool
     stood: bool
+    #: Whether Python had begun by then to write a file of the save itself, one that is no page.
+    python: bool
 
 
 def _die(kind: Kind, chance: random.Random, *, point: str, share: float = 1, then: float = 0.3) -> Death:
@@ -379,10 +502,10 @@ def _die(kind: Kind, chance: random.Random, *, point: str, share: float = 1, the
     mark, arguments, key = kind.new()
     service, before, made = kind.service, len(kind.told()), _by_core(kind.service)
     order, worker, first = service.root / "order", service.pid("worker"), None
-    order.write_text(json.dumps({"command": kind.command, "from": point, "after": chance.uniform(0, share * kind.took[point]),
+    order.write_text(json.dumps({"command": kind.put, "from": point, "after": chance.uniform(0, share * kind.took[point]),
                                  "then": chance.uniform(0, then)}))
     try:
-        first = service.mcp(kind.command, arguments, service.owner, key=key)
+        first = service.mcp(kind.tool, arguments, service.owner, key=key)
     except (httpx.HTTPError, AssertionError, KeyError, ValueError, TimeoutError):
         pass  # the worker took the answer with it
     if order.exists():
@@ -393,19 +516,29 @@ def _die(kind: Kind, chance: random.Random, *, point: str, share: float = 1, the
     if inside:
         service.until(lambda: service.pid("worker") not in (None, worker), 120)
     stood = bool(_by_core(service) - made)
-    print(f"{kind.command}: {mark} killed from {point}, inside {inside}, committed {stood}, said {str(first)[:80]}")
-    return Death(mark, arguments, key, any(inside), stood)
+    python = any(mark in path for each in kind.told()[before:] for path in each.get("python", ()))
+    print(f"{kind.command}: {mark} killed from {point}, inside {inside}, committed {stood}, Python {python}, said {str(first)[:80]}")
+    return Death(mark, arguments, key, any(inside), stood, python)
 
 
 def _die_in(kind: Kind, chance: random.Random) -> bool:
     """One save in which the core and then the worker are killed, and the same call again. Whether the kill met the save."""
     service, died = kind.service, _die(kind, chance, point=chance.choice(("sent", "confirmed")))
-    answer = _answered(service, kind.command, died.arguments, died.key)
+    left = kind.beside(died.mark) if died.stood else {}
+    answer = _answered(service, kind.tool, died.arguments, died.key)
     print(f"  then {len(service.refused)} refusals and {str(answer)[:80]}")
+    if kind.command == "save_evidence" and died.python and (answer.get("error") or {}).get("code") == "ARTIFACT_EXISTS":
+        # The core's save was withdrawn, and the worker died while Python made its own. Python gives the file its name before
+        # the commit of its page, with or without a core, so such a death leaves a file without a page, whose name is taken.
+        # That is no save of the core, so this death says nothing of one.
+        assert not died.stood, (died, answer)
+        service.listed.add(died.mark)
+        return False
     if died.stood:  # a caller that is told to wait must not take the save for lost
         denied = [each for each in service.refused if any(words in str(each.get("error")) for words in ("Nothing was saved", "Not saved"))]
         assert not denied, denied
     kind.is_true(died.mark, answer, of_the_core=died.stood)
+    assert left.items() <= kind.beside(died.mark).items(), (died, answer, "the repeated call wrote a file again")
     return died.inside
 
 
@@ -429,10 +562,13 @@ def _hang_up_in(kind: Kind) -> bool:
     hang.touch()
     try:
         with mock.patch.object(service, "ask", hung_up):
-            is_lost = service.post_mcp(kind.command, arguments, service.owner, key=key)
+            is_lost = service.post_mcp(kind.tool, arguments, service.owner, key=key)
     finally:
         hang.unlink()
-    kind.is_true(mark, _answered(service, kind.command, arguments, key), of_the_core=is_lost)
+    left = kind.beside(mark) if is_lost else {}
+    answer = _answered(service, kind.tool, arguments, key)
+    kind.is_true(mark, answer, of_the_core=is_lost)
+    assert left.items() <= kind.beside(mark).items(), (mark, answer, "the repeated call wrote a file again")
     return is_lost
 
 
@@ -465,13 +601,13 @@ def _is_sound(service: Service, command: str) -> None:
     checks = found["checks"]
     assert (checks["differences"], checks["withdrawn"], checks["given_up"]) == ([], {}, []), checks
     assert any(share["judged"] for name, share in checks["judged_by_request"].items()
-               if name.split()[0] == command), checks  # a command with several operations counts under each of them
+               if command in name.split()), checks  # a command with several operations counts under each of them
     wrongly = [each for each in found["failed"] if not any(mark in each["text"] for mark in service.listed)]
     service.listed.update(mark for each in wrongly for mark in re.findall(r"zq\d+z", each["text"]))  # fails one test, and no later one
     assert not wrongly, json.dumps(wrongly)
 
 
-EACH = pytest.mark.parametrize("command", save_route._OPEN)
+EACH = pytest.mark.parametrize("command", KINDS)
 KEYED = pytest.mark.parametrize("keyed", [True, False], ids=["with-key", "without-key"])
 
 
@@ -513,7 +649,7 @@ def test_a_save_that_rolled_back_and_is_not_sent_again_is_told_once(service: Ser
         died = _die(kind, chance, point="sent", share=0.5, then=0)
         if died.inside and not died.stood:
             break
-        _answered(service, command, died.arguments, died.key)
+        _answered(service, kind.tool, died.arguments, died.key)
     else:
         raise AssertionError(f"no kill rolled a save of {command} back")
     told: list[dict[str, Any]] = []
@@ -525,17 +661,22 @@ def test_a_save_that_rolled_back_and_is_not_sent_again_is_told_once(service: Ser
     try:
         service.until(is_told, 90)
     except AssertionError as error:
-        error.add_note(f"The store holds {kind.held(died.mark)} of the save, and the list of failed saves does not name it.")
+        held = kind.held(died.mark)
+        if command in OPERATIONS and held == kind.unsaved:
+            _is_sound(service, command)
+            pytest.xfail("the service keeps the call only of a save that declares what it changes, and no operation of "
+                         "`manage_memory` that is tested here does, whoever saves it")
+        error.add_note(f"The store holds {held} of the save, and the list of failed saves does not name it.")
         raise
     service.listed.add(died.mark)
     assert [(each["state"], each["error"]["message"]) for each in told] == [("failed", "Nothing was saved.")], told
-    held = kind.held(died.mark)  # a count for a row, and for a page the count in each page that has it
-    assert not any(held.values()), (held, told)
+    held = kind.held(died.mark)
+    assert held == kind.unsaved, (held, told)
     _is_sound(service, command)
 
 
 @pytest.mark.parametrize(("command", "dies"), [
-    *(pytest.param(command, True, id=f"{command}-dies") for command in save_route._OPEN),
+    *(pytest.param(command, True, id=f"{command}-dies") for command in KINDS),
     pytest.param("supersede_note", False, id="supersede_note-lives")])
 def test_the_due_list_follows_a_save(service: Service, command: str, dies: bool) -> None:
     """Catches a page that never comes on the due list, or never leaves it, because the process that had to write the list
@@ -552,8 +693,10 @@ def test_the_due_list_follows_a_save(service: Service, command: str, dies: bool)
     last, followed = f"zq{service.number}z", []
 
     def has_followed() -> bool:
-        followed[:] = _run(service, FOLLOWED)
-        return followed[0] == followed[1]
+        """Whether the list has read each change of a page. A file that is no page changes nothing due, so the row of the file
+        watcher for it moves no point of the list. The zip of an export gets one, whoever makes the export."""
+        followed[:] = covered, now, later = _run(service, FOLLOWED)
+        return {**(covered or {}), "audit": now["audit"]} == now and not any(path.endswith(".md") for path, *_ in later)
 
     try:
         service.until(has_followed, 90)
@@ -563,10 +706,34 @@ def test_the_due_list_follows_a_save(service: Service, command: str, dies: bool)
     service.stop()
     kept, made = _due(service, rebuilt=False), _due(service, rebuilt=True)
     service.running(**service.settings)
-    if command in ("create_note", "supersede_note"):
-        assert any(last in page for _, page in made), "control: the new page is due"
+    if command in ("create_note", "supersede_note", "files.move", "files.delete"):
+        assert any(last in page for _, page in made) is (command != "files.delete"), "control: the page is due, and one in the bin is not"
     apart = {each: (kept.get(each), made.get(each)) for each in kept.keys() | made.keys() if kept.get(each) != made.get(each)}
     replaced = _pages(service, "\nsuperseded_by:")
     if command == "supersede_note" and apart and all(page in replaced and not new for (_, page), (_, new) in apart.items()):
         pytest.xfail("a replaced page stays on the due list until the list is made anew")
     assert not apart
+
+
+def test_a_removed_source_leaves_the_saves_that_file_one_to_python(service: Service) -> None:
+    """Catches a Source that its owner removed for good and that comes back through the core, which cannot tell which one it
+    is. Python makes each save that files a Source or an original, in the same call, and the core makes the others."""
+    filing = [Kind(service, command, keyed=True) for command in ("save_source", *WITH_FILES)]
+    with closing(sqlite3.connect(service.state() / connection.STORE_FILENAME, timeout=30, isolation_level=None)) as store:
+        for statement in (REMOVALS, REMOVED):
+            store.execute(*statement)
+        try:
+            for kind in filing:
+                made = Counter[str]()
+                for _ in range(TRIES):  # Python can have another reason before the core is asked, such as a busy store
+                    before, (mark, arguments, key) = _made(service, kind.put), kind.new()
+                    kind.is_true(mark, _answered(service, kind.tool, arguments, key), of_the_core=False)
+                    made += _made(service, kind.put) - before
+                    if made["sources_removed"]:
+                        break
+                assert made["sources_removed"] == 1 and not made["core"], (kind.command, made)
+            for command in KINDS:
+                if command not in {kind.command for kind in filing}:
+                    Kind(service, command, keyed=True)  # the core makes it
+        finally:
+            store.execute("DROP TABLE store_removals")

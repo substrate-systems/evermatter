@@ -133,8 +133,6 @@ def with_unit_changed(
     units: NamedUnits, args: Mapping[str, Any], text: str, clock: Clock, judge: JudgeLink,
 ) -> tuple[list[str], list[str]]:
     """The pages that Python can make of an edit of one observation, and what ``judge`` says of the links in its ``text``."""
-    if args.get("links") is not None:
-        raise Unsettled("unit_links")
     if (unit := units.unit(str(args.get("observation")), by_name=False)) is None:
         raise Unsettled("unit_unknown")
     if unit.relations:
@@ -178,6 +176,10 @@ def _changed(
         raise Wrong(PYTHON_REFUSES)  # a line has no place for them
     name = unit.anchor or observe_memory._generated_anchor(
         kind, category, text, tags, context, (), units.taken, historical_names=units)
+    if observe_memory._unchanged_unit(unit, {
+            "anchor": name, "kind": kind, "category": category, "content": text, "tags": tags, "context": context, "relations": (),
+            "verdict": verdict, "check_by": check_by, "as_of": as_of, "until": until, "preserved": preserved}):
+        return [units.before.whole], said  # only the links of the unit change, and Python leaves every byte as it was
 
     def rendered(level: int) -> str:
         content = text if is_line else observe_memory._preserve_block_names(text, unit)
@@ -196,6 +198,30 @@ def _changed(
         yield observe_memory._append_visible_record(rest, rendered(2))
 
     return [with_body(units.before, units.now, each, clock) for each in placed()], said
+
+
+def with_unit_linked(units: NamedUnits, args: Mapping[str, Any], clock: Clock) -> tuple[str, str]:
+    """The page once one of its claims got links, and the name of the claim. A line becomes a unit with a heading at the end of
+    the page, and a unit that has one keeps every byte (`observe_memory`, ``assess``)."""
+    try:
+        claim = units.claim(args)
+        kind = None if args.get("kind") is None else _kind(args["kind"])
+        if (unit := claim.unit) is not None and unit.form == "rich":
+            if unit.anchor is None or unit.relations:
+                raise Unsettled("unit_links")  # Python gives the unit a name, or keeps the links in its text
+            if kind not in (None, claim.kind):
+                raise Wrong(PYTHON_REFUSES)
+            return units.before.whole, unit.anchor
+        if kind in (None, semantic_kinds.compact_kind()):
+            raise Wrong(PYTHON_REFUSES)  # a line has no place for links
+        rendered = observe_memory._render_unit(
+            kind=kind, category=claim.category, content=observe_memory._preserve_block_names(claim.content, unit),
+            tags=() if unit is None else tuple(unit.tags), context=None if unit is None else unit.context, relations=(),
+            anchor=claim.anchor)
+        body = observe_memory._append_rich(observe_memory._remove_unit(units.before.body, *claim.span), rendered)
+    except observe_memory.ObserveMemoryError:
+        raise Wrong(PYTHON_REFUSES) from None
+    return with_body(units.before, units.now, body, clock), claim.anchor
 
 
 @dataclasses.dataclass(frozen=True)

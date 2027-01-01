@@ -58,7 +58,7 @@ def _keep(
 
 #: The kinds that a caller may choose. The server files the pages of a reserved one itself.
 _KINDS = [kind for key, kind in sorted(source_taxonomy.builtin_kinds().items())
-          if kind.status == "active" and not kind.reserved_path and key not in source_taxonomy.UNCHOSEN_KINDS]
+          if kind.status == "active" and not kind.reserved_path and not kind.unchosen]
 #: Words that no plain word of a header or of a log line is.
 _WHY = "The \"tar\" price: 4 # a coin\n\n  > and why it rose  \nAsked by the keeper — twice"
 

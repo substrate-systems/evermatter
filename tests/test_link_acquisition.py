@@ -1458,9 +1458,9 @@ def test_a_project_key_that_no_save_takes_is_refused_before_the_fetch(upload_env
     origin.serve("/article", ARTICLE)
 
     reply = _save(upload_env, monkeypatch, tmp_path, {
-        "title": "Notes on tides", "url": origin.url("/article"), "projects": ["Harbor Light"]})
+        "title": "Notes on tides", "url": origin.url("/article"), "projects": ["Harbor&Light"]})
 
-    assert "Use 'harbor-light'" in reply["error"]["message"]
+    assert "Project key 'Harbor&Light' is not a valid slug" in reply["error"]["message"]
     assert origin.requests == []
 
 

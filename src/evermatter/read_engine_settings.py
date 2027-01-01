@@ -13,12 +13,10 @@ from collections.abc import Iterator
 
 def of_a_search() -> Iterator[tuple[str, bool]]:
     """Each setting that decides what a search ranks by, and whether the engine ranks so too."""
-    from . import lexstore, picture_words, vecstore
+    from . import lexstore, picture_words
 
     # The engine ranks words by the store's own rows, never by an index in memory.
     yield "EVERMATTER_LEXICAL_BACKEND", lexstore.backend() != "python"
-    # It scores every stored vector, as numpy does.
-    yield "EVERMATTER_VEC_BACKEND", vecstore.backend() == "numpy"
     # Python then ranks pictures by the words on them as well. The engine does not look for those.
     yield "EVERMATTER_SEARCH_PICTURE_WORDS", not picture_words.enabled()
 

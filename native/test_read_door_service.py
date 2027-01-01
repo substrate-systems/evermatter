@@ -70,7 +70,7 @@ LEDGER = "Publications ledger"
 #: The collection of a connected source.
 PLAYS = "00000000-0000-4000-8000-0000000000c1"
 #: What the lease coordinator of these services wants, and another value. Both are made up.
-LEASE_CREDENTIAL, WRONG_CREDENTIAL = "invented-credential-of-the-lease", "another-credential-of-the-lease"
+LEASE_CREDENTIAL = "invented-credential-of-the-lease"
 SECRET = "sk-proj-" + "9dQm2XvKpLzR4wTnBcYeF8aHgJ1sVuNiO0rEyMdA"  # a made-up value of a scrubbed form
 
 
@@ -550,32 +550,16 @@ def canary_reads(service: Service, page: str) -> None:
     asyncio.run(read())
 
 
-def test_a_door_whose_credential_the_coordinator_refuses_says_so_and_passes_every_read(service, query):
-    """Catches a door that starts for ever without a word of why, and a lease credential in a log, in the status or in
-    the engine's hands. The door that got the right one served the records queries of the test above."""
-    calls = {"on": lambda: service.post_mcp("read_page", {"page": service.page["path"]}, service.owner),
-             "shadow": query(columns=["slug"])}
+def test_a_door_reads_the_collections_without_the_credential_of_the_lease(service, query):
+    """Catches a door or an engine that holds what the worker takes its lease with, and one that needs it to read."""
+    call = query(columns=["slug"])
     service.running()
-    alone = {mode: answered(call) for mode, call in calls.items()}
-    service.door_settings({"EVERMATTER_WRITER_LEASE_TOKEN": WRONG_CREDENTIAL})
-    try:
-        service.stop()
-        service.start(**dict(zip(ON, calls, strict=True)))
-        service.until(lambda: "coordinator_refused" in service.door()["summary"], READY_SECONDS)
-        assert service.door()["door"]["waiting"] == "coordinator_refused"
-        for mode, call in calls.items():
-            assert service.through(lambda call=call: answered(call)) == (alone[mode], ""), mode
-        found = service.door()
-        for routes in (found["ingress"]["advertised"], found["ingress"]["shadow"]["advertised"]):
-            assert not any((routes or {}).values()), found
-        assert found["door"]["served"] == 0 and found["door"]["shadow"] == {}, found
-        said = service.log.read_bytes() + b"".join(log.read_bytes() for log in (service.root / "logs").iterdir())
-        said += json.dumps(service.status()).encode() + Path(f"/proc/{service.pid('engine')}/environ").read_bytes()
-        assert b"did not warm: coordinator_refused" in said
-        assert LEASE_CREDENTIAL.encode() not in said and WRONG_CREDENTIAL.encode() not in said
-    finally:
-        service.door_settings(None)
-        service.stop()
+    alone = answered(call)
+    service.running(**ON)
+    assert service.through(lambda: answered(call)) == (alone, "")
+    held = b"".join(Path(f"/proc/{service.pid(process)}/environ").read_bytes() for process in ("door", "engine"))
+    said = service.log.read_bytes() + b"".join(log.read_bytes() for log in (service.root / "logs").iterdir())
+    assert LEASE_CREDENTIAL.encode() not in held + said + json.dumps(service.status()).encode()
 
 
 def test_a_shadowed_read_gets_the_workers_reply_and_is_compared(service, query):
@@ -1013,9 +997,9 @@ ONLY_A_DOORS = {
     "read-gate.json", "read-gate.lock", "client-saves.json", "foreground.lock", "session-emission.sqlite"}
 
 
-def test_with_the_defaults_a_service_runs_and_writes_nothing_for_a_door(tmp_path, built_engine):  # noqa: F811
+def test_a_service_runs_and_writes_nothing_for_a_door_that_is_off_and_reads_with_one_by_default(tmp_path, built_engine):  # noqa: F811
     """Catches a switch that is off and still costs something: a process, a copy of a request, or a file that only a
-    door reads. The vault is a new one as shipped too, and the engine reads its pages."""
+    door reads. And a service as shipped whose reads the engine does not answer. The vault is a new one as shipped too."""
     def files(service: Service) -> set[str]:
         return {file.name for folder in (service.root, service.runtime_dir) for file in folder.rglob("*")}
 
@@ -1024,7 +1008,7 @@ def test_with_the_defaults_a_service_runs_and_writes_nothing_for_a_door(tmp_path
 
     with store_mode_service(tmp_path, built_engine, layout="root") as service:
         shipped = {name: value for name, value in service.environment.items() if "_READ_ENGINE" not in name}
-        with_an_engine, service.environment = service.environment, shipped
+        with_an_engine, service.environment = service.environment, {**shipped, "EVERMATTER_READ_ENGINE": "off"}
         service.running()
         service.owner = service.token()
         page = created(service, "Retry policy", "Keep retries bounded #reliability")["path"]
@@ -1033,6 +1017,12 @@ def test_with_the_defaults_a_service_runs_and_writes_nothing_for_a_door(tmp_path
         assert service.status()["read_engine"]["state"] == "off"
         assert not files(service) & ONLY_A_DOORS
         assert read_door_supervisor.MODULE not in programs(service) and "evermatter-read" not in programs(service)
+
+        service.stop()
+        service.environment = shipped
+        service.start()
+        service.wait_for_door()
+        assert in_time(service, lambda: page_of(service, page))[1] == "served"
 
         service.environment = with_an_engine
         service.running(**SHADOW)

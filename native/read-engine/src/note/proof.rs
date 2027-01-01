@@ -90,6 +90,7 @@ fn write(write: &Write, store: &Connection, trim: &mut Option<String>) -> Result
             let body = record.render(|page| Some(page.as_str().to_owned())).expect("a record of its files");
             ("prepared", vec![("text", text(body.bytes()))])
         }
+        Write::Kept { .. } => ("kept", vec![]),
         Write::Registry(_) => unreachable!("a note changes no registry"),
         Write::Relinked { .. } | Write::Moved { .. } => unreachable!("a move of a page has a proof of its own"),
         Write::Pointed { .. } => unreachable!("native/test_note_classify.py proves this one through the door"),

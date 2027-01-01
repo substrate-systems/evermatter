@@ -31,6 +31,7 @@ from collections import Counter
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +40,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / folder) for folder in ("native", "tests", "benchmarks")]  # both have a `test_save_route`
 
+import test_store_second_writer  # noqa: E402
 from test_read_door_service import created, store_mode_service  # noqa: E402
 from test_read_engine import built_engine  # noqa: E402, F401
 from test_save_chain import CALLS, EARLIER  # noqa: E402
@@ -55,7 +57,15 @@ from test_save_route import _switched_back  # noqa: E402
 from test_store_save_settling import sent_after_a_start  # noqa: E402
 from test_store_second_writer import coordinator, refusal, serve  # noqa: E402
 
-from evermatter import save_protocol, save_route, save_settle, state_paths  # noqa: E402
+from evermatter import (  # noqa: E402
+    kbdir,
+    layout,
+    save_place,
+    save_protocol,
+    save_route,
+    save_settle,
+    state_paths,
+)
 from evermatter.collection_store import connection, native_operands, schema  # noqa: E402
 from evermatter.mutation_lock import VaultMutationCoordinator  # noqa: E402
 
@@ -98,8 +108,9 @@ UNION ALL SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM item_reference_state WHERE co
 FOUND_BY = {"item_dates", "item_references", "rollup_buckets"}
 #: Two pasted texts that are kept as sources. Each adds lines to the index of the sources, to the vault's index and to the log.
 FIRST_LETTER, LETTER = (
-    ("save_source", {"title": title, "source_kind": "letter", "content": "The guild asks for new lamps.\n"}, key)
-    for title, key in (("Letter of the oyster guild", "key-first-letter"), ("Answer of the oyster guild", "key-letter")))
+    ("save_source", {"title": title, "source_kind": "letter", "content": f"The guild {says}.\n"}, key)
+    for title, says, key in (("Letter of the oyster guild", "asks for new lamps", "key-first-letter"),
+                             ("Answer of the oyster guild", "thanks for its new lamps", "key-letter")))
 Edit = Callable[[dict[str, Any]], object]
 Statement = tuple[Any, ...]
 
@@ -107,6 +118,9 @@ Statement = tuple[Any, ...]
 class Planned:
     """A save that Python planned, which the engine commits on the same store as often as a test asks. The engine plans a
     ``row`` itself, each time, and only the grant of the ``call`` counts."""
+
+    #: The files that the save places, which are no pages.
+    files: tuple[Path, ...] = ()
 
     def __init__(self, root: Path, url: str, call: tuple, binary: str, row: dict[str, Any] | None = None) -> None:
         self.binary, self.token = binary, save_protocol.new_token()
@@ -121,7 +135,9 @@ class Planned:
         self.frame = json.loads((self.private / "plan.json").read_text(encoding="utf-8"))
         if row is not None:
             self.frame["save"].update(row=row, command=row["tool"], args=row["args"], again=True)
-        self.gate, self.journal = self.private / "gate.json", self.private / "journal"
+        self.gate, self.journal = self.private / "gate.json", Path(self.frame["grant"]["journal"])
+        self.vault = root / "vault"
+        self.files = tuple(self.vault / write["page"] for write in self.frame["save"]["writes"] if write["kind"] == "original")
         self.generation = Path(self.frame["grant"]["boundary"]["generation"])
         self.log = Path(f"{self.store}-wal")
         self._forget_log()
@@ -139,6 +155,8 @@ class Planned:
             file.truncate()
         shutil.rmtree(self.journal)
         self.journal.mkdir(mode=0o700)
+        for file in self.files:
+            file.unlink(missing_ok=True)
         for statement in changes:
             self.sql(*statement)
         return self.tables()
@@ -165,7 +183,9 @@ class Planned:
         if edit is not None:
             edit(frame)
         answers, said = os.pipe()
-        arguments, env = planned.command(frame, self.private, said)
+        with pytest.MonkeyPatch.context() as patch:  # the end of a test takes away what a fixture set in its course
+            patch.setenv(planned.BINARY, self.binary)
+            arguments, env = planned.command(frame, self.private, said)
 
         def limited() -> None:
             if room is not None:  # a write past it fails, as on a disk that is full
@@ -181,14 +201,31 @@ class Planned:
         return engine
 
     def save(self, point: str = "none", meanwhile: Callable[[], object] | None = None, **options: Any) -> dict[str, Any]:
-        """What the engine says. At ``late`` and ``held`` it stops, and ``meanwhile`` happens."""
+        """What the engine says. At ``late`` and ``held`` it stops, and ``meanwhile`` happens. A file of the save gets its
+        name here, as from the service that the engine asks for it."""
         engine = self.start(point, **options)
+
+        def told(line: str) -> str:
+            engine.stdin.write(line + "\n")
+            engine.stdin.flush()
+            return engine.answers.readline()
+
+        said = engine.answers.readline()
         if meanwhile is not None:
-            assert json.loads(engine.answers.readline()) == point
+            assert json.loads(said) == point
             meanwhile()
-        engine.communicate("go\n", timeout=60)
-        with engine.answers as answers:
-            return json.loads(answers.readline() or json.dumps({"died": engine.returncode}))
+            said = told("go")
+        if self.files and said and (asked := json.loads(said)).get("op") == "confirm":
+            bound = kbdir.bound()
+            kbdir.bind(layout.managed_of(self.vault))  # the service has bound its vault, and this process none
+            try:
+                named = partial(save_place.place, self.vault, [])
+                said = told(json.dumps(save_protocol._confirmed(asked, lambda _token: asked["governance"], named)))
+            finally:
+                kbdir.bind(bound)
+        engine.communicate(timeout=60)
+        engine.answers.close()
+        return json.loads(said or json.dumps({"died": engine.returncode}))
 
     def gives_its_turn_back(self) -> None:
         """Another save comes while this one waits. The engine refuses it and leaves nothing, and takes it after another look."""
@@ -241,6 +278,26 @@ def letter(tmp_path_factory, save_binary) -> Iterator[Planned]:  # noqa: F811
             assert running.ask("settle")
         patch.setenv(planned.BINARY, save_binary)
         yield Planned(root, url, LETTER, save_binary)
+
+
+@pytest.fixture(scope="module")
+def paper(tmp_path_factory, save_binary) -> Iterator[Planned]:  # noqa: F811
+    """The save of a text as evidence, in a vault that keeps one there already."""
+    import test_save_original  # here, because it puts `tests` before `native`, and both have a `test_save_route`
+
+    first, second = (("save_evidence", {"scope": "Library", "category": "exports", "name": name, "text": f"Lamps of {name}.\n"}, key)
+                     for name, key in (("may.txt", "key-first-paper"), ("june.txt", "key-paper")))
+    with (pytest.MonkeyPatch.context() as patch, arranged(_built(tmp_path_factory)) as (root, url)):
+        with serve(root, url) as running:
+            reply = sent_after_a_start(running, first)
+            assert refusal(reply) is None, reply
+            assert running.ask("settle")
+        patch.setenv(planned.BINARY, save_binary)
+        (root / test_save_original.ORDER).write_text(json.dumps({"form": "text"}), encoding="utf-8")
+        with pytest.MonkeyPatch.context() as driver:
+            driver.setattr(test_store_second_writer, "DRIVER", Path(test_save_original.__file__))  # its plans have the file
+            planned_paper = Planned(root, url, second, save_binary)
+        yield planned_paper
 
 
 #: Each of the four saves of a note, and one of a row.
@@ -375,15 +432,88 @@ def _goes_back_without(save: Planned, page: str) -> None:
     assert list(save.journal.iterdir()) == []
 
 
-def test_an_edit_without_the_shared_log_goes_back(saves: dict[str, Planned]) -> None:
+@pytest.mark.parametrize("name", ["note", "unit", "edit", "recap"])
+def test_a_save_without_the_shared_log_goes_back(saves: dict[str, Planned], name: str) -> None:
     """Catches a core that stores the page without its line in the log, or begins a new log. Python makes this save."""
-    _goes_back_without(saves["edit"], "log.md")
+    _goes_back_without(saves[name], "log.md")
+
+
+def test_an_evidence_without_the_shared_log_goes_back(paper: Planned) -> None:
+    """The same for a kept text."""
+    _goes_back_without(paper, "log.md")
 
 
 @pytest.mark.parametrize("page", ["log.md", "Sources/index.md"])
 def test_a_source_without_a_page_that_all_sources_share_goes_back(letter: Planned, page: str) -> None:
     """Catches a core that stores the source without its line there, or begins the missing page anew. Python makes this save."""
     _goes_back_without(letter, page)
+
+
+#: A store whose release can remove a Source for good has this table. An older store does not.
+REMOVALS = (
+    "CREATE TABLE IF NOT EXISTS store_removals(id INTEGER PRIMARY KEY AUTOINCREMENT, reference TEXT, removed_at REAL NOT NULL, "
+    "revision INTEGER NOT NULL, state TEXT NOT NULL, returned INTEGER NOT NULL, work TEXT NOT NULL) STRICT",)
+REMOVED = (
+    "INSERT INTO store_removals(reference, removed_at, revision, state, returned, work) "
+    "VALUES ('An older chart', 1.0, 2, 'done', 0, '{}')",)
+#: The saves that file a Source or an original: the fixture, and the command that the engine is told in place of its own one.
+FILES_A_SOURCE = {
+    "a source": ("letter", "save_source"),
+    "a text as evidence": ("paper", "save_evidence"),
+    "a change of a file": ("letter", "manage_memory_file"),
+    "a pack": ("letter", "manage_packs"),
+    "an original under another command": ("paper", "edit_note"),
+}
+
+
+def _under(command: str, **options: Any) -> Edit:
+    return lambda frame: frame["save"].update(command=command, **options)
+
+
+@pytest.mark.parametrize("name", ["letter", "paper"])
+def test_a_source_is_filed_while_the_store_names_no_removed_one(request: pytest.FixtureRequest, name: str) -> None:
+    """Catches a core that fails on a store without the table, or that leaves each save of a Source to Python for a table
+    that is empty."""
+    save = request.getfixturevalue(name)
+    for changes in ([("DROP TABLE IF EXISTS store_removals",)], [REMOVALS]):
+        save.fresh(*changes)
+        assert "revision" in save.save(), changes
+
+
+@pytest.mark.parametrize("case", FILES_A_SOURCE)
+def test_a_removed_source_does_not_come_back_through_the_core(request: pytest.FixtureRequest, case: str) -> None:
+    """Catches a core that files a Source again which its owner removed for good. The core cannot tell which one it is, so a
+    single row leaves each of these saves to Python: one that stands before the plan, one that comes before the turn, and
+    one that comes with a commit after which the turn makes its plan anew."""
+    name, command = FILES_A_SOURCE[case]
+    save = request.getfixturevalue(name)
+    before = save.fresh(REMOVALS, REMOVED)
+    assert save.save(edit=_under(command)) == {"refused": "sources_removed"}
+    assert save.tables() == before
+    assert list(save.journal.iterdir()) == []
+
+    other_commit = "UPDATE store_mode SET revision = revision + 1"
+    for meanwhile, again in (([REMOVED], False), ([REMOVED, (other_commit,)], True)):
+        save.fresh(REMOVALS)
+        kept: list[dict[str, list[str]]] = []
+
+        def removal(save: Planned = save, meanwhile: list[Statement] = meanwhile, kept: list[dict[str, list[str]]] = kept) -> None:
+            for statement in meanwhile:
+                save.sql(*statement)
+            kept.append(save.tables())
+
+        assert save.save("late", removal, edit=_under(command, again=again)) == {"refused": "sources_removed"}, meanwhile
+        assert [save.tables()] == kept
+        assert list(save.journal.iterdir()) == []
+    save.fresh(REMOVALS)  # control: the other commit alone stops none
+    assert "revision" in save.save("late", lambda: save.sql(other_commit), edit=_under(command, again=True))
+
+
+@EACH
+def test_a_removed_source_stops_no_save_of_another_kind(saves: dict[str, Planned], name: str) -> None:
+    """Catches a core that leaves every note and every row to Python from the first removal on."""
+    saves[name].fresh(REMOVALS, REMOVED)
+    assert "revision" in saves[name].save()
 
 
 def _entity(frame: dict[str, Any]) -> None:

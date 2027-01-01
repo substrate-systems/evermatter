@@ -34,6 +34,11 @@ impl Body {
         &self.0
     }
 
+    /// The text that the store has already, for a save that changes only rows of its page.
+    pub fn kept(stored: &str) -> Body {
+        Body(stored.as_bytes().to_vec())
+    }
+
     /// A page that a proof made elsewhere.
     #[cfg(test)]
     pub fn whole(text: impl Into<Vec<u8>>) -> Body {

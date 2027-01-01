@@ -128,7 +128,7 @@ def test_shipped_contract_embeddings_are_canonical_and_public_safe() -> None:
         for skill in workflow_skills.list_skills()
         if skill.get("standalone_authoring") is True
     ]
-    assert len(workflows) == 9
+    assert len(workflows) == 10
     carriers = [core, reference, *workflows]
 
     assert (core.read_text(encoding="utf-8") + reference.read_text(encoding="utf-8")).count(concise) == 1

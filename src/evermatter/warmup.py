@@ -373,11 +373,8 @@ def warm_caches(
     # are not caches, so `warm_graph_handoff` now runs them on the unconditional
     # start-up path instead; this gate is only allowed to skip disposable work.
     if preload_models and not os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS"):
-        # One tiny search warms WHICHEVER backend serves vector search: the vec0
-        # backend (sync check + first KNN faults in the vec tables; the numpy
-        # matrix stays cold — not holding it resident is the backend's point) or
-        # the in-memory scan (search loads the matrix via all_vectors(), the
-        # historical warm). A missing sidecar is a no-op either way.
+        # One tiny search warms vector search: search loads the matrix via
+        # all_vectors(). A missing sidecar is a no-op.
 
         def _warm_matrix() -> None:
             import numpy as np

@@ -19,7 +19,7 @@
     },
     "src/providers/_guest_transport.ts": {
       "source": "providers/_guest_transport.ts",
-      "sha256": "7b2f0da2b52ea5ffb8ec2601226f4c479a4bb2154f61871b94a75fbdcc2d58d2"
+      "sha256": "d280cc2cf7861826193f36926c22f010ab4133e9bf1cf5a3f8710814b7f26011"
     },
     "src/providers/exomem/index.ts": {
       "source": "providers/exomem/index.ts",
@@ -35,7 +35,7 @@
     },
     "src/providers/__guest_tests__/guest_transport.test.ts": {
       "source": "providers/tests/guest_transport.test.ts",
-      "sha256": "fd0340cc1588a2d392285210e60d62d86e5d4b34d31074af73063a0f2691f870"
+      "sha256": "66850b57a357d320b3451e1ba8d9d6adfe08faa541b9339f237495f6950419e1"
     },
     "src/providers/__guest_tests__/basic_memory.test.ts": {
       "source": "providers/tests/basic_memory.test.ts",

@@ -67,14 +67,17 @@ def current(vault_root: Path) -> Zone:
 def set_zone(vault_root: Path, value: object) -> str:
     """Save the zone for the caller's identity, after checking it; returns the saved name."""
     name = validate(value)
-    path = _path(Path(vault_root), create=True)
-    owner_state_files.write(path, json.dumps({"schema": 1, SETTING: name}, separators=(",", ":")))
+    _keep(_path(Path(vault_root), create=True), name)
     return name
 
 
 def reset(vault_root: Path) -> None:
     """Remove the caller's saved zone, so readers use the UTC date again."""
+    _keep(_path(Path(vault_root)), None)
+
+
+def _keep(path: Path, name: str | None) -> None:
     try:
-        _path(Path(vault_root)).unlink(missing_ok=True)
+        owner_state_files.keep_value(path, SETTING, name, is_compact=True)
     except OSError as error:
         raise OpError("PREFERENCE_STATE_UNAVAILABLE", "time zone state is unavailable") from error

@@ -102,6 +102,7 @@ Refusal = Literal[
     "shape_history",
     "side_file",
     "skills_behind",
+    "sources_removed",
     "sqlite_unfixed",
     "statement_removed",
     "store_closed",
@@ -165,6 +166,8 @@ class Pages(Closed):
     governed: str | None
     #: The old and the new path of the page that a move took.
     moved: NotRequired[list[Annotated[list[str], Field(min_length=2, max_length=2)]]]
+    #: The pages of `wrote` that keep every byte: only the relations of their observations changed.
+    kept: NotRequired[list[str]]
 
 
 class NoteAdvice(Closed):

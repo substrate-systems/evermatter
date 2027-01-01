@@ -145,7 +145,9 @@ def planned(
     return changes[0]
 
 
-def left_by_core(harbour: Harbour, operation: str, arguments: Mapping[str, Any], leaf: Mapping[str, Any], mark: Mark) -> str:
+def left_by_core(
+    harbour: Harbour, operation: str, arguments: Mapping[str, Any], leaf: Mapping[str, Any], mark: Mark, *, command: str = COMMAND,
+) -> str:
     """Leave what the core leaves with the first save since ``mark``: its outcome, its reply and its journal. The journal has
     ``arguments`` for what the caller asked."""
     root = harbour.root
@@ -160,12 +162,17 @@ def left_by_core(harbour: Harbour, operation: str, arguments: Mapping[str, Any],
     ends = {new for _old, new in moved}
     wrote = sorted({path for path, _ in trail} & stands - (ends if is_binned else set()))
     intents: list[dict[str, Any]] = [{
-        "wrote": wrote, "created": [path for path in wrote if path not in mark.pages and path not in ends], "governed": None,
+        "wrote": wrote, "governed": None,
+        # The core does not say of a page of a registry that it is new.
+        "created": [path for path in wrote if path not in mark.pages and path not in ends] if command == COMMAND else [],
         **({"moved": [list(moved[0])]} if len(moved) == 1 else {"moved": [list(each) for each in moved]} if moved else {})}]
     if beside is not None:
         intents.append({"binned" if is_binned else "unbinned": moved[0][0 if is_binned else 1], "beside": beside})
     paths = [*moved[0]] if moved and beside is None else None
-    own = {"paths": paths} if paths else {"path": moved[0][0 if is_binned else 1] if moved else leaf.get("path", next(iter(wrote), None))}
+    if paths or command != COMMAND:
+        own: dict[str, Any] = {"paths": paths or []}
+    else:
+        own = {"path": moved[0][0 if is_binned else 1] if moved else leaf.get("path", next(iter(wrote), None))}
     result = {"terminal": {**own, "leaf_result": dict(leaf), "mutated": True}, "intents": intents, "revision": revision}
     with harbour.writer.handle.transaction() as tx:
         tx.execute("INSERT INTO store_meta(key, value) VALUES (?, ?), (?, ?)", (
@@ -174,7 +181,7 @@ def left_by_core(harbour: Harbour, operation: str, arguments: Mapping[str, Any],
     folder = connection.store_path(root).with_name(save_audit.JOURNAL_DIRNAME)
     folder.mkdir(mode=0o700, exist_ok=True)
     earlier = sorted({*wrote, *(old for old, _new in moved)} & mark.pages.keys())  # a page that moved stands there under its old path
-    lines = [{"token": mark.token, "command": COMMAND, "args": {"operation": operation, "arguments": dict(arguments)}},
+    lines = [{"token": mark.token, "command": command, "args": {"operation": operation, "arguments": dict(arguments)}},
              *({"path": page, **dict(zip(("revision", "sha256", "body"), mark.pages[page], strict=True))} for page in earlier)]
     (folder / f"{mark.token}.jsonl").write_text("".join(f"{json.dumps(line)}\n" for line in lines), encoding="utf-8")
     return mark.token

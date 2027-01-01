@@ -1040,7 +1040,7 @@ def add(
     item: Mapping[str, Any],
     plan_id: str | None = None,
     expected_container_hash: str | None = None,
-    body: str = "",
+    body: str | None = None,
     why: str,
     _prepare: Callable[[dict[str, Any]], None] | None = None,
     _validate_inputs: Callable[[], None] | None = None,
@@ -1070,6 +1070,8 @@ def add(
         hold=_prepare is None,
         _prepare=_prepare,
         _validate_inputs=_validate_inputs,
+        # The kind, the status and the other values that Planning fills in say nothing about the item that is there.
+        _sent=tuple(item),
     ), coerced)
 
 

@@ -329,7 +329,8 @@ impl Question<'_> {
             note: Note { rules, inputs, side: &note, units: &units },
             after: &page.source_hash,
             written: Vec::new(),
-            standing: told.as_ref().map(|standing| (standing, judged.replaces == Some(false))),
+            standing: told.as_ref(),
+            lifecycle: None,
             relations: &relations,
             token: "",
         };

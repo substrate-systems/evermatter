@@ -553,6 +553,33 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     done
 
 ########################################################################
+# Build for the image's platform. The engine includes the release version
+# and the same vocabulary pack as the worker.
+# The compiler is not older than the crate declares (tests/test_container_distribution.py). rustup brings it, because
+# the official image of this version is not published yet.
+FROM rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS cell-read-engine-compiler
+ENV RUSTUP_TOOLCHAIN=1.101.0
+RUN rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+WORKDIR /build
+COPY native/read-engine/Cargo.toml native/read-engine/Cargo.lock native/read-engine/
+
+# The notices need a tool of their own, which never runs where the engine is compiled. They depend on no source file,
+# so a change to the engine builds none of this again. Cargo only asks that the main file is there.
+FROM cell-read-engine-compiler AS cell-read-engine-notices
+COPY LICENSE ./
+COPY src/evermatter/_licenses/Apache-2.0.txt src/evermatter/_licenses/
+COPY native/about.hbs native/about.toml native/notices.sh native/
+RUN mkdir native/read-engine/src \
+ && touch native/read-engine/src/main.rs \
+ && bash native/notices.sh native/read-engine
+
+FROM cell-read-engine-compiler AS cell-read-engine
+COPY native/read-engine/pyproject.toml native/read-engine/
+COPY src/evermatter/vocabulary/packs/core/note-types.yaml src/evermatter/vocabulary/packs/core/
+COPY native/read-engine/src/ native/read-engine/src/
+RUN cargo build --release --locked --manifest-path native/read-engine/Cargo.toml
+
+########################################################################
 # Final: cloud (target `cloud`). Evermatter Cloud cell runtime (design D1/D2/D8).
 #
 # Derived from `cell-runtime`: the offline ONNX model environment,
@@ -578,11 +605,16 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # image under the ValidatingAdmissionPolicy (D4, D8).
 ########################################################################
 FROM cell-runtime AS cloud
+COPY --from=cell-read-engine-notices /build/native/read-engine/THIRD-PARTY.txt /usr/share/doc/evermatter-core/
 COPY --from=export-pack-builder /evermatter-export-pack /usr/local/bin/evermatter-export-pack
 COPY --from=export-pack-builder /export-pack-notices/ /usr/share/doc/evermatter-export-pack/
 COPY --from=restic-fetch /usr/local/bin/restic /usr/local/bin/restic
 COPY --from=builder-cloud-model /opt/exomem-cloud-models /opt/exomem-models
 USER root
+RUN --mount=from=cell-read-engine,source=/build/native/read-engine/target/release,target=/engine \
+    destination="$(python -c 'from evermatter.read_engine_client import engine_binary; print(engine_binary())')" \
+ && install -D -m755 /engine/evermatter-read "$destination" \
+ && test "$("$destination" --version)" = "evermatter-read $(python -c 'import evermatter; print(evermatter.__version__)')"
 RUN usermod --home /data/host exomem \
  && apt-get update \
  && apt-get install -y --no-install-recommends age libdav1d7 \
@@ -747,6 +779,31 @@ LABEL org.opencontainers.image.source="https://github.com/substrate-systems/ever
 # No HEALTHCHECK here by design (design.md D5) — see the `ml` stage's comment
 # above; cellctl reads readiness from the pod's own probes, not from Docker.
 USER 10001:10001
+# Probe the packaged child as the serving user without network access.
+RUN --network=none --mount=type=tmpfs,target=/tmp HOME=/tmp python - <<'PY'
+import asyncio
+import tempfile
+from pathlib import Path
+from evermatter import cell_read_engine, read_engine_client
+
+async def check():
+    if not Path("/usr/share/doc/evermatter-core/THIRD-PARTY.txt").stat().st_size:
+        raise RuntimeError("empty engine notices")
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        engine = cell_read_engine.CellEngine(
+            Path(directory) / read_engine_client.SOCKET_NAME,
+            binary=read_engine_client.engine_binary, memory_bytes=cell_read_engine.MEMORY_BYTES,
+        )
+        engine.start()
+        try:
+            async with asyncio.timeout(engine.ready_seconds):
+                while not engine.ready():
+                    await asyncio.sleep(0.1)
+        finally:
+            await engine.stop()
+
+asyncio.run(check())
+PY
 EXPOSE 8765
 ENTRYPOINT ["evermatter"]
 CMD ["--transport", "http", "--host", "0.0.0.0", "--port", "8765"]

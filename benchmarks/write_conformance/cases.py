@@ -266,7 +266,8 @@ def _filled(value: Any, replies: Replies) -> Any:
         from .cases_source_files import _held
 
         lane, name, text = value["$upload"]
-        return _held(name, text.encode(), "a drawn file", "text/plain", lane=lane)
+        kind = "text/csv" if name.endswith(".csv") else "text/plain"
+        return _held(name, text.encode(), "a drawn file", kind, lane=lane)
     if value.keys() == {"$reply"}:
         step, *path = value["$reply"]
         return reduce(getitem, path, replies[step])
@@ -1014,6 +1015,14 @@ CASES += _HAND_WRITTEN
 from .cases_claimed import CASES as _CLAIMED  # noqa: E402 - as above
 
 CASES += _CLAIMED
+
+from .cases_unit_links import CASES as _UNIT_LINKS  # noqa: E402 - as above
+
+CASES += _UNIT_LINKS
+
+from .cases_accept import CASES as _SUGGESTED  # noqa: E402 - as above
+
+CASES += _SUGGESTED
 CASES += _OWN_TYPES
 #: What these leave behind, no later case can begin with.
 CASES += (_LAST_CLASSIFIED, _LAST_OF_THE_BIN)

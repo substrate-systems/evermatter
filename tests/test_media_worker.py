@@ -2218,7 +2218,6 @@ def test_an_image_clip_commit_leaves_the_commit_generation_alone(
 def _stub_text_encoder(monkeypatch: pytest.MonkeyPatch, *, on_encode) -> None:
     """Real embedding store and publication path, with a stub model whose every encode calls `on_encode`."""
     monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "numpy")
     monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
     monkeypatch.setattr(embeddings, "get_model", lambda: object())
 

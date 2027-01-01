@@ -42,6 +42,8 @@ AIM = ("add_plan_item", {"collection": PLANS[1]["arguments"]["manifest_path"], "
                          "item": {"title": "Count the kelp"}}, "kelp-plan")
 OLDER = ("create_note", {"title": "Mussel method", "type": "insight", "unlinked_reason": "An invented remark stands alone.",
                          "content": "Count them twice.\n\n## Observations\n- [finding] Two counts agree.\n"}, "mussel-method")
+CLAIM = ("add_observation", {"note": OLDER[1]["title"], "category": "finding", "kind": "hypothesis", "anchor": "thrice",
+                             "text": "Three counts agree better."}, "mussel-claim")
 CALLS = {
     "note": NOTE,
     "remark": OBSERVE,
@@ -61,10 +63,14 @@ CALLS = {
         "collection": RECORD[1]["collection"], "changes": {"quantity": 5}, "why": "An invented miscount."}, "kelp-miscount"),
     "changed plan item": ("edit_plan_item", {
         "collection": AIM[1]["collection"], "changes": {"due": "2030-05-01"}, "why": "An invented delay."}, "kelp-delay"),
+    # The page keeps its bytes.
+    "linked claim": ("edit_note", {
+        "note": OLDER[1]["title"], "action": "link_observation", "unit": "thrice", "kind": "hypothesis",
+        "links": [{"relation": "supports", "page": cases.TIDE}], "why": "An invented link."}, "kelp-link"),
 }
 #: The calls that make what a call needs in the vault, which holds nothing of its own yet.
 BEFORE = {"recap": (EARLIER,), "plan item": (PLANS,), "replaced note": (OLDER,), "changed row": (RECORD,),
-          "changed plan item": (PLANS, AIM)}
+          "changed plan item": (PLANS, AIM), "linked claim": (OLDER, CLAIM)}
 READS = {"add_record": "query_records", "edit_record": "query_records",
          "add_plan_item": "query_plan_items", "edit_plan_item": "query_plan_items"}
 #: The argument with the id of the row that a call changes.
@@ -84,9 +90,12 @@ CHAINS = pytest.mark.parametrize(("kind", "step"), [
 def stands(running: Process, kind: str) -> dict[str, int]:
     """How often the store holds what the call of ``kind`` saves. For a row that is the row with its values, and each
     change of the records under the reason of the call. For a page it is the text in every page, and for a replaced note
-    each page that names the new note as the one in its place."""
+    each page that names the new note as the one in its place. For a link it is what the history of the links has."""
     tool, arguments, _key = CALLS[kind]
     assert running.ask("settle")
+    if kind == "linked claim":
+        ((links,),) = running.ask("rows", "SELECT count(*) FROM store_relationship_history")
+        return {"links": links}
     if tool in READS:
         values = (arguments.get("item") or arguments["changes"]).items()
         reply = running.ask("call", READS[tool], {"collection": arguments["collection"]})["reply"]

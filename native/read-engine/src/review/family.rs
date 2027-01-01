@@ -6,11 +6,9 @@
 use serde::Deserialize;
 
 use super::advisory::{named, replacing, state_name};
+use super::dispose::{dispose, Choice, Disposition};
 use super::state::{self, Outcome, Place};
-use super::{
-    at, compact_if_due, entries_of, loaded, lower, object, put, reason, settled, stamp, strip, text,
-    write, Applied, Rules, J,
-};
+use super::{lower, reason, strip, Applied, Rules, J};
 use crate::protocol::Principal;
 
 /// The arguments of a family's decision. One with any other argument is not for this module.
@@ -53,8 +51,6 @@ pub enum Refusal {
     Action,
     /// A family is quieted only for a reason of the closed vocabulary.
     Reason,
-    /// The mark of an earlier offer is no text. No release wrote such a mark.
-    Offer,
     State(state::Refusal),
 }
 
@@ -67,7 +63,6 @@ impl Refusal {
             Refusal::Family => "family",
             Refusal::Action => "action",
             Refusal::Reason => "reason",
-            Refusal::Offer => "offer",
             Refusal::State(refusal) => state_name(refusal),
         }
     }
@@ -100,47 +95,23 @@ pub fn decide(who: &Principal, place: &Place, call: &Call, now: &str, names: &Na
     if disposition != names.normal && reason == rules.default_reason {
         return Err(Refusal::Reason);
     }
-    let now = super::clock(now, rules)?;
-    let mut record = vec![
-        ("family", J::str(family)),
-        ("disposition", J::str(&disposition)),
-        ("reason", J::str(reason)),
-        ("why", why.map_or(J::Null, J::str)),
-        ("updated_at", J::Str(stamp(now))),
-        ("origin", J::str(&rules.manual)),
-    ];
+    let asked = Disposition {
+        family: family.to_owned(),
+        now: now.to_owned(),
+        choice: Some(Choice {
+            reason: reason.to_owned(),
+            why: why.map(str::to_owned),
+            origin: rules.manual.clone(),
+            clears: disposition == names.normal,
+            is_kept: names.shipped.iter().any(|shipped| shipped == family),
+            disposition,
+        }),
+    };
+    super::clock(now, rules)?; // a bad clock waits for no lock
     replacing(place, rules, Refusal::State, |stored| {
-        let mut payload = loaded(stored, rules)?;
-        let held = object(&mut payload, "dispositions").ok_or(super::Refusal::StateInvalid)?;
-        let mut reply = vec![("ref", J::Str(format!("{}{family}", names.prefix)))];
-        if disposition == names.normal {
-            let is_cleared = at(held, family).is_some_and(|record| *record != J::Null);
-            held.retain(|(name, _)| name != family);
-            if names.shipped.iter().any(|shipped| shipped == family) {
-                // The person's `normal` outlives the disposition that the family ships with.
-                put(held, family, settled(J::obj(record.clone())));
-            }
-            reply.extend(record);
-            reply.push(("cleared", J::Bool(is_cleared)));
-            let resets = object(&mut payload, "adaptation_resets").ok_or(super::Refusal::StateInvalid)?;
-            put(resets, family, J::Str(stamp(now)));
-        } else {
-            // The offer to quiet a family is made once, so its mark stays. The reply does not say whose result made it.
-            let previous = entries_of(at(held, family));
-            let carrier = previous.and_then(|row| at(row, "_quiet_offer_carrier")).filter(|carrier| matches!(carrier, J::Obj(_)));
-            let offered = match previous.and_then(|row| at(row, "quiet_offered_at")) {
-                None | Some(J::Null) => None,
-                Some(offered) => Some(text(offered).ok_or(Refusal::Offer)?).filter(|offered| !offered.is_empty()),
-            };
-            record.extend(offered.map(|offered| ("quiet_offered_at", J::str(offered))));
-            reply.extend(record.clone());
-            record.extend(offered.and(carrier).map(|carrier| ("_quiet_offer_carrier", carrier.clone())));
-            put(held, family, settled(J::obj(record)));
-        }
-        compact_if_due(&mut payload, stored.map_or(0, <[u8]>::len), now, rules)?;
-        let mut bytes = String::new();
-        write(&J::Obj(payload), 0, &mut bytes);
-        bytes.push('\n');
-        Ok(Applied { bytes, reply: J::obj(reply) })
+        let Applied { bytes, reply } = dispose(stored, &asked, rules)?;
+        let J::Obj(record) = reply else { unreachable!("a choice that is stored answers with its record") };
+        let reference = ("ref".to_owned(), J::Str(format!("{}{family}", names.prefix)));
+        Ok(Applied { bytes, reply: J::Obj(std::iter::once(reference).chain(record).collect()) })
     })
 }
