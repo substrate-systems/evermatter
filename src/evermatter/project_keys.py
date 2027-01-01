@@ -847,11 +847,11 @@ def missing_list_warnings(plan: ProjectKeyPlan) -> list[str]:
 
     if plan.unregistered:
         return [
-            f"The vault's list of projects is missing, so this save did not add {', '.join(plan.unregistered)} to it. "
+            f"{needed_pages.PROJECT_LIST} is missing, so this save did not add {', '.join(plan.unregistered)} to it. "
             "Once the list is back, name the project again on a save."
         ]
     return [
-        f"The vault's list of projects was missing, so Evermatter wrote it again at {write.guard.target}. "
+        f"{needed_pages.PROJECT_LIST} was missing, so Evermatter wrote it again at {write.guard.target}. "
         "Check the folder names in it, and put your own file back if they are wrong. "
         f"{needed_pages.OTHER_TRASH}"
         for write in plan.writes if write.guard is not None and write.guard.expects_absence

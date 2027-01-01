@@ -1072,9 +1072,9 @@ def _settled(vault_root: Path, connected: _Connected, job: Mapping[str, Any]) ->
 # --- The call -------------------------------------------------------------------------------------------------------
 
 
-#: What this refresh's committed writes keep, so a reply that a later step stops says truly what was saved.
-#: What this refresh's saves said of a list page that was missing (`needed_pages.notices`).
+#: What this refresh's saves said of a list that was missing (`needed_pages.notices`).
 _NOTICES: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar("source_refresh_notices", default=())
+#: What this refresh's committed writes keep, so a reply that a later step stops says truly what was saved.
 _SAVED: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar("source_refresh_saved", default=())
 SCHEDULE_OFF = "schedule_off"
 #: The outcomes that count as a successful refresh: the run state's last success, and a schedule's failures reset.
@@ -1346,7 +1346,7 @@ def _recorded(vault_root: Path, row: connected_sources.Provider, connection: Map
                 raise
             # The refusal speaks for its own step; the caller also needs what the steps before it kept.
             raise OpError(refusal.code, f"{refusal.message.rstrip('.')}. Before it stopped, this refresh "
-                          f"{_listed(done)}; that stays saved.", refusal.remediation,
+                          f"{_listed(done)}; that stays saved.{''.join(f' {said}' for said in _NOTICES.get())}", refusal.remediation,
                           details={**refusal.details, "committed": True}) from refusal
         # A busy store refused a step with nothing of that step committed; a resend repeats the steps by their keys.
         reply = {"outcome": RETRY_LATER, "saved_to_vault": bool(_SAVED.get()), "more_available": True,

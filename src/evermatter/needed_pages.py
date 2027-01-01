@@ -129,12 +129,16 @@ def no_entry(vault_root: Path, page: Path) -> str:
     return f"The page {relative_posix(page, vault_root)} is missing, so this save has no entry on it."
 
 
+#: How each sentence about a missing list of projects starts (`project_keys.missing_list_warnings`).
+PROJECT_LIST = "The vault's list of projects"
+
+
 def notices(warnings: object) -> list[str]:
-    """Those of `warnings` that say a list page was missing: what `read_listing` and `no_entry` say.
+    """Those of `warnings` that say a list was missing: what `read_listing`, `no_entry` and the list of projects say.
 
     For an operation that saves in steps and answers in its own words, so that the person still hears it.
     """
-    starts = tuple(f"The page {rel} " for rel in _listings())
+    starts = (f"{PROJECT_LIST} ", *(f"The page {rel} " for rel in _listings()))
     return [text for text in warnings if isinstance(text, str) and text.startswith(starts)] if isinstance(
         warnings, (list, tuple)) else []
 

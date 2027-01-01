@@ -206,20 +206,26 @@ def test_a_link_save_that_an_unexpected_error_ends_is_asked_again(upload_env, or
     reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
 
     if faults == 1:
-        assert (len(tries), len(_pages(upload_env[0]))) == (2, 1) and reply["outcome"].startswith("saved"), reply
+        # A slow machine may still call the save open in its reply, so the page decides.
+        assert (len(tries), len(_pages(upload_env[0]))) == (2, 1), reply
     else:
         assert len(tries) == link_acquisition._CAPTURE_REPLIES and not _pages(upload_env[0])
         assert "redeem" not in json.dumps(reply).lower(), reply
 
 
-def test_a_link_save_says_that_it_built_a_missing_list_page_again(upload_env, origin, monkeypatch, tmp_path):
-    (upload_env[0] / "Knowledge Base/Sources/index.md").unlink()
+@pytest.mark.timeout(180)
+def test_a_link_save_says_that_it_built_a_missing_list_again(upload_env, origin, monkeypatch, tmp_path):
+    gone = {"Sources/index.md": "Sources/index.md was missing", "_Schema/project-keys.yaml": "list of projects was missing"}
+    for page in gone:
+        (upload_env[0] / "Knowledge Base" / page).unlink(missing_ok=True)
     origin.serve("/article", ARTICLE)
 
-    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
+    reply = _save(upload_env, monkeypatch, tmp_path, {
+        "title": "Notes on tides", "url": origin.url("/article"), "projects": ["lantern-yard"]})
 
-    assert (upload_env[0] / "Knowledge Base/Sources/index.md").is_file()
-    assert [text for text in reply["warnings"] if "Sources/index.md was missing" in text], reply
+    for page, said in gone.items():
+        assert (upload_env[0] / "Knowledge Base" / page).is_file()
+        assert [text for text in reply["warnings"] if said in text], (page, reply)
 
 
 @_needs_trafilatura

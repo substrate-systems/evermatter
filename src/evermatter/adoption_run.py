@@ -4477,6 +4477,8 @@ def _create_notes(
             stats["note_ms_max"] = max(stats["note_ms_max"], int(elapsed_ms / made))
             run[_NOTE_PRICE] = {"ms": stats["note_ms_max"], "at": dt.datetime.now(dt.UTC).timestamp()}
         for planned, result in zip(batch, results, strict=True):
+            if result.created is not None:
+                _note_lists(run, result.created.warnings)
             if result.reached:
                 outcome = outcomes[planned["original_path"]]
                 _settle_draft_note(

@@ -115,8 +115,17 @@ The reply of a write that builds a listing again SHALL say that the listing was 
 
 #### Scenario: An operation that saves in steps and answers in its own words
 
-- **WHEN** a step of an import run, of the save of a link or of an account refresh builds a listing again
+- **WHEN** a step of an import run, of the save of a link or of an account refresh that a caller asked for builds a listing or the list of projects again
 - **THEN** the reply of the operation says so, and each later reply of the import run says it too
+
+### Requirement: A save with no reply of its own goes on without the remark
+
+The receipt of a file sent without a tool call, the install of a pack, the progress view of a background import, and work that runs with no caller, such as a scheduled refresh, MAY leave out that a list was built again. The save behind each of them SHALL go on.
+
+#### Scenario: A scheduled refresh
+
+- **WHEN** a scheduled refresh files a page and finds `log.md` missing
+- **THEN** the page is filed and the log is built again
 
 ### Requirement: A missing list of projects is not replaced in silence
 
