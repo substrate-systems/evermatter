@@ -777,6 +777,11 @@ def register_rest_facade(
                                     ),
                                     **arguments,
                                 )
+                                if _cmd.name == "activate_context" and isinstance(result, dict):
+                                    from . import recall_choice
+
+                                    # The connector makes the same choice (`command_surface`), so a hook shows no more.
+                                    result = recall_choice.for_call(result, arguments, vault_root)
                             except Exception:
                                 # A refusal is an outcome the agent reports too (choose-memory-reporting-detail).
                                 if not exact_receipt and check is None and not in_door:

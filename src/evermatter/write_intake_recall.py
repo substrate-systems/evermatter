@@ -21,6 +21,8 @@ names has each save with its reason. A full cap, which refuses new saves, adds i
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
@@ -41,7 +43,8 @@ from . import (
 #: Each form leaves out what its name says, and all that the forms before it leave out.
 WHOLE, NO_REFUSALS, NO_STEPS, NO_NAMES = LEVELS = range(4)
 SHORT = len(LEVELS)
-#: No count of saves: a recall whose size holds no answer beside one. Only the lines about wrong saves stay.
+#: No count of saves: beside an answer, where the conversation was told already, or where the size holds nothing beside
+#: one. Only the lines about wrong saves stay.
 GONE = SHORT + 1
 
 _LANDED = "Saved, but its follow-up failed."
@@ -70,6 +73,28 @@ class RecallNotices:
         out what is older, so a login with a save under an older access identifier keeps the whole block then.
         """
         return self._counted(WHOLE) is not None or "coverage" not in (self.block or {})
+
+    def told(self) -> str | None:
+        """What the notices tell of saves that are not settled, as a digest for the caller's token; None for nothing.
+
+        A save that fails or settles makes another one, so the next reply of the conversation tells of it.
+        """
+        counts, queued = self.counts, (self.block or {}).get("queued", 0)
+        if counts is None or counts.unknown or not (counts.failed or counts.unconfirmed or queued):
+            return None
+        said = [counts.failed, counts.unconfirmed, queued, sorted(str(save.ref) for save in counts.named)]
+        return hashlib.sha256(json.dumps(said).encode()).hexdigest()[:16]
+
+    def whole(self, *, reached: bool, held: str | None) -> int:
+        """The form for a reply with room. `held` is the digest that the caller's token carries.
+
+        A message that `reached` nothing may ask about the saves themselves, so it gets the notices whole. Beside an answer
+        they come once in a conversation, and failures that are past their window not at all. Saves that could not be read,
+        and a full cap, which refuses new saves, are told every time; so is a wrong save, in every form.
+        """
+        if not reached or self.counts is None or self.counts.unknown or self.counts.full:
+            return WHOLE
+        return GONE if write_intake_notice.only_past(self.counts) or self.told() in (None, held) else WHOLE
 
     def _named(self, level: int) -> frozenset[str]:
         """The saves that the notice gives with their references in this form."""

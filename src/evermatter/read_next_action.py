@@ -21,6 +21,8 @@ MAX_CHARS = 240
 POINTER = "Follow `next_action` when present."
 #: How the move to the catalogue begins. A reply that holds only a part of the catalogue says that instead (`recall_fit`).
 SKILLS_LISTED = "The owner's own skills and collections are listed in this recall."
+#: The same where the reply holds those that were found for the message (`recall_choice`).
+SKILLS_CHOSEN = "The owner's own skills and collections that may fit this message are listed in this recall."
 #: What the move to a lead calls its reference. `recall_fit` puts one of the others there in a reply whose leads, all or
 #: some, carry `ref` alone.
 TASK_REF = "a read ref from the task context"
