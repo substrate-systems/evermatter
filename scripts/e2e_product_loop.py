@@ -242,7 +242,7 @@ def _check_new_vault_default(executable: Path, vault: Path, run_phase, *, env: d
             "The copper kettle is in the hall.", "--source-kind", "note")
     found = command("read from a new vault", "search_memory", "Where is the copper kettle?")
     written = [path for path in vault.rglob("*.md") if "copper-kettle" in path.name]
-    if "hall" not in found or not written:
+    if not written or written[0].name not in found:
         raise RuntimeError(f"a new vault lost the page that a command saved: files={written} answer={found[-800:]}")
 
 
