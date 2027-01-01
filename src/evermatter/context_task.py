@@ -385,7 +385,8 @@ class Reach:
     budget: request_budget.RequestBudget | None = field(default_factory=request_budget.current)
 
     def stop(self, reason: str) -> None:
-        if self.stopped is None:
+        # Links that still load are the mildest reason: any other one takes their place.
+        if self.stopped in (None, _LINKS_LOADING):
             self.stopped = reason
 
     def gap(self, *, links: bool = True) -> str | None:

@@ -210,6 +210,15 @@ def test_an_install_without_an_encoder_ranks_by_words_and_reports_no_gap(vault: 
     assert _texts(packet) == ["Harbour sells clay by the trolley"]
 
 
+def test_a_failed_lane_is_named_even_when_links_still_load() -> None:
+    """The first reason stayed, so a block that needs no link read a failed discovery as a complete one."""
+    reach = context_task.Reach()
+    reach.stop("links_loading")
+    assert (reach.gap(), reach.gap(links=False)) == ("links_loading", None)
+    reach.stop("lane_failed")
+    assert (reach.gap(), reach.gap(links=False)) == ("lane_failed", "lane_failed")
+
+
 def test_the_block_holds_two_lines_a_page_and_six_in_all_and_counts_the_rest(
     vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
