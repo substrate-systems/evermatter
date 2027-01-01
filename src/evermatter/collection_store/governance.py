@@ -1246,6 +1246,8 @@ _MAX_CACHED_SUBJECTS = 65536
 #: fewer entries: enough for every manifest and skill a request classifies. The bound counts entries,
 #: not bytes: each key holds its request's inputs, whose ownership binding grows with the collections.
 _MAX_SHARED_DECISIONS = 8192
+#: Collections whose history proof the readers of one writer tenure share: as many as one handle keeps.
+_MAX_SHARED_EVENT_PROOFS = 128
 #: Collection states kept at once: as many as one discovery sweep can reach. A smaller cap evicts
 #: each state before a scan in path order returns to it, so every pass reloaded every collection.
 _MAX_CACHED_STATES = collections._MAX_DISCOVERY_CANDIDATES
@@ -1316,6 +1318,10 @@ class KeptProjections:
         self._owners = {}
         #: Commits between `ReleaseCache.committing` and `finish`, whose rows a new snapshot may already read.
         self._writing = 0
+        #: collection -> (its prefix proof, the store prefix it was made in), and the newest such store prefix. A
+        #: store prefix is (commit_seq, head hash, schema version). Triggers keep each event and version immutable,
+        #: and removing one moves the schema version, so a proof outlives the commits that drop the decisions above.
+        self._events, self._events_store, self._events_dropped = OrderedDict(), None, 0
         self.closed = False
 
     def clock(self, conn):
@@ -1359,6 +1365,33 @@ class KeptProjections:
         # A written collection may start to own an unowned path (`ReleaseCache._drop_views`).
         self._unowned = self._clock
 
+    def events(self, cid, clock):
+        """The kept prefix proof of ``cid`` with its store prefix, and the newest store prefix; each may be None."""
+        with self._lock:
+            if self.closed or self._events_dropped > clock:
+                return None, None
+            if (kept := self._events.get(cid)) is not None:
+                self._events.move_to_end(cid)
+            return kept, self._events_store
+
+    def keep_events(self, cid, proof, store, clock=None):
+        """Keep a whole pass over committed events; the store thread, which alone drops them, names no clock."""
+        with self._lock:
+            if self.closed or (clock is not None and self._events_dropped > clock):
+                return
+            if (kept := self._events.get(cid)) is None or kept[1][0] <= store[0]:
+                ReleaseCache._remember(self._events, cid, (proof, store), _MAX_SHARED_EVENT_PROOFS)
+            if self._events_store is None or self._events_store[0] < store[0]:
+                self._events_store = store
+
+    def drop_events(self):
+        """Drop every kept proof: the store moved in a way that the store thread's own proofs do not survive."""
+        with self._lock:
+            self._clock += 1
+            self._events_dropped = self._clock
+            self._events.clear()
+            self._events_store = None
+
     def _dropped_at(self, owner):
         return max(self._every, self._unowned if owner is None else self._owners.get(owner, 0))
 
@@ -1388,6 +1421,7 @@ class KeptProjections:
         with self._lock:
             self.closed = True
             self._entries.clear()
+            self._events.clear()
 
 
 class KeptView:
@@ -1421,6 +1455,35 @@ class KeptView:
     def keep(self, key, decision, owner, *, include_sensitivity):
         if (stamp := self._current(include_sensitivity)) is not None:
             self.kept.keep(key, decision, owner, self.clock, stamp)
+
+    def adopt_events(self, cid, proofs):
+        """Give ``proofs`` what an earlier request proved of this snapshot's own events.
+
+        The store head hash binds every event before it, so a snapshot that holds a proof's store head under the
+        same schema holds the events that the proof is about. An older snapshot, or another history, does not.
+        """
+        if cid in proofs.collections or not self.conn.in_transaction:
+            return
+        kept, newest = self.kept.events(cid, self.clock)
+        proof, made_in = kept or (None, None)
+        for made in (newest, made_in):
+            if made is not None and made[0] > proofs.store[0] and self._holds(made):
+                proofs.store = made[:2]
+                break
+        if proof is not None and self._holds(made_in):
+            proofs.remember(cid, proof)
+
+    def keep_events(self, cid, proofs):
+        if self.conn.in_transaction:
+            self.kept.keep_events(cid, proofs.collections[cid], (*proofs.store, self._schema()), self.clock)
+
+    def _schema(self):
+        return self.conn.execute("PRAGMA schema_version").fetchone()[0]
+
+    def _holds(self, made):
+        sequence, head, schema_version = made
+        row = self.conn.execute("SELECT store_head_hash FROM txns WHERE commit_seq=?", (sequence,)).fetchone()
+        return row is not None and row[0] == head and self._schema() == schema_version
 
     def _reads(self, current, stamp, owner):
         """Whether this snapshot reads the store state, as ``owner``'s decision reads it, that ``stamp`` names."""
@@ -1568,7 +1631,7 @@ class ReleaseCache:
         self.discard_history()
         self.inspections.clear()
         if events:
-            self.history.clear()
+            self._forget_events()
         self.states.clear()
         self.contracts.clear()
         self.memberships.clear()
@@ -1581,6 +1644,29 @@ class ReleaseCache:
             self.shared.reset()
         self.replacements.clear()
         self.observed = self._stamp()
+
+    def verify_events(self, cid, *, check=None, pause=None):
+        """Verify a collection's history from what this handle, or an earlier reader of its tenure, already proved."""
+        from . import history
+
+        if self.shared is not None:
+            self.shared.adopt_events(cid, self.history)
+        through = history.verify(self.conn, cid, proofs=self.history, check=check, pause=pause)
+        if self.shared is not None:
+            self.shared.keep_events(cid, self.history)
+        elif self.pending is None:
+            self._share_events(cid)
+        return through
+
+    def _share_events(self, cid):
+        """Hand the store thread's proof of ``cid``'s committed events to the readers beside it."""
+        if self.kept is not None and (proof := self.history.collections.get(cid)) is not None:
+            self.kept.keep_events(cid, proof, (*self.history.store, self._stamp()[2]))
+
+    def _forget_events(self):
+        self.history.clear()
+        if self.kept is not None:
+            self.kept.drop_events()
 
     def discard_history(self, cid=None, *, new_row=False):
         changed = False
@@ -1783,6 +1869,7 @@ class ReleaseCache:
             self.kept.written(dropped)
         elif self.kept is not None and dropped is not None:
             self.kept.drop(dropped)
+        events_moved = False
         if recorded:
             for key in product(self.pending, (False, True)):
                 cid = key[0]
@@ -1827,6 +1914,7 @@ class ReleaseCache:
             self.inspections.clear()
             if not (committed and self._events_unmoved(self.prepared_stamp)):
                 self.history.clear()
+                events_moved = committed
             self.states.clear()
             self.contracts.clear()
             self.memberships.clear()
@@ -1841,6 +1929,13 @@ class ReleaseCache:
         elif not committed:
             self.history.clear()
             self.discard_history()
+            events_moved = True
+        # A rollback that restored this handle's proofs leaves the readers theirs: no reader saw the undone events.
+        if events_moved and self.kept is not None:
+            self.kept.drop_events()
+        if committed and recorded:
+            for cid in self.pending:
+                self._share_events(cid)
         self.history_before = None
         self.history_sweep_next, self.history_sweep_staged = None, False
         self.history_queue_next = {}

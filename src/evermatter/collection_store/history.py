@@ -772,8 +772,9 @@ class PageContext:
         self.unresolved = False
         if cache is not None:
             cache.check()
-        verify(conn, manifest.collection_id, proofs=None if cache is None else cache.history,
-               check=check, pause=None if cache is None else pause)
+            cache.verify_events(manifest.collection_id, check=check, pause=pause)
+        else:
+            verify(conn, manifest.collection_id, check=check)
 
     def readers(self, path):
         from ..governance import projections

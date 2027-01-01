@@ -924,9 +924,8 @@ class CollectionWriter:
             collection, facade_profile=facade_profile or self._facade_profile, action="inspect"
         )
         from ..governance import egress
-        from . import history
 
-        history.verify(self.connection, manifest.collection_id, proofs=self.handle.release_cache.history)
+        self.handle.release_cache.verify_events(manifest.collection_id)
         selection = self._operation.inspection_selection(manifest.collection_id, notices=True)
         field_plan = self._operation.field_plan(manifest)
         if not field_plan.holds_every_field(manifest):
