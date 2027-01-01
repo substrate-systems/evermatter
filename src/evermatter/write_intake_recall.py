@@ -202,9 +202,11 @@ def without_saves(one: Mapping[str, Any], other: Mapping[str, Any]) -> tuple[Any
     return bare[0], bare[1]
 
 
-#: How the summary of a block counts the saves that are not confirmed, those that a later save replaced, and the old ones.
+#: How the summary of a block counts the saves that are not confirmed, those that a later save replaced, the old ones,
+#: and those that are not saved.
 _COUNTED = (re.compile(r"(\d+) (?:saves? from earlier|earlier saves? needs? attention)"),
-            re.compile(r"(\d+) earlier saves? failed, and a later save"), re.compile(r"(\d+) earlier saves? failed; "))
+            re.compile(r"(\d+) earlier saves? failed, and a later save"), re.compile(r"(\d+) earlier saves? failed; "),
+            re.compile(r"(\d+) earlier saves? failed and (?:is|are) not saved"))
 
 
 def _spoken(reply: Mapping[str, Any]) -> str | None:
@@ -216,22 +218,29 @@ def _spoken(reply: Mapping[str, Any]) -> str | None:
     if block == _UNREAD:
         return ""
     summary = block.get("summary", "")
-    own, later, past = (int(found[1]) if (found := counted.search(summary)) else 0 for counted in _COUNTED)
+    own, later, past, refused = (int(found[1]) if (found := counted.search(summary)) else 0 for counted in _COUNTED)
     # The block counts the old saves with the others, and its summary counts them apart.
-    kept = sum(block.get(count, 0) for count in ("failed", "queued", "kept")) - own - later - past
+    kept = sum(block.get(count, 0) for count in ("failed", "queued", "kept")) - own - later - past - refused
     notice = write_intake_notice.read_recall_lines(reply.get(write_intake_notice.NOTICE_KEY))
     lines = {} if notice is None else notice.saves
-    names, kept_names, later_names = [], [], []
+    names, kept_names, later_names, refused_names = [], [], [], []
     for save in block.get("saves", ()):
-        name = save.get("title") or lines.get(save["ref"], {}).get("title") or f"untitled ({save.get('command')})"
+        line = lines.get(save["ref"], {})
+        name = save.get("title") or line.get("title") or f"untitled ({save.get('command')})"
         if save.get("state") == write_intake_kept.KEPT:
             kept_names.append(name)
         elif not (later and save.get("later_save")):
-            names.append(name)
+            # A failed save is not saved unless its outcome is unknown or only its follow-up failed.
+            open_outcome = (save.get("state") != write_intake.FAILED or save.get("committed", False) is None
+                            or save.get("outcome") == _LANDED
+                            or line.get("outcome") == write_intake_notice.SAVED_FOLLOW_UP_FAILED)
+            (names if open_outcome else refused_names).append(name)
         if save.get("later_save"):
             later_names.append(name)
-    say = partial(write_intake._unsettled_sentence, own=own, later=later, kept=kept, for_person=True)  # noqa: SLF001
-    named = {"names": names, "kept_names": kept_names, "later_names": later_names}
+    say = partial(write_intake._unsettled_sentence, own=own, later=later, kept=kept, refused=refused,
+                  for_person=True)  # noqa: SLF001
+    named = {"names": names, "kept_names": kept_names, "later_names": later_names,
+             "refused_names": refused_names}
     route = write_intake.review_route()
     for cloud in (False, True):
         # The summary of a compact recall's block only counts the saves; that of a whole one names them, too.
@@ -366,7 +375,7 @@ def _worded(block: dict[str, Any], level: int, *, named: frozenset[str], alone: 
         saves = [{**save, "redeem": write_intake_kept.REDEEM_OPERATION} if save["ref"] in alike else save for save in saves]
     say = partial(write_intake._unsettled_sentence, **facts.wording)  # noqa: SLF001
     # Each title stands beside its reference, so the summary only counts.
-    counted = partial(say, names=(), kept_names=(), later_names=())
+    counted = partial(say, names=(), kept_names=(), later_names=(), refused_names=())
     summary = counted(past=facts.past, unnamed=max(0, facts.current - len(saves)) if alone else 0)
     route = write_intake.review_route()
     if facts.cloud and facts.current:
@@ -379,7 +388,7 @@ def _worded(block: dict[str, Any], level: int, *, named: frozenset[str], alone: 
         **{key: value for key, value in block.items() if key != "summary"},
         **({"summary": summary.strip()} if summary else {}),
         write_intake._SPOKEN: write_intake.recall_spoken(  # noqa: SLF001
-            facts.wording if level < NO_NAMES else {**facts.wording, "names": (), "later_names": ()}),
+            facts.wording if level < NO_NAMES else {**facts.wording, "names": (), "later_names": (), "refused_names": ()}),
         **({"redeem_call": write_intake_kept.redeem_call(ANY_REF)} if once else {}),
         "saves": saves,
         "truncated": block["truncated"] or len(saves) < len(block["saves"]),

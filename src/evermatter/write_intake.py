@@ -4989,15 +4989,29 @@ _KEPT_CHECK = ("A later save to the same place may already include this input. "
 def _unsettled_sentence(names: Sequence[str], own: int, can_gather: bool = False,
                         kept_names: Sequence[str] = (), kept: int = 0, *, cloud: bool = False,
                         later_names: Sequence[str] = (), later: int = 0, past: int = 0,
-                        for_person: bool = False, unnamed: int = 0) -> str:
+                        for_person: bool = False, unnamed: int = 0,
+                        refused_names: Sequence[str] = (), refused: int = 0) -> str:
     """What the reply says about the caller's own saves; failed saves it cannot act on are in the diagnostics.
 
+    `own` counts the saves whose outcome is open: they wait, nobody knows whether they landed, or they landed and a
+    later step failed. `refused` counts the failed saves that are known not to be saved.
     `past` counts failed and kept saves whose naming window has ended: the sentence counts them and names the review
     that lists them, with no title or reference. Only when it counts nothing else does it say when to tell the person.
     `for_person` leaves out the instructions to the agent. With no names a sentence counts its saves, and `unnamed`
     says how many of them the reply leaves unnamed.
     """
     sentences = []
+    if cloud:
+        # A chat client gets one neutral sentence for both.
+        names, own, refused = [*refused_names, *names], own + refused, 0
+    if refused:
+        listed = f": {', '.join(refused_names)}" if refused_names else ""
+        if refused_names and refused > len(refused_names):
+            listed += f" and {refused - len(refused_names)} more"
+        sentences.append(
+            f"{refused} earlier {_plural(refused, 'save', 'saves')} failed and {_plural(refused, 'is', 'are')} "
+            f"not saved{listed}."
+        )
     if own:
         # An older save outside the index is counted but not named.
         listed = f": {', '.join(names)}" if names else ""
@@ -5037,7 +5051,7 @@ def _unsettled_sentence(names: Sequence[str], own: int, can_gather: bool = False
     if past:
         from . import write_intake_notice
 
-        only_past = "" if own or later or kept else f" {write_intake_notice.PAST_IS_NOT_NEWS}"
+        only_past = "" if own or refused or later or kept else f" {write_intake_notice.PAST_IS_NOT_NEWS}"
         sentences.append(f"{past} earlier {_plural(past, 'save', 'saves')} failed; {review_route()} lists "
                          f"{_plural(past, 'it', 'them')}.{only_past}")
     if can_gather and not cloud:
@@ -5221,6 +5235,11 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
             failed_rows, queued_rows, kept_rows = [], [], []
             kept_source, kept_where = _kept_past_grace()
             own_queued, own_kept, own_later = 0, 0, 0
+            # The caller's failed saves whose outcome is unknown; they never retire and have no naming window.
+            own_unknown = conn.execute(
+                "SELECT COALESCE(SUM(n), 0) FROM intake_unknown_counts "
+                f"WHERE scope IN ({', '.join('?' for _scope in scopes)})", scopes,
+            ).fetchone()[0] if _has_table(conn, "intake_unknown_counts") else None
             # The caller's counted saves whose naming window has ended, which the rows below leave out, and
             # whether one of them can be dismissed with others.
             past_failed, past_later, past_kept, gather_past = split.older, 0, 0, False
@@ -5313,7 +5332,7 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
     from . import write_intake_pins
     from .write_intake_settle import shared_dismissal_allowed
 
-    saves, refusals, landed = [], {}, set()
+    saves, refusals, landed, unresolved = [], {}, set(), set()
     # A counted save past its window offers the dismissal too: its reply has no name to offer it by.
     can_gather = gather_past
     for row in rows[:_UNSETTLED_LIMIT]:
@@ -5337,6 +5356,7 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                 save.update(write_intake_kept.overrides_not_kept(row["overrides_not_kept"]))
         elif row["unresolved"]:
             # Every cell gives the same step, picked by the stored mark; no stored arguments are read (decision 7).
+            unresolved.add(save["ref"])
             save["committed"] = None
             save["next_step"] = unknown_step(row["title"], read_first=bool(row["read_first"]))
         elif row["error_code"] == NOT_LANDED_CODE or (
@@ -5357,12 +5377,19 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
         saves.append(save)
     names = {save["ref"]: save.get("title") or f"untitled ({save['command']})" for save in saves}
     # The later-save sentence asks the agent to read the failed save's content, which only a reader of stored
-    # details on a local service can do; any other reader keeps the plain "not confirmed" sentence.
+    # details on a local service can do; any other reader keeps the plain sentences.
     later = named_later if details and not cloud else 0
+    # A failed save whose outcome is known is not saved; the others are not confirmed. A store that does not count the
+    # unknown ones calls only those of `saves` not saved.
+    known_lost = {save["ref"] for save in saves if save["state"] == FAILED and not (later and save.get("later_save"))
+                  } - landed - unresolved
+    open_failed = len(landed) + (len(unresolved) if own_unknown is None else own_unknown)
+    refused = len(known_lost) if own_unknown is None else max(0, named_own - own_queued - later - open_failed)
     wording = dict(
-        names=[names[save["ref"]] for save in saves
-               if save["state"] != KEPT and not (later and save.get("later_save"))],
-        own=named_own - later,
+        names=[names[save["ref"]] for save in saves if save["state"] != KEPT and save["ref"] not in known_lost
+               and not (later and save.get("later_save"))],
+        own=named_own - later - refused,
+        refused_names=[names[save["ref"]] for save in saves if save["ref"] in known_lost], refused=refused,
         kept_names=[names[save["ref"]] for save in saves if save["state"] == KEPT], kept=named_kept, cloud=cloud,
         later_names=[names[save["ref"]] for save in saves if save.get("later_save")], later=later,
     )

@@ -31,6 +31,7 @@ from evermatter import (
     write_intake,
     write_intake_access,
     write_intake_notice,
+    write_intake_recall,
     write_intake_redeem,
     write_intake_settle,
 )
@@ -1842,6 +1843,32 @@ def test_the_unsettled_list_keeps_a_save_whose_outcome_is_unknown_however_old(
     assert [save["ref"] for save in listed["saves"]] == [unknown] and listed["saves"][0]["committed"] is None
     assert listed["failed"] == 1 and "kept" not in listed
     assert "Maybe lost notes" in reply["user_summary"] and "Old refused notes" not in reply["user_summary"]
+
+
+def test_a_reply_calls_a_refused_save_not_saved_and_only_an_open_one_not_confirmed(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect: the two counts were one, so a reply called a save that was refused with a known reason "not
+    confirmed", beside the one whose outcome nobody knew."""
+    sender = _login("login-a")
+    unknown = _keep_as(vault, sender, "Open notes", unknown=True)
+    refused = write_intake.ref_for(_failed_in_the_replay(vault, sender, {"title": "Refused notes"}))
+    _end_every_grace(vault)
+    for ref in (unknown, refused):
+        _fail_long_ago(vault, ref, 0)
+
+    reply = _reply_with_list(vault, sender)
+
+    said = reply["user_summary"]
+    assert "1 earlier save failed and is not saved: untitled (remember)." in said
+    assert "1 save from earlier is not confirmed: Open notes." in said
+    assert reply["unsettled_writes"]["failed"] == 2
+    # A compact recall counts the two apart as well, and its comparison reads the sentence back.
+    block = write_intake._pending_unsettled(vault, write_intake._unsettled_scopes(sender))  # noqa: SLF001
+    recalled = write_intake.render_unsettled_writes(
+        write_intake.for_recall(block), {"success": True, "user_summary": "Found one page."})
+    assert write_intake_recall._spoken(recalled) in recalled["user_summary"]  # noqa: SLF001
+    assert write_intake_recall._spoken(recalled).count("earlier") == 2  # noqa: SLF001
 
 
 def test_a_registration_whose_saves_the_age_read_cannot_all_reach_lists_every_one(

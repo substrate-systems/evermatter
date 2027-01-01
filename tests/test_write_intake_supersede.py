@@ -1143,7 +1143,7 @@ def test_a_reader_without_stored_details_is_not_asked_to_read_the_failed_content
 
     (entry,) = block["saves"]
     assert (entry["ref"], entry["later_save"]) == (ref, True)
-    assert "not confirmed" in block["summary"]
+    assert "failed and is not saved" in block["summary"]
     assert "a later save wrote the same target" not in block["summary"]
 
 
@@ -1172,7 +1172,7 @@ def test_a_later_save_does_not_mark_a_queued_save_whose_outcome_is_unknown(
     assert "later_save" not in entry
 
 
-def test_a_save_of_another_title_leaves_a_failed_queued_save_not_confirmed(
+def test_a_save_of_another_title_leaves_a_failed_queued_save_listed(
     vault: Path, managers, drainer, monkeypatch,
 ) -> None:
     """Defect it guards: marking by login alone would tell the agent that a later save answered a failure
@@ -1185,7 +1185,7 @@ def test_a_save_of_another_title_leaves_a_failed_queued_save_not_confirmed(
     block = _unsettled(vault)
     (entry,) = block["saves"]
     assert "later_save" not in entry
-    assert "not confirmed" in block["summary"]
+    assert "failed and is not saved" in block["summary"]
 
 
 
