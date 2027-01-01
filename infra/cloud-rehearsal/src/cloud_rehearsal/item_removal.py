@@ -56,6 +56,9 @@ tool.requests.volumes = lambda *args, **more: [{**each, 'key': tool.requests.OWN
 sys.exit(tool.main(sys.argv[3:]))
 """
 
+# The service refuses a note without one observation.
+OBSERVED = "\n\n## Observations\n\n- [rehearsal] This note is part of a rehearsal. #rehearsal\n"
+
 # Runs inside the cell: one call of the cell's own tools, as a connected client makes it.
 CALL = """
 import asyncio, json, os, sys
@@ -259,13 +262,13 @@ async def run_item_removal(ctx: Context) -> None:
 
     word = f"Zorvelka{ctx.stack.run_id}"  # only the item holds it
     quote = f"the harbour before the evening tide turned to the north in {ctx.stack.run_id}"
-    began.call("save_source", title=f"Clinic letter {word}", source_kind="article",
+    began.call("save_source", title=f"Clinic letter {word}", source_kind="note",
                content=f"Nine grey boats lay in {quote}. The {word} treatment begins on a Monday.")
-    began.call("create_note", title="Harbour notes", content=f"He wrote that boats lay in {quote}.\n",
+    began.call("create_note", title="Harbour notes", content=f"He wrote that boats lay in {quote}.{OBSERVED}",
                unlinked_reason="A rehearsal note that links nothing.")
     item = began.page(f"The {word} treatment")
     asked = f"Recipient: {began.owner[1]}"
-    began.call("create_note", title="Please remove this", content=f"Item: {item}\n{asked}\n",
+    began.call("create_note", title="Please remove this", content=f"Item: {item}\n{asked}{OBSERVED}",
                unlinked_reason="A request that links nothing.")
     note = began.page(asked)
     began.check("the_item_is_found_before", began.finds(f"{word} treatment", "Clinic letter"))
@@ -318,7 +321,7 @@ async def run_item_removal(ctx: Context) -> None:
     began.check("no_file_of_the_node_holds_the_word", not record["node_files_found"])
     began.check("the_quote_is_still_found", began.finds(quote, "Harbour notes"))
     began.check("the_item_is_gone", not began.finds(f"{word} treatment", "Clinic letter"))
-    began.call("create_note", title="After the removal", content="The account takes a save again.\n",
+    began.call("create_note", title="After the removal", content=f"The account takes a save again.{OBSERVED}",
                unlinked_reason="A rehearsal note that links nothing.")
     row = await ctx.cell(ctx.a.cell_id)
     began.check("cellctl_has_the_cell_again", row.get("removal_active") is False and row.get("hold_kind") is None)
