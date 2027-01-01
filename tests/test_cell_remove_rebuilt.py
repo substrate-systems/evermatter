@@ -192,8 +192,8 @@ def test_a_pointer_that_nobody_can_read_stops_the_plan(folders):  # noqa: F811
 def test_a_stored_video_without_the_list_of_released_files_stops_the_carry(folders, tmp_path):  # noqa: F811
     """Defect: nothing says that the video may go, and the customer hears that it went."""
     put(folders, "Sources/Clinic Letter.md", 1, _stored("Sources/clinic.mp4", 1), WORDS)
-    settled = cell_remove_goes.settle(folders, find(folders), CODE)
-    assert [place.table for place in settled.blockers[cell_remove_carry.Code.NOT_FOUND]] == ["media_releases"]
+    found = cell_remove_places.find(folders, number(1), code=CODE)
+    assert [place.table for place in found.blockers[cell_remove_carry.Code.NOT_FOUND]] == ["media_releases"]
 
 
 def _counts(folder: Folders) -> dict[str, list[tuple]]:  # noqa: F811

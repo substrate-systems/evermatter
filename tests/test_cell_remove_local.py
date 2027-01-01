@@ -249,6 +249,28 @@ def test_each_difference_of_the_store_stops_the_run(cell, tmp_path, damage, faul
     assert fault in faults_of(lambda: cell_remove_local.prove(cell.folders, target, removal, record))
 
 
+def test_a_save_of_the_core_that_holds_the_item_goes_whole_and_unasked(cell, tmp_path):  # noqa: F811
+    """Defect: a journal gives the removed text back, or the next check of the saves reports one without its journal."""
+    ours, held, other = ("0190000000" + end * 6 for end in "abc")
+    journals, words = cell.folders.state / "save-core", (cell.folders.vault / SCAN).read_text()
+    (journals / "held").mkdir(parents=True)
+    for name, text in ((ours, words), (f"held/{held}", words), (other, "Another page.")):
+        (journals / f"{name}.jsonl").write_text("".join(json.dumps(line) + "\n" for line in (
+            {"command": "edit", "args": {}}, {"page": "Knowledge Base/Notes/Any.md", "raw": text})))
+    with closing(store_of(cell.folders)) as conn, conn:
+        conn.executemany("INSERT INTO store_meta(key, value) VALUES (?, ?)", [
+            (kind + token, value) for token in (ours, held, other)
+            for kind, value in (("core.outcome.", "saved"), ("core.result.", '{"terminal": null, "intents": []}'))])
+    found = find_in_store(cell.folders, SCAN_ID)
+    target = fresh(tmp_path)
+    cell_remove_carry.carry(cell.folders, target, cell_remove_goes.settle(cell.folders, found, CODE).removal, KEY)
+    left = {path.relative_to(target.state).as_posix() for path in (target.state / "save-core").rglob("*.jsonl")}
+    assert left == {f"save-core/{other}.jsonl"}
+    with closing(store_of(target)) as conn:
+        assert {key for (key,) in conn.execute("SELECT key FROM store_meta WHERE key GLOB 'core.*'")} == {
+            f"core.outcome.{other}", f"core.result.{other}"}
+
+
 def test_a_deleted_row_in_a_free_page_stops_the_run(cell, tmp_path):  # noqa: F811
     """Defect: no row names the item, so the copy counts as clean, while its bytes still hold the words."""
     removal = cell_remove_goes.settle(cell.folders, find_in_store(cell.folders, SCAN_ID), CODE).removal
@@ -289,7 +311,6 @@ def started(cell, tmp_path, scratch) -> Folders:  # noqa: F811
     target = fresh(tmp_path)
     proven(cell.folders, target, removal, scratch)
     put_in_place(cell.folders, target, tmp_path)
-    build_indexes(cell.root)
     with opened(cell.root) as bound:
         settled(cell.root, bound)
     return Folders(cell.root, state_paths.vault_state_dir(cell.root))
@@ -309,7 +330,7 @@ def test_a_cell_that_still_works_is_asked_to_end_first(started, scratch):
 def test_words_of_the_item_in_an_index_stop_the_opening(started, scratch, cell):  # noqa: F811
     """Defect: the cell opens while its search still returns the removed text."""
     words = "The scan shows a sprained ankle. It heals."
-    index = next(path for path in sorted(started.state.rglob("*.sqlite")) if "lexical" in path.name)
+    index = started.state / ".claims.sqlite"
     with closing(sqlite3.connect(index)) as conn, conn:
         conn.execute("CREATE TABLE a_later_cache(body TEXT)")
         conn.execute("INSERT INTO a_later_cache VALUES (?)", (words,))

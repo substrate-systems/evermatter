@@ -41,6 +41,8 @@ from . import (
     registry_history,
     relayout_record,
     reserved_paths,
+    save_audit,
+    save_settle,
     source_corrections,
     state_families,
     trash_metadata,
@@ -76,6 +78,8 @@ from .vault_store import ownership, store_guard
 #: How many characters of a line id the owner reads and writes.
 SHORT_ID = 10
 _STORE = Place(Tree.STATE, STORE_FILENAME)
+#: The key of what the store keeps of one save of the save core.
+_CORE_SAVE = re.compile(f"(?:{re.escape(save_settle.OUTCOME)}|{re.escape(save_settle.RESULT)})([0-9a-f]+)")
 _INTAKE = Place(Tree.STATE, ".write-intake.sqlite")
 #: A plain text that is larger is read in pieces. Two pieces share enough text to hold any phrase whole.
 _WHOLE, _PIECE, _SHARED = 32 * 1024 * 1024, 8 * 1024 * 1024, 64 * 1024
@@ -419,6 +423,9 @@ class _Search:
         self.bundles: dict[str, tuple[Place, ...]] = {}
         self.item_state: set[Place] = set()
         self.answers: set[Place] = set()
+        #: What the store keeps of each save of the save core, by the save's token, and the saves that name the item.
+        self.core: dict[str, list[Place]] = {}
+        self.core_named: set[str] = set()
         self.imported: set[Place] = set()
         self.cut: dict[str, tuple[Entry, ...]] = {}
         self.changed: dict[Place, bytes] = {Place(Tree.VAULT, path): body for path, body in item.cleared.items()}
@@ -480,6 +487,7 @@ class _Search:
         self._vault()
         self._held_edits()
         self._state()
+        self._core_saves()
         voices = self._voices()
         collections = tuple(
             ImportedCollection(self.ids.of("collection", [collection], _sha256(json.dumps(jobs))), collection, page,
@@ -877,6 +885,13 @@ class _Search:
                     continue
                 self._file(Place(tree, name), Path(entry.path))
 
+    def _core_saves(self) -> None:
+        """A save of the core goes whole: its journal, its outcome and its result. A check of the saves that finds one of
+        them alone reports a damaged save."""
+        journals = {PurePosixPath(place.path).name.partition(".")[0] for place in self.answers
+                    if place.tree is Tree.STATE and place.path.startswith(save_audit.JOURNAL_DIRNAME + "/")}
+        self.answers.update(row for token in journals | self.core_named for row in self.core.get(token, ()))
+
     def _guarded(self, place: Place, read: Callable[[], None]) -> None:
         """Name a place that cannot be read, and go on with the others. The carry refuses a damaged one."""
         try:
@@ -983,6 +998,11 @@ class _Search:
                 self.item_state.add(row)
                 continue
             hit = self._look(self._row_texts(row, values))
+            if place == _STORE and row.table == "store_meta" and (save := _CORE_SAVE.fullmatch(str(values["key"]))):
+                self.core.setdefault(save[1], []).append(row)
+                if hit.found or hit.names:
+                    self.core_named.add(save[1])
+                continue
             if answers and (hit.found or hit.names):
                 self.answers.add(row)
                 continue
