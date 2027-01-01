@@ -741,7 +741,7 @@
     "too-long change/shrink-bootstrap/agent-bootstrap-contract :: Compact core stays under a derived byte budget",
     "too-long change/shrink-bootstrap/agent-bootstrap-contract :: Injected agent context stays inside a per-item byte budget",
     "too-long change/suggest-a-collection-only-by-its-declaration/records :: Coverage distinguishes complete, partial and blocked ledgers",
-    "too-long change/surface-relevant-due-items/context-activation :: Activation associates one relevant due candidate with current material",
+    "too-long change/surface-relevant-due-items/context-activation :: Activation associates relevant due candidates with current material",
     "too-long change/swap-embedding-runtime-to-onnx/install-readiness :: Readiness reports the embedding backend actually in use",
     "too-long change/warm-cell-catalogue/cloud-cell-catalogue-prewarm :: A catalogue build runs before the upgrade attempt",
     "too-long change/warm-cell-catalogue/cloud-cell-catalogue-prewarm :: Backups exclude staged copies and temporary families",
