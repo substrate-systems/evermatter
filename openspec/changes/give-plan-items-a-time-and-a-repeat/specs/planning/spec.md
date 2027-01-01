@@ -34,7 +34,7 @@ Add `item` and update `changes` SHALL accept authored fields only and SHALL reje
 ## ADDED Requirements
 
 ### Requirement: Some values on a repeating item do not replace
-"Guarded Planning mutation and audit" lets each sent value replace the stored one. On a repeating item these SHALL NOT: a closing status and the `lifecycle` beside it, which close an occurrence; `occurrence` and `confirm_occurrence`, which name one; and a day or time sent for a later occurrence, which is kept in `occurrence_changes`. Every other value SHALL replace as before.
+"Guarded Planning mutation and audit" lets each sent value replace the stored one. On a repeating item these SHALL NOT: a closing status and the `lifecycle` beside it, which close an occurrence; an open status that opens one again; `occurrence` and `confirm_occurrence`, which name one; and a day or time sent for a later occurrence, which is kept in `occurrence_changes`. Every other value SHALL replace as before.
 
 #### Scenario: Another field beside a close
 - **WHEN** an agent sends `completed` with a new `priority` for a repeating item
@@ -109,7 +109,7 @@ A write that gives a repeating item a status of class `done` or `dropped` SHALL 
 - **THEN** it closes the occurrence as `completed` does
 
 ### Requirement: An unclear close is refused
-Without `confirm_occurrence`, a close SHALL pass only for the latest occurrence whose day has come, and only when its hour has passed or no earlier one is open. It SHALL name `occurrence` when an earlier one is open. Days SHALL be those of the person's zone, as the agenda reads them. An occurrence without an hour SHALL count as passed on its day. Any other close SHALL be refused, with the last close first and then the open occurrences.
+Without `confirm_occurrence`, a close SHALL pass only for the latest open occurrence whose day has come, and only when its hour has passed or no earlier one is open. It SHALL name `occurrence` when an earlier one is open. Days SHALL be those of the person's zone, as the agenda reads them. An occurrence without an hour SHALL count as passed on its day. Any other close SHALL be refused, with the last close first and then the open occurrences.
 
 #### Scenario: Two apps report the same occurrence
 - **WHEN** a second agent reads the item after the first one closed this week's occurrence, and sends `completed` with the `occurrence` of the row that it read
@@ -128,7 +128,11 @@ Without `confirm_occurrence`, a close SHALL pass only for the latest occurrence 
 - **THEN** today's occurrence is closed
 
 ### Requirement: A close soon after another is refused
-Without `confirm_occurrence`, a close SHALL be refused when another occurrence of the item was closed on the same day, or in the 12 hours before while the hour of this one is ahead or it has none.
+Without `confirm_occurrence`, a close SHALL be refused when `last_close` is of the same day, or of the 12 hours before while the hour of this occurrence is ahead or it has none. A close kept in `occurrence_changes` SHALL NOT count here.
+
+#### Scenario: Next week's was cancelled the same morning
+- **WHEN** next week's lesson was cancelled at 10:00, and today's, due at 19:00, is closed at 20:00
+- **THEN** it is accepted
 
 #### Scenario: The same pills are reported again after midnight
 - **WHEN** a daily item due at 23:00 was closed at 23:10, and at 00:20 a second app sends `completed` with the `occurrence` of the row that it read
@@ -143,11 +147,11 @@ Without `confirm_occurrence`, a close SHALL be refused when another occurrence o
 - **THEN** the occurrence of 5 March is closed
 
 ### Requirement: A confirmed close names its occurrence
-`confirm_occurrence`, sent in `changes`, SHALL close the open occurrence that it names. Its name SHALL appear in a refusal and in the help of the tool, and SHALL NOT appear in a row. When the named one has come, or is the one that the item stands on, the item SHALL move on from it. Otherwise its status SHALL be kept in `occurrence_changes`, and the item SHALL stay and later step over it.
+`confirm_occurrence`, sent in `changes`, SHALL close the open occurrence that it names. Its name SHALL appear in a refusal and in the help of the tool, and SHALL NOT appear in a row. When the named one has come, or is the one that the item stands on, the item SHALL move on from it. Otherwise its status SHALL be kept in `occurrence_changes`, and the item SHALL stay, with its deferral and `results`, and later step over it.
 
 #### Scenario: Next week is cancelled while today's is ahead
 - **WHEN** a weekly lesson is due today at 19:00, and at 10:00 an agent sends `cancelled` with `confirm_occurrence` for next week's
-- **THEN** today's is still open and nothing is unmarked, and after today's close the item is dated to the week after next
+- **THEN** today's is still open with its deferral and results, nothing is unmarked, and after today's close the item is dated to the week after next
 
 #### Scenario: The same one is cancelled twice
 - **WHEN** a second agent confirms `cancelled` for the occurrence that is already skipped
@@ -156,6 +160,24 @@ Without `confirm_occurrence`, a close SHALL be refused when another occurrence o
 #### Scenario: The older one is closed first
 - **WHEN** the occurrences of January and February are open and a close confirms January's
 - **THEN** the item is dated to February's, which is still open
+
+### Requirement: An occurrence closed ahead can be opened again
+An open status with `occurrence` SHALL open an occurrence that `occurrence_changes` holds as closed, on the day and at the time that the series gives. The item's own status SHALL NOT change. The reply SHALL name the occurrence and its day. When `occurrence_changes` does not hold the named occurrence as closed, the write SHALL be refused.
+
+#### Scenario: The cancelled lesson is on after all
+- **WHEN** the lesson of 16 March was cancelled ahead, the item stands on 9 March, and an agent sends `status: planned` with `occurrence: 2027-03-16`
+- **THEN** 16 March is open again, the item still stands on 9 March with its own status, and the history shows both writes
+
+#### Scenario: An open status beside a copied occurrence
+- **WHEN** an agent sends an open status with the `occurrence` of a row that nobody closed
+- **THEN** it is refused, and says to leave out `occurrence` to change the status of the item
+
+### Requirement: The kept changes have one format
+`occurrence_changes` SHALL map a day that the rule gives, as `YYYY-MM-DD`, to a string: the new day, the new day with `THH:MM` when the move set an hour, or the status that closed it, as in `{"2027-03-16": "2027-03-17T08:00", "2027-03-23": "cancelled"}`. It SHALL hold at most 16 entries, and an entry SHALL leave when the item reaches or steps over its day.
+
+#### Scenario: One moved and one cancelled
+- **WHEN** the item stands on 9 March, 16 March is moved to 17 March at 08:00, and 23 March is cancelled
+- **THEN** the item holds the example above, and after the closes of 9 and 16 March it is dated 30 March and holds no entry
 
 ### Requirement: Only a passed occurrence is recorded as unmarked
 When a close moves the item past older open occurrences, they SHALL be recorded as unmarked, never as done or skipped, and the reply SHALL name them. An occurrence whose time is still ahead SHALL NOT be recorded as unmarked.
@@ -176,7 +198,7 @@ On a repeating item, a write that changes the day or `due_time` SHALL carry eith
 - **THEN** the edit is refused, and the refusal says that an agent can make the change and gives the two calls
 
 ### Requirement: Any open occurrence can move alone
-A write with `occurrence` SHALL move the open occurrence that it names, which MAY be a later one that the rule gives, to a day between its two neighbours. Older open occurrences SHALL stay open. When the item does not stand on the named one, its new day and time SHALL be kept in `occurrence_changes` until the item reaches it. `occurrence_changes` SHALL hold at most 16 entries. The reply SHALL name the old and the new day, and the occurrences still open before it.
+A write with `occurrence` SHALL move the open occurrence that it names, which MAY be a later one that the rule gives, to a day between its two neighbours, both as the rule gives them and as moved. Older open occurrences SHALL stay open. When the item does not stand on the named one, its new day and time SHALL be kept in `occurrence_changes` until the item reaches it. The reply SHALL name the old and the new day, and the occurrences still open before it.
 
 #### Scenario: This week on Wednesday, while last week's is open
 - **WHEN** Tuesday 2 March is open, and on Tuesday 9 March a write moves the occurrence of 9 March to Wednesday 10 March
@@ -195,11 +217,15 @@ A write with `occurrence` SHALL move the open occurrence that it names, which MA
 - **THEN** it is refused, because the new day must lie between its neighbours
 
 ### Requirement: The series changes from now on
-A `repeat` sent with a changed day, time, zone or status SHALL set the series, also when the rule is the stored one. With a day, the series SHALL start there. Without a day, it SHALL stay where it is, and its open occurrences SHALL take the new time, except one that was moved to an hour of its own. Entries of `occurrence_changes` that the rule still gives SHALL stay. The reply SHALL name each open occurrence and entry that the series no longer holds.
+A `repeat` sent with a changed day, time, zone or status SHALL set the series, also when the rule is the stored one. With a day, the series SHALL start there. Without a day, it SHALL stay where it is, the rule SHALL be checked against `occurrence`, and the open occurrences SHALL take the new time, except one that was moved to an hour of its own. The reply SHALL name each open occurrence and entry that the series no longer holds.
 
 #### Scenario: From now on at eight
 - **WHEN** a write sends the stored rule `FREQ=WEEKLY;BYDAY=TU` and `due_time: 20:00` for an item that repeats at 19:00
 - **THEN** the open occurrence and all later ones are due at 20:00, on the same days as before
+
+#### Scenario: At eight, in a week that was moved
+- **WHEN** the occurrence of Tuesday 9 March was moved to Wednesday 10 March without an hour, and a write sends the stored rule and `due_time: 20:00`
+- **THEN** it is accepted, and the item is due on Wednesday 10 March at 20:00 and then on Tuesday 16 March at 20:00
 
 #### Scenario: The same rule is sent with a day that it does not give
 - **WHEN** a write sends the stored rule `FREQ=WEEKLY;BYDAY=TU` again beside a Wednesday
@@ -213,12 +239,23 @@ A `repeat` sent with a changed day, time, zone or status SHALL set the series, a
 - **WHEN** 2 March is open and a write sends the stored rule with the day 16 March
 - **THEN** the item is dated 16 March, and the reply names 2 March and 9 March as left behind
 
+### Requirement: A changed series keeps the changes that still fit
+When `repeat` sets the series, entries of `occurrence_changes` on days that the rule still gives SHALL stay, except one on the day where the series starts.
+
+#### Scenario: The series starts on a cancelled day
+- **WHEN** 16 March was cancelled ahead, and a write sends the stored rule with the day 16 March
+- **THEN** the item is dated 16 March, which is open, and the reply says that its cancellation is gone
+
+#### Scenario: Another weekday
+- **WHEN** 16 March was cancelled ahead on a Tuesday series, and the rule changes to Thursdays
+- **THEN** the entry is gone, and the reply names it
+
 ### Requirement: A series ends without a wrong status
-`repeat: null` SHALL remove the repeat and leave an ordinary item, and a closing status in the same write SHALL close that item. When the rule gives no later occurrence, a close of class `done` SHALL give the item the sent status. A close of class `dropped` SHALL leave the item open without a day or a repeat, and the reply SHALL ask for the item's own status.
+`repeat: null` SHALL remove the repeat, `occurrence` and `occurrence_changes` and leave an ordinary item, and a closing status in the same write SHALL close that item. When the rule gives no later occurrence, a close of class `done` SHALL give the item the sent status. A close of class `dropped` SHALL leave the item open without a day or a repeat, and the reply SHALL ask for the item's own status.
 
 #### Scenario: The person stops the series
 - **WHEN** a write sends `status: cancelled` with `repeat: null`
-- **THEN** the item is `cancelled` and has no next occurrence
+- **THEN** the item is `cancelled` and has no next occurrence, and no occurrence that was moved or cancelled ahead is left on it
 
 #### Scenario: The last of ten lessons is skipped
 - **WHEN** nine occurrences were done and the last one is set to `cancelled`
@@ -247,7 +284,7 @@ An update, a triage, a resumed or retried write, a curation step and an accepted
 - **THEN** that occurrence is closed, and the page shows the next one
 
 ### Requirement: Planning adds and owns the schedule fields as a set
-A write that sets `due_time` or `repeat` on a plan that declares none of `due_time`, `time_zone`, `repeat`, `occurrence`, `occurrence_changes` and `last_close` SHALL add all six, under the rules of the window fields. The first four SHALL be strings and the last two objects of strings. Planning SHALL give these names their meaning only in a plan that declares all six so. A write of `last_close` or `occurrence_changes`, or of `occurrence` without a close or a move, SHALL be refused.
+A write that sets `due_time` or `repeat` on a plan that declares none of `due_time`, `time_zone`, `repeat`, `occurrence`, `occurrence_changes` and `last_close` SHALL add all six, under the rules of the window fields. The first four SHALL be strings and the last two objects of strings. Planning SHALL give these names their meaning only in a plan that declares all six so. A write of `last_close` or `occurrence_changes`, or of `occurrence` without a close, a move or a reopening, SHALL be refused.
 
 #### Scenario: A plan with its own field of the same name
 - **WHEN** a plan declares only a free-text field `repeat`, whose values are words such as "sometimes"

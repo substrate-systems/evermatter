@@ -9,7 +9,7 @@ One item stands for the series. It holds the oldest occurrence that is still ope
 | `time_zone` | string, IANA name | Sent, or filled from the person's time zone setting |
 | `repeat` | string | The rule, `FREQ=WEEKLY;BYDAY=TU` |
 | `occurrence` | string, `2027-03-02` or `2027-03-02T19:00` | What the rule gave the open occurrence. Kept by Evermatter |
-| `occurrence_changes` | object of strings | Later occurrences that were moved or closed before the item reached them, at most 16. Kept by Evermatter |
+| `occurrence_changes` | object: a day of the rule, and its new day (with an hour if the move set one) or the status that closed it | Later occurrences that were moved or closed ahead, at most 16. Kept by Evermatter |
 | `last_close` | object of strings: `occurrence`, `status`, `at`, and `unmarked_from` if any | The last close. Kept by Evermatter |
 
 An example. Today is Tuesday 2 March, and "Bins out" repeats every Tuesday at 19:00.
@@ -18,6 +18,8 @@ An example. Today is Tuesday 2 March, and "Bins out" repeats every Tuesday at 19
 2. The person says that it is done. The agent sends `status="completed"`. The reply: "Done for Tue 2 March. Next: Tue 9 March, 19:00."
 3. "Next week they come on Wednesday." The agent sends `window_end: 2027-03-10` with `occurrence: 2027-03-09`.
 4. After that one, the next is Tuesday 16 March. The rule counts from `occurrence`, not from the moved day.
+
+In step 3 the item still stands on 2 March if nobody closed it. Then the move is kept as `occurrence_changes: {"2027-03-09": "2027-03-10"}`. A cancelled lesson reads `{"2027-03-16": "cancelled"}`.
 
 ## Decisions
 
@@ -30,9 +32,9 @@ An example. Today is Tuesday 2 March, and "Bins out" repeats every Tuesday at 19
    The skill teaches `completed` with `lifecycle: archived` for a thing that is done. On a repeating item this closes the occurrence, and the reply says that the item was not archived.
 
 3. **Only the clear close is accepted.** The agent copies `occurrence` from the row, so a right name proves nothing. A close passes when all of these hold:
-   - it means the latest occurrence whose day has come, and names it when earlier ones are open;
+   - it means the latest open occurrence whose day has come, and names it when earlier ones are open;
    - its hour has passed, or no earlier one is open;
-   - no other occurrence was closed on the same day, nor in the last 12 hours while this one's hour is ahead or it has none.
+   - `last_close` is not of the same day, nor of the last 12 hours while this one's hour is ahead or it has none.
 
    | What happened | Refused, because |
    |---|---|
@@ -43,17 +45,17 @@ An example. Today is Tuesday 2 March, and "Bins out" repeats every Tuesday at 19
 
    The refusal opens with the last close, its time and its status, and lists the open occurrences. If the person does mean another one, the agent sends `confirm_occurrence` with that day in `changes`. No row ever holds this name, so it cannot be copied. That costs one more call, also when an item without an hour is marked late at night and again the next morning.
 
-   Closing an occurrence that has come passes over the older open ones. They are recorded as unmarked, never as missed, and the reply names them. Closing a later one, such as next week's cancelled lesson, passes over nothing: it is kept in `occurrence_changes`, and today's stays open.
+   Closing an occurrence that has come passes over the older open ones. They are recorded as unmarked, never as missed, and the reply names them. Closing a later one, such as next week's cancelled lesson, passes over nothing: it is kept in `occurrence_changes`, and today's stays open with its deferral and results. If the lesson is on after all, an open status with its `occurrence` opens it again, and the item's own status stays.
 
-4. **An item due today is listed as due today.** The agenda places a repeating item on the latest occurrence whose day has come, and else on the open one. `open_since` names an older open one. So a daily item that nobody closed since Monday is one row in `today`, and a weekly one is `overdue` until its next day. Agenda and close read days in the same zone, the person's, so a row in `today` can be closed.
+4. **An item due today is listed as due today.** The agenda places a repeating item on the latest open occurrence whose day has come, and else on the open one. `open_since` names an older open one. So a daily item that nobody closed since Monday is one row in `today`, and a weekly one is `overdue` until its next day. Agenda and close read days in the same zone, the person's, so a row in `today` can be closed.
 
    That day changes without a write. The date index is derived, so the first agenda read of a new day moves the entries of the repeating items before it answers, and `store_meta` holds the day for which that was done. Every save places its entry by that stored day, not by the clock, so the audit of a save finds the same entry. The read engine hands a read back to Python when the index is for another day. If the index cannot be moved, the reply names those plans as not checked.
 
-   Recall marks the two dated items nearest to today to be raised, and one that it draws. A repeating item takes no nearest mark, because two daily habits would hide a voucher that ends tomorrow. It can still be the drawn one. The cost: recall alone may not bring up the yearly insurance on its day. It is in the count and in `due="today"`, which is what a reminding agent reads.
+   Recall marks the two dated items nearest to today to be raised, and one that it draws. A repeating item takes no nearest mark, because two daily habits would hide a voucher that ends tomorrow. It can still be the drawn one. It stays in the count and in `due="today"`, which is what a reminding agent reads.
 
 5. **A move says what it moves.** A new day or time comes with `occurrence` (that one alone) or with `repeat` (from now on). With neither, it is refused and both calls are named.
-   - *This one alone.* Any open occurrence can move, also next week's before this week's is closed. It stays between its neighbours. Older open ones stay open, and the row shows the moved day in `next` until it comes.
-   - *From now on.* "From now on at eight" is the same `repeat` with a new `due_time`. Without a day the series stays where it is, and its open occurrences get the new hour. With a day it starts there, and the reply names each open occurrence that this leaves behind.
+   - *This one alone.* Any open occurrence can move, also next week's before this week's is closed. It stays between the days of its neighbours, both as the rule gives them and as moved. Older open ones stay open, and the row shows the moved day in `next` until it comes.
+   - *From now on.* "From now on at eight" is the same `repeat` with a new `due_time`. Without a day the series stays where it is, and its open occurrences get the new hour. The rule is then checked against `occurrence`, so a moved day is no obstacle. With a day it starts there, and the reply names each open occurrence that this leaves behind.
    - *In an edited page.* A page does not show which unchanged values were meant, so there a new day or time is refused unless the rule changes too. An agent makes that call.
 
 6. **The item's own history is the log.** Each write already keeps the version before it, with its time and reason, and `plan_memory(action="history")` reads them in pages. `last_close` makes each close readable there. A list on the item would grow without limit, and a finished copy per occurrence would fill the plan.
@@ -83,5 +85,6 @@ YAML reads an unquoted `due_time: 19:00` in a hand-edited page as a number. That
 
 ## What the owner may want otherwise
 
+- Yearly and monthly repeats take no nearest mark either, so recall alone may stay silent about them. A later step could let rare repeats take one.
 - A habit keeps the zone it was made in. After a move from Berlin to New York, 09:00 rings at 03:00 until the zone is changed.
 - Closing today's occurrence takes an older open one off the agenda. That suits pills. For rent, the agent has to close the older month first, and only `open_since` and the reply tell it so.

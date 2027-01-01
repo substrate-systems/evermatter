@@ -25,6 +25,6 @@ An item without these fields is stored, read, dated and closed as it is today.
 - The help texts and the planning reference of the skill.
 - `python-dateutil` becomes a direct dependency. Today it is installed only through other packages.
 - No store schema change and no rewrite of stored items. A plan gains the fields with the first write that needs them.
-- The agenda part builds on the changes `let-agents-read-whats-due`, which must land first, and `warn-before-things-end`, which made recall's marks.
+- The agenda part builds on the changes `let-agents-read-whats-due`, which must land first, and `warn-before-things-end`, which made recall's marks. The requirement on the two nearest marks belongs to that change. Whichever of the two changes is archived second joins the rule for repeating items into it.
 
 To undo it, install the earlier release. Each item then holds the day of its oldest open occurrence, and a closing status closes the whole item, because that release does not know the repeat. Its agenda keeps listing a repeating item on the day where the newer release last placed it, until the item is saved again.

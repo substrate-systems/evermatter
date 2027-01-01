@@ -16,7 +16,7 @@ The agenda and the census SHALL place a plan item with `due_time` by the instant
 - **THEN** it is in part `overdue`, not in `ended_open`
 
 ### Requirement: A repeating item due today is listed as due today
-Recall, `query_plan_items(due=...)` and `read_agenda` SHALL each place a repeating item once, on the latest occurrence whose day has come, and else on the open one. The agenda's order of parts SHALL hold for it, so an item that waits for somebody is in `today` on its day too.
+Recall, `query_plan_items(due=...)` and `read_agenda` SHALL each place a repeating item once, on the latest open occurrence whose day has come, and else on the one that it stands on. The agenda's order of parts SHALL hold for it, so an item that waits for somebody is in `today` on its day too.
 
 #### Scenario: Nobody closed it since Monday
 - **WHEN** a daily item due at 09:00 is open since Monday and the agenda is read on Thursday
@@ -25,6 +25,10 @@ Recall, `query_plan_items(due=...)` and `read_agenda` SHALL each place a repeati
 #### Scenario: Between two weeks
 - **WHEN** a weekly item due on Tuesday was not closed and the agenda is read on Thursday
 - **THEN** it has one row in part `overdue`, due on that Tuesday
+
+#### Scenario: Today's was cancelled last week
+- **WHEN** the lesson of today was cancelled ahead and the one of last week is still open
+- **THEN** the item is in part `overdue`, due last week, `next` is next week's, and a close of last week's dates the item to next week
 
 ### Requirement: A repeating item takes no nearest mark
 Recall marks the two dated plan items nearest to today with `raise`, and one that it draws from the others. A repeating item SHALL take no nearest mark, and MAY be the drawn one. Its part, its row and the counts SHALL stay as they are for any other item.
@@ -38,7 +42,7 @@ Recall marks the two dated plan items nearest to today with `raise`, and one tha
 - **THEN** recall marks at most one of them, and counts all that are due today
 
 ### Requirement: A repeating row holds what its next write needs
-The row of a repeating item in `query_plan_items(due=...)` and `read_agenda` SHALL hold `repeat`, the `occurrence` that it stands on, `open_since` when an earlier one is open, and `next`, the occurrence after it with its day and time, or null. Recall's row SHALL say that the item repeats.
+The row of a repeating item in `query_plan_items(due=...)` and `read_agenda` SHALL hold `repeat`, the `occurrence` that it stands on, `open_since` when an earlier one is open, and `next`, the next open occurrence after it with its day and time, or null. Recall's row SHALL say that the item repeats.
 
 #### Scenario: The agent reads, closes and reads again
 - **WHEN** an agent reads a row whose occurrence has come, closes it with values from that row alone, and reads again
