@@ -19,6 +19,7 @@ _CANNOT = f"{_WHO} Then do not look for a sender. {_REFUSED}"
 _AS_TEXT = {"source": "`content` of save_source, with a title",
             "evidence": "`text` of save_evidence, with the file name in `name`"}
 _PAGE_CALL = "upload_files with lane `evidence`, `scope` and `category`"
+_ELSEWHERE = "The person can add it where their Evermatter has a sign-in."
 _ON_THE_PAGE = "They open it on the device that holds the file and pick the file there."
 #: The names that a reader of a reply asks `read_instructions` about, in the spelling that `asks_about_sending` compares.
 _TOPICS = ("upload-block", "send-a-file")
@@ -32,11 +33,13 @@ def home_url() -> str:
     return f"{origin}/home" if origin is not None else cloud_address.HOME_URL
 
 
-def no_send_step(lane: str, *, home: str | None, page_call: bool = True, picture: bool = False) -> dict:
+def no_send_step(lane: str, *, home: str | None, page_call: bool = True, picture: bool = False,
+                 local: bool = False) -> dict:
     """The step after the send step, for an app with no shell or no skill: what to say, and what keeps the file.
 
     `home` is the person's Home page, or None on a server that has none. `page_call` is false for a file that is too
-    large for the page of a personal server.
+    large for the page of a personal server. `local` marks a local install, which serves no page and refuses the call
+    that returns one.
     """
     meaning = " Save what the picture means now, as capture allows." if picture else ""
     if lane not in _AS_TEXT:
@@ -51,6 +54,10 @@ def no_send_step(lane: str, *, home: str | None, page_call: bool = True, picture
             f"{_CANNOT} A file that this app holds: pass it in `files`. A text file you have read: pass {as_text}. "
             f"Any other file: say it is not kept yet and give the person `home_url`, their {ON_HOME} the file.{proof} "
             f"Follow observe_transfer: it is {WHEN_FILED}.{meaning}")}
+    if local:
+        return {"step": "no_send", "text": (
+            f"{_CANNOT} A file handle that this app holds: pass it in `files`. A text file that you have read: pass "
+            f"{as_text}. Any other file: say that it is not kept. {_ELSEWHERE}{meaning}")}
     # That page files Evidence only, so an app that asked for a Source must tell the person what the file becomes.
     as_proof = ", kept as proof, not as a Source" if lane == "source" else ""
     from_a_device = f"; or {_PAGE_CALL}, whose `page` link lets the person send the file{as_proof}" if page_call else ""
@@ -82,9 +89,11 @@ def asks_about_sending(topic: str) -> bool:
     return name in _TOPICS  # nosemgrep: ep-lexical-intent -- two topic names of this server, not a person's words.
 
 
-def guide(*, home: str | None) -> dict:
+def guide(*, home: str | None, local: bool = False) -> dict:
     """What `read_instructions` answers for the upload block: where it is, and each way to keep a file without it."""
-    if home is not None:
+    if local:
+        other = f"say that it is not kept. {_ELSEWHERE}"
+    elif home is not None:
         other = (f"say that it is not kept yet and give the person `home_url`, their {ON_HOME} the file. Then follow "
                  f"observe_transfer: the file is {WHEN_FILED}.")
     else:

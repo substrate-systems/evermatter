@@ -1016,9 +1016,11 @@ def help_for(topic: str | None, commands: Sequence[Any], *, vault_root: Path | N
         return {"operation": topic, "note": surface.without_a_tool(topic)}
     if file_routes.asks_about_sending(topic):
         # An upload reply names the block, so an app without the skill asks here for it.
-        from . import cloud_cell
+        from . import cloud_cell, local_uploads
+        from .governance.principal import effective_principal
 
-        return file_routes.guide(home=file_routes.home_url() if cloud_cell.cloud_mode_enabled() else None)
+        return file_routes.guide(home=file_routes.home_url() if cloud_cell.cloud_mode_enabled() else None,
+                                 local=local_uploads.kind(effective_principal()) is not None)
     names = sorted({*listed, *(op.name for door in DOORS.values()
                                for op in surface.door_operations(door, commands, listed=True))})
     raise OpError("INVALID_OPERATION", f"{topic!r} is not a tool or an operation of this server.",

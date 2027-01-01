@@ -43,6 +43,7 @@ from . import (
     context_refs,
     edit_operations,
     guards,
+    local_uploads,
     multi_edit,
     record_page,
     runtime_heap,
@@ -2146,6 +2147,8 @@ def run(
                 # FastMCP's own check, ahead of every route: a loopback Host, and a loopback Origin when there is one.
                 # The empty lists keep FastMCP's own settings from adding another host or origin.
                 worker_options |= {"host_origin_protection": True, "allowed_hosts": [], "allowed_origins": []}
+                # An upload of this server names the address that it listens on, which no setting holds.
+                local_uploads.serve_http(host, port)
             if read_door.in_door():
                 worker_options["show_banner"] = False  # Its version check is one request to the package index per start.
             else:
@@ -2168,6 +2171,7 @@ def run(
                 **worker_options,
             )
     finally:
+        local_uploads.stop_http()
         stop_tending()
         stop_watching()
         if log_handler is not None:

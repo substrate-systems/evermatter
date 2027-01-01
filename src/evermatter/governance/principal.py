@@ -77,6 +77,13 @@ _LOCAL_OWNER_ISSUER_FAMILIES = {
     "transfer": "transfer-local-owner",
 }
 
+#: The issuer family of the caller whose client started this process and holds its pipe.
+STDIO_ISSUER_FAMILY = _LOCAL_OWNER_ISSUER_FAMILIES["mcp"]
+#: The issuer of a caller that presents this service's own key over MCP, and its family. The family is the same for
+#: every key, so only the audience tells two keys apart (`service_key_audience`).
+_SERVICE_KEY_ISSUER = "bearer"
+SERVICE_KEY_ISSUER_FAMILY = f"mcp-oauth:{hashlib.sha256(_SERVICE_KEY_ISSUER.encode()).hexdigest()}"
+
 _REQUEST_PRINCIPAL: ContextVar[RequestPrincipal | None] = ContextVar(
     "exomem_request_principal", default=None
 )
@@ -308,6 +315,12 @@ def most_restrictive_principal(*, surface: str) -> RequestPrincipal:
     )
 
 
+def service_key_audience() -> str | None:
+    """The audience of a caller that presents the key which this service accepts now, or None without a key."""
+    key = os.environ.get("EVERMATTER_REST_API_KEY", "").strip()
+    return normalize_audience(subject=key, issuer=_SERVICE_KEY_ISSUER) if key else None
+
+
 def _is_service_key(credential: str) -> bool:
     """Whether a bearer is the key that this service itself was given.
 
@@ -363,7 +376,7 @@ def _mcp_identity_claims() -> tuple[dict[str, Any] | None, str | None]:
     authorization = str(headers.get("authorization", "")).strip()
     scheme, separator, credential = authorization.partition(" ")
     if separator and scheme.lower() == "bearer" and _is_service_key(credential.strip()):
-        return {"sub": credential.strip(), "iss": "bearer"}, None
+        return {"sub": credential.strip(), "iss": _SERVICE_KEY_ISSUER}, None
     return None, "authenticated"
 
 

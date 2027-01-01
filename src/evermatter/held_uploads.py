@@ -48,7 +48,7 @@ from typing import BinaryIO
 from filelock import FileLock
 from filelock import Timeout as FileLockTimeout
 
-from . import media_capacity, private_state
+from . import local_uploads, media_capacity, private_state
 from .governance import principal
 
 #: The `download_url` scheme of a held handle. Never fetched.
@@ -121,10 +121,14 @@ def _reference_secret(reference: str) -> str:
 
 
 def principal_binding(who: principal.RequestPrincipal) -> str | None:
-    """Bind an upload to a client, login generation and verified authorization context."""
-    if (not who.resolved or not who.issuer_family
-            or who.client_binding is None or who.origin_session is None):
+    """Bind an upload to a client, login generation and verified authorization context.
+
+    A caller of a local install has no login. `local_uploads.binding` binds the two such callers that may upload.
+    """
+    if not who.resolved or not who.issuer_family:
         return None
+    if who.client_binding is None or who.origin_session is None:
+        return local_uploads.binding(who)
     values = asdict(who)
     # These fields define authority across MCP and its delegated byte transport.
     fields = ("audience_id", "issuer_family", "client_binding", "origin_session",

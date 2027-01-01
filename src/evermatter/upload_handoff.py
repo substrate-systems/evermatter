@@ -30,6 +30,7 @@ from . import (
     cloud_origin,
     file_routes,
     held_uploads,
+    local_uploads,
     media_types,
     private_state,
     upload_sessions,
@@ -82,6 +83,17 @@ class SourceTicketSpent(ValueError):
 
 def _unavailable() -> ValueError:
     return ValueError("UPLOAD_HANDOFF_UNAVAILABLE: " + UNAVAILABLE_REASON)
+
+
+def _only_with_a_save(lane: str) -> ValueError:
+    """The refusal for a caller of a local install that asks for an upload no save call carries."""
+    if lane == held_uploads.IMPORT_LANE:
+        return ValueError(
+            "UPLOAD_HANDOFF_UNAVAILABLE: a local install takes no archive to import over this connection. Say that "
+            "nothing is imported yet. The person imports the folder with Evermatter's own import on this computer")
+    return ValueError(
+        "UPLOAD_HANDOFF_UNAVAILABLE: a local install takes a file only as part of its save. Call save_source, or "
+        "save_evidence for proof, with `upload` set to the file's absolute `path`")
 
 
 def _no_web_session(save_command: str | None) -> ValueError:
@@ -1064,27 +1076,48 @@ def render_sender(*, cloud: bool = False) -> str:
 
 def _bound_reply(
     lane: str, endpoint: str, filename: str, status: str, cap: int, ttl: int, *, credential: str, home: str | None,
+    local: bool,
 ) -> dict:
     """A bound upload's reply: the plain outcome first, the upload values in `send`, the rest in diagnostics.
 
     `send` holds the two values the packaged upload block needs and no command: the skill's own text writes the
     command, and a server text never does. A personal server and a Cloud cell that serves sessions take a file
-    above one request's cap in parts, up to a session's cap; any other Cloud cell takes one request.
+    above one request's cap in parts, up to a session's cap; any other Cloud cell takes one request, and so does a
+    `local` install.
     """
-    if home is None or cloud_origin.upload_sessions_enabled():
+    if not local and (home is None or cloud_origin.upload_sessions_enabled()):
         cap = max(cap, upload_sessions.max_bytes_from_env())
     # The picture's meaning is lost with the picture in a client that can only look at it.
     picture = media_types.media_type_for(filename) == "image"
     return {
         "outcome": outcome_sentence("The file is not kept yet."),
         "send": _send(endpoint, credential),
-        "next": [_send_step("the file", lane=False), file_routes.no_send_step(lane, home=home, picture=picture)],
+        "next": [_send_step("the file", lane=False),
+                 file_routes.no_send_step(lane, home=home, picture=picture, local=local)],
         "diagnostics": {
             "status": status, "lane": lane, "upload_url": endpoint, "ttl_seconds": ttl, "max_bytes": cap,
             "filename": filename, "hold": True, "committed": False,
-            "handoff_status": "handoff_prepared", "if_transfer_fails": TRANSFER_FAILURE,
+            "handoff_status": "handoff_prepared",
+            "if_transfer_fails": _local_transfer_failure() if local else TRANSFER_FAILURE,
         },
     }
+
+
+def _local_transfer_failure() -> str:
+    """How an agent reads a send to this computer's own address that could not connect.
+
+    A sandbox that refuses the address, an upload that has ended and an answer that was lost look the same to the
+    sender, so the status decides.
+    """
+    from . import capabilities
+
+    read = ("inspect_memory operation `uploads.status`" if capabilities.has_doors() else "check_progress of `upload`")
+    return (
+        f"When the send could not connect, first read this upload's `status` with {read} and go by its state: a file "
+        "that arrived is told by it, and an upload that has ended needs the save called again. Only when no file has "
+        "arrived does this app's sandbox block this computer's own address. Then run the same command once outside "
+        "the sandbox, where this app lets the person allow that. Else say that the file is not kept, and do not say "
+        "to try again later.")
 
 
 def _send(endpoint: str, ticket: str) -> dict:
@@ -1208,8 +1241,11 @@ def _ended_test(read: str, status: str) -> str:
 def over_ticket(maximum: int, who: principal.RequestPrincipal, *, bound: bool = False) -> str:
     """Why a send was larger than its ticket, and how to send that file instead.
 
-    `bound` marks a save-bound ticket, whose upload block sends a larger file in parts on a personal server.
+    `bound` marks a save-bound ticket, whose upload block sends a larger file in parts on a personal server. A local
+    install takes no file in parts.
     """
+    if local_uploads.kind(who) is not None:
+        return f"one request takes a file of at most {maximum:,} bytes, and this server takes no larger file"
     if cloud_cell.is_cloud_issuer_family(who.issuer_family):
         if bound:
             return (f"this file cannot be kept on Evermatter Cloud yet, which keeps files of at most "
@@ -1223,6 +1259,9 @@ def over_ticket(maximum: int, who: principal.RequestPrincipal, *, bound: bool = 
 
 
 async def _active(root: Path, who: principal.RequestPrincipal) -> bool:
+    if local_uploads.kind(who) is not None:
+        # No login stands behind a local upload: its own rule replaces the login's.
+        return local_uploads.stands(who) and raw_protection._authority(root, who)[0]
     # Audience alone identifies the owner across clients; it cannot identify a session.
     if (not who.resolved or who.surface != "mcp" or not who.issuer_family
             or who.client_binding is None or who.origin_session is None):
@@ -1314,7 +1353,10 @@ def prepare_upload(
                 "UPLOAD_LANE_UNAVAILABLE: lane import is for a personal server. "
                 "On a computer, the person brings a folder to Evermatter Cloud through the skill's import steps, or "
                 f"through their {file_routes.ON_HOME} the folder: {file_routes.home_url()}")
-        if who.client_binding is None or who.origin_session is None:
+        local = local_uploads.caller(who)
+        if local is not None and bound_save is None:
+            raise _only_with_a_save(lane)
+        if local is None and (who.client_binding is None or who.origin_session is None):
             if cloud:
                 raise ValueError("UPLOAD_HANDOFF_UNAVAILABLE: this Evermatter Cloud request has no verified gateway origin")
             raise _no_web_session(bound_save["command"] if bound_save else None)
@@ -1388,7 +1430,8 @@ def prepare_upload(
                 raise _unavailable()
             endpoint = upload_endpoint(route.upload_url)
         else:
-            base = personal_base(base_url)
+            # A loopback server without a sign-in has no base URL by definition, so it names its own address.
+            base = personal_base(base_url) or local_uploads.http_address()
             if not base:
                 raise _no_web_session(bound_save["command"] if bound_save else None)
             endpoint = upload_endpoint(base + "/upload")
@@ -1520,7 +1563,8 @@ def prepare_upload(
                 "ticket_expires": expires, "state": "not_received", "save_bound": bound_save is not None,
             })
         if bound_save is not None:
-            reply = _bound_reply(lane, endpoint, filename, name, limit, ttl, credential=token, home=home)
+            reply = _bound_reply(lane, endpoint, filename, name, limit, ttl, credential=token, home=home,
+                                 local=local is not None)
             if destination_warnings:
                 reply["warnings"] = destination_warnings
             return reply
@@ -1825,6 +1869,13 @@ async def claim_upload(
                 raise _unavailable()
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             raise _unavailable() from None
+    if session and local_uploads.kind(who) is not None:
+        # An upload in parts outlives its ticket and is resumed later, which needs a login. The sender then tries
+        # one request, whose own limit decides.
+        raise upload_sessions.SessionError(
+            "UPLOAD_ONE_REQUEST_ONLY",
+            f"{over_ticket(record['max_bytes'], who, bound=True)}. Nothing was kept, and this upload still works for a "
+            "smaller file", 403)
     if resumable or session:
         try:
             await _check_source_authority(vault_root, who)
@@ -1932,6 +1983,9 @@ def source_principal(vault_root: Path, record: dict) -> principal.RequestPrincip
             raise _unavailable()
     except (KeyError, TypeError, ValueError, AttributeError):
         raise _unavailable() from None
+    if local_uploads.kind(who) is not None:
+        # Nobody could vouch for a local caller after its send, so no session may wait or retry in its name.
+        raise _unavailable()
     _require_source_governance(vault_root, who)
     if cloud_cell.is_cloud_issuer_family(who.issuer_family):
         # `origin_revalidates_in_background` reports a Cloud principal has nothing to recheck: a

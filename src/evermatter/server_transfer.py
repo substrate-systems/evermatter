@@ -45,6 +45,7 @@ from . import (
     disk_report,
     download_links,
     local_ingress,
+    local_uploads,
     media_capacity,
     media_store,
     media_types,
@@ -2375,6 +2376,9 @@ def _save_bound_on_arrival(vault_root: Path, held: dict, save: dict, name: str, 
             extra["next"] = "the call in `save.redeem` saves the kept file"
         elif refusal.get("state") == "unknown":
             outcome = upload_handoff.SENT_UNKNOWN
+        elif local_uploads.kind(principal_module.effective_principal()) is not None:
+            # This server does not save it later by itself, so the sentence says how long the file can wait.
+            outcome = f"Not saved yet: {reason}. The file is held for one hour, so it can still be saved."
         else:
             outcome = f"Not saved: {reason}. The file is held for now, so it can still be saved."
         # The status record keeps the held file so its read can settle the hold. Only a refused save names the
