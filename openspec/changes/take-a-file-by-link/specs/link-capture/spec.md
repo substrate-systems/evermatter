@@ -17,13 +17,18 @@ When the resolver reports the publisher's caption track (`subtitles`), the comma
 - **THEN** the command supplies no transcript, the Source stays `pending`, and the media worker transcribes it
 - **AND** the command's diagnostics name the limit and say that the service transcribes the recording
 
+#### Scenario: The service does not take the captions
+- **WHEN** the service refuses the text of the captions, as an earlier release does above 100,000 characters, or the text is larger than one request may be
+- **THEN** the command saves the file without the captions, and the Source stays `pending`
+- **AND** the command says in one sentence that the service did not take the captions and transcribes the recording itself
+
 #### Scenario: Only automatic captions exist
 - **WHEN** the resolver reports only automatic captions
 - **THEN** the command supplies no transcript and the outcome says that transcription is still running
 
 ### Requirement: A file Source takes a supplied transcript
 
-`save_source` SHALL accept supplied transcriptions for file Sources and validate them as Evidence does. It SHALL store an accepted transcription with `extracted_by: client-transcription`. Each save SHALL keep a transcription whole: text that is longer than one page SHALL continue on part pages. A transcription above 2,000,000 characters SHALL be refused before anything is stored, and the refusal SHALL name the limit and how to keep the text.
+`save_source` SHALL accept supplied transcriptions for file Sources and validate them as Evidence does. It SHALL store an accepted transcription with `extracted_by: client-transcription`. Each save SHALL keep a transcription whole: text that is longer than one page SHALL continue on part pages. A transcription above 2,000,000 characters SHALL be refused before anything is stored, and the refusal SHALL name the limit and how to keep the text. The tool surface SHALL state no other limit for the text. A call that is larger than one request may be SHALL get an answer that says that nothing was saved, names the size, and says how to send the text.
 
 #### Scenario: A supplied transcript is stored
 - **WHEN** `save_source` receives a file and a valid transcription for it
@@ -37,3 +42,7 @@ When the resolver reports the publisher's caption track (`subtitles`), the comma
 #### Scenario: A transcription is above the limit
 - **WHEN** a save receives a transcription above 2,000,000 characters
 - **THEN** it stores nothing, names the limit, and says to save the file without it and the text as a file of its own
+
+#### Scenario: A call is larger than one request may be
+- **WHEN** an app sends a transcription within the limit in characters whose call is larger than one request
+- **THEN** the answer says that nothing ran and nothing was saved, names the size of one request, and says to send the text as a file

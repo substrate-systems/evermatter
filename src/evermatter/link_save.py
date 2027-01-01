@@ -51,6 +51,7 @@ from . import (
     preserve,
     private_json,
     query_data,
+    request_size,
     serving_vault,
     upload_sessions,
 )
@@ -73,6 +74,11 @@ SIZE_MARGIN = 1.2
 _TICKET_MAX_AGE_SECONDS = upload_sessions.TTL_SECONDS
 #: A saved handle is reused only with this much of its hold left, so the save has time to redeem it.
 _HOLD_MARGIN_SECONDS = 120
+#: The largest arguments that go with a call; the rest of one request is for what the client writes around them.
+_MAX_ARGUMENT_BYTES = request_size.MAX_REQUEST_BYTES - 64 * 1024
+#: How a service refuses a text that it does not take: an earlier release by its type check, any release by its own limit.
+#: Both come before anything is stored.
+_TEXT_REFUSED = ("INVALID_ARGUMENT", "INVALID_PRESERVE")
 #: The file in a link's cache folder that says a browser login fetched its bytes.
 _LOGIN_MARKER = "fetched-with-login"
 
@@ -618,6 +624,11 @@ def _still_held(handle: dict[str, Any]) -> bool:
     return time.time() < expires - _HOLD_MARGIN_SECONDS
 
 
+def _argument_bytes(arguments: dict[str, Any]) -> int:
+    """The size of a call's arguments as the client writes them into its request."""
+    return len(json.dumps(arguments, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "replace"))
+
+
 async def _save_confirmed(
     client, directory: Path, arguments: dict[str, Any], sha256: str
 ) -> dict[str, Any]:
@@ -650,8 +661,6 @@ async def _save_held(
     # A login used by this run or by the run that downloaded the file protects the Source and its original.
     protect = login or bool(meta.get("used_login")) or (directory / _LOGIN_MARKER).exists()
     options: dict[str, Any] = {"link": record}
-    if meta.get("transcript"):
-        options["transcriptions"] = [{"file_id": file["file_id"], "text": meta["transcript"]}]
     if protect:
         options["raw_protection"] = True
     arguments: dict[str, Any] = {
@@ -666,7 +675,27 @@ async def _save_held(
     if note.strip():
         # The person's own words get their own section, apart from the post's description.
         arguments["why"] = note.strip()
-    stored = await _save_confirmed(client, directory, arguments, meta["sha256"])
+    captions, left_out, stored = meta.get("transcript"), meta.get("transcript_note"), None
+    if captions:
+        with_captions = {
+            **arguments,
+            "options": {**options, "transcriptions": [{"file_id": file["file_id"], "text": captions}]},
+        }
+        if _argument_bytes(with_captions) <= _MAX_ARGUMENT_BYTES:
+            try:
+                stored = await _save_confirmed(client, directory, with_captions, meta["sha256"])
+            except _Refused as refusal:
+                # The save below repeats a refusal that is about something else, and the person then reads that one.
+                if refusal.service_code not in _TEXT_REFUSED:
+                    raise
+        if stored is None:
+            left_out = (
+                f"the service does not take {len(captions):,} characters of captions with a file, so the recording was "
+                "saved without them, and the service transcribes it"
+            )
+            captions = None
+    if stored is None:
+        stored = await _save_confirmed(client, directory, arguments, meta["sha256"])
     _discard_cache(canonical)
     if stored.get("state") == "already_stored":
         # The service kept the earlier copy and wrote nothing new: this address, note and record went nowhere.
@@ -677,7 +706,7 @@ async def _save_held(
         )
     transcript = (
         "its transcript"
-        if meta.get("transcript")
+        if captions
         else "a transcript that follows when transcription finishes"
     )
     diagnostics = [
@@ -685,8 +714,8 @@ async def _save_held(
         f"size: {meta['size']:,} bytes",
         f"raw protected: {'yes' if protect else 'no'}",
     ]
-    if meta.get("transcript_note"):
-        diagnostics.append(f"captions: {meta['transcript_note']}")
+    if left_out:
+        diagnostics.append(f"captions: {left_out}")
     return Outcome(
         f"Saved: {record.get('title') or record['provider_id']} is kept with its original, its link and {transcript}.",
         [*diagnostics, *notes],

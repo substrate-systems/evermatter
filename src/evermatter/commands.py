@@ -746,7 +746,8 @@ _OptionalClientArtifactFiles = Annotated[
 
 class ClientTranscription(TypedDict):
     file_id: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)]
-    text: Annotated[str, StringConstraints(min_length=1, max_length=100_000)]
+    # Its limit is `client_artifacts.MAX_TRANSCRIPTION_CHARS`. The save refuses a longer text itself, with the way on.
+    text: Annotated[str, StringConstraints(min_length=1)]
 
 
 #: Optional like `_OptionalClientArtifactFiles`, and for the same reason not

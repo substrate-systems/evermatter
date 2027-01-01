@@ -308,6 +308,73 @@ def test_the_captions_of_a_long_video_are_saved_whole_and_a_search_finds_their_l
     assert hit.path == page.relative_to(vault).as_posix()
 
 
+def _assert_saved_without_captions(vault, out, over):
+    """The video is kept, the first line promises no transcript, and one sentence says what became of the captions."""
+    assert out.startswith("Saved:") and "a transcript that follows" in out.splitlines()[0]
+    [said] = [line for line in out.splitlines() if "captions:" in line]
+    length = int(said.split("does not take ")[1].split(" characters of captions")[0].replace(",", ""))
+    assert length > over and "the service transcribes it" in said, said
+    page = vault / _source_path(out)
+    assert parse_frontmatter(page.read_text(encoding="utf-8"))[0]["extracted_by"] == "pending"
+    assert [p for p in page.parent.iterdir() if p.suffix == ".mp4"]
+
+
+def _captions(characters_per_line, lines, letter):
+    return "WEBVTT\n\n" + "\n".join(
+        f"{n // 60:02d}:{n % 60:02d}.000 --> {n // 60:02d}:{n % 60:02d}.900\n{letter * characters_per_line}\n"
+        for n in range(lines)
+    )
+
+
+def test_a_service_of_an_earlier_release_gets_the_video_without_its_long_captions(
+    site, service, capsys, monkeypatch
+):
+    """That service refuses the whole save for a text over its limit, so the video would be lost for its captions."""
+    from evermatter import command_surface
+
+    current, refused = command_surface._type_errors, []
+
+    def earlier(command, values, **how):
+        for item in values.get("transcriptions") or ():
+            if len(item["text"]) > 100_000:
+                refused.append(len(item["text"]))
+                return ["transcriptions.0.text: String should have at most 100000 characters"]
+        return current(command, values, **how)
+
+    monkeypatch.setattr(command_surface, "_type_errors", earlier)
+    monkeypatch.setitem(globals(), "CAPTIONS", _captions(1_000, 110, "a"))
+
+    code, out, err = _save(site, service, capsys)
+
+    assert code == 0 and len(refused) == 1, err
+    _assert_saved_without_captions(service[0], out, 100_000)
+
+
+def test_captions_over_the_size_of_one_request_leave_the_video_to_be_saved_without_them(
+    site, service, capsys, monkeypatch
+):
+    """A script of three bytes a letter meets the limit of one request before the limit in characters."""
+    monkeypatch.setitem(globals(), "CAPTIONS", _captions(1_000, 1_500, "\u6797"))
+
+    code, out, err = _save(site, service, capsys)
+
+    assert code == 0, err
+    _assert_saved_without_captions(service[0], out, 1_500_000)
+
+
+def test_a_refusal_about_something_else_is_still_the_one_the_person_reads(site, service, capsys, monkeypatch):
+    """The save without captions must not hide why the service refused both."""
+    from evermatter import command_surface
+
+    current = command_surface._type_errors
+    monkeypatch.setattr(command_surface, "_type_errors", lambda command, values, **how: (
+        ["title: a synthetic reason"] if command.name == "capture_source" else current(command, values, **how)))
+
+    code, _out, err = _save(site, service, capsys)
+
+    assert code == 1 and "a synthetic reason" in err, err
+
+
 def test_a_failed_download_and_its_retry_never_show_the_signed_address_or_the_login(
     site, service, capsys, caplog
 ):
