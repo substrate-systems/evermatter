@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import gc
+import os
 import tracemalloc
 import zlib
 from types import SimpleNamespace
@@ -409,6 +410,35 @@ def test_seam_timed_video_gets_segment_chunks(vault, monkeypatch) -> None:
     assert len(seg_chunks) == 2
     assert all(c.startswith("Evidence: demo.mp4\n\n") for c in chunks)
     assert "[1:20]" in seg_chunks[1] and "beta" in seg_chunks[1]
+
+
+def test_an_index_run_cuts_a_recording_once_and_then_only_when_its_page_changes(
+    vault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: each run of `evermatter index`, a dry run too, sent every stored recording through the model again."""
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
+    monkeypatch.setattr(embeddings, "embed_texts", lambda texts, is_query=False: _topic_embed(texts))
+    cuts: list[str] = []
+    cut = ss.segment_transcript
+    monkeypatch.setattr(ss, "segment_transcript", lambda text, **rest: cuts.append(text) or cut(text, **rest))
+    page = vault / "Knowledge Base" / "Evidence" / "demo.mp4.md"
+    page.parent.mkdir(parents=True, exist_ok=True)
+    transcript = _timed_block(["alpha"] * 8 + ["beta"] * 8)
+    page.write_text(
+        "---\ntype: evidence\nmedia_type: video\nevidence_file: Evidence/demo.mp4\n---\n\n# Evidence: demo.mp4\n\n"
+        f"## Extracted text\n\n{transcript}\n", encoding="utf-8")
+
+    def run(**options) -> dict:
+        cuts.clear()
+        find_mod.clear_cache()
+        return embeddings.index_incremental(vault, log_fn=lambda _message: None, **options)
+
+    assert run(dry_run=True)["files_to_embed"] >= 1 and cuts == []
+    assert run()["files_to_embed"] >= 1 and len(cuts) == 1
+    assert run()["files_to_embed"] == 0 and cuts == []
+    os.utime(page, (page.stat().st_atime, page.stat().st_mtime + 60))
+    assert run()["files_to_embed"] == 1 and len(cuts) == 1
 
 
 def test_seam_declines_a_timed_video_rather_than_encode_when_asked(vault, monkeypatch) -> None:

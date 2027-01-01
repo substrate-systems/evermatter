@@ -9,11 +9,25 @@ Semantic segments SHALL be on for a personal server unless `EVERMATTER_SEMANTIC_
 - **WHEN** a personal server with no setting processes a newly saved recording with a timed transcript
 - **THEN** a search finds the part that speaks about a topic, with the time at which that part starts
 
-#### Scenario: A recording that was saved earlier
+#### Scenario: A timed recording that was saved earlier
 
-- **WHEN** a server starts with the new default, and a recording was transcribed without times before
-- **THEN** its stored parts stay as they are, also after an edit of its page
-- **AND** `evermatter backfill-media --retime` transcribes it again and cuts it by topic
+- **WHEN** a server starts with the new default, and a recording with a timed transcript was embedded before
+- **THEN** its stored parts stay as they are until its page is embedded again, and it is then cut by topic
+
+#### Scenario: A recording without times
+
+- **WHEN** a recording was transcribed without times
+- **THEN** its stored parts stay as they are, also after an edit of its page, until it is transcribed again
+
+#### Scenario: A pass that embeds nothing
+
+- **WHEN** an index run or a freshness check meets a recording whose stored parts are current
+- **THEN** it runs no model for that recording
+
+#### Scenario: The config file cannot be read
+
+- **WHEN** the setting is not in the environment, and the config file cannot be read
+- **THEN** the setting is off
 
 ## MODIFIED Requirements
 
@@ -46,3 +60,16 @@ off, extraction output SHALL be byte-identical to today for both plain and diari
 
 - **WHEN** extraction runs with `EVERMATTER_SEMANTIC_SEGMENTS` set to `0`
 - **THEN** transcript text and engine strings are exactly today's output
+
+### Requirement: Opt-In Re-Timing Backfill
+
+`backfill-media` SHALL support an explicit opt-in re-ASR pass (`--retime`) that upgrades
+completed flat-text audio/video sidecars to timed transcripts, keyed idempotent on the
+`+timed` engine marker. One re-extraction SHALL serve `--retime` and `--rediarize` together
+when both are requested. The pass SHALL warn and disable itself when semantic segments are off.
+
+#### Scenario: Legacy recording upgraded once
+
+- **WHEN** `backfill-media --retime` runs twice over a video whose engine lacks `+timed`
+- **THEN** the first run re-transcribes and writes timed lines (engine gains `+timed`) and
+  the second run skips it

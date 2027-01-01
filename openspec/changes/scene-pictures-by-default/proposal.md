@@ -4,17 +4,19 @@ A person who saves a video or a recording at home wants to find what was on the 
 
 ## What Changes
 
-- **Scene pictures.** A personal server keeps one picture for each scene of a newly saved video, with the text on it, up to the limit of 40. Above the limit, the weakest changes of scene merge, so a long presentation can lose slides. The open change `keep-every-slide-change` covers that.
+- **Scene pictures.** A personal server keeps one picture for each scene of a newly saved video, with the text on it, up to the limit of 40. Above the limit, the weakest changes of scene merge, so a long presentation can lose slides. The open change `keep-every-slide-change` covers that. Its text still calls scene pictures off by default; on that point, this change replaces it.
 - **Recordings by topic.** A personal server writes the transcript of a new recording with times and cuts it by topic, so that a search leads to the part that speaks about it.
 - **Cloud.** A Cloud cell still needs each setting. Its memory is bounded, and a cell that runs out of memory stops for its owner. Task 2.2 measures both parts in a cell and switches them on if the cell keeps its reserve.
 
 What was saved earlier:
 
-- A video that is in the picture index stays as it is. A video that never got there is read at the next start, as today, and now gets scene pictures. `evermatter backfill-media` gives them to the others.
-- A recovery from Trash does not wait for scene pictures. The recovered video is read again, and can get them then.
-- A recording stays as it is. An edit of its page does not change that, because its transcript has no times. `evermatter backfill-media --retime` transcribes it again and cuts it by topic.
+- **A video in the picture index** stays as it is. A video that never got there is read at the next start, as today, and now gets scene pictures.
+- **A recovery from Trash** does not wait for scene pictures. The recovered video is read again, and can get them then.
+- **A recording whose transcript has times** keeps its stored parts. It is cut by topic when its page is embedded again, for example after an edit.
+- **A recording whose transcript has no times** stays as it is until it is transcribed again.
+- **The commands.** In a vault of files, `evermatter backfill-media` makes the missing scene pictures, and `--retime` adds the times. A vault in the store refuses that command, and has no other way to both yet (task 2.3).
 
-The owner can switch each part off. The keys `video_scene_frames` and `semantic_segments` in the config file hold for the server and for the command line. An environment variable holds only for the process that has it: the command line does not read the service's `.env` file.
+The owner can switch each part off. The keys `video_scene_frames` and `semantic_segments` in the config file hold for the server and for the command line. An environment variable holds only for the process that has it: the command line does not read the service's `.env` file. While the config file cannot be read, both parts are off, because the file may say so.
 
 Speaker turns keep their setting. Their present part needs an account and accepted terms, an install does not prove that it works, and a pass without a graphics card can hold the queue for hours.
 
@@ -28,4 +30,5 @@ Speaker turns keep their setting. Their present part needs an account and accept
 ## Impact
 
 - **Code:** `embeddings.scene_frames_enabled`, `semantic_segments.semantic_segments_enabled`, `mode.flag_setting`, the recovery check in `governance/lifecycle.py` and the documentation.
-- **Work at home:** one video adds at most 40 pictures (`EVERMATTER_MAX_VIDEO_KEYFRAMES`) of at most 1,280 pixels, with one page each. The topic cut embeds about one window for each spoken line, and again when the text of the pictures arrives or the page is edited. Both run in the background, one file at a time.
+- **Work at home.** One video adds at most 40 pictures (`EVERMATTER_MAX_VIDEO_KEYFRAMES`) of at most 1,280 pixels, each with one page and one pass of text recognition. The topic cut embeds about one window for each spoken line, so a two-hour recording means more than a thousand windows. It runs again when the text of the pictures arrives or the page is edited. Both parts run in the background, one file at a time.
+- **Limit.** For a one-hour video on a computer without a graphics card, the two parts may take at most as long as the video itself. Task 2.1 measures that.

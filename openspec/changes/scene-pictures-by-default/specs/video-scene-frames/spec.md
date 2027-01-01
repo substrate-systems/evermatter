@@ -25,6 +25,11 @@ Scene detection and frame persistence SHALL run on a personal server unless `EVE
 - **WHEN** the variable or the config key says `0`, `false`, `no` or `off`
 - **THEN** no scene picture is made
 
+#### Scenario: The config file cannot be read
+
+- **WHEN** the setting is not in the environment, and the config file cannot be read
+- **THEN** no scene picture is made, because the file may say `off`
+
 #### Scenario: A video that was saved earlier
 
 - **WHEN** a server starts with the new default and a saved video is already in the picture index

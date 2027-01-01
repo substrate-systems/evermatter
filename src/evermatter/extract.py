@@ -1381,7 +1381,7 @@ def _transcribe(
                     voice_prints=(prints or {}).get("found"),
                 )
 
-    # Timed rendering (EVERMATTER_SEMANTIC_SEGMENTS, default OFF): one line per ASR
+    # Timed rendering (asked for by the job, or EVERMATTER_SEMANTIC_SEGMENTS): one line per ASR
     # segment with a `[m:ss]` prefix — the substrate for semantic segmentation
     # and `transcript_match_at`. Soft-fail: any renderer error falls back to the
     # flat join below; gate unset is byte-identical to it.

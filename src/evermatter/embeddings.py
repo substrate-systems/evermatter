@@ -3243,7 +3243,8 @@ def index_incremental(
     row_states = index.incremental_file_states()
     unit_parent_states = index.semantic_unit_parent_states()
 
-    pending: list[tuple[str, list[str], float]] = []
+    pending: list[tuple[str, list[str] | None, float]] = []
+    to_cut: dict[str, Any] = {}
     legacy_batch: list[tuple[str, list[str], float]] = []
     transcript_paths: set[str] = set()
     picture_paths: set[str] = set()
@@ -3281,8 +3282,9 @@ def index_incremental(
             # Every parsed parent owes a coverage record, even with no occurrence.
             if unit_parent_states.get(page.rel_path) != expected_parent_state(unit_state):
                 pending_units.append((unit_state, page.mtime))
-        chunks = _chunks_for_page(vault_root, page)
-        if not chunks:
+        # None: a recording that is cut by topic. That runs the model, so only one that is embedded below is cut.
+        chunks = _chunks_for_page(vault_root, page, allow_encode=False)
+        if chunks is not None and not chunks:
             continue
         scanned += 1
         seen_on_disk.add(page.rel_path)
@@ -3297,14 +3299,16 @@ def index_incremental(
             if picture and terms_version != picture_terms.PICTURE_TERMS_VERSION:
                 pending.append(row)
                 continue
-            # Same-mtime Sources can still have legacy paragraph chunks.
-            if timed and not verified_layout:
+            # Same-mtime Sources can still have legacy paragraph chunks. A recording keeps its stored cut until it changes.
+            if timed and not verified_layout and chunks is not None:
                 legacy_batch.append(row)
                 if len(legacy_batch) == 16:
                     queue_legacy_batch()
             continue
         if timed:
             transcript_paths.add(page.rel_path)
+        if chunks is None:
+            to_cut[page.rel_path] = page
         pending.append(row)
 
     queue_legacy_batch()
@@ -3333,6 +3337,10 @@ def index_incremental(
     )
     if dry_run:
         return stats
+    pending = [
+        (rel, _chunks_for_page(vault_root, to_cut.pop(rel)) if rel in to_cut else chunks, mtime)
+        for rel, chunks, mtime in pending
+    ]
 
     for rp in stale:
         index.delete_file(rp)

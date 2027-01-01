@@ -3030,7 +3030,9 @@ def inspect_embedding_freshness(
                 page = find._CACHE.get(path, vault_root)
                 if page is None or not access.is_indexable(vault_root, rel):
                     continue
-                chunked[rel] = bool(embeddings._chunks_for_page(vault_root, page))
+                # None: a recording that is cut by topic. It has chunks, and to know them would run the model.
+                chunks = embeddings._chunks_for_page(vault_root, page, allow_encode=False)
+                chunked[rel] = chunks is None or bool(chunks)
                 if picture_terms.is_picture(page.frontmatter):
                     pictures.add(rel)
                 try:

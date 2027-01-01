@@ -6,7 +6,11 @@
 - [x] 1.4 Add `scripts/measure_video_scene_pictures.py`, which reports time, memory, pictures and bytes for one video.
 - [x] 1.5 Cut recordings by topic at home by default. Test the default and its way back.
 
+- [x] 1.6 Run no model in an index run or a freshness check for a recording whose stored parts are current.
+- [x] 1.7 Switch nothing on by default while the config file cannot be read.
+
 ## 2. Release
 
+- [ ] 2.1 Time the whole background job of a one-hour video on a computer without a graphics card: detection, text recognition, picture vectors, transcript and topic cut. If the two new parts take longer than the video itself, lower the limit of pictures or the number of windows.
 - [ ] 2.2 Measure the memory of the scene pass and of the topic cut in a Cloud cell. Switch them on there if the cell keeps its reserve.
-- [ ] 2.1 Run the script on real videos of different lengths at home, and lower the limit of pictures if one hour of video costs more than the owner agreed to.
+- [ ] 2.3 Give a vault in the store a way to bring both parts to earlier videos and recordings.

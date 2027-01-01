@@ -267,10 +267,13 @@ def int_setting(name: str, default: int) -> int:
 
 
 def flag_setting(name: str, default: bool) -> bool:
-    """An on/off setting: `EVERMATTER_<NAME>`, else this machine's config key, else `default`. An empty variable is not set."""
+    """An on/off setting: `EVERMATTER_<NAME>`, else this machine's config key, else `default`. An empty variable is not set.
+
+    A config file that cannot be read may hold an owner's "off", so nothing is then on by default.
+    """
     raw = os.environ.get(f"EVERMATTER_{name.upper()}", "").strip() or read_config().get(name)
     if raw is None or str(raw).strip() == "":
-        return default
+        return default and read_config_if_valid() is not None
     return str(raw).strip().lower() not in _FLAG_OFF
 
 

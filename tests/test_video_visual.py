@@ -52,6 +52,19 @@ def test_scene_pictures_are_on_at_home_and_need_the_setting_on_cloud(
     assert embeddings.scene_frames_enabled() is expected
 
 
+def test_an_unreadable_config_file_switches_nothing_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Defect: one wrong comma in the file that says "off" turned the part back on."""
+    config = tmp_path / "config.json"
+    monkeypatch.setattr(mode, "config_path", lambda: config)
+    monkeypatch.delenv("EVERMATTER_VIDEO_SCENE_FRAMES", raising=False)
+    assert mode.flag_setting("video_scene_frames", default=True) is True
+
+    config.write_text('{"video_scene_frames": false,}', encoding="utf-8")
+    assert mode.flag_setting("video_scene_frames", default=True) is False
+    monkeypatch.setenv("EVERMATTER_VIDEO_SCENE_FRAMES", "1")
+    assert mode.flag_setting("video_scene_frames", default=True) is True
+
+
 def test_scene_frame_gate_accepts_falsey_values(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("EVERMATTER_VIDEO_SCENE_FRAMES", "0")
     assert embeddings.scene_frames_enabled() is False
