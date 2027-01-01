@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 import time
 import uuid
-from bisect import insort
+from bisect import bisect_right, insort
 from collections import Counter, OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import date
+from functools import lru_cache
 from itertools import islice
 from operator import itemgetter
 from pathlib import Path
@@ -27,6 +29,9 @@ if TYPE_CHECKING:
     from .vault_store.unit_anchors import AnchorLanding
 
 Edge = tuple[str, str]
+
+#: The most stored links that one call returns.
+RELATIONSHIP_PAGE_LIMIT = 50
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,13 +75,21 @@ class RelationshipPage:
     dates: Mapping[str, object] = field(default_factory=dict)
     targets: Mapping[str, _ReadTarget] = field(default_factory=dict)
 
+    #: The words that name the call for the links that a ranked page does not show.
+    rest: str | None = None
+
     def as_dict(self) -> dict:
         if self.total is None:
             return {"status": "unavailable"}
+        # A ranked page has a cursor only where it holds the first links of the store's order: any other would skip some.
+        cursor = {} if self.rest is not None and self.next_after is None else {
+            "next_after": list(self.next_after) if self.next_after is not None else None,
+        }
         return {
             "status": "available",
             "total": self.total,
-            "next_after": list(self.next_after) if self.next_after is not None else None,
+            **cursor,
+            **({"rest": self.rest} if self.rest is not None else {}),
             "items": [
                 {
                     "id": edge.relationship.id,
@@ -89,18 +102,26 @@ class RelationshipPage:
         }
 
 
+def check_relationship_limit(limit: object) -> None:
+    if type(limit) is not int or not 1 <= limit <= RELATIONSHIP_PAGE_LIMIT:
+        raise ValueError(f"relationship page limit must be between 1 and {RELATIONSHIP_PAGE_LIMIT}")
+
+
 def relationship_page(
     root: Path, path: str, anchor: str | None, *,
-    limit: int = 50, after: tuple[str, str] | None = None,
+    limit: int = RELATIONSHIP_PAGE_LIMIT, after: tuple[str, str] | None = None, ranked_for: str | None = None,
 ) -> RelationshipPage:
-    """Read an exact visible page and count in one canonical snapshot."""
+    """Read an exact visible page and count in one canonical snapshot.
+
+    With `ranked_for`, the unit's reference as the caller gave it, the links that matter most come first, and the page
+    names the call for the rest.
+    """
     from . import epistemic_graph, request_budget, source_corrections
     from .cli_ops import OpError
     from .governance import egress
     from .vault_store import derivation, mode, read
 
-    if type(limit) is not int or not 1 <= limit <= 50:
-        raise ValueError("relationship page limit must be between 1 and 50")
+    check_relationship_limit(limit)
     if not mode.store_mode_for_reads(root):
         return RelationshipPage()
     # As in `page_links`: deciding what a restricted caller may see does not count against the limit.
@@ -163,10 +184,12 @@ def relationship_page(
                     dates = date_precision.record(source.structure.units[unit_at], date.today())
 
                 found: list[relationships.BoundRelationship] = []
+                ranks: list[int] = []
                 targets: dict[str, _ReadTarget] = {}
                 endpoints: OrderedDict[str, _RelationshipEndpoint | None] = OrderedDict()
                 total = 0
                 more = False
+                in_store_order = True
                 # Seek the next page first. Count the prefix separately so the visible total
                 # still includes rows before the cursor, even if policy changed since page one.
                 ranges = ((after, None), (None, after)) if after else ((None, None),)
@@ -200,15 +223,31 @@ def relationship_page(
                         ), restricted, endpoints):
                             target, listed = judged[edge.relationship.id]
                             total += 1
-                            if listed:
+                            if ranked_for is not None:
+                                # Every link is ranked. Those of one rank stay in the order in which they come.
+                                rank = stored_link_tier(
+                                    registry, edge.relationship.relation_type, outgoing=True, dates=dates,
+                                )
+                                at = bisect_right(ranks, rank)
+                                if at < limit:
+                                    # One of the first links that stands behind a later one, or out, ends the cursor.
+                                    in_store_order = in_store_order and at == total - 1
+                                    ranks.insert(at, rank)
+                                    found.insert(at, edge)
+                                    targets[edge.relationship.id] = target
+                                    del ranks[limit:], found[limit:]
+                                more = total > limit
+                            elif listed:
                                 if len(found) < limit:
                                     found.append(edge)
                                     targets[edge.relationship.id] = target
                                 else:
                                     more = True
                 check()
-                next_after = _relationship_key(found[-1]) if more else None
-                return RelationshipPage(tuple(found), total, next_after, dates, targets)
+                next_after = _relationship_key(found[-1]) if more and in_store_order else None
+                rest = rest_text("unit", page=path, shown=len(found), total=total, unit=ranked_for) if (
+                    more and ranked_for is not None) else None
+                return RelationshipPage(tuple(found), total, next_after, dates, targets, rest)
             except (TimeoutError, request_budget.ReadBudgetExhausted, _RelationshipReadUnavailable):
                 return RelationshipPage()
             except OpError as error:
@@ -431,6 +470,80 @@ def _released_batch(
     return _admit_corrections(root, batch, replaced, restricted=restricted) if follow_corrections else (batch, {})
 
 
+def stored_link_tier(
+    registry: relation_registry.RelationRegistry, kind: str, *, outgoing: bool, dates: Mapping[str, object],
+) -> int:
+    """How much a stored link says about relying on the page, by the one ranking that recall uses too."""
+    return relation_registry.connection_tier(
+        registry, kind, generic=registry.is_generic(kind), typed=not registry.has(kind, "plain_link"),
+        direction="outbound" if outgoing else "inbound", history=bool(dates.get("history")),
+    )
+
+
+#: The values that a reader writes into the words of `rest_rules`. A name in quotes is written as Python's `repr` of it.
+_REST_VALUES = re.compile(r"(\{shown\}|\{hidden\}|\{total\}|'\{page\}'|'\{unit\}')")
+
+
+def rest_rules() -> dict[str, dict[str, object]]:
+    """The words that name the call for the links that a read does not show, by what it read.
+
+    The read engine writes the same sentence from the same words. The call is spelled for the tools that the caller has.
+    """
+    from . import capabilities
+
+    return _rest_rules(capabilities.current_tool_shape(), capabilities.current_tool_list())
+
+
+@lru_cache(maxsize=8)
+def _rest_rules(shape: str, _tool_list: str) -> dict[str, dict[str, object]]:
+    from . import operation_entries
+    from .relation_vocabulary import RELATION_CANDIDATE_LIMIT_MAX
+
+    def rule(command: str, arguments: dict[str, object], limit: str, most: int, cursor: str) -> dict[str, object]:
+        arguments = {**arguments, limit: most}
+        words = (
+            "These {shown} links matter most. Not shown here: {hidden} of {total}. This call lists all {total} from the first "
+            "on, in the order of relation and id: " + operation_entries.call_text(command, arguments, shape) + "."
+        )
+        try:
+            field = _wire_name(operation_entries.spell_call(command, {**arguments, cursor: "{cursor}"}, shape)[1])
+        except operation_entries.LeftOutOperation:
+            field = None
+        return {
+            "words": [word for word in _REST_VALUES.split(words) if word],
+            "most": most,
+            "further": f" To go on, repeat it with `next_after` of its reply as `{field or cursor}`.",
+        }
+
+    read = {"path": "{page}"}
+    return {
+        "incoming": rule("connect_memory", {"operation": "inbound-links", "path": "{page}"}, "limit",
+                         RELATION_CANDIDATE_LIMIT_MAX, "continuation"),
+        "outgoing": rule("read_memory", read, "relationship_limit", RELATIONSHIP_PAGE_LIMIT, "relationship_after"),
+        "unit": rule("read_memory", {**read, "unit_ref": "{unit}"}, "relationship_limit", RELATIONSHIP_PAGE_LIMIT,
+                     "relationship_after"),
+    }
+
+
+def _wire_name(spelled: Mapping[str, object]) -> str | None:
+    """The name under which a spelled call carries the cursor, at whatever depth."""
+    for name, value in spelled.items():
+        if value == "{cursor}":
+            return name
+        if isinstance(value, Mapping) and (found := _wire_name(value)) is not None:
+            return found
+    return None
+
+
+def rest_text(read: str, *, page: str, shown: int, total: int, unit: str | None = None) -> str:
+    rule = rest_rules()[read]
+    values = {
+        "{shown}": str(shown), "{hidden}": str(total - shown), "{total}": str(total),
+        "'{page}'": repr(page), "'{unit}'": repr(unit),
+    }
+    return "".join(values.get(word, word) for word in rule["words"]) + (rule["further"] if total > rule["most"] else "")
+
+
 PAGE_LINK_LIMIT = 10
 PAGE_LINKS_UNCHECKED = "This page may have stored links that could not be checked."
 STORED_CURSOR_PREFIX = "stored:"
@@ -460,10 +573,12 @@ class _PageDirection:
     next_after: tuple[str, str] | None = None
     linked_pages: set[str] = field(default_factory=set)
 
-    def as_dict(self, *, cursor: bool) -> dict:
+    def as_dict(self, *, cursor: bool, rest: str | None = None) -> dict:
         if self.total is None:
             return {"status": "unavailable"}
         result = {"status": "available", "total": self.total}
+        if rest is not None:
+            result["rest"] = rest
         if cursor and self.next_after is not None:
             result["next_after"] = STORED_CURSOR_PREFIX + json.dumps(
                 self.next_after, separators=(",", ":"), ensure_ascii=False,
@@ -476,7 +591,13 @@ class PageLinks:
     outgoing: _PageDirection | None = None
     incoming: _PageDirection | None = None
 
-    def fields(self, *, written: int | None = None, cursor: bool = False) -> dict:
+    def fields(self, *, written: int | None = None, cursor: bool = False, page: str | None = None) -> dict:
+        """The fields of a reply. With `page`, a direction that hides links names the call that lists them all."""
+        def rest(name: str, direction: _PageDirection) -> str | None:
+            if page is None or direction.next_after is None or direction.total is None:
+                return None
+            return rest_text(name, page=page, shown=len(direction.items), total=direction.total)
+
         directions = (
             (self.outgoing, "outgoing", "start on this page", "from this page"),
             (self.incoming, "incoming", "end here from other pages", "to this page"),
@@ -503,7 +624,8 @@ class PageLinks:
         outcome = " and ".join(clauses) if len(clauses) <= 2 else ", and ".join((", ".join(clauses[:-1]), clauses[-1]))
         return {"stored_links": {
             "outcome": outcome[0].upper() + outcome[1:] + ".",
-            **{name: direction.as_dict(cursor=cursor) for direction, name, _, _ in directions if direction is not None},
+            **{name: direction.as_dict(cursor=cursor, rest=rest(name, direction))
+               for direction, name, _, _ in directions if direction is not None},
         }}
 
 
@@ -589,8 +711,12 @@ def page_links(
     outgoing: bool = True, incoming: bool = True, limit: int = PAGE_LINK_LIMIT,
     after: tuple[str, str] | None = None, follow_corrections: bool = True,
     linked_pages: bool = False, exclude_sources: Callable[[str], bool] | None = None,
+    ranked: bool = False, paged: bool = False,
 ) -> PageLinks:
     """Read both ends from the store snapshot, retaining only an exact visible total.
+
+    With `ranked`, the links that decide whether a page may be relied on come first. With `paged`, the outgoing links
+    come by relation and id, as the incoming ones do, so that `after` can name a place among them.
 
     A restricted caller's reply must not depend on links that it may not see. Its lookup therefore has a time limit
     of its own, whatever the call has spent, and deciding what the caller may see does not count against it.
@@ -648,9 +774,9 @@ def page_links(
                 try:
                     return _page_direction(
                         root, conn, snapshot, view, paths, counted, replaced, restricted, check, deciding,
-                        outgoing=is_outgoing, limit=limit, after=None if is_outgoing else after,
+                        outgoing=is_outgoing, limit=limit, after=None if is_outgoing and not paged else after,
                         follow_corrections=follow_corrections, linked_pages=linked_pages,
-                        exclude_sources=exclude_sources,
+                        exclude_sources=exclude_sources, ranked=ranked, paged=paged,
                     )
                 except (TimeoutError, request_budget.ReadBudgetExhausted, _RelationshipReadUnavailable,
                         OpError, sqlite3.Error, OSError, ValueError):
@@ -664,7 +790,7 @@ def page_links(
 
 def _page_direction(
     root, conn, snapshot, new_view, paths, counted, replaced, restricted, check, deciding, *,
-    outgoing, limit, after, follow_corrections, linked_pages, exclude_sources,
+    outgoing, limit, after, follow_corrections, linked_pages, exclude_sources, ranked, paged,
 ) -> _PageDirection:
     from .vault_store import read
 
@@ -695,7 +821,7 @@ def _page_direction(
     result = _PageDirection()
     total = 0
     # The rows come in the order of an index, not of the reply, so the first ones of the reply are kept while counting.
-    first: list[tuple[tuple[str, ...], dict]] = []
+    first: list[tuple[tuple[int | str, ...], dict]] = []
     with closing(released):
         while True:
             check()
@@ -721,8 +847,8 @@ def _page_direction(
                 key = _relationship_key(edge)
                 if after is not None and key <= after:
                     continue
-                place = (edge.source.id, *key) if outgoing else key
-                if len(first) > limit and place > first[-1][0]:
+                place = (edge.source.id, *key) if outgoing and not paged else key
+                if not ranked and len(first) > limit and place > first[-1][0]:
                     continue
                 source = sources[edge.source.parent_path]
                 assert source is not None and source.parent is not None
@@ -731,13 +857,18 @@ def _page_direction(
                 if index is None:
                     # The address of this line still names a line that left the page.
                     raise _RelationshipReadUnavailable()
+                dates = date_precision.record(structure.units[index], date.today())
+                if ranked:
+                    place = (stored_link_tier(source.parent.relations, key[0], outgoing=outgoing, dates=dates), *place)
+                    if len(first) > limit and place > first[-1][0]:
+                        continue
                 insort(first, (place, {
                     "id": edge.relationship.id,
                     "kind": edge.relationship.relation_type,
                     "source_path": edge.source.parent_path,
                     "source_anchor": edge.source.anchor,
                     **target.as_dict(),
-                    **date_precision.record(structure.units[index], date.today()),
+                    **dates,
                 }), key=itemgetter(0))
                 del first[limit + 1:]
     check()

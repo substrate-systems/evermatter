@@ -191,7 +191,8 @@ macro_rules! named {
 const NAMED: &[(&str, &str)] = named!(
     "brief" "categories" "continuation" "detail" "expand_child" "expand_children" "expand_embeds" "filters"
     "include_agent_history" "item_key" "kinds" "links" "mode" "more" "options" "output_format" "pending_write_refs"
-    "people" "projects" "query" "relations" "relationship_after" "relationship_limit" "result_level" "timeline" "view"
+    "people" "projects" "query" "relations" "relationship_after" "relationship_limit" "result_level" "timeline" "unit_ref"
+    "view"
 );
 
 /// The refusal of the argument or option `name`.

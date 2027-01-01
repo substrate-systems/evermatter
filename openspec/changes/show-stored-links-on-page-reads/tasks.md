@@ -88,6 +88,8 @@ Tasks 2.1 to 2.10 add tests to `tests/test_vault_store_relationships.py`, unless
 - [x] 6.5 In `native/test_read_units_parity.py`, read a vault as a caller with limited access, first without a withheld page and then with that page and its links. Compare the bytes of each reply and the engine's reason.
 - [x] 6.6 In `tests/test_read_door_shadow.py`, assert that the shadow counts a difference in the field.
 
+- [x] 6.7 Rank the links of both directions and of one unit by the ranking of recall, and name the call for the rest, in Python and in the engine. In `native/test_equal_page_links.py`, compare both readers on fourteen links, on a withheld and an ended link that replaces, on exactly ten, and follow the named call to every hidden link.
+
 ## 7. Review and delivery
 
 - [ ] 7.1 Run `uv run python scripts/test_change.py` for each pull request, and the native parity tests for groups 1 and 6.

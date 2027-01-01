@@ -43,7 +43,7 @@ pub struct Rules {
     lede: usize,
 }
 
-/// `_connection_tier` of one relation, to another page and to a collection.
+/// `relation_registry.connection_tier` of one relation, to another page and to a collection.
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Rank {

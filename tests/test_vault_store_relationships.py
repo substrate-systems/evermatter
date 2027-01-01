@@ -18,6 +18,7 @@ from test_vault_store_served import store_thread
 from test_vault_store_write_path import served  # noqa: F401
 
 from evermatter import (
+    capabilities,
     command_surface,
     commands,
     context_refs,
@@ -30,6 +31,7 @@ from evermatter import (
     memory_refs,
     memory_settings,
     observe_memory,
+    public_surface,
     read_engine_unit_state,
     request_budget,
     reserved_paths,
@@ -2419,9 +2421,10 @@ def test_a_one_line_observation_that_mixes_a_source_citation_with_another_link_k
     ]
     with library_scope():
         listed = commands.op_read_memory(served, path=note)["stored_links"]["outgoing"]
+    # A page read shows its links by what they say about relying on the page, and a citation comes after a support.
     assert [(item["kind"], item["target_path"]) for item in listed["items"]] == [
-        ("derived_from", source),
         ("supports", "Knowledge Base/Notes/Observations/Harbour.md"),
+        ("derived_from", source),
     ]
 
 
@@ -2483,6 +2486,63 @@ def test_an_exact_unit_read_without_stored_links_is_unchanged(served, writer, mo
         unlisted = _unit_read(served, unit_ref)
     assert json.dumps(listed) == json.dumps(unlisted)
     assert not {"stored_relationships", "stored_relationships_unchecked"} & set(listed)
+
+
+def test_a_page_read_lists_the_stored_links_that_start_on_it_in_pages(served, writer):  # noqa: F811
+    """A page's own read shows ten of them, and no other public call lists the others."""
+    _claim_with_stored_links(served, writer, 12)
+    with library_scope():
+        pages, after = [], None
+        while not pages or after is not None:
+            reply = commands.op_read_memory(served, path=SIGNAL, relationship_limit=5, relationship_after=after)
+            assert list(reply) == ["path", "release_level", "stored_relationships"] or list(reply) == ["path", "stored_relationships"]
+            pages.append(reply["stored_relationships"])
+            after = pages[-1]["next_after"]
+        shown = commands.op_read_memory(served, path=SIGNAL)["stored_links"]["outgoing"]
+    assert [(page["total"], len(page["items"])) for page in pages] == [(12, 5), (12, 5), (12, 2)]
+    listed = [item for page in pages for item in page["items"]]
+    assert len({item["id"] for item in listed}) == 12 and all(item in listed for item in shown["items"])
+    assert shown["rest"].endswith(f"read_memory(path={SIGNAL!r}, relationship_limit=50).")
+
+
+@pytest.mark.parametrize("options", [
+    {"links": True}, {"units": True}, {"include_raw": True}, {"frontmatter_only": True}, {"expand_embeds": True}, {"offset": 0},
+])
+def test_the_stored_links_of_a_page_are_listed_alone(served, writer, options):  # noqa: F811
+    _claim_with_stored_links(served, writer, 1)
+    with library_scope(), pytest.raises(ValueError, match="INVALID_RELATIONSHIP_READ_OPTIONS"):
+        commands.op_read_memory(served, path=SIGNAL, relationship_limit=5, **options)
+
+
+@pytest.mark.parametrize("limit", [0, 51, True])
+def test_a_page_of_stored_links_has_the_limits_of_a_unit_s(served, writer, limit):  # noqa: F811
+    _claim_with_stored_links(served, writer, 1)
+    with library_scope(), pytest.raises(ValueError, match="between 1 and 50"):
+        commands.op_read_memory(served, path=SIGNAL, relationship_limit=limit)
+
+
+def test_a_reader_without_the_whole_page_gets_none_of_its_stored_links(served, writer, monkeypatch):  # noqa: F811
+    _claim_with_stored_links(served, writer, 1)
+    with library_scope():
+        read = commands.op_get
+        monkeypatch.setattr(commands, "op_get", lambda *args, **options: {**read(*args, **options), "release_level": "excerpt"})
+        listed = commands.op_read_memory(served, path=SIGNAL, relationship_limit=5)["stored_relationships"]
+    assert listed == {"status": "unavailable"}
+
+
+def test_the_named_call_is_spelled_for_the_tools_that_the_caller_has(served, writer):  # noqa: F811
+    _claim_with_stored_links(served, writer, 11)
+    told = {}
+    for tool_list in (capabilities.FULL_LIST, capabilities.OPENAI_LIST):
+        surface = capabilities.ActiveSurfaceDescriptor(
+            surface="mcp", profile="product", tier2_enabled=False, tool_shape="public", tool_list=tool_list,
+            product_commands=public_surface.public_surface(tool_list).listed_names(commands.product_commands_for("mcp")),
+        )
+        with library_scope(), capabilities.active_surface(surface):
+            told[tool_list] = commands.op_read_memory(served, path=SIGNAL)["stored_links"]["outgoing"]["rest"]
+            tools = {rules["words"][-1] for rules in unit_edges.rest_rules().values()}
+            assert all("memory(" not in word for word in tools)
+    assert all(f"read_page(page={SIGNAL!r}, options={{'relationship_limit': 50}})" in rest for rest in told.values()), told
 
 
 def test_an_unasked_unit_read_lists_ten_stored_links_and_an_asked_one_pages_as_before(served, writer):  # noqa: F811

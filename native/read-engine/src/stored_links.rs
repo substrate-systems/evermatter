@@ -8,7 +8,7 @@
 //! The lookup has a time limit of its own. When that is over, the reply names the direction that was not read. A case
 //! that this port cannot decide as Python does refuses the read by a reason of its own, and gives no shorter list.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -19,6 +19,7 @@ use crate::calendar::{self, Day};
 use crate::fold::is_space;
 use crate::json::J;
 use crate::links::{stored, SCHEMES};
+use crate::note::links::repr;
 use crate::protocol::{Reason, Record};
 use crate::read::{self, corrections, Identity, Page, Reader};
 use crate::silence::{marked, Silence};
@@ -30,8 +31,13 @@ use crate::yaml::Y;
 #[serde(deny_unknown_fields)]
 pub(crate) struct Rules {
     opens: Opens,
-    /// Every relation that the vault defines.
-    relations: HashSet<String>,
+    /// Every relation that the vault defines, with the rank of a link that starts on the page and of one that ends there
+    /// (`unit_edges.stored_link_tier`).
+    relations: HashMap<String, [i64; 2]>,
+    /// The rank of a link that has ended.
+    ended: i64,
+    /// What names the call for the links that a reply does not show.
+    rest: Rests,
     precisions: HashMap<String, Precision>,
     /// The precision of a date that states none.
     precision: String,
@@ -43,6 +49,51 @@ pub(crate) struct Rules {
     limit_ms: u64,
     /// The day by which a link's end is past.
     today: String,
+}
+
+/// The words of `unit_edges.rest_rules`, by what was read.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rests {
+    outgoing: Rest,
+    incoming: Rest,
+    unit: Rest,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rest {
+    /// Texts, and between them the names of the values that stand there.
+    words: Vec<String>,
+    /// How many links the named call returns at once.
+    most: usize,
+    /// What a reader with more links than that does next.
+    further: String,
+}
+
+impl Rest {
+    /// `unit_edges.rest_text`, or none where the reply shows every link.
+    fn text(&self, page: &str, unit: &str, shown: usize, total: usize) -> Result<Option<J>, Reason> {
+        if total <= shown {
+            return Ok(None);
+        }
+        let quoted = |text: &str| repr(text).map_err(|_| Reason::LinkPage);
+        let mut text = String::new();
+        for word in &self.words {
+            match word.as_str() {
+                "{shown}" => text.push_str(&shown.to_string()),
+                "{hidden}" => text.push_str(&(total - shown).to_string()),
+                "{total}" => text.push_str(&total.to_string()),
+                "'{page}'" => text.push_str(&quoted(page)?),
+                "'{unit}'" => text.push_str(&quoted(unit)?),
+                word => text.push_str(word),
+            }
+        }
+        if total > self.most {
+            text.push_str(&self.further);
+        }
+        Ok(Some(J::Str(text)))
+    }
 }
 
 /// `commands._UNASKED_RELATIONSHIPS`: how many links a read of one unit names.
@@ -164,7 +215,7 @@ struct Target {
 #[derive(Debug, Default)]
 struct Direction {
     total: usize,
-    items: Vec<((String, String, String), J)>,
+    items: Vec<((i64, String, String, String), J)>,
 }
 
 /// What a page read shows of its stored links, and the other pages that it names.
@@ -202,8 +253,8 @@ fn within_time(reader: &Reader, page: &Page) -> Result<Shown, Reason> {
     let records = recorded(reader, lookup.named)?;
     let shown = J::obj([
         ("outcome", J::Str(outcome(&outgoing, &incoming))),
-        ("outgoing", shown(outgoing)),
-        ("incoming", shown(incoming)),
+        ("outgoing", shown(outgoing, &rules.rest.outgoing, &page.path)?),
+        ("incoming", shown(incoming, &rules.rest.incoming, &page.path)?),
     ]);
     Ok((Some(("stored_links".to_owned(), shown)), records))
 }
@@ -222,15 +273,15 @@ fn recorded(reader: &Reader, paths: BTreeSet<String>) -> Result<Vec<Record>, Rea
 }
 
 /// The stored links that start from the unit that `anchor` names on the page at `path`, as a read of that unit shows
-/// them (`commands._unasked_stored_relationships`, `unit_edges.relationship_page`).
-pub(crate) fn of_unit(reader: &Reader, path: &str, frontmatter: &Y, anchor: &str) -> Result<Shown, Reason> {
+/// them (`commands._unasked_stored_relationships`, `unit_edges.relationship_page`). `asked` is the unit as the caller named it.
+pub(crate) fn of_unit(reader: &Reader, path: &str, frontmatter: &Y, anchor: &str, asked: &str) -> Result<Shown, Reason> {
     // Python says of a store without the table that it could not look, which no store of this version lacks.
     if !reader.has_table("store_relationships")? {
         return Err(Reason::UnitLinks);
     }
     let limit = reader.state.stored_links.as_ref().map_or(Duration::MAX, |rules| Duration::from_millis(rules.limit_ms));
     reader.control.within(limit.min(Duration::from_secs(3600)), || {
-        match unit_links(reader, path, frontmatter, anchor) {
+        match unit_links(reader, path, frontmatter, anchor, asked) {
             Ok(shown) => Ok(shown),
             Err(Stop::Unread) => {
                 Ok((Some(("stored_relationships_unchecked".to_owned(), J::str(UNIT_UNCHECKED))), Vec::new()))
@@ -240,7 +291,7 @@ pub(crate) fn of_unit(reader: &Reader, path: &str, frontmatter: &Y, anchor: &str
     })
 }
 
-fn unit_links(reader: &Reader, path: &str, frontmatter: &Y, anchor: &str) -> Result<Shown, Stop> {
+fn unit_links(reader: &Reader, path: &str, frontmatter: &Y, anchor: &str, asked: &str) -> Result<Shown, Stop> {
     let none = || Ok((None, Vec::new()));
     // The store keys a unit by its page's stored reference.
     let reference = match read::identity(frontmatter, &reader.state.names.identity_keys)? {
@@ -272,17 +323,35 @@ fn unit_links(reader: &Reader, path: &str, frontmatter: &Y, anchor: &str) -> Res
     let given = [listed([&anchor.to_owned()])?, path.to_owned(), reference.unwrap_or_default()];
     let mut statement = timed(reader, reader.conn.prepare_cached(&sql).map_err(|_| Reason::StoreError))?;
     let mut rows = timed(reader, statement.query(rusqlite::params_from_iter(given)).map_err(|_| Reason::StoreError))?;
-    let (mut total, mut items, mut last) = (0, Vec::new(), J::Null);
+    let (mut total, mut found) = (0, Vec::<(i64, Edge, Target, Vec<(String, J)>)>::new());
+    // Whether the links shown are the first ones of the store's order. Only then does the last of them name a place in it.
+    let mut in_store_order = true;
     loop {
         lookup.in_time()?;
         let Some(row) = timed(reader, rows.next().map_err(|_| Reason::StoreError))? else { break };
         let edge = timed(reader, Edge::of(row).map_err(|_| Reason::StoreError))?;
         let Some((target, dates)) = lookup.standing(&edge, true)? else { continue };
         total += 1;
-        if items.len() >= UNIT_LISTED {
-            continue;
+        let rank = lookup.rank(&edge, true, &dates);
+        let at = found.partition_point(|(other, ..)| *other <= rank);
+        if at < UNIT_LISTED {
+            in_store_order &= at == total - 1;
+            found.insert(at, (rank, edge, target, dates));
+            found.truncate(UNIT_LISTED);
         }
-        last = J::Arr(vec![J::str(&edge.kind), J::str(&edge.id)]);
+    }
+    let Some((_, last, ..)) = found.last() else { return none() };
+    let last = J::Arr(vec![J::str(&last.kind), J::str(&last.id)]);
+    let mut shown = vec![("status", J::str("available")), ("total", J::Int(total as i64))];
+    match rules.rest.unit.text(path, asked, found.len(), total)? {
+        None => shown.push(("next_after", J::Null)),
+        Some(rest) => {
+            shown.extend(in_store_order.then_some(("next_after", last)));
+            shown.push(("rest", rest));
+        }
+    }
+    let mut items = Vec::with_capacity(found.len());
+    for (_, edge, target, dates) in found {
         if target.path != path {
             lookup.named.insert(target.path.clone());
         }
@@ -297,15 +366,8 @@ fn unit_links(reader: &Reader, path: &str, frontmatter: &Y, anchor: &str) -> Res
         fields.extend(dates);
         items.push(J::Obj(fields));
     }
-    if total == 0 {
-        return none();
-    }
-    let shown = J::obj([
-        ("status", J::str("available")),
-        ("total", J::Int(total as i64)),
-        ("next_after", if total > UNIT_LISTED { last } else { J::Null }),
-        ("items", J::Arr(items)),
-    ]);
+    shown.push(("items", J::Arr(items)));
+    let shown = J::obj(shown);
     let records = recorded(reader, lookup.named)?;
     Ok((Some(("stored_relationships".to_owned(), shown)), records))
 }
@@ -327,15 +389,16 @@ fn outcome(outgoing: &Option<Direction>, incoming: &Option<Direction>) -> String
     format!("{}{rest}.", first.to_ascii_uppercase())
 }
 
-fn shown(direction: Option<Direction>) -> J {
-    match direction {
+fn shown(direction: Option<Direction>, rest: &Rest, page: &str) -> Result<J, Reason> {
+    Ok(match direction {
         None => J::obj([("status", J::str("unavailable"))]),
-        Some(found) => J::obj([
-            ("status", J::str("available")),
-            ("total", J::Int(found.total as i64)),
-            ("items", J::Arr(found.items.into_iter().map(|(_, item)| item).collect())),
-        ]),
-    }
+        Some(found) => {
+            let mut fields = vec![("status", J::str("available")), ("total", J::Int(found.total as i64))];
+            fields.extend(rest.text(page, "", found.items.len(), found.total)?.map(|rest| ("rest", rest)));
+            fields.push(("items", J::Arr(found.items.into_iter().map(|(_, item)| item).collect())));
+            J::obj(fields)
+        }
+    })
 }
 
 /// What a part of the lookup gave. A statement that the part's own limit ended is no fault of the store.
@@ -504,7 +567,8 @@ impl<'a> Lookup<'a> {
             let edge = timed(reader, Edge::of(row).map_err(|_| Reason::StoreError))?;
             let Some((target, dates)) = self.standing(&edge, outgoing)? else { continue };
             found.total += 1;
-            let place = (if outgoing { edge.source.clone() } else { String::new() }, edge.kind.clone(), edge.id.clone());
+            let first = if outgoing { edge.source.clone() } else { String::new() };
+            let place = (self.rank(&edge, outgoing, &dates), first, edge.kind.clone(), edge.id.clone());
             let at = found.items.partition_point(|(other, _)| *other < place);
             if at < self.rules.listed {
                 found.items.insert(at, (place, self.item(edge, target, dates)));
@@ -552,7 +616,7 @@ impl<'a> Lookup<'a> {
         }
         let Some(from) = self.end(&edge.path)? else { return Ok(None) };
         let Some(rows) = unit(&from, &edge.reference, &edge.anchor) else { return Ok(None) };
-        if !self.rules.relations.contains(&edge.kind) {
+        if !self.rules.relations.contains_key(&edge.kind) {
             return Ok(None);
         }
         let Some(end) = self.end(to)? else { return Ok(None) };
@@ -616,6 +680,14 @@ impl<'a> Lookup<'a> {
         let target = timed(self.reader, found)?;
         self.current.insert(path.to_owned(), target.clone());
         Ok(target)
+    }
+
+    /// How much a link says about relying on the page (`unit_edges.stored_link_tier`). `standing` passed its relation.
+    fn rank(&self, edge: &Edge, outgoing: bool, dates: &[(String, J)]) -> i64 {
+        if dates.iter().any(|(name, _)| name == "history") {
+            return self.rules.ended;
+        }
+        self.rules.relations[&edge.kind][usize::from(!outgoing)]
     }
 
     fn item(&self, edge: Edge, target: Target, dates: Vec<(String, J)>) -> J {
@@ -799,8 +871,11 @@ mod tests {
         state.vault.managed = std::env::temp_dir().to_str().unwrap().to_owned();
         let opens = serde_json::json!({
             "format": 1, "headings": {}, "scoped": [], "title_level": 1, "compact_kind": "observation"});
+        let words = serde_json::json!({
+            "words": ["{shown}", " of ", "{total}", ", not ", "{hidden}", ": ", "'{page}'", "."], "most": 3, "further": " On."});
+        let rest = serde_json::json!({"outgoing": words, "incoming": words, "unit": words});
         state.stored_links = serde_json::from_value(serde_json::json!({
-            "opens": opens, "relations": ["supports"], "precisions": {}, "precision": "day", "listed": 2,
+            "opens": opens, "relations": {"replaces": [0, -1], "supports": [2, 2]}, "ended": 4, "rest": rest, "precisions": {}, "precision": "day", "listed": 2,
             "unchecked": "Not checked.", "limit_ms": 1000, "today": "2026-12-28",
         }))
         .unwrap();
@@ -836,6 +911,30 @@ mod tests {
         }
         let outcome = "3 stored links start on this page and 2 stored links end here from other pages.";
         assert_eq!(told(7), links(outcome, Some(2)));
+    }
+
+    #[test]
+    fn the_replacing_link_comes_first_and_the_reply_names_the_way_to_the_rest() {
+        let conn = store();
+        let incoming = || {
+            let (_, shown) = field(&conn, "Knowledge Base/Quay.md", 100).unwrap().unwrap();
+            let incoming = shown.get("incoming").unwrap();
+            let Some(J::Arr(items)) = incoming.get("items") else { panic!("{incoming:?}") };
+            let ids: Vec<J> = items.iter().map(|item| item.get("id").unwrap().clone()).collect();
+            (ids, incoming.get("rest").cloned())
+        };
+        let (ids, rest) = incoming();
+        assert_eq!((ids, rest), (vec![J::str("d"), J::str("e")], None));
+        for (id, kind) in [("x", "supports"), ("z", "replaces")] {
+            conn.execute(
+                "INSERT INTO store_relationships VALUES(?, 'Knowledge Base/Pier.md#lamp', ?, NULL, 'Knowledge Base/Quay.md', NULL, NULL)",
+                (id, kind),
+            )
+            .unwrap();
+        }
+        let (ids, rest) = incoming();
+        assert_eq!(ids, [J::str("z"), J::str("d")]);
+        assert_eq!(rest, Some(J::str("2 of 4, not 2: 'Knowledge Base/Quay.md'. On.")));
     }
 
     #[test]

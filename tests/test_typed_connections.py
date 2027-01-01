@@ -236,8 +236,8 @@ def test_every_tier_behaviour_is_one_the_registry_declares() -> None:
     from evermatter import relation_registry
 
     tiers = (
-        working_set._CONNECTION_TIER_ZERO_BEHAVIOURS | working_set._CONNECTION_LAST_TIER_BEHAVIOURS
-        | {working_set._CONNECTION_TIER_ONE_BEHAVIOUR, working_set._CONNECTION_INBOUND_REPLACES_BEHAVIOUR}
+        relation_registry.TIER_ZERO_BEHAVIOURS | relation_registry.LAST_TIER_BEHAVIOURS
+        | {relation_registry.TIER_ONE_BEHAVIOUR, relation_registry.INBOUND_REPLACES_BEHAVIOUR}
     )
     assert tiers <= relation_registry.RELATION_BEHAVIOURS
 

@@ -52,7 +52,7 @@ def frame(root: Path, *, units: bool) -> dict[str, Any]:
 
 
 def _links(language: Any, relations: Any) -> dict[str, Any]:
-    from . import date_precision, unit_edges
+    from . import date_precision, relation_registry, unit_edges
     from .vault_store import derivation
 
     global _last_words
@@ -60,13 +60,20 @@ def _links(language: Any, relations: Any) -> dict[str, Any]:
     if kept is None or kept[0] is not language or kept[1] is not relations:
         kept = _last_words = language, relations, {
             "opens": _opens(language),
-            "relations": sorted({*relations.core, *relations.extensions}),
+            # The rank of a link that starts on the page, and of one that ends there, as Python's own read takes it.
+            "relations": {
+                kind: [unit_edges.stored_link_tier(relations, kind, outgoing=outgoing, dates={})
+                       for outgoing in (True, False)]
+                for kind in sorted({*relations.core, *relations.extensions})
+            },
+            "ended": relation_registry.ENDED_TIER,
             "precisions": _precisions(),
             "precision": date_precision.default().key,
         }
     return {
         **kept[2],
         "listed": unit_edges.PAGE_LINK_LIMIT,
+        "rest": unit_edges.rest_rules(),
         "unchecked": unit_edges.PAGE_LINKS_UNCHECKED,
         "limit_ms": round(derivation.READ_WAIT_SECONDS * 1000),
         "today": date.today().isoformat(),

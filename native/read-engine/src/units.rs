@@ -680,7 +680,7 @@ impl<'a> Units<'a> {
                         // The gate passes a unit with no name.
                         Err(Reason::UnitLinks) => {
                             let anchor = unit.unit.anchor.as_deref().ok_or(Reason::UnitLinks)?;
-                            (links, named) = stored_links::of_unit(reader, self.source.path, frontmatter, anchor)?;
+                            (links, named) = stored_links::of_unit(reader, self.source.path, frontmatter, anchor, asked)?;
                         }
                         other => other?,
                     }

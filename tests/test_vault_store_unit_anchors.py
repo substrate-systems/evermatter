@@ -40,6 +40,7 @@ from evermatter.collection_store import connection, runtime
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.governance import egress, principal
 from evermatter.vault_store import batch, mode, projector, relationships, unit_anchors, write
+from evermatter.vault_store import read as store_read
 
 
 def test_activation_anchors_the_exact_reference_it_served(stored, monkeypatch):  # noqa: F811
@@ -918,6 +919,132 @@ def test_page_read_expands_only_the_first_64_embeds_and_never_recurses(served, w
         assert len(restricted["items"]) == 64
         assert restricted["items"][:-1] == [{"status": "missing"}] * 63
         assert "Enter the side gate." in restricted["items"][-1]["markdown"]
+
+
+def _pier_lines(count, *, words="Check the lamp"):
+    return "# Alpha\n\n" + "".join(f"- [rule] {words} {at}. ^line-{at}\n" for at in range(count))
+
+
+def test_a_stopped_expansion_names_each_embed_that_it_does_not_show(stored, monkeypatch):  # noqa: F811
+    """Ninety embeds, of other pages and of the page itself: the reply showed 64 and said no more than that it stopped."""
+    from test_consolidated_tools import _build, _tool
+
+    home, folder = "Knowledge Base/Notes/Observations/Compass.md", "Notes/Observations/Compass"
+    embeds = [("Alpha", at) for at in range(60)] + [("", at) for at in range(10)] + [("Compass", at) for at in range(10)] + [
+        (folder, at) for at in range(10, 20)]
+    own = "".join(f"- [rule] Own rule {at}. ^line-{at}\n" for at in range(10))
+    with connection.open_writer(connection.store_path(stored), lease_check=lambda: True) as handle:
+        writer = CollectionWriter(stored, handle)
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Record the rules and a page that embeds them.", puts=(
+                write.PagePut(ALPHA, _pier_lines(60).encode()),
+                write.PagePut(home, (
+                    "---\ntitle: The compass\ntype: insight\nexomem_id: 00000000-0000-4000-8000-000000000074\n---\n\n"
+                    + _pier_lines(18, words="Hold the course") + "\n## Claim\n\n- id: turn\n\nTurn at dusk. ^line-18\n"
+                    + "\n## Claim\n\n- id: line-19\n\nTurn at dawn.\n").encode()),
+                write.PagePut(BETA, ("# Beta\n\n" + own + "\n" + "".join(
+                    f"![[{page}#^line-{at}]]\n" for page, at in embeds)).encode()),
+            ),
+        ))
+        projector.Projector(stored, run=lambda work: work(writer)).run_pass()
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(stored))
+    mcp = _build(monkeypatch)
+    with principal.request_scope(principal.owner_principal(surface="mcp")):
+        expanded = _tool(mcp, "read_page", {"page": BETA, "options": {"expand_embeds": True}})["embeds"]
+        assert expanded["stopped"] == "embed_limit" and len(expanded["items"]) == 64
+        assert expanded["not_shown"] == 26
+        assert expanded["not_shown_embeds"] == [
+            {"page": page or BETA, "unit_ref": f"#^line-{at}"} for page, at in embeds[64:]]
+        assert "read_page(page='<page>', options={'unit_ref': '<unit_ref>'})" in expanded["rest"]
+        for (page, at), entry in zip(embeds[64:], expanded["not_shown_embeds"], strict=True):
+            opened = _tool(mcp, "read_page", {"page": entry["page"], "options": {"unit_ref": entry["unit_ref"]}})
+            assert opened["status"] == "found", (entry, opened)
+            assert opened["parent"]["path"] == (home if page else BETA)
+            words = {18: "Turn at dusk.", 19: "Turn at dawn."}.get(at, f"Hold the course {at}." if page else f"Own rule {at}.")
+            assert words in opened["unit"]["content"], opened["unit"]
+
+
+def test_an_expansion_that_stops_at_the_bytes_names_the_rest_and_a_whole_one_says_nothing(served, writer):  # noqa: F811
+    from evermatter import unit_embeds
+
+    def expand(count, *, words):
+        write.commit(writer, write.StoreChange(
+            write.Origin.OUTSIDE_EDITOR, "Record the rules and a page that embeds them.", puts=(
+                write.PagePut(ALPHA, _pier_lines(count, words=words).encode()),
+                write.PagePut(BETA, ("# Beta\n\n" + "".join(f"![[Alpha#^line-{at}]]\n" for at in range(count))).encode()),
+            ),
+        ))
+        with principal.library_scope():
+            return commands.read_memory_stored(served, BETA, expand_embeds=True)["embeds"]
+
+    whole = expand(64, words="Check the lamp")
+    assert list(whole) == ["state", "items", "stopped"] and (len(whole["items"]), whole["stopped"]) == (64, None)
+    cut = expand(60, words="check the étiquette " * 300)
+    assert cut["stopped"] == "byte_limit" and 0 < len(cut["items"]) < 60
+    assert cut["not_shown"] == 60 - len(cut["items"])
+    assert [entry["unit_ref"] for entry in cut["not_shown_embeds"]] == [
+        f"#^line-{at}" for at in range(len(cut["items"]), 60)]
+
+    # Targets that are not there spend no place, until the most that one read looks up has been looked up.
+    count = store_read.KEYS_PER_QUERY + 300
+    write.commit(writer, write.StoreChange(
+        write.Origin.OUTSIDE_EDITOR, "Embed what is not there.", puts=(
+            write.PagePut(BETA, ("# Beta\n\n" + "".join(f"![[Nowhere#^line-{at}]]\n" for at in range(count))).encode()),),
+    ))
+    with principal.library_scope():
+        scanned = commands.read_memory_stored(served, BETA, expand_embeds=True)["embeds"]
+    assert scanned["stopped"] == "scan_limit" and scanned["items"] == [{"status": "missing"}] * 64
+    assert scanned["not_shown"] == count - 64
+    assert [entry["unit_ref"] for entry in scanned["not_shown_embeds"]] == [
+        f"#^line-{at}" for at in range(64, 64 + unit_embeds.NAMED_LIMIT)]
+    assert f"names the first {unit_embeds.NAMED_LIMIT}" in scanned["rest"]
+
+
+def test_an_embed_that_is_not_shown_looks_alike_when_its_page_is_withheld_or_missing(served, writer, monkeypatch):  # noqa: F811
+    from evermatter.governance import egress
+
+    sealed, absent = "Knowledge Base/Notes/Sealed.md", "Knowledge Base/Notes/Absent.md"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the rules and a page that embeds them.", puts=(
+            write.PagePut(ALPHA, _pier_lines(70).encode()),
+            write.PagePut(sealed, b"# Sealed\n\n- [rule] Keep this shut. ^shut\n"),
+            write.PagePut(BETA, ("# Beta\n\n" + "".join(f"![[Alpha#^line-{at}]]\n" for at in range(64))
+                                 + "![[Sealed#^shut]]\n![[Absent#^shut]]\n![[Alpha#^line-64]]\n").encode()),
+        ),
+    ))
+
+    def expanded():
+        with principal.library_scope():
+            return commands.read_memory_stored(served, BETA, expand_embeds=True)["embeds"]
+
+    full = expanded()
+    with monkeypatch.context() as scoped:
+        scoped.setattr(egress, "restricted_release_filter", lambda _root, **_kwargs: lambda path: path != sealed)
+        withheld = expanded()
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Delete the page.", deletes=(write.PageDelete(sealed),)))
+    missing = expanded()
+    assert json.dumps(withheld) == json.dumps(missing) == json.dumps(full)
+    assert withheld["not_shown_embeds"] == [
+        {"page": "Sealed", "unit_ref": "#^shut"}, {"page": "Absent", "unit_ref": "#^shut"}, {"page": "Alpha", "unit_ref": "#^line-64"}]
+    assert sealed not in json.dumps(withheld) and absent not in json.dumps(withheld)
+
+
+def test_a_block_that_moved_opens_by_the_name_that_a_page_still_writes(served, writer):  # noqa: F811
+    destination = "Knowledge Base/Notes/Workshop.md"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the workshop rule.", puts=(
+            write.PagePut(BETA, b"---\ntitle: Beta\n---\n\n# Beta\n\n- [rule] Keep the tools dry. ^shelf\n"),
+            write.PagePut(destination, b"---\ntitle: Workshop\n---\n\n# Workshop\n\n- [rule] Label boxes. ^box\n"),
+        ),
+    ))
+    with principal.library_scope():
+        commands.op_observe_memory(
+            served, destination, operation="move", unit_ref=context_refs.vault_ref(BETA) + "#shelf", reason="Keep them together.")
+        opened = commands.read_memory_stored(served, "Beta", unit_ref="#^shelf")
+        nothing = commands.read_memory_stored(served, "Beta", unit_ref="#^never")
+    assert opened["parent"]["path"] == destination and opened["unit"]["content"] == "Keep the tools dry."
+    assert nothing["status"] == "missing"
 
 
 def test_page_edit_requires_explicit_retirement_to_drop_an_embedded_block_name(served, writer, monkeypatch):  # noqa: F811

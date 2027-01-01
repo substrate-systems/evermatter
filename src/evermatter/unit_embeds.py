@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from itertools import chain, islice
 from pathlib import Path
@@ -35,6 +35,8 @@ from .vault_store.write import Expect
 # The page expansion contract fixes both bounds, including repeated embeds.
 EXPANSION_LIMIT = 64
 EXPANSION_BYTES = 256 * 1024
+#: The most embeds that a reply names after it stopped.
+NAMED_LIMIT = 200
 
 
 def _choose_block(
@@ -240,11 +242,15 @@ def _released_ranges(root: Path, view: epistemic_graph.GraphView, addresses: lis
     return endpoints, ranges, selected
 
 
-def _expand(root: Path, tx: Connection, addresses: Iterator[tuple[str, str]], *, governed: bool = False) -> dict:
+def _expand(
+    root: Path, tx: Connection, addresses: Iterator[tuple[str, str]], *,
+    authored: Callable[[], Iterator[tuple[str, str]]], governed: bool = False,
+) -> dict:
+    """Expand `addresses`. `authored` gives the same embeds of the page again, for the ones that do not show."""
     view = epistemic_graph.GraphView(root, tx, keep=egress.restricted_release_filter(root),
                                     check=request_budget.checkpoint, governed=governed,
                                     replaced=source_corrections.silence(root))
-    ordered = []
+    ordered: list[tuple[int, tuple[str, str] | None]] = []
     ranges = {}
     selected = {}
     found = missing = 0
@@ -255,16 +261,16 @@ def _expand(root: Path, tx: Connection, addresses: Iterator[tuple[str, str]], *,
     while not stopped and (batch := list(islice(addresses, min(EXPANSION_LIMIT + 1, read.KEYS_PER_QUERY - scanned)))):
         scanned += len(batch)
         endpoints, available, units = _released_ranges(root, view, batch)
-        for endpoint in endpoints:
+        for place, endpoint in enumerate(endpoints, start=scanned - len(batch)):
             if endpoint not in available:
                 missing += 1
                 if missing <= EXPANSION_LIMIT:
-                    ordered.append(None)
+                    ordered.append((place, None))
                 continue
             if found == EXPANSION_LIMIT:
                 stopped = "embed_limit"
                 break
-            ordered.append(endpoint)
+            ordered.append((place, endpoint))
             ranges[endpoint] = available[endpoint]
             selected[endpoint] = units[endpoint]
             found += 1
@@ -277,11 +283,13 @@ def _expand(root: Path, tx: Connection, addresses: Iterator[tuple[str, str]], *,
         stopped = "embed_limit"
     bodies = _slice_rows(tx, ranges)
     items = []
+    shown = set()
     remaining = EXPANSION_BYTES
-    for endpoint in ordered:
+    for place, endpoint in ordered:
         if endpoint is None:
             if placeholders:
                 items.append({"status": "missing"})
+                shown.add(place)
                 placeholders -= 1
             continue
         body = bodies.get(endpoint)
@@ -294,8 +302,27 @@ def _expand(root: Path, tx: Connection, addresses: Iterator[tuple[str, str]], *,
         if hashlib.sha256(body).hexdigest() != unit.source_hash:
             return {"state": "lag", "items": []}
         items.append({"status": "found", "unit_ref": unit.unit_ref, "markdown": body.decode("utf-8")})
+        shown.add(place)
         remaining -= len(body)
-    return {"state": "ready", "items": items, "stopped": stopped}
+    return {"state": "ready", "items": items, "stopped": stopped, **(_not_shown(authored(), shown) if stopped else {})}
+
+
+def _not_shown(authored: Iterator[tuple[str, str]], shown: set[int]) -> dict:
+    """How many embeds a stopped expansion leaves out, and the page and block of each as the author wrote them.
+
+    Nothing here looks a target up, so a withheld one and one that does not exist stand alike.
+    """
+    from .capabilities import active_call_text
+
+    left = [(page, block) for place, (page, block) in enumerate(authored) if place not in shown]
+    call = active_call_text("read_memory", {"path": "<page>", "unit_ref": "<unit_ref>"})
+    more = f" The list names the first {NAMED_LIMIT}; the text of the page holds the others." if len(left) > NAMED_LIMIT else ""
+    return {
+        "not_shown": len(left),
+        "rest": f"Not shown here: {len(left)} of the embeds of this page. To open one, call {call} with the page and unit_ref "
+                f"of its entry in not_shown_embeds.{more}",
+        "not_shown_embeds": [{"page": page, "unit_ref": f"#{block}"} for page, block in left[:NAMED_LIMIT]],
+    }
 
 
 def expand(root: Path, path: str, body: str) -> dict:
@@ -313,7 +340,10 @@ def expand(root: Path, path: str, body: str) -> dict:
             # Answer read that reads as exact (the embedded unit's text): during a pass the page reports lag,
             # never an embed that a stale parent's unit identity could misplace.
             read.require_current_parser(snapshot.connection, exact=True)
-            return _expand(root, snapshot.connection, chain((first,), addresses), governed=governed)
+            return _expand(
+                root, snapshot.connection, chain((first,), addresses),
+                authored=lambda: _authored_embeds(body, path), governed=governed,
+            )
         except epistemic_graph.GraphSnapshotUnavailable:
             return {"state": "lag", "items": []}
         except OpError as error:

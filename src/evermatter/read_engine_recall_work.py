@@ -66,7 +66,7 @@ def _links(root: Path) -> dict[str, Any]:
     def rank(relation: str, *, typed: bool) -> dict[str, list[int]]:
         return {
             direction: [
-                working_set._connection_tier(
+                relation_registry.connection_tier(
                     registry, relation, generic=registry.is_generic(relation), typed=typed, direction=direction,
                     collection=collection,
                 )
@@ -85,7 +85,7 @@ def _links(root: Path) -> dict[str, Any]:
         "ranks": {key: rank(key, typed=not registry.has(key, "plain_link")) for key in sorted(registry.keys)},
         "unknown": rank("", typed=True),
         "unnamed": rank("", typed=False),
-        "ended": working_set._connection_tier(
+        "ended": relation_registry.connection_tier(
             registry, "", generic=False, typed=False, direction="outbound", history=True,
         ),
         "open": sorted(state for state in states if plans.planning_class(state) == "open"),

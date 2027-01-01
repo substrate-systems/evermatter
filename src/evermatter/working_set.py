@@ -122,23 +122,6 @@ TASK_LINKS_PER_CANDIDATE = 5
 #: Ranked connections the `connections` role serves per resolved anchor, as `pointers[]`.
 GRAPH_CONNECTIONS_PER_ANCHOR = 4
 
-#: The relation registry's closed behaviour values, as `RELATION_BEHAVIOURS` declares them:
-#: these are the values `behaviours_of` returns that code branches on, never a
-#: relation key or family name. Tier 0 is a connection that corrects or settles
-#: the seed itself; tier 1 is the seed's sourcing; generic and associative
-#: edges (plain links included) take the last tier.
-# nosemgrep: ep-word-set -- the closed behaviour values the registry schema declares and this code implements
-_CONNECTION_TIER_ZERO_BEHAVIOURS: frozenset[str] = frozenset(
-    {"replaces", "corrects", "opposes", "settles"}
-)
-_CONNECTION_TIER_ONE_BEHAVIOUR = "sources"  # nosemgrep: ep-word-literal -- the registry's closed behaviour value for sourcing
-# nosemgrep: ep-word-set -- the closed behaviour values that drop a connection to the last tier
-_CONNECTION_LAST_TIER_BEHAVIOURS: frozenset[str] = frozenset(
-    {"associative", "plain_link"}
-)
-#: An inbound edge whose relation carries `replaces` names a newer page that
-#: replaced the seed, so it ranks before even the seed's own corrections.
-_CONNECTION_INBOUND_REPLACES_BEHAVIOUR = "replaces"  # nosemgrep: ep-word-literal -- closed registry behaviour value
 #: The most characters a connection's `why` may occupy, cut on a word boundary.
 CONNECTION_WHY_MAX_CHARS = 140
 _CONNECTION_WHY_SEPARATOR = ": "
@@ -2009,7 +1992,7 @@ class Connection:
     `relation` is the relation key, else its label, else "". `direction` is
     relative to the seed. `origin` is the edge's stored origin, so a reader can
     tell a mention derived from an Entity's name from a relation a page wrote.
-    `tier` is the ranking the connection won by (`_connection_tier`), kept so
+    `tier` is the ranking the connection won by (`relation_registry.connection_tier`), kept so
     the served record can count what was offered.
     """
 
@@ -2025,40 +2008,6 @@ class Connection:
     build_why: Callable[[], str] | None = field(default=None, compare=False, repr=False)
     #: The relation has ended: it is served marked as history, after every current connection.
     history: bool = False
-
-
-def _connection_tier(
-    registry: Any,
-    relation: str,
-    *,
-    generic: bool,
-    typed: bool,
-    direction: str,
-    history: bool = False,
-    collection: bool = False,
-) -> int:
-    """A connection's rank from closed registry attributes only (C4/C6); an ended relation ranks after them all.
-
-    A link to a collection manifest (`collection`, the target's catalogue kind) never takes the last tier: it is the
-    route from a lead to the collection's rows, so it ranks above the generic links that would otherwise crowd it out
-    of `TASK_LINKS_PER_CANDIDATE`.
-    """
-    from . import relation_registry
-
-    if history:
-        return 4
-    behaviours = registry.behaviours_of(relation)
-    if direction == "inbound" and relation_registry.has_behaviour(
-        behaviours, _CONNECTION_INBOUND_REPLACES_BEHAVIOUR
-    ):
-        return -1
-    if behaviours & _CONNECTION_TIER_ZERO_BEHAVIOURS:
-        return 0
-    if relation_registry.has_behaviour(behaviours, _CONNECTION_TIER_ONE_BEHAVIOUR):
-        return 1
-    if generic or not typed or behaviours & _CONNECTION_LAST_TIER_BEHAVIOURS:
-        return 2 if collection else 3
-    return 2
 
 
 def _link_line(body: str, match: Any) -> str:
@@ -2359,7 +2308,7 @@ def read_connections(
             continue
         direction = str(neighbor.direction)
         relation = str(neighbor.relation_type or neighbor.relation_label or "")
-        tier = _connection_tier(
+        tier = relation_registry.connection_tier(
             registry, str(neighbor.relation_type or ""), generic=registry.is_generic(relation) if relation else False,
             typed=bool(neighbor.typed), direction=direction, history=neighbor.history,
             collection=getattr(by_path[target], "kind", "") == context_catalogue.KIND_COLLECTION,

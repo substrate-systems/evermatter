@@ -168,11 +168,19 @@ A unit SHALL live in one home page; another page SHALL show it with a block embe
 #### Scenario: A truncated expansion says so
 - **WHEN** a reader expands a page that holds 100 embeds
 - **THEN** the read returns 64 embedded units
-- **AND** it says that it stopped at the bound, and after which embed
+- **AND** it says that it stopped at the bound, and names the other 36 by the page and block that open each
 
 #### Scenario: A promotion keeps an embed rendering
 - **WHEN** a write promotes an embedded compact unit to a rich block
 - **THEN** the rich block's first paragraph ends with the compact line's block id
+
+### Requirement: A stopped expansion names the embeds that it does not show
+
+An expanded read that stops at a bound SHALL say how many embeds of the page it does not show. It SHALL give the page and block of each, in page order and at most 200, as the page's text writes them, and the call that opens one. It SHALL take them from that text alone. A read of one unit SHALL accept such a block, `#^x`, as `unit_ref`. An expansion that leaves nothing out SHALL say nothing of this.
+
+#### Scenario: An embed that is not shown has a withheld target
+- **WHEN** an expansion stops before an embed whose home page the reader may not see
+- **THEN** the reply is the same, byte for byte, as when that page does not exist
 
 ### Requirement: A unit name on a page names one unit
 An anchor or block name SHALL name one unit on its page. When two units share one, in any combination of anchors and block names, `#^x` SHALL answer ambiguous; an anchor SHALL NOT win. A governed write that would create one SHALL refuse with `DUPLICATE_SEMANTIC_ANCHOR`. A hand edit or the registry pass that finds one SHALL open one review item per page and name, never duplicated or reopened by a re-run. A first embed SHALL reuse only a page-unique block id, first in body order.

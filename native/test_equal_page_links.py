@@ -1,10 +1,13 @@
 """Compare read_page with links on generated stores, and on links that spell a page's path in another letter case.
 
+The stored links of a page and of one unit are compared too, where they are more than a read shows.
+
 EVERMATTER_EQUAL_PAGE_LINKS takes a seed and a request count per store.
 """
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import json
 import os
@@ -29,8 +32,19 @@ from test_page_links_parity import (  # noqa: F401
     runtime_dir,
     vault_root,
 )
+from test_read_units_parity import (  # noqa: F401
+    BARE,
+    BERTH,
+    ENDS,
+    LINKED,
+    PIER,
+    Links,
+    linked_pages,
+    names,
+    save,
+)
 
-from evermatter import header_links, read_engine_client, vault
+from evermatter import header_links, read_engine_client, relation_registry, vault
 from evermatter import server as server_module
 from evermatter.vault_store import media as store_media
 
@@ -193,3 +207,193 @@ def test_a_link_that_an_earlier_release_kept_escaped_is_counted(vault_root, engi
                     assert json.dumps(actual.reply) == json.dumps(expected)
 
     asyncio.run(compare())
+
+
+#: The lines of `PIER` that hold a link today, and one that ended.
+LINES, ENDED = ["closes", "lamp", *(name for name in ENDS if name in {"day-open", "month-open", "from-only"})], "day-past"
+#: A relation of the vault's own that replaces. Its name comes after the other ones of these tests.
+RETIRES = "x.retires"
+KINDS = ["cites", "derived_from", "mentions"]
+
+
+def named_call(rest: str) -> tuple[str, dict]:
+    """The call that the sentence of a reply names, as a client would send it."""
+    written = rest[rest.index(" relation and id: ") + len(" relation and id: "):].partition(" To go on, ")[0].removesuffix(".")
+    call = ast.parse(written, mode="eval").body
+    return call.func.id, {argument.arg: ast.literal_eval(argument.value) for argument in call.keywords}
+
+
+async def follow(client, rest: str, listed) -> list[dict]:
+    """Every link that the named call lists, over all of its pages. `listed` finds the direction in a reply."""
+    tool, args = named_call(rest)
+    found, cursor = [], None
+    for _page in range(20):
+        sent = json.loads(json.dumps(args))
+        if cursor is not None:
+            field = rest.rsplit(" as `", 1)[1].removesuffix("`.")
+            (sent.get("options") or sent["arguments"])[field] = cursor
+        reply = (await client.call_tool(tool, sent)).structured_content
+        assert not reply.get("error"), (sent, reply)
+        part = listed(reply.get("result", reply))
+        assert part["status"] == "available", reply
+        found += part["items"]
+        cursor = part["next_after"]
+        if cursor is None:
+            return found
+    raise AssertionError("the cursor does not end")
+
+
+def fill(links, count: int) -> list[str]:
+    """So many links from one page to another, of relations that do not decide whether either may be relied on."""
+    links.clear()
+    ends = [(line, kind, target) for kind in KINDS for line in LINES for target in ((BERTH, "neap"), BERTH, (BERTH, "spring"))]
+    assert count <= len(ends)
+    for at, (line, kind, target) in enumerate(ends[:count]):
+        links.add(f"plain-{at:02}", (PIER, line), kind, target)
+    return [f"plain-{at:02}" for at in range(count)]
+
+
+@pytest.mark.parametrize("end", ["incoming", "outgoing"])
+def test_the_links_that_matter_most_come_first_and_the_reply_names_the_way_to_the_rest(linked_pages, end):  # noqa: F811
+    page = BERTH if end == "incoming" else PIER
+
+    def listed(reply: dict) -> dict:
+        return {"next_after": None, **reply["stored_links"]["incoming"]} if end == "incoming" else reply["stored_relationships"]
+
+    async def scenario(client, links, shown, refused):
+        # Ten links: all of them show, and the reply says nothing of a rest.
+        plain = fill(links, 10)
+        found = (await shown(page))["stored_links"][end]
+        assert list(found) == ["status", "total", "items"] and {item["id"] for item in found["items"]} == set(plain)
+
+        plain = fill(links, 13)
+        links.add("zz-replaces", (PIER, "lamp"), RETIRES, BERTH)
+        field = (await shown(page))["stored_links"]
+        found = field[end]
+        assert list(found) == ["status", "total", "rest", "items"]
+        assert (found["total"], len(found["items"]), names({"stored_links": field}, end)[0]) == (14, 10, "zz-replaces")
+        assert "These 10 links matter most. Not shown here: 4 of 14." in found["rest"]
+        everything = await follow(client, found["rest"], listed)
+        assert sorted(item["id"] for item in everything) == sorted([*plain, "zz-replaces"])
+
+        # A client that shows no structured reply shows its text, which holds the same words.
+        reply = await client.call_tool("read_page", {"page": page})
+        assert json.loads("".join(block.text for block in reply.content))["stored_links"][end]["rest"] == found["rest"]
+
+        # Contradiction stands before what states no more than a connection, and after what replaces the page.
+        links.add("zz-opposes", (PIER, "lamp"), "contradicts", BERTH)
+        first = names(await shown(page), end)[:2]
+        # Only a link that ends on the page can replace it. One that starts there ranks with the contradictions.
+        assert first == ["zz-replaces", "zz-opposes"] if end == "incoming" else set(first) == {"zz-replaces", "zz-opposes"}
+
+        # A link that ended is no reason to doubt the page, so it comes after all that hold.
+        links.clear()
+        fill(links, 13)
+        links.add("aa-ended", (PIER, ENDED), RETIRES, BERTH)
+        found = (await shown(page))["stored_links"][end]
+        assert found["total"] == 14 and "aa-ended" not in [item["id"] for item in found["items"]]
+        assert "aa-ended" in [item["id"] for item in await follow(client, found["rest"], listed)]
+
+    linked_pages(scenario)
+
+
+def test_the_named_call_goes_on_to_every_link_of_a_page_with_very_many(linked_pages, vault_root):  # noqa: F811
+    async def scenario(client, links, shown, refused):
+        kinds = sorted(relation_registry.load_registry(vault_root).core)
+        made = []
+        for kind in kinds:
+            for line in LINES:
+                made.append(f"{line}-{kind}")
+                links.add(made[-1], (PIER, line), kind, BERTH)
+        assert len(made) > 64
+        for name, end in ((PIER, "outgoing"), (BERTH, "incoming")):
+            found = (await shown(name))["stored_links"][end]
+            assert found["total"] == len(made) and " To go on, " in found["rest"]
+            everything = await follow(client, found["rest"], lambda reply, end=end: (
+                {"next_after": None, **reply["stored_links"]["incoming"]} if end == "incoming"
+                else reply["stored_relationships"]))
+            assert sorted(item["id"] for item in everything) == sorted(made)
+            places = [(item["kind"], item["id"]) for item in everything]
+            assert places == sorted(places)
+
+    linked_pages(scenario)
+
+
+def test_the_links_of_one_unit_that_matter_most_come_first(linked_pages):  # noqa: F811
+    async def scenario(client, links, shown, refused):
+        targets = [*((PIER, name) for name in ("lamp", *ENDS)), (BERTH, "neap"), (BERTH, "spring"), BERTH, BARE]
+
+        def fill(unit: str, count: int) -> list[str]:
+            links.clear()
+            for at, target in enumerate(targets[:count]):
+                links.add(f"plain-{at:02}", (PIER, unit), "derived_from", target)
+            return [f"plain-{at:02}" for at in range(count)]
+
+        plain = fill("closes", 10)
+        found = (await links.opened(PIER, "closes"))["stored_relationships"]
+        assert [item["id"] for item in found["items"]] == plain
+        assert list(found) == ["status", "total", "next_after", "items"] and found["next_after"] is None
+
+        # All of one rank: the first ten of the store's order, whose cursor leads to the others.
+        plain = fill("closes", 13)
+        found = (await links.opened(PIER, "closes"))["stored_relationships"]
+        assert found["next_after"] == ["derived_from", plain[9]]
+        assert sorted(item["id"] for item in await follow(client, found["rest"], lambda reply: reply["stored_relationships"])) == plain
+
+        # The one that replaces has the last name in that order, so no cursor of the ten would reach all the others.
+        links.add("zz-replaces", (PIER, "closes"), RETIRES, BERTH)
+        found = (await links.opened(PIER, "closes"))["stored_relationships"]
+        assert list(found) == ["status", "total", "rest", "items"]
+        assert (found["total"], [item["id"] for item in found["items"]]) == (14, ["zz-replaces", *plain[:9]])
+        everything = await follow(client, found["rest"], lambda reply: reply["stored_relationships"])
+        assert [item["id"] for item in everything] == [*plain, "zz-replaces"]
+
+    linked_pages(scenario)
+
+
+def test_a_withheld_link_that_replaces_changes_nothing_of_what_a_limited_reader_sees(vault_root, engine):  # noqa: F811
+    _, socket_path = engine
+    engine_client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
+    engine_client.reopen_store(1)
+    links, rules = Links(vault_root), vault_root / "Knowledge Base/_access.yaml"
+    sealed = "Knowledge Base/Notes/Archive/Sealed berth.md"
+    closed = "excluded: [Notes/Archive]\n"
+
+    async def scenario():
+        async with Client(server_module.build_server(require_auth=False)) as client:
+            async def written(rel: str, text: str) -> None:
+                await asyncio.to_thread(save, vault_root, rel, text)
+                await derived(vault_root, rel)
+
+            units = {}
+
+            async def told() -> list[str]:
+                replies = []
+                for args in ({"page": PIER}, {"page": BERTH}, {"page": PIER, "options": {"unit_ref": units["closes"]}},
+                             {"page": PIER, "options": {"relationship_limit": 50}}):
+                    replies.append(json.dumps(await python_read(client, args)))
+                    served = await asyncio.to_thread(engine_read, engine_client, vault_root, args)
+                    assert served.status == "not_served", args
+                return replies
+
+            for rel in (PIER, BERTH, BARE):
+                await written(rel, LINKED[rel])
+            listed = await python_read(client, {"page": PIER, "part": "units"})
+            units.update({unit["unit_ref"].rsplit("#", 1)[1]: unit["unit_ref"] for unit in listed["units"]})
+            for at, (kind, target) in enumerate(
+                    (kind, target) for kind in ("cites", "derived_from", "mentions", "observed_in")
+                    for target in ((BERTH, "neap"), (BERTH, "spring"), BERTH)):
+                links.add(f"seen-{at:02}", (PIER, "closes"), kind, target)
+            rules.write_text(closed, encoding="utf-8")
+            without = await told()
+            assert all(" Not shown here: 2 of 12." in reply for reply in without[:3]) and '"total": 12' in without[3]
+            rules.unlink()
+            await written(sealed, "---\ntype: insight\n---\n\n- [fact] The berth is closed ^closed\n")
+            links.add("zz-from-sealed", (sealed, "closed"), "supersedes", BERTH)
+            links.add("zz-to-sealed", (PIER, "closes"), "supersedes", sealed)
+            assert names(await python_read(client, {"page": BERTH}), "incoming")[0] == "zz-from-sealed", "the link is there"
+            assert names(await python_read(client, {"page": PIER}), "outgoing")[0] == "zz-to-sealed", "the link is there"
+            rules.write_text(closed, encoding="utf-8")
+            assert await told() == without
+
+    asyncio.run(scenario())

@@ -411,6 +411,7 @@ def test_the_units_of_a_page_read_as_python_shows_them(vault_root, engine, monke
                 ("links", {"options": {"unit_ref": f"{ref}#closes", "links": True}}),
                 ("relationship_limit", {"options": {"unit_ref": f"{ref}#closes", "relationship_limit": 5}}),
                 ("more", {"part": "units", "more": "next"}),
+                ("unit_ref", {"options": {"unit_ref": "#^closes"}}),
             ):
                 served = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": HARBOUR, **args})
                 assert (served.status, served.reason) == ("not_served", f"args_unported_{name}"), args
@@ -637,17 +638,22 @@ def test_the_stored_links_of_a_page_read_as_python_shows_them(linked_pages, vaul
         execute(vault_root, ("UPDATE store_relationships SET retired_revision = 1", ()))
         assert await shown(PIER) == {}
 
-        # More links than a reply names, from units with each kind of date.
+        # Links from units with each kind of date, and then more of them than a reply names.
         links.clear()
+        ended = {"day-past", "year-past", "bound-past", "no-such-precision"}
         for at, name in enumerate(ENDS):
             links.add(f"dated-{at}", (PIER, name), "supports", BERTH)
+        found = (await shown(BERTH))["stored_links"]["incoming"]
+        assert {item["source_anchor"] for item in found["items"]} == set(ENDS)
+        assert {item["source_anchor"] for item in found["items"] if item.get("history")} == ended
+        for at, name in enumerate(ENDS):
             links.add(f"other-{at}", (PIER, name), "derived_from" if at % 2 else "supersedes", (BERTH, "neap"))
         assert (await shown(PIER))["stored_links"]["outgoing"]["total"] == 16
         found = (await shown(BERTH))["stored_links"]["incoming"]
         assert (found["total"], len(found["items"])) == (16, 10)
-        assert {item["source_anchor"] for item in found["items"]} == set(ENDS)
-        assert {item["source_anchor"] for item in found["items"] if item.get("history")} == {
-            "day-past", "year-past", "bound-past", "no-such-precision"}
+        # The eight that hold come before every one that ended.
+        assert [item.get("history", False) for item in found["items"]] == [False] * 8 + [True] * 2
+        assert {item["source_anchor"] for item in found["items"][:8]} == set(ENDS) - ended
 
         # A window of a long text says what the whole page has.
         links.clear()
@@ -687,7 +693,7 @@ def test_the_stored_links_of_one_unit_read_as_python_shows_them(linked_pages, va
         links.add("deleted", (PIER, "closes"), "supports", TRASHED)
         assert (await links.opened(PIER, "closes"))["stored_relationships"]["total"] == 1
 
-        # More links than a read names: the first ten by relation and id, and where the next ones start.
+        # More links than a read names: the ten that matter most, by relation and id within one rank.
         links.clear()
         targets = [(BERTH, "neap"), (BERTH, "spring"), *((PIER, name) for name in ENDS)]
         for at in range(13):
@@ -695,8 +701,8 @@ def test_the_stored_links_of_one_unit_read_as_python_shows_them(linked_pages, va
             links.add(f"many-{12 - at:02}", (PIER, "lamp"), "supports" if at % 2 else "derived_from", targets[at // 2])
         many = (await links.opened(PIER, "lamp"))["stored_relationships"]
         assert (many["total"], len(many["items"])) == (13, 10)
-        assert many["next_after"] == [many["items"][-1]["kind"], many["items"][-1]["id"]]
-        order = [(item["kind"], item["id"]) for item in many["items"]]
+        assert "next_after" not in many and "Not shown here: 3 of 13." in many["rest"]
+        order = [(item["kind"] != "supports", item["id"]) for item in many["items"]]
         assert order == sorted(order) and order[0][0] != order[-1][0]
 
         # Each link takes the dates of the unit that it starts from.

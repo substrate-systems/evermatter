@@ -2930,11 +2930,12 @@ _UNASKED_RELATIONSHIPS = 10
 STORED_RELATIONSHIPS_UNCHECKED = "stored links could not be checked, so this unit may have links that are not shown"
 
 
-def _unasked_stored_relationships(vault_root: Path, path: str, anchor: str | None) -> dict[str, Any]:
+def _unasked_stored_relationships(
+    vault_root: Path, path: str, anchor: str | None, unit_ref: str | None = None,
+) -> dict[str, Any]:
     """The fields that show an exact unit read's stored relationships when it did not ask for them.
 
-    `stored_relationships` holds the first page of the links the caller may see, as `relationship_limit` serves it;
-    a unit with none adds nothing, and a link whose far end the caller may not see counts nowhere. A store that
+    `stored_relationships` holds the links the caller may see that matter most, and names the call for the others; a unit with none adds nothing, and a link whose far end the caller may not see counts nowhere. A store that
     cannot answer adds `stored_relationships_unchecked` instead. The listing never fails the read.
     """
     from . import unit_edges
@@ -2943,7 +2944,8 @@ def _unasked_stored_relationships(vault_root: Path, path: str, anchor: str | Non
     if not store_mode.store_mode_for_reads(vault_root):
         return {}
     try:
-        page = unit_edges.relationship_page(vault_root, path, anchor, limit=_UNASKED_RELATIONSHIPS)
+        page = unit_edges.relationship_page(vault_root, path, anchor, limit=_UNASKED_RELATIONSHIPS,
+                                            ranked_for=unit_ref or f"{context_refs.vault_ref(path)}#{anchor}")
     except Exception:  # noqa: BLE001 - optional enrichment soft-fails; the read says its stored links are unknown
         log.warning("stored relationships unavailable on a unit read", exc_info=True)
         page = unit_edges.RelationshipPage()
@@ -10805,7 +10807,7 @@ def read_memory_stored(
     units: bool = False,
     brief: bool = False,
     relationship_limit: int | None = None,
-    relationship_after: tuple[str, str] | None = None,
+    relationship_after: list[str] | None = None,
     expand_embeds: bool = False,
     pending_write_refs: list[str] | None = None,
     for_edit: bool = False,
@@ -10825,7 +10827,7 @@ def read_memory_stored(
         include_history: Edit/supersession history.
         links: Inbound/outbound wikilinks.
         include_raw: Raw Markdown.
-        unit_ref: Exact recall unit ref; history can include retained revisions.
+        unit_ref: Exact recall unit ref, or a block of the page as a text names it (#^name); history can include retained revisions.
         purpose: Declared purpose; governs visibility.
         history_limit: Retained revisions per page, from 1 to 50.
         history_continuation: Position from the previous revision_history envelope.
@@ -10834,8 +10836,8 @@ def read_memory_stored(
         offset: Start, in characters, of a window of a long Source's extracted text; follow `window.next_offset`.
         units: List the page's observation units with the id each edit takes; `unavailable` when the principal sees a released view.
         brief: Read `path` as a topic (a page or free text) and serve its brief: conclusions, sources, open questions, and changes since this principal's last read.
-        relationship_limit: With an exact unit reference, list up to 50 stored relationships.
-        relationship_after: The next_after value from the previous unit relationship page.
+        relationship_limit: List up to 50 stored relationships that start on the page, or on the unit of unit_ref.
+        relationship_after: The next_after value from the previous relationship page.
         expand_embeds: Include the contents of up to 64 units embedded by this page.
         pending_write_refs: Up to five refs from your earlier saves. The reply lists only those still
             waiting; a ref it leaves out may be saved or failed, so read that ref to check.
@@ -10845,8 +10847,14 @@ def read_memory_stored(
     from .vault_store import read as store_read
 
     relationships_requested = relationship_limit is not None or relationship_after is not None
-    if relationships_requested and unit_ref is None:
-        raise ValueError("UNIT_REFERENCE_REQUIRED: relationship pagination requires an exact unit reference")
+    if relationships_requested and unit_ref is None and (
+        frontmatter_only or include_history or links or include_raw or units or brief or expand_embeds
+        or continuation is not None or offset is not None or context_views_module.in_view_namespace(path)
+    ):
+        raise ValueError(
+            "INVALID_RELATIONSHIP_READ_OPTIONS: relationship_limit and relationship_after on a page return its stored "
+            "links alone; leave out the other read options, or give the unit_ref of one unit"
+        )
     if expand_embeds and (unit_ref is not None or frontmatter_only or include_raw or brief
                          or continuation is not None or offset is not None or context_views_module.in_view_namespace(path)):
         raise ValueError("INVALID_EMBED_READ_OPTIONS: expand_embeds requires a page body read")
@@ -10918,6 +10926,13 @@ def read_memory_stored(
             )
         from .vault_store import unit_anchors
 
+        if unit_ref.startswith("#^"):
+            # A block as a page's text names it. The page decides first, so a page that the caller may not see says no more.
+            written = unit_ref
+            path = _resolve_memory_identifier(vault_root, _resolve_read_page(vault_root, path), serve_stale=True)
+            _, _, named = _read_unit_page(
+                vault_root, path, written, resolve=lambda document: document.resolve_fragment(written))
+            unit_ref = (named.unit and named.unit.unit_ref) or named.unit_ref or written
         alias = unit_anchors.lookup(vault_root, unit_ref)
         selected = None
         if alias is not None:
@@ -10941,20 +10956,14 @@ def read_memory_stored(
         if relationships_requested and unit.status == "found" and unit.unit is not None:
             from . import unit_edges
 
-            after = relationship_after
-            if after is not None:
-                if (not isinstance(after, (tuple, list)) or len(after) != 2
-                        or not all(isinstance(value, str) for value in after)):
-                    raise ValueError("INVALID_RELATIONSHIP_CURSOR: use next_after from a relationship page")
-                after = (after[0], after[1])
             relationship_page = unit_edges.relationship_page(
                 vault_root, page.path, unit.unit.anchor,
-                limit=50 if relationship_limit is None else relationship_limit,
-                after=after,
+                limit=unit_edges.RELATIONSHIP_PAGE_LIMIT if relationship_limit is None else relationship_limit,
+                after=_relationship_cursor(relationship_after),
             )
             out["stored_relationships"] = relationship_page.as_dict()
         elif unit.status == "found" and unit.unit is not None:
-            out.update(_unasked_stored_relationships(vault_root, page.path, unit.unit.anchor))
+            out.update(_unasked_stored_relationships(vault_root, page.path, unit.unit.anchor, unit_ref))
         if (
             unit.status == "found"
             and unit.unit is not None
@@ -10989,6 +10998,10 @@ def read_memory_stored(
         include_raw=include_raw,
         follow_corrections=follow_corrections,
     )
+    if relationships_requested:
+        return _read_with_parser_notice(vault_root, _outgoing_page_links(
+            vault_root, result, limit=relationship_limit, after=_relationship_cursor(relationship_after),
+        ))
     if expand_embeds and isinstance(result.get("body"), str):
         from . import unit_embeds
 
@@ -11009,6 +11022,38 @@ def read_memory_stored(
     if units:
         result["units"] = observe_memory_module.page_units(vault_root, result)
     return _read_with_parser_notice(vault_root, result)
+
+
+def _relationship_cursor(after: object) -> tuple[str, str] | None:
+    if after is None:
+        return None
+    if not isinstance(after, (tuple, list)) or len(after) != 2 or not all(isinstance(value, str) for value in after):
+        raise ValueError("INVALID_RELATIONSHIP_CURSOR: use next_after from a relationship page")
+    return after[0], after[1]
+
+
+def _outgoing_page_links(
+    vault_root: Path, page: Mapping[str, Any], *, limit: int | None, after: tuple[str, str] | None,
+) -> dict[str, Any]:
+    """The stored links that start on a page that the caller has just read, in pages, as a unit read gives its own.
+
+    A page below full release shows no stored links in its own read, so this one says no more than that it cannot tell.
+    """
+    from . import unit_edges
+
+    limit = unit_edges.RELATIONSHIP_PAGE_LIMIT if limit is None else limit
+    unit_edges.check_relationship_limit(limit)
+    found = unit_edges.page_links(
+        vault_root, (page["path"],), incoming=False, limit=limit, after=after, paged=True,
+    ).outgoing if page.get("release_level", egress_module.LEVEL_FULL) == egress_module.LEVEL_FULL else None
+    if found is None or found.total is None:
+        listed: dict[str, Any] = {"status": "unavailable"}
+    else:
+        listed = {
+            "status": "available", "total": found.total,
+            "next_after": None if found.next_after is None else list(found.next_after), "items": found.items,
+        }
+    return {**{key: page[key] for key in ("path", "release_level") if key in page}, "stored_relationships": listed}
 
 
 # The read leaf an agent calls. Its own text is `read_memory_stored`'s, so the command's published
@@ -11056,7 +11101,8 @@ def op_read_memory(vault_root: Path, *args: Any, **kwargs: Any) -> dict:
             try:
                 stored = unit_edges.page_links(
                     vault_root, (result["path"],), follow_corrections=options.get("follow_corrections", True),
-                ).fields()
+                    ranked=True,
+                ).fields(page=result["path"])
             except Exception:  # noqa: BLE001 - links never break a page read; the read says that they are not checked
                 log.debug("page links: page read links unavailable", exc_info=True)
                 stored = {"stored_links_unchecked": unit_edges.PAGE_LINKS_UNCHECKED}

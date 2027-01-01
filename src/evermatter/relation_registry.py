@@ -105,6 +105,57 @@ def has_behaviour(behaviours: Container[str], behaviour: str) -> bool:
     return behaviour in behaviours
 
 
+#: The relation registry's closed behaviour values, as `RELATION_BEHAVIOURS` declares them:
+#: these are the values `behaviours_of` returns that code branches on, never a
+#: relation key or family name. Tier 0 is a connection that corrects or settles
+#: the seed itself; tier 1 is the seed's sourcing; generic and associative
+#: edges (plain links included) take the last tier.
+# nosemgrep: ep-word-set -- the closed behaviour values the registry schema declares and this code implements
+TIER_ZERO_BEHAVIOURS: frozenset[str] = frozenset(
+    {"replaces", "corrects", "opposes", "settles"}
+)
+TIER_ONE_BEHAVIOUR = "sources"  # nosemgrep: ep-word-literal -- the registry's closed behaviour value for sourcing
+# nosemgrep: ep-word-set -- the closed behaviour values that drop a connection to the last tier
+LAST_TIER_BEHAVIOURS: frozenset[str] = frozenset(
+    {"associative", "plain_link"}
+)
+#: An inbound edge whose relation carries `replaces` names a newer page that
+#: replaced the seed, so it ranks before even the seed's own corrections.
+INBOUND_REPLACES_BEHAVIOUR = "replaces"  # nosemgrep: ep-word-literal -- closed registry behaviour value
+#: The rank of a connection that no longer holds, after every one that does.
+ENDED_TIER = 4
+
+
+def connection_tier(
+    registry: RelationRegistry,
+    relation: str,
+    *,
+    generic: bool,
+    typed: bool,
+    direction: str,
+    history: bool = False,
+    collection: bool = False,
+) -> int:
+    """A connection's rank from closed registry attributes only (C4/C6); an ended relation ranks after them all.
+
+    Recall and the stored links of a page read both rank by it. A link to a collection manifest (`collection`, the
+    target's catalogue kind) never takes the last tier: it is the route from a lead to the collection's rows, so it
+    ranks above the generic links that would otherwise crowd it out of `working_set.TASK_LINKS_PER_CANDIDATE`.
+    """
+    if history:
+        return ENDED_TIER
+    behaviours = registry.behaviours_of(relation)
+    if direction == "inbound" and has_behaviour(behaviours, INBOUND_REPLACES_BEHAVIOUR):
+        return -1
+    if behaviours & TIER_ZERO_BEHAVIOURS:
+        return 0
+    if has_behaviour(behaviours, TIER_ONE_BEHAVIOUR):
+        return 1
+    if generic or not typed or behaviours & LAST_TIER_BEHAVIOURS:
+        return 2 if collection else 3
+    return 2
+
+
 #: How a frontmatter field relates its page to the relation's other end: `forward` makes the page
 #: the edge's source, `reverse` its target.
 FRONTMATTER_DIRECTIONS = frozenset(  # nosemgrep: ep-word-set -- closed set of the binding schema

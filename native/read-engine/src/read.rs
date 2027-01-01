@@ -686,6 +686,8 @@ fn arguments(args: &Value) -> Result<Asked, Reason> {
         }
         for (option, value) in &options {
             asked = match (option.as_str(), value) {
+                // A block as the page's text names it. Python finds the unit that holds it.
+                ("unit_ref", Value::String(reference)) if reference.starts_with("#^") => return Err(unported("unit_ref")),
                 ("unit_ref", Value::String(reference)) => Part::Unit(reference.to_owned()),
                 ("frontmatter_only", Value::Bool(true)) => Part::Header,
                 ("include_raw", Value::Bool(true)) => Part::Raw,
@@ -2664,6 +2666,7 @@ pub(crate) mod tests {
             (serde_json::json!({"frontmatter_only": "true"}), "args_unported"),
             (serde_json::json!({"frontmatter_only": true, "links": true}), "args_unported_links"),
             (serde_json::json!({"unit_ref": "u", "links": true}), "args_unported_links"),
+            (serde_json::json!({"unit_ref": "#^u"}), "args_unported_unit_ref"),
             (serde_json::json!({"links": 1}), "args_unported_links"),
             (serde_json::json!({"for_edit": true}), "args_unported"),
             (serde_json::json!({"offset": -1}), "args_unported"),

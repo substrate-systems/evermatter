@@ -67,7 +67,7 @@ On a page read, `stored_links` SHALL stand directly before `frontmatter`. It SHA
 
 ### Requirement: Each stored link stands in one direction
 
-`outgoing` SHALL list the stored links that start on the page. `incoming` SHALL list those that start on another page and end on the page or on a unit of it. `target_anchor` SHALL be null when the link ends on a page. `kind` SHALL be the stored relation type, and no reader SHALL choose, order or drop a link by a particular type.
+`outgoing` SHALL list the stored links that start on the page. `incoming` SHALL list those that start on another page and end on the page or on a unit of it. `target_anchor` SHALL be null when the link ends on a page. `kind` SHALL be the stored relation type, and no reader SHALL choose, order or drop a link by the name of a particular type.
 
 #### Scenario: A link between two units of one page
 
@@ -84,15 +84,52 @@ On a page read, `stored_links` SHALL stand directly before `frontmatter`. It SHA
 - **WHEN** a stored link has a relation type that the vault's own vocabulary adds
 - **THEN** the field lists it with that type as `kind`, under the same rules as every other type
 
-### Requirement: Each direction gives an exact total and its first ten links
+### Requirement: Each direction gives an exact total and ten links at most
 
-`total` SHALL be the exact number of stored links in the direction that the caller may see, and `status` SHALL then be `available`. `items` SHALL hold the first ten at most. Outgoing items SHALL stand in the order of source unit id, relation type and link id. Incoming items SHALL stand in the order of relation type and link id.
+`total` SHALL be the exact number of stored links in the direction that the caller may see, and `status` SHALL then be `available`. `items` SHALL hold the first ten at most, in the order of importance. Within one rank, outgoing items SHALL stand in the order of source unit id, relation type and link id, and incoming items in that of relation type and link id.
 
 #### Scenario: A page with very many links
 
 - **WHEN** a page has several hundred stored links in each direction, and a caller reads it
 - **THEN** each direction gives its exact total and ten items, in the order of this requirement
 - **AND** the store finds the links through the indexes on the page's own ends, with no scan of all relationships
+
+### Requirement: The links that decide whether a page may be relied on come first
+
+A page read and a read of one unit SHALL rank stored links by the behaviours that the vocabulary declares, in the one ranking that recall uses. An incoming link that replaces the page SHALL come first, then the links that correct, oppose or settle, then sources, then the others, then associative ones. An ended link SHALL come after every link that holds. Only links that the caller may see SHALL have a rank.
+
+#### Scenario: The link that replaces a page has the last name
+
+- **WHEN** fourteen links end on a page, and the relation of the one that replaces the page sorts last
+- **THEN** that link is the first of the ten items
+
+#### Scenario: A withheld link that replaces a page
+
+- **WHEN** the page at the other end of such a link is withheld from the caller
+- **THEN** the reply is the same, byte for byte, as without that link
+
+### Requirement: A reply that hides links names the call that lists them
+
+When a direction or a unit holds more links than it shows, `rest` SHALL stand before `items`. It SHALL say how many are not shown, and name the exact call that lists all of them by relation type and link id, in the names of the caller's own tools. When nothing is hidden, `rest` SHALL be absent.
+
+#### Scenario: Every hidden link is reached
+
+- **WHEN** a direction holds more links than one page of the named call, and the caller follows its cursor to the end
+- **THEN** the caller has every link of the direction once
+
+#### Scenario: A cursor that would skip a link
+
+- **WHEN** the ten links of a unit are not the first ten by relation type and link id
+- **THEN** the reply holds no `next_after`, and `rest` names the call that starts at the first link
+
+### Requirement: A page read lists the stored links that start on the page
+
+A page read with `relationship_limit` or `relationship_after` and without `unit_ref` SHALL list the stored links that start on the page, in pages, as `stored_relationships`. It SHALL decide the page as any read of it does, and SHALL give no link of a page that is not released in full.
+
+#### Scenario: The links of a page with very many
+
+- **WHEN** a caller reads a page with `relationship_limit` and follows `next_after`
+- **THEN** the caller has every stored link that starts on the page once
 
 ### Requirement: A reply with stored links leads with them
 
