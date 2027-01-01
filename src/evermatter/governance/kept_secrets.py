@@ -89,6 +89,11 @@ def holds_mark(frontmatter: object) -> bool:
     return isinstance(frontmatter, Mapping) and frontmatter.get(FIELD) is True
 
 
+def mark_of_unreadable(front: str) -> dict[str, bool]:
+    """The mark alone, when front matter that cannot be read holds its line. One typing error must not open the text."""
+    return {FIELD: True} if any(line.startswith(f"{FIELD}: true") for line in front.splitlines()) else {}
+
+
 def marked(rel_path: str | Path, frontmatter: object) -> bool:
     """Whether the page at this vault-relative path is a Source that keeps its text on request."""
     if not holds_mark(frontmatter):
@@ -135,7 +140,7 @@ def without_text(rel_path: str | Path, markdown: str) -> str:
     if (match := vault.frontmatter_match(markdown)) is None:
         markdown = vault.markdown_lf(markdown)
         match = vault.frontmatter_match(markdown)
-    return markdown[: match.start(2)]
+    return markdown[: match.start(2)] if match is not None else ""  # Nothing says where the front matter ends.
 
 
 def version_salt(markdown: str, frontmatter: object) -> str | None:
@@ -148,7 +153,8 @@ def version_salt(markdown: str, frontmatter: object) -> str | None:
         return None
     from .. import vault
 
-    block = vault.frontmatter_match(vault.markdown_lf(markdown)).group(1)
+    text = vault.markdown_lf(markdown)
+    block = match.group(1) if (match := vault.frontmatter_match(text)) else text
     return "\n".join(line for line in block.split("\n") if line.startswith(f"{FIELD}:"))
 
 
