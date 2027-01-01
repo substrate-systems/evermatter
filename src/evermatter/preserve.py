@@ -1350,6 +1350,13 @@ def preserve(
         container_stack.close()
         artifact_stage.close()
 
+    from . import due_state, due_state_queue
+
+    # The page of a kept file is outstanding from the moment it lands, as a new Source is (`add`). Without a projection
+    # queue each member of an archive would save the whole projection, so there it waits for the next reconcile.
+    if due_state_queue.serves(vault_root):
+        due_state.refresh_after_writes(vault_root, [due_state.PageWrite(sidecar_rel)])
+
     from .media_store import enqueue_offload
 
     if media_type == "image" and capture_metadata.lacks_camera_metadata(vault_root, artifact_path, artifact_path.name):
@@ -2894,12 +2901,16 @@ def _set_asr_facts(content: str, asr: AsrFacts | None) -> str:
         (_ASR_MODE_FIELD, text(asr.language_mode)),
         *languages,
         ("asr_decoding", text(asr.decoding)),
+        *([("asr_decoding_reason", text(asr.decoding_reason))] if asr.decoding_reason is not None else []),
         ("asr_speech_seconds", number(asr.speech_seconds, 2)),
         ("asr_duration_seconds", number(asr.duration_seconds, 2)),
         ("asr_policy", text(asr.policy)),
     ]
     if asr.unread_stretches is not None:
         fields.append(("asr_unread_stretches", str(asr.unread_stretches)))
+    if asr.lines_split is not None:
+        fields.append(("asr_lines_split", str(asr.lines_split)))
+        fields.append(("asr_lines_left_whole", str(asr.lines_left_whole or 0)))
     if asr.tracks_policy is not None:
         fields.append(("asr_tracks_policy", text(asr.tracks_policy)))
     if asr.tracks_skipped is not None:

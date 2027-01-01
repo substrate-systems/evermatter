@@ -69,6 +69,8 @@ _KIND_BY_EXT: dict[str, str] = {
 KINDS = frozenset(_KIND_BY_EXT.values())
 #: The kinds the CLIP index embeds: an image whole, a video by its keyframes.
 VISUAL_KINDS = frozenset({"image", "video"})  # nosemgrep: ep-word-set -- a subset of the closed KINDS above, not a vocabulary
+#: The kinds whose extracted text is a transcript of speech.
+SPEECH_KINDS = frozenset({"audio", "video"})  # nosemgrep: ep-word-set -- a subset of the closed KINDS above, not a vocabulary
 
 
 #: The bytes of a file name that was too long, once it is cut: room stays for what a store adds to a name.

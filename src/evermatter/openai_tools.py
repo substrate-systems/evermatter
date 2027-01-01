@@ -242,9 +242,11 @@ def _shorter(name: str, description: str, texts: Mapping[str, str | None] | None
 
 _REVIEW = "From the preview that a profile page or a weak relation needs."
 _FILES = "At most eight."
+#: ChatGPT fills in the address when the model names an attachment. A send by path needs a shell, which a chat app lacks.
+_ATTACHED = "Files attached to the chat, at most eight. Put the path or name you see in file_id and download_url: the app adds the address. If the answer says that none came, use upload. Handles from upload_files go back unchanged."
 _UPLOAD = (
-    "One file on your disk, by its path. Send it with the skill's upload block and the reply's send values. Only the "
-    "person has it: {}, and give them the link in the reply.")
+    "One file on a computer where you run shell commands, by its path: send it with the skill's upload block and the "
+    "reply's send values. Else {}: the person sends the file, so give them the link in the reply.")
 _UPLOAD_PATH = "Absolute."
 
 _TYPED: tuple[WireTool, ...] = (
@@ -322,14 +324,14 @@ _TYPED: tuple[WireTool, ...] = (
     ),
     _shorter(
         "save_source",
-        f"Keep a file, a link or original text unchanged. Never keep {_NEVER}, or a picture that shows one, also when "
+        f"Keep a file, a link or original text unchanged. A file or picture attached to the chat goes in files. Never keep {_NEVER}, or a picture that shows one, also when "
         "asked: say that OpenAI does not allow it here and that another connected app can keep it. Keep a health record "
-        "only when the person asks. Where saving without asking is on, keep every other file that the person shows you, "
-        "never a repository file you work on. A voucher, ticket or booking stays whole, code included. First add its "
+        "only when the person asks. Where saving without asking is on, keep every other file that the person shows you, and "
+        "each article they paste (its text in content, with its url; without one, source_kind pasted-article), never a repository file you work on. A voucher, ticket or booking stays whole, code included. First add its "
         "plan item, dated the day to act by: title what it is, from whom and its last day, body its value. Never retype a file. No file to "
         "attach? Save the facts and say that the picture was not kept. For a web page, document or video send only "
         f"title and its https url. {_WHICH_MEMORY}",
-        {"source_kind": "Such as contract.", "content": "The original text; not with files.", "files": _FILES,
+        {"source_kind": "Required, except for a link alone: what it is, such as contract or recipe.", "content": "The original text; not with files.", "files": _ATTACHED,
          "files[].diarize": "Label the speakers.", "files[].tracks": "Separate microphones.",
          "upload": f"{_UPLOAD} Not with files or content.", "upload.path": _UPLOAD_PATH, "upload.filename": None,
          "document_form": "Such as abstract.", "sensitivity": "Such as identity or health.",
@@ -338,11 +340,11 @@ _TYPED: tuple[WireTool, ...] = (
     ),
     _shorter(
         "save_evidence",
-        "Keep proof unchanged in the turn it arrives: text with a name, files, or upload. "
+        "Keep proof unchanged in the turn it arrives: text with a name, files for everything attached to the chat, or upload. "
         f"Never {_NEVER}, or a picture that shows one; a health record only when the person asks. "
         "For an original to read later use save_source.",
         {"scope": "Case or project key.", "category": None, "name": "File name for text.",
-         "text": "Unchanged.", "files": _FILES, "files[].diarize": "Label the speakers.",
+         "text": "Unchanged.", "files": _ATTACHED, "files[].diarize": "Label the speakers.",
          "files[].tracks": "Separate microphones.", "upload": f"{_UPLOAD} Not with files or text.",
          "upload.path": _UPLOAD_PATH, "upload.filename": None,
          "title": "What one file shows.", "domain": "The subject, such as meals.",
@@ -360,7 +362,8 @@ _TYPED: tuple[WireTool, ...] = (
     ),
     _shorter(
         "upload_files",
-        "Send several files from your disk. Give filename, size_bytes and expected_sha256, then send each with the "
+        "Send several files from a computer where you run shell commands. A file attached to the chat goes in files of "
+        "save_source or save_evidence instead. Give filename, size_bytes and expected_sha256, then send each with the "
         "skill's upload block and the reply's send values. What save_source never keeps is never sent. Evidence with "
         "scope and category saves on arrival. For one file use save_source or save_evidence with upload.",
         {"lane": "source for originals, evidence for proof.", "expected_sha256": None, "size_bytes": None,
@@ -501,15 +504,18 @@ TOOLS: dict[str, WireTool] = {tool.name: tool for tool in (*_TYPED, *openai_adde
 # --- What `read_instructions` adds -------------------------------------------------------------
 
 _FILES_GUIDE = (
-    "Keep a file as its original bytes. A file that this app holds as an attachment goes in files of save_source (an "
-    "original) or save_evidence (proof). One file on your disk goes in upload={path}, its absolute path, of the same two "
+    "Keep a file as its original bytes. A file attached to the chat goes in files of save_source (an "
+    "original) or save_evidence (proof): put the path or name you see in file_id and download_url, and the app adds the "
+    "address. One file on a computer where you run shell commands, or an attached one whose address did not come, goes in upload={path}, its absolute path, of the same two "
     "tools. Then send it with the skill's upload block: give the block the reply's send.url and send.ticket and the "
     "file's path. The file is saved when it arrives, and the block prints the server's answer: repeat its outcome to the "
     "person. For several files call upload_files with the filename, size_bytes and expected_sha256 of each and the lane "
     "source or evidence. Send each in the same way, then call save_source or save_evidence with the returned file "
-    "handles in files. A folder goes through the skill's import steps. For a file that only the person has, send "
-    "upload={} and give the person the page link or the home_url of the reply in the same answer. If your client blocks the shell, answer only: "
-    "'I couldn't save the file because this client blocked the upload.' If the outcome is unknown, read check_progress "
+    "handles in files. A folder goes through the skill's import steps. For a file that only the person has, and "
+    "wherever you run no shell commands, send upload={} and give the person the page link or the home_url of the reply "
+    "in the same answer. If your client blocks the shell, say: 'I couldn't "
+    "save the file because this client blocked the upload.' Name no step, send neither the file nor its text in another way, "
+    "and add that the person can add it on their own Home page. If the outcome is unknown, read check_progress "
     "of upload before you answer. The ticket is a secret: never show it to the person. "
     f"Never send {_NEVER}, or a picture that shows one."
 )
@@ -584,7 +590,7 @@ LEFT_OUT: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-dict -- the close
     "Get the original with download_files.": ("media.video", "media.image", "media.preview", "media.audio"),
     "Only a memory on the person's own computer does it.": (
         "procedures.approve", "procedures.revoke", "procedures.quarantine", "videos.find", "web.read",
-        "faces.status", "faces.set", "faces.name", "faces.delete",
+        "faces.status", "faces.set", "faces.name", "faces.delete", "voice_prints.answer",
     ),
     "This list does not offer it yet. Read the file with query_data_file, then send its rows to add_records.": (
         "records.import",

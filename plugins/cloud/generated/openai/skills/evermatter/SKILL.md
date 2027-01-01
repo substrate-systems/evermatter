@@ -12,8 +12,10 @@ MCP calls use the typed tools shown by discovery; each takes its own fields.
 Call `read_instructions(topic=<tool>)` for the
 arguments and one example. Keep file attachments in the top-level `files` field. Keep a proof file the user
 shares (a label, receipt, invoice or warranty) as Evidence in the turn it arrives: the file
-itself, never only a transcription. With no file handle, call
-`save_evidence(scope=..., category=..., upload={})` and give the user its `page` link.
+itself, never only a transcription. A file attached to the chat
+goes in `files` of `save_evidence` or `save_source`, by the path or name you see. For a file on a computer where you run
+shell commands, or an attached one whose address did not come, use `upload={path}` of the same two tools. For a file
+that only the person has, use `upload={}` and give them its `page` link.
 
 Evermatter is the connector/MCP; the managed root is the governed layer of a
 markdown vault (Obsidian optional). Paths in this skill and its references are relative

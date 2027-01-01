@@ -794,6 +794,9 @@ def _assess_lineage(vault_root: Path, change: dict[str, Any]) -> None:
 
 def _unreadable_config(error: Exception) -> OpError:
     """The settings file holds every machine setting, so a damaged one is refused, not replaced."""
+    if isinstance(error, mode.ConfigBusy):
+        return OpError("SETTINGS_CONFIG_BUSY", str(error), "Send the same change again in a moment.",
+                       details={"status": "refused", "committed": False})
     return OpError("SETTINGS_CONFIG_UNREADABLE", str(error), "The machine's owner repairs the config file, then "
                    "retries the change.", details={"status": "refused", "committed": False})
 

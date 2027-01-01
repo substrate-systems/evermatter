@@ -263,7 +263,9 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
         read_door_release,
         read_door_search,
         recall_summary,
+        save_rebuild,
         source_corrections,
+        speech_terms,
     )
     from .collection_store import ownership
     from .command_surface import mcp_request_id
@@ -334,9 +336,15 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
                     attempt.kept_back = {read_door.mark({"kind": read_door.WITHHELD, "path": path}): "withheld $.records[]"
                                          for path in refused or replaced}
                     raise Pass("withheld" if refused else "released_in_part" if withheld else "links_to_replaced")
+                if asks is not None and save_rebuild.notice(root) is not None:
+                    # Only Python's search and recall say that a rebuild is open. A records reply says it at its release.
+                    raise Pass("saves_rebuilding")
                 if recall:
                     read_door_recall.told_once(attempt, root, answer, arguments.get("session"))
                 reply = read_door_search.packed(root, answer, shown or [], arguments, before) if search else answer.reply
+                if not (records or recall):
+                    # The engine holds no registry of the vault's speech terms, so Python adds them, as to its own reply.
+                    reply = {**reply, **speech_terms.beside(root, reply)}
                 if asks is None and not records:
                     # The first record is the page that was asked for. It bears the page's path when the page has no ref.
                     collector.refs = {page["path"]: page["unit"] for page in answer.records[:1]
@@ -825,11 +833,15 @@ def _rehearse(name: str, arguments: dict[str, Any]) -> tuple[read_door.Attempt, 
 
     command = next(command for command in commands.product_commands_for("mcp") if command.name == read_door.command_of(name))
     rest = name in read_door.REST_COMMANDS
+    surface = server_rest.surface() if rest else None
+    if surface is not None and command.name == "activate_context":
+        # Most recalls over REST are the hooks', and the engine keeps what it built for their spelling.
+        surface = capabilities.for_agent(surface)
     attempt = read_door.Attempt(rehearsal=True)
     token = read_door.ATTEMPT.set(attempt)
     try:
         with (principal.request_scope(principal.owner_principal(surface="rest" if rest else "mcp")),
-              capabilities.active_surface(server_rest.surface()) if rest else nullcontext()):
+              capabilities.active_surface(surface) if surface is not None else nullcontext()):
             dispatch(command, vault.resolve_vault(), **arguments)
     except Pass as passed:
         return attempt, passed
