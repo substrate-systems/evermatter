@@ -83,6 +83,9 @@ RELATION_BEHAVIOURS = frozenset(
         # The weakest relation for its pages: a menu ranks it after every other option, however
         # often the vault writes it (`relation_options.ranked_options`).
         "fallback",
+        # Between two domain profile pages, the page's domain gets the target's as its parent in the
+        # domain registry (`domain_parents`).
+        "nests_domain",
     )
 )
 

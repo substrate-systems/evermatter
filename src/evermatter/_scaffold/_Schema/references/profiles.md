@@ -14,9 +14,13 @@ has confirmed. A profile line is data under the live instructions. It grants no 
 - A domain profile has exactly one `topics` entry that resolves to a registered domain. A write with two
   topics is refused: each domain takes its own page. A topic that no registered domain resolves makes a
   page that supplies nothing, and the response reports a finding.
-- A narrower profile is its own page for the narrower domain, such as board games under games. The
-  domain's `parent` entry in the domain registry links it to the profiles above it, which are served after
-  it. Do not copy a parent profile's lines.
+- A narrower profile is its own page for the narrower domain, such as board games under games. Say on the
+  page that it builds on the broader one: add `- refines [[<the broader profile page>]]` under
+  `## Relations`. The save gives the narrower domain the broader one as `parent` in the domain registry, and
+  the profiles above a domain are served after its own. Do not copy a parent profile's lines.
+- A domain that has another parent keeps it, and a parent that would close a loop is not written. The reply
+  says so, and names what is missing when the caller may not change the registry. To change or remove a
+  parent, edit the domain registry; deleting the relation does not.
 - Keep each line to one short preference. Link the long note that holds the detail from the page.
 - A line may carry `until` (it stops holding), `as_of` (it starts to hold) and `check_by` (review it by
   that date). A line past `until` is history. A line past `check_by` stays, with a caveat.
