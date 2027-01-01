@@ -172,7 +172,7 @@ def test_a_foreign_replica_that_keeps_failing_backs_off_and_logs_once(monkeypatc
 
     class Manager:
         _stop = Stop()
-        _store_closed = False
+        _store_closed = store_copies_ended = False
 
     class Runtime:
         manager = Manager()
