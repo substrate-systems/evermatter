@@ -406,6 +406,8 @@ def test_duplicate_fold_compensation_restores_every_page_and_original_byte_for_b
     from duplicate_fixtures import evidence_filing
     from test_curation_execution import _fold_duplicate_step
 
+    from evermatter import vault as vault_module
+
     data = b"\x89PNG photo of the notice"
     canonical = evidence_filing(vault, "Case", "letters", "notice.png", data)
     first = evidence_filing(vault, "Case", "exhibits", "exhibit-a.png", data)
@@ -441,5 +443,9 @@ def test_duplicate_fold_compensation_restores_every_page_and_original_byte_for_b
         undone = curation.resume(vault, run_id=proposed["run_id"], plan_id=compensation["plan_id"])
 
     assert {path: (vault / path).read_bytes() for path in watched} == before
+    log = vault_module.read_operation_log(vault)["entries"]
+    for op in ("fold-duplicate", "unfold-duplicate"):
+        entries = [entry for entry in log if entry["op"] == op]
+        assert [entry["vault_path"] for entry in entries] == [canonical.removesuffix(".md")] * 2
     # A guarded rewrite and its undo keep each file's permissions.
     assert {path: (vault / path).stat().st_mode for path in watched} == modes_before

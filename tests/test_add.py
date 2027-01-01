@@ -319,7 +319,7 @@ def test_add_appends_to_log(
     )
     after = _read(log_file)
     # New entry should appear before the previous most-recent (2026-05-10)
-    new_idx = after.find("## [2026-05-18] add | Sources/Sessions/2026-05-18-log-test")
+    new_idx = after.find("## [2026-05-18] add | ./Knowledge Base/Sources/Sessions/2026-05-18-log-test")
     old_idx = after.find("## [2026-05-10] note")
     assert new_idx != -1
     assert new_idx < old_idx

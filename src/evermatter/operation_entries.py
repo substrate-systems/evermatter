@@ -385,6 +385,7 @@ class RenderingSpec:
     tool_arguments: tuple[str, ...] = ()
     #: Wire field names that would otherwise collide with the operation discriminator.
     field_aliases: tuple[tuple[str, str], ...] = ()
+    field_synonyms: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -401,6 +402,8 @@ class Rendering:
     #: Arguments the tool takes beside `operation`, from the grouped command's own signature.
     tool_arguments: tuple[str, ...] = ()
     field_aliases: tuple[tuple[str, str], ...] = ()
+    #: `(synonym, leaf)` pairs of this rendering alone, beside `LEAF_SYNONYMS`.
+    field_synonyms: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self) -> None:
         wire = [name for name, _ in self.field_aliases]
@@ -414,7 +417,7 @@ class Rendering:
             raise ValueError("a leaf kind field needs an alias to preserve the discriminator")
         if set(wire) & fields:
             raise ValueError("a field alias collides with another leaf field")
-        if any(synonym in fields for synonym, _ in LEAF_SYNONYMS):
+        if any(synonym in fields for synonym, _ in (*LEAF_SYNONYMS, *self.field_synonyms)):
             raise ValueError("a field synonym collides with a leaf field")
 
     def leaf_fields(self, kind: str, fields: Mapping[str, Any]) -> dict[str, Any]:
@@ -425,7 +428,7 @@ class Rendering:
         """
         result = dict(fields)
         taken = set().union(*(variant.fields for variant in self.variants if variant.kind == kind))
-        for synonym, leaf in LEAF_SYNONYMS:
+        for synonym, leaf in (*LEAF_SYNONYMS, *self.field_synonyms):
             if synonym in result and leaf in taken:
                 if leaf in result:
                     raise ValueError(f"conflicting fields {synonym!r} and {leaf!r}; send one")
@@ -633,6 +636,7 @@ class CommandOperations:
                 description=spec.description,
                 variants=tuple(entry for entry in self.entries if entry.rendering == spec.name),
                 tool_arguments=spec.tool_arguments,
+                field_synonyms=spec.field_synonyms,
                 field_aliases=spec.field_aliases,
             )
             for spec in self.renderings
@@ -1025,6 +1029,7 @@ _REMAINING = {
     "coordination_status": (None, (_row("writer-status", "bootstrap"),)),
     "inspect_captured_sources": (None, (_row("inventory", "read_memory"),)),
     "inspect_name_drift": (None, (_row("name_drift", "check_memory"),)),
+    "inspect_saved_days": (None, (_row("on_day", "read_memory"),)),
     "search_public_transcripts": (None, (_row("find", "search_public_transcripts"),)),
     "read_public_page": (None, (_row("read", "read_public_page"),)),
     "inspect_source_url": (None, (_row("by_url", "read_memory"),)),
@@ -1536,8 +1541,12 @@ def register_operations(command: str, parameters: Iterable[Any] | None = None) -
         if any(p.name == "response_detail" for p in parameters) and variants[0].effect == "write":
             tool_arguments += ("response_detail",)
         aliases = (("unit_kind", "kind"),) if command == "observe_memory" else (("file_kind", "kind"),) if command == "manage_memory_file" else ()
+        synonyms = ()
+        if command == "inspect_saved_days":
+            synonyms = (("date", "from_day"), ("day", "from_day"))  # One day alone is the first and the last day.
+            aliases = (("from", "from_day"), ("to", "to_day"))  # `from` is no name for a parameter in Python.
         specs.append(RenderingSpec(name, variants[0].effect, title,
-                                   description + " Select one operation.kind.", tool_arguments, aliases))
+                                   description + " Select one operation.kind.", tool_arguments, aliases, synonyms))
     capture_write = _REMAINING.get(command, ())[2:] == (True,)
     result = CommandOperations(command, selector, tuple(entries), tuple(specs), capture_write)
     if retain:

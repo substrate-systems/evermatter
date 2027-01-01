@@ -155,6 +155,21 @@ def test_subtree_scan_and_errors(messy: Path) -> None:
     assert e.value.code == "NOT_A_DIR"
 
 
+def test_the_log_of_the_saves_is_no_large_file_of_the_person(tmp_path: Path) -> None:
+    root = tmp_path / "vault"
+    kb = root / "Knowledge Base"
+    (kb / "_archive" / "logs").mkdir(parents=True)
+    (kb / "Notes").mkdir()
+    for path, size in ((kb / "log.md", 900), (kb / "_archive/logs/log-2026-01.md", 800), (kb / "Notes/log.md", 40), (root / "log.md", 30)):
+        path.write_text("x" * size, encoding="utf-8")
+
+    whole, managed = overview_module.overview(root), overview_module.overview(root, path="Knowledge Base")
+
+    assert [row["path"] for row in whole["largest"]] == ["Knowledge Base/Notes/log.md", "log.md"]
+    assert [row["path"] for row in managed["largest"]] == ["Notes/log.md"]
+    assert whole["totals"] | {"files": 4, "bytes": 1770} == whole["totals"]
+
+
 def test_registry_exposure_survives_tier2_optout() -> None:
     from evermatter.commands import product_commands_for
 

@@ -8,6 +8,7 @@ shares one value. A reader that finds no usable value falls back to the UTC date
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 from pathlib import Path
@@ -39,17 +40,18 @@ def validate(value: object) -> str:
     return str(value)
 
 
-def _path(vault_root: Path, *, create: bool = False) -> Path:
+def _path(vault_root: Path, *, audience: str | None = None, create: bool = False) -> Path:
     return owner_state_files.path(
-        vault_root, _DIRECTORY, owner_state_files.identity(), unavailable="time zone state is unavailable",
+        vault_root, _DIRECTORY, audience if audience is not None else owner_state_files.identity(),
+        unavailable="time zone state is unavailable",
         create=create,
     )
 
 
-def current(vault_root: Path) -> Zone:
-    """The owner's zone, or the UTC fallback with its reason; never raises."""
+def current(vault_root: Path, *, audience: str | None = None) -> Zone:
+    """The reader's zone, or the zone of the explicit audience for a shared audit."""
     try:
-        path = _path(Path(vault_root))
+        path = _path(Path(vault_root), audience=audience)
         if not os.path.lexists(path):
             return Zone(None, "no time zone is set")
         if path.is_symlink() or not path.is_file():
@@ -62,6 +64,18 @@ def current(vault_root: Path) -> Zone:
     except (OSError, ValueError, OpError):
         pass
     return Zone(None, "the time zone setting could not be read")
+
+
+def owner_day(vault_root: Path) -> dt.date:
+    """Today's date where the owner is, or in UTC while no zone is set.
+
+    A writer that stamps a log entry with a bare day uses this day, so the entry falls on the day
+    the owner lived it and not on the day of the machine that wrote it.
+    """
+    from .governance.principal import OWNER_AUDIENCE
+
+    name = current(vault_root, audience=OWNER_AUDIENCE).name
+    return dt.datetime.now(import_time.zone(name) or dt.UTC).date()
 
 
 def set_zone(vault_root: Path, value: object) -> str:

@@ -78,7 +78,7 @@ def _recent_activity(root: Path) -> list[str]:
 
 def _log_entries(root: Path) -> list[str]:
     text = (root / KB / "log.md").read_text(encoding="utf-8")
-    return [line for line in text.splitlines() if line.startswith("## [")]
+    return [line.replace(f" | ./{KB}/", " | ", 1) for line in text.splitlines() if line.startswith("## [")]
 
 
 def test_apply_times_one_note_then_commits_the_rest_of_the_chunk_in_one_batch(

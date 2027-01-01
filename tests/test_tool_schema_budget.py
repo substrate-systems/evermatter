@@ -250,7 +250,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # an app without the skill answered from the pasted text and kept only a recap. The wire is 46,460 bytes.
 # The plan tools name `window_end` for the day to act by and `last_day` for the last day (raise-what-ends-first): the
 # `edit_plan_item` ceiling follows its size, and the total stays.
-TOTAL_BUDGET = 46_460
+# The read door names `saves.on_day` for "what did you keep today?" and "did you save X last week?"
+# (show-what-was-kept), because no opening rule of the connector does, 105 B. The wire is 46,565 bytes.
+TOTAL_BUDGET = 46_565
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -272,7 +274,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # (add-face-search) took it to 2,265 B. `files.classify` joined the read door's preview enum on 2026-11-25
     # (classify-sensitive-material-at-capture).
     # `pack.list` and `pack.preview` share the read door (add-domain-packs).
-    "inspect_memory": 2520,
+    "inspect_memory": 2660,
     "list_review_items": 800,
     # faces.set, faces.name and faces.delete joined the write door on 2026-11-27 (add-face-search): 2,679 B.
     # `files.classify` joined the write door on 2026-11-25 (classify-sensitive-material-at-capture).

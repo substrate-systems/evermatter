@@ -92,6 +92,7 @@ SAMPLES = {
     "inspect_captured_sources": {"system": "archive"},
     "inspect_capture_erasure_policy": {"system": "archive"},
     "inspect_name_drift": {},
+    "inspect_saved_days": {},
     "inspect_source_url": {"url": "https://example.test/posts/1"},
     "bootstrap": {},
     "search": {"query": "lighthouse"},

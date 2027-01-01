@@ -510,7 +510,7 @@ def test_restricted_reader_reads_the_generated_listings_without_withheld_pages(s
             "# Log\n\n---\n\n"
             "## [2026-01-03] edit | Notes/Reading list\n\n> Linked `Sources/Papers/Withheld study`.\n\n"
             "## [2026-01-02] add | Sources/Papers/Withheld study\n\n> Captured a study.\n\n"
-            "## [2026-01-01] add | Sources/Papers/Open study\n\n> Linked `Sources/Papers/Open study`.\n"
+            f"## [2026-01-01] add | ./{kb}/Sources/Papers/Open study\n\n> Linked `Sources/Papers/Open study`.\n"
         ),
     }
     write.commit(writer, write.StoreChange(

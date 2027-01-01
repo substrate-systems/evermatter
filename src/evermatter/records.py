@@ -1984,7 +1984,7 @@ def bulk_upsert_records(
                           if write.content else write for write in history_writes]
         log_plan = vault.plan_log_writes_many(
             root,
-            date_iso=dt.date.today().isoformat(),
+            date_iso=_audit_day(root),
             op="record_memory" if profile.name == "records" else "plan_memory",
             rel_path_no_ext=manifest.storage.source.removesuffix(".md"),
             bodies=audit_bodies,
@@ -6490,6 +6490,12 @@ def _require_activity_log(root: Path) -> None:
         )
 
 
+def _audit_day(root: Path) -> str:
+    from . import time_zone_setting
+
+    return time_zone_setting.owner_day(root).isoformat()
+
+
 def _plan_required_audit(
     root: Path,
     manifest: collections.CollectionManifest,
@@ -6500,7 +6506,7 @@ def _plan_required_audit(
     profile = profile_for(manifest.semantic_profile)
     plan = vault.plan_log_writes(
         root,
-        date_iso=dt.date.today().isoformat(),
+        date_iso=_audit_day(root),
         op="record_memory" if profile.name == "records" else "plan_memory",
         rel_path_no_ext=manifest.storage.source.removesuffix(".md"),
         body=body,

@@ -13989,12 +13989,13 @@ def prepend_log_entry(
 ) -> str:
     """Insert a `## [date] <op> | <rel>` block after the log's `---` separator.
 
-    `rel_path_no_ext` is vault-relative POSIX without `.md`. The leading
-    the managed root is stripped from the title for compactness (matches
-    the existing add/edit/preserve log style); paths outside KB keep the
-    full vault-relative form so curated-tree writes stay traceable.
+    `rel_path_no_ext` is vault-relative POSIX without `.md`. The `./` marker distinguishes a full
+    path from older headings that stripped the managed-root prefix.
+
+    Every command that writes the log builds its entry here. The test suite refuses an `op` that
+    `saves_of_days.LOG_OPERATIONS` does not hold.
     """
-    title = managed_relative(rel_path_no_ext)
+    title = "./" + rel_path_no_ext.removeprefix("./")
     newline = document_newline(log_text)
     rendered_body = escape_wikilinks_for_log(body)
     # Only server-serialized audit events opt out; caller prose cannot mint log structure.
@@ -14007,6 +14008,8 @@ def prepend_log_entry(
         # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         new_entry += f"\n```exomem-operation-v1\n{encoded}\n```\n"
     new_entry = with_newline(new_entry, newline)
+    # A repeated write of one event must not log it twice. Two events of one second at one path are told apart by
+    # their bodies alone, so a writer of such events puts into the body what differs: `add.revision_activity_writes`.
     if new_entry in log_text:
         return log_text
     # Reuse the same separator the indexes module emits.
@@ -14282,26 +14285,57 @@ def _operation_archives(vault_root: Path) -> dict[Path, float | None]:
     return archives
 
 
+def _unquoted_log_body(lines: list[str]) -> str:
+    """An entry's body as its writer passed it: `prepend_log_entry` quotes each line of a caller's prose."""
+    text = "\n".join(lines).strip("\n")
+    lines = text.split("\n")
+    if text and all(line.startswith(">") for line in lines):
+        return "\n".join(line.removeprefix(">").removeprefix(" ") for line in lines)
+    return text
+
+
 def _operation_log_entries(text: str, parser: MarkdownIt) -> list[dict[str, Any]]:
-    """The activity sections of one log file, with the provenance fence each carries."""
-    tokens = parser.parse(text)
-    sections = [i for i, token in enumerate(tokens)
-                if token.type == "heading_open" and token.tag == "h2" and token.level == 0]
-    entries: list[dict[str, Any]] = []
-    for index, at in enumerate(sections):
-        header = tokens[at + 1].content
+    """The activity sections of one log file, each with its body and the provenance fence it carries."""
+    return [entry for _line, entry in _operation_log_sections(text, parser)]
+
+
+def _operation_log_newest_first(text: str, parser: MarkdownIt) -> list[dict[str, Any]]:
+    """The entries of one log file, from the one written last to the one written first.
+
+    The order is the writer's, never the stamps': `prepend_log_entry` puts a new entry right under the line of
+    dashes, and at the end of a log that has none. An entry can carry an earlier stamp than the one under it, such
+    as a draft that was validated before other saves and committed after them.
+    """
+    index, separator = _find_log_separator(text)
+    sections = _operation_log_sections(text, parser)
+    if index == -1:
+        return [entry for _line, entry in reversed(sections)]
+    dashes = markdown_lf(text[: index + len(separator)]).count("\n") - 1
+    under = [entry for line, entry in sections if line > dashes]
+    # An entry above the dashes was written to the end of the log before the line stood there.
+    return under + [entry for line, entry in reversed(sections) if line < dashes]
+
+
+def _operation_log_sections(text: str, parser: MarkdownIt) -> list[tuple[int, dict[str, Any]]]:
+    """Each activity section of one log file with the line of its heading, in the order of the file."""
+    lines = markdown_lf(text).split("\n")
+    found = _written_log_sections(lines)
+    if found is None:
+        found = _parsed_log_sections(text, lines, parser)
+    entries: list[tuple[int, dict[str, Any]]] = []
+    for line, header, fences, end in found:
         stamp, separator, rest = header.removeprefix("[").partition("] ")
         op, bar, title = rest.partition(" | ")
         if not header.startswith("[") or not separator or not bar:
             continue
-        stop = sections[index + 1] if index + 1 < len(sections) else len(tokens)
         entry: dict[str, Any] = {"date": stamp, "op": op, "path": title}
-        for token in tokens[at:stop]:
-            # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
-            if token.type != "fence" or token.info != "exomem-operation-v1" or token.level != 0:
-                continue
+        if title.startswith("./"):
+            entry["vault_path"] = title[2:]
+            entry["path"] = managed_relative(title[2:])
+        for at, content in fences:
+            end = min(end, at)
             try:
-                value = json.loads(token.content)
+                value = json.loads(content)
             except (ValueError, TypeError):
                 entry["provenance_invalid"] = True
                 continue
@@ -14309,12 +14343,77 @@ def _operation_log_entries(text: str, parser: MarkdownIt) -> list[dict[str, Any]
                 entry["provenance"] = value
             else:
                 entry["provenance_invalid"] = True
-        entries.append(entry)
+        entry["body"] = _unquoted_log_body(lines[line + 1:end])
+        entries.append((line, entry))
     return entries
 
 
-def read_operation_log(vault_root: Path) -> dict[str, Any]:
-    """Read activity sections and structured provenance from live and rotated logs."""
+#: One section of a log file: the line of its heading, the text of the heading, each provenance fence with its line,
+#: and the line after the section.
+_LogSection = tuple[int, str, list[tuple[int, str]], int]
+
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
+_LOG_FENCE_INFO = "exomem-operation-v1"
+#: A line that can open or close a block which `prepend_log_entry` never writes: a fence, HTML, a heading, an underline.
+_LOG_OTHER_STRUCTURE_RE = re.compile(r"[ \t]*(?:`{3}|~{3}|<|##|=+[ \t]*$|-+[ \t]*$)")
+
+
+def _written_log_sections(lines: list[str]) -> list[_LogSection] | None:
+    """The sections of a log in the shape that `prepend_log_entry` writes, or None for any other text.
+
+    It gives what `_parsed_log_sections` gives, in a small part of the time: a long log has tens of thousands of
+    lines. A line whose meaning depends on more Markdown than that shape leaves the whole text to the parser.
+    """
+    if any("\0" in line for line in lines):
+        return None  # The parser replaces that character.
+    sections: list[_LogSection] = []
+    fence: list[str] | None = None
+    at, before = 0, ""
+    for index, line in enumerate(lines):
+        if fence is not None:
+            if line == "```":
+                sections[-1][2].append((at, "".join(f"{held}\n" for held in fence)))
+                fence = None
+            elif line.lstrip().startswith("```"):
+                return None
+            else:
+                fence.append(line)
+        elif not line or line[0] == ">":
+            pass
+        elif line.startswith("## ") and not line.rstrip().endswith("#"):
+            sections.append((index, line[3:].strip(), [], len(lines)))
+            if len(sections) > 1:
+                sections[-2] = (*sections[-2][:3], index)
+        elif line == f"```{_LOG_FENCE_INFO}" and sections:
+            fence, at = [], index
+        elif line == "---" and (not before or before.startswith("# ")):
+            pass
+        elif _LOG_OTHER_STRUCTURE_RE.match(line):
+            return None
+        before = line
+    return None if fence is not None else sections
+
+
+def _parsed_log_sections(text: str, lines: list[str], parser: MarkdownIt) -> list[_LogSection]:
+    """The sections of a log file as Markdown reads them."""
+    tokens = parser.parse(text)
+    sections = [i for i, token in enumerate(tokens)
+                if token.type == "heading_open" and token.tag == "h2" and token.level == 0]
+    found: list[_LogSection] = []
+    for index, at in enumerate(sections):
+        stop = sections[index + 1] if index + 1 < len(sections) else len(tokens)
+        end = tokens[stop].map[0] if stop < len(tokens) else len(lines)
+        fences = [(token.map[0], token.content) for token in tokens[at:stop]
+                  if token.type == "fence" and token.info == _LOG_FENCE_INFO and token.level == 0]
+        found.append((tokens[at].map[0], tokens[at + 1].content, fences, end))
+    return found
+
+
+def operation_log_files(vault_root: Path) -> Iterator[list[dict[str, Any]] | None]:
+    """The entries of each file of the operation log, the last one written first; None for a file that cannot be read.
+
+    The live log comes first. An archive holds entries older than the live log's, but its name tells no order.
+    """
     from .vault_store import read as store_read
 
     paths = _operation_log_paths(vault_root)
@@ -14323,10 +14422,8 @@ def read_operation_log(vault_root: Path) -> dict[str, Any]:
             return view.bodies(relative_posix(path, vault_root) for path in paths)
 
     bodies = store_read.from_store(vault_root, relative_posix(paths[0], vault_root), stored_bodies)
-    entries: list[dict[str, Any]] = []
-    failed = 0
-    read = 0
-    parser = MarkdownIt("commonmark")
+    # Only the blocks of an entry are read, and the text inside them is most of the time of a parse.
+    parser = MarkdownIt("commonmark").disable("inline")
     for path in paths:
         try:
             rel = relative_posix(path, vault_root)
@@ -14338,15 +14435,21 @@ def read_operation_log(vault_root: Path) -> dict[str, Any]:
             else:
                 text, _guard = read_guarded_text(vault_root, path)
         except (OSError, UnicodeError, ValueError):
-            failed += 1
+            yield None
             continue
-        read += 1
-        entries.extend(_operation_log_entries(text, parser))
+        yield _operation_log_newest_first(text, parser)
+
+
+def read_operation_log(vault_root: Path) -> dict[str, Any]:
+    """Read activity sections, their bodies and structured provenance from live and rotated logs."""
+    from .vault_store import read as store_read
+
+    files = list(operation_log_files(vault_root))
     return {
-        "entries": entries,
-        "live_log_present": store_read.holds_file(vault_root, relative_posix(paths[0], vault_root)),
-        "files_read": read,
-        "files_unreadable": failed,
+        "entries": [entry for entries in files if entries is not None for entry in entries],
+        "live_log_present": store_read.holds_file(vault_root, managed_join("log.md")),
+        "files_read": sum(entries is not None for entries in files),
+        "files_unreadable": sum(entries is None for entries in files),
     }
 
 
@@ -14592,14 +14695,20 @@ def read_log_entries(vault_root: Path, rel_path_no_ext: str) -> list[dict[str, s
     surfacing history is best-effort. Each entry is
     ``{"date": "2026-06-23", "op": "edit", "summary": "<rationale + what changed>"}``.
     """
-    title = managed_relative(rel_path_no_ext.removesuffix(".md"))
+    path = rel_path_no_ext.removesuffix(".md").removeprefix("./")
+    title = managed_relative(path)
     return [
-        {key: entry[key] for key in ("date", "op", "summary")} for entry in read_log(vault_root) if entry["title"] == title
+        {key: entry[key] for key in ("date", "op", "summary")} for entry in read_log(vault_root)
+        if (entry["title"] == title if entry["path"] is None else entry["path"] == path)
     ]
 
 
-def read_log(vault_root: Path) -> list[dict[str, str]]:
-    """Return every change entry of `log.md`, newest first, each with the `title` that it stands under."""
+def read_log(vault_root: Path) -> list[dict[str, str | None]]:
+    """Return every change entry of `log.md`, newest first, each with the `title` that it stands under.
+
+    `path` is the whole path of a heading that gives it (`./`), and None for an older heading, which left out the
+    managed root. `title` leaves it out for both, so the two kinds of heading compare alike.
+    """
     from .vault_store import read as store_read
 
     log_file = kb_root(vault_root) / "log.md"
@@ -14615,13 +14724,16 @@ def read_log(vault_root: Path) -> list[dict[str, str]]:
     matches = list(_LOG_ENTRY_HEADER_RE.finditer(text))
     entries: list[dict[str, str]] = []
     for i, m in enumerate(matches):
+        heading = m.group(3).strip()
+        path = heading[2:] if heading.startswith("./") else None
         body_start = m.end()
         body_end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
         entries.append(
             {
                 "date": m.group(1),
                 "op": m.group(2),
-                "title": m.group(3).strip(),
+                "title": heading if path is None else managed_relative(path),
+                "path": path,
                 "summary": text[body_start:body_end].strip(),
             }
         )

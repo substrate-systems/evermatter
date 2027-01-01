@@ -572,7 +572,9 @@ def _allowed_log_change(before: Mapping, after: Mapping, targets: set[str]) -> b
         return False
     header = "".join(child.get("content") or "" for child in new[0][1].get("children", []))
     _, separator, target = header.partition(" | ")
-    expected = {path.removeprefix(kb_prefix()).removesuffix(".md") for path in targets}
+    # A heading names the whole vault path after "./"; an older one names the path below the managed folder.
+    expected = {"./" + path.removesuffix(".md") if target.startswith("./")
+                else path.removeprefix(kb_prefix()).removesuffix(".md") for path in targets}
     return bool(separator) and target in expected
 
 

@@ -54,6 +54,7 @@ REST and CLI calls keep the grouped commands in the following registry.
 | govern_memory | Direct inputs | govern_memory |
 | import_memory | file, start, select, plan, apply, cancel, finish, propose, apply-proposal, acknowledge | adoption_studio |
 | inspect_name_drift | Direct inputs | inspect_name_drift |
+| inspect_saved_days | Direct inputs | inspect_saved_days |
 | inspect_source_url | Direct inputs | inspect_source_url |
 | maintain_memory | Direct inputs | maintain_memory |
 | manage_faces | Direct inputs | manage_faces |
@@ -96,6 +97,7 @@ REST and CLI calls keep the grouped commands in the following registry.
 | read_public_page | 1 | MCP, REST, CLI | read | no | - | read_public_page | looking_for, read, options, part, item, words | Find a read of public pages from plain words or a link, or do one named read, without saving anything. |
 | search_public_transcripts | 1 | MCP, REST, CLI | read | no | - | search_public_transcripts | topic, maker, read, link, at, platform, limit | Find public videos for a question, or read what they say about it, without saving anything. |
 | inspect_name_drift | 1 | MCP, REST, CLI | read | no | - | inspect_name_drift | cursor, limit | List pages whose file name no longer follows their title, with the name each would get today. |
+| inspect_saved_days | 1 | MCP, REST, CLI | read | no | - | inspect_saved_days | from_day, to_day, continuation | List what this memory kept and changed on some days: notes, facts, files, rows and changed pages. |
 | coordination_status | 1 | MCP, REST, CLI | read | no | - | coordination_status | - | Read writer-lease health during outages. |
 | bootstrap | 1 | MCP, REST, CLI | read | no | - | bootstrap | profile, workflow, skill_contract, section, topic | Read Evermatter's contract and live settings when missing or changed; reuse while current. |
 | search_memory | 1 | MCP, REST, CLI | read | no | query | search, find | query, types, projects, tags, speakers, file_types, exclude_file_types, categories, kinds, source_kinds, domains, relations, relation_of, relation_direction, filters, people, result_level, limit, continuation, scope, mode, detail, deep, graph, rerank, rerank_max_candidates, prefer_compiled, prefer_active, prefer_used, widen_outside_kb, graph_enrich, include_timings, explain, purpose, pending_write_refs, temporal, list_categories, widen_categories | Search compiled knowledge and originals for an evidence gap. |

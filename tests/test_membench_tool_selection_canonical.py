@@ -16,7 +16,7 @@ from membench.utility.tool_selection.executor import arm_spec, seed_case, seedin
 from membench.utility.tool_selection.recorder import CanonicalLog
 from membench.utility.tool_selection.resolve import product_resolver
 from membench.utility.tool_selection.score import compact_calls, score_session
-from membench.utility.tool_selection.vault import read_end_state, seed_vault
+from membench.utility.tool_selection.vault import markdown_facts, read_end_state, seed_vault
 
 CASES = Path(__file__).parents[1] / "benchmarks/membench/utility/tool_selection/round_two_cases.json"
 
@@ -243,6 +243,22 @@ def test_file_key_checks_preview_and_once_only_append_on_real_markdown(tmp_path,
         assert not score_session(case, session(before, collateral), [], product_resolver()).success
 
 
+@pytest.mark.parametrize("target,allowed", [
+    ("./Knowledge Base/Notes/tide", True), ("Notes/tide", True),
+    ("./Knowledge Base/Notes/other", False), ("Notes/other", False),
+    ("./Notes/tide", False), ("Knowledge Base/Notes/tide", False), ("././Knowledge Base/Notes/tide", False), ("./", False),
+])
+def test_a_log_entry_is_admitted_for_the_requested_file_alone_in_both_forms_of_its_heading(target, allowed):
+    from membench.utility.tool_selection.score import _allowed_log_change
+
+    entry = markdown_facts("## [2026-01-02T08:00:00Z] note | ./Knowledge Base/Notes/before\n\nSaved.\n")
+    before = {"frontmatter": {}, "body": markdown_facts("# Activity\n") + entry}
+    added = markdown_facts(f"## [2026-01-02T09:00:00Z] append_file | {target}\n\nSaved.\n")
+    after = {"frontmatter": {}, "body": markdown_facts("# Activity\n") + added + entry}
+
+    assert _allowed_log_change(before, after, {"Knowledge Base/Notes/tide.md"}) is allowed
+
+
 def test_meaning_question_key_binds_page_evidence_and_rejects_a_second_question(tmp_path):
     from evermatter import commands
     from evermatter.governance.principal import owner_principal, request_scope
@@ -391,7 +407,7 @@ def test_adoption_plan_scores_independent_items_and_detects_original_changes_and
     import datetime as dt
 
     from membench.utility.tool_selection.development import admit_fixture
-    from membench.utility.tool_selection.vault import adoption_runs, markdown_facts
+    from membench.utility.tool_selection.vault import adoption_runs
 
     from evermatter import commands
     from evermatter.governance.principal import owner_principal, request_scope

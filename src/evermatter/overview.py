@@ -33,7 +33,7 @@ from . import access, published_admission, reserved_paths
 from .collection_store.ownership import reader
 from .governance.policy import GOVERNANCE_DIRNAME, is_governance_path
 from .kbdir import Layout, bound, managed_root_key, managed_root_label, managed_root_rel
-from .vault import iter_markdown_links, iter_wikilinks
+from .vault import _operation_log_paths, iter_markdown_links, iter_wikilinks, relative_posix
 from .vault_store import directory as store_directory
 from .vault_store import mode as store_mode
 from .vault_store import read as store_read
@@ -518,6 +518,8 @@ def _overview_report(root: Path, path: str, max_depth: int, include_hidden: bool
     oversized = 0
     zero_byte: list[str] = []
     conflicts: list[str] = []
+    # The log of the saves and its archives are no files of the person, and their size tells of saves that are withheld.
+    bookkeeping = {relative_posix(path, root) for path in _operation_log_paths(root)}
     sizes: list[tuple[int, str]] = []
     mtimes: list[tuple[float, str]] = []
     total_bytes = 0
@@ -571,7 +573,8 @@ def _overview_report(root: Path, path: str, max_depth: int, include_hidden: bool
             st.files_direct += 1
             st.names.append(fn)
             total_bytes += fst_size
-            sizes.append((fst_size, frel))
+            if child_rel not in bookkeeping:
+                sizes.append((fst_size, frel))
             mtimes.append((fst_mtime, frel))
             if fst_size == 0:
                 zero_byte.append(frel)
