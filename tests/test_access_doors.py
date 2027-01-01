@@ -67,7 +67,10 @@ from evermatter import (
     originals,
     page_ids,
     preserve,
+    public_surface,
+    public_tools,
     records,
+    semantic_writes,
     title_occupancy,
     writer_lease,
 )
@@ -83,7 +86,7 @@ from evermatter.governance.principal import (
 )
 from evermatter.structured_collections import CollectionError
 from evermatter.vault import WikilinkResolver, unique_path
-from evermatter.vault_store import mode, read
+from evermatter.vault_store import mode, read, relationships, write
 
 HIDDEN = f"{NOTES}/Closed/hidden.md"
 SOURCE = f"{KB}/Sources/Articles/Closed/hidden.md"
@@ -108,7 +111,9 @@ LINKED = f"{NOTES}/link/hidden.md"
 #: A link that lies in the excluded folder of twin A and leads to an open page.
 ALIAS = f"{NOTES}/Closed/alias.md"
 SPELLINGS = (HIDDEN, f"{NOTES}/x/../Closed/hidden.md", "Notes/Closed/hidden", f"evermatter://memory/{ID}", LINKED)
-_RUN_VALUES = re.compile(r"[0-9a-f]{8}-[0-9a-f-]{27}|\b[0-9a-f]{12,}\b|(?:\d\d:){2}[.\d]+|\b\d{10}\.\d+|\badr-\d{8}-[0-9a-f]{8}\b")
+_RUN_VALUES = re.compile(r"[0-9a-f]{8}-[0-9a-f-]{27}|\b[0-9a-f]{12,}\b|(?:\d\d:){2}[.\d]+|\b\d{10}\.\d+|\badr-\d{8}-[0-9a-f]{8}\b"
+                         r'|"freshness_key": "[^"]*"|"serialized_chars": \d+'  # The length counts the digits of the key.
+                         r'|"index_generation": \d+')
 #: How far the page file is behind the store. It tells the time since the save, and nothing of a page.
 _FILE_LAG = re.compile(r'"projection": \{"age_seconds": [^}]*\}, ')
 #: The short id of a page. Two vaults give a new page two ids, so an answer is searched for a closed page's own id first.
@@ -158,6 +163,8 @@ def _make(vault: Path, calls: Iterable[tuple[str, dict[str, Any]]]) -> None:
                     arguments["manifest_path"], arguments["manifest_text"], why=arguments["why"], scaffold=False)
             continue
         assert "__error__" not in (answer := _owner(vault, command, arguments)), (command, arguments, answer)
+        if not mode.store_mode_for_reads(vault):
+            graph_sync.await_active_rebuild(vault)  # Writes close together outrun the rebuild that each one starts.
 
 
 def _ask(vault: Path, principal: RequestPrincipal, command: str, arguments: dict[str, Any]) -> Any:
@@ -221,6 +228,8 @@ def _doors(path: str) -> Iterator[tuple[str, dict[str, Any]]]:
     """Every call that takes `path`: the reads and the previews, then the calls that would change it."""
     yield "read_memory", {"path": path}
     yield "browse_memory", {"path": path}
+    if path != ALIAS:
+        yield "approve_procedure", {"action": "revoke", "ref": path}
     yield "maintain_memory", {"mode": "curation", "curation_action": "work-item", "paths": [path]}
     yield "maintain_memory", {"mode": "curation", "curation_action": "relocate", "pages": [path], "folder": "Notes/Other"}
     preview = {"kind": "replace_string", "old_string": SECRET, "new_string": "x", "validate_only": True}
@@ -258,10 +267,11 @@ def _folder_doors(folder: str) -> Iterator[tuple[str, dict[str, Any]]]:
 
 def _state(vault: Path, rels: tuple[str, ...]) -> dict[str, tuple[bytes | None, bytes | None]]:
     """The bytes that the vault serves for each page, and the bytes of its file."""
-    return {rel: (
-        _served(vault, rel) if rel.startswith(KB) and rel.endswith(".md") else None,
-        (vault / rel).read_bytes() if (vault / rel).is_file() else None,
-    ) for rel in rels}
+    with read.request_snapshot(vault):
+        return {rel: (
+            _served(vault, rel) if rel.startswith(KB) and rel.endswith(".md") else None,
+            (vault / rel).read_bytes() if (vault / rel).is_file() else None,
+        ) for rel in rels}
 
 
 def _served(vault: Path, rel: str) -> bytes | None:
@@ -411,8 +421,9 @@ def _answer(vault: Path, call: Call, arguments: dict[str, Any]) -> str:
 
 @pytest.mark.parametrize("vault_backend", ["file"], indirect=True)  # The registry is the same on both.
 def test_every_declared_path_argument_has_a_call_or_a_reason() -> None:
-    called = {(call.command, call.action, call.argument) for call in CALLS}
-    assert called | set(SKIPPED) == declared() and not called & set(SKIPPED)
+    called = {(call.command, call.action, call.argument, call.preview) for call in CALLS}
+    skipped = {(*door, False) for door in SKIPPED}
+    assert called | skipped == declared() and not called & skipped
 
 
 @pytest.mark.timeout(900)
@@ -423,7 +434,7 @@ def test_every_path_argument_of_a_command_answers_a_closed_place_as_an_absent_on
     files: dict[bool, dict[str, bytes]] = {True: {}, False: {}}
     for call in calls:
         for kind in call.needs:
-            files[kind not in OPEN_KINDS].update(pages(kind, call.name))
+            files[kind not in OPEN_KINDS].update(pages(kind, call.fixture_name))
     with_pages, without = tmp_path / "A" / "vault", tmp_path / "B" / "vault"
     for vault, held in ((with_pages, files[True] | files[False]), (without, files[False])):
         for rel, body in held.items():
@@ -435,24 +446,37 @@ def test_every_path_argument_of_a_command_answers_a_closed_place_as_an_absent_on
         _materialize(vault, _filler() | keep, "external")
         _make(vault, creations(vault, held | {SHELF: _SHELF_TEXT}))
         _regraph(vault)
-    doors = {call: Door(with_pages, call.name, _owner) for call in calls}
+    doors = {call: Door(with_pages, call.fixture_name, _owner) for call in calls}
     arguments = {call: call.arguments(door) for call, door in doors.items()}
+    observation = None
+    if command == "observe_memory":
+        door = next(door for call, door in doors.items() if call.name == "remove-path")
+        answer = door.ask("read_memory", path=door.note, units=True)
+        observation = (door.note, answer["units"][0]["id"])
     _make(without, [("process_media", {"operation": "process", "paths": [doors[call].seen]}) for call in calls if "seen" in call.needs])
     rules = "excluded:\n" + "".join(f"  - {folder}\n" for folder in CLOSED)
     for vault in (with_pages, without):
         (vault / KB / "_access.yaml").write_text(rules, encoding="utf-8")
-    before = _state(with_pages, tuple(files[True]))
+    watched = tuple(files[True] | (files[False] if command == "observe_memory" else {}))
+    before = _state(with_pages, watched)
+    absent_before = _state(without, watched) if command == "observe_memory" else None
     logged = {vault: _logged(vault) for vault in (with_pages, without)}
     faults, closed = [], {}
     for call in calls:
         present, absent = (_answer(vault, call, arguments[call]) for vault in (with_pages, without))
         told = present.replace(json.dumps(arguments[call]), "")
-        ids = {page_id(PLACES[kind].format(call.name)) for kind in call.needs if kind not in OPEN_KINDS}
+        ids = {page_id(PLACES[kind].format(call.fixture_name)) for kind in call.needs if kind not in OPEN_KINDS}
         named = any(ident in told and ident not in json.dumps(arguments[call]) for ident in ids)
         if _RUN_VALUES.sub("#", present) != _RUN_VALUES.sub("#", absent) or SECRET in told or TITLE in told or named:
             faults.append((call.name, arguments[call], "present:", present[:600], "absent:", absent[:600]))
-        assert _state(with_pages, tuple(files[True])) == before, (call.name, present[:600])
+        assert _state(with_pages, watched) == before, (call.name, present[:600])
+        if absent_before is not None:
+            assert _state(without, watched) == absent_before, (call.name, absent[:600])
         closed[call] = present
+    if observation is not None:
+        faults.extend(_observation_wire_faults((with_pages, without), *observation))
+        assert _state(with_pages, watched) == before
+        assert _state(without, watched) == absent_before
     written = [_RUN_VALUES.sub("#", _logged(vault).removeprefix(logged[vault])) for vault in (with_pages, without)]
     if written[0] != written[1]:
         faults.append(("the log", written[0][:1500], written[1][:1500]))
@@ -574,6 +598,89 @@ def _told(vaults: tuple[Path, Path], calls: Iterable[tuple[str, dict[str, Any]]]
     return faults
 
 
+def _observation_wire_faults(
+    vaults: tuple[Path, Path], note: str, observation: str,
+) -> list[tuple[str, bool, str, str]]:
+    """Ask the public actions, including those that share the same command operation."""
+    actions = {
+        "remove_observation": {"observation": observation},
+        "edit_observation": {"observation": observation, "text": "Changed words."},
+        "assess_observation": {"unit": "u1", "kind": "claim", "check_by": "2026-03-01"},
+        "link_observation": {"unit": "u1", "kind": "claim", "links": [{"relation": "supports", "page": "#u2"}]},
+    }
+    schema = public_tools.EditNote.model_json_schema()["properties"]["action"]
+    assert actions.keys() == {action for action in schema["enum"] if action.endswith("_observation")}
+    # Listed no more, and still accepted, so its refusals keep the same rule.
+    actions["supersede_observation"] = {"unit": "u1", "text": "Newer words."}
+
+    surface = public_surface.public_surface()
+    faults = []
+    for action, fields in actions.items():
+        for previewing in (True, False):
+            arguments = {
+                "note": note, "why": "Review the line.", "action": action, "preview": previewing,
+                "unlinked_reason": "The page stands alone.", **fields,
+            }
+            command, leaf = surface.resolve(
+                "edit_note", arguments, commands.PRODUCT_COMMANDS, strict=True, passthrough=frozenset(),
+            )
+            assert command.name == "observe_memory"
+            replies = [_owner(vault, command.name, leaf) for vault in vaults]
+            present, absent = (json.dumps(reply, sort_keys=True) for reply in replies)
+            if _scrubbed(present) != _scrubbed(absent) or SECRET in present or page_id(note) in present:
+                faults.append((action, previewing, _from_the_difference(present, absent),
+                               _from_the_difference(absent, present)))
+    return faults
+
+
+@pytest.mark.parametrize("vault_backend", ["store"], indirect=True)
+def test_a_removal_preview_tells_nothing_about_a_relationship_from_a_closed_page(tmp_path: Path) -> None:
+    note = f"{NOTES}/tide.md"
+    guide = f"{NOTES}/guide.md"
+    link = f"- [fact] See [[{note.removesuffix('.md')}#^u1]]. ^u1"
+    both = {
+        note: _page("Tide", "- [fact] Open words. ^u1", type="insight", exomem_id=page_id(note)),
+        guide: _page("Guide", link, type="insight", exomem_id=page_id(guide)),
+    }
+    hidden = _page("Hidden", link, type="insight", exomem_id=ID)
+    vaults = _twins(tmp_path, "readonly: []\n", {HIDDEN: hidden}, both)
+    open_source = relationships.UnitIdentity("open-source", guide, "u1", f"exomem://memory/{page_id(guide)}")
+    closed_source = relationships.UnitIdentity("closed-source", HIDDEN, "u1", f"exomem://memory/{ID}")
+    target = relationships.UnitIdentity("open-unit", note, "u1", f"exomem://memory/{page_id(note)}")
+    for vault in vaults:
+        sources = (open_source, closed_source) if vault == vaults[0] else (open_source,)
+        with backend_writer(vault), library_scope():
+            write.commit(preview.bound_writer(vault), write.StoreChange(
+                write.Origin.GOVERNED, "Record the relationships.",
+                relationship_change=relationships.Change(
+                    actor="owner", identities=(*sources, target),
+                    added=tuple(relationships.Relationship(
+                        source.id, source.id, "supports", target_unit_id=target.id,
+                    ) for source in sources),
+                ),
+            ))
+        (vault / KB / "_access.yaml").write_text(RULES, encoding="utf-8")
+    arguments = {"operation": "remove", "path": note, "unit_ref": f"exomem://memory/{page_id(note)}#u1"}
+    watched = (note, guide, HIDDEN, LOG)
+    before = [_state(vault, watched) for vault in vaults]
+    answers = [_owner(vault, "observe_memory", {**arguments, "validate_only": True}) for vault in vaults]
+    assert all(answer.get("mutated") is False for answer in answers), answers
+    assert [_state(vault, watched) for vault in vaults] == before
+    tokens = [answer["semantic"]["transition_token"] for answer in answers]
+    digests = [semantic_writes._decode_existing_transition_token(token).get("relationship_digest") for token in tokens]
+    assert digests[1] and digests[0] == digests[1]
+
+    for vault, token, state in zip(vaults, tokens, before, strict=True):
+        answer = _owner(vault, "observe_memory", {**arguments, "transition_token": token, "response_detail": "legacy"})
+        assert "__error__" not in answer, answer
+        assert answer.get("links_broken") == ["Guide"] and answer.get("links_broken_count") == 1, answer
+        after = _state(vault, (note, guide, HIDDEN))
+        assert after[note][0] is not None and b"Open words." not in after[note][0]
+        assert all(after[path] == state[path] for path in (guide, HIDDEN))
+        with read.snapshot(vault) as snapshot:
+            assert not relationships.active_incident_ids(snapshot.connection, target.id)
+
+
 def _reads(path: str) -> Iterator[tuple[str, dict[str, Any]]]:
     yield "read_memory", {"path": path}
     yield "read_guarded_note", {"path": path}
@@ -628,13 +735,82 @@ def test_the_functions_behind_the_doors_answer_a_closed_place_as_an_absent_one(t
                     found[name] = f"{getattr(error, 'code', '')} {error}".replace(str(vault), "")
         return found
 
-    closed = {rel: data.decode() for rel, data in stored.items()} | {plain: _page("Plain", SECRET, type="insight")}
-    with_file, without = _twins(tmp_path, "excluded: []\n", closed)
+    archive = f"{NOTES}/Closed/pack.zip"
+    skill = f"{NOTES}/Closed/tide/SKILL.md"
+    manifests = {rel: data.decode() for rel, data in pages("records", "tide").items()}
+    closed = {
+        **{rel: data.decode() for rel, data in stored.items()}, **manifests, archive: "pack",
+        plain: _page("Plain", SECRET, type="insight"),
+        skill: _page("Tide", "Check the tide.", name="tide", description="Check the tide before leaving."),
+    }
+    ledger = f"{KB}/Records/Open/tide/_collection.md"
+    manifest = f"""---
+type: collection
+title: Tide ledger
+exomem_id: {page_id(ledger)}
+semantic_profile: records
+collection_version: 1
+schema_version: 1
+lifecycle: active
+storage:
+  strategy: markdown-items
+  source: Items
+  format_version: 1
+item_schema:
+  natural_key: [day]
+  fields:
+    day: {{type: date, required: true}}
+    count: {{type: integer}}
+---
+"""
+    with_file, without = _twins(tmp_path, "excluded: []\n", closed, {ledger: manifest})
+    pack_calls = [
+        ("manage_packs", {"action": action, "source": {"zip": archive}})
+        for action in ("preview", "install", "upgrade")
+    ]
+    open_archive = _told((with_file, without), pack_calls)
+    assert open_archive, "an open archive must reach the pack reader"
+    pack_calls.extend(("manage_packs", {
+        "action": "export", "pack": "tide",
+        "selection": {"title": "Tide", "version": "1.0.0", "description": "Check the tide.", **selection},
+    }) for selection in ({"collections": list(manifests)}, {"skills": [skill]}))
+    import_calls = [
+        ("record_memory", {"action": "import", "import_request": {"mode": "preview", "source_ref": record, "format": "csv"}}),
+        ("record_memory", {"action": "import", "collection": ledger, "import_request": {
+            "mode": "start", "source_ref": record, "format": "csv", "mapping": {
+                "fields": {"day": "day", "count": "count"},
+                "coverage": {"day": {"classification": None}, "count": {"classification": None}},
+            },
+        }}),
+    ]
     seen = answers(with_file)
     assert [name for name, told in answers(without).items() if told == seen[name]] == ["admitted"], seen
 
     for vault in (with_file, without):
-        (vault / KB / "_access.yaml").write_text("excluded:\n  - Evidence/Closed\n  - Notes/Closed\n", encoding="utf-8")
+        (vault / KB / "_access.yaml").write_text("excluded:\n  - Evidence/Closed\n  - Notes/Closed\n  - Records/Closed\n", encoding="utf-8")
+    watched = (*closed, ledger, LOG)
+    before = [_state(vault, watched) for vault in (with_file, without)]
+    for command, arguments in import_calls:
+        if mode.store_mode_for_reads(with_file):
+            answer = _owner(with_file, command, arguments)
+            assert "IMPORT_SOURCE_NOT_FOUND" in json.dumps(answer), answer
+    faults = _told((with_file, without), [*pack_calls, *import_calls])
+    assert not faults, "\n".join(faults)
+
+    bulk = []
+    for vault in (with_file, without):
+        # The two independently created collections have different container hashes.
+        guards = _owner(vault, "record_memory", {"action": "inspect", "collection": ledger})["lifecycle_guards"]
+        reply = _owner(vault, "record_memory", {
+            "action": "bulk_upsert", "collection": ledger, "why": "Record the count.", "source": record,
+            "expected_container_hash": guards["expected_container_hash"],
+            "rows": [{"item": {"day": "2026-01-01", "count": 2}}],
+        })
+        assert not reply["committed"] and reply["rows"][0]["code"] == "SOURCE_NOT_FOUND", reply
+        bulk.append(_scrubbed(json.dumps(reply, sort_keys=True)))
+    assert bulk[0] == bulk[1]
+    assert [_state(vault, watched) for vault in (with_file, without)] == before
+
     told = answers(with_file)
     assert told == answers(without)
     assert [name for name, answer in told.items() if answer == seen[name]] == []
@@ -738,12 +914,20 @@ def test_a_web_address_does_not_lead_to_a_closed_source(tmp_path: Path) -> None:
 
 
 def test_the_owner_approves_no_closed_procedure_by_its_name(tmp_path: Path) -> None:
-    closed = {f"{NOTES}/Closed/tide.md": _page(f"{TITLE} Tide", SECRET, type="procedure", exomem_id=ID)}
+    path = f"{NOTES}/Closed/tide.md"
+    closed = {path: _page(f"{TITLE} Tide", SECRET, type="procedure", exomem_id=ID)}
     vaults = _twins(tmp_path, RULES, closed)
-    names = (f"{TITLE} Tide", "tide", f"{NOTES}/Closed/tide.md", "Notes/Closed/tide", page_ids.id_head(ID, ""), f"evermatter://memory/{ID}")
-    calls = [("approve_procedure", {"action": action, "ref": name}) for name in names for action in ("approve", "revoke")]
+    names = (f"{TITLE} Tide", "tide", path, "Notes/Closed/tide", page_ids.id_head(ID, ""), f"evermatter://memory/{ID}")
+    version = hashlib.sha256(closed[path].encode()).hexdigest()
+    calls = [
+        ("approve_procedure", {"action": action, "ref": name, **guard})
+        for name in names
+        for action, guard in (("approve", {}), ("revoke", {}), ("approve", {"expected_version": version}), ("quarantine", {}))
+    ]
+    before = _state(vaults[0], (path, LOG))
     faults = _told(vaults, calls) + _told(vaults, calls, "external")
     assert not faults, "\n\n".join(faults)
+    assert _state(vaults[0], (path, LOG)) == before
 
 
 def test_a_source_is_not_pointed_at_a_closed_file(tmp_path: Path) -> None:
@@ -803,6 +987,7 @@ def test_an_import_run_tells_nothing_about_a_closed_folder(tmp_path: Path, draft
 
         run = {"run_id": ask("start", path="Loose")["run_id"]}
         ask("select", **run, include=[draft])
+        ask("select", **run, include=[draft], overrides=[draft])
         ask("select", **run, include=[str(Path(draft).parent)])
         ask("select", **run, include=["Loose"])
         chosen = ask("select", **run, include=["Loose/open.md"], exclude=[draft])
@@ -841,7 +1026,7 @@ def test_an_import_behind_a_link_counts_a_closed_file_as_gone(tmp_path: Path) ->
         return [row["path"] for row in rows], adoption_run.probe_staleness(vault, run)
 
     scanned = adoption_run.walk_inventory(vault, path="Way")[0]
-    run = {"inventory": scanned, "selection": {"paths": ["Way/open.md", "Way/shut.md"]}}
+    run = {"source_root": "Way", "inventory": scanned, "selection": {"paths": ["Way/open.md", "Way/shut.md"]}}
     assert steps() == (["Way/open.md", "Way/shut.md"], [])
     (vault / KB / "_access.yaml").write_text(LOOSE, encoding="utf-8")
     assert steps() == (["Way/open.md"], ["Way/shut.md"])
@@ -887,24 +1072,34 @@ def test_an_import_run_answers_for_a_file_closed_after_the_scan_as_for_one_that_
 
 
 @pytest.mark.parametrize("vault_backend", ["file"], indirect=True)  # The face index is a file of its own on both.
-def test_the_face_status_names_no_picture_of_a_closed_folder(tmp_path: Path) -> None:
+def test_the_face_status_names_and_counts_no_picture_of_a_closed_folder(tmp_path: Path) -> None:
     folder = f"{KB}/Evidence/Photos"
-    ada, guest, pier = f"{folder}/Closed/ada.jpg", f"{folder}/Closed/guest.jpg", f"{folder}/pier.jpg"
+    ada, guest, pier, dock = f"{folder}/Closed/ada.jpg", f"{folder}/Closed/guest.jpg", f"{folder}/pier.jpg", f"{folder}/dock.jpg"
+    quay = f"{folder}/quay.jpg"
+    names = ("Ada Fixture", "Guest Fixture", "Dock Fixture")
     vaults = _twins(tmp_path, "excluded:\n  - Evidence/Photos/Closed\n", {})
     model = face_models.embedder_model_id()
-    for vault, pictures in zip(vaults, ((ada, guest, pier), (pier,)), strict=True):
+    for vault, pictures in zip(vaults, ((ada, guest, pier, dock, quay), (pier, dock, quay)), strict=True):
         face_tests.turn_on(vault)
-        for page, axis in ((ada, 0), (pier, 0), (guest, 1)):
+        for page, axis in ((dock, 2), (quay, 2), (pier, 0), (ada, 0), (guest, 1)):
             if page in pictures:
                 [group, *_] = face_groups.record_page(vault, page, [face_tests.face(axis)], model_id=model)
-                face_naming.name_group(vault, group, "Guest Fixture" if axis else "Ada Fixture")
-    shown = []
+                face_naming.name_group(vault, group, names[axis])
+    shown, counted = [], []
     for vault in vaults:
         assert [face["person"] for face in _owner(vault, "manage_faces", {"action": "status", "page": pier})["faces"]] == ["Ada Fixture"]
         assert not _owner(vault, "manage_faces", {"action": "status", "page": ada})["faces"]
-        listed = _owner(vault, "manage_faces", {"action": "status"})
-        shown.append([(group["person"], [sample["page"] for sample in group["samples"]]) for group in listed["groups"]])
-    assert shown[0] == shown[1] == [("Ada Fixture", [pier])]
+        listed = [_owner(vault, "manage_faces", {"action": "status"} | more) for more in ({}, {"limit": 1})]
+        listed.append(_owner(vault, "manage_faces", {"action": "status", "limit": 1, "cursor": listed[1]["next_cursor"]}))
+        shown.append([
+            [(group["person"], group["face_count"], [sample["page"] for sample in group["samples"]]) for group in status["groups"]]
+            for status in listed
+        ])
+        counted.append((listed[0]["counts"]["faces"], listed[0]["counts"]["groups"], listed[0]["progress"]))
+        assert face_groups.counts(vault, with_closed_pages=True).faces == (5 if vault == vaults[0] else 3)
+    both = [("Dock Fixture", 2, [dock, quay]), ("Ada Fixture", 1, [pier])]
+    assert shown[0] == shown[1] == [both, both[:1], both[1:]]
+    assert counted[0] == counted[1] and counted[0][:2] == (3, 2)
 
 
 @pytest.mark.parametrize("vault_backend", ["file"], indirect=True)  # The routes ask the same functions on both.
@@ -929,6 +1124,7 @@ def test_the_transfer_routes_tell_nothing_about_a_closed_file(tmp_path: Path, mo
             "/upload", files={"file": (name, b"new words", "text/plain")}, data={"scope": "Closed", "category": "Check"}, headers=key,
         ) for name in ("rows.csv", "rows.csv.md")]
         handed = [_owner(vault, "transfer_artifact", {"operation": "download", "artifact": path}) for path in closed]
+        handed.append(_owner(vault, "transfer_artifact", {"operation": "download", "artifacts": list(closed)}))
         return [(reply.status_code, _RUN_VALUES.sub("#", reply.text)) for reply in got] + [
             _RUN_VALUES.sub("#", json.dumps(reply, sort_keys=True)) for reply in handed]
 
@@ -940,5 +1136,5 @@ def test_the_transfer_routes_tell_nothing_about_a_closed_file(tmp_path: Path, mo
     opened = ask(vaults[0])
     same = [number for number, (was, now) in enumerate(zip(present, opened, strict=True)) if was == now]
     # No route takes the upload of a companion page, or hands out a page as an original, wherever it lies.
-    always = {len(closed) + 1, len(present) - 1}
+    always = {len(closed) + 1, len(present) - 2}
     assert opened[0][0] == 200 and set(same) <= always, (same, [opened[number] for number in same])

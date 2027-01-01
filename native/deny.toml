@@ -1,0 +1,15 @@
+# What a new version of Cargo.lock may bring (native/dependencies.sh). native/about.toml holds the accepted licences.
+
+[advisories]
+# A crate that another crate brings in counts as much as our own.
+unsound = "all"
+# A crate that only lost its maintainer has no fault yet.
+unmaintained = "none"
+yanked = "deny"
+# To accept a notice that does not reach the engine: { id = "RUSTSEC-0000-0000", reason = "why it does not reach" }. For a
+# withdrawn version: { crate = "name@version", reason = "why it does not reach" }.
+ignore = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

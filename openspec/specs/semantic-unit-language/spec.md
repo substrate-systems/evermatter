@@ -166,9 +166,22 @@ Invalid or misplaced governed rows SHALL produce errors that name the expected f
 - **AND** the parser invalidates an older stored interpretation that retained that heading as a unit
 
 ### Requirement: Compact Observation Grammar
-The system SHALL parse compact Markdown observations of the form `- [category] content #tags (context) ^anchor` outside fenced code blocks and preserve raw category/source span. After trimming, a valid category SHALL begin with a Unicode letter, contain only Unicode letters/digits, spaces, `_`, or `-`, and contain at most 64 Unicode code points. Its authored canonical value SHALL apply Unicode NFKC and casefold, then collapse runs of spaces, `_`, and `-` to one `_`. Registry alias resolution SHALL remain separate from authored canonicalization. The parser SHALL accept observations anywhere for compatibility, while Exomem writers SHALL author new compact observations under a canonical `## Observations` section.
+Outside fences, the parser SHALL accept `- [category] content #tags (context) ^anchor` anywhere and keep each raw label and the source span. Writers SHALL place new compact observations under `## Observations`. The bracket SHALL hold one to eight comma-separated categories in author order, primary first. The parser SHALL reject a repeated canonical key, empty element or ninth element and name the offending element. Writers SHALL separate labels with `, `.
 
-Suffixes SHALL be parsed from the end in this order: optional terminal Obsidian `^anchor`; one optional balanced, unescaped parenthesized context preceded by whitespace; then a contiguous run of trailing `#slug` tokens. A tag slug SHALL be 1–64 Unicode letters/digits or `_`, `-`, `/`, begin with a letter/digit, and contain neither empty path segments nor trailing `/`. A compact anchor SHALL be 1–64 ASCII letters/digits/hyphens and begin/end alphanumeric. Escaped parentheses, embedded hashes, and non-trailing tag-like text SHALL remain content.
+#### Scenario: Each label follows the same grammar
+- **WHEN** the parser reads one or several labels
+- **THEN** it trims each label and accepts 1–64 Unicode code points beginning with a letter
+- **AND** it permits only Unicode letters and digits, spaces, `_` and `-`
+- **AND** it applies Unicode NFKC and casefold, then collapses runs of spaces, `_` and `-` to one `_` before resolving registry aliases
+
+#### Scenario: Suffixes are optional and have a fixed order
+- **WHEN** the parser reads a compact observation from the end
+- **THEN** it removes a terminal Obsidian `^anchor` of 1–64 ASCII letters, digits or hyphens with alphanumeric ends
+- **AND** it then removes one balanced, unescaped parenthesized context preceded by whitespace
+- **AND** it then removes a contiguous run of trailing `#slug` tags
+- **AND** a slug starts with a letter or digit and holds 1–64 Unicode letters, digits or `_`, `-`, `/`
+- **AND** no path segment is empty and no slug ends with `/`
+- **AND** escaped parentheses, embedded hashes and tag-like text elsewhere remain content
 
 #### Scenario: Compact observation is parsed
 - **WHEN** a Markdown page contains `- [config] Session lifetime is 30 days #auth (security review)` outside a fence
@@ -199,8 +212,20 @@ Suffixes SHALL be parsed from the end in this order: optional terminal Obsidian 
 - **THEN** each observation is valid and searchable without a registry write
 - **AND** no epistemic kind is inferred from those category names
 
+#### Scenario: A compact observation carries two categories
+- **WHEN** a page contains `- [requirement, constraint] Every export is encrypted at rest` outside a fence
+- **THEN** the parser returns one unit with categories `requirement` then `constraint`, and primary category `requirement`
+
+#### Scenario: A bracket of plain labels becomes a unit
+- **WHEN** a page contains `- [Alice, Bob] met at the station`
+- **THEN** the parser returns one unit with categories `alice` then `bob`, as it returns a unit for `- [Alice] met`
+
+#### Scenario: A repeated category is refused by name
+- **WHEN** an observation is written `- [risk, Risk] Disk may fill`
+- **THEN** parsing reports a duplicate-category error that names `risk`, and no unit is emitted for the line
+
 ### Requirement: Unified Compact And Rich Semantic Units
-The system SHALL normalize compact observations and recognized rich semantic blocks into one semantic-unit result shape. Compact observations SHALL have governed kind `observation`. A rich block SHALL retain its governed heading kind, SHALL default its category to that kind, and MAY override its category through explicit block metadata.
+The system SHALL normalize compact observations and recognized rich semantic blocks into one semantic-unit result shape. Compact observations SHALL have governed kind `observation`. A rich block SHALL retain its governed heading kind, SHALL default its category to that kind, and MAY override its category through explicit block metadata. The `category` row MAY list several categories separated by commas, under the same rules as the compact bracket.
 
 #### Scenario: Decision category spans both forms
 - **WHEN** one page contains `- [decision] Use SQLite` and another contains a `## Decision` block with no category metadata
@@ -222,8 +247,20 @@ The system SHALL normalize compact observations and recognized rich semantic blo
 - **THEN** it receives a compatibility projection derived from `semantic_units` with existing fields preserved where representable
 - **AND** the projection is not stored or ranked as a second semantic object
 
+#### Scenario: A rich block lists two categories
+- **WHEN** a `## Decision` block carries `- category: constraint, requirement`
+- **THEN** its kind is `decision`, its categories are `constraint` then `requirement`, and its primary category is `constraint`
+
 ### Requirement: Semantic Unit Identity And Anchors
-The system SHALL identify every semantic unit through its parent memory identity plus either an authored anchor or a fingerprint-bound derived reference. Rich `id` metadata and compact Obsidian block anchors SHALL produce durable anchored unit references only when the parent has a stable `exomem_id`. Anonymous signatures SHALL use authoring form plus normalized authored/raw category and explicitly authored kind/content/tags/context/relation metadata, not mutable registry alias targets. Anonymous duplicate occurrence SHALL be source order among identical authored signatures. References on legacy path-identified parents SHALL change on move, and semantic edits SHALL change anonymous references.
+A unit reference SHALL combine its parent identity with an anchor or an anonymous fingerprint. Only a stable `exomem_id` makes a rich `id` or compact Obsidian anchor durable. Anonymous signatures SHALL use form, the authored primary key, the trimmed NFKC-normalized raw primary label, kind, content, tags, context, metadata and relations. Multiple categories SHALL add all authored canonical keys in order. Identical signatures SHALL use source order.
+
+#### Scenario: An implicit rich category has no raw label
+- **WHEN** a rich unit omits `category`
+- **THEN** its primary category key also supplies the raw label for its signature
+
+#### Scenario: An explicit label retains its spelling
+- **WHEN** a primary label is explicit
+- **THEN** the signature includes both its authored canonical key and its trimmed, NFKC-normalized raw text
 
 #### Scenario: Anchored compact unit survives a move
 - **WHEN** a compact observation with `^session-ttl` belongs to a page with an `exomem_id` and that page moves
@@ -251,8 +288,21 @@ The system SHALL identify every semantic unit through its parent memory identity
 - **WHEN** a category alias is added or changed without changing Markdown
 - **THEN** existing unit references/fingerprints remain stable while resolved-category retrieval may change
 
+#### Scenario: Single-category units keep their references
+- **WHEN** a vault whose units each parse with one valid category is read again by a parser that accepts several
+- **THEN** every unit keeps its reference and fingerprint
+
+#### Scenario: Adding a category is a semantic edit
+- **WHEN** an anonymous `- [requirement] X` becomes `- [requirement, constraint] X`
+- **THEN** its reference changes and a mutation that holds the old reference fails without editing the unit
+- **AND** an anchored unit making the same change keeps its durable reference
+
 ### Requirement: Open Category Governance
-The system SHALL expose `category_raw`, authored canonical `category_key`, and registry-resolved `category`, which defaults to the key when no alias applies. It SHALL keep unregistered categories valid by default. `schema_memory(subject="categories")` SHALL provide read-only frequency, scope, example, collision, and alias-candidate profiling. Registry aliases, deprecation/replacement, scopes, and category restrictions SHALL take effect only after an explicit reviewed save and SHALL NOT change `category_key` or unit identity.
+The primary SHALL expose `category_raw`, authored `category_key` and resolved `category`. Each category SHALL resolve to its key unless aliased. Profiling SHALL count a unit once per category. `schema_memory(subject="categories")` SHALL report frequency, scope, examples, collisions and alias candidates without writing. Only a reviewed save SHALL activate aliases, deprecation, replacements, scopes or restrictions. These SHALL preserve authored keys and identity.
+
+#### Scenario: A unit bears distinct keys that now share a meaning
+- **WHEN** two labels on one unit resolve to one category
+- **THEN** usage counts one unit for that category and the authored profile retains both labels
 
 #### Scenario: Category inference is proposal-only
 - **WHEN** category inference observes several spellings or frequent categories
@@ -340,7 +390,7 @@ The title projection SHALL use common transactional derivation, replay and delet
 - **AND** recall reads the projection's published readiness without scanning or rebuilding the corpus
 
 ### Requirement: Kinds and verdicts have one registry source
-The built-in unit kinds and verdicts SHALL be entries of the shipped vocabulary pack, and vaults MAY add entries through a reviewed registry save. A kind entry SHALL carry a `traits` list whose values come from the closed kind-trait set that the registry schema declares and code implements. The kind sets this change replaces SHALL become trait reads, and any remaining branch on a kind key SHALL be named as debt. Verdict entries SHALL carry labels and descriptions and no behaviours, because a verdict is state. The shipped pack SHALL hold every built-in kind, including `belief`, and every built-in verdict, and code SHALL read kind behaviour only through their traits.
+The built-in unit kinds and verdicts SHALL be entries of the shipped vocabulary pack, and vaults MAY add entries through a reviewed registry save. A kind entry SHALL carry a `traits` list whose values come from the closed kind-trait set that the registry schema declares and code implements. Verdict entries SHALL carry labels and descriptions and no behaviours, because a verdict is state. The shipped pack SHALL hold every built-in kind, including `belief`, and every built-in verdict, and code SHALL read kind behaviour through their traits; any remaining branch on a kind key SHALL be named as debt.
 
 #### Scenario: A vault-added kind gains a trait
 - **WHEN** a reviewed registry save adds kind `protocol` with trait `procedure`, and a page contains `## Protocol`
@@ -423,3 +473,106 @@ Every entry of the kind, verdict, modality, belief-level, inference-mode and dim
 - **AND** the sentence says that each count is an upper bound, because a heading nested in another unit, or on a page outside the kind's scope, is no unit of its own
 - **AND** the sentence says that the count is unknown, never zero, when the lexical store is not current
 - **AND** the diff reports a removed labels-only entry as removed labels of that kind, never as a removed kind
+
+### Requirement: A Unit's Categories Are An Ordered Set
+Every semantic unit SHALL carry `categories`: its categories in authored order, primary first, each with its raw, canonical and resolved form. The scalar `category_raw`, `category_key` and `category` fields SHALL keep the primary and SHALL keep their wire types. A unit result SHALL add `categories`, as resolved keys, only when the unit has two or more. A reader that asks whether a unit has a category SHALL test every category; a reader that needs one label MAY read the primary.
+
+#### Scenario: A second category is found
+- **WHEN** a unit carries categories `requirement` and `constraint`
+- **THEN** a search for constraint units returns it, with `category` `requirement` and `categories` `["requirement", "constraint"]`
+
+#### Scenario: A single-category result is unchanged
+- **WHEN** a unit carries one category
+- **THEN** its result has no `categories` field and its other fields are as before
+
+### Requirement: Category Reads Are Partial Until Rederived
+While the parser pass has not read a page under the parser that accepts several categories, a reader that needs every category SHALL treat that page's units as unproven: the page MAY be a page hit, its units SHALL NOT qualify it for a unit filter, and the result SHALL carry the parser-pass warning. No such read SHALL report an exact miss.
+
+#### Scenario: A pending pass is partial, not empty
+- **WHEN** a constraint-category query runs before the rederive pass has reached a page
+- **THEN** the result carries the parser-pass warning and does not claim that the page holds no constraint unit
+
+### Requirement: Classification Uses Traits From The Kind And All Categories
+Retrieval, routing and review SHALL classify a unit using the union of traits on its kind and all its categories. The parser and writer SHALL use the kind alone to determine permitted metadata and required evidence. Any remaining reader that branches on a category key SHALL be named as debt.
+
+#### Scenario: A second category confers a position
+- **WHEN** a unit carries categories `fact` and `preference`, and only `preference` carries the `position` trait
+- **THEN** the unit is served as the person's own position
+
+#### Scenario: A vault category can supply a routing trait
+- **WHEN** a vault adds category `house_rule` with the `standing` trait, and a unit carries `[decision, house_rule]`
+- **THEN** the standing reader considers the unit under the same rules as any other standing unit
+
+#### Scenario: A category cannot grant belief semantics
+- **WHEN** a claim has a category with the `credence` trait
+- **THEN** the claim remains a claim and its author cannot add belief metadata to it
+
+### Requirement: Category Definitions Are Served On Demand
+A category entry MAY set `teach`, at most 160 characters, and `skill`, the name of a skill that applies to units of the category. `schema.inspect` with subject `categories` SHALL return each entry's `description`, `teach` and `skill`. A read SHALL serve a `skill` only when it names a skill the caller can see, and SHALL otherwise mark it unresolved without the name. Bootstrap SHALL NOT carry category definitions. The shipped pack SHALL include category `goal` with a `teach` line and no trait.
+
+#### Scenario: An agent reads what a category means
+- **WHEN** an agent inspects the `categories` schema
+- **THEN** it receives `goal` with its description and `teach` line, beside every vault category's definition and skill
+
+#### Scenario: An unknown skill is not served as if it exists
+- **WHEN** a vault category names skill `budget-review`, and no skill of that name is visible to the caller
+- **THEN** the definition marks the skill unresolved and does not name it
+
+#### Scenario: Bootstrap does not grow
+- **WHEN** bootstrap is rendered for a vault with many categories
+- **THEN** it carries no category definitions
+
+### Requirement: Shipped Goal Units Reach Profile Curation
+The shipped `preferences` role SHALL include `goal` for working-set selection and profile curation. Goals and preferences SHALL share the role's budget and retain their category labels.
+
+#### Scenario: A fresh goal prompts review
+- **GIVEN** a dated domain profile and a visible active note in its domain, outside the profile pages
+- **WHEN** the newer note contains a current `[fact, goal]` unit newer than the profile and within the curation limits
+- **THEN** the `profile.curation` item includes the unit reference as evidence and leaves the profile unchanged
+
+### Requirement: Categories Preserve The Separate Epistemic State
+Changing only a unit's categories SHALL keep its provenance, evidence, `asserted_by`, `modality`, `as_of`, `until`, `credence`, `credence_holder` and `credence_basis` as they were. A category SHALL NOT derive any of those fields, turn a view into a fact, or add credence to a claim.
+
+#### Scenario: A view stays attributed after it gains a category
+- **WHEN** a rich unit holding the owner's view that backups must be encrypted gains category `goal`
+- **THEN** its asserter and modality are unchanged, and no belief or credence is added to it
+
+### Requirement: A Statement Carries At Most 32 Categories
+A unit SHALL carry at most 32 categories. The parser and the save SHALL use the same fixed limit: a line over it SHALL stay plain Markdown when read, and a save that writes one SHALL be refused with `too_many_categories`, naming the first extra element and the limit. The limit SHALL NOT be a setting.
+
+#### Scenario: A long list of categories saves
+- **WHEN** an agent saves a statement with 12 categories
+- **THEN** the save commits and the unit carries the 12 categories in order
+
+#### Scenario: A runaway list is refused
+- **WHEN** an agent saves a statement with 33 categories
+- **THEN** the save is refused with `too_many_categories`, naming element 33 and the limit 32
+
+### Requirement: Raising The Limit Derives Only Pages With A Longer List
+A store whose rows were derived under a lower limit SHALL derive again the pages it derives, stored or not owned by the store, whose text holds a category list longer than that limit, found by a text pre-scan, and SHALL NOT derive any other page for this reason. The store SHALL record the limit its rows reflect in the `store_meta` key `vault_store_category_limit`, and SHALL keep serving reads while the pages derive.
+
+#### Scenario: A stored 9-category line becomes a unit
+- **WHEN** a store derived under 8 holds a hand-written page with a 9-category line and starts under 32
+- **THEN** that page derives again and the line is a unit with all 9 categories, and pages with no longer list do not derive again
+
+#### Scenario: A file the store does not own is derived again
+- **WHEN** a store derived under 8 derives a hand-written file outside the managed root with a 9-category line and starts under 32
+- **THEN** that file derives again and the line is a unit with all 9 categories
+
+#### Scenario: A full pass resumed from an older build's cursor
+- **WHEN** this build resumes a full pass whose cursor an older build under 8 wrote
+- **THEN** the pass records the limit 8 when it ends, and the limit batches then derive the pages with a longer list that the older build passed
+
+### Requirement: The Category Limit Enters No Identity
+The category limit SHALL NOT enter a page's generation, the registry identity, the catalogue reconcile's generation check or the embedding publication's identity. A page whose bytes do not change SHALL keep its generation and its vectors across a change of the limit.
+
+#### Scenario: Embeddings stay current
+- **WHEN** a store starts under 32 after being derived under 8
+- **THEN** the registry identity is unchanged and no embedding publication of an unaffected page goes stale
+
+### Requirement: Python And Rust Read The Same Category Limit
+The Rust side SHALL read the category limit only from the read engine's unit state, which carries `semantic_units.MAX_CATEGORIES`, and SHALL move to 32 in the same release as Python. A parity case SHALL cover a 9-category line and a 33-category save.
+
+#### Scenario: Both engines agree on a 9-category line
+- **WHEN** Python and Rust read the same page with a 9-category line under the limit of 32
+- **THEN** both derive one unit with the same 9 categories in the same order

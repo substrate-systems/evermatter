@@ -23,7 +23,9 @@ from . import (
     capabilities,
     epistemic_graph,
     kind_move,
+    life_dates,
     memory_refs,
+    note_types,
     page_fields,
     page_ids,
     page_lineage,
@@ -44,11 +46,13 @@ from .vault import (
     VaultPathError,
     _format_yaml_line,
     canonical_outcome,
+    content_hash,
     document_newline,
     excluded_frontmatter_reason,
     governed_frontmatter_reason,
     in_append_only_tree,
     in_curated_tree,
+    log_failed_write,
     parse_frontmatter,
     plan_log_writes,
     read_guarded_text,
@@ -180,6 +184,10 @@ def set_frontmatter_field(
         raise SetFrontmatterError(
             code="UNREADABLE", reason=f"could not safely read {rel_path}"
         ) from error
+    if not validate_only:
+        from .write_intake_bound_target import remember_hash
+
+        remember_hash(vault_root, rel_path, content_hash(text))
     # Match the public read/edit contract: parse and render logical Markdown
     # with LF newlines while semantic_writes retains the raw-byte PathGuard for
     # the commit. Windows-authored CRLF must not make valid frontmatter unreadable.
@@ -209,6 +217,15 @@ def set_frontmatter_field(
         raise SetFrontmatterError(error.code, error.reason) from error
 
     old_value = _read_yaml_field(fm_text, field)
+    if (
+        not drop and field in page_fields.SHIPPED_LIFE_DATE_FIELDS
+        and note_types.Basis(vault_root).selects(front.get("type"), note_types.entity_role)
+    ):
+        # An impossible day can fail in the YAML writer before semantic preflight.
+        try:
+            life_dates.check_forms({field: value}, page_fields.life_date_fields(vault_root))
+        except life_dates.LifeDateError as error:
+            raise SetFrontmatterError(life_dates.INVALID_LIFE_DATE, str(error)) from error
     fm_text = _remove_yaml_key(fm_text, field)
     if not drop:
         fm_text = fm_text.rstrip() + "\n" + _format_yaml_line(field, value)
@@ -305,8 +322,7 @@ def set_frontmatter_field(
     except semantic_writes.SemanticWriteError as error:
         raise SetFrontmatterError(error.code, error.reason) from error
     except Exception as error:
-        log.exception("set_frontmatter_field write failed for %s", rel_path)
-        warnings.append(f"partial write — reconcile on desktop: {error}")
+        log_failed_write(log, "set_frontmatter_field", error)
         raise
     warnings.extend(committed.receipt_warnings())
     prepared.record_promotions(vault_root)
@@ -848,8 +864,11 @@ def governed_value(
 def _read_yaml_field(fm_text: str, field: str) -> Any:
     """Best-effort: parse the frontmatter block and return field's value (or None)."""
     import yaml
+
+    from . import bounded_yaml
+
     try:
-        parsed = yaml.safe_load(fm_text) or {}
+        parsed = bounded_yaml.safe_load(fm_text) or {}
         if isinstance(parsed, dict):
             return parsed.get(field)
     except yaml.YAMLError:

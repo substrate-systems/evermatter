@@ -94,7 +94,7 @@ impl Tree {
         }
         // A mount at the folder, or on the way to it, is an error.
         let open = root.file(if path.is_empty() { "." } else { path }, libc::O_DIRECTORY);
-        let open = open.map_err(|error| self.fail(&error))?;
+        let open = open.map_err(|error| self.fail(root, &error))?;
         if !is_told(&open) {
             self.refused = true;
             return Err(Reason::NameUnresolved);
@@ -107,10 +107,15 @@ impl Tree {
         Ok(folder)
     }
 
-    /// A folder that is gone or closed, or a link by now, ends a walk too. Any other error is the system's refusal.
-    fn fail(&mut self, error: &io::Error) -> Reason {
+    /// A folder that is gone or closed, or a link by now, ends a walk too. So does one that leaves the vault while it is
+    /// opened: the kernel has one error for that and for a mount, and the table tells them apart. Any other error is the
+    /// system's refusal.
+    fn fail(&mut self, root: &Root, error: &io::Error) -> Reason {
         let ends = [libc::ENOENT, libc::ENOTDIR, libc::ELOOP, libc::EACCES];
-        self.refused = !error.raw_os_error().is_some_and(|code| ends.contains(&code));
+        self.refused = match error.raw_os_error() {
+            Some(libc::EXDEV) => self.has_a_mount(root).unwrap_or(false),
+            code => !code.is_some_and(|code| ends.contains(&code)),
+        };
         Reason::NameUnresolved
     }
 
@@ -124,8 +129,12 @@ impl Tree {
         // SAFETY: the path outlives the call.
         let watch = unsafe { libc::inotify_add_watch(self.events.as_raw_fd(), place.as_ptr(), CHANGES) };
         if watch < 0 {
-            // The folder is open for reading, so no error says that it is closed. SELinux has another right for a watch.
-            self.refused = true;
+            let error = io::Error::last_os_error().raw_os_error();
+            // The folder can be closed since it was opened, and that ends this walk alone. SELinux has a right of its own
+            // for a watch. Its refusal gives the same error for a folder that can still be read.
+            // SAFETY: the path outlives the call.
+            let is_closed = error == Some(libc::EACCES) && unsafe { libc::access(place.as_ptr(), libc::R_OK) } != 0;
+            self.refused = !is_closed;
             return Err(Reason::NameUnresolved);
         }
         if before == Some(watch) {
@@ -238,11 +247,14 @@ impl Tree {
         if unsafe { libc::poll(&mut mounts, 1, 0) } == 0 {
             return false;
         }
-        match (root.path(), table_of(&mut self.mounts), root.path()) {
-            // The root can be renamed while the table is read, and the event of that comes a moment later.
-            (Ok(before), Ok(table), Ok(after)) if before == after => is_above_a_mount(&after, self.place.3, &table),
-            _ => true,
-        }
+        self.has_a_mount(root).unwrap_or(true)
+    }
+
+    /// Whether the table can have a mount below the root now. None where that cannot be told: the root can be renamed
+    /// while the table is read, and the event of that comes a moment later.
+    fn has_a_mount(&mut self, root: &Root) -> Option<bool> {
+        let (before, table) = (root.path().ok()?, table_of(&mut self.mounts).ok()?);
+        (root.path().ok()? == before).then(|| is_above_a_mount(&before, self.place.3, &table))
     }
 }
 

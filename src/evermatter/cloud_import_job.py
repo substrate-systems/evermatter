@@ -55,6 +55,10 @@ from .vault_store import cli_fence
 CHUNK_BYTES = 1024 * 1024
 _IMPORT_KEYS = ".import-keys"
 _IDENTITY_NAME = "identity"
+_REPLACES_STORE_VAULT = (
+    "This vault keeps its notes in the store, so an import cannot replace it as a whole yet. "
+    "Import the notes as a folder instead; nothing was changed."
+)
 _IMPORT_IDENTITY_BYTES = 1024
 _RECIPIENT_TIMEOUT_SECONDS = 2
 
@@ -235,6 +239,8 @@ def run_import(
             if request.kind == "archive_members":
                 _prove_manifest(vault_root, receipt["manifest"])
             return receipt["result"]
+        if request.kind == "restore":
+            _require_replaceable(vault_root, request.import_id)
         identity = vault_root.parent / _IMPORT_KEYS / request.import_id / _IDENTITY_NAME
         inherit = ()
         if protected_recipient is not None:
@@ -315,8 +321,8 @@ def run_import(
                 from . import cell_lease
                 from .writer_lease import LeaseConfig, LeaseManager
 
-                # A store-mode vault commits the members through its store, under the import's own lease.
-                cell_lease.embed_in_store_mode("import", vault_root, operator=True)
+                # A vault with a store commits the members under the import's own lease.
+                cell_lease.embed_for_store("import", vault_root, operator=True)
                 manager = LeaseManager(LeaseConfig.from_env())
                 with (staging / cloud_import_envelope.ARCHIVE_NAME).open("rb") as archive:
                     saved, _created = archive_members.preserve_members(
@@ -388,6 +394,27 @@ def run_import(
             shutil.rmtree(staging, ignore_errors=True)
 
 
+def _prior_root(vault_root: Path, import_id: str) -> Path:
+    return vault_root.parent / f".restore-prior-{import_id}"
+
+
+def _require_replaceable(vault_root: Path, import_id: str) -> None:
+    """Refuse a whole-vault import on a store-mode cell before any byte is fetched: it would put the cell on files.
+
+    A replay of an import that already moved the old vault aside must finish: until it does, the missing vault reads
+    as a lost one. A vault that is there again was restored since, and is judged like any other.
+    """
+    from . import cell_store
+    from .vault import _is_vault
+
+    if (_prior_root(vault_root, import_id) / "vault").exists() and not _is_vault(vault_root):
+        return
+    if cell_store.holds_created_store(vault_root):
+        refused = ArchiveRefused("IMPORT_REPLACES_STORE_VAULT", "store_vault")
+        refused.member = _REPLACES_STORE_VAULT
+        raise refused
+
+
 def _restore(vault_root: Path, staging: Path, request: CloudImportRequest) -> None:
     from .vault import _is_vault
 
@@ -404,7 +431,7 @@ def _restore(vault_root: Path, staging: Path, request: CloudImportRequest) -> No
 
     # Before any destination rename: an unproven store claim leaves the destination as it was.
     admitted = import_release.admit(staging)
-    prior = vault_root.parent / f".restore-prior-{request.import_id}"
+    prior = _prior_root(vault_root, request.import_id)
     _ensure_private_directory(prior)
     marker = prior / "request.json"
     if marker.exists():

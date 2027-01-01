@@ -11,6 +11,7 @@ from sqlite3 import Connection
 from typing import Any
 
 from . import (
+    access,
     context_refs,
     epistemic_graph,
     memory_refs,
@@ -215,6 +216,7 @@ def visible_referrers(
         # breaks nothing. They resolve against `home`, the page before the write.
         normalized = after_text.replace("\r\n", "\n").replace("\r", "\n")
         body = vault.parse_frontmatter(normalized)[1]
+        own_names |= vault.case_spellings(root, [path], [body], visible=keep).get(path, frozenset())
         for start, stop in vault.rewritable_link_ranges(body):
             page, fragment = vault.split_wikilink_target(body[start + 2:stop - 2])
             names_home = not page or page.removesuffix(".md") in own_names
@@ -342,7 +344,7 @@ def require_kept(
     graph = epistemic_graph.EpistemicGraphIndex(root)
     with read.request_snapshot(root):
         current, link = graph.first_unit_referrer(
-            path, keep=egress.restricted_release_filter(root),
+            path, keep=access.outside_excluded(root, egress.restricted_release_filter(root)),
             bindings={key: item.fragments for key, item in by_key.items()},
         )
         if not current:

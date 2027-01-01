@@ -205,15 +205,22 @@ reads the refreshed catalog as it is, so no rebuild step is necessary. A vault
 that is not enrolled in governance has no governed catalog, and a downgrade
 does not affect it.
 
-### Committed inbox items: downgrading below this release
+### Committed inbox items and finished items: downgrading below this release
 
-The release that accepts a promise in the inbox saves a plan item with
-`horizon: inbox` and `commitment: committed`, without a parent. It accepts such
-an item from any caller, from its first day. An older release refuses the item
-when it reads it, so every query and every write of that plan fails there. Other
-plans still work.
+This release saves two kinds of plan item that an older release refuses:
 
-Do not downgrade the service below this release when a plan holds such an item.
+- a promise in the inbox: `horizon: inbox` and `commitment: committed`, without
+  a parent;
+- a finished item that keeps any commitment and horizon: `status: completed`
+  with a commitment other than `committed`, or with `horizon: inbox`.
+
+It accepts both from any caller, from its first day. An older release refuses
+such an item when it reads it. Every query of that plan fails there, and so does
+every edit of that item. In a plan kept as files, every other write of the plan
+fails too. Other plans still work.
+
+Do not downgrade the service below this release when a plan holds an item of
+either kind. A plan in which somebody finished an inbox item usually does.
 If an older release runs, upgrade the service to this release or a later one.
 The plan then answers again. The stored items are unharmed, and nobody has to
 change one.
@@ -601,10 +608,19 @@ The engine runs only once the service's owner has switched it on. That takes two
   EVERMATTER_READ_DOOR_RECORD_MEMORY=shadow
   EVERMATTER_READ_DOOR_ASK_MEMORY=shadow
   EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT=shadow
+  EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT_REST=shadow
+  EVERMATTER_READ_DOOR_ASK_MEMORY_REST=shadow
+  EVERMATTER_READ_DOOR_RECORD_MEMORY_REST=shadow
   ```
 
-  The last four are for page reads, records queries, searches and recalls. A command without its line is off. The launcher
-  and the worker must both be of a release that has the command's setting.
+  The last seven are for page reads, records queries, searches and recalls, and then for recalls, searches and records
+  queries over REST. A command without its line is off, and `ASK_MEMORY` does not switch the searches over REST. The
+  launcher and the worker must both be of a release that has the command's setting.
+
+  Over REST the door answers only the searches that the hook of a coding agent sends to `/api/search_memory`. Of
+  `/api/record_memory` the launcher offers the door only `query` and `find_title`. A launcher of an earlier release
+  offers it the saves too. The door passes them on, but one that hangs makes such a save wait. So refresh the launcher
+  before you set `EVERMATTER_READ_DOOR_RECORD_MEMORY_REST=on`.
 
   Without the memory grant no engine starts, and the status gives the reason `no_memory_grant`.
   `EVERMATTER_READ_DOOR_MEMORY_MB` limits the door and has a default.
@@ -612,6 +628,8 @@ The engine runs only once the service's owner has switched it on. That takes two
   For page reads and records queries alone a small grant is enough. For searches and recalls it has to hold the query
   encoder for text, the one for pictures if the service searches pictures, the vectors of all pages and pictures, the
   words of the pages, and 128 MiB for the requests themselves. The encoders take about the size of their model files.
+  Searches among statements also need the vectors of all statements: for each statement four bytes for each number of its
+  vector, and 128 bytes more. Without room for these, only such searches go back to Python.
   The vectors and the words grow with the vault. Leave room above that sum, because the service ends an engine that
   uses more than its grant (`memory`). `rss_bytes` in the engine's status says what it uses. The status names two
   reasons for searches and recalls that go back to Python:
@@ -627,16 +645,47 @@ The service runs only the program in that folder and imports nothing from it. A 
 with the next try or upgrade.
 
 **On, and back.** In `shadow` the engine answers nobody, and the status counts how its replies compare with Python's.
-`blocks_a_switch` under `this_release` names what still forbids a switch. `if_on_ms` says how long callers would have
+`blocks_a_switch` under `this_release` names what still forbids a switch, then what warns that the evidence is small or
+partial. `if_on_ms` says how long callers would have
 waited at most with the command `on`, for each of four time limits, and `worker` in it how long they did wait. The time
 to write the receipt is not in it, because a copy writes none. The limit of this release is 2,000 ms (`budget_2000`) for
-searches and recalls, and 1,000 ms (`budget_1000`) for page reads and records queries. `means` names the limit of the
+searches and recalls over MCP, 1,000 ms (`budget_1000`) for page reads, records queries and searches over REST
+(`ask_memory_rest`), and 300 ms (`budget_300`) for the recalls over REST that the hook of a coding agent makes
+(`activate_context_rest`). `means` names the limit of the
 command, and no setting changes it. Switch a command on only when, in `if_on_ms` under `this_release`, the `p95` of its
-limit is under one second and not above that of `worker`.
+limit is under one second, and neither it nor the `p50` is above that of `worker`. Design D10 of
+`move-the-evermatter-core-to-rust` names what else to look at first, such as the memory of the door.
 
-1. *On.* Set the command's own setting to `on` and restart the service. Switch one command at a time. What
-   `blocks_a_switch` names is a warning: the service serves a command that is `on` without that evidence, and the status
-   says so.
+Use `this_release` for one command and the current `judge`. Wait for the ingress to send any
+`not_yet_counted` losses with its next copy. A gap across a restart leaves that interval unproven.
+Keep the canary separate. `answers` counts what the engine answered in shadow and every selected sample. A read
+that it handed back is no answer, because Python answers its caller. The count says nothing about requests that
+bypassed the door or served replies outside the sample.
+
+Require that no blocking difference stands. Fewer than 1,000 full comparisons, or fewer than 100 different
+requests, are a warning (`not known yet`): the evidence is small, and you decide. Without a single full comparison, do not switch. The status also
+warns when `same.count * 1000 < (same.count + differs.count) * 999`, and when `not_wholly_compared.share` is above one in
+ten. That share is of the `answers`. It includes lost samples, unproven titles and replies with even one unchecked part.
+Look at its reasons before a switch: nobody knows whether those answers were right. A successful retry gives no extra
+match and leaves the original timing in place.
+
+When reading the store directly, select the same release, command and judge in both `reads` and
+`judged_tallies`. Count original rows (`retry_of IS NULL`) and the tally counts where `class = ''`.
+Exclude canaries, non-owner requests, non-reads and requests the worker never dispatched. Earlier rows and
+the old `tallies` table remain readable. They give a new judge no credit.
+
+*Before the switch*, check what the counts do not decide: the corpus result, the memory of the door against its limit, each
+`governance` difference, also those that `undecided` counts, and each difference that a shadow on your service found in
+any release. Such a difference forbids the switch until it is explained and repaired, or shown by name not to be the
+engine's.
+
+After the switch, the status warns `not known yet` until the samples reach the numbers in that release. The door serves
+the command all the same, compares a sample of its replies with Python's, and gives the command back by itself when a
+reply is proven wrong.
+
+1. *On.* Set the command's own setting to `on` and restart the service. Switch one command at a time. The
+   service does not check this for you: it serves a command that is `on` whatever `blocks_a_switch` names, and the status
+   says so. So look for a difference there first.
 2. *Off at once.* If you see a wrong reply, give the command back to Python with one call and no restart:
 
    ```bash
@@ -644,23 +693,25 @@ limit is under one second and not above that of `worker`.
    ```
 
    `$socket` is `read_door.socket` in the answer of `evermatter.service_upgrade --status`. The other commands
-   are `record_memory`, `ask_memory` and `activate_context`. The answer lists the command under `withdrawn`. This holds
+   are `record_memory`, `ask_memory`, `activate_context`, `activate_context_rest`, `ask_memory_rest` and
+   `record_memory_rest`. The answer lists the command under `withdrawn`. This holds
    after a restart too, for the rest of the release. The service does the same by itself when it finds and confirms a
    wrong reply.
 
    The next release starts with that command in the shadow, although its setting says `on`. It serves the command once
-   `blocks_a_switch` for that release is empty, or once you post the name (step 3). Until then the status names the
-   command, the release that gave it back and what still forbids it.
+   `blocks_a_switch` for that release is empty, its warnings included, and no difference in what a caller may see is still undecided, or once you
+   post the name (step 3). Until then the status names the command, the release that gave it back and what still forbids it.
 
    A 503 means that the service did not keep this: a door that starts again would serve the command. The running door
    has stopped serving it, and the status names the command under `withdrawn_unkept` as long as that lasts. A door that
    still starts serves nothing yet, and its status names no command. Repeat the call until it succeeds.
-3. *On again.* Post the name alone: `-d 'read_memory'`.
+3. *On again.* Post the name alone: `-d 'read_memory'`. Do it when the difference is explained and
+   repaired in the release that your service runs.
 4. *Off for good.* Set the command to `shadow` or `off`, or remove `EVERMATTER_READ_ENGINE`, and restart the service.
 5. *Delete what the comparison kept.* `.read-door-shadow.sqlite` in the vault's state folder holds the requests whose
-   replies differed, without what looks like a credential. Of a turn, a conversation and the people of a search it holds
-   only the length. Once every command is `off` and the service has restarted, delete it with its `-wal` and `-shm` files.
-   That also clears every withdrawn command and every count.
+   replies differed, without what looks like a credential. Of a turn, a conversation and the people and speakers of a
+   search it holds only the length. Once every command is `off` and the service has restarted, delete it with its `-wal`
+   and `-shm` files. That also clears every withdrawn command and every count.
 
 The `python-qualification-RUN-ATTEMPT` artifact and job summary identify the tag,
 source, exact producer artifact, wheel and sdist hashes, and qualification time.

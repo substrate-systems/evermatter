@@ -146,6 +146,7 @@ class PriorClaims:
         self._reserved: dict[str, tuple[str, ...]] | None = None
         self._names: dict[str, frozenset[str]] | None = None
         self._keepers: frozenset[str] | None = None
+        self._by_page: dict[str, tuple[str, ...]] | None = None
 
     def with_pages(self, pages: Mapping[str, bytes | None]) -> PriorClaims:
         """These claims once each page in `pages` holds its bytes, or is gone where they are None.
@@ -211,6 +212,15 @@ class PriorClaims:
                 reserved.setdefault(reservation_key(prior), []).append(path)
             self._reserved = {key: tuple(dict.fromkeys(value)) for key, value in reserved.items()}
         return self._reserved
+
+    def priors_of(self, path: str) -> tuple[str, ...]:
+        """The prior paths that the page at `path` claims."""
+        if self._by_page is None:
+            by_page: dict[str, list[str]] = {}
+            for prior, page, _stem in self._rows:
+                by_page.setdefault(page, []).append(prior)
+            self._by_page = {page: tuple(priors) for page, priors in by_page.items()}
+        return self._by_page.get(path, ())
 
     def stem_claimants(self, stem: str) -> tuple[str, ...]:
         """The pages that claim a prior path whose file name is `stem`."""
@@ -344,6 +354,25 @@ def from_connection(vault_root: Path, conn: sqlite3.Connection) -> PriorClaims:
     """
     rows = _rows(conn)
     return PriorClaims(vault_root, True, [(str(a), str(b), str(c)) for a, b, c in rows], conn)
+
+
+def keyed_from_connection(
+    vault_root: Path, conn: sqlite3.Connection, keys: Iterable[str], waiting: Iterable[tuple[str, str, str]] = (),
+) -> PriorClaims:
+    """`from_connection` with only the rows that claim one of the link keys `keys`, each read by its key.
+
+    It answers `claimants` for those keys and `has_identity`, whatever number of paths the vault's pages left.
+    `waiting` holds the rows of pages whose own rows wait to be derived.
+    """
+    # A lineage entry can omit the Markdown suffix, as in `claimants_for_keys`.
+    priors = {prior for key in keys for prior in (key, f"{key}.md")}
+    rows = conn.execute(
+        f"SELECT p.prior_path, p.path, p.prior_stem FROM json_each(?) AS r "  # noqa: S608
+        f"CROSS JOIN {trusted_views.source(conn, 'prior_paths')} AS p WHERE p.prior_path = r.value "
+        "ORDER BY p.prior_path, p.path", (json.dumps(sorted(priors)),),
+    ).fetchall()
+    rows = [(str(a), str(b), str(c)) for a, b, c in rows]
+    return PriorClaims(vault_root, True, [*rows, *(row for row in waiting if row[0] in priors)], conn)
 
 
 def claimants_for_keys(
@@ -539,7 +568,11 @@ def issues(vault_root: Path) -> list[dict[str, object]]:
         lambda conn: conn.execute(
             f"SELECT p.prior_path, p.path, i.status FROM {trusted_views.source(conn, 'prior_paths')} p "  # noqa: S608
             f"LEFT JOIN {trusted_views.source(conn, 'identities')} i ON i.path = p.prior_path "
-            f"WHERE {memory_refs.PATH_ROWS} ORDER BY p.prior_path, p.path"
+            # A page of an `excluded` folder claims nothing and occupies nothing.
+            + (f"AND {kept} " if (kept := access.open_rows(conn, root, "i.path")) else "")
+            + f"WHERE {memory_refs.PATH_ROWS} "
+            + (f"AND {kept.replace('i.path', 'p.path')} " if kept else "")
+            + "ORDER BY p.prior_path, p.path"
         ).fetchall(),
     ) or []
     claimants: dict[str, list[str]] = {}

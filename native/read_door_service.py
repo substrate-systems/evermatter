@@ -100,10 +100,13 @@ def make_release(directory: Path, engine: Path) -> Path:
     return python
 
 
-def free_port() -> int:
-    with socket.socket() as reservation:
-        reservation.bind(("127.0.0.1", 0))
-        return reservation.getsockname()[1]
+def free_ports() -> tuple[int, int]:
+    """Two different free ports. One after the other, the system can give the same port twice, and the service then
+    opens no local listener."""
+    with socket.socket() as first, socket.socket() as second:
+        for reservation in (first, second):
+            reservation.bind(("127.0.0.1", 0))
+        return first.getsockname()[1], second.getsockname()[1]
 
 
 def result_of(response: httpx.Response) -> dict[str, Any]:
@@ -112,6 +115,11 @@ def result_of(response: httpx.Response) -> dict[str, Any]:
     if response.headers.get("content-type", "").startswith("text/event-stream"):
         text = next(line[len("data: "):] for line in text.splitlines() if line.startswith("data: "))
     return json.loads(text)["result"]
+
+
+def _any_route(advertised: dict[str, Any]) -> bool:
+    """Whether a door asks for any request. Raises ``TypeError`` while there is none, which ``Service.until`` waits out."""
+    return bool(advertised["tools"] or advertised["paths"])
 
 
 class Service:
@@ -125,6 +133,7 @@ class Service:
             "FASTMCP_HOME": str(self.home),
             "XDG_CONFIG_HOME": str(root / "config"),
             "EVERMATTER_LOG_DIR": str(root / "logs"),
+            "EVERMATTER_DISABLE_QUERY_LOG": "",
             "EVERMATTER_CALL_LEDGER_DIR": str(root / "ledger"),
             "EVERMATTER_BASE_URL": ISSUER,
             "GITHUB_CLIENT_ID": "fixture-client",
@@ -148,7 +157,7 @@ class Service:
 
     def start(self, **settings: str) -> None:
         """Start the service and wait until it answers. ``settings`` adds to its environment."""
-        self.port, self.local_port = free_port(), free_port()
+        self.port, self.local_port = free_ports()
         with self.log.open("a") as log:
             self.process = subprocess.Popen(
                 [self.python, "-c", DAEMON, "serve", "--runtime-dir", self.runtime_dir, "--worker-python", self.python,
@@ -273,7 +282,7 @@ class Service:
         return self.door()["door"]["shadow"][command]
 
     def wait_for_door(self, seconds: float = READY_SECONDS) -> None:
-        self.until(lambda: self.door()["ingress"]["advertised"]["tools"], seconds)
+        self.until(lambda: _any_route(self.door()["ingress"]["advertised"]), seconds)
 
     def running(self, **settings: str) -> None:
         """Have the service run with these settings, and with its door ready when they switch it on."""
@@ -284,7 +293,7 @@ class Service:
         if "on" in settings.values():
             self.wait_for_door()
         if "shadow" in settings.values():
-            self.until(lambda: self.door()["ingress"]["shadow"]["advertised"]["tools"], READY_SECONDS)
+            self.until(lambda: _any_route(self.door()["ingress"]["shadow"]["advertised"]), READY_SECONDS)
 
     # -- the callers --------------------------------------------------------------------------------------------
 
@@ -340,7 +349,7 @@ class Service:
         assert response.status_code == 200, (response.status_code, response.text, self.tail())
         return result_of(response)["structuredContent"]
 
-    def post_rest(self, command: str, arguments: dict[str, Any]) -> httpx.Response:
+    def post_rest(self, command: str, arguments: dict[str, Any], **headers: str) -> httpx.Response:
         return self.ask(
             "POST", f"http://127.0.0.1:{self.port}/api/{command}", json=arguments,
-            headers={"authorization": f"Bearer {REST_KEY}"})
+            headers={"authorization": f"Bearer {REST_KEY}", **headers})

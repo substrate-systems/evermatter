@@ -12,6 +12,7 @@ import json
 import sqlite3
 import threading
 from collections import OrderedDict
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, fields
 from pathlib import Path
 
@@ -150,19 +151,23 @@ def _subject(raw: str, path: str, classes: tuple[str, ...] | None = None) -> mem
     value = json.loads(raw)
     if not isinstance(value, dict) or value.keys() != _SUBJECT_FIELDS:
         raise ValueError("incomplete selector facts")
-    subject = membership.MarkdownSubject(**{
-        key: tuple(item) if isinstance(item, list) else item for key, item in value.items()
-    }, sensitivity=classes)
-    if subject.path != path or not isinstance(subject.path, str):
+    named = value["path"]
+    if named != path or not isinstance(named, str):
         raise ValueError("selector facts name another page")
-    for name in _SUBJECT_FIELDS - {"path"}:
-        item = getattr(subject, name)
+    for name, item in value.items():
+        if name == "path":
+            continue
         if name in _SUBJECT_FLAGS:
             if type(item) is not bool:
                 raise ValueError("invalid selector fact flag")
-        elif not isinstance(item, tuple) or not all(isinstance(part, str) for part in item):
+            continue
+        if type(item) is not list:
             raise ValueError("invalid selector fact values")
-    return subject
+        for part in item:
+            if type(part) is not str:
+                raise ValueError("invalid selector fact values")
+        value[name] = tuple(item)
+    return membership.MarkdownSubject(**value, sensitivity=classes)
 
 
 def decode_subject(text: str, path: str, classes: tuple[str, ...] | None = None) -> membership.MarkdownSubject:
@@ -268,9 +273,9 @@ def _resolve(
     # No lock for the reads: one lookup is atomic, and a map under another header is never read.
     known = held.entries if held is not None and held.header == header else {}
     touched, fresh = [], {}
-    membership.prefetch_classes(root, pending, policy)
+    proven = membership.effective_classes_many(root, {path: fact[0] for path, fact in pending.items()}, policy)
     for path, (sha256, text, _size) in pending.items():
-        classes = membership.effective_classes(root, path, policy, sha256)
+        classes = proven[path]
         if classes is None:
             scopes[(path, sha256)] = None  # Classes the store cannot prove withhold the page; nothing is kept.
             continue
@@ -319,12 +324,14 @@ def kept_scopes(
 
 def subject_scopes(
     root: Path, policy: Policy, header: tuple, path: str, text: str, *, classes: tuple[str, ...] | None,
+    assigner: Callable[[str], frozenset[str] | None] | None = None,
 ) -> frozenset[str] | None:
     """The scope set of one stored subject, from the process map under `header` or evaluated and kept on a miss.
 
     It reads no request memo, so a worker thread of a request takes it as the request's own thread does.
     None when the subject text is malformed or its membership is unresolved: the caller treats the page as
-    one that no scope set describes. `classes` are the page's proven effective classes.
+    one that no scope set describes. `classes` are the page's proven effective classes. `assigner` is the
+    request's `membership.registry_assigner`, for a caller that asks for many pages.
     """
     kept = kept_scopes(root, header, path, text, classes=classes)
     if kept is not UNKNOWN:
@@ -334,15 +341,23 @@ def subject_scopes(
     except (TypeError, ValueError):
         return None
     try:
-        found = membership.evaluate_subject(root, subject, policy)
+        found = (
+            membership.evaluate_subject(root, subject, policy) if assigner is None
+            else membership.evaluate_subject(root, subject, policy, assigner(path))
+        )
     except membership.MembershipUnresolved:
         found = None  # Unresolved stays unresolved: an empty set would release the page as unscoped.
     _remember(root, header, [], {_memo_text(text, classes): (path, found)})
     return found
 
 
-def scopes_many(root: Path, paths: list[str], policy: Policy) -> dict[str, frozenset[str]]:
+def scopes_many(
+    root: Path, paths: list[str], policy: Policy, *, described: bool = False,
+) -> dict[str, frozenset[str]]:
     """Resolve proven ordinary pages; every omitted path still needs the scalar chain.
+
+    A captured file with a page beside it is omitted, because a restricted caller gets it only with that page.
+    `described` keeps it, for a caller that asks `pages_beside` too or that nothing is withheld from.
 
     Facts and the per-page results live in the request's pinned snapshot. The keyed join proves the
     facts describe that snapshot's exact bytes, including when a concurrent commit is newer. A scope
@@ -363,23 +378,47 @@ def scopes_many(root: Path, paths: list[str], policy: Policy) -> dict[str, froze
     }
     if pending:
         _resolve(root, policy, memo, facts, scopes, pending)
-    return {
+    resolved = {
         path: found for path in unique_paths
         if (fact := facts.get(path)) is not None
         and (found := scopes.get((path, fact[0]))) is not None
     }
+    if not described:
+        for path in pages_beside(root, resolved):
+            del resolved[path]
+    return resolved
 
 
-def proven_simple(root: Path, paths: list[str]) -> dict[str, str]:
+def pages_beside(root: Path, paths: Iterable[str]) -> dict[str, tuple[str, ...]]:
+    """The captured Markdown files of `paths` with the stored pages at the names of a page that describes them.
+
+    A file with none is absent. Read in the request's pinned snapshot.
+    """
+    from ..vault_store import read
+
+    places = {path: membership.page_places(path) for path in paths if membership.is_captured_text(path)}
+    if not places:
+        return {}
+    with read.snapshot(root) as snapshot:
+        held = snapshot.page_hashes(dict.fromkeys(place for named in places.values() for place in named))
+    return {path: found for path, named in places.items() if (found := tuple(place for place in named if place in held))}
+
+
+def proven_simple(root: Path, paths: list[str], *, described: bool = False) -> dict[str, str]:
     """The paths whose current facts prove a simple page (`simple_page`), with the hash of the bytes
-    that the facts describe, in the request's pinned snapshot. Empty outside a store request."""
+    that the facts describe, in the request's pinned snapshot. Empty outside a store request.
+    `described` is as in `scopes_many`."""
     from ..vault_store import read
 
     memo = read.request_memo(root)
     if memo is None:
         return {}
     facts = _facts(root, memo, dict.fromkeys(paths))
-    return {path: fact[0] for path in paths if (fact := facts.get(path)) is not None}
+    found = {path: fact[0] for path in paths if (fact := facts.get(path)) is not None}
+    if not described:
+        for path in pages_beside(root, found):
+            del found[path]
+    return found
 
 
 def _facts(root: Path, memo: dict, unique_paths: dict[str, None]) -> dict:

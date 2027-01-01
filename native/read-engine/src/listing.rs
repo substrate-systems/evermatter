@@ -81,7 +81,8 @@ impl Folder {
     }
 }
 
-fn is_page(name: &str) -> bool {
+/// A page is a file that ends in `.md`, in any letter case (`ownership.is_markdown`).
+pub(crate) fn is_page(name: &str) -> bool {
     name.to_lowercase().ends_with(".md")
 }
 
@@ -163,6 +164,11 @@ impl Listing {
             _ if held.tree.is_some() => "unfinished",
             _ => "none",
         }
+    }
+
+    /// Whether a walk now reads only the folders that changed since the last one.
+    pub fn is_kept(&self) -> bool {
+        self.state() == "kept"
     }
 
     /// The tree, once no other request has it. None while nothing is kept.

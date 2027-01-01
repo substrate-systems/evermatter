@@ -35,7 +35,7 @@ from relayout_fixture import (
 )
 
 from evermatter import __main__ as cli
-from evermatter import layout, obsidian_links
+from evermatter import access, layout, obsidian_links
 from evermatter.cli_ops import OpError
 from evermatter.relayout import inventory, plan, preflight, repoint
 
@@ -480,6 +480,16 @@ def test_each_link_to_a_moved_page_gets_its_file_name_or_its_full_path(vault, ca
         (LINK_LAB, f"{KB}/Scratch", "Scratch", True),
     ]
     assert report["counts"]["links_with_full_path_text"] == 5
+
+
+def test_a_link_to_a_page_in_a_closed_folder_follows_the_page(vault, capsys):
+    """Catches a plan that takes the link for one to no page, because replies leave out a page of a closed folder."""
+    page, link = vault / LINK_LAB, f"{KB}/Notes/Productions/Video/launch-clip"
+    page.write_text(page.read_text(encoding="utf-8") + f"\n[[{link}]]\n", encoding="utf-8")
+    (vault / KB / "_access.yaml").write_text("excluded:\n  - Notes/Productions\n", encoding="utf-8")
+    assert not access.is_indexable(vault, f"{link}.md")
+    moved = move_of(report := full_report(capsys, vault), f"{link}.md")["new_path"]
+    assert [edit["new"] for edit in items(report["link_edits"]) if edit["old"] == link] == [Path(moved).stem]
 
 
 def test_planned_link_spans_repoint_live_links_and_keep_literal_occurrences(vault):
@@ -962,3 +972,23 @@ def test_the_plan_moves_sources_to_their_kind_and_reports_fixed_name_collisions(
     assert move_of(report, f"{first}/manual.md")["new_path"] == "Sources/Articles/Assembly manual.md"
     unmappable = {entry["current_path"] for entry in items(report["unmappable"])}
     assert {f"{first}/schematic.png", f"{second}/schematic.png"} <= unmappable
+
+
+def test_a_stored_field_edit_with_or_without_its_place_is_applied():
+    """An edit of an earlier release names its field with dots alone. The place of a later one reads back from its JSON."""
+    from dataclasses import asdict
+
+    from evermatter.relayout.pointers import PointerEdit
+
+    raw = b"---\ntype: note\nsources:\n  - tide.table: Notes/One.md\n    tide:\n      table: Notes/Two.md\n---\n\nText.\n"
+    edits = [PointerEdit("Notes/Page.md", "sources.0.tide.table", "Notes/One.md", "One.md", locator=("sources", 0, "tide.table")),
+             PointerEdit("Notes/Page.md", "sources.0.tide.table", "Notes/Two.md", "Two.md", locator=("sources", 0, "tide", "table"))]
+    stored = [PointerEdit(**value) for value in json.loads(json.dumps([asdict(edit) for edit in edits]))]
+    assert stored == edits
+    moved = repoint.page_bytes("Notes/Page.md", raw, links=[], pointers=stored)
+    assert moved.replace(b'"', b"") == raw.replace(b"Notes/", b"")
+
+    single = raw.replace(b"    tide:\n      table: Notes/Two.md\n", b"")
+    earlier = PointerEdit(page="Notes/Page.md", field="sources.0.tide.table", old="Notes/One.md", new="One.md", target_path=None)
+    moved = repoint.page_bytes("Notes/Page.md", single, links=[], pointers=[earlier])
+    assert moved.replace(b'"', b"") == single.replace(b"Notes/", b"")

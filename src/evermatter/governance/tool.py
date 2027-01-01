@@ -26,6 +26,8 @@ from typing import Any
 import yaml
 
 from .. import (
+    access,
+    bounded_yaml,
     deferred_index,
     epistemic_graph,
     find_corpus,
@@ -709,11 +711,14 @@ def _digest(value: Any) -> str:
     return hashlib.sha256(_canonical_json(value).encode("utf-8")).hexdigest()
 
 
+_ABSENT = "absent"  # what a manifest holds in place of the hash of a file that is not there
+
+
 def _content_hash(path: Path) -> str:
     try:
         return hashlib.sha256(path.read_bytes()).hexdigest()
     except FileNotFoundError:
-        return "absent"
+        return _ABSENT
 
 
 def _canonical_documents(documents: Any) -> dict[str, str]:
@@ -734,7 +739,7 @@ def _canonical_documents(documents: Any) -> dict[str, str]:
         if not isinstance(raw_content, str):
             raise GovernanceError("INVALID_GOVERNANCE_PROPOSAL", "policy YAML must be text")
         try:
-            parsed = yaml.safe_load(raw_content)
+            parsed = bounded_yaml.safe_load(raw_content)
         except yaml.YAMLError as exc:
             raise GovernanceError("INVALID_GOVERNANCE_PROPOSAL", "invalid policy YAML") from exc
         if not isinstance(parsed, dict):
@@ -894,6 +899,8 @@ def _membership_manifest(
 ) -> list[dict[str, str]]:
     affected = _affected_scope_ids(current, prospective, document_paths)
     rows: dict[str, str] = {}
+    # A page in an `excluded` folder is no page: a proposal neither counts nor names it.
+    opened = access.indexable_filter(vault_root)[1] or (lambda _path: True)
     if affected:
         for candidate in managed_files(vault_root):
             if not candidate.is_file():
@@ -901,7 +908,7 @@ def _membership_manifest(
             rel = candidate.relative_to(vault_root).as_posix()
             if policy_module.is_governance_path(rel):
                 continue
-            if _is_operational_membership_path(vault_root, candidate):
+            if _is_operational_membership_path(vault_root, candidate) or not opened(rel):
                 continue
             union = _memberships_for_path(
                 vault_root, candidate, current
@@ -941,7 +948,7 @@ def _membership_manifest(
         if (identity := memory_refs.parse_memory_ref(ref)) is not None
     }
     for rel in expected_paths:
-        rows[rel] = _content_hash(vault_root / rel)
+        rows[rel] = _content_hash(vault_root / rel) if opened(rel) else _ABSENT
     if wanted_ids:
         for candidate in sorted(vault_root.rglob("*.md")):
             if not candidate.is_file():
@@ -957,7 +964,7 @@ def _membership_manifest(
             if parsed is None:
                 continue
             identity = memory_refs.read_identity(parsed.frontmatter).id
-            if identity in wanted_ids:
+            if identity in wanted_ids and opened(parsed.rel_path):
                 rows[parsed.rel_path] = _content_hash(candidate)
     for path, basis in field_bases.items():
         # One path can bind both canonical fields and file membership; neither authority may overwrite the other.
@@ -1668,7 +1675,10 @@ def _standing_grant(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
                 or raw_release.get("includes_location") is not True
                 or not isinstance(kwargs.get("path"), str)):
             raise GovernanceError("INVALID_RAW_RELEASE", "an explicit recipient and included-location acknowledgment are required")
-        bound = raw_protection.binding(vault_root, kwargs["path"])
+        # An original in an `excluded` folder is no original for anybody, so nobody releases it.
+        bound = None if vault.excluded_path(Path(vault_root), kwargs["path"]) else raw_protection.binding(
+            vault_root, kwargs["path"]
+        )
         if bound is None:
             raise GovernanceError("INVALID_RAW_RELEASE", "protected original is unavailable")
         block, companion, snapshot_hash = bound
@@ -6094,7 +6104,9 @@ def _resume_v4_semantic_policy_operation(
     who: RequestPrincipal,
     crash_at: object,
     now: float,
+    undo_of: Any = None,
 ) -> dict[str, Any] | None:
+    """Finish an operation that stopped part-way. An undo that names a change never finishes another one."""
     connection = store.open_authorization_session_connection(vault_root)
     try:
         rows = connection.execute(
@@ -6102,11 +6114,13 @@ def _resume_v4_semantic_policy_operation(
             "FROM governance_proposals WHERE status IN ('pending','spent') "
             "ORDER BY created_at, proposal_id"
         ).fetchall()
+        generations = {} if undo_of is None else _v4_generation_operations(connection)
     finally:
         connection.close()
     incomplete: list[tuple[str, str, _DecodedV4PolicyProposal]] = []
     historical_mirrors: list[tuple[str, str, _DecodedV4PolicyProposal]] = []
     response_replays: list[tuple[str, str, _DecodedV4PolicyProposal]] = []
+    undoes_the_named_change: dict[str, bool] = {}
     for proposal_id, proposal_json, membership_manifest, status, created_at in rows:
         try:
             payload = json.loads(str(proposal_json))
@@ -6166,6 +6180,8 @@ def _resume_v4_semantic_policy_operation(
             else None
         )
         candidate = (str(proposal_id), str(stored_operation), decoded)
+        undone = generations.get(payload.get("undo_source_generation_id"))
+        undoes_the_named_change[str(proposal_id)] = undone is not None and undone[2] == undo_of
         same_request = (
             stored_operation == operation
             and (stored_operation == "undo" or stored_rule_ids == rule_ids)
@@ -6184,13 +6200,15 @@ def _resume_v4_semantic_policy_operation(
                 "GOVERNANCE_BLOCKED",
                 "semantic policy recovery is ambiguous",
             )
-        _proposal_id, stored_operation, decoded = historical_mirrors[0]
+        proposal_id, stored_operation, decoded = historical_mirrors[0]
         _verify_recorded_v4_policy_terminal(vault_root, decoded)
         mirror_status = _mirror_v4_policy_workspace(
             vault_root,
             decoded,
             crash_at=crash_at,
         )
+        if undo_of is not None and not undoes_the_named_change[proposal_id]:
+            return None  # That change was already in force; only its files were behind.
         return {
             "status": "committed",
             "event_id": decoded.policy.receipt_event_id,
@@ -6220,6 +6238,12 @@ def _resume_v4_semantic_policy_operation(
         raise GovernanceError(
             "GOVERNANCE_BLOCKED",
             "semantic policy recovery is ambiguous",
+        )
+    if undo_of is not None and not undoes_the_named_change[candidates[0][0]]:
+        raise GovernanceError(
+            "GOVERNANCE_BLOCKED",
+            f"an earlier {candidates[0][1]} did not finish, so this undo changed nothing. Send that {candidates[0][1]} "
+            "again to finish it, look at the rules as they are then, and undo after that.",
         )
     try:
         committed = _commit(
@@ -6335,7 +6359,7 @@ def _toggle_rules(vault_root: Path, operation: str, **kwargs: Any) -> dict[str, 
                     "the active policy generation is missing a rule source",
                 )
             source_text = source_bytes.decode("utf-8")
-        data = yaml.safe_load(source_text)
+        data = bounded_yaml.safe_load(source_text)
         if not isinstance(data, dict):
             raise GovernanceError("INVALID_POLICY_DOCUMENT", f"{source} is not a mapping")
         options = data.get("options")
@@ -6393,17 +6417,29 @@ def _toggle_rules(vault_root: Path, operation: str, **kwargs: Any) -> dict[str, 
     )
 
 
+def _refuse_undo_of_another_change(asked: Any, latest: str | None) -> None:
+    """Undo takes back the latest change, so a call that names another one is refused before it writes."""
+    if asked is not None and asked != latest:
+        raise GovernanceError(
+            "UNDO_NOT_LATEST",
+            "the named change is not the latest one, or it is already taken back, and undo takes back only the latest, "
+            "so nothing was changed. Look at the rules as they are now first. To take back the latest change, send undo "
+            "without proposal_id. To take back an earlier one, propose the rules as they should be now.",
+        )
+
+
 def _v4_generation_operations(
     connection: sqlite3.Connection,
-) -> dict[str, tuple[str, str | None]]:
-    operations: dict[str, tuple[str, str | None]] = {}
+) -> dict[str, tuple[str, str | None, str]]:
+    """How each policy generation was made: the operation, the generation an undo took back, and the proposal."""
+    operations: dict[str, tuple[str, str | None, str]] = {}
     try:
         rows = connection.execute(
-            "SELECT proposal_json FROM governance_proposals "
+            "SELECT proposal_id, proposal_json FROM governance_proposals "
             "WHERE status='spent' ORDER BY proposal_id"
         ).fetchall()
-        for row in rows:
-            payload = json.loads(str(row[0]))
+        for proposal_id, proposal_json in rows:
+            payload = json.loads(str(proposal_json))
             binding = payload.get("authority_binding")
             target = binding.get("target") if isinstance(binding, dict) else None
             generation_id = target.get("generation_id") if isinstance(target, dict) else None
@@ -6415,8 +6451,10 @@ def _v4_generation_operations(
                 operation == "undo" and (not isinstance(source, str) or not source)
             ):
                 raise ValueError
-            value = (operation, source if isinstance(source, str) else None)
-            if generation_id in operations and operations[generation_id] != value:
+            if binding.get("publication_mode") == "projector-refresh":
+                operation = "projector-refresh"
+            value = (operation, source if isinstance(source, str) else None, str(proposal_id))
+            if generation_id in operations and operations[generation_id][:2] != value[:2]:
                 raise ValueError
             operations[generation_id] = value
     except (json.JSONDecodeError, sqlite3.Error, TypeError, ValueError):
@@ -6431,11 +6469,12 @@ def _v4_undo_generations(
     connection: sqlite3.Connection,
     *,
     active_generation_id: str,
-) -> tuple[str, schema_v4.PolicyGenerationSeed]:
+) -> tuple[str, str | None, schema_v4.PolicyGenerationSeed]:
+    """The latest change that undo can take back: its generation, its proposal and the generation before it."""
     operations = _v4_generation_operations(connection)
     undone = {
         source
-        for operation, source in operations.values()
+        for operation, source, _proposal_id in operations.values()
         if operation == "undo" and source is not None
     }
     candidate_id: str | None = active_generation_id
@@ -6454,9 +6493,10 @@ def _v4_undo_generations(
                 "GOVERNANCE_BLOCKED",
                 "policy generation history cannot be verified",
             ) from None
-        operation = operations.get(candidate_id, ("migration", None))[0]
+        operation, _source, proposal_id = operations.get(candidate_id, ("migration", None, None))
+        # An automatic projector refresh keeps the rules as they were, so it is no change to take back.
         if (
-            operation != "undo"
+            operation not in {"undo", "projector-refresh"}
             and candidate_id not in undone
             and candidate.predecessor_generation_id is not None
         ):
@@ -6470,7 +6510,7 @@ def _v4_undo_generations(
                     "GOVERNANCE_BLOCKED",
                     "undo target generation cannot be verified",
                 ) from None
-            return candidate_id, target
+            return candidate_id, proposal_id, target
         candidate_id = candidate.predecessor_generation_id
     raise GovernanceError("NOTHING_TO_UNDO", "no policy generation is available to undo")
 
@@ -6494,16 +6534,18 @@ def _undo(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
             who=who,
             crash_at=kwargs.get("crash_at"),
             now=now,
+            undo_of=kwargs.get("proposal_id"),
         )
         if recovered is not None:
             return recovered
         active_snapshot = _v4_active_policy_snapshot(vault_root, now=int(now))
         connection = store.open_authorization_session_connection(vault_root)
         try:
-            source_generation_id, target_generation = _v4_undo_generations(
+            source_generation_id, source_proposal_id, target_generation = _v4_undo_generations(
                 connection,
                 active_generation_id=active_snapshot.active.policy_generation_id,
             )
+            _refuse_undo_of_another_change(kwargs.get("proposal_id"), source_proposal_id)
         finally:
             connection.close()
         try:
@@ -6546,7 +6588,7 @@ def _undo(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
     conn = store.open_connection(vault_root)
     try:
         row = conn.execute(
-            "SELECT event_id FROM governance_operation_journals j "
+            "SELECT event_id, proposal_id FROM governance_operation_journals j "
             "WHERE phase='closed' AND operation IN "
             "('commit','suspend','resume','standing_grant','standing_revoke') "
             "AND NOT EXISTS (SELECT 1 FROM governance_operation_journals u "
@@ -6556,6 +6598,7 @@ def _undo(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
         if row is None:
             raise GovernanceError("NOTHING_TO_UNDO", "no archived policy change is available")
         source_event_id = str(row[0])
+        _refuse_undo_of_another_change(kwargs.get("proposal_id"), row[1])
         archive_rows = conn.execute(
             "SELECT path, prior_bytes FROM governance_policy_archives "
             "WHERE event_id=? ORDER BY path",

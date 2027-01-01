@@ -2,7 +2,7 @@
 name: evermatter
 description: "The user's memory and knowledge (Evermatter). Use it when a turn touches the user's own life or work: people they know, health, home, equipment, purchases, accounts, money, travel, plans, projects and past decisions, even mid-chat or in general terms. Before you recommend, ask the user for a fact, or write about one of these, load memory tools and call recall_context with the user's request (or search_memory for a named thing); never write \"unknown\" for what memory may hold. Recall before drafting anything the user will send as themselves, even a one-line text (a message, reply, email or post in their name, any language): their voice and the people involved live in memory. The engagement level a tool reports wins: at off, search memory only when asked. Also for KB, vault, Obsidian or notes (save, log, compile, \"interesting, save it\", \"what did I conclude\"), capture as allowed. A general question about nothing of the user's own needs no recall; a job, purchase or booking under way for them is their own case."
 metadata:
-  skill_contract: 0.261.1
+  skill_contract: 0.267.0
   version: "0.32.0"
 ---
 
@@ -105,6 +105,9 @@ review, media) install as sibling skills. Each holds the steps for one kind of t
 and relies on this skill's rules without repeating them. Load the one workflow that
 fits the task, not every sibling. The table above also works when this package is
 the only installed skill.
+
+On a page read, `stored_links` lists links saved on its lines and on lines of
+other pages that link to it.
 
 ## Portable operating rules
 
@@ -258,7 +261,9 @@ or more settled than its source made it), a held view or an unsure report (attri
 with its uncertainty, never as fact), a question left open (as an open question,
 including whether something happened), and settled values (in full, not file pointers).
 What the person says about their aims, priorities, the people they know, their belongings
-or their past is saved in the turn they say it, even as an aside, whatever the task.
+or their past is saved in the turn they say or show it, even as an aside or only in a picture,
+whatever the task. How to reach a person they know goes on that person's page. A picture they share
+is kept by its exact bytes, with a note of what it means when a later session needs that.
 For a goal you offer as a profile line: Save nothing in the turn you offer it, even under silent capture, and never save a declined line. When their next message moves on without answering, save the goal they stated in that turn as the domain's capture setting says (under silent, without asking).
 Mid-thought exploration and incidental names get no note, and no write mentions them.
 Capture unambiguous landings under the current disposition and existing scope

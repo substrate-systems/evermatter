@@ -1062,9 +1062,7 @@ def test_withheld_candidates_do_not_change_status_coverage(vault: Path, selected
                                (relative, fields["binary_sha256"]))
     with request_scope(_external()):
         after = writer_lease.invoke_command(command, vault, operation="status")
-    assert after["media_inventory"] == before["media_inventory"]
-    assert after["stored_originals"] == before["stored_originals"]
-    assert len(after["stored_originals"]) == 1
+    assert after == before == {"operation": "status", "available": False, "reason": "audience_restricted"}
 
 
 @pytest.mark.parametrize("evicted", [False, True])
@@ -1755,6 +1753,141 @@ def test_a_copy_of_a_companion_page_lists_its_evicted_original_once(vault: Path,
 
     assert usage.used_bytes == len(b"original bytes")
     assert listed == [path.relative_to(vault).as_posix()]
+
+
+# A lost line break runs one field into the next, as a hand edit can leave it.
+BROKEN_HEADER = b"---\nlabel: some text readytags: [a, b]\n---\nBody.\n"
+
+
+@pytest.mark.parametrize("moved_to", [None, "_trash/2026-01-01", "_trash/2026-01-01/{stem}-2.md", "Notes/Elsewhere"],
+                         ids=["in place", "trash", "numbered trash", "moved"])
+def test_a_companion_that_lost_its_fields_keeps_the_count_unknown_while_the_ledger_names_its_original(
+        vault: Path, selected_store, moved_to):
+    """Catches an undercount: the damaged text names no original, but the ledger recorded one for this page."""
+    from evermatter import media_allowance
+
+    path = _preserved(vault)
+    _offload(vault, path)
+    companion = path.with_name(f"{path.name}.md")
+    page = companion if moved_to is None else vault / "Knowledge Base" / moved_to.format(stem=companion.stem)
+    if page.suffix != ".md":
+        page /= companion.name
+    companion.unlink()
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_bytes(BROKEN_HEADER)
+
+    usage = media_allowance.reference_usage(vault)
+
+    assert usage.used_bytes is None
+    assert [blocker.path for blocker in usage.blockers] == [page.relative_to(vault).as_posix()]
+
+
+@pytest.mark.parametrize("evicted", [False, True], ids=["cached", "evicted"])
+def test_a_broken_companion_that_the_owner_deletes_keeps_the_count_unknown(vault: Path, selected_store, evicted):
+    """Catches the natural answer to the refusal: the delete tool puts the time and the folder into the name."""
+    from evermatter import (
+        delete_file,
+        media_allowance,
+        media_jobs,
+        media_processing,
+        media_store,
+        preserve,
+    )
+
+    path = vault / "Knowledge Base/Notes/Media/sample.txt"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"stored original")
+    media_processing.reconcile_media(vault, path)
+    preserve.update_sidecar_extraction(vault, path.with_name(f"{path.name}.md"), text="transcript", engine="text")
+    media_jobs.MediaJobStore(vault).retire_ocr(path, "text")
+    _offload(vault, path)
+    if evicted:
+        assert media_store.evict(vault, path)
+    companion = path.with_name(f"{path.name}.md")
+    companion.write_bytes(BROKEN_HEADER)
+    with library_scope():
+        deleted = delete_file.delete_file(vault, path=companion.relative_to(vault).as_posix(), confirm=True)
+
+    usage = media_allowance.reference_usage(vault)
+
+    assert usage.used_bytes is None
+    assert [blocker.path for blocker in usage.blockers] == [deleted.trash_path]
+
+
+@pytest.mark.parametrize("folder", ["Notes", "Notes/ends_", "Notes/_starts", "Notes/a__b"])
+@pytest.mark.parametrize("name", ["plain.pdf", "_under__score.pdf", "101500-scan-2.pdf", "\ufb01le.pdf", "Scan.PDF"])
+def test_a_page_in_trash_is_matched_to_its_original_by_name(vault: Path, folder, name):
+    """Catches a folder or a file name that hides where the original's own name starts."""
+    import datetime as dt
+
+    from evermatter import delete_file, media_bindings
+
+    planned = vault / delete_file.planned_trash_path(
+        vault, f"Knowledge Base/{folder}/{name}.md", dt.datetime(2026, 1, 1, 10, 15))
+    numbered = delete_file.free_trash_path(planned, lambda slot: slot == planned)
+    assert numbered != planned
+    for page in (planned, numbered):
+        assert media_bindings._name_key(name) in media_bindings.Recorded.originals_named(page.name)
+
+
+def test_an_eviction_pass_keeps_the_ledger_row_of_an_original_whose_companion_broke(vault: Path, selected_store):
+    """Catches a pass that prunes the only sign of a stored original: the count would drop it and name no page."""
+    from evermatter import media_allowance, media_jobs, media_store
+
+    path = _preserved(vault)
+    _offload(vault, path)
+    with media_store.open_original(vault, path):
+        pass  # a read records the cache binding that an eviction needs
+    companion = path.with_name(f"{path.name}.md")
+    whole = companion.read_bytes()
+    companion.write_bytes(BROKEN_HEADER)
+    ledger = media_jobs.MediaJobStore(vault)
+
+    assert media_store._cached_original(vault, ledger, path) == media_store.KEPT
+    assert media_allowance.reference_usage(vault).used_bytes is None
+
+    companion.write_bytes(whole)
+    assert media_allowance.reference_usage(vault).used_bytes == path.stat().st_size
+
+    companion.write_bytes(b"---\ntype: task\n---\nA whole page that names no stored copy.\n")
+    assert media_store._cached_original(vault, ledger, path) == media_store.PRUNED
+
+
+@pytest.mark.parametrize("folder", ["Notes", "_trash"])
+def test_without_the_store_a_broken_note_that_names_no_original_does_not_stop_the_bindings(
+        vault: Path, selected_store, folder):
+    """Catches a file-mode rebuild that fails on one damaged note, which keeps every local copy of a stored original."""
+    from evermatter import media_bindings
+
+    path = _preserved(vault)
+    _offload(vault, path)
+    note = vault / "Knowledge Base" / folder / "a-note.md"
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_bytes(BROKEN_HEADER)
+    assert media_bindings.rebuild(vault)
+    assert not media_bindings.prepare_delta(vault, [note.relative_to(vault).as_posix()]).bindings
+
+    path.with_name(f"{path.name}.md").write_bytes(BROKEN_HEADER)
+    with pytest.raises(ValueError, match="INVALID_FRONTMATTER"):
+        media_bindings.prepare_delta(vault, [path.with_name(f"{path.name}.md").relative_to(vault).as_posix()])
+    assert not media_bindings.rebuild(vault)
+
+
+def test_an_export_keeps_an_evicted_original_whose_broken_companion_no_longer_names_it(vault: Path, selected_store):
+    """Catches a damaged companion that the count leaves out and the export then takes for a page it has read: the
+    archive would lack the original, although the media ledger still names its stored version."""
+    from evermatter import media_store
+
+    path = _preserved(vault)
+    _offload(vault, path)
+    assert media_store.evict(vault, path)
+    path.with_name(f"{path.name}.md").write_bytes(BROKEN_HEADER)
+    binding = originals.binding_for(vault)
+    assert binding is not None
+
+    members = [member for member, *_rest in media_store.evicted_members(vault, binding)]
+
+    assert members == [path.relative_to(vault).as_posix()]
 
 
 @pytest.mark.parametrize(
@@ -2598,7 +2731,7 @@ def test_allowance_refusal_reports_the_current_unknown_or_exceeded_code(vault: P
     assert row["code"] == "MEDIA_ALLOWANCE_UNKNOWN"
     note = vault / "Knowledge Base/Notes/broken.md"
     note.parent.mkdir(exist_ok=True)
-    note.write_text("---\nunterminated: custody\n")
+    note.write_text("---\nstored_object: never closed\n")
     config.write_text(json.dumps({"vaults": {str(vault): {**values, "allowance_bytes": 0}}}))
     assert media_jobs.tool_status(vault)["offload_refusals"][0]["code"] == "MEDIA_ALLOWANCE_UNKNOWN"
     note.write_text("Ordinary prose.\n")
@@ -5413,7 +5546,7 @@ def _malformed_notes(vault: Path, count: int) -> list[str]:
     folder.mkdir(parents=True, exist_ok=True)
     paths = []
     for number in range(count):
-        (folder / f"note-{number}.md").write_bytes(b"---\nvalue: [\n---\n")
+        (folder / f"note-{number}.md").write_bytes(b"---\nevidence_file: [\n---\n")
         paths.append(f"{kb_dirname()}/Damaged/note-{number}.md")
     return paths
 
@@ -5468,7 +5601,7 @@ def test_a_restricted_caller_learns_no_path_of_a_restricted_note_that_stops_the_
     visible = _preserved(vault, category="visible").relative_to(vault).as_posix()
     damaged = vault / "Knowledge Base/Evidence/Test/restricted/damaged.md"
     damaged.parent.mkdir(parents=True)
-    damaged.write_bytes(b"---\nvalue: [\n---\n")
+    damaged.write_bytes(b"---\nevidence_file: [\n---\n")
     hidden = damaged.relative_to(vault).as_posix()
     write_scope(vault, paths="Evidence/Test/restricted/**")
     write_rule(vault, ceiling=0)
@@ -5488,7 +5621,9 @@ def test_a_restricted_caller_learns_no_path_of_a_restricted_note_that_stops_the_
         restricted = statuses()
 
     assert hidden in owner  # The owner is told which note to repair.
-    assert visible in restricted  # The refusal that the restricted caller may see is still there.
+    assert visible in owner  # So is the refusal beside it.
+    assert "audience_restricted" in restricted  # The status of the whole vault is the owner's.
+    assert visible not in restricted
     assert "restricted/damaged" not in restricted
 
 

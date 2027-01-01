@@ -183,6 +183,9 @@ REMOVE_RELATION_STEP_KIND: Final[str] = "remove-relation"
 #: The receipt outcomes that record a committed leaf; a `failed` receipt records none.
 # nosemgrep: ep-word-set -- the closed receipt outcomes this module writes and reconstructs.
 COMMITTED_OUTCOMES: Final[frozenset[str]] = frozenset({"committed", "recovered-committed"})
+#: The refusal of an observation step whose page already holds its text, verdict and links. In an episode it is also
+#: the proof that the attempt saved nothing.
+NOTHING_TO_CHANGE: Final[str] = "CURATION_NOTHING_TO_CHANGE"
 #: Curation's own recovery-proof reasons for a stopped episode attempt, beside the native
 #: `DefiniteNoEffect.DESTINATION_EXISTS`: a store-sealed step whose store holds no transaction, and a
 #: native preservation step whose publication record never left intent. Curation owns them, so they
@@ -1475,16 +1478,17 @@ def step_schemas() -> dict[str, dict[str, list[str]]]:
     }
 
 
-def _absent_if_excluded(vault_root: Path, path: str) -> None:
-    """Raise for an `excluded` page what `PathGuard.capture` raises for an absent one."""
-    if access.refuse_if_excluded(vault_root, path):
+def _absent_for_caller(vault_root: Path, path: str) -> None:
+    """Raise for a page that this caller may not see what `PathGuard.capture` raises for an absent one."""
+    keep = _caller_view(vault_root)
+    if keep is not None and not keep(path):
         raise PathGuardError("PATH_GUARD_CHANGED", "guarded leaf must exist")
 
 
 def _guarded_text(vault_root: Path, path: str, *, stale: bool) -> tuple[str, str]:
     """Read a lexical vault path through the shared no-follow descriptor guard."""
     try:
-        _absent_if_excluded(vault_root, path)
+        _absent_for_caller(vault_root, path)
         PathGuard.capture(vault_root, path, leaf_policy="stable")
         source, _guard = read_guarded_text(vault_root, vault_root / path)
     except PathGuardError as error:
@@ -1504,7 +1508,7 @@ def _guarded_digest(vault_root: Path, path: str, *, stale: bool) -> str:
     A binary original has no text form, and for a text page this equals `text_content_hash` of its text.
     """
     try:
-        _absent_if_excluded(vault_root, path)
+        _absent_for_caller(vault_root, path)
         PathGuard.capture(vault_root, path, leaf_policy="stable")
         raw, _guard = read_guarded_bytes(vault_root, vault_root / path)
     except PathGuardError as error:
@@ -1528,19 +1532,22 @@ def _guarded_absent(vault_root: Path, path: str) -> bool:
         return False
 
 
+def page_resolver(vault_root: Path, names: Iterable[str]) -> Callable[[str], str]:
+    """The page that each of `names` names, over one identity census. An ID is answered as if each page withheld from
+    the caller were gone, also when a page that the caller may see has the same ID."""
+    from . import memory_refs
+
+    return memory_refs.identifier_resolver_read_only(vault_root, names, keep=_caller_view(Path(vault_root)))
+
+
 def _read_page(
     vault_root: Path, raw: str, *, resolve: Callable[[str], str] | None = None
 ) -> tuple[str, str]:
-    """The page `raw` names, read guarded. `resolve` is a caller's resolver over one identity
-    census for many names (`memory_refs.identifier_resolver_read_only`)."""
+    """The page `raw` names, read guarded. `resolve` is `page_resolver` over many names at once."""
     from . import memory_refs
 
     try:
-        path = (
-            resolve(raw)
-            if resolve is not None
-            else memory_refs.resolve_identifier_read_only(vault_root, raw)
-        )
+        path = (resolve or page_resolver(vault_root, [raw]))(raw)
     except memory_refs.ReferenceError as error:
         raise _error(error.code, error.reason) from error
     path = normalize_target_path(path, field="work_item.path")
@@ -1938,7 +1945,20 @@ def work_item(
 
 
 def _read_target(vault_root: Path, path: str) -> tuple[str, str]:
-    return _guarded_text(Path(vault_root), path, stale=True)
+    """The text and the hash of a page that a step changes. A page withheld from the caller reads as one that is gone.
+
+    A stored step can name a page that the caller never named, so the refusal that a restricted caller gets names none.
+    """
+    keep = _caller_keep(Path(vault_root))
+    try:
+        read = _guarded_text(Path(vault_root), path, stale=True)
+    except CurationError as error:
+        if keep is None or error.code != "CURATION_BINDING_STALE":
+            raise
+        read = None
+    if read is None or (keep is not None and not keep(path)):
+        raise _error("CURATION_BINDING_STALE", "a page of this step is unavailable")
+    return read
 
 
 def _require_committable(
@@ -2227,6 +2247,7 @@ def _prepare_step(
     from . import (
         commands,
         relation_queue,
+        review_ids,
         vocabulary_resolution,
     )
     from . import delete_file as delete_module
@@ -2386,6 +2407,7 @@ def _prepare_step(
             validation = commands.op_observe_memory(
                 vault_root, path=path, operation="validate", reason=args["why"], **observation,
             )
+            _require_change(validation, step)
             semantic = dict(validation.get("semantic") or {})
             prepared = {"transition_token": semantic.get("transition_token")}
             after_hash = validation["after_hash"]
@@ -2451,7 +2473,9 @@ def _prepare_step(
             effect_before = [{"path": path, "absent": True}]
             effect_after = [{"path": path, "exists": True}]
         elif kind == "accept-relation":
-            resolved = relation_queue.resolve_candidate(vault_root, args["ref"])
+            # The thread that sent the proposal read the list. Here only the page is read.
+            page = review_ids.suggestion_page(vault_root, args["ref"])
+            resolved = relation_queue.resolve_candidate(vault_root, args["ref"], source_path=page)
             if resolved.fingerprint != args["expected_fingerprint"]:
                 raise _error("CURATION_BINDING_STALE", "relation fingerprint is stale")
             path = normalize_target_path(str(resolved.candidate.get("from") or ""), field="path")
@@ -2772,6 +2796,8 @@ def _prepare_step(
         raise
     except Exception as error:
         code = getattr(error, "code", None)
+        if code == "REVIEW_QUEUES_WARMING":
+            raise  # with its retry advice, which a plan refusal has no place for
         reason = getattr(error, "reason", None)
         message = str(reason or error)
         if not isinstance(code, str):
@@ -3215,7 +3241,7 @@ def seal_proposal(
         "registry_ids": prepared.registry_ids,
     }
     with _step_boundary(root, "curation_propose_commit"):
-        blockers = _binding_blockers(root, sealed, plan_registry_identities(root, sealed))
+        blockers = _binding_blockers(root, sealed, plan_registry_identities(root, sealed), keep=_caller_view(root))
         if blockers:
             raise _error(blockers[0]["code"], blockers[0]["reason"])
         created = CurationStore(root).create_forward(
@@ -3334,6 +3360,23 @@ def prepare_proposal(
     )
 
 
+def _caller_keep(root: Path) -> Callable[[str], bool] | None:
+    """The release filter that judges a stored plan for a restricted caller, None for a caller who may see every page."""
+    from .governance import egress
+
+    return egress.restricted_release_filter(root) if egress.caller_restricted(root) else None
+
+
+def _stale(path: str) -> dict[str, Any]:
+    return {"code": "CURATION_BINDING_STALE", "path": path, "reason": "content hash changed"}
+
+
+def _withheld_binding(item: Mapping[str, Any], keep: Callable[[str], bool]) -> str | None:
+    """The first page that a step was sealed on and that `keep` withholds."""
+    bound = (str(row["path"]) for row in _binding_expectations(item) if row.get("absent") is not True)
+    return next((path for path in bound if not keep(path)), None)
+
+
 def _binding_blockers(
     vault_root: Path,
     plan: Mapping[str, Any],
@@ -3344,8 +3387,13 @@ def _binding_blockers(
     """Why a sealed plan's bindings no longer hold. `keep` is a caller's
     release filter: a hash-bound path it withholds is read as unreadable, so
     the list is exactly the one a deleted path gives. An expected absence is
-    still decided on disk; a withheld file there is never absent."""
-    blockers, store_owned = _records_store_blockers(vault_root, plan, keep)
+    still decided on disk; a withheld file there is never absent.
+
+    A fold and a Records step refuse in their own words, which tell a page that is
+    gone from one that changed. Only a restricted caller gets one answer for both:
+    `keep` can also be the owner's, and it refuses a page that a fold has moved to trash."""
+    limited = _caller_keep(vault_root)
+    blockers, store_owned = _records_store_blockers(vault_root, plan, keep, limited)
     # A path a step binds at an earlier step's exact after hash is that step's to write first.
     pending_steps = {str(item["step_id"]) for item in plan["binding_manifest"]}
     for name, expected in plan["registry_ids"].items():
@@ -3370,7 +3418,11 @@ def _binding_blockers(
                 if item["kind"] in _DUPLICATE_FOLD_KINDS
                 else episode_fold.binding_blockers
             )
-            blockers.extend(judge(vault_root, item))
+            withheld = None if limited is None else _withheld_binding(item, limited)
+            found = [] if withheld is not None else judge(vault_root, item)
+            if limited is not None and (withheld is not None or found):
+                found = [_stale(str(item["path"]))]
+            blockers.extend(found)
             continue
         follows = item.get("chained") or {}
         for expected_item in _binding_expectations(item):
@@ -3391,13 +3443,7 @@ def _binding_blockers(
             expected = expected_item.get("content_hash")
             actual = _bound_hash(vault_root, path, keep)
             if actual != expected:
-                blockers.append(
-                    {
-                        "code": "CURATION_BINDING_STALE",
-                        "path": path,
-                        "reason": "content hash changed",
-                    }
-                )
+                blockers.append(_stale(path))
     return blockers
 
 
@@ -3416,7 +3462,8 @@ def _binding_expectations(item: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 
 def _records_store_blockers(
-    vault_root: Path, plan: Mapping[str, Any], keep: Callable[[str], bool] | None
+    vault_root: Path, plan: Mapping[str, Any], keep: Callable[[str], bool] | None,
+    limited: Callable[[str], bool] | None,
 ) -> tuple[list[dict[str, Any]], set[int]]:
     """The Records items whose collection the vault's marker now routes to the store.
 
@@ -3426,7 +3473,8 @@ def _records_store_blockers(
     that leaves a run approved before the migration resumable once the store thread runs it.
     The marker and `keep` decide through the one rule the Records writer applies: a caller
     `keep` withholds the collection from finds no blocker here, and its bound pages read as
-    missing below, as a deleted collection's do.
+    missing below, as a deleted collection's do. On the store thread `limited`, the filter of
+    a restricted caller alone, decides that and the wording.
     """
     from . import structured_collections as collections
     from .collection_store import curation_step
@@ -3444,15 +3492,20 @@ def _records_store_blockers(
         manifest_path = prepared.get("manifest_path")
         writer = selected_writer(vault_root, prepared["collection_id"])
         if writer is not None:
+            if limited is not None and not limited(str(manifest_path or "")):
+                continue
             owned.add(index)
+            if limited is not None and _withheld_binding(item, limited) is not None:
+                blockers.append(_stale(str(manifest_path or "")))
+                continue
             try:
                 curation_step.resolve_guards(
                     vault_root, writer, item, steps[item["step_id"]]["args"]
                 )
             except collections.CollectionError as error:
-                blockers.append(
-                    {"code": error.code, "path": str(manifest_path or ""), "reason": error.reason}
-                )
+                # Which guard failed tells a row that is gone from one that changed.
+                blockers.append(_stale(str(manifest_path or "")) if limited is not None else
+                                {"code": error.code, "path": str(manifest_path or ""), "reason": error.reason})
             continue
         try:
             require_file_collection(
@@ -3487,6 +3540,13 @@ def _records_store_blockers(
     return blockers, owned
 
 
+def _caller_view(root: Path) -> Callable[[str], bool] | None:
+    """The pages that count for this caller, or None when all do. A page in an `excluded` folder counts for nobody."""
+    from .governance import egress
+
+    return access.outside_excluded(root, egress.restricted_release_filter(root))
+
+
 def _bound_hash(vault_root: Path, path: str, keep: Callable[[str], bool] | None) -> str | None:
     """The live hash a binding compares, or None when the page is unreadable --
     gone, or withheld from the caller `keep` filters for. A withheld page is
@@ -3512,23 +3572,39 @@ def _shown_steps(
     and that still hold the text it was sealed on. Of any other step, only the id and the kind show, alike for a page
     that is withheld and one that is gone. A row's fields and classes have rules of their own, and a step that has run
     keeps text that its page may have lost on purpose, so neither shows.
+
+    An unrestricted caller gets every step whole but one that binds a page in a folder that `_access.yaml` closes.
     """
     from .governance import egress
 
     steps, bindings = list(plan["steps"]), list(plan["binding_manifest"])
     readable = egress.whole_page_test(root)
-    if readable is None:
+    opened = access.outside_excluded(root, None)
+    if readable is None and opened is None:
         return steps, bindings
-    marker, committed = egress.UNAVAILABLE_REFERENCE, ran()
+    marker, committed = egress.UNAVAILABLE_REFERENCE, ran() if readable is not None else set()
     kinds = {step["step_id"]: index for index, step in enumerate(steps)}
     for index, item in enumerate(bindings):
-        if item["step_id"] not in committed and _reads_binding(root, item, readable):
+        if readable is None:
+            if all(map(opened, _bound_pages(item))):
+                continue
+        elif item["step_id"] not in committed and _reads_binding(root, item, readable):
             bindings[index] = _without_neighbours(item)
             continue
         named = {"step_id": item["step_id"], "kind": item["kind"]}
         steps[kinds[item["step_id"]]] = {**named, "args": marker}
         bindings[index] = {**named, "ordinal": item["ordinal"], "path": marker}
     return steps, bindings
+
+
+def _bound_pages(item: Mapping[str, Any]) -> Iterator[str]:
+    """The path of a step and of each page that it changes, before and after."""
+    after = item.get("postcondition")
+    yield str(item["path"])
+    if isinstance(after, Mapping) and after.get("path"):
+        yield str(after["path"])
+    for row in (*(item.get("effect_before") or ()), *(item.get("effect_after") or ())):
+        yield str(row["path"])
 
 
 def _reads_binding(root: Path, item: Mapping[str, Any], readable: Callable[[str], bool]) -> bool:
@@ -3545,17 +3621,20 @@ def _reads_binding(root: Path, item: Mapping[str, Any], readable: Callable[[str]
 def preview(
     vault_root: Path, *, run_id: str, keep: Callable[[str], bool] | None = None
 ) -> dict[str, Any]:
-    """A sealed plan's current health. `keep` (the episode `resume` passes the
-    caller's release filter) reads a withheld bound page as a missing one."""
+    """A sealed plan's current health. A bound page that the caller may not see reads as a missing one: `keep`, which
+    the episode `resume` passes, or the caller's own view."""
     from .governance import egress
 
     root = Path(vault_root)
+    limited = egress.caller_restricted(root)
     store = CurationStore(root)
     plan = store.load_plan(run_id)
     identity, fingerprint = store.identities(run_id)
-    blockers = _binding_blockers(root, plan, plan_registry_identities(root, plan), keep=keep)
+    blockers = _binding_blockers(root, plan, plan_registry_identities(root, plan), keep=keep or _caller_view(root))
     if (
         isinstance(plan.get("entity_candidate"), Mapping)
+        # A page that is gone can also change the review item, so a second blocker would tell it from a withheld one.
+        and not (limited and blockers)
         and not _committed_step_ids(store.reconstruct(run_id))
     ):
         try:
@@ -3563,26 +3642,31 @@ def preview(
         except CurationError as error:
             blockers.insert(0, {"code": error.code, "reason": error.reason})
     if plan.get("derived_by") is not None:
-        # A derived plan may hold hundreds of steps: its preview is the summary it was approved by.
+        # A derived plan may hold hundreds of steps: its preview is the summary it was approved by. Its title can name a
+        # page, so it goes with a page of a folder that closed after the approval.
+        opened = access.outside_excluded(root, None)
+        shut = opened is not None and not all(map(opened, (p for item in plan["binding_manifest"] for p in _bound_pages(item))))
         return {
             "action": "preview",
             "mutated": False,
             "run_id": run_id,
             "plan_id": identity,
             "plan_fingerprint": fingerprint,
-            "title": plan["title"],
+            "title": egress.UNAVAILABLE_REFERENCE if shut else plan["title"],
             # The groups the person approved, with the step counts the plan itself gives.
-            "summary": {**derived_summary(plan), **(plan.get("approval_summary") or {})},
+            "summary": access.without_excluded(root, {**derived_summary(plan), **(plan.get("approval_summary") or {})}),
             "binding_health": "stale" if blockers else "current",
             # The same list shape as any preview, bounded; the count covers every blocker.
-            "blockers": blockers[:SUMMARY_SAMPLE],
+            "blockers": access.without_excluded(root, blockers[:SUMMARY_SAMPLE]),
             "blocker_count": len(blockers),
         }
-    title, candidate = plan["title"], plan.get("entity_candidate")
+    # The entity can be known from pages that no step binds, so no restricted caller gets it.
+    title, candidate = plan["title"], None if limited else plan.get("entity_candidate")
     steps, bindings = _shown_steps(root, plan, lambda: _committed_step_ids(store.reconstruct(run_id)))
     if steps != plan["steps"]:
         # What stands beside a step can name its page in plain words: the title, the entity that the plan is about and
-        # the reason of a blocker. While a step is hidden, only the codes of the blockers show.
+        # the reason of a blocker. While a step is hidden, only the codes of the blockers show, also to the owner,
+        # because a closed folder hides its pages from everyone.
         title, candidate = egress.UNAVAILABLE_REFERENCE, None
         blockers = [{"code": blocker["code"]} for blocker in blockers]
     return {
@@ -4402,7 +4486,10 @@ def _dispatch_step(
     if kind == "create-entity":
         return commands.op_connect_memory(vault_root, operation="create-entity", **args)
     if kind == "accept-relation":
-        return commands.op_connect_memory(vault_root, operation="accept-relation", **args)
+        # The sealed page takes the place of the list, which no store thread may read.
+        return commands.op_connect_memory(
+            vault_root, operation="accept-relation", path=binding["path"], **args
+        )
     if kind == "edit" and prepared.get("pointer") is True:
         from . import set_frontmatter_field as frontmatter
 
@@ -4448,10 +4535,16 @@ def _dispatch_step(
 
         return promotion_revert.remove_relation(vault_root, **args)
     if kind == OBSERVE_UNIT_STEP_KIND:
-        return commands.op_observe_memory(
+        result = commands.op_observe_memory(
             vault_root, path=args["path"], operation="update", reason=args["why"],
             transition_token=prepared["transition_token"], **args["observation"],
         )
+        if result.get("mutated") is False:
+            # The writer ended before its commit, so no witness follows: a definite failure, not an uncertain one.
+            raise _nothing_to_change(
+                step, "What this plan saved before it stays saved. Send the steps after it in a new plan, without this one."
+            )
+        return result
     if kind == "supersede":
         relation = {
             key: prepared[key]
@@ -4597,6 +4690,26 @@ def _dispatch_step(
         return result.as_dict()
     assert kind == "recover"
     return commands.op_manage_memory_file(vault_root, operation="recover", **args)
+
+
+def _nothing_to_change(step: Mapping[str, Any], outcome: str) -> CurationError:
+    """The refusal of an observation step that changes nothing: which step and page, and what became of the rest.
+
+    Only the leaf's own answer leads here, and the leaf answers a page withheld from this caller as a missing one.
+    """
+    return _error(
+        NOTHING_TO_CHANGE,
+        f"step {step['step_id']!r} would change nothing: the observation on {step['args']['path']!r} already says "
+        f"this. {outcome}",
+    )
+
+
+def _require_change(validation: Mapping[str, Any], step: Mapping[str, Any]) -> None:
+    """Refuse a step whose write would change neither the page nor a stored link: it could never commit."""
+    if validation.get("nothing_to_change"):
+        raise _nothing_to_change(
+            step, "Nothing of this plan was saved. Leave this step out and send the rest again."
+        )
 
 
 def _runtime_execution_binding(
@@ -4939,14 +5052,18 @@ def _uncommitted_plan(plan: Mapping[str, Any], committed: set[str]) -> dict[str,
 def _blockers_for_uncommitted(
     vault_root: Path, plan: Mapping[str, Any], committed: set[str]
 ) -> list[dict[str, Any]]:
+    blockers = _binding_blockers(
+        vault_root, _uncommitted_plan(plan, committed), plan_registry_identities(vault_root, plan),
+        keep=_caller_view(vault_root),
+    )
+    if blockers and _caller_keep(vault_root) is not None:
+        return blockers  # A second blocker would tell a page that is gone from a withheld one.
     if not committed and isinstance(plan.get("entity_candidate"), Mapping):
         try:
             _validate_entity_candidate_plan(vault_root, plan)
         except CurationError as error:
             return [{"code": error.code, "reason": error.reason}]
-    return _binding_blockers(
-        vault_root, _uncommitted_plan(plan, committed), plan_registry_identities(vault_root, plan)
-    )
+    return blockers
 
 
 def _record_blocked_state(
@@ -5333,7 +5450,8 @@ def _no_effect_evidence(reason: Any, *, run: str, step: Mapping, binding: Mappin
     """The exact evidence a no-effect terminal of this step carries for `reason`; None when it does not fit.
 
     Each closed reason fits one step family alone: the native destination stop and curation's
-    unstarted-publication proof fit a preservation step, the transaction-absence proof a store-sealed step.
+    unstarted-publication proof fit a preservation step, the transaction-absence proof a store-sealed step,
+    and the unchanged answer of the observation writer, which ends before its commit, an observation step.
     """
     prepared = binding.get("prepared", {})
     if step["kind"] in PRESERVATION_STEP_KINDS:
@@ -5341,6 +5459,8 @@ def _no_effect_evidence(reason: Any, *, run: str, step: Mapping, binding: Mappin
             return DefiniteNoEffect.destination_evidence(prepared["destination"])
         if reason == RECOVERY_PUBLICATION_NOT_STARTED:
             return {"destination": prepared["destination"], "publication_started": False}
+    if step["kind"] == OBSERVE_UNIT_STEP_KIND and reason == NOTHING_TO_CHANGE:
+        return {"path": step["args"]["path"], "publication_started": False}
     if step["kind"] in COLLECTION_STEP_KINDS and prepared.get("store") is not None and reason == RECOVERY_STORE_TRANSACTION_ABSENT:
         return {"request_id": store_request_id(run, operation)}
     return None
@@ -5730,6 +5850,9 @@ def _execute_step(
             # The store owns the collection and this is not its thread. Refusing without a receipt
             # keeps the run's phase, so a run approved before the migration stays resumable there.
             raise _error(blocker["code"], blocker["reason"])
+        if _caller_keep(root) is not None:
+            # A receipt would end the run for a caller who may read the page, and `status` would then tell which it is.
+            raise _error(blocker["code"], blocker["reason"])
         _record_failed_attempt(
             store,
             run_identity,
@@ -5933,6 +6056,19 @@ def _execute_step(
                 effect=_effect_projection(str(step["kind"]), {}, execution_binding),
                 compensation=compensation,
             )
+        if error.code == NOTHING_TO_CHANGE and invocation is not None:
+            # The writer answered before its commit, so the episode's attempt is proven to have saved nothing.
+            receipt = _no_effect_receipt(
+                store, run_identity, ordinal=ordinal, step=step, operation=operation_identity, invocation=invocation,
+                plan_identity=plan_identity, binding=binding, reason=error.code,
+                evidence=_no_effect_evidence(
+                    error.code, run=run_identity, step=step, binding=binding, operation=operation_identity
+                ),
+            )
+            store.create_receipt(run_identity, ordinal, step["step_id"], receipt)
+            final = store.reconstruct(run_identity)
+            store.write_state(run_identity, final)
+            return {**final, "mutated": True, "step": receipt}
         _void_unrenamed(
             vault_root, store, run_identity, step=step, binding=execution_binding,
             operation_identity=operation_identity,
@@ -7484,15 +7620,21 @@ def _propose_compensation(root: Path, *, run_id: str) -> dict[str, Any]:
             raise _error(
                 "CURATION_OUTCOME_UNCERTAIN", "forward receipt no longer matches its witness"
             )
-        _verify_live_postcondition(
-            root,
-            witness,
-            accepted={
-                **_later_states(forward_plan, committed, ordinal),
-                **(_chained_states(forward_step, binding) or {}),
-            },
-            drift="CURATION_BINDING_STALE",
-        )
+        try:
+            _verify_live_postcondition(
+                root,
+                witness,
+                accepted={
+                    **_later_states(forward_plan, committed, ordinal),
+                    **(_chained_states(forward_step, binding) or {}),
+                },
+                drift="CURATION_BINDING_STALE",
+            )
+        except CurationError as error:
+            if error.code != "CURATION_BINDING_STALE" or _caller_keep(root) is None:
+                raise
+            # The words name the page and tell whether it is gone or changed, also for a page this caller cannot see.
+            raise _error("CURATION_BINDING_STALE", "a page of this step is unavailable") from None
         derived = _compensation_args(root, forward_step, binding, receipt, operation_identity)
         if derived is None:
             continue
@@ -7553,7 +7695,7 @@ def _propose_compensation(root: Path, *, run_id: str) -> dict[str, Any]:
                 "CURATION_BINDING_STALE",
                 "the forward run committed another step while its undo was prepared; propose again",
             )
-        blockers = _binding_blockers(root, sealed, plan_registry_identities(root, sealed))
+        blockers = _binding_blockers(root, sealed, plan_registry_identities(root, sealed), keep=_caller_view(root))
         if blockers:
             raise _error(blockers[0]["code"], blockers[0]["reason"])
         store._create_plan_at(store.plan_path(run_id), sealed)

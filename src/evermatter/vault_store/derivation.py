@@ -457,13 +457,16 @@ def queued_paths(conn: Connection, limit: int) -> list[str]:
     return [path for (path,) in rows or ()]
 
 
-def pending_paths(conn: Connection, paths: list[str]) -> set[str]:
-    """Which of ``paths`` still have an intent, failed or not."""
+def pending_paths(conn: Connection, paths: list[str], *, failed_only: bool = False) -> set[str]:
+    """Which of ``paths`` still have an intent, failed or not; with ``failed_only``, one whose last try failed."""
+    failed = " AND failed_code IS NOT NULL" if failed_only else ""
     found: set[str] = set()
     for start in range(0, len(paths), read.KEYS_PER_QUERY):
         batch = paths[start : start + read.KEYS_PER_QUERY]
         found.update(rel for (rel,) in _queue_rows(
-            conn, f"SELECT path FROM store_derivation_queue WHERE path IN ({', '.join('?' * len(batch))})", tuple(batch),
+            conn,
+            f"SELECT path FROM store_derivation_queue WHERE path IN ({', '.join('?' * len(batch))}){failed}",
+            tuple(batch),
         ) or ())
     return found
 
@@ -545,6 +548,21 @@ def lag(conn: Connection) -> tuple[int, int, int | str | None]:
     return pending, failed, _age(oldest)
 
 
+#: The newest intents, and whether a stored page stands at each. The revision index gives this order without a sort.
+_NEWEST_INTENTS = (
+    "SELECT q.path, EXISTS (SELECT 1 FROM store_pages AS p WHERE p.path = q.path) "
+    "FROM store_derivation_queue AS q ORDER BY q.revision DESC, q.rowid DESC LIMIT ?"
+)
+
+
+def waiting_pages(conn: Connection, *, limit: int) -> list[str]:
+    """The stored pages among the ``limit`` newest intents, pending or failed, the newest save first.
+
+    The limit counts the intents that are read, so a queue full of deletions costs no more than one of pages.
+    """
+    return [path for path, stored in _queue_rows(conn, _NEWEST_INTENTS, (limit,)) or () if stored]
+
+
 def _age(oldest: int | None) -> int | str | None:
     # A negative age is a clock that went backwards: it is not known, and it is never a zero.
     return mode.UNKNOWN if oldest is not None and oldest < 0 else oldest
@@ -564,8 +582,12 @@ def holds_back(conn: Connection, revision: int) -> bool:
     return bool(rows)
 
 
-def holds_back_file(conn: Connection, revision: int, file_name: str) -> bool:
+def holds_back_file(
+    conn: Connection, revision: int, file_name: str, seen: Callable[[str], bool] | None = None,
+) -> bool:
     """Whether an intent at or below ``revision`` for a page named ``file_name`` is still pending, failed or not.
+
+    ``seen``, when given, leaves out each page that it refuses.
 
     A failed one counts: its page's rows are as missing as a waiting one's. The queue is scanned, which a reader
     pays only after it stopped waiting for derivation (``read.request_held_back_file``); a request that waited for
@@ -574,10 +596,10 @@ def holds_back_file(conn: Connection, revision: int, file_name: str) -> bool:
     suffix = "/" + file_name
     rows = _queue_rows(
         conn,
-        "SELECT 1 FROM store_derivation_queue WHERE revision <= ? AND (path = ? OR substr(path, -?) = ?) LIMIT 1",
+        "SELECT path FROM store_derivation_queue WHERE revision <= ? AND (path = ? OR substr(path, -?) = ?)",
         (revision, file_name, len(suffix), suffix),
     )
-    return bool(rows)
+    return any(seen is None or seen(path) for (path,) in rows or ())
 
 
 def caught_up(

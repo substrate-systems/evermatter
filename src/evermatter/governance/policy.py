@@ -40,7 +40,15 @@ from typing import Any, TypeVar
 
 import yaml
 
-from .. import context_refs, held_fs, kbdir, memory_refs, project_membership, reserved_paths
+from .. import (
+    bounded_yaml,
+    context_refs,
+    held_fs,
+    kbdir,
+    memory_refs,
+    project_membership,
+    reserved_paths,
+)
 from ..cli_ops import OpError
 from ..kbdir import managed_join, managed_root, managed_split_parts
 from . import artifact_census
@@ -657,6 +665,8 @@ def mirror_authoring_workspace(
         publications = reserved_paths._reachable_owner_publications(
             root, "governance-tree"
         )
+        for relative, *_effect in effects:
+            reserved_paths._note_owner_folders(root, "governance-tree", Path(base, relative))
         with acquired.require() as filesystem:
             root_result = filesystem.parent(
                 base,
@@ -2094,7 +2104,7 @@ def _compile_document_bytes(
             findings.append(_finding("invalid_yaml", rel, str(error)))
             continue
         try:
-            data = yaml.safe_load(raw)
+            data = bounded_yaml.safe_load(raw)
         except yaml.YAMLError as error:
             findings.append(_finding("invalid_yaml", rel, str(error)))
             continue

@@ -42,6 +42,12 @@ CHECKS: list[tuple] = []
 SERVED: dict = {}
 
 
+@pytest.fixture(autouse=True)
+def words_alone(monkeypatch):
+    """These assertions isolate the word lookup, including its off switch and its own gaps."""
+    monkeypatch.setenv("EVERMATTER_RECALL_ROW_NAMES", "off")
+
+
 def check(*cases):
     """One statement about the reply. All run on one world, because building it is the slow part."""
     def keep(function):
@@ -495,7 +501,7 @@ def an_empty_turn_looks_nothing_up(world, monkeypatch):
 def a_recall_that_ran_out_of_time_says_so_and_not_that_it_found_nothing(world, _patch):
     cut = {"request_budget": {"skipped": ["working_set.positions"], "truncated": []}}
     packet, _cuts = recalled(world, CABLE, **cut)
-    assert packet["user_summary"].startswith("Memory found rows in Workshop gear"), packet
+    assert packet["user_summary"].startswith(f"{recall_summary._LIMIT_OUT_OF_TIME} Memory found rows in Workshop gear"), packet
     say = packet.get("next_action", {}).get("say", "")
     assert "found no lead" not in say
 
@@ -535,7 +541,7 @@ def test_no_limit_on_what_was_not_looked_up_is_dropped_without_a_word(words):
         assert (fired - {"incomplete_records"}, len(limits) <= recall_summary._LIMIT_CAP) == (set(names), True)
         unsaid = {name for name in names if not any(causes[name][0] in limit for limit in limits)}
         dropped += bool(unsaid)
-        assert "words_unchecked" not in unsaid and "words_unshown" not in unsaid, names
+        assert not unsaid & {"words_unchecked", "words_unshown", "stale", "collections_reached"}, names
         assert bool(unsaid and words) == any(recall_summary._ALSO_UNCHECKED in limit for limit in limits), names
     assert dropped, "no combination reached the cap"
 
@@ -543,7 +549,7 @@ def test_no_limit_on_what_was_not_looked_up_is_dropped_without_a_word(words):
 def test_an_unfinished_move_does_not_deny_the_rows():
     packet = {"budget": {"limit_chars": 6000, "used_chars": 0}}
     with request_scope(owner_principal()):
-        read_next_action.attach_unfinished(packet, found_rows=True)
+        read_next_action.attach_unfinished(packet)
         said = packet.get("next_action", {}).get("say", "Recall did not finish searching")
     assert said.startswith("Recall did not finish searching") and "found no lead" not in said
 
@@ -776,7 +782,8 @@ def test_a_call_that_can_return_more_than_a_page_says_so():
 )
 def test_an_entry_says_what_its_call_returns_and_whether_one_page_holds_it(route, where, whole, wide, said):
     matched = records_rows.Matched(2, ("strap",), ({"column": "code", "op": "in", "value": ["S1"]},) if where else (), whole, wide)
-    assert records_digest._how_to_read(SimpleNamespace(reach=SimpleNamespace(route=route)), matched) == said
+    item = records_digest._Item(records_digest.Reach(route, "Stock"), records_rows.Read(records_rows.READY, matched=matched), records_rows.READY)
+    assert records_digest._how_to_read(item, matched) == said
 
 
 def test_a_text_field_that_refers_to_another_row_is_not_indexed():
@@ -788,6 +795,35 @@ def test_a_text_field_that_refers_to_another_row_is_not_indexed():
     manifest = SimpleNamespace(schema=SimpleNamespace(natural_key=("item",), fields=fields),
                                item_presentation=None, title_lookup=None)
     assert record_word_index.indexable_fields(manifest) == [("item", True)]
+
+
+def test_a_further_list_is_named_when_the_reply_may_show_the_rows_of_the_first_two(store, monkeypatch):  # noqa: F811
+    """The first two lists hold the word in as many rows as the reply shows of them, so neither can be named."""
+    def of(title: str, *items: str) -> dict:
+        return {"title": title, "key": ["item"], "fields": {"item": "string"}, "rows": [{"item": item} for item in items]}
+
+    shown = ("Zorblex one", "Zorblex two", "Zorblex three")
+    lists = {
+        "first": of("First shelf", *shown, "Bracket red", "Bracket blue"),
+        "second": of("Second shelf", *shown, "Bracket green", "Bracket grey"),
+        **{f"further{n}": of(f"Further shelf {n}", f"Bracket {n}") for n in range(5)},
+    }
+    root = filled(store, monkeypatch, lists)
+    whole, asked = runtime.ReadSession.admit_lookup, []
+
+    def counted(session, collection_id, **kwargs):
+        asked.append(collection_id)
+        return whole(session, collection_id, **kwargs)
+
+    monkeypatch.setattr(runtime.ReadSession, "admit_lookup", counted)
+    packet, _cuts = recalled(root, "zorblex or a bracket?")
+    entries = {entry["collection"]["title"]: len(entry["rows"]) for entry in packet["records"]["entries"]}
+    assert entries == {"First shelf": 3, "Second shelf": 3} and names_unshown(packet, ("bracket",)), packet
+    further = sorted(identity(name) for name in lists if name.startswith("further"))
+    titles = {identity(name): spec["title"] for name, spec in lists.items()}
+    assert packet["generation"].get("record_words_unshown_in") == {"bracket": [titles[each] for each in further[:2]]}, packet
+    # Of the five further lists only the two that are named were looked up.
+    assert {*asked} == {identity("first"), identity("second"), *further[:2]}
 
 
 def test_a_value_that_the_index_does_not_cover_is_not_found(store, monkeypatch):  # noqa: F811

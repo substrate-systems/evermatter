@@ -12,7 +12,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
 from . import held_fs, originals, reserved_paths
-from .kbdir import Layout, managed_split, managed_split_parts
+from .kbdir import Layout, managed_join, managed_split, managed_split_parts
 
 if TYPE_CHECKING:
     from .graph_sync import GraphLifecycleTransition
@@ -242,7 +242,6 @@ def _binding_changes(vault: Path, writes: list[PlannedWrite]) -> tuple[dict[str,
     import os
     import unicodedata
 
-    from .kbdir import managed_join
     from .vault import MALFORMED_FRONTMATTER_ERRORS, PlannedWrite, content_hash, read_guarded_bytes
     from .vault_store import read as store_read
 
@@ -395,6 +394,30 @@ def original_path(
     if current.as_posix() == originals.sidecar_path(Path(root)).as_posix():
         return originals.sidecar_path(Path(origin)).as_posix()
     raise ValueError("Trash item is outside its declared placement")
+
+
+def deleted_from(vault: Path, rel_path: str) -> str | None:
+    """Where a retained file or record of the trash was before its deletion, or None when no record tells it.
+
+    A path that is not in a dated folder of the trash costs no read.
+    """
+    import json
+
+    parts = PurePosixPath(rel_path).parts
+    below = managed_split_parts(parts, key=str.casefold)
+    below = parts if below is None else below
+    if len(below) < 3 or below[0].casefold() != TRASH_SUBPATH:
+        return None
+    placed = managed_join("/".join(below))
+    entry = managed_join("/".join(below[:3])).removesuffix(METADATA_SUFFIX)
+    # A deleted original's page lies beside its copy, and only the copy has a record.
+    for root in dict.fromkeys((entry, entry.removesuffix(".md"))):
+        try:
+            record = json.loads(reserved_paths.read_generic_bytes(vault, root + METADATA_SUFFIX).data.decode("utf-8"))
+            return original_path(record, trash_root=root, current_path=placed.removesuffix(METADATA_SUFFIX))
+        except (OSError, ValueError, AttributeError, reserved_paths.ReservedPathLeafError):
+            continue
+    return None
 
 
 class PlacementChanged(ValueError):

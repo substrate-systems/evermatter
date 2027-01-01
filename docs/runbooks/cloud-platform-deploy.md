@@ -1438,6 +1438,152 @@ Expected result: step 7 prints only `main`.
 To stop the automation, delete `EXOMEM_DEPLOY_TOKEN` from the environment. The workflow then prints
 `cloud-deploy: CLOUD_DEPLOY_NOT_CONFIGURED` and sets nothing.
 
+### Create new cells in the vault store
+
+Two values in `cellctl` let a new cell start in the vault store. Each needs `cellctl.storeBackupChecks: true`:
+
+- `storeCreationAllImages: true` lets every image create a store. A release then needs no change here, and the list has no
+  effect. Set it once the fleet image, the last good image and every pin of a new cell hold the creation record. A
+  cellctl image from before this value ignores it. Leave at least one digest in the list: such a cellctl then lets a new
+  cell wait, and does not start it on files.
+- `storeCreationImages` names single image digests, for a trial. A new cell on another image waits with
+  `STORE_CREATION_IMAGE_REQUIRED`, also after a release changes the fleet image.
+
+An image from before the creation record starts the cell on files. The cell is then not ready, and its row reports
+`STORE_CREATION_WRONG_MODE`.
+
+By default, `storeCreationAllImages` is `false` and the list is empty, and new cells start on files. To turn creation off
+again, set both values back. A new cell whose first pod does not exist yet then starts on files, and a cell that reports
+`STORE_CREATION_WRONG_MODE` becomes ready on files. Neither gets a new grant later. A new cell whose first pod exists and
+has not finished its first start waits until creation is on again. Cells already in the store stay there.
+
+cell-init records the creation in `/data/cell-init/store-creation.json` on the cell's volume, outside the backup. A killed
+creation finishes at the next start.
+
+When cell-init refuses a start, its container prints one JSON line with the step and the code. The cell's row and the
+container's termination message do not show these codes. Read the line:
+
+```bash
+kubectl --namespace "${CELL_NAMESPACE:?set CELL_NAMESPACE to exo-cell-ID or evm-cell-ID}" logs cell-0 --container cell-init
+```
+
+For every code, keep the volume: it can hold a person's pages. Before a restore, look for saves that are newer than the
+backup, in the vault's files, in the store under `/data/host` and in `/data/.restore-prior-*`. The restore moves the
+volume's contents into such a prior folder. Compare the newest pages before you remove one.
+
+| Code | Cause | Step |
+|---|---|---|
+| `CELL_STORE_LOST` | The cell was created in the store, and its volume holds no vault. A cell with a local volume and a recorded backup reports `CELL_INIT_EMPTY_VOLUME_REFUSED` instead | Leave the creation record in place: without it, the cell can start with an empty vault. Restore the cell from its backup. Without a backup, look for an earlier volume of the cell first |
+| `VAULT_STORE_ELSEWHERE` | The vault is there and its store is gone | Restore the cell from its backup |
+| `CELL_STORE_CREATION_INVALID` | The creation record cannot be read, or names another cell | Check that the volume belongs to the cell. A restore does not replace the record. Only when the volume is the cell's own and holds its vault: remove the record and restart the cell. The vault itself says whether it is in the store |
+| Any other code at the step `vault_store` | The vault's store did not open, or a creation stopped before the vault was in the store | Repair the cause that the code names, and restart the cell. An unfinished creation then goes on by itself |
+
+On a cell with a local volume and a recorded backup, an unfinished creation whose vault is still on files is withdrawn by
+itself, and the cell stays on files.
+
+### Move named cells into the vault store
+
+A named cell moves from Markdown files into the vault store on the image it runs. cellctl moves one cell at a time,
+in the order of the list, each in its own upgrade window. No image update starts while a move runs, and no other named
+cell starts while one is `moving`, `failed` or `unclear`.
+
+A cell that waits for a newer image moves in the hold of that upgrade. The owner's cell updates first and at once, so its
+move then starts outside its window. To keep a move in the window, name the cell after its update.
+
+1. Check that the cell's image holds `VAULT_STORE_CLOUD_V1`. An older image records `CELL_STORE_NOT_RELEASED`, which counts
+   as a failed attempt.
+2. Check that `cellctl.upgradeWindow.enabled` is `true`. With windows off, a named cell moves only when an image update
+   restarts it.
+3. Check that `cellctl.sourceErasureCellIds` does not name the cell. Store mode refuses every Source erasure, so the
+   chart refuses such a cell.
+4. In the private values, set `cellctl.storeBackupChecks` to `true` and add the cell to
+   `cellctl.storeMigrationCellIds`. Give its page count and time budget in `cellctl.storeMigrationEstimates`, so that
+   the readiness deadline allows for the move. Name one cell for each release: when you name two at once while an image
+   update is due, the update runs first and the cell stops a second time for its move.
+5. Upgrade the release. The change restarts cellctl and no cell. Change no list of cells while a cell is `moving`: its
+   hold finishes what it started, also when the new list no longer permits it.
+6. Read each named cell's action, its state and the time of its last change:
+
+   ```bash
+   psql "${EVERMATTER_CELLCTL_DSN:?set EVERMATTER_CELLCTL_DSN}" --command "SELECT cell_id, custody_observation::jsonb -> 'store_move' AS store_move FROM exomem_cloud_cells WHERE custody_observation::jsonb ? 'store_move'"
+   ```
+
+| State | Meaning | Step |
+|---|---|---|
+| `listed` | The cell waits for its window, or for a newer image | When it stays so after the window, read the rollout's error: a paused rollout starts nothing |
+| `moving` | The cell's hold runs: restore point, move, start | None. `cloud-rollout-held` alerts when it takes too long. When the cell was stopped before its result was read, no hold runs: take it off the list |
+| `moved` | The cell serves the wanted mode: the store after a move, files after a rollback | Remove it from the list when you want. The state stays |
+| `failed` with `error` `BACKUP_FAILED` | The restore point failed, so the vault was not touched | Find the backup's code in cellctl's log (`backup failed`) and repair the cause. Take the cell off the list and upgrade the release. Read that the state is gone, then name the cell again |
+| `failed` without `error` | The attempt ended and the cell serves the mode it had | Follow the steps below. To let the next named cell go on, take this one off the list. Two failed cells block each other: retry them one at a time |
+| `unclear` | Readiness gives no mode or no outcome | Read the cell's log. No other named cell starts until it is clear or you take it off the list |
+
+A failed move starts no second attempt. When the cell missed its readiness deadline, the rollout is paused too: follow
+"Read and clear a paused rollout". Then find the cause in `vault_store.last_outcome` of the cell's readiness answer and
+repair it. To permit one more attempt, map the cell to the reference that cellctl logs (`retry reference`, in the cell's
+window) in `cellctl.storeMigrationRetryAfter` and upgrade the release. Remove that entry after the attempt. When
+`last_outcome` is `CELL_STORE_MIGRATED` although the cell serves files, a restore undid the move because the cell was not ready in time:
+the cause is in the log of the cell's start.
+
+| `last_outcome` or log event | Cause | Step |
+|---|---|---|
+| `VAULT_STORE_SIDECAR_NOT_READY` | The cell's word index cannot be read, or the move ran inside an update to a release with another word-index version. Nothing was moved and the cell stays on files | None on the cell: it rebuilds the index while it serves. Then permit one more attempt |
+| `CASE_COLLISION` | Two folders or two files of the vault have names that differ only in letter case or in Unicode form. The store keeps one of two such names. The cell stays on files | The answer and the log name no path, so the owner of the cell looks for them. `inspect_memory(operation="maintenance.path_variants", arguments={"dry_run": true})` lists the folders, and the owner merges them as `vault-care.md` of the skill says. That list has no pairs of files: the owner renames one file of each pair. A pair in the trash counts too. Then permit one more attempt |
+| `VAULT_STORE_VERIFICATION_FAILED` | The copy in the store did not equal what the cell's files give: its word index was behind the files, or the store cannot give back a page byte for byte. No page was moved and the cell stays on files | The owner of the cell runs `maintenance.reconcile`, which brings the index up to the files. Then permit one more attempt. When the same code comes back, take the cell off `cellctl.storeMigrationCellIds` and report a defect in Evermatter: the cell keeps its files until a release repairs it |
+| `COLLECTION_STORE_SYNC_PENDING`, or the event `cell_store_import_unfinished` | The Records and Planning are in the store, but their copy or marker is not finished, often for want of disk room | Make room on the volume and restart the cell. Its start finishes the step. Until then the cell serves its pages and refuses its Records and Planning |
+| `VAULT_STORE_RELATIONS_MISSING` | A page carries a relations block, and the relationships that it counts are not in the vault's relations files for that page. Usually the page came from a copy or a backup without the `.evermatter-relations.jsonl` files, or it is a copy whose original lies in another folder. Nothing was moved and the cell stays on files | The answer and the log name no page, and `store-mode migrate --dry-run` refuses on a cell. The owner of the cell finds the page: a search with `ask_memory` for `Stored relationships`, the heading of each block, returns the pages that carry one. Look first at a page without its own `.evermatter-relations.jsonl` file. Bring back the `.evermatter-relations.jsonl` files from that copy or backup, each beside its page. When they are gone, or the page is a copy, the owner of the cell removes the block from the page. A copy loses nothing by that, because its original keeps the relationships. The block is the lines from `<!-- evermatter:relations sha256=` to `<!-- evermatter:relations-end -->`. Then permit one more attempt |
+| The event `vault_store_compaction_failed` | A rollback took the cell's pages back to files, but the clean-up of the store file did not finish. The cell serves its files and saves. Text of the pages that the store dropped can still be in the store file. The code `LOG_IN_USE` means that another program was reading the store. `WRITER_FENCED` and `COLLECTION_STORE_LEASE_REQUIRED` mean that the start lost its writer lease; a release up to 0.164.1 can then refuse the cell. `SQLITE_NOTADB` and each code that starts with `SQLITE_CORRUPT` have their own row below. Every other code usually means that the disk had no room | Unless the code is one of these three, make room on the cell's volume and in its folder for temporary files. Then restart the cell on this release: it compacts its store at its next start. Each start tries again, and logs the event again, until the clean-up succeeds |
+| The event `vault_store_compaction_failed` with the code `SQLITE_NOTADB` or one that starts with `SQLITE_CORRUPT` | The store file is damaged. The cell's pages are in its files, and it serves them. The store can hold the only current Records and Planning rows. More room does not help, and each start logs the event again | Keep the cell on its files and restore nothing: a backup from before the rollback would put older pages over the files. Keep a copy of the store file with its `-wal` and `-shm` files, and write the owner of the store |
+
+The Records and Planning move first. When the move of the pages is then refused, as with
+`VAULT_STORE_VERIFICATION_FAILED`, the pages stay in files and the Records and Planning stay in the store. The cell
+answers and saves both, and the next attempt moves the pages only.
+
+A cell can be `moved` while its Records and Planning stay in files, because one of them could not be imported. They still
+answer and save. `vault_store.collections_in_files` of the cell's readiness answer gives their number.
+
+When the rollout is paused with `UPGRADE_READINESS_TIMEOUT` and the cell still has its `upgrade` hold, the cell served
+after its move and then lost its pod. cellctl restores nothing, because the restore point is older than the saves made
+since. The hold keeps its image, so a new release does not reach the cell, and every other update waits. Take the first
+way out that works:
+
+1. Repair the pod's start. The hold then ends by itself.
+2. When the image cannot start, give the hold a repaired image. Use the digest of a signed release, because admission
+   refuses any other image:
+
+   ```bash
+   kubectl --namespace "${CELL_NAMESPACE:?set CELL_NAMESPACE to exo-cell-ID or evm-cell-ID}" annotate --overwrite statefulset cell "exomem.io/upgrade-target=${REPAIRED_IMAGE:?set REPAIRED_IMAGE to the digest of a signed release}"
+   ```
+
+   Read the target and the image until both show the repaired one. When the target reads as before, a pass wrote it back:
+   set it again.
+
+   ```bash
+   kubectl --namespace "${CELL_NAMESPACE:?set CELL_NAMESPACE}" get statefulset cell -o json | jq -r '.metadata.annotations["exomem.io/upgrade-target"], .spec.template.spec.containers[0].image'
+   ```
+
+   Then delete the broken pod. Kubernetes does not replace a pod that is not Ready:
+
+   ```bash
+   kubectl --namespace "${CELL_NAMESPACE:?set CELL_NAMESPACE}" delete pod cell-0
+   ```
+
+3. Go on only when the new pod runs the repaired image and also fails. Then return to the restore point. The cell loses
+   every save made since the move. Remove the mark and read that it is gone. When it is back, a pass wrote it again: remove
+   it again. The next pass then restores the point:
+
+   ```bash
+   kubectl --namespace "${CELL_NAMESPACE:?set CELL_NAMESPACE}" annotate statefulset cell exomem.io/store-served-
+   kubectl --namespace "${CELL_NAMESPACE:?set CELL_NAMESPACE}" get statefulset cell -o json | jq '.metadata.annotations["exomem.io/store-served"]'
+   ```
+
+Clear the pause only when the pod is Ready, because each pass with a lost pod pauses the rollout again. After way 2, first
+release the repaired image to the cells. Else the cell's next window takes it back to the broken image.
+
+To take the pages of a moved cell back to files, with every change saved since the move, put the cell in
+`cellctl.storeMigrationRollbackCellIds`. Its Records and Planning stay in the store and go on from there. The rollback
+runs in the same way as a move. Take the cell off `cellctl.storeMigrationCellIds` in the same change. Else the
+cell moves into the store again when you remove its rollback entry.
+
 ### Read and clear a paused rollout
 
 Load `EVERMATTER_ADMIN_TOKEN` and `EVERMATTER_SUBSTRATE_URL` into the shell for these steps only.

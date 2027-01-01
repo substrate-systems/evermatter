@@ -28,9 +28,18 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from sqlite3 import Connection
+from typing import TYPE_CHECKING
 
-from .. import access, epistemic_graph, lexstore, registry_history, semantic_index, vault
-from ..governance import page_admission, scope_sets
+from .. import (
+    access,
+    epistemic_graph,
+    lexstore,
+    registry_history,
+    semantic_index,
+    semantic_units,
+    vault,
+)
+from ..governance import page_admission, policy, scope_sets
 from ..kbdir import managed_join
 from . import (
     block_names,
@@ -41,7 +50,10 @@ from . import (
     resident_catalogue,
     sensitivity_lineage,
 )
-from .read import lexical_revision, vault_triple
+from .read import file_source, lexical_revision, vault_triple
+
+if TYPE_CHECKING:
+    from .relation_additions import Proof
 
 _log = logging.getLogger(__name__)
 
@@ -51,6 +63,8 @@ _log = logging.getLogger(__name__)
 OVERLAY_REVISION = "vault_store_overlay_revision"
 REGISTRY_REVISION = "vault_store_registry_revision"
 PASS = "vault_store_registry_pass"
+#: The last batch can move lineage debt without moving the classes that readers have proved.
+BATCH_REVISION = "vault_store_registry_batch_revision"
 #: The scope-set pass's own cursor (``scope_pass``): its epoch, phase and watermark. Rollback clears it with the rest.
 SCOPE_PASS = "vault_store_scope_pass"
 #: How many batches the scope-set pass has run. A batch writes scope-set rows and moves no revision, so a memo of what
@@ -109,9 +123,15 @@ SERVING_CHECKED_THROUGH = FRONTMATTER_LINKS_OWNER_VERSION
 PARSER_VERSION = "vault_store_parser_version"
 # An admission change can require new facts without changing parser inputs.
 ADMISSION_VERSION = "vault_store_admission_version"
+#: The category limit (``semantic_units.MAX_CATEGORIES``) that the store's rows were derived under, and the
+#: last path that the limit batches have scanned. The limit enters no generation, so a raised one derives
+#: only the pages whose text holds a longer list (``_settle_category_limit``); a store without the key was
+#: derived under ``semantic_units.EARLIER_MAX_CATEGORIES``.
+CATEGORY_LIMIT = "vault_store_category_limit"
+CATEGORY_LIMIT_PASS = "vault_store_category_limit_pass"
 KEYS = (
-    OVERLAY_REVISION, REGISTRY_REVISION, PASS, SCOPE_PASS, SCOPE_ROWS, OWNER_SCHEMA, PARSER_VERSION,
-    ADMISSION_VERSION, name_mention_pass.ENTITY_NAMES,
+    OVERLAY_REVISION, REGISTRY_REVISION, PASS, BATCH_REVISION, SCOPE_PASS, SCOPE_ROWS, OWNER_SCHEMA, PARSER_VERSION,
+    ADMISSION_VERSION, CATEGORY_LIMIT, CATEGORY_LIMIT_PASS, name_mention_pass.ENTITY_NAMES,
 )
 
 #: The states that status reports: the closed set of this module's own states. ``unknown`` is
@@ -158,6 +178,10 @@ class Registry:
     #: another admission rule changes, which a parser change alone does not do.
     admission_version: int | None = None
     admission_behind: bool = False
+    #: The category limit the rows were derived under, and whether it differs from this build's. It leaves
+    #: ``state`` alone: until its limit batch reaches it, a page answers as it did under the old limit.
+    category_limit: int | None = None
+    category_limit_behind: bool = False
 
     @property
     def serving_upgrade(self) -> bool:
@@ -234,7 +258,9 @@ def changes_overlay(root: Path, paths: Iterable[str]) -> bool:
     return any(is_overlay_source(root, rel, overlays=overlays) for rel in paths)
 
 
-def changes_rows(tx: Connection, root: Path, paths: Iterable[str], puts: Mapping[str, bytes]) -> bool:
+def changes_rows(
+    tx: Connection, root: Path, paths: Iterable[str], puts: Mapping[str, bytes], *, proof: Proof | None = None,
+) -> bool:
     """Whether the overlay sources among ``paths`` can change a derived row, so that the pass must run.
 
     The store derives every row with the shipped semantic-language registry; reads apply the vault's
@@ -242,7 +268,8 @@ def changes_rows(tx: Connection, root: Path, paths: Iterable[str], puts: Mapping
     `semantic_contract.enrich_page_state`). So a put of a semantic-language overlay that changes only
     kind or label heading data (`semantic_language_registry.overlay_heading_change`) leaves every row
     as a full pass would derive it. A put that only registers new keys of label registries
-    (`_registers_labels_only`) changes none either. Any other overlay source, a delete or move of an
+    (`_registers_labels_only`) changes none either. For unused relations, carry the claim digest
+    forward only if the pre-commit proof still holds. Any other overlay source, a delete or move of an
     overlay, unreadable bindings, and a language change beside the headings keep the pass. Call it inside
     the commit's transaction before the puts land: it reads each overlay's stored bytes as the old version.
     """
@@ -252,6 +279,13 @@ def changes_rows(tx: Connection, root: Path, paths: Iterable[str], puts: Mapping
     sources = [rel for rel in dict.fromkeys(paths) if is_overlay_source(root, rel, overlays=overlays)]
     if not sources:
         return False
+    if proof is not None and sources == [proof.path]:
+        try:
+            return not proof.apply(tx, puts.get(proof.path))
+        except sqlite3.Error:
+            if not tx.in_transaction:
+                raise  # SQLite ended the commit's transaction with this error, so no later statement belongs to it
+            return True
     languages = configured_overlays(root, (semantic_language_registry.CATEGORY_SPEC,))
     if languages is None:
         return True
@@ -302,6 +336,8 @@ def _registers_labels_only(tx: Connection, root: Path, rel: str, put: bytes) -> 
             added = added or len(new) > len(old)
         return added
     except Exception:  # noqa: BLE001 - an overlay that cannot be compared keeps the pass: it costs time, never correctness
+        if not tx.in_transaction:
+            raise  # SQLite ended the commit's transaction with this error, so no later statement belongs to it
         return False
 
 
@@ -322,6 +358,7 @@ def record_derived_from_files(tx: Connection, revision: int) -> None:
     _set(tx, OWNER_SCHEMA, str(OWNER_SCHEMA_VERSION))
     _set(tx, PARSER_VERSION, str(semantic_index.PARSER_VERSION))
     _set(tx, ADMISSION_VERSION, str(page_admission.FACTS_VERSION))
+    _record_category_limit(tx)
     epistemic_graph.stamp_unit_links_generation(tx)
     name_mention_pass.bump_entity_generation(tx)
     tx.execute("DELETE FROM store_meta WHERE key = ?", (PASS,))
@@ -342,8 +379,8 @@ def read(conn: Connection, *, include_link_proof: bool = False) -> Registry:
     """
     meta = dict(
         conn.execute(
-            "SELECT key, value FROM store_meta WHERE key IN (?, ?, ?, ?, ?)",
-            (OVERLAY_REVISION, REGISTRY_REVISION, OWNER_SCHEMA, PARSER_VERSION, ADMISSION_VERSION),
+            "SELECT key, value FROM store_meta WHERE key IN (?, ?, ?, ?, ?, ?)",
+            (OVERLAY_REVISION, REGISTRY_REVISION, OWNER_SCHEMA, PARSER_VERSION, ADMISSION_VERSION, CATEGORY_LIMIT),
         )
     )
     reflected = _revision(meta.get(REGISTRY_REVISION))
@@ -371,8 +408,10 @@ def read(conn: Connection, *, include_link_proof: bool = False) -> Registry:
         lexical_current and owner is not None and owner >= SERVING_OWNER_FLOOR
         and OWNER_SCHEMA_VERSION <= SERVING_CHECKED_THROUGH
     )
+    category_limit = _category_limit(meta.get(CATEGORY_LIMIT))
     return Registry(
-        state, reflected, target, behind, parser, parser_behind, owner, answerable, admission, admission_behind
+        state, reflected, target, behind, parser, parser_behind, owner, answerable, admission, admission_behind,
+        category_limit, category_limit != semantic_units.MAX_CATEGORIES,
     )
 
 
@@ -465,7 +504,12 @@ def settle(
     target = registry.target
     if due != READY or target is None:
         return due
-    with writer.handle.transaction() as tx:
+    if registry.state == CURRENT:
+        # ``_due`` owes a batch on a current store only for a category limit that moved.
+        return _settle_category_limit(root, writer, registry, deadline=deadline, stop=stop)
+    # Class scopes read the lineage that this batch can change.
+    current = policy.load(root)
+    with writer.handle.transaction(collection_free=not current.class_scope_ids and not current.blocked) as tx:
         if registry.owner_schema_behind:
             _create_owner_objects(tx, root)
         cursor = _resumed(tx, registry)
@@ -485,6 +529,7 @@ def settle(
         # A batch changes derived rows, and the last one the registry state, with no page commit.
         # Moving the store revision makes every cache keyed on it see that change (task 3.3).
         tx.execute("UPDATE store_mode SET revision = ? WHERE id = 1", (revision + 1,))
+        _set(tx, BATCH_REVISION, str(revision + 1))
         # Only a batch that found fewer pages than its ceiling and derived them all reached the end.
         if derived == len(paths) < limit:
             _set(tx, REGISTRY_REVISION, str(target))
@@ -503,6 +548,9 @@ def settle(
                 epistemic_graph.stamp_unit_links_generation(tx)
             _set(tx, PARSER_VERSION, str(semantic_index.PARSER_VERSION))
             _set(tx, ADMISSION_VERSION, str(page_admission.FACTS_VERSION))
+            # The pass derived every page under the limit it carries: this build's, unless it resumed an
+            # older build's cursor, whose pages before it a limit batch still has to scan.
+            _record_category_limit(tx, _pass_category_limit(cursor))
             if caught_up:
                 # Every page derived its lineage under today's registry, so lineage is settled for its claim rules.
                 # A change that arrived during the pass leaves early pages on older rules, and the next pass settles it.
@@ -512,7 +560,9 @@ def settle(
         else:
             # A batch that stopped early resumes after the last page it derived and counts only those.
             last = paths[derived - 1]
-            following = {"target": target, "after": last, **_generation()}
+            following = {
+                "target": target, "after": last, **_generation(), "category_limit": _pass_category_limit(cursor),
+            }
             if registry.parser_behind:
                 if cursor is None:
                     # Measure once. A concurrent write can invalidate the figures but must not force another scan.
@@ -552,7 +602,9 @@ def derive_again(root: Path, writer, rels: Iterable[str]) -> None:
 
     It moves no registry state and no pass cursor: an unfinished pass derives these pages again in its turn.
     """
-    with writer.handle.transaction() as tx:
+    # Class scopes read the lineage that this batch can change.
+    current = policy.load(root)
+    with writer.handle.transaction(collection_free=not current.class_scope_ids and not current.blocked) as tx:
         held = [row[0] for row in tx.execute(
             "SELECT path FROM store_pages WHERE path IN (SELECT value FROM json_each(?)) ORDER BY path",
             (json.dumps(list(rels)),),
@@ -562,6 +614,7 @@ def derive_again(root: Path, writer, rels: Iterable[str]) -> None:
         revision = tx.execute("SELECT revision FROM store_mode WHERE id = 1").fetchone()[0]
         delta = derive.rederive_pages(tx, root, held, before=resident_catalogue.batch_start(root, tx, revision))
         tx.execute("UPDATE store_mode SET revision = ? WHERE id = 1", (revision + 1,))
+        _set(tx, BATCH_REVISION, str(revision + 1))
         after = vault_triple(tx, revision + 1)
     resident_catalogue.remember(root, after, delta.catalogue)
 
@@ -743,8 +796,9 @@ def adopt_change_journal(tx: Connection) -> None:
 
 def _due(conn: Connection, root: Path) -> tuple[str, Registry]:
     registry = read(conn, include_link_proof=True)
-    if registry.state == CURRENT or registry.target is None:
-        # No mode row means not a store-mode vault: there is nothing to derive.
+    # No mode row means not a store-mode vault: there is nothing to derive. A current store owes a limit
+    # batch while its category limit differs from this build's; any other state owes the full pass first.
+    if registry.target is None or (registry.state == CURRENT and not registry.category_limit_behind):
         return IDLE, registry
     return (WAITING if waiting_on(conn, root) else READY), registry
 
@@ -772,6 +826,123 @@ def _generation() -> dict[str, int]:
         "parser_version": semantic_index.PARSER_VERSION,
         "admission_version": page_admission.FACTS_VERSION,
     }
+
+
+def _settle_category_limit(
+    root: Path, writer, registry: Registry, *, deadline: float | None, stop: Callable[[], bool] | None,
+) -> str:
+    """Scan one batch of pages after the limit cursor and derive those whose text holds a longer list.
+
+    A store derived under a lower category limit read a longer list as plain Markdown, and the limit enters
+    no generation, so only those pages change. The batch walks the full pass's page domain (``page_domain``:
+    stored pages and the files the store does not own), reads up to ``BATCH_PAGES`` of them in path order from
+    their stored bodies or from disk, keeps each that
+    ``semantic_units.holds_longer_category_list`` finds, derives them in the batch's transaction and saves
+    the cursor with them. It moves the store revision only when it derived a page. The batch that reaches
+    the end records this build's limit and drops the cursor.
+    """
+    recorded = semantic_units.EARLIER_MAX_CATEGORIES if registry.category_limit is None else registry.category_limit
+    # A lowered limit changes the pages over the new one, and a raised one those over the old one.
+    floor = min(recorded, semantic_units.MAX_CATEGORIES)
+    # Class scopes read the lineage that this batch can change, as in the full pass.
+    current = policy.load(root)
+    with writer.handle.transaction(collection_free=not current.class_scope_ids and not current.blocked) as tx:
+        row = tx.execute("SELECT value FROM store_meta WHERE key = ?", (CATEGORY_LIMIT_PASS,)).fetchone()
+        found = "" if row is None else str(row[0])
+        bodies = tx.execute(
+            f"WITH batch AS ({page_domain(tx, 'WHERE path > ?1')} ORDER BY path LIMIT ?2) "
+            "SELECT batch.path, store_pages.body FROM batch LEFT JOIN store_pages ON store_pages.path = batch.path "
+            "ORDER BY batch.path",
+            (found, BATCH_PAGES),
+        ).fetchall()
+        scanned = [path for path, _body in bodies]
+        kept = []
+        for path, body in bodies:
+            if body is None:
+                try:
+                    source = file_source(root, path)
+                except OSError:
+                    continue
+                if source is None:
+                    continue
+                body = source[0]
+            if _holds_longer_list(body, floor):
+                kept.append(path)
+        revision = tx.execute("SELECT revision FROM store_mode WHERE id = 1").fetchone()[0]
+        before = resident_catalogue.batch_start(root, tx, revision) if kept else None
+        derived, delta = _derive_pieces(tx, root, writer, kept, before, deadline=deadline, stop=stop)
+        if derived:
+            # Derived rows changed with no page commit: moving the revision makes every cache keyed on it see that.
+            tx.execute("UPDATE store_mode SET revision = ? WHERE id = 1", (revision + 1,))
+            _set(tx, BATCH_REVISION, str(revision + 1))
+            # The bytes did not change, so their vector stamps still prove rows without the new units.
+            _owe_vectors(root, kept[:derived])
+        if derived < len(kept):
+            # A batch that stopped early resumes after the last page it derived.
+            _set(tx, CATEGORY_LIMIT_PASS, kept[derived - 1])
+            outcome = ADVANCED
+        elif len(scanned) < BATCH_PAGES:
+            _record_category_limit(tx)
+            outcome = DONE
+        else:
+            _set(tx, CATEGORY_LIMIT_PASS, scanned[-1])
+            outcome = ADVANCED
+        if delta is not None:
+            indexed = len(delta.catalogue[0]) if delta.catalogue is not None else None
+            after = vault_triple(tx, revision + 1, indexed_pages=indexed)
+    if delta is not None:
+        # After the commit, as the full pass does: a rolled-back batch leaves the catalogue where it stood.
+        resident_catalogue.remember(root, after, delta.catalogue)
+    return outcome
+
+
+def _owe_vectors(root: Path, paths: list[str]) -> None:
+    """Owe vectors for the derived pages; a failure is logged and leaves the batch to commit.
+
+    Rolling the batch back would fail again on every tick. Without the debt the derived units only wait
+    for the page's next vector change, as any unit does whose vectors the drain has not caught up with.
+    """
+    from . import vectors
+
+    try:
+        vectors.owe(root, paths)
+    except (OSError, sqlite3.Error) as error:
+        _log.warning("vectors not owed for %d page(s) after a category limit batch (%s)", len(paths), error)
+
+
+def _holds_longer_list(body: bytes, limit: int) -> bool:
+    try:
+        text = bytes(body).decode("utf-8")
+    except UnicodeDecodeError:
+        return False  # The parser reads no unit from bytes that are not text.
+    return semantic_units.holds_longer_category_list(text, limit)
+
+
+def _record_category_limit(tx: Connection, limit: int | None = None) -> None:
+    """Record the category limit that every page's rows now reflect, by default this build's, and drop
+    the limit cursor, so a lower record than this build's limit scans every page again."""
+    _set(tx, CATEGORY_LIMIT, str(semantic_units.MAX_CATEGORIES if limit is None else limit))
+    tx.execute("DELETE FROM store_meta WHERE key = ?", (CATEGORY_LIMIT_PASS,))
+
+
+def _pass_category_limit(cursor: dict | None) -> int:
+    """The lowest category limit a full pass derived its pages under.
+
+    The limit enters no generation (``_generation``), so an older build's cursor stays valid in this build.
+    A pass that starts here derives under this build's limit; a resumed one keeps its cursor's limit, and a
+    cursor that records none comes from a build before the limit rose.
+    """
+    if cursor is None:
+        return semantic_units.MAX_CATEGORIES
+    recorded = cursor.get("category_limit")
+    if type(recorded) is not int:
+        return semantic_units.EARLIER_MAX_CATEGORIES
+    return min(recorded, semantic_units.MAX_CATEGORIES)
+
+
+def _category_limit(value: str | None) -> int | None:
+    """The recorded limit; a store that records none was derived under the earlier limit."""
+    return semantic_units.EARLIER_MAX_CATEGORIES if value is None else _revision(value)
 
 
 def _revision(value: str | None) -> int | None:

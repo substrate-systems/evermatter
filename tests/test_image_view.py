@@ -477,6 +477,32 @@ def test_download_link_is_short_and_serves_the_exact_original(served, vault):
     assert stale.json()["code"] == "DOWNLOAD_LINK_EXPIRED"
 
 
+@pytest.mark.parametrize("name", ["IMG_0004.heic", "IMG_0004.jpg"])
+def test_a_photo_that_waits_for_a_newer_library_says_so_and_downloads_exactly(served, vault, libheif, name):
+    """Defect: the view calls a saved iPhone photo damaged, or asks for an extra that would not help."""
+    from evermatter.governance.principal import owner_principal, request_scope
+
+    mcp, client = served
+    original = (SAMPLES / "ocr-eng.heic").read_bytes()
+    libheif("1.23.6")
+    path = _upload(client, name, original, "image/heic")
+    assert (vault / path).read_bytes() == original
+
+    refused = json.dumps(_call(mcp, {"kind": "image", "path": path}).structured_content)
+    assert "IMAGE_TYPE_NOT_SHOWN_YET" in refused
+    said, diagnostics = refused.split("Diagnostics:", 1)
+    assert "he photo is saved, but this version of Evermatter cannot show photos of this type yet." in said
+    assert "libheif" not in said and "install" not in said
+    assert "needs libheif 1.23.7 or newer" in diagnostics
+    with request_scope(owner_principal(surface="mcp")):
+        handoff = commands.op_transfer_artifact(vault, operation="download", artifact=path)
+    assert client.get(handoff["deliveries"]["https"]["url"]).content == original
+
+    libheif("1.23.7")
+    [shown] = _call(mcp, {"kind": "image", "path": path}).structured_content["images"]
+    assert shown["path"] == path
+
+
 def test_a_full_signed_grant_still_downloads_from_a_process_without_short_links(served, vault, monkeypatch):
     """Links minted before this change, or by a stdio process, carry the whole grant."""
     from evermatter.governance.principal import owner_principal, request_scope
@@ -673,6 +699,21 @@ def _png16(width: int, height: int, *, channels: int) -> bytes:
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
 
 
+def _tiff_big_endian(scan, held: io.BytesIO) -> None:
+    """A one-strip TIFF in Motorola order, as many scanners write 16-bit grey."""
+    import struct
+
+    width, height = scan.size
+    little = scan.tobytes()
+    pixels = bytearray(len(little))
+    pixels[0::2], pixels[1::2] = little[1::2], little[0::2]
+    tags = ((256, width), (257, height), (258, 16), (259, 1), (262, 1), (273, 8), (277, 1), (278, height), (279, len(pixels)))
+    held.write(struct.pack(">2sHI", b"MM", 42, 8 + len(pixels)) + pixels + struct.pack(">H", len(tags)))
+    for tag, value in tags:
+        held.write(struct.pack(">HHII", tag, 4, 1, value))
+    held.write(struct.pack(">I", 0))
+
+
 def test_a_view_that_drops_bit_depth_says_it_is_lossy(served):
     """A 16-bit colour scan decodes to 8 bits; a view that called itself exact would mislead a measurement."""
     from PIL import Image
@@ -688,6 +729,28 @@ def test_a_view_that_drops_bit_depth_says_it_is_lossy(served):
     assert kept.structured_content["images"][0]["lossy"] is False
     seen = Image.open(io.BytesIO(base64.b64decode(kept.content[1].data)))
     assert seen.mode == "I;16" and seen.tobytes() == Image.open(io.BytesIO(_png16(40, 30, channels=1))).tobytes()
+
+
+@pytest.mark.parametrize(("suffix", "stored"), [(".png", "I;16"), (".tif", "I;16B")])
+def test_a_large_16_bit_grey_scan_shows_scaled_down_with_its_greys(suffix, stored):
+    """Catches a scan that Pillow refuses to shrink, and one whose greys the shrink spoils."""
+    from PIL import Image
+
+    from evermatter import image_view
+
+    scan = Image.linear_gradient("L").resize((2000, 1600)).convert("I").point(lambda value: value * 256).convert("I;16")
+    held = io.BytesIO()
+    if suffix == ".png":
+        scan.save(held, "PNG")
+    else:
+        _tiff_big_endian(scan, held)
+    assert Image.open(held).mode == stored
+
+    shown = Image.open(io.BytesIO(image_view.render_preview(held, suffix, max_side=400, inline_bytes=200_000)))
+
+    assert shown.size == (400, 320)
+    greys = [shown.convert("L").getpixel((200, y)) for y in (32, 160, 288)]
+    assert all(abs(grey - expected) <= 3 for grey, expected in zip(greys, (26, 128, 230), strict=True)), greys
 
 
 def test_an_unknown_client_takes_the_default_rows_limits(served):
@@ -1380,7 +1443,7 @@ def _lossless_jpeg(width: int, height: int) -> bytes:
 
 
 @pytest.mark.parametrize("kind", [".avif", ".bmp", ".gif", ".heic", ".jpg", ".png", ".tif", ".webp", "lossless.jpg"])
-def test_every_picture_type_is_read_at_a_reduced_size(tmp_path, kind):
+def test_every_picture_type_is_read_at_a_reduced_size(tmp_path, libheif, kind):
     """The two readers that ask for a smaller decode give the whole picture, or say that they cannot read it."""
     from PIL import Image
 

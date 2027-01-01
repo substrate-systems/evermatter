@@ -92,11 +92,9 @@ impl Meaning<'_> {
     pub fn lane(&self, near: &[Row], most: usize, read: usize, depth: usize, control: &Control) -> Result<Lane, Reason> {
         let (front, back) = near.split_at(read);
         let front = matrix::exact(self.sidecar, self.query, front.to_vec(), control)?;
-        let copies = matrix::copies(self.sidecar, &front, control)?;
-        let copied = |at| copies.contains(&at);
         Ok(match back {
-            [] => Lane::new(&front, copied, most, depth),
-            _ => Lane::rough(&front, back, copied, most),
+            [] => Lane::new(&front, most, depth),
+            _ => Lane::rough(&front, back, most),
         })
     }
 
@@ -142,8 +140,8 @@ impl Meaning<'_> {
                 continue;
             }
             let alike = &rows[..rows.partition_point(|row| best.score - row.score <= NEAR)];
-            // Copies of one recording stand by path, as in `ties`.
-            if above <= blur || (alike.iter().any(|row| row.path != best.path) && !self.copies(alike, reader)?) {
+            // Two recordings that score alike can stand in either order, copies of one text too.
+            if above <= blur || alike.iter().any(|row| row.path != best.path) {
                 return Err(Reason::VectorLane);
             }
             if picks.iter().all(|pick| *pick.path != *best.path) {
@@ -153,18 +151,10 @@ impl Meaning<'_> {
         }
         picks.sort_by(|one, other| other.best.score.total_cmp(&one.best.score).then_with(|| one.path.cmp(&other.path)));
         // Which of two alike comes first is not known.
-        for pair in picks.windows(2) {
-            if pair[0].best.score - pair[1].best.score <= NEAR
-                && !self.copies(&[pair[0].best.clone(), pair[1].best.clone()], reader)?
-            {
-                return Err(Reason::VectorLane);
-            }
+        if picks.windows(2).any(|pair| pair[0].best.score - pair[1].best.score <= NEAR) {
+            return Err(Reason::VectorLane);
         }
         Ok(picks)
-    }
-
-    fn copies(&self, rows: &[Row], reader: &Reader) -> Result<bool, Reason> {
-        Ok(matrix::copies(self.sidecar, rows, reader.control)?.len() + 1 == rows.len())
     }
 }
 
@@ -216,21 +206,23 @@ pub fn withheld(
     Ok(withheld)
 }
 
-/// `find_results.semantic_excerpt` of a page whose searched text is its body.
-pub fn excerpt(chunk: &str, title: &str, keyword: Option<&str>) -> String {
+/// `find_results.semantic_excerpt` of a page whose searched text is its body. `holder` is the page of the chunk.
+pub fn excerpt(
+    chunk: &str,
+    title: &str,
+    keyword: Option<&str>,
+    holder: &excerpt::Holder,
+    query: &Query,
+) -> Result<String, Reason> {
     let title = title.trim_matches(space);
     let body = match chunk.strip_prefix(title).and_then(|rest| rest.strip_prefix("\n\n")) {
         Some(rest) if !title.is_empty() => rest,
         _ => chunk,
     };
     if let Some(keyword) = keyword.filter(|keyword| !keyword.is_empty() && !carries_prose(body)) {
-        return keyword.to_owned();
+        return Ok(keyword.to_owned());
     }
-    let shown: Vec<char> = body.trim_matches(space).chars().take(excerpt::MAX).collect();
-    let more = (body.chars().count() > excerpt::MAX).then_some('\u{2026}');
-    // `collapse` drops the space at the end, but the mark must follow the last word without one.
-    let end = shown.iter().rposition(|c| !space(*c)).map_or(0, |at| at + 1);
-    excerpt::collapse(shown[..end].iter().copied().chain(more))
+    excerpt::chunk(body, holder, query).map_err(|_| Reason::PageUnported)
 }
 
 /// `_chunk_carries_prose`: enough text outside the heading lines.
@@ -241,7 +233,7 @@ fn carries_prose(chunk: &str) -> bool {
     lengths.iter().sum::<usize>() + lengths.len().saturating_sub(1) >= PROSE
 }
 
-/// `semantic_blocks._HEADING_RE`.
+/// Whether `markdown_regions.heading_line` finds a heading.
 fn heading(line: &str) -> bool {
     let rest = line.trim_start_matches('#');
     (1..=6).contains(&(line.len() - rest.len())) && rest.starts_with(space)
@@ -377,6 +369,9 @@ mod tests {
     /// A chunk of headings alone says nothing, and a tag line is no heading.
     #[test]
     fn a_chunk_shows_its_text_unless_it_holds_only_headings() {
+        let query = Query::parse("tide", 15, 0).unwrap();
+        let holder = excerpt::Holder { title: "", body: &[] };
+        let excerpt = |chunk, title, keyword| excerpt(chunk, title, keyword, &holder, &query).unwrap();
         let long = "harbor ".repeat(40);
         assert_eq!(excerpt("Tide\n\nThe  tide\nturns.", " Tide ", None), "The tide turns.");
         assert_eq!(excerpt("## Tide\n\nshort", "T", Some("around tide")), "around tide");

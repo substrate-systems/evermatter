@@ -26,7 +26,6 @@ from test_vault_store_rederive import (
 from test_vault_store_write_cost import create, edit, grow, page_count
 
 from evermatter import (
-    activation_manifest,
     delete_file,
     find,
     freshness,
@@ -125,23 +124,20 @@ def test_a_create_and_an_edit_are_deltas_that_equal_a_cold_build(
     assert_equal(edited, cold(stored, monkeypatch))
 
 
-def test_a_delta_refuses_the_frontmatter_that_a_cold_build_refuses(
+def test_a_delta_and_a_cold_build_read_the_same_identity_from_a_repeated_key(
     stored, writer, monkeypatch, corpus_cache_on  # noqa: F811
 ):
-    """The cold build strict-parses a page's frontmatter for its identity. A delta that read it
-    leniently accepted the page, so clearing the cache turned accepted data into a refusal. The page
-    holds an identity: one without one holds none in both builds."""
+    """A page that a person broke by hand keeps its identity in both builds, so a cleared cache changes nothing."""
     sc.build_corpus_context(stored)
     text = f"---\ntitle: Gamma\ntitle: Gamma again\nexomem_id: {OWNER_ID}\n---\n# Gamma\n".encode()
     write.commit(writer, write.StoreChange(
         write.Origin.OUTSIDE_EDITOR, "an outside change", puts=(write.PagePut(GAMMA, text),),
     ))
 
-    with pytest.raises(activation_manifest.ActivationManifestError) as warm:
-        sc.build_corpus_context(stored)
-    with pytest.raises(activation_manifest.ActivationManifestError) as rebuilt:
-        cold(stored, monkeypatch)
-    assert warm.value.code == rebuilt.value.code == "DUPLICATE_FRONTMATTER_KEY"
+    warm = sc.build_corpus_context(stored)
+
+    assert [entry.page_identity for entry in warm.identity_census.entries if entry.path == GAMMA] == [OWNER_ID]
+    assert_equal(warm, cold(stored, monkeypatch))
 
 
 def test_a_delta_and_a_cold_build_agree_that_a_broken_page_without_an_identity_holds_none(
@@ -286,11 +282,15 @@ def test_an_overlay_edit_rebuilds_the_context(stored, writer, monkeypatch, corpu
     assert_equal(cached, cold(stored, monkeypatch))
 
 
-def test_a_registry_pass_rebuilds_the_context_once_when_it_finishes(
-    stored, writer, monkeypatch, corpus_cache_on  # noqa: F811
+@pytest.mark.parametrize("worker", [True, False])
+def test_finishing_a_registry_pass_keeps_the_worker_corpus_current(
+    stored, writer, monkeypatch, corpus_cache_on, worker  # noqa: F811
 ):
     """Each batch of a pass moves the store revision and changes no page that a build reads; the
     last batch records the overlay that the derived rows now reflect."""
+    from evermatter.collection_store import runtime
+
+    monkeypatch.setattr(runtime, "_WORKER_WRITES", worker)
     monkeypatch.setattr(rederive, "BATCH_PAGES", 4)
     commit_policy(writer, stored, READ_ONLY_NOTES)
     project(writer, stored)
@@ -306,7 +306,7 @@ def test_a_registry_pass_rebuilds_the_context_once_when_it_finishes(
     builds.take()
     assert settle_to_the_end(stored, writer)[-1] == rederive.DONE
     finished = sc.build_corpus_context(stored)
-    assert builds.take()[0] == 1
+    assert builds.take()[0] == (0 if worker else 1)
     assert_equal(finished, cold(stored, monkeypatch))
 
 

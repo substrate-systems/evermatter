@@ -6,9 +6,11 @@ source before ranking. Stored rows cannot supply the expected public meaning.
 
 from __future__ import annotations
 
+import gc
 import json
 import sqlite3
 import uuid
+import weakref
 from pathlib import Path
 
 import numpy as np
@@ -198,7 +200,8 @@ def test_unit_vector_search_returns_what_the_full_scan_returned(
                     validate=validate,
                 )
                 case = (allowed_refs is not None, allowed_parents is not None, k, validate)
-                assert actual == expected, case
+                # The stored rows that the full scan reads hold no fingerprint.
+                assert [hit._replace(fingerprint=None) for hit in actual] == expected, case
                 compared += bool(expected)
     # Guard against a fixture where every case is trivially empty.
     assert compared >= 24
@@ -252,6 +255,26 @@ def _published_pages(tmp_path: Path, count: int = 4) -> tuple[embedding_index.Em
     return index, states
 
 
+def test_a_unit_search_leaves_no_reading_behind(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a reading in a cycle with itself, which stays with its pages until a collection."""
+    index, _states = _published_pages(tmp_path)
+    readings: list[weakref.ref] = []
+    begin = semantic_index.Interpretations.__init__
+
+    def begun(self, *args, **kwargs):
+        begin(self, *args, **kwargs)
+        readings.append(weakref.ref(self))
+
+    monkeypatch.setattr(semantic_index.Interpretations, "__init__", begun)
+    gc.disable()
+    try:
+        assert index.search_semantic_units(_random_vectors(9)[0], 3, validate=False)
+        assert readings
+        assert sum(ref() is not None for ref in readings) == 0
+    finally:
+        gc.enable()
+
+
 def test_a_warm_edit_and_deletion_preserve_ranked_units_and_missing_coverage(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -291,7 +314,7 @@ def test_a_warm_edit_and_deletion_preserve_ranked_units_and_missing_coverage(
     assert gaps == cold_gaps == [states[1].path]
     assert revised.path in {hit.parent_path for hit in warm}
     assert states[-1].path not in {hit.parent_path for hit in warm}
-    assert [hit[:-1] for hit in warm] == [hit[:-1] for hit in cold]
+    assert [hit._replace(cosine=0.0) for hit in warm] == [hit._replace(cosine=0.0) for hit in cold]
     assert [hit.cosine for hit in warm] == pytest.approx([hit.cosine for hit in cold], abs=1e-5)
 
 

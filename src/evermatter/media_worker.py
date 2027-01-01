@@ -50,6 +50,7 @@ from . import (
     foreground_activity,
     foreground_priority,
     graph_sync,
+    image_codecs,
     index_sync,
     media_brakes,
     media_engines,
@@ -117,10 +118,25 @@ _BUSY = object()
 _PRESENTATION = "background_media_pending_presentation"
 
 _MEDIA_TYPE_RE = re.compile(r"(?m)^media_type:\s*(\S+)\s*$")
-_EVIDENCE_FILE_RE = re.compile(r"(?m)^evidence_file:\s*(.+?)\s*$")
 _PENDING_MARKER = "extracted_by: pending"
 _PARENT_MEDIA_MARKER = "\nparent_media:"
 _MAX_IDENTITY_HASH_BYTES = 8 * 1024 * 1024
+
+
+def _named_files(text: str, field: str) -> list[str]:
+    """The paths that a header field can name: the value as YAML reads it, and the bare text of its line. Earlier
+    releases wrote a path without the quotes that a ` #` in it needs."""
+    parsed = parse_frontmatter(text)[0].get(field)
+    line = re.search(rf"(?m)^{field}:(.*)$", text.partition("\n---")[0])
+    return list(dict.fromkeys(name for name in (parsed, line and line[1].strip()) if isinstance(name, str) and name))
+
+
+def _exists(path: Path) -> bool:
+    """Whether the path exists. A name that no file can have is absent, on each Python version."""
+    try:
+        return path.exists()
+    except (OSError, ValueError):
+        return False
 
 
 def _is_canonical_sidecar(sidecar: Path, binary: Path) -> bool:
@@ -971,6 +987,8 @@ class MediaWorker:
                       or (isinstance(error, media_store.MediaStoreError)
                           and error.code in {"MEDIA_ORIGINAL_CHANGED", "MEDIA_ORIGINAL_UNVERIFIED"})):
                     return _ProcessOutcome(_PREVIEW_SETTLEMENT, "preview original unavailable")
+                elif isinstance(error, image_codecs.DecoderWithheld):
+                    store.finish_preview(job, error=media_jobs.DECODER_WITHHELD)
                 else:
                     log.warning("media preview unavailable (%s)", type(error).__name__)
                     store.finish_preview(job, error="preview unavailable")
@@ -1331,6 +1349,21 @@ class MediaWorker:
             return self._publication_outcome(committed, BLOCKED, error)
         except extract.ExtractionUnavailable as e:
             error = f"{type(e).__name__}: {e}"
+            if isinstance(e.__cause__, image_codecs.DecoderWithheld):
+                # The picture waits, shown as pending, and returns at the first start with a newer decoder.
+                log.info("%s waits for a newer decoder: %s", job.binary_path.name, e)
+                committed = self._commit_processing_failure(
+                    job,
+                    expected_sidecar=expected_sidecar,
+                    expected_evidence_version=expected_evidence_version,
+                    expected_binary=expected_binary,
+                    state=BLOCKED,
+                    error=error,
+                    next_action=media_jobs.DECODER_WAIT_ACTION,
+                    blocked_reason=media_jobs.DECODER_WITHHELD,
+                    presented_pending=True,
+                )
+                return self._publication_outcome(committed, BLOCKED, error)
             log.warning("extraction unavailable for %s: %s", job.binary_path.name, e)
             module = e.missing_module if media_engines.stage_available(job.media_type) else None
             committed = self._commit_processing_failure(
@@ -1756,13 +1789,15 @@ class MediaWorker:
 
         A job whose engine is now available, or whose wait for a disabled engine has
         ended, returns to pending; one parked for a missing module returns once that
-        module is found. An inferred job for a newly disabled engine loses its
+        module is found, and one that waits for a newer decoder once that is loaded.
+        One look at the decoder's version answers for all of those. An inferred job for a newly disabled engine loses its
         stage and its sidecar returns to pending. An explicit speaker choice
         keeps its queued extraction until the engine is available again.
         """
         assert self._store is not None
         enabled = media_engines.enabled_engines()
         requeued = dropped = 0
+        decodes_heif = any(job.blocked_reason == media_jobs.DECODER_WITHHELD for job in waits) and image_codecs.decodes_heif()
         for job in waits:
             if job.blocked_reason == media_jobs.ENGINE_DISABLED:
                 if job.blocked_context in enabled:
@@ -1770,6 +1805,10 @@ class MediaWorker:
             elif not media_engines.stage_enabled(job.media_type):
                 if job.diarize is None and self._present_pending(job):
                     dropped += self._store.drop_extraction_stage(job)
+            elif job.blocked_reason == media_jobs.DECODER_WITHHELD:
+                # Also without the engine: its next run then names what is missing, as it does for any other picture.
+                if decodes_heif:
+                    requeued += self._store.requeue_engine_wait(job)
             elif _module_findable(job.blocked_context) and media_engines.stage_available(job.media_type):
                 requeued += self._store.requeue_engine_wait(job)
         if requeued or dropped:
@@ -4058,7 +4097,7 @@ class MediaWorker:
             return 0
         n = 0
         skipped_strays = 0
-        pending_parents: dict[str, bool] = {}  # insertion-ordered dedup
+        pending_parents: dict[tuple[str, ...], bool] = {}  # insertion-ordered dedup
         # A request runs ahead of each file when the start-up scan runs as a bulk pass.
         for sidecar in foreground_priority.yielding_in_bulk(iter_kb_files(kb)):
             if sidecar.suffix.lower() != ".md":
@@ -4072,10 +4111,11 @@ class MediaWorker:
             head = text[:800]
             if _PENDING_MARKER not in head:
                 continue
-            ef = _EVIDENCE_FILE_RE.search(head)
-            if not ef:
+            named = _named_files(text, "evidence_file")
+            if not named:
                 continue
-            binary = self._vault_root / ef.group(1).strip()
+            binary = next((path for name in named if _is_canonical_sidecar(sidecar, path := self._vault_root / name)),
+                          self._vault_root / named[0])
             # Enqueue only the sidecar this binary actually owns. A stray copy —
             # a Syncthing `.sync-conflict-*.md`, a manual duplicate — still carries
             # `evidence_file:` pointing back here, and queueing it minted a SECOND
@@ -4103,17 +4143,18 @@ class MediaWorker:
                     n += 1
                 elif existing.state == FAILED and self._store.rearm_stale_result(existing):
                     n += 1  # a stale result failed it and left this page waiting, as earlier releases did
-                if _PARENT_MEDIA_MARKER in head:
-                    pm = re.search(r"(?m)^parent_media:\s*(.+?)\s*$", head)
-                    if pm:
-                        pending_parents[pm.group(1).strip()] = True
+                if parents := _named_files(text, "parent_media"):
+                    pending_parents[tuple(parents)] = True
         # Deduped parent re-embeds AFTER the pending frame children above, so
         # semantic segmentation re-runs once their OCR completes (gate on only).
         if pending_parents and semantic_segments.semantic_segments_enabled():
-            for parent_rel in pending_parents:
+            for names in pending_parents:
+                parent_rel = next((name for name in names if _exists(self._vault_root / f"{name}.md")), None)
+                if parent_rel is None:
+                    continue
                 parent_sidecar = self._vault_root / (parent_rel + ".md")
                 parent_binary = self._vault_root / parent_rel
-                if parent_sidecar.exists() and originals.available(self._vault_root, parent_binary):
+                if originals.available(self._vault_root, parent_binary):
                     self.enqueue(
                         binary_path=parent_binary,
                         sidecar_path=parent_sidecar,
@@ -4175,6 +4216,8 @@ class MediaWorker:
             # (frame_ts NULL) is re-queued for per-keyframe indexing; image = any row.
             if (self._clip_index.has_frames(rel) if mt == "video" else self._clip_index.has(rel)):
                 continue
+            if mt == "image" and media_processing.picture_waits(self._vault_root, f):
+                continue  # the first start with a newer decoder queues it
             # Scene-frame children (sidecar carries `parent_media:`) never get their own
             # ClipIndex rows — the parent video's per-scene vectors own visual search.
             try:

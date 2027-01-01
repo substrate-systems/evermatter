@@ -1473,6 +1473,93 @@ def test_artifact_broker_is_ephemeral_confined_and_activated_only_for_selected_c
     assert _find(documents, "NetworkPolicy", "exomem-cloud-gateway") == _find(_helm_template(), "NetworkPolicy", "exomem-cloud-gateway")
 
 
+def _provider_switch(*args: str) -> dict | None:
+    """The provider switch that the chart gives the broker, or None when it renders none."""
+    container, = _find(_helm_template(*ARTIFACT_BROKER_ARGS, *args), "Deployment", "exomem-artifact-broker")[
+        "spec"]["template"]["spec"]["containers"]
+    values = [e["value"] for e in container["env"] if e["name"] == "EVERMATTER_ARTIFACT_BROKER_PROVIDERS"]
+    return json.loads(values[0]) if values else None
+
+
+PROVIDER_ALL_CELLS = ("--set", "artifactBroker.providers.soundiiz.allCells=true")
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_provider_switch_is_off_by_default_and_an_empty_list_means_no_cell() -> None:
+    assert _provider_switch() is None
+    assert _provider_switch("--set-json", "artifactBroker.providers.soundiiz.cellIds=[]") is None
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_provider_switch_names_cells_or_serves_all() -> None:
+    listed = _provider_switch("--set-json", 'artifactBroker.providers.soundiiz.cellIds=["aaaaaaaaaaaaaaaa"]')
+    assert listed["providers"] == {"soundiiz": {"allCells": False, "cellIds": ["aaaaaaaaaaaaaaaa"]}}
+    # With no link-acquisition setting the broker reads "" as the column that every Cloud cell runs, hosted.
+    assert _provider_switch(*PROVIDER_ALL_CELLS) == {
+        "providers": {"soundiiz": {"allCells": True, "cellIds": []}}, "column": "", "cellColumns": {}}
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_a_business_cell_under_all_cells_reaches_the_broker_as_business() -> None:
+    switch = _provider_switch(*PROVIDER_ALL_CELLS, "--set-json", 'cellctl.linkAcquisitionCellSettings='
+                              '{"bbbbbbbbbbbbbbbb": {"column": "business"}, "cccccccccccccccc": {"routes": {"direct-http": "off"}}}')
+    assert switch["column"] == "" and switch["cellColumns"] == {"bbbbbbbbbbbbbbbb": "business"}
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_a_business_default_reaches_the_broker_with_the_cells_that_differ() -> None:
+    switch = _provider_switch(
+        *PROVIDER_ALL_CELLS, "--set-json", 'cellctl.linkAcquisitionFleetDefault={"column": "business"}',
+        "--set-json", 'cellctl.linkAcquisitionCellSettings={"aaaaaaaaaaaaaaaa": {"column": "hosted"}}')
+    assert switch["column"] == "business" and switch["cellColumns"] == {"aaaaaaaaaaaaaaaa": "hosted"}
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_provider_switch_changes_the_broker_deployment_alone() -> None:
+    before, after = _helm_template(*ARTIFACT_BROKER_ARGS), _helm_template(*ARTIFACT_BROKER_ARGS, *PROVIDER_ALL_CELLS)
+    changed = [new["metadata"]["name"] for old, new in zip(before, after, strict=True) if old != new]
+    assert changed == ["exomem-artifact-broker"]
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+@pytest.mark.parametrize("setting", [
+    'artifactBroker.providers.unheard-of={"cellIds": [], "allCells": true}',
+    'artifactBroker.providers.soundiiz.cellIds=["bad"]', 'artifactBroker.providers.soundiiz.allCells="yes"',
+    'artifactBroker.providers.soundiiz.url="https://elsewhere.example"',
+])
+def test_the_provider_switch_refuses_an_unknown_provider_and_a_malformed_cell(setting: str) -> None:
+    result = _helm_template_result(*ARTIFACT_BROKER_ARGS, "--set-json", setting)
+    assert result.returncode != 0, setting
+    assert "/artifactBroker/providers" in result.stderr, result.stderr
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_broker_gets_the_connection_origin_only_when_it_is_set() -> None:
+    def named(*args: str) -> list[str]:
+        container, = _find(_helm_template(*ARTIFACT_BROKER_ARGS, *args), "Deployment", "exomem-artifact-broker")[
+            "spec"]["template"]["spec"]["containers"]
+        return [e["value"] for e in container["env"] if e["name"] == "EVERMATTER_ARTIFACT_BROKER_CONNECTION_ORIGIN"]
+
+    assert named() == []
+    assert named("--set-string", "artifactBroker.connectionOrigin=https://site.example") == ["https://site.example"]
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+@pytest.mark.parametrize("origin", ["http://site.example", "https://site.example/path", "https://10.0.0.1", "site.example"])
+def test_the_connection_origin_is_a_public_https_origin(origin: str) -> None:
+    result = _helm_template_result(*ARTIFACT_BROKER_ARGS, "--set-string", f"artifactBroker.connectionOrigin={origin}")
+    assert result.returncode != 0 and "/artifactBroker/connectionOrigin" in result.stderr, result.stderr
+
+
+def test_the_chart_switches_only_the_rows_that_the_broker_can_serve() -> None:
+    schema = json.loads((PLATFORM_CHART / "values.schema.json").read_text(encoding="utf-8"))
+    pack = yaml.safe_load((PLATFORM_CHART.parents[2] / "src/evermatter/vocabulary/packs/core/connected-sources.yaml")
+                          .read_text(encoding="utf-8"))["entries"]
+    # A destination names its limits on Cloud and a source names its proof of ownership; only then can it be on there.
+    on = {key for key, row in pack.items() if {"cloud_limits", "ownership"} & set(row["attributes"])}
+    assert set(schema["properties"]["artifactBroker"]["properties"]["providers"]["properties"]) == on
+
+
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 def test_the_fleet_switch_is_default_off_and_renders_exactly_the_listed_canary() -> None:
     canary = _helm_template(*ARTIFACT_BROKER_ARGS, "--set", "cloudGateway.artifactTransportEnabled=true")
@@ -1620,6 +1707,32 @@ def test_the_all_cells_upload_switch_reaches_the_gateway_cellctl_route_and_admis
     everywhere = _workload_anchors("--set", "cloudGateway.uploadAllCells=true", *timeout)
     assert "namespaceName.substring(9) in [" not in everywhere
     assert "? (true" in everywhere
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_soundiiz_cells_reach_the_gateway_alone_and_nothing_changes_while_none_is_named() -> None:
+    off = _helm_template()
+    assert "SOUNDIIZ" not in json.dumps(off)
+    assert _helm_template("--set-json", 'cloudGateway.soundiiz={"cellIds":[],"allCells":false}') == off
+
+    for args, setting in (
+        (("--set-json", f"cloudGateway.soundiiz.cellIds={json.dumps(list(UPLOAD_CELLS))}"),
+         {"name": "EVERMATTER_CLOUD_SOUNDIIZ_CELL_IDS", "value": '["aaaaaaaaaaaaaaaa","bbbbbbbbbbbbbbbb"]'}),
+        (("--set", "cloudGateway.soundiiz.allCells=true"),
+         {"name": "EVERMATTER_CLOUD_SOUNDIIZ_ALL_CELLS", "value": "true"}),
+    ):
+        named = _helm_template(*args)
+        env = _find(named, "Deployment", "exomem-cloud-gateway")["spec"]["template"]["spec"]["containers"][0]["env"]
+        assert env.count(setting) == 1
+        env.remove(setting)
+        assert named == off  # the broker and every other workload stay as they are
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+@pytest.mark.parametrize("value", ['{"cellIds":["bad"]}', '{"cellIds":"aaaaaaaaaaaaaaaa"}', '{"cells":[]}'])
+def test_soundiiz_cells_that_the_gateway_could_not_read_are_refused(value: str) -> None:
+    result = _helm_template_result("--set-json", f"cloudGateway.soundiiz={value}")
+    assert result.returncode != 0 and "/cloudGateway/soundiiz" in result.stderr, result.stderr
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
@@ -2348,6 +2461,25 @@ def test_the_face_search_cell_list_is_validated_and_delivered_to_cellctl() -> No
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_closed_secret_policy_admits_the_keys_that_create_and_move_a_store() -> None:
+    """Defect: with closed pod templates the API server refuses the Secret, so a listed cell never moves."""
+    from cellctl.manifests import STORE_CREATE_KEY, STORE_MIGRATION_KEY
+
+    documents = _helm_template(
+        *CLOSED_WORKLOAD_ARGS, *ARTIFACT_BROKER_ARGS, "--set", "cloudGateway.artifactTransportEnabled=true",
+        "--set-json", f"cellOperations.proofPublicKeys={json.dumps([_public_key_pem()])}",
+        "--set-json", f"cellOperations.grantPublicKeys={json.dumps([_public_key_pem()])}",
+    )
+    policies = [doc for doc in documents
+                if doc["kind"] == "ValidatingAdmissionPolicy"]
+    allowed = [rule["expression"] for policy in policies for rule in policy["spec"]["validations"]
+               if "'cell-token-previous'" in rule["expression"] and "'encryption-passphrase'" in rule["expression"]]
+    assert allowed
+    for expression in allowed:
+        assert f"'{STORE_CREATE_KEY}'" in expression and f"'{STORE_MIGRATION_KEY}'" in expression
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 def test_the_store_migration_values_ship_dark_are_validated_and_reach_cellctl(monkeypatch) -> None:
     """Catches a value that never reaches cellctl, so a listed canary never migrates or a listed rollback cell
     keeps migrating, and a default that admits a cell before the operator names one or before cellctl stops
@@ -2358,7 +2490,7 @@ def test_the_store_migration_values_ship_dark_are_validated_and_reach_cellctl(mo
         deployment = _find(_helm_template(*settings), "Deployment", "cellctl")
         return {entry["name"]: entry.get("value")
                 for entry in deployment["spec"]["template"]["spec"]["containers"][0]["env"]
-                if entry["name"].startswith("CELLCTL_STORE_MIGRATION_")}
+                if entry["name"].startswith("CELLCTL_STORE_")}
 
     for name, value in {"CELLCTL_B2_BUCKET_NAME": "bucket", "CELLCTL_B2_ENDPOINT": "https://s3.example",
                         "CELLCTL_CELL_DATA_BACKUP_BUCKET_NAME": "backup-bucket",
@@ -2368,19 +2500,45 @@ def test_the_store_migration_values_ship_dark_are_validated_and_reach_cellctl(mo
     for name, value in cellctl_env().items():
         monkeypatch.setenv(name, value)
     dark = main.build_cluster_config()
+    assert not dark.store_migration_estimates and not dark.store_creation_images
+    assert dark.store_creation_all_images is False
+    assert not dark.store_backup_checks and not dark.store_migration_retry_after
     assert (dark.store_migration_cell_ids, dark.store_migration_fleet_default,
             dark.store_migration_rollback_cell_ids) == ((), False, ())
 
     canary, rollback = "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"
-    for name, value in cellctl_env("--set-json", f"cellctl.storeMigrationCellIds={json.dumps([canary])}",
+    estimates = {canary: {"pages": 17, "millisecondsPerPage": 9}}
+    qualified = "registry.example/cell@sha256:" + "e" * 64
+    for name, value in cellctl_env("--set", "cellctl.storeBackupChecks=true",
+                                   "--set-json", "cellctl.storeMigrationEstimates=" + json.dumps(estimates),
+                                   "--set-json", "cellctl.storeCreationImages=" + json.dumps([qualified]),
+                                   "--set", "cellctl.storeCreationAllImages=true",
+                                   "--set-json", "cellctl.storeMigrationRetryAfter=" + json.dumps({canary: "c" * 64}),
+                                   "--set-json", f"cellctl.storeMigrationCellIds={json.dumps([canary])}",
                                    "--set-json", f"cellctl.storeMigrationRollbackCellIds={json.dumps([rollback])}",
                                    ).items():
         monkeypatch.setenv(name, value)
     listed = main.build_cluster_config()
+    assert listed.store_migration_estimates == estimates and listed.store_creation_images == (qualified,)
+    assert listed.store_creation_all_images is True
+    assert listed.store_backup_checks and listed.store_migration_retry_after == {canary: "c" * 64}
     assert (listed.store_migration_cell_ids, listed.store_migration_fleet_default,
             listed.store_migration_rollback_cell_ids) == ((canary,), False, (rollback,))
-    # Helm refuses a true fleet default until task 7.5; test_store_migration.py keeps cellctl's own refusal.
-    for value, bad in (("storeMigrationCellIds", ["not-a-cell"]), ("storeMigrationFleetDefault", "yes"),
+    # A store whose backups nobody checks is refused. The way back stays open.
+    for value, listed_value in (("storeCreationImages", [qualified]), ("storeCreationAllImages", True),
+                                ("storeMigrationCellIds", [canary])):
+        result = _helm_render("--set-json", f"cellctl.{value}={json.dumps(listed_value)}")
+        assert result.returncode != 0 and "storeBackupChecks" in result.stderr, (value, result.stderr)
+    assert _helm_render("--set-json", f"cellctl.storeMigrationRollbackCellIds={json.dumps([rollback])}").returncode == 0
+    # Store mode refuses every erasure, so a cell whose owner enabled it is not named.
+    erasing = ("--set-json", "cellctl.sourceErasureCellIds=" + json.dumps({"identity": [canary]}),
+               "--set", "cellctl.storeBackupChecks=true")
+    result = _helm_render(*erasing, "--set-json", f"cellctl.storeMigrationCellIds={json.dumps([canary])}")
+    assert result.returncode != 0 and "sourceErasureCellIds" in result.stderr, result.stderr
+    assert _helm_render(*erasing, "--set-json", f"cellctl.storeMigrationCellIds={json.dumps([rollback])}").returncode == 0
+    # The fleet stays off even when a cell can retry.
+    for value, bad in (("storeCreationImages", ["mutable"]), ("storeCreationAllImages", "yes"),
+                       ("storeMigrationCellIds", ["not-a-cell"]), ("storeMigrationFleetDefault", "yes"),
                        ("storeMigrationFleetDefault", True), ("storeMigrationRollbackCellIds", [canary, canary])):
         result = _helm_render("--set-json", f"cellctl.{value}={json.dumps(bad)}")
         assert result.returncode != 0 and value in result.stderr, (value, result.stderr)

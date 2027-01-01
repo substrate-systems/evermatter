@@ -31,12 +31,14 @@ from test_agent_upload_handoff import (  # noqa: F401 - the fixture is used by n
 av = pytest.importorskip("av")
 pytest.importorskip("yt_dlp")
 
+from yt_dlp import webvtt  # noqa: E402
 from yt_dlp.extractor.common import InfoExtractor  # noqa: E402
 from yt_dlp.globals import extractors  # noqa: E402
 
 from evermatter import (  # noqa: E402
     held_uploads,
     link_providers,
+    link_resolver,
     link_save,
     state_paths,
     upload_sessions,
@@ -47,7 +49,13 @@ from evermatter.vault import parse_frontmatter  # noqa: E402
 
 SIGNATURE = "SIGNED-MEDIA-SECRET"
 COOKIE = "LOGIN-COOKIE-SECRET"
-CAPTIONS = "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nHello <c>from</c> the post\n\n00:01:05.000 --> 00:01:07.000\nSecond line\n"
+# A styled track: a header with CSS before the first cue, and a cue that the site shows twice.
+CAPTIONS = (
+    "WEBVTT\nKind: captions\nLanguage: en\nStyle:\n::cue { background-color: rgb(8,8,8); }\n\n"
+    "00:00:01.000 --> 00:00:03.000\nHello <c>from</c> the post\n\n"
+    "00:00:03.000 --> 00:00:03.010\nHello from the post\n\n"
+    "00:01:05.000 --> 00:01:07.000\nSecond line\n"
+)
 
 
 def _transport_stream() -> bytes:
@@ -618,3 +626,69 @@ def test_a_refusal_names_only_a_wait_a_person_can_keep(after_s, shown):
 
     assert "The store is busy" in message
     assert (shown in message) if shown else ("run the command again" not in message)
+
+
+# --- the caption reader ---------------------------------------------------------------------------------------------
+
+
+STYLE_HEADER = "WEBVTT\nKind: captions\nLanguage: en\nStyle:\n::cue(c.white) { color: rgb(255,255,255); }\n\n"
+
+
+def _lines(*cues: tuple[str, str, str], header: str = STYLE_HEADER) -> str | None:
+    """The timed lines for a track of (start, end, text) cues under `header`."""
+    track = header + "".join(f"00:00:{start} --> 00:00:{end}\n{text}\n\n" for start, end, text in cues)
+    return link_resolver.transcript_from_bytes(track.encode(), max_chars=None)[0]
+
+
+def test_a_style_header_and_a_cue_shown_twice_cost_the_track_nothing():
+    """Defect this prevents: the `Style:` header made the whole read fail, so a video with captions saved none."""
+    assert _lines(
+        ("00.000", "07.000", "The moon pulls the sea."),
+        ("00.000", "07.000", "The moon pulls the sea."),
+        ("07.000", "12.000", "Spring tides follow the new moon."),
+    ) == "[0:00] The moon pulls the sea.\n[0:07] Spring tides follow the new moon."
+
+
+def test_a_scrolling_automatic_track_keeps_each_sentence_once_where_it_first_showed():
+    """Defect this prevents: each scrolled cue repeated the line before it, and most stored words were repeats."""
+    assert _lines(
+        ("00.000", "02.000", "the moon pulls the sea"),
+        ("02.000", "02.010", "the moon pulls the sea"),
+        ("02.010", "04.000", "the moon pulls the sea\nspring tides follow"),
+        ("04.000", "04.010", "spring tides follow"),
+        ("04.010", "06.000", "spring tides follow\nthe new moon"),
+        ("06.000", "06.010", "the new moon"),
+    ) == "[0:00] the moon pulls the sea\n[0:02] spring tides follow\n[0:04] the new moon"
+
+
+@pytest.mark.parametrize("between", [True, False], ids=["after other lines", "after a silence"])
+def test_a_refrain_sung_again_stays(between):
+    """A line that comes back after the screen was clear was said again; only a line that is still shown is dropped."""
+    cues = [("10.000", "12.000", "la la la the tide goes out")]
+    if between:
+        cues.append(("12.000", "14.000", "the waves roll in"))
+    cues.append(("30.000", "32.000", "la la la the tide goes out"))
+
+    lines = _lines(*cues).splitlines()
+
+    assert lines[0] == "[0:10] la la la the tide goes out"
+    assert lines[-1] == "[0:30] la la la the tide goes out"
+    assert len(lines) == len(cues)
+
+
+def test_zero_width_characters_go_and_the_joiners_stay():
+    """Styled tracks hold U+200B and U+FEFF, which show nothing; U+200D joins an emoji and must stay."""
+    joined = "\U0001f468\u200d\U0001f469"
+    assert _lines(
+        ("00.000", "02.000", "The\u200b moon\ufeff pulls"),
+        ("02.000", "04.000", "\u200b\ufeff"),
+        ("04.000", "06.000", f"the sea {joined}"),
+    ) == f"[0:00] The moon pulls\n[0:04] the sea {joined}"
+
+
+def test_a_track_with_no_cue_holds_no_text_and_a_file_that_is_not_a_track_is_still_refused():
+    """Skipping what precedes the first cue must not turn an error page into a track with no text."""
+    assert link_resolver.transcript_from_bytes(STYLE_HEADER.encode(), max_chars=None) == (
+        None, "the caption track holds no text")
+    with pytest.raises(webvtt.ParseError):
+        link_resolver.transcript_from_bytes(b"<html><body>Not found</body></html>", max_chars=None)

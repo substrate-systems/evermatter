@@ -43,6 +43,7 @@ from typing import Any
 from urllib.parse import quote, unquote
 
 from . import (
+    access,
     activation_conventions,
     build_record,
     call_spans,
@@ -62,6 +63,7 @@ from . import (
     published_admission,
     read_door,
     request_budget,
+    reserved_paths,
     skills_context,
     source_corrections,
     source_taxonomy,
@@ -292,13 +294,16 @@ class CallerView:
     carriers_admitted: bool = False
     #: Whether the caller may read the `homes` overlay. Without it no home files an entry.
     homes_admitted: bool = False
+    #: The paths outside every `excluded` folder, or None when the access file excludes nothing. It is not part of
+    #: `visible`: an excluded page is no page for the owner either, whose view is still an unrestricted one.
+    indexable: Callable[[str], bool] | None = None
 
     @property
     def restricted(self) -> bool:
         return self.visible is not None
 
     def sees(self, path: str) -> bool:
-        return self.visible is None or bool(self.visible(path))
+        return (self.indexable is None or self.indexable(path)) and (self.visible is None or bool(self.visible(path)))
 
     @classmethod
     def current(
@@ -320,7 +325,11 @@ class CallerView:
         visible = egress.restricted_release_filter(root, principal=principal, purpose=declared)
         if visible is not None:
             visible = plan_row_release.PagesWithPlanRows(visible, plan_row_release.PlanRowRelease(root, who))
-        binding = _digest(json.dumps([who.audience_id, who.authorization_session_id, declared]))
+        excluded_by, indexable = access.indexable_filter(root)
+        # A map is kept, and a token is given, for one access file.
+        binding = _digest(json.dumps([
+            who.audience_id, who.authorization_session_id, declared, None if indexable is None else excluded_by,
+        ]))
         # The project registry is a vault file like any other: a restricted caller reads it only at full release.
         projects_admitted = project_keys.registry_admitted(
             root, unrestricted=visible is None, principal=principal, purpose=declared,
@@ -328,7 +337,7 @@ class CallerView:
         return cls(
             visible, declared, binding, _registry_admitted(root, principal, purpose, source_taxonomy.DOMAIN_SPEC),
             projects_admitted, _registry_admitted(root, principal, purpose, topic_carriers.SPEC),
-            _registry_admitted(root, principal, purpose, homes.SPEC),
+            _registry_admitted(root, principal, purpose, homes.SPEC), indexable,
         )
 
 
@@ -414,6 +423,8 @@ class Row:
     collection_profile: str = ""
     #: The page's signature when the catalogue read this row; empty for a row with no page of its own.
     signature: str = ""
+    #: The projects that the entry belongs to.
+    projects: tuple[str, ...] = ()
 
     def item(self) -> dict[str, Any]:
         item: dict[str, Any] = {
@@ -493,6 +504,16 @@ def _newest(left: str, right: str) -> str:
     return right if _recency(right) > _recency(left) else left
 
 
+#: An activity, and the path of the page that it is from.
+_Date = tuple[str, str]
+_NO_DATE: _Date = ("", "")
+
+
+def _later(held: _Date, other: _Date) -> _Date:
+    """The date with the newer activity, and the held one when neither is newer."""
+    return other if _recency(other[0]) > _recency(held[0]) else held
+
+
 def _ordered(rows: Iterable[Row]) -> list[Row]:
     """Newest activity first; ties by ref, then entry id. Two stable sorts: the second keeps the first's tie order."""
     out = sorted(rows, key=lambda row: (row.ref, row.entry_id))
@@ -539,12 +560,17 @@ def _row(entry: context_catalogue.Entry, topics: tuple[str, ...], activity: str)
         activity=activity,
         collection_profile=entry.collection_profile,
         signature=entry.source_signature if entry.entry_id == entry.path else "",
+        projects=entry.projects,
     )
 
 
 def _unlinked(text: str) -> str:
     """Registry text as a view serves it: without its wikilinks, as the catalogue stores an entry's."""
     return " ".join(egress.without_wikilinks(text).split())
+
+
+def _topic_id(key: str) -> str:
+    return f"{KIND_TOPIC}:{key}"
 
 
 def _topic_row(key: str, registries: _Registries, activity: str) -> Row:
@@ -556,7 +582,7 @@ def _topic_row(key: str, registries: _Registries, activity: str) -> Row:
     )
     label = _unlinked(definition.label) if definition is not None and definition.label else ""
     return Row(
-        entry_id=f"{KIND_TOPIC}:{key}",
+        entry_id=_topic_id(key),
         kind=KIND_TOPIC,
         anchor_kind="",
         title=label or key,
@@ -578,8 +604,41 @@ class _World:
     rows: tuple[Row, ...]
     #: Newest activity among the rows of each topic the caller can see. A topic with no visible row is absent.
     topic_activity: dict[str, str]
+    #: The page that a date is from, for each topic and each row that has its date from another page, by entry id.
+    lenders: Mapping[str, str]
     #: The replaced Sources that `rows` was built without.
     replaced: source_corrections.Silence = source_corrections.NOTHING_REPLACED
+
+    def without(self, gone: Collection[str]) -> _World:
+        """This world without the pages `gone`. A date that was from one of them is now the newest of the rows left.
+
+        A project row takes it from the pages of its project, and a topic from its members. A topic with no member left
+        is absent, as in a build.
+        """
+        rows = [row for row in self.rows if row.path not in gone]
+        dated = [row for row in rows if row.entry_id not in self.lenders]
+        lenders = {entry_id: path for entry_id, path in self.lenders.items() if path not in gone}
+
+        def newest(bearers: Iterable[Row]) -> _Date:
+            date = _NO_DATE
+            for row in bearers:
+                date = _later(date, (row.activity, lenders.get(row.entry_id, row.path)))
+            return date
+
+        for at, row in enumerate(rows):
+            if self.lenders.get(row.entry_id) in gone:
+                activity, lender = newest(other for other in dated if not set(other.projects).isdisjoint(row.projects))
+                rows[at] = replace(row, activity=activity)
+                lenders[row.entry_id] = lender
+        topic_activity = {}
+        for key, activity in self.topic_activity.items():
+            if self.lenders.get(_topic_id(key)) in gone:
+                members = [row for row in rows if key in row.topics]
+                if not members:
+                    continue
+                activity, lenders[_topic_id(key)] = newest(members)
+            topic_activity[key] = activity
+        return replace(self, rows=tuple(rows), topic_activity=topic_activity, lenders=lenders)
 
 
 def _world(
@@ -614,7 +673,7 @@ def _world(
         for position, entry in enumerate(among):
             if bounded and position and not position % request_budget.CHECKPOINT_EVERY:
                 working_set.budget_checkpoint("working_set.map_entries")
-            if _admits(entry, sees) and (
+            if (caller.indexable is None or not entry.path or caller.indexable(entry.path)) and _admits(entry, sees) and (
                 # A project anchor is the project registry's entry: its title is the registry's folder.
                 caller.projects_admitted or entry.anchor_kind != working_set_index.PROJECT_ANCHOR_KIND
             ):
@@ -651,11 +710,11 @@ def _world_rows(
             foreground_priority.yield_in_bulk()
 
     # An entry with no activity of its own (a project anchor) takes its project's newest visible page.
-    project_activity: dict[str, str] = {}
+    project_dates: dict[str, _Date] = {}
     for position, entry in enumerate(entries):
         pause(position)
         for key in entry.projects:
-            project_activity[key] = _newest(project_activity.get(key, ""), entry.activity)
+            project_dates[key] = _later(project_dates.get(key, _NO_DATE), (entry.activity, entry.path))
     heads: dict[str, context_catalogue.Entry] = {}
     served = []
     for position, entry in enumerate(entries):
@@ -668,18 +727,22 @@ def _world_rows(
             heads[entry.thread_key] = entry
     served.extend(heads.values())
     rows: list[Row] = []
-    topic_activity: dict[str, str] = {}
+    topic_dates: dict[str, _Date] = {}
+    lenders: dict[str, str] = {}
     for position, entry in enumerate(served):
         pause(position)
-        activity = entry.activity
-        if not activity:
+        date = (entry.activity, entry.path)
+        if not entry.activity:
+            date = _NO_DATE
             for key in entry.projects:
-                activity = _newest(activity, project_activity.get(key, ""))
+                date = _later(date, project_dates.get(key, _NO_DATE))
+            lenders[entry.entry_id] = date[1]
         topics = joined.get(entry.entry_id, ())
         for key in topics:
-            topic_activity[key] = _newest(topic_activity.get(key, ""), activity)
-        rows.append(_row(entry, topics, activity))
-    return _World(tuple(rows), topic_activity)
+            topic_dates[key] = _later(topic_dates.get(key, _NO_DATE), date)
+        rows.append(_row(entry, topics, date[0]))
+    lenders |= {_topic_id(key): lender for key, (_, lender) in topic_dates.items()}
+    return _World(tuple(rows), {key: activity for key, (activity, _) in topic_dates.items()}, lenders)
 
 
 #: Changed pages that one request reads again for their current text. The next request reads the next ones.
@@ -696,6 +759,7 @@ def _rows_now(
     whether it lists one. `unread` holds the entry ids of the changed pages that this call did not read, past `limit`
     or for a passing fault: nothing is known of them, so no view lists them. A changed page keeps the topics it had,
     as the background pass joins them again. A Planning item has no page here, and is compared with its row in the store.
+    A project has none either, and is compared with the project registry.
     """
     rows = tuple(rows)
     signed = {row.path: row for row in rows if row.signature}
@@ -718,7 +782,34 @@ def _rows_now(
     except Exception:  # noqa: BLE001 - nothing is known of them, as of a page that a passing fault kept from this call
         log.warning("the Planning items could not be compared with the vault, so none is listed", exc_info=True)
         unread.update(row.entry_id for row in plans)
+    projects = [row for row in rows if row.anchor_kind == working_set_index.PROJECT_ANCHOR_KIND]
+    registered = working_set_index.projects_now(prepared.root) if projects else {}
+    for row in projects:
+        project = registered.get(row.entry_id)
+        if project is None:
+            moved[row.entry_id] = None
+        elif (title := _unlinked(project.title)) != row.title:
+            moved[row.entry_id] = replace(row, title=title)
     return moved, frozenset(unread)
+
+
+def _lenders_gone(prepared: _Prepared, world: _World, rows: Iterable[Row]) -> frozenset[str]:
+    """The pages that the vault has no more, among those that the dates of these rows are from.
+
+    Where one is gone, the page with the next newest date can be gone too. So then every page is asked about that could
+    lend a date to the same topic or project, and `_World.without` finds the newest of those that are left.
+    """
+    borrowed = {row.entry_id: row for row in rows if world.lenders.get(row.entry_id)}
+    gone = context_catalogue.pages_gone(prepared.root, {world.lenders[entry_id] for entry_id in borrowed})
+    if not gone:
+        return gone
+    undated = {entry_id for entry_id in borrowed if world.lenders[entry_id] in gone}
+    projects = {key for entry_id in undated for key in borrowed[entry_id].projects}
+    others = {
+        world.lenders.get(row.entry_id, row.path) for row in world.rows
+        if not projects.isdisjoint(row.projects) or any(_topic_id(key) in undated for key in row.topics)
+    }
+    return gone | context_catalogue.pages_gone(prepared.root, others - gone - {""})
 
 
 def _plans_now(prepared: _Prepared, rows: Iterable[Row]) -> dict[str, Row | None]:
@@ -1195,7 +1286,7 @@ class _OwnerMap:
     states: Mapping[str, dict[str, Any] | None]
     #: How far the membership graph was built when this was made. A stale serve reports it as it was.
     graph: str | None
-    #: What the build was made from: the activation index generation and the freshness key of its request.
+    #: What the build was made from: the activation index generation and the vault's freshness key (`_built_at`).
     index_generation: Any
     freshness_key: str
     #: What each held state quotes, by entry id: its page, whether a Records row said it, and the signature read before it.
@@ -1208,14 +1299,23 @@ class _OwnerMap:
         """
         if replaced == self.world.replaced:
             return self
-        rows, world = (
-            tuple(row for row in held if not replaced.covers(row.path)) for held in (self.rows, self.world.rows)
-        )
+        paths = {row.path for row in self.world.rows} | set(self.world.lenders.values())
+        left = self.without({path for path in paths if replaced.covers(path)})
         states = {
             entry_id: state for entry_id, state in self.states.items()
             if state is None or not replaced.covers(str(state["path"]))
         }
-        return replace(self, rows=rows, states=states, world=replace(self.world, rows=world, replaced=replaced))
+        return replace(left, states=states, world=replace(left.world, replaced=replaced))
+
+    def without(self, gone: Collection[str]) -> _OwnerMap:
+        """This build without the pages `gone`, and without the dates that were from them (`_World.without`)."""
+        world = self.world.without(gone)
+        now = {row.entry_id: row for row in world.rows}
+        topics = {_topic_id(key): activity for key, activity in world.topic_activity.items()}
+        return replace(self, world=world, rows=(
+            *_ordered(replace(row, activity=topics[row.entry_id]) for row in self.rows if row.entry_id in topics),
+            *_ordered(now[row.entry_id] for row in self.rows if row.entry_id in now),
+        ))
 
     def with_states(
         self, states: Mapping[str, dict[str, Any] | None], quoted: Mapping[str, tuple[str, bool, str]],
@@ -1276,6 +1376,8 @@ def _select(
     Budget before reading state: only candidate rows pay the current-state resolver's cost. The entries `unread` are
     left out and counted.
     """
+    from .cli_ops import OpError
+
     caller = prepared.caller
     # This request's copy: `owner.states` is shared and is never written.
     states = dict(owner.states)
@@ -1288,6 +1390,8 @@ def _select(
 
     def item_for(row: Row) -> Mapping[str, Any]:
         nonlocal available, index, anchors
+        if foreground_priority.in_bulk():
+            foreground_priority.check_cancelled()  # each state is read by itself, and the pass may give way between two
         if available and row.kind in (KIND_ANCHOR, KIND_COLLECTION) and row.entry_id not in states:
             try:
                 if index is None:
@@ -1308,6 +1412,12 @@ def _select(
             ):
                 states.clear()
                 available = False
+            except OpError as error:
+                # The check of private paths has not cleared this entry's file. It goes without a state, which is not
+                # held, so a later request reads it. Only for an unrestricted caller: the gate on the way out needs the
+                # check for the page of an entry that a restricted caller's reply names.
+                if caller.restricted or not reserved_paths.is_identity_warming(error):
+                    raise
         return _map_item(view, row)
 
     try:
@@ -1359,9 +1469,13 @@ def _select_standing(
                        and row.anchor_kind == working_set_index.PLAN_ANCHOR_KIND]
         fresh = [row for row in served if row.entry_id not in checked]
         checked.update(row.entry_id for row in fresh)
+        if gone := _lenders_gone(prepared, owner.world, fresh):
+            owner = owner.without(gone)
+            now = {row.entry_id: row for row in owner.world.rows}
+            fresh = [now[row.entry_id] for row in fresh if row.entry_id in now]
         moved, passed_over = _rows_now(prepared, fresh, left)
         lost = owner.lost_states(prepared.root, fresh)
-        if not (moved or passed_over or lost):
+        if not (gone or moved or passed_over or lost):
             break
         # A Planning item's row, which has no signature, came from no page.
         left -= sum(row is not None and bool(row.signature) for row in moved.values())
@@ -1416,6 +1530,30 @@ def _exact_key(prepared: _Prepared, freshness_key: str, index_generation: Any, c
     )
 
 
+def _built_at(prepared: _Prepared, freshness_key: str, index_generation: Any) -> tuple[Any, str]:
+    """The index generation and the vault's state that a map built from the sidecars now is made of.
+
+    They are the request's own, unless the sidecars trail the vault. Then the older state that one of them recorded
+    counts, because a fold can stamp the catalogue with a newer state than the index had that it mirrors.
+    """
+    if not prepared.unlisted:
+        return index_generation, freshness_key
+    from .vault_store import read as store_read
+
+    catalogue = prepared.catalogue
+    assert catalogue is not None
+    mirrored, folded = catalogue.mirrored_activation_token(), catalogue.freshness_stamp()
+    index = working_set_index.WorkingSetIndex(prepared.root)
+    try:
+        indexed = index.freshness_stamp()
+    finally:
+        index.close()
+    index_at, fold_at = store_read.recorded_revision(indexed), store_read.recorded_revision(folded)
+    # The states of a vault in files have no order. There the index counts when the catalogue has the request's state.
+    index_older = folded == freshness_key or (index_at is not None and fold_at is not None and index_at < fold_at)
+    return json.loads(mirrored)[1] if mirrored else 0, indexed if index_older else folded
+
+
 def _publish(family: tuple[Any, ...], exact: tuple[Any, ...], owner: _OwnerMap) -> None:
     with _OWNER_MAPS_LOCK:
         _OWNER_MAPS[family] = (exact, owner)
@@ -1427,8 +1565,8 @@ def _publish(family: tuple[Any, ...], exact: tuple[Any, ...], owner: _OwnerMap) 
 def _served_map(
     prepared: _Prepared, family: tuple[Any, ...] | None, deferring: bool, freshness_key: str,
     metadata: Mapping[str, Any], map_chars: int, purpose: str | None, timings: find_types.FindTimings | None,
-) -> tuple[_ActivationMap, _OwnerMap | None]:
-    """The map this request is served, and the earlier build it came from when that build is stale.
+) -> tuple[_ActivationMap, tuple[Any, str] | None]:
+    """The map this request is served, and what it was built from (`_built_at`) when that is behind the vault.
 
     An owner's request serves the map built for its exact key. When the key differs and a background pass is
     to rebuild it (`deferring`), the earlier build is served `stale` and that pass is scheduled.
@@ -1454,6 +1592,8 @@ def _served_map(
                     _ASKERS.popitem(last=False)
     hit = held is not None and held[0] == exact
     stale = held is not None and not hit and deferring and not anew
+    # Read before the rows, so that a fold in between makes the map newer than it says, and never older.
+    built_at = (index_generation, freshness_key) if stale else _built_at(prepared, freshness_key, index_generation)
     with find_types.timing_span(timings, "working_set.map", source="cache" if held and (hit or stale) else "computed"):
         if held is not None and (hit or stale):
             owner = held[1].speaking(source_corrections.silence(prepared.root))
@@ -1472,9 +1612,7 @@ def _served_map(
                 stale = True
                 owner = held[1].speaking(source_corrections.silence(prepared.root))
             else:
-                owner = _owner_map(
-                    prepared, world, timings, index_generation=index_generation, freshness_key=freshness_key
-                )
+                owner = _owner_map(prepared, world, timings, index_generation=built_at[0], freshness_key=built_at[1])
         select = _select_standing if stale or _lagging(prepared) else functools.partial(_select, stale=False)
         graph = owner.graph if stale else (None if caller.restricted else catalogue.graph_state())
         with find_types.timing_span(timings, "working_set.map_stale" if stale else "working_set.map_select"):
@@ -1492,9 +1630,13 @@ def _served_map(
                         _OWNER_MAPS[family] = (held[0], owner)
         elif compiled.view.state_available and catalogue.token() == exact[0]:
             _publish(family, exact, owner)
-    if deferring and not hit and not anew:
+    # A map of older rows can be the one for this key: a request or a pass built it while no fold had come through.
+    if deferring and (not hit or prepared.unlisted) and not anew:
         _schedule_refresh(prepared.root, caller, purpose, freshness_key, map_chars, family)
-    return compiled, owner if stale else None
+    if stale:
+        read_door.left_behind()
+        return compiled, (owner.index_generation, owner.freshness_key)
+    return compiled, built_at if prepared.unlisted else None
 
 
 def _schedule_refresh(
@@ -1560,6 +1702,9 @@ def _owner_map_pass(root: Path) -> None:
     due += [(family, (asker, "")) for family, asker in _changed_by_build(root, askers)]
     if not due:
         return
+    with _OWNER_MAPS_LOCK:
+        # An owner who holds no map is refused until his is built: his goes first and keeps the slot.
+        due.sort(key=lambda owed: owed[0] in _OWNER_MAPS)
     index = working_set_index.WorkingSetIndex(root)
     try:
         # Read when the pass runs: a later index build may have recorded a newer key.
@@ -1571,11 +1716,13 @@ def _owner_map_pass(root: Path) -> None:
             foreground_priority.check_cancelled()
             _refresh_logged(root, asker, freshness_key or index_key, family)
         except BaseException as stop:
-            # The slot never reruns an ended job: what it did not finish stays owed to the next pass. A request
-            # cancels it; a build that failed is not retried on every pass.
+            # What the pass did not finish stays owed to the next one: the slot runs it again when it gave way to a
+            # request, and never after a stop. A build that failed is not retried on every pass. The index build that
+            # a pass gave way to may bring a newer key than the one owed here, so the next pass reads the index's own.
             cancelled = isinstance(stop, foreground_priority.BulkCancelled)
+            gave_way = isinstance(stop, foreground_priority.GaveWay)
             for family_left, (asker_left, key_left) in due[position if cancelled else position + 1:]:
-                _owe(family_left, asker_left, key_left, newest=False)
+                _owe(family_left, asker_left, "" if gave_way else key_left, newest=False)
             raise
 
 
@@ -1650,14 +1797,17 @@ def _refresh_owner_map(
             held = _OWNER_MAPS.get(family)
         if held is not None and held[0] == exact:
             return False  # an earlier pass already built the map for this key
-        world = _world(catalogue, caller, yielding=True)
-        foreground_priority.yield_in_bulk()  # the build holds no lock a request waits on; `_owner_map` sorts every row next
-        foreground_priority.check_cancelled()
-        owner = _owner_map(prepared, world, None, index_generation=index_generation, freshness_key=freshness_key)
-        # Selecting at the budget that asked reads its states here, so the request that follows reads none.
-        compiled, owner = _select(
-            owner, prepared, map_chars, stale=False, graph=owner.graph, timings=None, source="computed"
-        )
+        built_at = _built_at(prepared, freshness_key, index_generation)
+        # From here on the pass does only the owner's work: a restricted caller waits for the fold above, not for this.
+        with nullcontext() if held is None else working_set_runtime.giving_way(root):
+            world = _world(catalogue, caller, yielding=True)
+            foreground_priority.yield_in_bulk()  # the build holds no lock a request waits on; `_owner_map` sorts every row next
+            foreground_priority.check_cancelled()
+            owner = _owner_map(prepared, world, None, index_generation=built_at[0], freshness_key=built_at[1])
+            # Selecting at the budget that asked reads its states here, so the request that follows reads none.
+            compiled, owner = _select(
+                owner, prepared, map_chars, stale=False, graph=owner.graph, timings=None, source="computed"
+            )
         # A losing build cannot publish rows from an obsolete catalogue state.
         if not compiled.view.state_available or catalogue.token() != exact[0]:
             return False
@@ -1867,7 +2017,7 @@ def activation_packet(
     task_context: Callable[..., dict[str, Any]] | None = None,
     spent_after: int = 0,
     native_skills: Collection[str] = (), known_skills: str | None = None, known_stance: str | None = None,
-    known_profiles: Mapping[str, str] | None = None, turn: str = "", snapshot: Any = None,
+    known_profiles: Mapping[str, str] | None = None, turn: str = "", focus: str = "", snapshot: Any = None,
     positions: Callable[[CallerView], dict[str, Any]] | None = None,
     standing_rules: Callable[[CallerView, Mapping[str, Any]], dict[str, Any]] | None = None,
     reached: Callable[[], Collection[str]] | None = None,
@@ -1899,6 +2049,7 @@ def activation_packet(
     slice already encoded and from one keyword query, and repeats no held profile. The block has its own bound
     that takes nothing from `max_chars`. `snapshot` is the request's freshness snapshot: the keyword query reads the
     lexical catalogue at its pinned checkpoint, as the turn slice does, and walks no vault. Without one it does not run.
+    With neither a turn nor a `focus` of the conversation, the profiles come before the skills listing.
 
     `repository` is the request's repository key and `workspace` its project name; `repositories` are the remotes or keys of
     the repositories the task touched, most recent first. The domain profiles block touches the domains of the projects
@@ -1920,7 +2071,7 @@ def activation_packet(
                     vault_root, max_chars, purpose, generation, timings, turn_leads, known_generation,
                     packet_limit=packet_limit, task_context=task_context, spent_after=spent_after,
                     native_skills=native_skills, known_skills=known_skills, known_stance=known_stance,
-                    known_profiles=known_profiles, turn=turn, snapshot=snapshot, positions=positions,
+                    known_profiles=known_profiles, turn=turn, focus=focus, snapshot=snapshot, positions=positions,
                     standing_rules=standing_rules, reached=reached, repository=repository, workspace=workspace,
                     repositories=repositories,
                 )
@@ -1928,14 +2079,16 @@ def activation_packet(
             vault_root, max_chars, purpose, generation, timings, turn_leads, known_generation,
             packet_limit=packet_limit, task_context=task_context, spent_after=spent_after,
             native_skills=native_skills, known_skills=known_skills, known_stance=known_stance,
-            known_profiles=known_profiles, turn=turn, snapshot=snapshot, positions=positions,
+            known_profiles=known_profiles, turn=turn, focus=focus, snapshot=snapshot, positions=positions,
             standing_rules=standing_rules, reached=reached, repository=repository, workspace=workspace,
             repositories=repositories,
         )
 
 
-def _skill_rows_behind(root: Path) -> bool:
+def _skill_rows_behind(root: Path, seen: Callable[[str], bool] | None = None) -> bool:
     """Whether the catalogue's skill rows may not show a skill write that committed before this request.
+
+    `seen` is a restricted caller's release: a write of a skill that the caller may not see is no lag for it.
 
     A skill page whose fold failed or waits marks the vault (`context_catalogue.skill_rows_unconfirmed`); in store mode,
     the request may also have stopped waiting for the derivation of an earlier skill write (`read.request_held_back_file`).
@@ -1943,8 +2096,8 @@ def _skill_rows_behind(root: Path) -> bool:
     """
     from .vault_store import read as store_read
 
-    return context_catalogue.skill_rows_unconfirmed(root) or store_read.request_held_back_file(
-        root, vault_skills.SKILL_FILE
+    return context_catalogue.skill_rows_unconfirmed(root, seen) or store_read.request_held_back_file(
+        root, vault_skills.SKILL_FILE, seen
     )
 
 
@@ -1956,7 +2109,7 @@ def _activation_packet(
     task_context: Callable[..., dict[str, Any]] | None = None,
     spent_after: int = 0,
     native_skills: Collection[str] = (), known_skills: str | None = None, known_stance: str | None = None,
-    known_profiles: Mapping[str, str] | None = None, turn: str = "", snapshot: Any = None,
+    known_profiles: Mapping[str, str] | None = None, turn: str = "", focus: str = "", snapshot: Any = None,
     positions: Callable[[CallerView], dict[str, Any]] | None = None,
     standing_rules: Callable[[CallerView, Mapping[str, Any]], dict[str, Any]] | None = None,
     reached: Callable[[], Collection[str]] | None = None,
@@ -2019,12 +2172,8 @@ def _activation_packet(
                 prepared, family, deferring, freshness_key, metadata, map_chars, purpose, timings
             )
             if built_from is not None:
-                # A stale serve says what it was built from, and that the index has moved since.
-                metadata.update(
-                    index_generation=built_from.index_generation, freshness_key=built_from.freshness_key,
-                    index_stale=True,
-                )
-                read_door.left_behind()
+                # A map from older rows says which state they are of, and that the vault has moved since.
+                metadata.update(index_generation=built_from[0], freshness_key=built_from[1], index_stale=True)
             view = compiled.view
         metadata["map_generation"] = view.generation
         # Bind terminal restoration to the public limit; material space already excludes reserved prose.
@@ -2057,6 +2206,77 @@ def _activation_packet(
         packet["budget"]["used_chars"] = map_packet_chars(block)
         cached_leads = None
 
+        reading = None
+
+        def serve_profiles() -> None:
+            nonlocal reading
+            if domain_profiles.enabled():
+                # Compiled after the slice and the task context, which encode the turn when they run; the selection
+                # reads the vector either one held. Its own bound neither reduces `max_chars` nor counts in `used_chars`,
+                # so the profiles never cut the map or the leads.
+                stage = domain_profile_selection.BUDGET_STAGE
+                # A cut selection must not influence the skills listing or report an empty profile set.
+                packet["domain_profiles"] = domain_profiles._empty("unavailable")  # noqa: SLF001
+                with (
+                    find_types.timing_span(timings, stage),
+                    # The activation's stage gate decides the start; the read only bounds its store waits. A held-back
+                    # reserve here would stack on the task context's completion hold, when that hold keeps any time.
+                    request_budget.optional_read(stage) as run,
+                ):
+                    if run:
+                        try:
+                            from . import vocabulary_topics
+
+                            subjects = vocabulary_topics.working_subjects(
+                                root, repository=repository, workspace=workspace, repositories=repositories,
+                            )
+                            # A spent budget skips only the turn's selection, which reads the turn vector and a keyword
+                            # query. The named repositories' subject profiles are page reads, so a caller that names its
+                            # repository (a merge check calling REST with no turn) still gets them; `selection` stays
+                            # `none`. An empty turn selects nothing, so it never asks: asking records the stage as cut.
+                            selecting = bool(turn.strip()) and not working_set.budget_exhausted(stage)
+                            # With no room to read what the turn touches and no subject to serve, the block stays
+                            # `unavailable`: unknown, not absent. An empty turn touches nothing and reads as `empty`.
+                            if selecting or subjects or not turn.strip():
+                                with (
+                                    _profile_keyword_basis(root, caller, purpose, snapshot) if selecting
+                                    else nullcontext()
+                                ) as lexical:
+                                    # One reading serves the profiles and, below, the skills catalogue's overflow order.
+                                    selected = domain_profiles.read(
+                                        root, caller, turn=turn if selecting else "",
+                                        turn_vector=working_set_runtime.remembered_turn_vector(turn) if selecting else None,
+                                        catalogue=catalogue, lexical=lexical,
+                                        subject_domains=tuple(dict.fromkeys(
+                                            topic for subject in subjects for topic in subject.topics
+                                        )),
+                                    )
+                                    request_budget.checkpoint()
+                                    profiles = domain_profiles.compile_block(
+                                        # The real turn: with selection skipped, a turn whose profiles went unread stays
+                                        # `unavailable` rather than reading as `empty`.
+                                        root, caller, turn=turn, catalogue=catalogue,
+                                        known_generations=known_profiles, reading=selected,
+                                        subjects=[
+                                            domain_profiles.Subject(subject.label, subject.how, frozenset(
+                                                vocabulary_resolution.resolve_topics(
+                                                    selected.taxonomy, subject.topics,
+                                                ).resolved
+                                            ))
+                                            for subject in subjects
+                                        ],
+                                    )
+                                request_budget.checkpoint()
+                                packet["domain_profiles"] = profiles
+                                reading = selected
+                        except Exception:  # noqa: BLE001 - optional profiles cannot discard the rest of the packet
+                            log.warning("domain profiles unavailable", exc_info=True)
+
+        says_nothing = not turn.strip() and not focus.strip()
+        if says_nothing:
+            # An empty turn selects nothing: it reads only the pages of the subjects that the caller named, and nothing
+            # later in this packet depends on the turn. The listing can cost much more, so it comes second.
+            serve_profiles()
         skills_listing = None
         if vault_skills.enabled():
             # The listing reads no turn data, so it compiles before every stage that does: a request that the turn
@@ -2074,7 +2294,7 @@ def _activation_packet(
                     try:
                         skills_listing = skills_context.compile_listing(
                             root, caller, native=native_skills, known_generation=known_skills, catalogue=catalogue,
-                            behind=_skill_rows_behind(root),
+                            behind=_skill_rows_behind(root, caller.sees if caller.restricted else None),
                         )
                     except Exception:  # noqa: BLE001 - optional skills must leave the map, stance and turn context available
                         log.warning("skills unavailable", exc_info=True)
@@ -2153,68 +2373,11 @@ def _activation_packet(
             packet["standing_rules"] = standing_block if standing_block is not None else standing_rules_block.unavailable(
                 root, prepared.caller, "slice_off", turn=turn,
             )
-        reading = None
-        if domain_profiles.enabled():
-            # Compiled after the slice and the task context, which encode the turn when they run; the selection
-            # reads the vector either one held. Its own bound neither reduces `max_chars` nor counts in `used_chars`,
-            # so the profiles never cut the map or the leads.
-            stage = domain_profile_selection.BUDGET_STAGE
-            # A cut selection must not influence the skills listing or report an empty profile set.
-            packet["domain_profiles"] = domain_profiles._empty("unavailable")  # noqa: SLF001
-            with (
-                find_types.timing_span(timings, stage),
-                # The activation's stage gate decides the start; the read only bounds its store waits. A held-back
-                # reserve here would stack on the task context's completion hold, when that hold keeps any time.
-                request_budget.optional_read(stage) as run,
-            ):
-                if run:
-                    try:
-                        from . import vocabulary_topics
-
-                        subjects = vocabulary_topics.working_subjects(
-                            root, repository=repository, workspace=workspace, repositories=repositories,
-                        )
-                        # A spent budget skips only the turn's selection, which reads the turn vector and a keyword
-                        # query. The named repositories' subject profiles are page reads, so a caller that names its
-                        # repository (a merge check calling REST with no turn) still gets them; `selection` stays
-                        # `none`. An empty turn selects nothing, so it never asks: asking records the stage as cut.
-                        selecting = bool(turn.strip()) and not working_set.budget_exhausted(stage)
-                        # With no room to read what the turn touches and no subject to serve, the block stays
-                        # `unavailable`: unknown, not absent. An empty turn touches nothing and reads as `empty`.
-                        if selecting or subjects or not turn.strip():
-                            with (
-                                _profile_keyword_basis(root, caller, purpose, snapshot) if selecting
-                                else nullcontext()
-                            ) as lexical:
-                                # One reading serves the profiles and, below, the skills catalogue's overflow order.
-                                selected = domain_profiles.read(
-                                    root, caller, turn=turn if selecting else "",
-                                    turn_vector=working_set_runtime.remembered_turn_vector(turn) if selecting else None,
-                                    catalogue=catalogue, lexical=lexical,
-                                    subject_domains=tuple(dict.fromkeys(
-                                        topic for subject in subjects for topic in subject.topics
-                                    )),
-                                )
-                                request_budget.checkpoint()
-                                profiles = domain_profiles.compile_block(
-                                    # The real turn: with selection skipped, a turn whose profiles went unread stays
-                                    # `unavailable` rather than reading as `empty`.
-                                    root, caller, turn=turn, catalogue=catalogue,
-                                    known_generations=known_profiles, reading=selected,
-                                    subjects=[
-                                        domain_profiles.Subject(subject.label, subject.how, frozenset(
-                                            vocabulary_resolution.resolve_topics(
-                                                selected.taxonomy, subject.topics,
-                                            ).resolved
-                                        ))
-                                        for subject in subjects
-                                    ],
-                                )
-                            request_budget.checkpoint()
-                            packet["domain_profiles"] = profiles
-                            reading = selected
-                    except Exception:  # noqa: BLE001 - optional profiles cannot discard the rest of the packet
-                        log.warning("domain profiles unavailable", exc_info=True)
+        if not says_nothing:
+            serve_profiles()
+        elif "domain_profiles" in packet:
+            # Read first, but served in its usual place: the read engine gives the same reply in the same order.
+            packet["domain_profiles"] = packet.pop("domain_profiles")
         # Recurrence pointers use only the space remaining after the map and leads.
         with request_budget.optional_read("working_set.recurrence") as run:
             if run and not working_set.budget_exhausted("working_set.recurrence"):
@@ -2505,6 +2668,9 @@ def _slice_rows(
             if lead.origin != working_set_conversation.ORIGIN_TURN:
                 # A cue the user did not speak says so, as an anchors packet's `origin` does.
                 extras[row.entry_id]["origin"] = lead.origin
+    if stale and (gone := _lenders_gone(prepared, world, rows)):
+        now = {row.entry_id: row for row in world.without(gone).rows}
+        rows = [now[row.entry_id] for row in rows if row.entry_id in now]
     moved, unread = _rows_now(prepared, rows, READ_AGAIN_MAX) if stale else ({}, frozenset())
     return _with_moved(rows, moved, unread), extras, len(unread)
 

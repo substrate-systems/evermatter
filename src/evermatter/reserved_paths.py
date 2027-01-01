@@ -45,6 +45,7 @@ from . import (
     foreground_priority,
     held_fs,
     identity_change_log,
+    private_state,
     request_budget,
 )
 from .cli_ops import OpError
@@ -279,6 +280,9 @@ class PathRole:
     #: so that errors echo the caller's reference; reserved preflight on its
     #: write door belongs to the write-admission work.
     preflight: bool = True
+    #: Whether the dispatcher puts the page's lasting id in place of the name before the call waits or is stored
+    #: (`page_names.bind_on_arrival`), so a page that takes the name later is never used.
+    bound_on_arrival: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -478,6 +482,11 @@ def _vault_identity_key(vault_root: Path) -> str:
     return os.path.normcase(str(state_paths.resolved_vault_path(vault_root)))
 
 
+def identity_domains() -> frozenset[str]:
+    """Every private-owner domain, each of which has an identity lock of its own per vault."""
+    return frozenset(descriptor.id for descriptor in _REGISTRY)
+
+
 def _identity_coordination_domains(
     descriptor_ids: Iterable[str] | None,
 ) -> tuple[frozenset[str], bool]:
@@ -496,7 +505,7 @@ def _identity_coordination_domains(
         return domains, False
     if authority is not None and authority._seal is _OWNER_AUTHORITY_SEAL:
         return authority._descriptor_ids, False
-    return frozenset(descriptor.id for descriptor in _REGISTRY), True
+    return identity_domains(), True
 
 
 def _identity_coordination_active(
@@ -608,6 +617,14 @@ def _note_identity_changes(
     if len(changes.names) > _IDENTITY_REPLAY_NAME_LIMIT:
         changes.overflow = True
         changes.names.clear()
+
+
+def _note_owner_folders(vault_root: Path, descriptor_id: str, relative: Path) -> None:
+    """Log the owner's folders on the way to one of its names, before the call that makes those that are missing. No
+    registration follows for them, and a walk that the write crosses would not list them."""
+    folders = (folder.as_posix() for folder in relative.parents)
+    _note_identity_changes(vault_root, descriptor_id, [
+        folder for folder in folders if classify_logical(folder).descriptor_id == descriptor_id])
 
 
 def _identity_token_path(vault_root: Path) -> Path:
@@ -780,6 +797,11 @@ _REGISTRY = (
         "record-words", "record_word_index", StatePlacement.EXTERNAL_STATE,
         rebuildable=True,
         exact=_sqlite_family(".record-words.sqlite"),
+    ),
+    InternalStateDescriptor(
+        "row-names", "row_name_index", StatePlacement.EXTERNAL_STATE,
+        rebuildable=True,
+        exact=_sqlite_family(".row-names.sqlite"),
     ),
     InternalStateDescriptor(
         "source-corrections", "source_corrections", StatePlacement.VAULT_CANONICAL,
@@ -1348,9 +1370,9 @@ _COMMAND_PATH_ROLES = MappingProxyType(
         "browse_memory": _roles(("path", "recursive-source", "path")),
         "remember": _roles(("sources", "source", "path-or-ref-list")),
         "edit_memory": _roles(("path", "source-destination", "path")),
-        "replace_memory": _roles(
-            ("old_path", "source", "path"),
-            ("sources", "source", "path-or-ref-list"),
+        "replace_memory": (
+            *_roles(("old_path", "source", "path"), ("sources", "source", "path-or-ref-list")),
+            PathRole("by", "source", "path", bound_on_arrival=True),
         ),
         "read_guarded_note": _roles(("path", "source", "path-or-ref")),
         "create_guarded_note": _roles(("sources", "source", "path-or-ref-list")),
@@ -2170,10 +2192,8 @@ def read_generic_bytes(
     A reserved or unsafe spelling is refused first, on either path.
     """
 
-    stored = _read_stored_generic(vault_root, value, physical=physical)
+    stored = _read_stored_generic(vault_root, value, physical=physical, max_bytes=max_bytes)
     if stored is not None:
-        if max_bytes is not None and len(stored.data) > max_bytes:
-            raise ReservedPathLeafError("INPUT_TOO_LARGE")
         return stored
     for attempt in range(max(0, retries) + 1):
         try:
@@ -2192,18 +2212,24 @@ def read_generic_bytes(
 
 
 def _read_stored_generic(
-    vault_root: Path, value: object, *, physical: bool
+    vault_root: Path, value: object, *, physical: bool, max_bytes: int | None = None
 ) -> GenericFileSnapshot | None:
     """The stored page as a snapshot when the store serves ``value``, else None: read the file.
 
-    A page that the store serves but lacks fails as a missing file does.
+    A page that the store serves but lacks fails as a missing file does. A page over ``max_bytes`` is refused by
+    its recorded size, before its body is read.
     """
+    from .vault import PathGuardError
     from .vault_store import read
 
     try:
-        page = read.owned_page(Path(vault_root), _generic_page_key(value, physical=physical))
+        page = read.owned_page(Path(vault_root), _generic_page_key(value, physical=physical), max_bytes=max_bytes)
     except FileNotFoundError as error:
         raise ReservedPathLeafError("MISSING") from error
+    except PathGuardError as error:
+        if max_bytes is None:
+            raise
+        raise ReservedPathLeafError("INPUT_TOO_LARGE") from error
     if page is None:
         return None
     return GenericFileSnapshot(page.body, None, page.meta.mtime)
@@ -2591,7 +2617,9 @@ def revalidate_held_binary(copied: GenericFileCopy) -> Iterator[GenericFileCopy]
 
 
 def ordinary_file_exists(vault_root: Path, candidate: Path) -> bool:
-    """Whether a direct attachment link names a retained ordinary file."""
+    """Whether a direct attachment link names a retained ordinary file. A file in an `excluded` folder is none."""
+    from . import access
+
     try:
         rel = candidate.relative_to(vault_root).as_posix()
         # A compatibility fold can introduce a forbidden character. Only a unique physical spelling may open then.
@@ -2600,7 +2628,7 @@ def ordinary_file_exists(vault_root: Path, candidate: Path) -> bool:
             inspect_generic_file(vault_root, rel, physical=True)
         else:
             inspect_generic_file(vault_root, rel)
-        return True
+        return access.is_indexable(vault_root, rel)
     except (OSError, ValueError, ReservedPathLeafError):
         return False
 
@@ -4528,13 +4556,40 @@ _SCHEDULED_IDENTITY_WARMS: set[str] = set()
 _PROMOTION_IDENTITY_PROOFS: dict[str, object] = {}
 #: A standby's inventory that serves after promotion until the promoted worker's own proof replaces it.
 _CARRIED_IDENTITY_CATALOGUES: dict[str, IdentityCatalogue] = {}
-_SKIP_IDENTITY_CATALOGUE_WAIT: ContextVar[bool] = ContextVar("skip_identity_catalogue_wait", default=False)
+
+
+@dataclass(slots=True)
+class IdentityWaitSkipped:
+    """What a read without a wait met. One inside another shares it, so the outer read hears of each refusal."""
+
+    refused: bool = False
+
+
+_SKIP_IDENTITY_CATALOGUE_WAIT: ContextVar[IdentityWaitSkipped | None] = ContextVar(
+    "skip_identity_catalogue_wait", default=None)
+
+
+def identity_wait_refused() -> bool:
+    """Whether the running read had to leave out a file that the private path check has not cleared yet."""
+    skipped = _SKIP_IDENTITY_CATALOGUE_WAIT.get()
+    return skipped is not None and skipped.refused
 
 
 @contextmanager
-def without_identity_catalogue_wait() -> Iterator[None]:
+def without_identity_catalogue_wait() -> Iterator[IdentityWaitSkipped]:
     """Keep the typed warming outcome when a read can serve other evidence."""
-    token = _SKIP_IDENTITY_CATALOGUE_WAIT.set(True)
+    skipped = _SKIP_IDENTITY_CATALOGUE_WAIT.get() or IdentityWaitSkipped()
+    token = _SKIP_IDENTITY_CATALOGUE_WAIT.set(skipped)
+    try:
+        yield skipped
+    finally:
+        _SKIP_IDENTITY_CATALOGUE_WAIT.reset(token)
+
+
+@contextmanager
+def with_identity_catalogue_wait() -> Iterator[None]:
+    """Wait for the check again, inside a read that skipped the wait and lost more than single files by it."""
+    token = _SKIP_IDENTITY_CATALOGUE_WAIT.set(None)
     try:
         yield
     finally:
@@ -5166,11 +5221,14 @@ def _baseline_identity_catalogue(vault_root: Path, *, background: bool = False) 
         schedule_identity_catalogue_warm(vault_root)
         # A caller holding either boundary would delay the background build by waiting. One with no
         # request budget, such as a REST route or a reconcile, waits up to the follower ceiling.
-        if (not _SKIP_IDENTITY_CATALOGUE_WAIT.get() and not foreground_priority._holds_a_boundary()
+        skipped = _SKIP_IDENTITY_CATALOGUE_WAIT.get()
+        if (skipped is None and not foreground_priority._holds_a_boundary()
                 and not _identity_coordination_active(vault_root)):
             if await_identity_catalogue_warm(vault_root, _flight_wait_seconds()):
                 cached = _warm_baseline_identity_catalogue(vault_root)
         if cached is None:
+            if skipped is not None:
+                skipped.refused = True
             raise OpError(
                 "MUTATION_WARMING", IDENTITY_WARMING_MESSAGE,
                 "Retry the same request after the private path check finishes.",
@@ -5809,6 +5867,8 @@ def _publish_owner_bytes(
         acquired = held_fs.acquire(route.trust_root)
         if not acquired.ok:
             raise RuntimeError("private byte publication cannot acquire the vault")
+        if not route.external:
+            _note_owner_folders(root, descriptor_id, route.logical_relative)
         with acquired.require() as filesystem:
             parent_text = route.held_relative.parent.as_posix()
             parent_result = filesystem.parent(
@@ -5858,8 +5918,12 @@ def _read_owner_bytes(
     *,
     limit: int,
     deadline: float | None = None,
+    owner_only: bool = False,
 ) -> bytes:
-    """Read one exact private owner file through a retained no-follow handle."""
+    """Read one exact private owner file through a retained no-follow handle.
+
+    With `owner_only`, a file that another account can use raises `private_state.NotOwnerOnly`.
+    """
 
     if not owner_authorized(descriptor_id):
         raise RuntimeError("private byte read lacks exact owner authority")
@@ -5923,6 +5987,12 @@ def _read_owner_bytes(
                         raise OSError("private byte read target is unavailable") from error
                     if size > limit:
                         raise OSError("private byte read exceeds its limit")
+                    if owner_only:
+                        try:
+                            private_state.require_owner_only(target, descriptor)
+                        except FileNotFoundError as error:
+                            # The file is open here, so it is not missing: a caller must not make a new one.
+                            raise OSError("private byte read target changed") from error
                     result = filesystem.read(file)
                     if not result.ok:
                         raise OSError("private byte read was refused")
@@ -6075,6 +6145,8 @@ def _stage_owner_chunks(
                 root, descriptor_ids=(descriptor_id,),
             ), _effect_registered_or_dropped(root, applies=not route.external) as effect:
                 filesystem = stack.enter_context(held_fs.acquire(route.trust_root).require())
+                if not route.external:
+                    _note_owner_folders(root, descriptor_id, route.logical_relative)
                 parent = stack.enter_context(filesystem.parent(
                     route.held_relative.parent.as_posix(), create=True, access="flush").require())
                 _require_owner_parent(filesystem, route, parent)
@@ -6400,6 +6472,8 @@ def _move_owner_file(
                     raise FileNotFoundError(source)
                 raise OSError("private move source parent is unsafe")
             with source_parent_result.require() as source_parent:
+                if not destination_route.external:
+                    _note_owner_folders(root, destination_descriptor_id, destination_route.logical_relative)
                 destination_parent_result = filesystem.parent(
                     destination_parent_text
                     if destination_parent_text != "."

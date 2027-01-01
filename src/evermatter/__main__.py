@@ -54,13 +54,14 @@ STARTED = time.monotonic()
 
 import argparse  # noqa: E402
 import asyncio  # noqa: E402
+import contextlib  # noqa: E402
 import importlib.util  # noqa: E402
 import json  # noqa: E402
 import math  # noqa: E402
 import os  # noqa: E402
 import re  # noqa: E402
 import sys  # noqa: E402
-from collections.abc import Callable  # noqa: E402
+from collections.abc import Callable, Iterable, Iterator  # noqa: E402
 from dataclasses import replace  # noqa: E402
 from pathlib import Path  # noqa: E402
 
@@ -282,9 +283,12 @@ def _dispatch_main(raw: list[str]) -> int:
     # `evermatter remember ...`, etc. Product commands take precedence over old
     # short aliases when a name overlaps.
     if raw and not raw[0].startswith("-") and raw[0] in _core_op_names():
-        return _core_op_main(raw)
+        # What it prints for a person holds no control character already, so this changes its JSON only.
+        with _json_output():
+            return _core_op_main(raw)
     if raw and not raw[0].startswith("-") and raw[0] in _simple_cli_action_names():
-        return _simple_action_main(raw)
+        with _plain_command(raw[0], raw):
+            return _simple_action_main(raw)
     # A real tier-2 op invoked while EVERMATTER_DISABLE_TIER2 is set would otherwise fall
     # through to the serve parser and emit a confusing argparse error — name it instead.
     if (
@@ -440,7 +444,7 @@ def _load_session_settings(*, writes: bool = False) -> None:
     A command that `writes` stops when it cannot tell which store the operator means; a listing says so and goes on.
     """
     from . import cloud_cell, folder_settings
-    from .agenda_session import store_home, take_service_store
+    from .agenda_session import chosen_home, take_service_store
     from .fastmcp_env import ignore_working_folder
     from .session_settings import storage_identity
 
@@ -449,7 +453,7 @@ def _load_session_settings(*, writes: bool = False) -> None:
         ignore_working_folder()
         env_compat.promote_legacy()
         return
-    named = bool(storage_identity(os.environ)[0] or (store_home(os.environ) or "").strip())
+    named = bool(storage_identity(os.environ)[0] or chosen_home(os.environ))
     problem, shared = take_service_store()
     folder = _load_cwd_dotenv(refuse_conflicts=True)
     if not folder and (unused := folder_settings.unused_file()) is not None:
@@ -479,14 +483,14 @@ def _load_session_settings(*, writes: bool = False) -> None:
 
 def _ignored_store(folder: dict[str, str]) -> str | None:
     """What to say when the working folder's `.env` names another session store than the one in force, or None."""
-    from .agenda_session import store_home
+    from .agenda_session import chosen_home
     from .session_settings import session_store_name, storage_identity
 
     storage = storage_identity(folder)
     if storage[0] and storage != storage_identity(os.environ):
         return ("the EVERMATTER_OAUTH_STORAGE_URL line in the working-directory .env is ignored; the session store in "
                 f"force is {session_store_name()}")
-    home = store_home(folder)
+    home = chosen_home(folder)
     if home is None:
         return None
     if storage_identity(os.environ)[0]:
@@ -2132,6 +2136,8 @@ def _dreamer_main(argv: list[str]) -> int:
             print(json.dumps(status))
         else:
             print(f"dreamer: {status['setting']}  (state: {status['state']})")
+            stalled = status["stalled_since"]
+            print(f"  stalled since: {stalled if stalled is not None else 'null'}")
             if status.get("waiting_reason"):
                 print(f"  waiting: {status['waiting_reason']}")
             if status.get("sidecar") is not None:
@@ -2603,10 +2609,11 @@ def _warm_main(argv: list[str]) -> int:
 
     failed = False
     missing_extra = False
+    short_of_memory = False
     optional_unavailable: list[str] = []
 
     def _step(label: str, fn, *, required: bool = True) -> None:
-        nonlocal failed, missing_extra
+        nonlocal failed, missing_extra, short_of_memory
         t0 = time.perf_counter()
         try:
             fn()
@@ -2625,6 +2632,7 @@ def _warm_main(argv: list[str]) -> int:
             print(f"  {label}: FAILED ({e})", file=sys.stderr)
         except Exception as e:  # noqa: BLE001 — report every model, then exit non-zero
             failed = True
+            short_of_memory = short_of_memory or isinstance(e, MemoryError)
             print(f"  {label}: FAILED ({e})", file=sys.stderr)
 
     print("evermatter warm — downloading/loading search models (first run can take minutes)")
@@ -2662,7 +2670,8 @@ def _warm_main(argv: list[str]) -> int:
                 file=sys.stderr,
             )
             return 1
-        print("warm: one or more models failed — check network/proxy and retry.", file=sys.stderr)
+        remedy = "free some memory" if short_of_memory else "check network/proxy"
+        print(f"warm: one or more models failed — {remedy} and retry.", file=sys.stderr)
         return 1
     if optional_unavailable:
         print(
@@ -3271,8 +3280,8 @@ def _store_mode_main(argv: list[str]) -> int:
         prog="evermatter store-mode",
         description=(
             "Owner operations that move this vault's pages, lexical rows and graph rows into the "
-            "collection store and back. File mode is the default. The explicit migrate command "
-            "enables store mode without rewriting vault files. "
+            "collection store and back. A managed upgrade on Linux moves a vault by itself when its "
+            "conditions hold; the migrate command moves it by hand. Neither rewrites vault files. "
             "`relayout --plan` reads the vault and writes nothing."
         ),
     )
@@ -3389,6 +3398,7 @@ def _store_mode_main(argv: list[str]) -> int:
     from .collection_store.connection import CollectionStoreError
     from .governance.principal import library_scope
     from .held_fs import HeldFsError
+    from .vault_store import default_migration
     from .vault_store import migrate as store_migrate
     from .vault_store import mode as store_mode
     from .vault_store import release as store_release
@@ -3401,7 +3411,7 @@ def _store_mode_main(argv: list[str]) -> int:
                 result = store_mode.status(root)
             elif args.command == "migrate":
                 result = (
-                    store_migrate.apply_route(root, why=args.why, aliases_from=args.aliases_from)
+                    default_migration.migrate_for_owner(root, why=args.why, aliases_from=args.aliases_from)
                     if applying else store_migrate.dry_run(root)
                 )
             elif args.command == "release":
@@ -4110,7 +4120,7 @@ def _reclaim_schema_main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
 
     from . import init as init_module
-    from .cli_ops import OpError
+    from .cli_ops import OpError, one_line
     from .collection_store.connection import CollectionStoreError
     from .vault_store import cli_fence
 
@@ -4137,12 +4147,12 @@ def _reclaim_schema_main(argv: list[str]) -> int:
     else:
         print(f"{verb} {len(report['removed'])} file(s), {report['reclaimed_kb']} KB:")
     for relative in report["removed"]:
-        print(f"  {managed_join(f'_Schema/{relative}')}")
+        print(one_line(f"  {managed_join(f'_Schema/{relative}')}"))
     if report["declined"]:
         kept = len(report["declined"])
         print(f"Kept {kept} stored {'copy' if kept == 1 else 'copies'}:" if report.get("in_store") else f"Kept {kept} file(s):")
         for entry in report["declined"]:
-            print(f"  {managed_join('_Schema/')}{entry['path']} — {entry['reason']}")
+            print(one_line(f"  {managed_join('_Schema/')}{entry['path']} — {entry['reason']}"))
     if not report["applied"]:
         print("Re-run with --apply to delete.")
     return 0
@@ -4177,13 +4187,17 @@ def _cell_init_main(argv: list[str]) -> int:
         _cell_init_failure_line("CELL_INIT_VAULT_INVALID", "vault_path")
         return 1
 
-    from . import cell_init, cloud_cell, privacy_log
+    import logging
+
+    from . import cell_init, cell_store, cloud_cell, log_events, privacy_log
     from .vault_store import cli_fence
 
     # The same content redaction the server installs (design D3 "Output"): a
     # failure below must never let a query- or path-shaped detail escape
     # through a log line this process emits before it exits.
     privacy_log.install_hosted_log_redaction()
+    # The store step's events carry their cause in fields, which the default output on stderr leaves out.
+    logging.lastResort.setFormatter(log_events.KeyValueFormatter())
 
     try:
         cli_fence.require("cell-init", vault)
@@ -4201,17 +4215,21 @@ def _cell_init_main(argv: list[str]) -> int:
         # Design D5: cellctl puts this key in the cell's Secret once the cell
         # has a recorded backup; the init container reads it optionally.
         backed_up = os.environ.get("EVERMATTER_CLOUD_CELL_BACKED_UP") == "true"
-        result = cell_init.run_cell_init(vault, host_root=host_root, backed_up=backed_up)
+        # cellctl sets this on the init container of a volume that has never served.
+        create = host_root is not None and os.environ.get(cell_store.CREATE_ENV) == "1"
+        result = cell_init.run_cell_init(vault, host_root=host_root, backed_up=backed_up, create_in_store=create)
         store = None
         if host_root is not None:
-            from . import cell_store
-
             # The upgrade hold's key, once per restore point id; every refusal keeps the mode with a named code.
-            store = cell_store.run_in_cell(vault, host_root=host_root, key=os.environ.get(cell_store.KEY_ENV))
+            store = cell_store.run_in_cell(
+                vault, host_root=host_root, key=os.environ.get(cell_store.KEY_ENV), backed_up=backed_up)
     except cell_init.CellInitError as error:
         if error.code == cell_init.EMPTY_VOLUME_REFUSED:
             cell_init.report_refusal(error.code)
         _cell_init_failure_line(error.code, error.step)
+        return 1
+    except cell_store.CreationRefused as refused:
+        _cell_init_failure_line(refused.code, "vault_store")
         return 1
     except cli_fence.StoreFenceRefusal as refused:
         _cell_init_failure_line(refused.code, "vault_store")
@@ -4287,6 +4305,10 @@ def _init_main(argv: list[str]) -> int:
             print("  Originals are stored once, however many filings share their bytes.")
         else:
             print(f"  {storage['action']}")
+    if (reason := report.get("store_mode_reason")) is not None:
+        print("  This vault is in "
+              + ("store mode and ready to use. The move reported: " if report["store_mode"]
+                 else "file mode and ready to use. It is not in store mode because: ") + reason)
     print("Next:")
     print("  1. Point Claude Code at this vault (see QUICKSTART.md).")
     print(
@@ -4855,7 +4877,9 @@ def _faces_on_main(argv: list[str]) -> int:
         while face_scan.backfill_running(root):
             progress = face_scan.progress(root)
             total = "unknown" if progress.total is None else progress.total
-            print(f"\rScanned {progress.processed} of {total} pictures.", end="", flush=True)
+            # The return to the start of the line is the product's own, so it goes past `_PlainStream`.
+            print(end="\r", file=getattr(sys.stdout, "_stream", sys.stdout))
+            print(f"Scanned {progress.processed} of {total} pictures.", end="", flush=True)
             time.sleep(2)
     except KeyboardInterrupt:
         face_scan.stop_backfill(root, timeout=30)
@@ -5686,10 +5710,13 @@ def _simple_maintain_main(argv: list[str]) -> int:
                         _offline_vault_root(args.vault), why="managed upgrade to store mode"
                     )
             except Exception as error:  # noqa: BLE001 - the handoff needs the refusal's stable text
+                # The upgrade shows this text and nothing else, so it carries the remedy, as the plan's refusal does.
+                refusal = " ".join(filter(None, (
+                    str(error) or type(error).__name__, getattr(error, "remediation", None))))
                 if args.json:
-                    print(json.dumps({"success": False, "error": {"message": str(error)}}))
+                    print(json.dumps({"success": False, "error": {"message": refusal}}))
                 else:
-                    print(f"Error: {error}", file=sys.stderr)
+                    print(f"Error: {refusal}", file=sys.stderr)
                 return 1
         collections, unsafe = None, False
         if args.migrate_collections:
@@ -5755,7 +5782,7 @@ def _simple_maintain_main(argv: list[str]) -> int:
 # flags, their REQUIRED params stay flags and everything else is reachable via a
 # repeatable `--field key=value`, so the CLI stays clean.
 _FIELD_ESCAPE = frozenset({"remember", "replace_memory"})
-_FIELD_ESCAPE_VISIBLE_PARAMS = frozenset({"slug", "response_detail"})
+_FIELD_ESCAPE_VISIBLE_PARAMS = frozenset({"slug", "response_detail", "title", "content", "by"})
 _LEGACY_EDIT_BOOL_FIELDS = frozenset({"replace_all", "overwrite", "allow_curated", "validate_only"})
 
 
@@ -5933,6 +5960,70 @@ def _normalize_cli_edit(cmd, raw: dict, cli_ops) -> dict:  # noqa: ANN001
     )
 
 
+#: The control characters, which a terminal obeys instead of showing them, except the tab and the end of a line.
+_TERMINAL_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+#: Those of them that JSON may hold as they are. A terminal obeys them there too.
+_JSON_CONTROL = re.compile(r"[\x7f-\x9f]")
+
+
+class _PlainStream:
+    """A text stream that writes a space for each control character."""
+
+    def __init__(self, stream) -> None:
+        self._stream = stream
+
+    def write(self, text: str) -> int:
+        return self._stream.write(self._shown(text))
+
+    def _shown(self, text: str) -> str:
+        return _TERMINAL_CONTROL.sub(" ", text)
+
+    def writelines(self, lines: Iterable[str]) -> None:
+        for line in lines:
+            self.write(line)
+
+    def __getattr__(self, name: str):
+        return getattr(self._stream, name)
+
+
+class _JsonStream(_PlainStream):
+    """A text stream that writes a control character of JSON as its escape, so that a reader gets the same value."""
+
+    def _shown(self, text: str) -> str:
+        return _JSON_CONTROL.sub(lambda found: f"\\u{ord(found[0]):04x}", text)
+
+
+def _json_output() -> contextlib.AbstractContextManager[object]:
+    return contextlib.redirect_stdout(_JsonStream(sys.stdout))
+
+
+@contextlib.contextmanager
+def _plain_output(*, as_written: tuple[str, ...] = ()) -> Iterator[None]:
+    """What a command prints here for a person to read is plain text, whatever a saved title or path holds.
+
+    `as_written` names the streams that keep every character.
+    """
+    with contextlib.ExitStack() as streams:
+        if "stdout" not in as_written:
+            streams.enter_context(contextlib.redirect_stdout(_PlainStream(sys.stdout)))
+        if "stderr" not in as_written:
+            streams.enter_context(contextlib.redirect_stderr(_PlainStream(sys.stderr)))
+        yield
+
+
+@contextlib.contextmanager
+def _plain_command(name: str, argv: list[str]) -> Iterator[None]:
+    """`_plain_output` for a whole command, but `_json_output` for its JSON, and neither for the streams that
+    `_AS_WRITTEN` names."""
+    as_written = _AS_WRITTEN.get(name, ())
+    as_json = name in _ONLY_JSON or "--json" in argv
+    with _plain_output(as_written=(*as_written, "stdout") if as_json else as_written):
+        with _json_output() if as_json and "stdout" not in as_written else contextlib.nullcontext():
+            yield
+
+
 def _print_adopt_human(result: dict) -> None:
     summary = result.get("summary") or {}
     totals = summary.get("totals") or {}
@@ -5992,7 +6083,10 @@ def _print_adopt_human(result: dict) -> None:
             print(f"  Ref: {plan.get('proposal_ref')}")
 
 
+@_plain_output()
 def _print_human(result, *, op: str | None = None) -> None:
+    from .cli_ops import one_line
+
     specialized_op = op in {"adopt", "adopt_vault", "review_memory", "triage_memory"}
     if specialized_op and isinstance(result, dict):
         # A committed write answers with an outcome sentence; its leaf is under `diagnostics`.
@@ -6011,13 +6105,13 @@ def _print_human(result, *, op: str | None = None) -> None:
             print(json.dumps(result, indent=2, ensure_ascii=False, default=str))
             return
     if op in {"adopt", "adopt_vault"} and isinstance(result, dict):
-        _print_adopt_human(result)
+        _print_adopt_human(one_line(result))
         return
     if op == "review_memory" and isinstance(result, dict) and "items" in result:
-        _print_review_human(result)
+        _print_review_human(one_line(result))
         return
     if op == "triage_memory" and isinstance(result, dict):
-        _print_triage_human(result)
+        _print_triage_human(one_line(result))
         return
     if isinstance(result, dict) and isinstance(result.get("hits"), list) and "user_summary" in result:
         # A search reply: the human view lists the hits and then prints the notice;
@@ -6025,7 +6119,7 @@ def _print_human(result, *, op: str | None = None) -> None:
         rest = {key: value for key, value in result.items() if key not in {"user_summary", "notice"}}
         _print_human(rest["hits"] if set(rest) == {"hits"} else rest, op=op)
         if isinstance(result.get("notice"), str):
-            print(f"note: {result['notice']}")
+            print(f"note: {one_line(result['notice'])}")
         return
     if (
         isinstance(result, dict)
@@ -6037,7 +6131,7 @@ def _print_human(result, *, op: str | None = None) -> None:
         )
     ):
         _print_human(result["hits"], op=op)
-        referents = result["referents"]
+        referents = one_line(result["referents"])
         resolved = ", ".join(
             str(item.get("title") or item.get("path") or "")
             for item in referents.get("resolved") or []
@@ -6057,8 +6151,7 @@ def _print_human(result, *, op: str | None = None) -> None:
             return
         for item in result:
             if isinstance(item, dict) and "path" in item:
-                title = item.get("title") or ""
-                print(f"{item['path']}  {title}".rstrip())
+                print(one_line(f"{item['path']}  {item.get('title') or ''}").rstrip())
             else:
                 print(json.dumps(item, ensure_ascii=False, default=str))
     else:
@@ -6214,7 +6307,8 @@ def _core_op_main(argv: list[str], *, local_transfer_transport=None) -> int:
             if "--json" in argv:
                 print(json.dumps(cli_ops.envelope(False, error=err), default=str))
             else:
-                print(f"Error [{err['code']}]: {err['message']}", file=sys.stderr)
+                with _plain_output():
+                    print(f"Error [{err['code']}]: {err['message']}", file=sys.stderr)
             return 1
 
     parser = _CLIParser(prog="kb", description="Query and write the local vault.")
@@ -6321,12 +6415,13 @@ def _core_op_main(argv: list[str], *, local_transfer_transport=None) -> int:
                 reply = reporting_detail.with_guidance(reply, reporting_detail.guidance(root, caller=principal))
             print(json.dumps(reply, default=str))
         else:
-            print(f"Error [{err['code']}]: {err['message']}", file=sys.stderr)
-            # Where a refused save's input is kept, and its reference; without it a person cannot find the save.
-            if fate := cli_ops.person_fate(err):
-                print(fate, file=sys.stderr)
-            if err.get("remediation"):
-                print(err["remediation"], file=sys.stderr)
+            with _plain_output():
+                print(f"Error [{err['code']}]: {err['message']}", file=sys.stderr)
+                # Where a refused save's input is kept, and its reference; without it a person cannot find the save.
+                if fate := cli_ops.person_fate(err):
+                    print(fate, file=sys.stderr)
+                if err.get("remediation"):
+                    print(err["remediation"], file=sys.stderr)
         return 1
     finally:
         from . import writer_lease
@@ -6647,6 +6742,16 @@ _WITHOUT_CLI_LOG: frozenset[str] = frozenset(
         "move-state",
     }
 )
+#: The streams that a table entry writes to a program or moves the cursor on, so `_plain_output` leaves them alone:
+#: the progress bars of a download, and a screen. A stream of bytes has no text to change.
+# nosemgrep: ep-word-set -- This CLI's own parser registers these subcommand names.
+_AS_WRITTEN: dict[str, tuple[str, ...]] = {
+    "warm": ("stderr",),
+    "tui": ("stdout", "stderr"),
+}
+#: The table entries whose stdout is JSON without a `--json`.
+# nosemgrep: ep-word-set -- This CLI's own parser registers these subcommand names.
+_ONLY_JSON: frozenset[str] = frozenset({"attach", "intake"})
 # Subcommands `_dispatch_main` routes explicitly, before falling through to `_serve_main`: all of `_COMMANDS`
 # but those. `_is_cli_only_invocation` reads it at call time.
 _CLI_ONLY_SUBCOMMANDS: frozenset[str] = frozenset(_COMMANDS) - _WITHOUT_CLI_LOG
@@ -6660,13 +6765,14 @@ def _run_command(name: str, argv: list[str], *, unread_layout: Exception | None 
     """
     from .vault_store import cli_fence
 
-    try:
-        if unread_layout is not None:
-            cli_fence.refuse_unread_layout([name, *argv], unread_layout)
-        return _COMMANDS[name](argv)
-    except cli_fence.StoreFenceRefusal as refused:
-        print(f"Error [{refused.code}]: {refused.reason}", file=sys.stderr)
-        return 1
+    with _plain_command(name, argv):
+        try:
+            if unread_layout is not None:
+                cli_fence.refuse_unread_layout([name, *argv], unread_layout)
+            return _COMMANDS[name](argv)
+        except cli_fence.StoreFenceRefusal as refused:
+            print(f"Error [{refused.code}]: {refused.reason}", file=sys.stderr)
+            return 1
 
 
 if __name__ == "__main__":

@@ -72,8 +72,8 @@ _PROJECTION_RELEASE_ERRORS = (
 )
 
 
-def _json(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+#: `json.dumps` with these options builds an encoder for each call, and a whole read encodes every row.
+_json = json.JSONEncoder(ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode
 
 
 def _project_keys(frontmatter: Mapping[str, Any]) -> tuple[str, ...]:
@@ -192,12 +192,9 @@ def inherited_changed(before: str, after: str) -> bool:
 
 
 def _own_classes(schema: collections.ItemSchema, values: Mapping[str, Any]) -> list[str]:
-    """The classes a row names in its `sensitivity` field. Only an array of strings is that field: a column of
-    the same name and another type is an ordinary column, and no class."""
+    """The classes a row names in its `sensitivity` field."""
     spec = schema.fields.get(SENSITIVITY)
-    if spec is None or spec.type != "array" or spec.items is None or spec.items.type != "string":
-        return []
-    if values.get(SENSITIVITY) is None:
+    if not sensitivity_classes.takes_list(spec) or values.get(SENSITIVITY) is None:
         return []
     collections.validate_field_value(SENSITIVITY, values[SENSITIVITY], spec)
     return list(values[SENSITIVITY])
@@ -845,6 +842,23 @@ def row_prefix(item_type: str, cid: str) -> str:
     return f"{context_refs.STORED_SCHEME}://{item_type}/{cid}/"
 
 
+def row_ref_lists(policy) -> dict[str, tuple[int, ...]]:
+    """Index each stored reference by the scope lists that name it."""
+    lists = (refs for scope in policy.scopes.values() for refs in (scope.refs, scope.exclude_refs))
+    memberships: dict[str, list[int]] = {}
+    for index, refs in enumerate(lists):
+        for ref in refs:
+            memberships.setdefault(context_refs.stored(ref), []).append(index)
+    return {ref: tuple(indices) for ref, indices in memberships.items()}
+
+
+def row_mentions(ref, lists, tombstones):
+    """The lists and tombstone that name this row, or None when no identity test distinguishes it."""
+    named = lists.get(ref)  # row_prefix already uses the stored scheme
+    buried = bool(tombstones) and lifecycle.is_tombstoned_in(tombstones, ref)
+    return (named, buried) if named or buried else None
+
+
 def held_identity(cid: str, held_id: str) -> str:
     """The grant identity of held candidate ``held_id`` of collection ``cid``, in the stored spelling."""
     return f"{context_refs.STORED_SCHEME}://collection-held/{cid}/{held_id}"
@@ -1262,12 +1276,14 @@ def _store_stamp(conn, *, include_sensitivity):
     pattern = "key IN (?, ?, ?, ?)"
     keys = (META_STORE_ID, META_INSTANCE_ID, META_LINEAGE, META_SCHEMA_VERSION)
     if include_sensitivity:
-        from ..vault_store import sensitivity_lineage
+        from ..vault_store import rederive, sensitivity_lineage
 
         # Classes can spread to items that the transaction head leaves unchanged.
+        # A class scope can go live during a page batch and make history depend on its pending lineage.
         rows_stamps = sensitivity_lineage.ROWS_STAMP
-        pattern += " OR key = ? OR (key > ? AND key < ?)"
-        keys += (sensitivity_lineage.PAGES_STAMP, rows_stamps, rows_stamps[:-1] + chr(ord(rows_stamps[-1]) + 1))
+        pattern += " OR key IN (?, ?) OR (key > ? AND key < ?)"
+        keys += (rederive.BATCH_REVISION, sensitivity_lineage.PAGES_STAMP,
+                 rows_stamps, rows_stamps[:-1] + chr(ord(rows_stamps[-1]) + 1))
     meta = conn.execute(
         f"SELECT key, value FROM store_meta WHERE {pattern} ORDER BY key", keys,
     ).fetchall()
@@ -1429,6 +1445,15 @@ class KeptView:
         return not moved
 
 
+@dataclass(frozen=True, slots=True)
+class _HistoryCheckpoint:
+    store: tuple
+    collections: OrderedDict
+    windows: OrderedDict
+    sweep: object
+    versions: tuple[int, int]
+
+
 class ReleaseCache:
     """Handle-owned pure state; proposed identities belong to the transaction."""
 
@@ -1445,7 +1470,7 @@ class ReleaseCache:
         self.history = PrefixProofs()
         self.history_windows = OrderedDict()
         self.history_sweep = None
-        self.history_sweep_before = None
+        self.history_before = None
         self.history_sweep_next = None
         self.history_sweep_staged = False
         self.history_queue_next = {}
@@ -1489,6 +1514,8 @@ class ReleaseCache:
         self.accounted = conn.total_changes
         self.unmanaged = False
         self.free = False
+        #: The changes of the open transaction that `lineage_step` counted.
+        self.lineage_changes = 0
 
     def _stamp(self):
         return (self.conn.total_changes, self.conn.execute("PRAGMA data_version").fetchone()[0],
@@ -1504,7 +1531,7 @@ class ReleaseCache:
             if stamp[0] != self.accounted or stamp[1:] != self.observed[1:] or self.unmanaged:
                 self.unmanaged = True
                 self.last_drop = self.last_whole_drop = self._moved(stamp, f"in {self.owner or 'an unnamed transaction'}")
-                self.clear()
+                self.clear(events=not self._events_unmoved(stamp))
         else:
             changed = self._stamp() != self.observed
             if changed or self.unmanaged:
@@ -1519,10 +1546,29 @@ class ReleaseCache:
         return ("other connection" if stamp[1] != self.observed[1] else
                 "schema change" if stamp[2] != self.observed[2] else f"unrecorded write {where}")
 
-    def clear(self):
+    def _events_unmoved(self, stamp):
+        """Whether the open transaction is accounted for but for its lineage steps, so each proven event holds."""
+        return (stamp[0] == self.accounted + self.lineage_changes
+                and self.history_before is not None and stamp[1:] == self.history_before.versions)
+
+    @contextmanager
+    def lineage_step(self):
+        """Count the writes inside as changes of class lineage alone, never of a collection, a row or an event.
+
+        They stay unaccounted for every kept decision, state and window: classes may reach rows of any collection. But
+        the events that are proven already stay proven, so a save does not verify its collection's whole history again.
+        The names are trusted as those of `account` are.
+        """
+        before = self.conn.total_changes
+        yield
+        self.lineage_changes += self.conn.total_changes - before
+
+    def clear(self, *, events=True):
+        """Drop everything kept; without ``events``, everything but the proofs of the committed events."""
         self.discard_history()
         self.inspections.clear()
-        self.history.clear()
+        if events:
+            self.history.clear()
         self.states.clear()
         self.contracts.clear()
         self.memberships.clear()
@@ -1561,9 +1607,10 @@ class ReleaseCache:
     def _charge_history(self):
         from .inspection import _size
 
-        size = sys.getsizeof(self.history_windows)
-        size += sum(_size(key) + _size(window) for key, window in self.history_windows.items())
-        size += _size((self.history_sweep, self.history_sweep_next, self.history_sweep_before, self.history_queue_next))
+        # Count windows shared by the transaction and its rollback snapshot only once.
+        before = self.history_before
+        size = _size((self.history_windows, self.history_sweep, self.history_sweep_next, self.history_queue_next,
+                      (before.windows, before.sweep) if before else ()))
         self.inspections.reserve(size)
         return size
 
@@ -1610,7 +1657,7 @@ class ReleaseCache:
     def queued_history_sweep(self):
         return self.history_sweep_next if self.history_sweep_staged else self.history_sweep
 
-    def begin(self, *, collection_free=False, owner=None):
+    def begin(self, *, collection_free=False, lineage_only=False, owner=None):
         """Open a transaction's accounting; ``collection_free`` explains each change it makes.
 
         A collection-free transaction writes only the vault store's own tables (its pages, manifest,
@@ -1629,8 +1676,13 @@ class ReleaseCache:
         self.owner = owner
         self.replacements = {}
         self.accounted = self.conn.total_changes
+        self.lineage_changes = 0
         self.prepared = {}
-        self.history_sweep_before = self.history_sweep
+        # Proofs, windows and the sweep are immutable values. Copy only their bounded indexes, before
+        # a write can replace a prefix, withdraw a row or advance discovery past an uncommitted event.
+        self.history_before = _HistoryCheckpoint(self.history.store, self.history.collections.copy(),
+                                                 self.history_windows.copy(), self.history_sweep, self.observed[1:])
+        self.lineage_only = lineage_only
         self.history_sweep_next, self.history_sweep_staged = None, False
         self.history_queue_next = {}
 
@@ -1645,8 +1697,16 @@ class ReleaseCache:
             self.accounted += changes
 
     def touch(self, cid, identity=None):
+        """Name a written row, or the whole collection, and drop the state proposed before it.
+
+        The next check, file name or commit then reads the rows as they are written. A proposed
+        state exists only once the transaction moved the collection's epoch or its kept state was
+        shed, so a write of many rows under an unmoved manifest drops nothing.
+        """
         if self.pending is not None:
             self.pending.setdefault(cid, set()).add(identity)
+            for include_sensitivity in (False, True):
+                self.replacements.pop((cid, include_sensitivity), None)
 
     def wrote_views(self, cid):
         """Name a collection whose projection state rows (in-place hold marks included) this transaction may write.
@@ -1765,17 +1825,23 @@ class ReleaseCache:
         elif changed or self.unmanaged:
             self.discard_history()
             self.inspections.clear()
-            self.history.clear()
+            if not (committed and self._events_unmoved(self.prepared_stamp)):
+                self.history.clear()
             self.states.clear()
             self.contracts.clear()
             self.memberships.clear()
             self.decisions.clear()
-        if not committed:
+        # A real rollback undid every change since begin. A lineage batch left the chain and the
+        # rows alone. PageContext rechecks the class stamp, pending rows and release inputs on reuse.
+        restore = not committed or (self.lineage_only and not self.pending and not self.views_written)
+        before = self.history_before
+        if restore and before is not None and before.versions == self.observed[1:]:
+            self.history.store, self.history.collections = before.store, before.collections
+            self.history_windows, self.history_sweep = before.windows, before.sweep
+        elif not committed:
             self.history.clear()
             self.discard_history()
-        if not committed:
-            self.history_sweep = self.history_sweep_before
-        self.history_sweep_before = None
+        self.history_before = None
         self.history_sweep_next, self.history_sweep_staged = None, False
         self.history_queue_next = {}
         self._charge_history()
@@ -1989,7 +2055,7 @@ class OperationAuthorization:
         self._manifest_evidence = {}
         self._subject_contracts = {}
         self.summary_memo = {}
-        self._scope_ref_lists: tuple[frozenset[str], ...] | None = None
+        self._scope_ref_lists: dict[str, tuple[int, ...]] | None = None
         self._folder_tests: dict[str, tuple[Callable[[str], bool], ...]] = {}
         # The release inputs of this snapshot that a kept projection decision is keyed on, read once.
         self._kept_inputs = None
@@ -2120,6 +2186,7 @@ class OperationAuthorization:
                   if typed_storage.collection_encoding(self.conn, cid) != typed_storage.JSON_V1 else None)
         typed = {} if layout is None else typed_storage.selected_current_rows(
             self.conn, layout, [row["row_id"] for row in rows], plan.fields, max_bytes=256 * 1024, check=check)
+        head = _json(cid)
         for index, row in enumerate(rows):
             if index % 256 == 0:
                 check()  # a clock read per row would cost more than the decode it bounds
@@ -2128,9 +2195,11 @@ class OperationAuthorization:
                                             max_bytes=256 * 1024, check=lambda: None)
             else:
                 values = typed.pop(row["row_id"])
-            row["values_json"] = _json(values)
+            encoded = row["values_json"] = _json(values)
             row["body"] = ""
-            row["public_version"] = hashlib.sha256(_json([cid, row["item_key"], values]).encode()).hexdigest()
+            # The bytes of `_json([cid, item_key, values])`, without encoding the values a second time.
+            row["public_version"] = hashlib.sha256(
+                f"[{head},{_json(row['item_key'])},{encoded}]".encode()).hexdigest()
         visible = hashlib.sha256(_json(sorted((row["item_key"], row["public_version"]) for row in rows)).encode()).hexdigest()
         return rows, visible
 
@@ -2685,8 +2754,7 @@ class OperationAuthorization:
             admitted = self.released_versions(cid, visit=self._bounded_visits(check))
             released = len(admitted)
             row_ids = frozenset(row_id for row_id, _version in admitted)
-            for row_id, version in admitted:
-                visible.update(f"{row_id}:{version}\n".encode())
+            visible.update("".join(f"{row_id}:{version}\n" for row_id, version in admitted).encode())
         if released == rows:
             visible.update(selection.container.encode())
         release = SummaryRelease(selection.manifest, selection.decision, selection.row_prefix,
@@ -2847,7 +2915,7 @@ class OperationAuthorization:
         prefix = row_prefix(contract[5].item_type, cid)
         lists = self._ref_lists()
         # Only a tombstone that holds the collection's id can name one of its rows.
-        marked = any(cid in tombstone for tombstone in self.tombstones)
+        tombstones = self.tombstones if any(cid in t for t in self.tombstones) else ()
         # A write also reads the path's write floor and capture folder, so it keeps each file apart.
         folder = None if self.mutation else _items_folder(contract)
         tests = () if folder is None else self._path_tests(folder)
@@ -2861,19 +2929,20 @@ class OperationAuthorization:
         if row_ids is not None:
             chosen, args = " AND row_id IN (SELECT value FROM json_each(?))", (cid, json.dumps(sorted(set(row_ids))))
         decided: dict[tuple, bool] = {}
+        shared = shared_row_path(contract)
         with closing(self.conn.execute(
                 f"SELECT {columns} FROM items WHERE collection_id=?{chosen}", args)) as cursor:
             for row in cursor:
                 visit()
                 ref = prefix + row[1]
-                path = _row_policy_path(contract, row[4])
+                path = row[4] if shared is None else shared
                 place = tuple(test(path) for test in tests) if folder is not None and _below(folder, path) else path
+                # PageContext._shows keeps named rows apart. Here equal memberships can share a decision.
+                named = row_mentions(ref, lists, tombstones)
                 # The row's proven classes (`row[6]`) are an input too: rows equal in metadata may inherit apart.
                 # The overlay can withhold one row while its peers still hold the same stored classes.
                 pending = bool(withheld) and row_key(row[0]) in withheld
-                inputs = (place, row[5], row[6], pending,
-                          tuple(index for index, refs in enumerate(lists) if context_refs.stored(ref) in refs),
-                          marked and lifecycle.is_tombstoned_in(self.tombstones, ref),
+                inputs = (place, row[5], row[6], pending, named,
                           row[0] if ref in self.grants else None)
                 if inputs not in decided:
                     try:
@@ -2907,7 +2976,7 @@ class OperationAuthorization:
         if (any(_row_rest(identity, prefix) is not None for identity in self.grants)
                 or any(cid in tombstone for tombstone in self.tombstones)):
             return None
-        keys = sorted({rest for refs in self._ref_lists() for ref in refs
+        keys = sorted({rest for ref in self._ref_lists()
                        if (rest := _row_rest(ref, prefix)) is not None})
         named = [row_id for (row_id,) in self.conn.execute(
             "SELECT row_id FROM items WHERE collection_id=? AND item_key IN (SELECT value FROM json_each(?))",
@@ -2949,15 +3018,9 @@ class OperationAuthorization:
             self._folder_tests[folder] = tuple(tests)
         return self._folder_tests[folder]
 
-    def _ref_lists(self) -> tuple[frozenset[str], ...]:
-        """Every non-empty ``refs`` and ``exclude_refs`` list of the policy's scopes, in one fixed order.
-
-        Each reference is in its stored spelling, so a policy may name a row in either scheme.
-        """
+    def _ref_lists(self) -> dict[str, tuple[int, ...]]:
         if self._scope_ref_lists is None:
-            self._scope_ref_lists = tuple(frozenset(map(context_refs.stored, refs))
-                                          for scope in self.policy.scopes.values()
-                                          for refs in (scope.refs, scope.exclude_refs) if refs)
+            self._scope_ref_lists = row_ref_lists(self.policy)
         return self._scope_ref_lists
 
     def _manifest_memo_key(self, cid: str) -> tuple[str, int]:
@@ -3590,7 +3653,9 @@ class OperationAuthorization:
         current_count = len(state.subjects) - 1
         for identity, subject in self.cache.overlay(cid, include_sensitivity=self.include_sensitivity).items():
             current_count += (subject is not None) - (identity in state.subjects)
-        if self.policy.empty and len(allowed) == current_count:
+        # The writer compares this one hash, so an owner who reads every item gets it beside any policy. Another caller
+        # does not: a hidden item that is added later would change what they hold.
+        if (self.policy.empty or raw_protection.is_owner(self.who)) and len(allowed) == current_count:
             generation, audit_head = self.conn.execute(
                 "SELECT generation,audit_head FROM collections WHERE collection_id=?", (cid,),
             ).fetchone()
@@ -3933,7 +3998,8 @@ class OperationAuthorization:
                 cache._remember(cache.render_proofs, key, proof, _MAX_CACHED_SUBJECTS)
             return True
         # Migration preserves initial source bytes before asynchronous stamping.
-        return legacy_originals.current_view_matches(self.conn, projection, content)
+        return legacy_originals.current_view_matches(
+            self.conn, projection, content, root=self.root)
 
     def allows_file(
         self, path: str, *, content_sha256: str | Callable[[], str] | None = None
@@ -3999,13 +4065,15 @@ class OperationAuthorization:
         admit = connector_boundary.scopes_filter(self.root, self.who)
         # A floor or a collection's placement decides more than a page's scopes, so `allows_file` decides those.
         plain = [path for path in paths if not raw_protection.floored(path) and not ownership.relevant(path)]
+        # Only a restricted caller needs the page beside a captured file, which `allows_file` asks.
+        whole = not egress.caller_restricted(self.root, principal=self.who)
         deadline = runtime.current_deadline()
         answers: dict[str, bool] = {}
         for start in range(0, len(plain), store_read.KEYS_PER_QUERY):
             if deadline is not None and (expired := deadline.expired()) is not None:
                 raise runtime.records_refusal(expired, deadline)
             chunk = plain[start:start + store_read.KEYS_PER_QUERY]
-            for path, scopes in page_admission.scopes_many(self.root, chunk, self.policy).items():
+            for path, scopes in page_admission.scopes_many(self.root, chunk, self.policy, described=whole).items():
                 if not admit(path, scopes):
                     answers[path] = False
                     continue
@@ -4068,6 +4136,8 @@ class OperationAuthorization:
         decision = Decision(0)
         try:
             if not self._floors_admit(path):
+                return False
+            if metadata is None and not egress.captured_page_permits(self.root, path, self.who, purpose=self.purpose):
                 return False
             # A renderer supplies canonical metadata; otherwise the path places the file when it can.
             if metadata is not None:
@@ -4290,12 +4360,11 @@ class OperationAuthorization:
                 charge_queued_record_visits(release.rows)
             with closing(self.conn.execute("SELECT * FROM items WHERE collection_id=? ORDER BY row_id", (cid,))) as cursor:
                 names = [column[0] for column in cursor.description]
+                row_id = names.index("row_id")
                 while batch := cursor.fetchmany(512):
                     check()
-                    batch = [dict(zip(names, row, strict=True)) for row in batch]
-                    if release.row_ids is not None:
-                        batch = [row for row in batch if row["row_id"] in release.row_ids]
-                    rows.extend(batch)
+                    rows.extend(dict(zip(names, row, strict=True)) for row in batch
+                                if release.row_ids is None or row[row_id] in release.row_ids)
         rows.sort(key=_key_order)
         held = {subject.row_id for subject, decision in release.held if decision.level >= 6}
         if records is not None and not paid:

@@ -76,18 +76,21 @@ class MediaStorage:
     A figure is None when the cell could not read it: unknown, never 0. `captured_at` is the cell's reading time, as
     the cell wrote it into its record. `media_observed_at` is the time of the owner census behind the media figure,
     which offload recorded and which can be much older than the reading; None where that figure is. For a record the
-    Job could not read, both figures are None and `captured_at` is the hold start."""
+    Job could not read, both figures are None and `captured_at` is the hold start. `media_count_failed` is the cell's
+    word that a count of its media failed; a None figure alone can be a store that was never counted."""
 
     vault_bytes: int | None
     media_used_bytes: int | None
     captured_at: datetime
     media_observed_at: datetime | None
+    media_count_failed: bool = False
 
 
 IDENTITY_CONFLICT = "IDENTITY_CONFLICT"
 INIT_DEADLINE_EXCEEDED = "INIT_DEADLINE_EXCEEDED"
 BACKUP_FAILED = "BACKUP_FAILED"
 RESTORE_FAILED = "RESTORE_FAILED"
+RESTORE_STORE_INCOMPLETE = "RESTORE_STORE_INCOMPLETE"
 NO_GOOD_IMAGE = "NO_GOOD_IMAGE"
 TARGET_REJECTED = "TARGET_REJECTED"
 UPGRADE_STALLED = "UPGRADE_STALLED"
@@ -404,6 +407,9 @@ class ClusterObservation:
     # hosted-tenant-cell: the upgrade hold's pinned store migration action and its recorded restore point.
     statefulset_store_migration: str | None = None
     statefulset_store_restore_point: str | None = None
+    # The hold changes no image: it exists for its store action alone.
+    statefulset_store_move: bool = False
+    statefulset_store_served: bool = False
     statefulset_upgrade_window: str | None = None
     statefulset_upgrade_window_at: str | None = None
     statefulset_candidate_since: datetime | None = None
@@ -485,6 +491,7 @@ class ClusterObservation:
     restore_job_running: bool = False
     restore_job_succeeded: bool = False
     restore_job_failed: bool = False
+    restore_store_incomplete: bool = False
 
     namespace_absent_confirmed: bool = False
     pv_absent_confirmed: bool = False
@@ -519,8 +526,11 @@ class Decision:
     upgrade_phase: str | None = None
     # hosted-tenant-cell: the store migration action that the upgrade hold pinned at its start, and the restic id
     # of the tagged restore point its backup recorded. Every Decision that leaves them None drops them.
+    store_create: bool = False
     store_migration: str | None = None
     store_restore_point: str | None = None
+    store_move: bool = False
+    store_served: bool = False
     # automate-cloud-releases D10: when the waiting target last showed catalogue rebuild progress, kept on the
     # StatefulSet so a cellctl restart keeps it.
     rebuild_seen_at: datetime | None = None

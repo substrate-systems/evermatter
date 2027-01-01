@@ -112,6 +112,18 @@ def test_version_json_rejects_service_target_url_credentials(tmp_path: Path) -> 
     assert "fragment-secret" not in result.stdout
 
 
+def test_version_json_escapes_terminal_control_characters(tmp_path: Path) -> None:
+    manifest = tmp_path / "managed-install.json"
+    version = "1.2.3" + "".join(chr(code) for code in range(0x7F, 0xA0))
+    manifest.write_text(json.dumps({"schema_version": 1, "service_version": version}), encoding="utf-8")
+
+    result = _run_version("--version", "--json", env={"EVERMATTER_MANAGED_INSTALL_MANIFEST": str(manifest)})
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.isascii() and "\x7f" not in result.stdout
+    assert json.loads(result.stdout)["managed_service_version"] == version
+
+
 def test_plain_version_is_a_single_stable_line() -> None:
     result = _run_version(
         "--version",
@@ -223,8 +235,8 @@ _BOOTSTRAPS = [
         [shutil.which("sh") or "sh", "scripts/install.sh"],
         id="install.sh",
         marks=pytest.mark.skipif(
-            sys.platform == "win32" or shutil.which("sh") is None,
-            reason="install.sh is the macOS and Linux bootstrap",
+            sys.platform in {"darwin", "win32"} or shutil.which("sh") is None,
+            reason="install.sh installs on Linux only",
         ),
     ),
     pytest.param(
@@ -282,6 +294,34 @@ def test_bootstrap_upgrades_an_existing_uv_tool_under_its_name(
     assert result.returncode == 0, result.stdout + result.stderr
     recorded = calls.read_text().splitlines()
     assert [call.rsplit(" --compile-bytecode", 1)[0] for call in recorded] == [expected]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the fake commands are POSIX scripts")
+def test_the_bootstrap_stops_on_a_mac_before_it_changes_anything(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "calls"
+    for name, body in {"uname": "echo Darwin", "curl": f'echo curl >> "{calls}"', "uv": f'echo uv >> "{calls}"'}.items():
+        (bin_dir / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        (bin_dir / name).chmod(0o755)
+    home = tmp_path / "home"
+    home.mkdir()
+
+    result = subprocess.run(
+        [shutil.which("sh") or "sh", "scripts/install.sh"],
+        cwd=ROOT,
+        env={"PATH": os.pathsep.join([str(bin_dir), "/usr/bin", "/bin"]), "HOME": str(home)},
+        stdin=subprocess.DEVNULL,
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=60,
+    )
+
+    assert result.returncode == 1
+    assert "does not run on a Mac yet" in result.stderr
+    assert not calls.exists()
+    assert list(home.iterdir()) == []
 
 
 def test_editable_project_root_comes_from_a_valid_direct_url(

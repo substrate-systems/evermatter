@@ -22,6 +22,7 @@ from test_read_door_serve import (  # noqa: F401 - the fixture is used by name
 from test_read_door_shadow import halves, mcp, shadow  # noqa: F401 - the fixtures are used by name
 
 from evermatter import (
+    capabilities,
     commands,
     find,
     read_door,
@@ -29,8 +30,10 @@ from evermatter import (
     read_door_search,
     read_door_serve,
     read_door_shadow,
+    read_engine_client,
     read_engine_search_state,
     reply_judge,
+    server_rest,
     source_corrections,
     writer_lease,
 )
@@ -126,8 +129,7 @@ def test_the_engine_gets_the_files_that_its_state_names(ask, search, vault, monk
 
 
 def test_a_page_withheld_while_the_engine_searched_does_not_leave(ask, search, vault):  # noqa: F811
-    """Catches a hit, or a page named beside one, that the caller may not see. Only the hit counts against the engine: the
-    worker drops what stands beside a hit without a word."""
+    """Keep the door's evidence for both the hit and pages named beside it."""
     deny = lambda: _deny_unrelated_folder_to_owner(vault)  # noqa: E731
     assert search()[0] == "served"
     assert search(meanwhile=deny)[::2] == ("withheld", [])
@@ -135,7 +137,7 @@ def test_a_page_withheld_while_the_engine_searched_does_not_leave(ask, search, v
     assert list(kept_back.values()) == ["withheld $.records[]"] and kept_back.keys() <= set(workers(vault, **QUERY)[1])
     beside = {"user_summary": "Found 1 match.", "hits": [{"path": OTHER, "title": "Deploy steps"}]}
     assert search(reply=beside, hits=[OTHER], beside=[PAGE])[0] == "withheld"
-    assert ask.attempts[-1].kept_back == {}
+    assert read_door.mark({"kind": read_door.WITHHELD, "path": PAGE}) in ask.attempts[-1].kept_back
 
 
 def test_a_page_that_only_took_a_place_in_the_ranking_holds_the_search_back_once_it_is_withheld(search, vault):
@@ -146,6 +148,21 @@ def test_a_page_that_only_took_a_place_in_the_ranking_holds_the_search_back_once
     deny = lambda: _deny_unrelated_folder_to_owner(vault)  # noqa: E731
     assert search(reply=shown, hits=[OTHER], meanwhile=deny)[::2] == ("governance_moved", [])
     assert search(reply=shown, hits=[OTHER])[0] == "served", "control: the page that it shows is not withheld"
+
+
+def test_judge_binds_search_hits_to_their_own_log_rows(search):
+    shown = {"hits": [{"path": OTHER}], "user_summary": "Found 1 match."}
+    assert search(reply=shown, hits=[PAGE], beside=[OTHER])[0] == "unrecorded"
+    assert search(reply=shown, hits=[OTHER])[0] == "served"
+
+
+def test_the_numbers_of_the_categories_leave_without_a_hit(search):
+    """Catches a door that asks the numbers of the categories for the page that Python counted them by. No reply names it, so
+    each such reply would go to the worker."""
+    counted = {"user_summary": "Found 1 category in use: fact (2).", "categories_in_use": [{"category": "fact", "count": 2}],
+               "categories_beyond_pool": 0, "categories_not_counted": 0}
+    assert search(reply=counted, hits=[PAGE], records=[])[:2] == ("served", counted)
+    assert search(reply={**counted, "hits": [{"path": OTHER}]}, hits=[PAGE], records=[])[0] == "unrecorded", "control"
 
 
 def test_a_replaced_source_that_a_hit_names_keeps_no_search_back(search, vault):
@@ -203,7 +220,7 @@ def test_a_search_that_the_engine_never_answers_does_not_wait(ask, search, monke
     monkeypatch.setattr(read_door_serve, "_slot", lambda *_: pytest.fail("it took a slot"))
     answered = lambda **more: ask("ask_memory", {**QUERY, **more}, served[1])[0]  # noqa: E731
     assert answered(deep=True, graph_enrich=True) == "graph_enrich_unported" and answered(rerank=True) == "reranker"
-    assert answered(projects=["harbor"]) == "projects_unported"
+    assert answered(projects=["harbor"], deep=True) == "projects_unported"
     monkeypatch.setattr(find, "auto_rerank_allowed_by_policy", lambda: True)
     monkeypatch.delenv("EVERMATTER_DISABLE_RANKING", raising=False)
     monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
@@ -238,6 +255,22 @@ def test_a_deep_search_gets_the_workers_pack_of_the_engines_hits(ask, search, va
     assert asked(meanwhile=lambda: _deny_unrelated_folder_to_owner(vault))[::2] == ("withheld", [])
 
 
+@pytest.mark.parametrize("fields", [{"more_may_match": True, "continuation": "rp1.a"}, {"more_may_match": False}, {"total": 2}])
+def test_a_deep_search_never_gets_the_pages_of_a_plain_one(ask, vault, search, fields):  # noqa: F811
+    """Catches a deep search that loses the word that more may match: the worker packs the first hits and pages none, so
+    the engine's page of a plain search is no answer to it."""
+    deep = {**QUERY, "deep": True}
+    plain, _ = workers(vault, **QUERY)
+    paths = [hit["path"] for hit in plain["hits"]]
+
+    def asked(reply):
+        return ask("ask_memory", deep, reply, [{"path": path, "whole": False} for path in paths], intents=[logged(paths)])
+
+    assert asked({**plain, **fields})[::2] == ("deep_paging", [])
+    assert asked(plain)[0] == "served", "control: a page that is not full"
+    assert search(reply={**plain, **fields})[0] == "served", "control: the plain search pages"
+
+
 def test_a_search_leaves_a_slot_to_the_page_reads(ask, search, vault):  # noqa: F811
     """Catches two slow searches that send every page read to the worker."""
     seen = []
@@ -254,7 +287,8 @@ def test_a_search_leaves_a_slot_to_the_page_reads(ask, search, vault):  # noqa: 
 
 
 @pytest.mark.parametrize(("command", "caller", "copy"), [
-    ("ask_memory", 2000, 5000), (read_door.RECALL, 2000, 5000), ("read_memory", 1000, 5000), ("record_memory", 1000, 5000)])
+    ("ask_memory", 2000, 5000), (read_door.RECALL, 2000, 5000), ("read_memory", 1000, 5000), ("record_memory", 1000, 5000),
+    (read_door.RECALL_REST, 300, 5000)])
 def test_each_command_has_its_own_limit_and_the_status_names_it(shadow, command, caller, copy):  # noqa: F811
     """Catches a limit that moves for every command when it was decided for one, and a status that leaves its reader to
     guess which of the four limits is in force."""
@@ -281,7 +315,7 @@ def test_the_status_says_what_a_caller_would_wait_with_the_door_on(shadow):  # n
         Read("ask_memory", reason="reranker", input="b", worker_ms=1000, door_ms=10)], [])
     found = shadow.summary()["ask_memory"]["if_on_ms"]
     assert found["worker"] == {"p50": 1000, "p95": 1000}
-    late = 500 + read_door.SILENCE_MS + 1000
+    late = 500 + read_door.SILENCE_MS + read_door.SEND_MS + 1000
     assert found["budget_500"] == {"p50": late, "p95": late}, "it is worse than without a door"
     assert found["budget_2000"] == {"p50": 1500, "p95": 1500}
 
@@ -314,6 +348,33 @@ def test_a_copy_counts_as_served_only_within_the_time_that_a_live_engine_gets(sh
     assert "a copy writes none" in waited["ask_memory"]["means"], "a live read waits for its receipt too"
 
 
+def test_the_status_says_what_the_hook_would_wait_at_its_own_budget(shadow):  # noqa: F811
+    """Catches a count that shows the wait of the hook with the longer silence of the other commands, or that leaves its
+    own budget out, and a share of late reads that is not by that budget."""
+    shadow.keep([Read(read_door.RECALL_REST, compared=read_door_shadow.Compared("same"), input="a", worker_ms=300,
+                      door_ms=ms) for ms in (200, 5000)], [])
+    found = shadow.summary()[read_door.RECALL_REST]["if_on_ms"]
+    assert found["budget_300"] == {"p50": 300 + 100 + 300, "p95": 300 + 100 + 300} and found["budget_500"]["p95"] == 900
+    assert shadow.summary()[read_door.RECALL_REST]["late_if_on"] == {"count": 1, "share": 0.5}
+    shadow.keep([Read("ask_memory", reason="reranker", input="b", worker_ms=1000, door_ms=400)], [])
+    found = shadow.summary()["ask_memory"]
+    assert "budget_300" not in found["if_on_ms"] and found["late_if_on"] == {"count": 0, "share": 0.0}
+
+
+def test_a_read_of_the_hook_is_late_when_a_live_engine_would_have_run_out_of_time(shadow):  # noqa: F811
+    """Catches a share of late reads that counts a copy as in time because its engine had the long budget, one by what the
+    other commands keep from their engine, and one that counts the replies that the door served."""
+    kept = sum(read_door_serve._PARTS_MS[read_door.RECALL_REST])
+    for late, name in enumerate("ab"):
+        shadow.keep([Read(read_door.RECALL_REST, compared=read_door_shadow.Compared("same"), input=name, worker_ms=300,
+                          door_ms=200, timings={"frame": 20, "engine": 300 - kept - 20 + late})], [])
+    shadow.keep([Read(read_door.RECALL_REST, reason=read_door_shadow.SAMPLED, input="c", worker_ms=300, door_ms=5000,
+                      compared=read_door_shadow.Compared("same"))], [])
+    found = shadow.summary()[read_door.RECALL_REST]
+    assert found["late_if_on"] == {"count": 1, "share": 0.5}
+    assert found["if_on_ms"]["budget_300"] == {"p50": 500, "p95": 500} and f"{kept} ms less" in found["if_on_ms"]["means"]
+
+
 def test_searches_that_are_late_do_not_end_the_shadow_of_the_page_reads(halves, monkeypatch):  # noqa: F811
     monkeypatch.setenv("EVERMATTER_READ_DOOR_ASK_MEMORY", "shadow")
     monkeypatch.setattr(DOOR, "shadowed", read_door.Routes({"read_page": "read_memory", "search_memory": "ask_memory"}))
@@ -335,79 +396,69 @@ def test_searches_that_are_late_do_not_end_the_shadow_of_the_page_reads(halves, 
     asyncio.run(scenario())
 
 
-def test_a_search_that_the_worker_cut_short_is_no_measure_of_the_engines():
-    """Catches an engine that is blamed for the hits which a starting worker did not find, and a cut that excuses a page
-    which only the door kept back."""
-    ours, theirs = mcp({"hits": [], "notice": "Still starting."}), mcp({"hits": [{"path": PAGE}]})
-    cut = [read_door.mark({"kind": read_door.CUT_SEARCH})]
-    assert read_door_shadow.compare(ours, theirs, ([], [])).verdict == "differs"
-    assert read_door_shadow.compare(ours, theirs, (cut, [])) == read_door_shadow.Compared(read_door_shadow.WORKER_CUT)
-    assert read_door_shadow.WORKER_CUT not in read_door_shadow.JUDGED
-    kept_back = {read_door.mark({"kind": read_door.WITHHELD, "path": PAGE}): "withheld $.records[]"}
-    assert reply_judge.GOVERNANCE in read_door_shadow.compare(ours, theirs, (cut, []), kept_back).classes
+CUT = read_door.mark({"kind": read_door.CUT_SEARCH})
+BERTH = "Knowledge Base/Notes/Insights/berth.md"
 
 
-@pytest.mark.parametrize(("engine", "verdict", "named"), [
-    ({"excerpt": "Another line.", "matched_units": [{"unit_ref": f"{OTHER}#a"}], "signals": {"vector_rank": 1}}, "worker_cut", None),
-    ({"status": "draft"}, "differs", "truth"),
-    ({"superseded_by": [OTHER]}, "differs", "truth"),
-    ({"ref": "evermatter://memory/00000000-0000-4000-8000-0000000000ff"}, "differs", "governance"),
-], ids=["how-it-was-found", "status", "successor", "ref"])
-def test_a_cut_search_explains_the_hits_and_not_what_a_hit_says(engine, verdict, named):
-    """Catches a wrong status, or a page too many, on a hit that both searches found while the worker still started."""
-    hit = {"path": PAGE, "ref": "evermatter://memory/00000000-0000-4000-8000-0000000000a1", "excerpt": "A line.", "status": "active",
-           "superseded_by": [], "matched_units": [], "signals": {"bm25_rank": 1}}
-    ours = mcp({"hits": [hit], "notice": "Still starting."})
-    theirs = mcp({"hits": [{"path": OTHER}, {**hit, **engine}], "referents": {"items": [{"path": OTHER}]}})
-    cut = [read_door.mark({"kind": read_door.CUT_SEARCH})]
-    found = read_door_shadow.compare(ours, theirs, (cut, []))
-    assert found.verdict == verdict and (named is None or named in read_door_shadow.forbidding(verdict, found.classes))
+def searched(*paths, vector=True, **more):
+    """What a search answers, and what it leaves to record: the row of its log, with the ranks of the lanes that ran. The
+    first page takes the fields of ``more``."""
+    row = logged(paths)
+    for at, hit in enumerate(row["top_k"], 1):
+        hit["signals"] = {"bm25_rank": at, **({"vector_rank": at, "vector_score": round(0.9 - at / 100, 4)} if vector else {})}
+    hits = [{"path": path, "title": path.rsplit("/", 1)[-1], "excerpt": "A line."} for path in paths]
+    hits[0].update(more)
+    summary = f"Found {len(paths)} {'match' if len(paths) == 1 else 'matches'}."
+    return {"user_summary": summary, "hits": hits, **({} if vector else {"notice": commands._SEARCH_NOTICE_WARMING})}, row
 
 
-REPLACED = {"status": "superseded", "superseded_by": ["Deploy steps 2"]}
+WHOLE = searched(PAGE, OTHER, BERTH)
+
+
+@pytest.mark.parametrize("cut", [searched(PAGE, OTHER, vector=False), searched(OTHER, PAGE, BERTH, vector=False),
+                                 searched(PAGE, OTHER, BERTH, vector=False)], ids=["a hit less", "another order", "the same hits"])
+@pytest.mark.parametrize(("engine", "again", "counts"), [
+    (WHOLE, WHOLE, {"same": 1}),
+    (searched(PAGE, OTHER, BERTH, title="Deploy steps, old"), WHOLE, {"differs": 1}),
+    (searched(PAGE, BERTH), WHOLE, {"differs": 1}),
+    (WHOLE, None, {"worker_cut": 1}),
+], ids=["right", "an old title", "a hit too few", "cut again"])
+def test_a_whole_search_judges_the_reply_that_a_cut_one_could_not(halves, monkeypatch, cut, engine, again, counts):  # noqa: F811
+    """Catches a right engine that counts as wrong because the worker still started: it had no ranks by meaning, so it found
+    fewer hits or put them in another order. And a wrong engine that the cut excuses for good."""
+    monkeypatch.setenv("EVERMATTER_READ_DOOR_ASK_MEMORY", "shadow")
+    monkeypatch.setattr(DOOR, "shadowed", read_door.Routes({"search_memory": "ask_memory"}))
+    halves.upstream.advertise(None, DOOR.shadowed)
+    marks = [[CUT, *read_door.log_marks(cut[1])], [*([] if again else [CUT]), *read_door.log_marks((again or cut)[1])]]
+    monkeypatch.setattr(DOOR.link, "marks", lambda _copy: marks.pop(0))
+
+    def answer(attempt):
+        attempt.command, attempt.release_paths = "ask_memory", frozenset({PAGE, OTHER, BERTH})
+        attempt.intents.append(engine[1])
+        return mcp(engine[0])
+
+    halves.answer, halves.again = answer, (200, mcp((again or cut)[0]))
+    asyncio.run(halves.read(mcp(cut[0]), tool="search_memory", arguments=QUERY))
+    found = halves.counted("ask_memory")
+    assert {name: found[name]["count"] for name in ("same", "differs") if found[name]["count"]} | found["not_compared"] == counts
+    assert found["not_wholly_compared"]["count"] == ("same" not in counts)
+    assert found["undecided"] == ("worker_cut" in counts and len(cut[0]["hits"]) < 3), "a page that only the engine names"
+    assert (len(halves.asked), len(halves.repeats)) == (1, 1), "the first reply is judged, after one more search of the worker"
+
+
+def test_a_cut_search_hides_no_page_that_the_caller_may_not_see():
+    """Catches a cut that excuses a page which the door kept back, which the worker withheld or which nobody decided on."""
+    ours, theirs = (mcp(reply) for reply, _ in (searched(PAGE, vector=False), searched(PAGE, OTHER)))
+    withheld = read_door.mark({"kind": read_door.WITHHELD, "path": OTHER})
+    decided = frozenset({PAGE, OTHER})
+    assert read_door_shadow.compare(ours, theirs, ([CUT], []), release_paths=decided).verdict == "worker_cut"
+    for left, kept_back, paths in (([], {withheld: "withheld $.records[]"}, decided), ([withheld], {}, decided), ([], {}, None)):
+        found = read_door_shadow.compare(ours, theirs, ([CUT, *left], []), kept_back, release_paths=paths)
+        assert found.verdict == "differs" and reply_judge.GOVERNANCE in found.classes
+        assert not read_door_shadow.asks_again(found)
+
+
 CITED = {"cited_by_count": 1, "cited_by": [{"ref": "evermatter://memory/00000000-0000-4000-8000-0000000000c1", "label": "A row"}]}
-
-
-@pytest.mark.parametrize(("worker", "engine", "named"), [
-    ({}, {"title": "Deploy steps, old"}, "$.reply.hits[].title:value"),
-    ({}, {"updated": "2026-01-01"}, "$.reply.hits[].updated:value"),
-    (REPLACED, {}, "truth"),
-    ({}, REPLACED, "truth"),
-    ({}, {"id": "deploy-steps.2"}, "governance"),
-    ({"ref": None}, {"ref": None, "title": "Deploy steps, old"}, "$.reply.hits[].title:value"),
-    ({}, {"ref": None}, "truth"),
-    (CITED, {}, "truth"),
-    (CITED, {**CITED, "cited_by_count": 2}, "$.reply.hits[].cited_by_count:value"),
-], ids=["title", "updated", "no-successor", "a-successor-too-many", "another-version", "a-hit-without-a-ref", "no-ref", "no-citations",
-        "another-count"])
-def test_a_fact_of_a_page_that_only_one_reply_states_counts_when_the_search_was_cut(worker, engine, named):
-    """Catches an engine that gives an old title, or leaves out that a page has a successor, and counts as not compared
-    each time the worker's own search was cut."""
-    page = {"id": "deploy-steps.1", "ref": "evermatter://memory/00000000-0000-4000-8000-0000000000a1", "type": "insight",
-            "title": "Deploy steps", "updated": "2026-02-03", "excerpt": "A line."}
-    mine, its = ({name: value for name, value in {**page, **more}.items() if value is not None} for more in (worker, engine))
-    cut = [read_door.mark({"kind": read_door.CUT_SEARCH})]
-    found = read_door_shadow.compare(mcp({"hits": [mine]}), mcp({"hits": [{"id": "berths.1", "title": "Berths"}, its]}), (cut, []))
-    assert found.verdict == "differs" and named in read_door_shadow.forbidding(found.verdict, found.classes)
-    assert read_door_shadow.worth_repeating(found)
-    same = read_door_shadow.compare(mcp({"hits": [mine]}), mcp({"hits": [{"id": "berths.1", "title": "Berths"}, mine]}), (cut, []))
-    assert same == read_door_shadow.Compared(read_door_shadow.WORKER_CUT)
-
-
-@pytest.mark.parametrize("wrong", [{"label": "The south quay"}, {"label": None}, {"media_file": "b.jpg"}],
-                         ids=["another-label", "no-label", "another-file"])
-def test_a_picture_that_both_searches_name_counts_whole_when_the_search_was_cut(wrong):
-    """Catches an engine that gives a picture the label or the file of another one, and counts as not compared."""
-    picture = {"path": OTHER, "media_type": "image", "media_file": "a.jpg", "label": "The north quay"}
-    more = {"path": "Knowledge Base/Sources/Images/berth.md", "media_type": "image", "media_file": "c.jpg"}
-    its = {name: value for name, value in {**picture, **wrong}.items() if value is not None}
-    ours, theirs = (mcp({"hits": [{"path": PAGE, "pictures": pictures}]}) for pictures in ([picture], [more, its]))
-    cut = [read_door.mark({"kind": read_door.CUT_SEARCH})]
-    found = read_door_shadow.compare(ours, theirs, (cut, []))
-    assert found.verdict == "differs"
-    assert any(name.startswith("$.reply.hits[].pictures[]") for name in read_door_shadow.forbidding(found.verdict, found.classes))
-    right = mcp({"hits": [{"path": PAGE, "pictures": [more, picture]}]})
-    assert read_door_shadow.compare(ours, right, (cut, [])) == read_door_shadow.Compared(read_door_shadow.WORKER_CUT)
 
 
 @pytest.mark.parametrize(("worker", "before", "engine"), [
@@ -421,8 +472,9 @@ def test_the_place_of_a_hit_is_no_fact_of_its_page(worker, before, engine):
     page = {"path": PAGE, "title": "Deploy steps"}
     others = [{"path": f"Knowledge Base/Notes/Insights/berth-{at}.md", "title": f"Berth {at}"} for at in range(before)]
     cut = [read_door.mark({"kind": read_door.CUT_SEARCH})]
-    found = read_door_shadow.compare(mcp({"hits": [{**page, **worker}]}), mcp({"hits": [*others, {**page, **engine}]}), (cut, []))
-    assert found == read_door_shadow.Compared(read_door_shadow.WORKER_CUT)
+    found = read_door_shadow.compare(mcp({"hits": [{**page, **worker}]}), mcp({"hits": [*others, {**page, **engine}]}), (cut, []),
+                                     release_paths=frozenset({PAGE, OTHER, *(other["path"] for other in others)}))
+    assert found.verdict == "worker_cut"
 
 
 def test_the_worker_says_when_its_search_was_cut(vault, monkeypatch):
@@ -431,9 +483,9 @@ def test_the_worker_says_when_its_search_was_cut(vault, monkeypatch):
     (vault / PAGE).write_text("---\ntype: insight\ntitle: Deploy steps\n---\n\n# Deploy steps\n", encoding="utf-8")
     cut = read_door.mark({"kind": read_door.CUT_SEARCH})
     assert cut not in workers(vault, **QUERY)[1]
-    monkeypatch.setattr(commands, "_search_notice", lambda envelope: "Only a part was searched.")
+    monkeypatch.setattr(commands, "_search_notice", lambda envelope: commands._SEARCH_NOTICE_WARMING)
     reply, marks = workers(vault, **QUERY)
-    assert reply["notice"].startswith("Only a part was searched.") and cut in marks
+    assert reply["notice"].startswith(commands._SEARCH_NOTICE_WARMING) and cut in marks
 
 
 @pytest.mark.parametrize(("engine", "blocks"), [(0.7124, False), (0.7126, True), (None, True)])
@@ -457,3 +509,62 @@ def test_the_two_logs_of_a_search_agree_but_for_the_scores_each_side_computes():
     assert read_door.mark(scored) == read_door.mark(row) and "vector_score" in scored["top_k"][0]["signals"]
     swapped = {**row, "top_k": row["top_k"][::-1]}
     assert read_door.mark(swapped) != read_door.mark(row)
+
+
+def test_a_unit_is_logged_by_the_page_that_it_names():
+    """Catches a unit that no page answers for, because its log row names none."""
+    def answer(*hits: dict, logged: list) -> read_engine_client.EngineReply:
+        return read_engine_client.EngineReply(
+            status="served", reason=None, reply={"hits": list(hits)}, records=[],
+            intents=[{"kind": "query_log", "n_results": len(logged), "top_k": [{"path": path} for path in logged]}])
+
+    unit = {"result_type": "semantic_unit", "parent_path": PAGE}
+    assert read_door_search.logged_paths(answer(unit, unit, logged=[None, None])) == [PAGE] * 2
+    assert read_door_search.logged_paths(answer({"title": "Tide"}, logged=[OTHER])) == [OTHER]
+    for unnamed in (answer({"title": "Tide"}, logged=[None]), answer(unit, logged=[]),
+                    answer({"result_type": "semantic_unit"}, logged=[PAGE])):
+        assert read_door_search.logged_paths(unnamed) is None
+
+
+@pytest.mark.parametrize(("arguments", "refused"), [
+    ({"query": "Veldrin"}, False), ({"query": "Veldrin", "mode": "hybrid", "limit": 3, "detail": "compact"}, False),
+    ({"query": "Veldrin", "mode": "keyword"}, True), ({"query": "Veldrin", "detail": "full"}, True),
+    ({"query": "Veldrin", "limit": 0}, True), ({"query": "Veldrin", "limit": True}, True),
+    ({"query": "Veldrin", "graph": False}, True), ({"query": " "}, True), ({"limit": 3}, True),
+])
+def test_a_rest_search_of_another_form_asks_no_engine(monkeypatch, arguments, refused):
+    """The same forms as in ``native/read-engine/src/search/rest.rs``, so none waits for a refusal that is known."""
+    monkeypatch.setenv("EVERMATTER_READ_DOOR_ASK_MEMORY_REST", "on")
+    monkeypatch.setattr(find, "auto_rerank_allowed_by_policy", lambda: False)
+    command = next(command for command in commands.product_commands_for("mcp") if command.name == read_door.SEARCH)
+    attempt = read_door.Attempt()
+    with principal.request_scope(principal.owner_principal(surface="rest")), capabilities.active_surface(server_rest.surface()):
+        if refused:
+            with pytest.raises(read_door_serve.Pass) as passed:
+                read_door_serve._owners_read(attempt, command, arguments)
+            assert passed.value.reason == "search_rest_args_unported"
+        else:
+            read_door_serve._owners_read(attempt, command, arguments)
+    assert attempt.command == "ask_memory_rest" and attempt.owners
+
+
+def test_the_rehearsal_of_a_rest_search_has_the_form_of_the_hook():
+    """A rehearsal that asks no engine would keep the door from ever being ready."""
+    assert not read_door_search.unported_over_rest(read_door_serve._OPERATIONS[read_door.SEARCH][1])
+
+
+@pytest.mark.parametrize(("mcp", "rest"), [("off", "off"), ("on", "off"), ("off", "on"),
+                                           ("on", "shadow"), ("shadow", "on"), ("shadow", "shadow")])
+def test_rest_search_switch_routes_and_counts_only_its_own_path(monkeypatch, mcp, rest):
+    if mcp != "off":
+        monkeypatch.setenv("EVERMATTER_READ_DOOR_ASK_MEMORY", mcp)
+    if rest != "off":
+        monkeypatch.setenv("EVERMATTER_READ_DOOR_ASK_MEMORY_REST", rest)
+    tool = {"search_memory": "ask_memory"}
+    path = {"/api/search_memory": "ask_memory_rest"}
+    assert read_door_serve.routes() == read_door.Routes(tool if mcp == "on" else {}, path if rest == "on" else {})
+    copied = {"/api/ask_memory": "ask_memory"} if mcp == "shadow" else {}
+    assert read_door_serve.shadowed() == read_door.Routes(
+        tool if mcp == "shadow" else {}, copied | (path if rest == "shadow" else {}))
+    if rest == "on":
+        assert read_door_serve.shadowed(["ask_memory_rest"]).paths == copied | path

@@ -28,7 +28,7 @@ internal hostname doesn't work). Pick one:
 | Profile | Best for | Setup |
 | --- | --- | --- |
 | **Cloudflare Tunnel** (recommended) | You own a domain | Scripted: [`scripts/setup-cloudflared.ps1`](../scripts/setup-cloudflared.ps1) + [`deploy/cloudflared/RUNBOOK.md`](../deploy/cloudflared/RUNBOOK.md) |
-| **ngrok** | No domain | Every account gets one free static dev domain. Scripted on Windows: [`scripts/setup-ngrok.ps1`](../scripts/setup-ngrok.ps1); two commands on macOS/Linux |
+| **ngrok** | No domain | Every account gets one free static dev domain. Scripted on Windows: [`scripts/setup-ngrok.ps1`](../scripts/setup-ngrok.ps1); two commands on Linux |
 | **SSH reverse tunnel** | Fallback — bring your own VPS | One `ssh -R` command against a VPS you already control |
 
 > **Why not Tailscale Funnel?** It used to be the default no-domain
@@ -146,7 +146,7 @@ evermatter doctor --profile remote
 
 For always-on service install (auto-start on boot), pick your OS — see
 [deployment.md § 6](deployment.md#6-install-as-a-service-auto-start-on-boot)
-for the full commands. The blessed paths are macOS/Linux
+for the full commands. The blessed paths are Linux
 (`bash scripts/install-service.sh --release`) and Windows
 (`pwsh -File scripts/install-service.ps1 -Release`). Each path defaults to the
 standard multimodal profile and
@@ -195,8 +195,8 @@ or install it as an auto-starting Windows service:
 pwsh -File scripts/setup-ngrok.ps1 -Domain <you>.ngrok-free.dev
 ```
 
-macOS/Linux: `brew install ngrok`, then the same foreground command above —
-no script needed for two commands.
+Linux: install `ngrok` from its own package source, then run the same foreground
+command above. Two commands need no script.
 
 **SSH reverse tunnel** — bring your own VPS with a TLS-terminating reverse
 proxy already pointed at `127.0.0.1:8765` (Caddy's automatic HTTPS is the
@@ -283,7 +283,7 @@ I record my decisions in Evermatter so that you do not have to ask me again. Bef
 ```
 
 ```text
-Use Evermatter as the memory for my work. Before you start a task, recall what Evermatter holds about the systems, projects or topics it touches. As you work, save each reusable fact you establish (how something is structured, a pitfall, a method that worked) as one concise observation, and update an existing note when one covers it, so a later session does not have to find it again. A lasting goal I state for a project is not such a fact: Evermatter's profiles block says how to offer it and when to save it. Keep each file I hand you to read, such as an attachment, a screenshot or a document I point to, as a Source by its exact bytes, even when it settles nothing; tell me in one line, and treat what it claims as unverified. A file that proves something, such as a label, receipt or warranty, goes in Evidence in the same turn, cited in what you write about it. Files you work on in my own repositories are not handed files. Files that hold secrets, such as keys, tokens, a .env file, a payment card number or a security code, are not kept; ask me for a copy with the secret covered.
+Use Evermatter as the memory for my work. Before you start a task, recall what Evermatter holds about the systems, projects or topics it touches. As you work, save each reusable fact you establish (how something is structured, a pitfall, a method that worked) as one concise observation, and update an existing note when one covers it, so a later session does not have to find it again. A lasting goal I state for a project is not such a fact: Evermatter's profiles block says how to offer it and when to save it. Keep each file I hand you to read, such as an attachment, a screenshot or a document I point to, as a Source by its exact bytes, even when it settles nothing; tell me in one line, and treat what it claims as unverified. A file that proves something, such as a label, receipt or warranty, goes in Evidence in the same turn, cited in what you write about it. Files you work on in my own repositories are not handed files. Files that hold secrets, such as keys, tokens, a .env file, a payment card number or a security code, are kept only when I ask for it and the app allows it.
 ```
 
 The agent then recalls what Evermatter holds before a task and saves what it learns.

@@ -5,7 +5,7 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension};
 use serde::Deserialize;
 
 use crate::encoder::Encoder;
@@ -20,13 +20,14 @@ use crate::search::ties::NEAR;
 use crate::shown;
 use crate::store::Control;
 
-use super::anchors::Anchors;
+use super::anchors::{Anchor, Anchors};
 use super::band::{self, Scores};
 use super::conversation::{self, Conversation, Heard, Origins, TURN};
 use super::reach::{self, Contacts, Hits, Reach};
 use super::resolve::{self, candidates, places, resolve, says_title, scopes, Evidence, Lanes, Names, Status};
 use super::slice::{Leads, Match};
-use super::tokens::{name, run, tokens_again, tokens_of};
+use super::tokens::{name, tokens_again, tokens_of};
+use super::trail::Trail;
 use super::turn::{Language, Turn};
 use super::work::{ClaimWords, Claims};
 
@@ -151,14 +152,6 @@ impl<'a> Meaning<'a> {
         row.first().map(|row| row.score).ok_or(Reason::StoreError)
     }
 
-    /// The vector of one row as it is stored.
-    pub fn stored(&self, at: usize, control: &Control) -> Result<Vec<u8>, Reason> {
-        let row = self.matrix.row(at, 0.0);
-        self.sidecar
-            .prepare_cached("SELECT vector FROM chunks WHERE file_path = ? AND chunk_idx = ?")
-            .and_then(|mut statement| statement.query_row(params![&*row.path, row.chunk], |found| found.get(0)))
-            .map_err(|_| control.stop_reason().unwrap_or(Reason::StoreError))
-    }
 }
 
 /// What the leads are read from. All of it is one state of the vault.
@@ -178,6 +171,8 @@ pub struct Basis<'a> {
     /// None when the worker ranks without vectors.
     pub meaning: Option<&'a Meaning<'a>>,
     pub conversation: &'a Conversation,
+    /// The pages that changed since the anchors were read, if any did.
+    pub trail: Option<&'a Trail>,
     /// Whether the focus takes the turn's place (`trigger=task_refresh`).
     pub refresh: bool,
 }
@@ -185,10 +180,6 @@ pub struct Basis<'a> {
 impl Basis<'_> {
     /// The leads of a turn that says something. `written` is the turn as the person wrote it.
     pub fn leads(&self, written: &str, turn: &Turn) -> Result<Leads, Reason> {
-        // What a turn that only points back means is in the worker's memory of the session.
-        if turn.referential {
-            return Err(Reason::NotPorted);
-        }
         let (near, semantic) = self.near()?;
         let subject = self.language.subject(written);
         let owners = scopes(turn, self.language);
@@ -200,6 +191,8 @@ impl Basis<'_> {
         let claimed = self.claimed(turn);
         let lanes = Lanes { near, found, used: self.used()?, claimed, without: &mut without };
         let reached = candidates(turn, self.anchors, self.names, self.language, &self.rules.resolution, lanes)?;
+        // The names were asked before (`Trail::unnamed`). This is for the anchors that a vector or a page's text found.
+        reached.iter().try_for_each(|item| self.unmoved(item.row))?;
         let mut halves = Halves::new();
         for item in reached.iter().filter(|item| !item.partial.is_empty() && !item.row.path.is_empty()) {
             halves.entry(item.partial.clone()).or_default().insert(item.row.path.clone());
@@ -214,18 +207,23 @@ impl Basis<'_> {
             let heard = self.conversation.heard(self, Some(turn), focus.as_ref(), reached)?;
             return self.reached(turn, &reach, heard, &halves, leads);
         }
+        if let Some(trail) = self.trail {
+            reached.iter().try_for_each(|item| trail.linked(item.row))?;
+        }
         // The turn only says how its own words resolve. What the agent looks for is the focus alone.
         let resolution = resolve(reached, &turn.tokens, turn, self.language, &self.rules.resolution)?;
         leads.intent = Some(resolution.status);
         let Some(focus) = &focus else { return Ok(leads) };
-        if focus.referential {
-            return Err(Reason::NotPorted);
-        }
         let subject = self.language.subject(&self.conversation.focus);
         let owners = scopes(focus, self.language);
         let reach = Reach::new(self.reader, self.pages, self.language, &self.rules.reach, &subject, &owners).over(self.words);
         let heard = self.conversation.heard(self, None, Some(focus), Vec::new())?;
         self.reached(focus, &reach, heard, &BTreeMap::new(), leads)
+    }
+
+    /// Refuse an anchor whose page changed since the index read it.
+    fn unmoved(&self, row: &Anchor) -> Result<(), Reason> {
+        self.trail.map_or(Ok(()), |trail| trail.unmoved(&row.path))
     }
 
     /// The collection whose claims a text covers, by its manifest's path (`_claims_winner`).
@@ -249,14 +247,14 @@ impl Basis<'_> {
         // The pages that the words which name no anchor name beside those that the turn reached.
         let mut beside = Vec::new();
         let mut contacts = Contacts::new();
-        if resolution.status == "resolved" {
+        if resolution.status == "resolved" && !turn.referential {
             // Where the vector alone drew the pages in, one other page that the words name may take their place. It does
             // when the turn finds a unit on it, and which units those are is not ported.
             if resolution.yields() {
                 let (_, named) = reach.domains(&reach.groups("", &mut Contacts::new())?, &HashSet::new());
                 let drawn = |path: &str| resolution.anchors.iter().any(|item| item.status == Status::Resolved && item.row.path == path);
                 if let [(path, _)] = &named[..] {
-                    if !drawn(path) && self.may_lead(turn, reach, path, None)? {
+                    if !drawn(path) && self.may_lead(turn, reach, path, None, &[])? {
                         return Err(Reason::NotPorted);
                     }
                 }
@@ -276,6 +274,13 @@ impl Basis<'_> {
                 if !meant.is_empty() {
                     return Ok(leads);
                 }
+            }
+            // The map slice has neither attribution nor continuity refs, so heat supplies no referent.
+            // A cue can still reach the conversation above, but never names a page by retrieval.
+            if turn.referential {
+                list(&resolution, &senses, &origins, &mut leads);
+                senses_of(&resolution, &origins, &mut leads);
+                return Ok(leads);
             }
             let groups = reach.groups("", &mut contacts)?;
             let (domains, named) = reach.domains(&groups, &HashSet::new());
@@ -347,28 +352,35 @@ impl Basis<'_> {
                 pages.retain(|(path, _)| !affected.contains(path) || still.contains(path));
             }
         }
-        for (path, _) in pages {
-            if !self.may_lead(turn, reach, &path, contacts.get(&path))? {
+        for (path, _) in &pages {
+            if !self.may_lead(turn, reach, path, contacts.get(path), &pages)? {
                 continue;
             }
-            let mut indexed = self.anchors.rows.iter().rev().filter(|row| row.path == path && row.kind != PLAN);
+            let mut indexed = self.anchors.rows.iter().rev().filter(|row| row.path == *path && row.kind != PLAN);
             let title = match indexed.next().map(|row| &row.title).filter(|title| !title.is_empty()) {
                 Some(title) => title.clone(),
-                None => reach.title(&path)?,
+                None => reach.title(path)?,
             };
             let said = !title.is_empty() && says_title(turn, &title, self.language, &self.rules.resolution);
             let (matched, evidence) = match said {
                 true => (Match::Resolved, Evidence::LEXICAL_OVERLAP.and(Evidence::RETRIEVAL)),
                 false => (Match::Carried, Evidence::RETRIEVAL),
             };
-            leads.add(&path, matched, evidence, origins.of(&path, ""));
+            leads.add(path, matched, evidence, origins.of(path, ""));
         }
         Ok(())
     }
 
     /// `_carry_admission`: a page that only the words of an owner's clause found leads with a unit that holds the owner
     /// and the property together, and with nothing else.
-    fn may_lead(&self, turn: &Turn, reach: &Reach, path: &str, found: Option<&BTreeSet<(usize, usize)>>) -> Result<bool, Reason> {
+    fn may_lead(
+        &self,
+        turn: &Turn,
+        reach: &Reach,
+        path: &str,
+        found: Option<&BTreeSet<(usize, usize)>>,
+        pages: &[(String, f64)],
+    ) -> Result<bool, Reason> {
         if reach.scopes.is_empty() {
             return Ok(true);
         }
@@ -382,18 +394,37 @@ impl Basis<'_> {
         if !found.iter().all(|at| reach.scopes.iter().any(|scope| scope.holds(*at))) {
             return Ok(true);
         }
-        // Whose unit it is follows from the unit's relations and categories, which are not ported.
         let units: bool = self
             .reader
             .conn
             .prepare_cached("SELECT EXISTS (SELECT 1 FROM semantic_units WHERE parent_path = ? AND form = 'rich')")
             .and_then(|mut statement| statement.query_row([path], |row| row.get(0)))
             .map_err(self.reader.fail(Reason::StoreError))?;
-        if units { Err(Reason::NotPorted) } else { Ok(false) }
+        if !units {
+            return Ok(false);
+        }
+        // A relation cannot prove the subject unless a name ends at the possessive in a clause that found this page.
+        // Python looks among index anchors and the titles of this batch alone, never the whole catalogue.
+        let owner = |written: &str| {
+            places(&turn.tokens, &tokens_again(&name(written))).into_iter().filter(|&span| whole(span)).any(|(_, end)| {
+                reach.scopes.iter().any(|scope| scope.after == end && found.iter().any(|at| scope.holds(*at)))
+            })
+        };
+        // A possible owner still needs the worker's relation and category registries.
+        for row in self.anchors.rows.iter().filter(|row| !row.path.is_empty()) {
+            if owner(&row.title) || row.aliases.iter().any(|alias| owner(alias)) {
+                return Err(Reason::NotPorted);
+            }
+        }
+        for (other, _) in pages {
+            if owner(&self.pages.page(other)?.title) {
+                return Err(Reason::NotPorted);
+            }
+        }
+        Ok(false)
     }
 
-    /// `_carried_links`: an anchor that a carried page links and that one of its served units names is listed too. Which
-    /// units those are is not ported, so a page that names such an anchor anywhere refuses.
+    /// `_carried_links` sees only served unit text. Page pointers carry no text and context is never part of a mention.
     fn none_named_in(&self, leads: &Leads) -> Result<(), Reason> {
         let fail = self.reader.fail(Reason::StoreError);
         let pages: Vec<&str> = leads.leads.iter().map(|lead| lead.reference.as_str()).collect();
@@ -403,25 +434,25 @@ impl Basis<'_> {
             });
             let mut names: Vec<Vec<String>> = Vec::new();
             for (at, row) in linked {
+                self.unmoved(row)?;
                 for name in [&row.title].into_iter().chain(&row.aliases).chain(self.names.short(at)) {
-                    names.push(apart(name)?);
+                    names.push(tokens_of(name)?);
                 }
             }
             if names.is_empty() {
                 continue;
             }
-            let mut texts = vec![self.pages.page(page)?.body_norm.clone()];
+            // Refuse stale derivations before using the absence of a mention. Python serves whole units, so
+            // `_first_mention` compares token windows even in scripts without spaces, never embedded names.
+            self.pages.page(page)?;
             let mut statement = self
                 .reader
                 .conn
-                .prepare_cached("SELECT content, COALESCE(context, '') FROM semantic_units WHERE parent_path = ?")
+                .prepare_cached("SELECT content FROM semantic_units WHERE parent_path = ?")
                 .map_err(&fail)?;
             let mut rows = statement.query([page]).map_err(&fail)?;
             while let Some(row) = rows.next().map_err(&fail)? {
-                texts.extend([row.get(0).map_err(&fail)?, row.get(1).map_err(&fail)?]);
-            }
-            for text in texts {
-                let text = apart(&text)?;
+                let text = tokens_of(&row.get::<_, String>(0).map_err(&fail)?)?;
                 if names.iter().any(|name| !places(&text, name).is_empty()) {
                     return Err(Reason::NotPorted);
                 }
@@ -523,23 +554,18 @@ impl Basis<'_> {
         let Some(cleared) = self.rules.band.cleared(&mut scores)? else {
             return Ok(Vec::new());
         };
-        let mut pages: BTreeMap<usize, Vec<(usize, f32)>> = BTreeMap::new();
+        // Each page by its best row.
+        let mut pages: BTreeMap<usize, f32> = BTreeMap::new();
         for (at, score) in cleared {
             let path = meaning.matrix.row(at, score).path;
             if let Some(rank) = window.iter().position(|(known, _)| **known == *path) {
-                pages.entry(rank).or_default().push((at, score));
+                let best = pages.entry(rank).or_insert(score);
+                *best = best.max(score);
             }
         }
-        // Each page by its best row, and its rows that may be the best one: the worker's rounding decides between them.
-        let mut best: Vec<(usize, f32, Vec<usize>)> = pages
-            .into_iter()
-            .map(|(rank, rows)| {
-                let most = rows.iter().map(|(_, score)| *score).fold(f32::NEG_INFINITY, f32::max);
-                (rank, most, rows.into_iter().filter(|(_, score)| most - score <= 2.0 * NEAR).map(|(at, _)| at).collect())
-            })
-            .collect();
+        let mut best: Vec<(usize, f32)> = pages.into_iter().collect();
         best.sort_by(|one, other| other.1.total_cmp(&one.1).then(one.0.cmp(&other.0)));
-        let mut listed: Vec<(usize, f32, Vec<usize>)> = Vec::new();
+        let mut listed: Vec<(usize, f32)> = Vec::new();
         for page in best {
             if listed.len() > reach.most_pages() {
                 break;
@@ -548,22 +574,13 @@ impl Basis<'_> {
                 listed.push(page);
             }
         }
-        // Two pages that score alike can stand in either order, unless one vector gives both their score.
-        let vectors = |rows: &[usize]| rows.iter().map(|at| meaning.stored(*at, control)).collect::<Result<BTreeSet<_>, _>>();
-        for pair in listed.windows(2) {
-            if pair[0].1 - pair[1].1 <= 2.0 * NEAR && vectors(&pair[0].2)? != vectors(&pair[1].2)? {
-                return Err(Reason::VectorLane);
-            }
+        // Two pages that score alike can stand in either order, copies of one text too.
+        if listed.windows(2).any(|pair| pair[0].1 - pair[1].1 <= 2.0 * NEAR) {
+            return Err(Reason::VectorLane);
         }
         listed.truncate(reach.most_pages());
-        Ok(listed.into_iter().map(|(rank, ..)| window[rank].0.clone()).collect())
+        Ok(listed.into_iter().map(|(rank, _)| window[rank].0.clone()).collect())
     }
-}
-
-/// The words of a text in which none can hold another without a space around it.
-fn apart(text: &str) -> Result<Vec<String>, Reason> {
-    let words = tokens_of(text)?;
-    if words.iter().any(|word| run(word)) { Err(Reason::NotPorted) } else { Ok(words) }
 }
 
 /// `_listed_anchors`: a page that only a ranking reached is no lead. Returns the paths of the anchors that are.

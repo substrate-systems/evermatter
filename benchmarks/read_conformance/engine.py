@@ -27,10 +27,13 @@ from unittest import mock
 from evermatter import (
     capabilities,
     command_surface,
+    commands,
     find,
     find_results,
     memory_refs,
+    public_surface,
     read_door,
+    read_door_records,
     read_door_serve,
     read_door_state,
     read_engine_client,
@@ -46,9 +49,11 @@ from evermatter.collection_store import connection, schema
 from evermatter.governance import principal
 from evermatter.read_door_process import DOOR
 
-# The surface that serves the public tools: which spelling a reply uses for its links depends on it.
+# The surface that serves the public tools: which spelling a reply uses for its links depends on it. It lists the tools
+# that the server's own surface lists, because a reply words a `next_action` only for a tool that its surface has.
 _PUBLIC = capabilities.ActiveSurfaceDescriptor(
-    surface="mcp", profile="product", tier2_enabled=True, product_commands=(), tool_shape="public")
+    surface="mcp", profile="product", tier2_enabled=True, tool_shape="public",
+    product_commands=public_surface.public_surface().listed_names(commands.product_commands_for("mcp")))
 # The commands whose reads the door gives to an engine, by the engine's name for the operation. It serves no other.
 _COMMANDS = {op: SimpleNamespace(name=name) for name, (op, _) in read_door_serve._OPERATIONS.items()}  # noqa: SLF001
 SERVED = frozenset(_COMMANDS)
@@ -115,6 +120,9 @@ def _opened(vault: Path) -> Iterator[tuple[read_gate.Window, read_gate.Lease]]:
 
 def _asked(vault: Path, op: str, leaf: dict[str, Any]) -> read_engine_client.EngineReply:
     """What the door gets from the engine for a call whose leaf arguments are ``leaf``, or the door's own ``Pass``."""
+    if (name := _COMMANDS[op].name) == read_door_records.COMMAND:
+        if known := read_door_records.known_refusal(read_door_serve._given(name, leaf)):  # noqa: SLF001
+            raise read_door_serve.Pass(known)
     attempt = read_door.Attempt(started=time.monotonic() + SPARE_SECONDS)
     with _opened(vault) as (window, lease):
         held = read_door_serve._Held(  # noqa: SLF001
@@ -242,6 +250,10 @@ class Engine:
         self._client.reopen_store(GRANT_EPOCH)
         return self
 
+    def list_folders(self) -> None:
+        """Ask for a page that nobody has, so that the engine lists the vault's folders, as a door does before it serves."""
+        self._asked("read", read_door_serve._NO_PAGE)  # noqa: SLF001
+
     async def settle_recall(self, call: Callable[[], Awaitable[Any]]) -> None:
         """Ask one recall until the engine holds what every recall reads, as a door does before it serves one."""
         until = time.monotonic() + START_BOUND_SECONDS
@@ -250,27 +262,31 @@ class Engine:
                 raise SystemExit("the engine read no recall's index in time")
             await asyncio.sleep(0.2)
 
-    async def ask(self, op: str, leaf: dict[str, Any], call: Callable[[], Awaitable[Any]]) -> Answer:
-        """The engine's answer to the owner, the only caller whose reads the door gives to an engine.
+    async def ask(
+        self, op: str, leaf: dict[str, Any], call: Callable[[], Awaitable[Any]], *, view: str | None = None,
+    ) -> Answer:
+        """The engine's answer to the owner, the only caller whose reads the door gives to an engine, under the read
+        view that the case selects, if any.
 
-        A recall, and a search whose hits the door packs, are asked through ``call``, the server's own call of the tool.
+        A recall, and a search whose hits the door packs, are asked through ``call``, the server's own call of the tool,
+        which carries the case's view in its meta.
         """
         if op != "recall" and not leaf.get("deep"):
-            return self._asked(op, leaf)
+            return self._asked(op, leaf, view=view)
         try:
             answer, reply = await _called(self._client, op, call)
         except read_door_serve.Pass as passed:
             return Answer("fallback", passed.reason, None, [], [], None, {})
         return _answered(answer, reply)
 
-    def _asked(self, op: str, leaf: dict[str, Any]) -> Answer:
+    def _asked(self, op: str, leaf: dict[str, Any], *, view: str | None = None) -> Answer:
         asking = threading.get_ident()
 
         def client() -> read_engine_client.ReadEngineClient | None:
             """The engine for this thread alone: the store's own thread would grant it the store under another epoch."""
             return self._client if threading.get_ident() == asking else None
 
-        with (principal.request_scope(principal.owner_principal(surface="mcp")),
+        with (principal.request_scope(principal.owner_principal(surface="mcp").with_read_view(view)),
               capabilities.active_surface(_PUBLIC),
               command_surface.rendering_scope(read_door_serve._tool(_COMMANDS[op].name)),  # noqa: SLF001
               mock.patch.object(read_engine_client, "client", client)):

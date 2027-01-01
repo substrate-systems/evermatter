@@ -35,7 +35,7 @@ PRUNE_FAILED = "BACKUP_PRUNE_FAILED"
 INVALID_ARGUMENT = "CELL_BACKUP_INVALID_ARGUMENT"
 FAILURE_CODES = frozenset({
     SOURCE_NOT_A_VAULT, VAULT_CHECK_FAILED, INVALID_ARGUMENT, "BACKUP_REPOSITORY_FAILED", "BACKUP_FAILED",
-    "BACKUP_SNAPSHOT_ID_FAILED", PRUNE_FAILED,
+    "BACKUP_SNAPSHOT_ID_FAILED", "BACKUP_STORE_INCOMPLETE", "BACKUP_STORE_DAMAGED", PRUNE_FAILED,
 })
 SNAPSHOT_ID_RE = re.compile(r"[0-9a-f]{64}")  # Use fullmatch, including on an untrusted termination message.
 
@@ -164,9 +164,10 @@ def parse_media_collection(line: str) -> tuple[str, str, int | None, int | None,
 MAX_FIGURE = 2**63 - 1
 
 
-def parse_media_storage(line: str) -> tuple[int | None, int | None, datetime, datetime | None] | None:
-    """The record a report line carries as (vault bytes, media bytes, reading time, census time), a figure None when
-    null; None when the line is not a JSON object with a reading time that carries a time zone, two figures that are
+def parse_media_storage(line: str) -> tuple[int | None, int | None, datetime, datetime | None, bool] | None:
+    """The record a report line carries as (vault bytes, media bytes, reading time, census time, whether a count of
+    the media failed). A figure is None when null, and the last is False unless the line says so, as no older image
+    does. None when the line is not a JSON object with a reading time that carries a time zone, two figures that are
     null or byte counts, and a census time that is null or carries a time zone. A key beyond these is ignored, so a
     newer cell image reports as before."""
     try:
@@ -187,7 +188,7 @@ def parse_media_storage(line: str) -> tuple[int | None, int | None, datetime, da
     for figure in (vault_bytes, media_used_bytes):
         if figure is not None and (type(figure) is not int or not 0 <= figure <= MAX_FIGURE):
             return None
-    return vault_bytes, media_used_bytes, captured_at, media_observed_at
+    return vault_bytes, media_used_bytes, captured_at, media_observed_at, fields.get("media_count_failed") is True
 
 
 def parse_media_census(line: str) -> tuple[int | None, int | None, datetime] | None:

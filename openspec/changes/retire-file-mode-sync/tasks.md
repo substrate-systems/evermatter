@@ -14,12 +14,15 @@ These tasks moved from `make-vault-store-canonical` with their text and evidence
   - Make `export_member.copy_head` read a register-only `store_meta`, which holds no `commit_seq`, as no copy rather than an unreadable copy. Remove `runtime.flush_for_export` and `_replica_carries_live_head`, which only tests call, and give those tests a direct publish helper.
   - Done when: an upgrade census shows every collection row and original unchanged, a downgrade to the previous release serves and republishes, the originals and served-import handoff tests hold, a Cloud import of old and new archives installs the store, and no service path writes collection tables to the replica path.
 - [ ] 1.6 (was 8.1) After the switch, delete the modules and paths listed in design D9 that only file mode uses, and the requirements that only describe them.
-  - Gate (2026-11-27): the five conditions of D15 step 2 (item 5, a route for a vault with an enrolled governance catalog, 10.12).
+  - Gate (2026-11-27): the seven conditions of D15 step 2 (item 5, a route for a vault with an enrolled governance catalog, 10.12; items 6 and 7, tasks 1.11 and 1.12).
   - `collections rollback` is `RETIRED` on a store-mode vault, and its refusal names `store-mode rollback` (10.7). If this task removes `store-mode rollback`, give `collections rollback` a store route or remove the command.
 - [ ] 1.7 Release `VAULT_STORE_FIRST_START_V1`: add it to `RELEASED` in `src/evermatter/collection_store/capability.py`, so a build after D15 step 2 migrates a file-mode vault at its first start (10.8). Release it in the release that ends file mode.
 - [ ] 1.8 Release `VAULT_STORE_CLOUD_V1` before 1.3: add it to `RELEASED`, so a Cloud cell's `cell-init` migrates or rolls back on its upgrade hold's key.
+  - Progress (2026-12-26): it is in `RELEASED`, on its own and before D15 step 1. It moves no cell by itself: cellctl renders a key only for a cell that `storeMigrationCellIds` or `storeMigrationRollbackCellIds` names. Tick this when the release that carries it is live.
 - [ ] 1.9 Meet condition 4 of D15 step 2: two minor releases ship after D15 step 1, and both releases' notes name the release that ends file mode.
 - [ ] 1.10 After 1.1 passes and before 1.6, lift `VAULT_STORE_WINDOWS_UNSUPPORTED`: `store-mode migrate` admits native Windows, and Windows takes the store-mode default.
+- [ ] 1.11 Meet condition 6 of D15 step 2: an ordinary install can meet the preconditions of the move. `scripts/install-service.sh` or `init` sets up a loopback coordinator, the operator credential and a backup, or leads the owner through them.
+- [ ] 1.12 Meet condition 7 of D15 step 2: a vault that its owner rolled back or keeps in files, and a vault with source erasure, each have a way to start on a build without file mode.
 
 ## 2. Public Stage 2 retrieval
 

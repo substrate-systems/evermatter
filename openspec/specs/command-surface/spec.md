@@ -2238,7 +2238,7 @@ No-allocation resource status and doctor output SHALL report the effective nativ
 - **AND** it does not present source-file repair as the next action
 
 ### Requirement: Compiled and Evidence writes may return one advisory Records routing hint
-When a compiled-note mutation or an Evidence preserve commits, the system SHALL compare the written page's terms with the effective claims of every routing-target collection the caller may read. The written page's terms SHALL be its title, page tags and unit tags; its `type`, categories (page and unit), projects (`project` and `projects`) and tags SHALL be its facets, which decide `claims.match` predicates and SHALL NOT count as coverage terms. An Evidence write's facets SHALL be those its sidecar carries. When exactly one routing-target collection declares `claims.match` predicates that all hold on the page, that collection SHALL win with strength `strong` regardless of word coverage, carrying the sorted `matched_predicates`; when several do, the one holding strictly the most predicates wins, then the one with strictly the highest coverage, and a tie on both SHALL stay silent. When none does, coverage routing applies over every collection the page does not contradict: a page that states a `type` or `project` a collection's `match` declares, none of which that key allows, SHALL NOT route to that collection. `tags` and `category` SHALL never contradict, and a layer type such as an Evidence sidecar's `type: source` SHALL count as silence. Otherwise, when exactly one remaining collection is covered at or above the minimum coverage and strictly more than any other, the successful result SHALL include at most one `records_routing` advisory, projected into the default compact terminal as a bounded top-level field, carrying the collection's manifest path and title, the sorted matched terms (at most six), the collection's declared natural-key field names, and a `strength` of exactly `strong` or `moderate`. It SHALL NOT report a numeric confidence. It SHALL name no page other than a manifest the caller may read. It is advisory: it SHALL NOT alter `status`, `mutated`, `path`, `warnings_count`, mutation identity or replay behaviour, SHALL be absent rather than null when nothing qualifies, and a failure in its computation SHALL cost the caller the advisory and never the write. The runtime SHALL NOT append a record as a consequence of the advisory.
+When a compiled-note mutation or an Evidence preserve commits, the system SHALL compare the written page's terms with the effective claims of every routing-target collection the caller may read. The written page's terms SHALL be its title, page tags and unit tags; its `type`, categories (page and unit), projects (`project` and `projects`) and tags SHALL be its facets, which decide `claims.match` predicates and SHALL NOT count as coverage terms. An Evidence write's facets SHALL be those its sidecar carries. When exactly one routing-target collection declares `claims.match` predicates that all hold on the page, that collection SHALL win with strength `strong` regardless of word coverage, carrying the sorted `matched_predicates`; when several do, the one holding strictly the most predicates wins, then the one with strictly the highest coverage, and a tie on both SHALL stay silent. When none does, coverage routing applies over every collection the page does not contradict: a page that states a `type` or `project` a collection's `match` declares, none of which that key allows, SHALL NOT route to that collection. `tags` and `category` SHALL never contradict, and a layer type such as an Evidence sidecar's `type: source` SHALL count as silence. Among those collections, any that holds at least one of its declared predicates on the page and is itself a valid word route (covered at or above the minimum coverage, with a subject signal) SHALL rank ahead of every collection that holds none, by the number of predicates held and then by coverage, and a tie on both SHALL stay silent; a partly held declaration SHALL order candidates and SHALL NOT make a route `strong`. With no such collection, when exactly one remaining collection is covered at or above the minimum coverage and strictly more than any other, the successful result SHALL include at most one `records_routing` advisory, projected into the default compact terminal as a bounded top-level field, carrying the collection's manifest path and title, the sorted matched terms (at most six), the collection's declared natural-key field names, and a `strength` of exactly `strong` or `moderate`. When the routed collection declares `capture.method`, the caller may read the named page, and the page is not a switched-off skill, the advisory SHALL also carry `method`, a bounded `title` and a `read_ref`; otherwise `method` SHALL be absent, and a method that names no page and one that names a page withheld from the caller SHALL be indistinguishable. A failure to resolve the method SHALL cost the advisory its `method` and nothing else. A strong route that a full `claims.match` declaration produced SHALL carry a disposition whatever the page's type, category or other facet values; any other strong route SHALL carry one only for a failure-shaped observation. When a `file`, `append_occurrence` or `ask` disposition accompanies a `method`, its instruction SHALL tell the agent to read `method.read_ref` and follow it when it acts. It SHALL NOT report a numeric confidence. It SHALL name no page other than a manifest the caller may read and that manifest's declared capture method page, which it names only when the caller may read it. It is advisory: it SHALL NOT alter `status`, `mutated`, `path`, `warnings_count`, mutation identity or replay behaviour, SHALL be absent rather than null when nothing qualifies, and a failure in its computation SHALL cost the caller the advisory and never the write. The runtime SHALL NOT append a record as a consequence of the advisory.
 
 #### Scenario: A preserved publication artifact names its collection
 - **WHEN** an Evidence artifact whose tags and description carry a platform and an account value that one collection's effective claims cover is preserved
@@ -2267,6 +2267,18 @@ When a compiled-note mutation or an Evidence preserve commits, the system SHALL 
 #### Scenario: Another product's note does not reach this product's collection
 - **WHEN** a note with `project: gadget` titled "Login sync broke" is written and a collection declaring `match: {project: [widget]}` claims `login` and `sync`
 - **THEN** no advisory names that collection, while a note that names no project may still route there by shared words
+
+#### Scenario: A partly declared collection outranks a wider undeclared one
+- **WHEN** a failure note that names no project shares two claim words with a collection declaring `match: {type: [failure], project: [example-product]}` and three with a collection declaring no `match`
+- **THEN** the advisory names the declaring collection with strength `moderate` and no `matched_predicates`, where before it named the undeclared one
+
+#### Scenario: A partly held declaration still needs its own word route
+- **WHEN** the declaring collection of that note is covered below the minimum coverage, or shares only claim words that are common to every collection
+- **THEN** it does not outrank the undeclared collection, and the route is the one that coverage alone gives
+
+#### Scenario: Partial declarations tie silently
+- **WHEN** two collections hold the same number of declared predicates and the same coverage
+- **THEN** the response contains no `records_routing` key
 
 #### Scenario: Open keys and layer types do not exclude
 - **WHEN** a page tagged `[sync, outage]` shares claim words with a collection declaring `match: {tags: [incident]}`, or an Evidence artifact shares claim words with a collection declaring `match: {type: [failure], project: [widget]}`
@@ -2305,8 +2317,29 @@ When a compiled-note mutation or an Evidence preserve commits, the system SHALL 
 - **THEN** the advisory is delivered without a disposition, and nothing is recorded as asked
 
 #### Scenario: A moderate route keeps the plain advisory
-- **WHEN** the route is `moderate` or the observation is not failure-shaped
+- **WHEN** the route is `moderate`, or it is `strong` by a natural-key value alone for an observation that is not failure-shaped
 - **THEN** the advisory carries no disposition
+
+#### Scenario: A declared route acts whatever the note's type
+- **WHEN** a note of a type no failure vocabulary names fully satisfies a collection's `match` and commits at `maximal`
+- **THEN** the advisory carries `disposition: file` and the ready `record_memory` payload for that collection, and the same note at `balanced` carries `disposition: ask`
+
+#### Scenario: A natural-key route keeps the failure-shaped gate
+- **WHEN** a note that no `match` produced routes `strong` by a natural-key value and is not failure-shaped
+- **THEN** the advisory carries no disposition
+
+#### Scenario: A routed collection names its capture method
+- **WHEN** a note routes, `strong` or `moderate`, to a collection whose manifest declares `capture.method` naming a page the caller may read and the page is not a switched-off skill
+- **THEN** the advisory carries `method` with that page's title, without link markup, and a `read_ref` the caller can read
+- **AND** a `file`, `append_occurrence` or `ask` instruction tells the agent to read `method.read_ref` and follow it when it acts, while a `hold` instruction does not
+
+#### Scenario: An unresolved or withheld method costs only the method
+- **WHEN** the declared page does not exist, or exists and is withheld from the caller
+- **THEN** the advisory has the same collection, strength and disposition as without a declaration, carries no `method`, and does not differ between the two cases
+
+#### Scenario: A malformed method is dropped whole
+- **WHEN** the advisory carries a `method` with an unknown key, an empty or oversized title or reference, or a non-mapping value
+- **THEN** the compact terminal carries no `records_routing` and the write is unchanged
 
 #### Scenario: A malformed disposition is dropped whole
 - **WHEN** the advisory carries an unknown disposition, a payload for another collection or action, an oversized payload or question, or an unknown key
@@ -2520,7 +2553,7 @@ The suggestion SHALL reach the caller through the committed-mutation response, a
 
 ### Requirement: The upkeep review states why it is unavailable
 
-When `review_memory(mode="upkeep")` answers `status: "unavailable"`, the response SHALL carry a `reason` drawn from exactly `worker_not_running`, `no_tick_yet`, `schema_mismatch`, `locked` and `unreadable`. The sidecar states SHALL carry the same names as the effect block's `dreamer_sidecar`. A `no_tick_yet` response SHALL carry a `waiting` object with the gate's reason code, the UTC time it began, and a `source` of `worker` (the serving process's live state) or `sidecar` (the state the worker last recorded). A `sidecar` wait SHALL also carry `recorded_at`, the UTC time the worker wrote it, so a stopped worker's last record never reads as a live wait. The reason SHALL come from the worker's live state in the process that hosts the worker, and otherwise from what the worker recorded in its own sidecar, never from the empty state of a process that runs no worker. The worker SHALL record its health at the end of a tick and, within one poll, whenever its gate holds it for a reason other than the one on record, writing at most once per poll, so a process without the worker can read why no tick has run. A sidecar that no tick has written SHALL report `no_tick_yet`, not `available`. Off, paused and standby workers SHALL create no sidecar for this record.
+When `review_memory(mode="upkeep")` answers `status: "unavailable"`, the response SHALL carry a `reason` drawn from exactly `worker_not_running`, `no_tick_yet`, `schema_mismatch`, `locked` and `unreadable`. The sidecar states SHALL carry the same names as the effect block's `dreamer_sidecar`. A sidecar that no tick has written SHALL report `no_tick_yet`, not `available`.
 
 #### Scenario: A worker held by its gate says why to another process
 
@@ -3590,6 +3623,10 @@ write SHALL admit a span only when it is one of these:
   from either lineage key or any change to `reclassified_from`; an undo's
   removal is checked against the entry its forward move appended.
 
+A link in the frontmatter SHALL be compared as its YAML value reads, not as
+its escaped bytes. When an unquoted value cannot hold the new target, its span
+SHALL cover the whole value, which the write puts in single quotes.
+
 The write SHALL parse the page and compare its before and after spans. A
 collection value's span SHALL end at its last item's line, so a comment or
 blank line after it lies outside every span. Every byte outside an admitted,
@@ -3649,6 +3686,23 @@ the recorded before hash.
 
 - **WHEN** the page no longer holds the recorded after hash
 - **THEN** the revert refuses and the page is unchanged
+
+#### Scenario: A withheld page holds the name that a link uses
+
+- **WHEN** a restricted caller moves a page, and an append-only page that the
+  caller sees links it by a name that a page withheld from the caller also holds
+- **THEN** the caller's view decides whether the old and the new link name one
+  page, so the withheld page holds no name
+- **AND** the preview, the reply and the written bytes are the same as without
+  the withheld page
+
+#### Scenario: A new name needs an escape in the frontmatter
+
+- **WHEN** a move gives a page a name with an apostrophe or a quote mark, and
+  an append-only page links the old name inside a quoted frontmatter value
+- **THEN** the write escapes the new name by that value's quoting, and the
+  frontmatter reads as before with the new link
+- **AND** the undo of the move restores the page's bytes
 
 ### Requirement: A pointer field on an append-only page is corrected through a curation plan
 
@@ -3962,6 +4016,24 @@ it. Without a value, readers that need a local date SHALL use the UTC date and s
 - **WHEN** the owner resets the settings
 - **THEN** the zone is removed, and the next agenda uses the UTC date and says so
 
+### Requirement: The tool-surface generator keeps an awaiting connector attestation current
+
+When the tool-surface generator writes a fingerprint that differs from the registered digest and the ChatGPT Personal Plugin attestation already awaits a refresh, the generator SHALL set the attestation's pending digest fields to that fingerprint. It SHALL NOT write the registered digest or verification evidence, and it SHALL NOT change an attestation that says registered.
+
+#### Scenario: A stale pending digest is repaired by regeneration
+
+- **GIVEN** the attestation has `refresh_required` true and a pending digest that differs from the current fingerprint
+- **WHEN** the tool-surface generator runs
+- **THEN** both pending digest fields equal the current fingerprint
+- **AND** the registered digest is unchanged
+
+#### Scenario: A registered attestation still needs an acknowledgement
+
+- **GIVEN** the attestation has `refresh_required` false
+- **WHEN** the tool-surface generator writes a fingerprint that differs from the registered digest
+- **THEN** the attestation file is unchanged
+- **AND** the connector guardrail test fails until the rollout is recorded as pending
+
 ### Requirement: The agenda subcommand reads the census without a vault
 The CLI SHALL provide `evermatter agenda`. It SHALL post to `/api/read_agenda` with a local credential and print
 one JSON object. The CLI SHALL dispatch it before any vault binding and before runtime bootstrap. Its code SHALL
@@ -4074,6 +4146,12 @@ one request, revoke it afterwards, and never write or print its token.
 - **THEN** the request carries a new local session labelled `agenda-read` that expires after the deadline, the
   CLI prints the census and exits 0, the session is revoked afterwards, and the token appears in no output
 
+#### Scenario: The service reads a session setting differently
+- **WHEN** `service.env` sets the store, the shared storage or the signing key in a line that the service reads
+  differently, and the environment does not set it
+- **THEN** the CLI mints no session, answers `LOCAL_SESSION_UNAVAILABLE`, and says how to write the line so that
+  the service keeps its value
+
 #### Scenario: The session is revoked when the request fails
 - **WHEN** the request with the command's own session raises an error
 - **THEN** the CLI revokes and deletes the session before it answers
@@ -4179,3 +4257,78 @@ The recap write schema SHALL name the shipped sensitivity classes from the regis
 - **WHEN** a client reads the recap input schema
 - **THEN** it sees the names of the shipped classes
 - **AND** a vault-specific class remains subject to the live registry when the client saves
+
+### Requirement: An upkeep wait names its reason, start and source
+
+A `no_tick_yet` response SHALL carry a `waiting` object with the gate's reason code, the UTC time it began, and a `source` of `worker` (the serving process's live state) or `sidecar` (the state the worker last recorded). A `sidecar` wait SHALL also carry `recorded_at`, the UTC time the worker wrote it, so a stopped worker's last record never reads as a live wait.
+
+#### Scenario: The process that hosts the worker answers from its live state
+
+- **WHEN** the gate holds the worker before any tick and the hosting process reviews upkeep
+- **THEN** `waiting` names the gate's reason and when it began, with `source: "worker"` and no `recorded_at`
+
+### Requirement: An upkeep reason comes from the worker or its own record
+
+The reason SHALL come from the worker's live state in the process that hosts the worker, and otherwise from what the worker recorded in its own sidecar, never from the empty state of a process that runs no worker.
+
+#### Scenario: A process without the worker reviews upkeep
+
+- **WHEN** a process that runs no worker reviews upkeep and the worker has recorded a wait
+- **THEN** the answer carries the recorded wait, not the state of the reviewing process
+
+### Requirement: The upkeep worker records its health for other processes
+
+The worker SHALL record its health at the end of a tick and, within one poll, whenever its gate holds it for a reason other than the one on record, writing at most once per poll, so a process without the worker can read why no tick has run. Off, paused and standby workers SHALL create no sidecar for this record.
+
+#### Scenario: The gate's reason changes
+
+- **WHEN** the gate holds the worker for a reason other than the one on record
+- **THEN** the worker records the new reason within one poll
+
+### Requirement: An upkeep review says when the worker stands still
+
+A worker that may run and for two hours neither processed a page nor found that nothing was left stands still. In the process that hosts it, the upkeep review SHALL then carry `waiting` in an `available` answer too: a plain `message`, `since` and `source`. The message SHALL say since when, that saving is not affected, and whether recall may miss recent changes. The reason code SHALL stand under `diagnostics`. A worker that is off, paused or on standby SHALL NOT count as standing still.
+
+#### Scenario: A worker is held for two hours beside listed items
+
+- **WHEN** the worker is switched on, every tick is held for two hours, and the reasons for the wait change meanwhile
+- **THEN** an `available` answer carries `waiting.message`, "Background upkeep has made no progress since <time>. Saving and recall are not affected."
+- **AND** `diagnostics.waiting_reason` holds the reason code
+
+#### Scenario: Changed pages wait for their derived rows
+
+- **WHEN** a worker stands still because changed pages wait for their derived rows
+- **THEN** the message says "Saving is not affected, but recall may miss recent changes."
+
+#### Scenario: The worker finds that nothing is left
+
+- **WHEN** a run ends because no changed page is left, or because the derivation of each page left has failed
+- **THEN** the answer carries no standstill notice
+
+#### Scenario: The worker may not run
+
+- **WHEN** the setting is off or paused, or the service is on standby, for more than two hours
+- **THEN** no answer reports a standstill
+
+### Requirement: A section edit never picks between equal headings
+
+An `edit_section` edit SHALL change a section only when the given heading names exactly one. An exact title MUST win over a title that differs only in case or separators, and the level given by `#` marks MUST choose between equal titles. When several sections still match, the server MUST refuse with `AMBIGUOUS_MATCH`, list the matches, say what to send instead, and write nothing. An accepted relation is not such an edit: it SHALL go to the first section that the relation reader reads.
+
+#### Scenario: Two sections match
+
+- **WHEN** a page has `## Status` and `### Status` and a caller sends the heading `Status`
+- **THEN** the edit is refused with `AMBIGUOUS_MATCH`, the refusal lists each heading with its level and title, and the page is unchanged
+
+#### Scenario: The caller gives the level
+
+- **WHEN** the same page gets an edit for the heading `### Status`
+- **THEN** only the text below `### Status` changes
+
+### Requirement: A section edit leaves the text around it alone
+
+The change of a section MUST keep the bytes of the body outside it, line endings included. Only a section that is added at the end of the page replaces the blank lines that ended the page. New text MUST NOT take in or change a Markdown block of the text below it: the server MUST add a blank line where that keeps them apart, and MUST refuse the text otherwise. Two lists that meet MAY become one list.
+
+#### Scenario: New text leaves a block open
+
+- **WHEN** the new text opens a code fence that it does not close and other text follows it
+- **THEN** the edit is refused, the refusal says to close the block, and the page is unchanged

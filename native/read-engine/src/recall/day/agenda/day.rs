@@ -2,7 +2,7 @@
 
 use serde::Deserialize;
 
-use crate::calendar::{instant, Day, MICROSECONDS_PER_DAY};
+use crate::calendar::{instant, iso_date, Day, MICROSECONDS_PER_DAY};
 use crate::protocol::Reason;
 
 /// `date(1970, 1, 1).toordinal()`.
@@ -79,6 +79,7 @@ pub enum Bound {
 pub struct Today {
     pub iso: String,
     pub label: String,
+    ordinal: i64,
     zone: Zone,
     dates: [String; 3],
     instants: [String; 3],
@@ -104,6 +105,7 @@ impl Today {
         };
         Some(Today {
             label,
+            ordinal,
             dates: [iso.clone(), tomorrow?, beyond?],
             instants: [first?, next?, last?],
             iso,
@@ -121,6 +123,21 @@ impl Today {
 
     pub fn within(&self, when: Option<&When>, low: Bound, high: Bound) -> bool {
         when.is_some_and(|when| !self.before(when, low) && self.before(when, high))
+    }
+
+    /// How near a stored date is to today: twice the days between them, and one more for a past day (`_Day.near`). So
+    /// of two dates equally near, the one ahead comes first.
+    pub fn near(&self, when: &When) -> Option<i64> {
+        let day = match when.kind {
+            Kind::Date => iso_date(&when.text)?.ordinal(),
+            Kind::Instant => {
+                let at = unix(&when.text)?;
+                // Outside the years that the worker sent, the UTC day ranks a row that is decades away.
+                self.zone.date(at).unwrap_or(at.div_euclid(SECONDS_PER_DAY) + EPOCH)
+            }
+        };
+        let away = day - self.ordinal;
+        Some(2 * away.abs() + i64::from(away < 0))
     }
 
     /// The bound as each kind of date stores it, for a statement that seeks by it.

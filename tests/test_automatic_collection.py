@@ -790,6 +790,27 @@ def test_a_successor_finishes_a_pending_create_with_its_first_row_once(service, 
         started.stop()
 
 
+def test_the_first_tenure_of_an_adopted_vault_creates_a_collection_in_one_call(service, monkeypatch, tmp_path):
+    """Defect: the tenure's grant names the head of the instance that it adopted. The create refused that head after
+    its own commit and asked for no copy, so the collection stayed unreadable until another save came."""
+    service.stop()
+    use_adopter_state(monkeypatch, tmp_path)
+    runtime._SERVERS.pop(service.root, None)
+    runtime._SERVED.pop(service.root, None)
+    started = Service(service.root, writer_lease.start_server_lifecycle())
+    try:
+        _until(lambda: started.manager.status().get("collection_store", {}).get("status") == "admitted", seconds=60)
+        granted = started.manager._collection_store._acquisition.collection_store_head
+        assert granted.instance_id != started.manager._collection_store.sample_head().instance_id
+
+        assert served_ledger(started)["item_key"]
+
+        _until(lambda: ledger_id(started) in routed(service.root), seconds=30)
+        assert ledger_rows(started) == ["first"]
+    finally:
+        started.stop()
+
+
 def test_an_adopter_flushes_the_visible_marker_before_retiring_the_intent(service, monkeypatch, tmp_path):
     root = service.root
     replace = admission._replace_marker
@@ -843,6 +864,8 @@ def test_a_failure_after_the_create_commit_answers_for_its_row(service, monkeypa
         return real(*args, **kwargs)
 
     monkeypatch.setattr(admission, step, failing_once)
+    copies, due_now = [], runtime._Publisher.due_now
+    monkeypatch.setattr(runtime._Publisher, "due_now", lambda self: copies.append(failing) or due_now(self))
 
     if failing == "recovery check":
         answer = served_ledger(service)
@@ -851,6 +874,7 @@ def test_a_failure_after_the_create_commit_answers_for_its_row(service, monkeypa
         with pytest.raises(OpError) as committed:
             served_ledger(service)
         assert committed.value.details["committed"] is True and "unapplied" not in committed.value.details
+    assert copies  # no checkout notes a create's commit, so nothing else would ever copy it
     collection_id = ledger_id(service)
     late[0] = False
     _until(lambda: collection_id in routed(service.root), seconds=60)
@@ -961,6 +985,27 @@ def test_a_first_row_that_fails_after_its_markdown_create_is_reported_unsaved_wi
     assert [row["title"] for row in rows] == ["first"]
 
 
+def test_new_fields_beside_new_collection_is_only_redundant(file_vault):
+    """Defect: a first row that also named its fields in `new_fields` was refused, though the create declares them all."""
+    call = {"action": "append", "collection": "Ledger", "why": WHY, "new_collection": NEW}
+
+    created = commands.op_record_memory(file_vault, item=ROW, new_fields=[*ROW], **call)
+    extended = commands.op_record_memory(
+        file_vault, item={**ROW, "title": "second", "shade": "blue"}, new_fields=["shade"], **call)
+
+    assert "added_fields" not in created and extended["added_fields"] == {"shade": "string"}
+    rows = commands.op_record_memory(file_vault, "query", collection="Ledger")["rows"]
+    assert {row["title"]: row.get("shade") for row in rows} == {"first": None, "second": "blue"}
+
+
+@pytest.mark.parametrize("named", [{}, {"new_fields": [*ROW]}])
+def test_a_link_beside_the_row_that_starts_the_collection_is_sent_to_new_collection(file_vault, named):
+    with pytest.raises(OpError, match=r"put the links in new_collection\.references"):
+        commands.op_record_memory(file_vault, "append", collection="Ledger", item=ROW, why=WHY, new_collection=NEW,
+                                  references={"title": "Ledger"}, **named)
+    assert not list(file_vault.rglob("Ledger"))
+
+
 def test_a_queued_first_row_that_fails_after_its_markdown_create_fails_incomplete_with_its_input(
     vault, managers, drainer, monkeypatch,
 ):
@@ -991,6 +1036,81 @@ def test_an_effective_time_on_a_file_vault_is_refused_before_anything_is_created
 
     assert refused.value.code == "TIMELINE_UNAVAILABLE"
     assert commands.op_record_memory(file_vault, "inspect")["collections"] == []
+
+
+@pytest.mark.parametrize("labelled", [
+    {"sensitivity": ["Health"]}, {"item": {**ROW, "sensitivity": ["Health"]}}, {"item": {**ROW, "sensitivity": "Health"}},
+], ids=["argument", "item", "item with one string"])
+def test_the_first_row_of_a_new_collection_keeps_its_sensitivity_label_on_a_file_only_vault(build, vault, labelled):
+    """Refused, or stored as plain text, the label was lost and the row stood as if nobody had judged it."""
+
+    receipt = add_record(build, **labelled)
+
+    (row,) = commands.op_record_memory(vault, "query", collection="Ledger")["rows"]
+    assert receipt["operation"] == "append" and row["sensitivity"] == ["health"]
+    assert receipt["sensitivity"]["classes"] == ["health"] and receipt["sensitivity"]["basis"] == "declared"
+
+
+@pytest.mark.parametrize("written", [list, "".join], ids=["list", "one string"])
+def test_the_first_row_of_a_new_collection_keeps_its_sensitivity_label_on_a_served_store_vault(service, written):
+    receipt = served_ledger(service, item={**ROW, "sensitivity": written(["health"])})
+    served_call(service.root, "record_memory", action="append", collection="Ledger", why=WHY,
+                item={**ROW, "title": "second", "sensitivity": written(["financial"])})
+
+    rows = served_call(service.root, "record_memory", action="query", collection="Ledger")["rows"]
+    assert receipt["sensitivity"]["classes"] == ["health"]
+    assert {row["title"]: row["sensitivity"] for row in rows} == {"first": ["health"], "second": ["financial"]}
+
+
+def test_an_empty_label_on_the_first_row_leaves_room_for_a_later_rows_label(file_vault):
+    first = {"collection": "Ledger", "item": {**ROW, "sensitivity": []}, "why": WHY, "new_collection": NEW}
+    commands.op_record_memory(file_vault, "append", **first)
+    commands.op_record_memory(
+        file_vault, "append", collection="Ledger", item={"title": "second", "sensitivity": ["health"]}, why=WHY)
+
+    rows = commands.op_record_memory(file_vault, "query", collection="Ledger")["rows"]
+    assert {row["title"]: row.get("sensitivity") or [] for row in rows} == {"first": [], "second": ["health"]}
+
+
+@pytest.mark.parametrize("label", [["high"], "high"], ids=["list", "one string"])
+def test_a_label_that_the_registry_does_not_hold_is_refused_before_anything_is_created(file_vault, label):
+    with pytest.raises(OpError) as refused:
+        commands.op_record_memory(file_vault, "append", collection="Ledger", why=WHY, new_collection=NEW,
+                                  item={**ROW, "sensitivity": label})
+
+    assert refused.value.details["field"] == "sensitivity" and "health" in refused.value.message
+    # Without this, an assistant leaves out a value that was never a privacy label, and what the person said is lost.
+    assert "if the value is no privacy label, give the column another name" in refused.value.message
+    assert commands.op_record_memory(file_vault, "inspect")["collections"] == []
+
+
+def test_the_label_does_not_count_toward_the_field_bound(file_vault):
+    """At the bound the row's content fits, so its label is no reason to refuse it."""
+    wide = {"title": "first", **{f"f{index}": index for index in range(automatic_collection.MAX_FIELDS - 1)}}
+
+    receipt = commands.op_record_memory(file_vault, "append", collection="Ledger", why=WHY, new_collection=NEW,
+                                        item={**wide, "sensitivity": ["health"]})
+
+    assert receipt["sensitivity"]["classes"] == ["health"]
+
+
+@pytest.mark.parametrize("existing", [False, True], ids=["first row", "later row"])
+def test_a_file_vault_takes_an_effective_time_that_the_new_row_holds_itself(file_vault, existing):
+    """The row keeps the date in its own field, so refusing the call saved nothing and cost a second one."""
+    if existing:
+        commands.op_record_memory(file_vault, "append", collection="Ledger", item=ROW, why=WHY, new_collection=NEW)
+    row = {"title": "dated", "seen_on": "2026-03-01"}
+    starts = {} if existing else {"new_collection": NEW}
+
+    commands.op_record_memory(
+        file_vault, "append", collection="Ledger", item=row, why=WHY, effective_at="2026-03-01", **starts)
+    with pytest.raises(OpError) as refused:
+        commands.op_record_memory(file_vault, "append", collection="Ledger", why=WHY, effective_at="2026-03-02",
+                                  item={"title": "other", "seen_on": "2026-03-01"})
+
+    assert refused.value.code == "TIMELINE_UNAVAILABLE" and "holds the same date" in refused.value.details["remediation"]
+    rows = commands.op_record_memory(file_vault, "query", collection="Ledger")["rows"]
+    assert {row["title"]: row["seen_on"] for row in rows if row["title"] != "first"} == {"dated": "2026-03-01"}
 
 
 def test_a_refused_automatic_creation_creates_nothing_and_returns_the_collection_it_would_have_created(build, vault):
@@ -1112,3 +1232,30 @@ def test_a_repeated_call_adds_no_second_collection_on_a_served_store_vault(servi
     assert same_key["replayed"] is True and same_key["item_key"] == first["item_key"]
     assert new_key["outcome"] == "replayed" and new_key["item_key"] == first["item_key"]
     assert [title for title in served_inventory(service) if title == "Ledger"] == ["Ledger"]
+
+
+def test_a_later_price_lands_in_a_file_list_in_a_known_field_in_a_new_one_and_in_an_edit(file_vault):
+    """Defect: a file collection wrote the row as it was sent, so only the first price of a list was accepted."""
+    def price(value, unit="EUR"):
+        return {"value": value, "unit": unit}
+
+    first = {"day": "2026-03-01", "work": "Valve", "cost": price(80), "weight": price(2, "kg")}
+    commands.op_record_memory(
+        file_vault, "append", collection="Repairs", item=first, why=WHY, new_collection={"natural_key": ["day"]})
+    known = commands.op_record_memory(
+        file_vault, "append", collection="Repairs", why=WHY,
+        item={"day": "2026-03-02", "work": "Pump", "cost": price(95), "weight": price(500, "g")})
+    commands.op_record_memory(
+        file_vault, "append", collection="Repairs", why=WHY, new_fields=["quote"],
+        item={"day": "2026-03-03", "work": "Boiler", "quote": price(2400)})
+
+    rows = {row["day"]: row for row in commands.op_record_memory(file_vault, "query", collection="Repairs")["rows"]}
+    assert (rows["2026-03-02"]["cost"], rows["2026-03-02"]["weight"]) == (95, 0.5)
+    assert rows["2026-03-03"]["quote"] == 2400
+    assert any("500" in line and "0.5" in line for line in known["conversions"])
+
+    commands.op_record_memory(
+        file_vault, "update", collection="Repairs", item_id=rows["2026-03-03"]["id"], changes={"quote": price(2500)},
+        why=WHY)
+    changed = commands.op_record_memory(file_vault, "query", collection="Repairs")["rows"]
+    assert [row["quote"] for row in changed if row.get("quote")] == [2500]

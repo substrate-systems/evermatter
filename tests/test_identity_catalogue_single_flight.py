@@ -716,6 +716,75 @@ def test_a_private_file_whose_owner_fails_right_after_making_it_is_in_the_list(
         assert catalogue.descriptor_for(reserved_paths._lstat_identity(vault_root / name)) == owner
 
 
+@pytest.mark.parametrize("writer", ["publish", "move", "mirror", "refused stage"])
+def test_a_private_folder_that_a_write_makes_during_the_walk_is_in_the_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, writer: str,
+) -> None:
+    """Catches a list that counts as proved and lacks a private folder, because the owner registers only the file in it."""
+    vault_root = _vault(tmp_path)
+    manager = _manager(tmp_path, monkeypatch)
+    text = b"governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\npaths:\n  - Notes/**\n"
+    governance = vault_root / "Knowledge Base" / "_Governance"
+    owner, folder = "governance-tree", governance / "scopes"
+    if writer == "move":
+        (governance / "aside").mkdir(parents=True)
+        (governance / "aside" / "a.yaml").write_bytes(text)
+    elif writer == "refused stage":
+        owner, folder = "original-pool", vault_root / "Knowledge Base" / reserved_paths.ORIGINAL_POOL_DIRNAME / "sha256"
+    with held_fs.acquire(vault_root).require() as filesystem:
+        native = type(filesystem)
+    opened = native.file
+
+    def refuses(self, parent, leaf, **how):
+        if how.get("create"):
+            return held_fs.HeldResult(error=held_fs.HeldFsError("IO_REFUSED", "the disk is full"))
+        return opened(self, parent, leaf, **how)
+
+    def save() -> None:
+        if writer == "refused stage":
+            with monkeypatch.context() as broken, reserved_paths._subsystem_authority_scope("original_pool"):
+                broken.setattr(native, "file", refuses)
+                with pytest.raises(held_fs.HeldFsError, match="the disk is full"), reserved_paths._stage_owner_chunks(
+                    vault_root, folder / "original.blob", owner, held_fs.Chunks(lambda: [b"x"]),
+                    expected_sha256=hashlib.sha256(b"x").hexdigest(), expected_size=1,
+                ):
+                    pytest.fail("the stage was refused")
+            return
+        reviewed = policy.observe_authoring_snapshot(vault_root)
+        with reserved_paths._owner_authority_scope("govern_memory"):
+            if writer == "publish":
+                reserved_paths._publish_owner_bytes(vault_root, folder / "a.yaml", owner, text)
+            elif writer == "move":
+                reserved_paths._move_owner_file(
+                    vault_root, governance / "aside" / "a.yaml", owner, folder / "a.yaml", owner, replace=False)
+            else:
+                with monkeypatch.context() as broken:
+                    broken.setattr(held_fs, "publish_bytes", lambda *_arguments, **_named: held_fs.HeldResult(
+                        error=held_fs.HeldFsError("IO_REFUSED", "the disk is full")))
+                    assert policy.mirror_authoring_workspace(
+                        vault_root, reviewed=reviewed, target_documents=(("scopes/a.yaml", text),)) == "pending"
+
+    walks = 0
+    original_from_vault = reserved_paths.IdentityCatalogue.from_vault.__func__
+
+    def crossed_from_vault(cls, root, **how):
+        nonlocal walks
+        walks += 1
+        found = original_from_vault(cls, root, **how)
+        if walks == 1:
+            save()
+        return found
+
+    monkeypatch.setattr(reserved_paths.IdentityCatalogue, "from_vault", classmethod(crossed_from_vault))
+    catalogue = reserved_paths._baseline_identity_catalogue(vault_root)
+
+    assert folder.is_dir() and walks == 1
+    assert catalogue.generation == _current_token(manager, vault_root)
+    names = {entry for entries in catalogue.published_paths.values() for entry in entries}
+    for made in (folder, folder.parent):
+        assert (owner, made.relative_to(vault_root).as_posix()) in names
+
+
 def test_c6_a_follower_that_outwaits_its_budget_gets_the_typed_unavailable_outcome(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

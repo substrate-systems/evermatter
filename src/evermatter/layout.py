@@ -40,7 +40,7 @@ from typing import Protocol
 
 import yaml
 
-from . import collection_profiles, homes, kbdir, note_types, reserved_paths, vault
+from . import bounded_yaml, collection_profiles, homes, kbdir, note_types, reserved_paths, vault
 from .cli_ops import OpError
 from .freshness import signature_from_stat
 from .held_fs import vault_name_key
@@ -136,7 +136,7 @@ def _shipped_names() -> frozenset[str]:
 
 def _parse_record(text: str, where: str, vault_root: Path) -> LayoutRecord:
     try:
-        value = yaml.safe_load(text)
+        value = bounded_yaml.safe_load(text)
     except yaml.YAMLError as error:
         raise LayoutError(
             "LAYOUT_RECORD_INVALID",
@@ -678,6 +678,22 @@ def translate_path(value: str, target: Layout | str, registry: AreaLookup) -> st
     return rest
 
 
+def entry_places(value: str, target: Layout | str, registry: AreaLookup) -> tuple[str, ...]:
+    """The folders that one entry of an `_access.yaml` tier holds, read in the `target` layout.
+
+    A tool can change a registry, and an entry holds its folder all the same. So in `root` an entry `Notes/<X>/...`
+    holds the place as written and `<X>/...`, whether or not `<X>` is an area now. A name that the product owns is no
+    home, so `Notes/Sources` holds nothing in `Sources/`. In `nested` an entry holds the place as written.
+    """
+    written = translate_path(value, target, Areas())
+    places = [written, translate_path(value, target, registry)]
+    head, _, tail = written.partition("/")
+    if (Layout(target) is Layout.ROOT and tail and head == note_types.NOTES_FOLDER
+            and vault_name_key(tail.partition("/")[0]) not in _shipped_names()):
+        places.append(tail)
+    return tuple(dict.fromkeys(places))
+
+
 # --------------------------------------------------------------------------- #
 # Path selectors read in the served layout
 # --------------------------------------------------------------------------- #
@@ -695,6 +711,17 @@ class Areas:
 
     def has_area(self, name: str, *, exact: bool = False) -> bool:
         return name in self.names if exact else name.casefold() in {item.casefold() for item in self.names}
+
+
+@dataclass(frozen=True, slots=True)
+class Reading:
+    """The layout that authored path selectors are read in, and the areas that it reads below `Notes/`.
+
+    A planner names both for each side of a move. Every other reader leaves them out and reads the served vault's.
+    """
+
+    layout: Layout
+    areas: Areas
 
 
 #: The managed root that `bind` made current, with the vault root it was read from. A selector
@@ -772,13 +799,35 @@ def former_folder() -> str:
     return "" if areas is not None and former in {vault_name_key(name) for name in areas.names} else former
 
 
+def in_former_folder(rel: str) -> bool:
+    """Whether `rel`, spelled as an `_access.yaml` tier compares it, lies in the folder that a relayout moved this vault
+    out of. Unlike `at_former_place` it asks no registry: a tool can give the folder's name to a home."""
+    former = kbdir.bound().former
+    return bool(former) and vault_name_key(rel.partition("/")[0]) in (
+        former, vault_name_key(reserved_paths.name_key(former)))
+
+
 def tier_places(rel: str) -> tuple[str, ...]:
-    """The paths whose `_access.yaml` tiers all hold for `rel`: its own and, at a former place, the same path as a
-    selector reads it now, without the wrapper. The strictest tier wins, so the second path can only restrict."""
-    if not at_former_place(rel):
+    """The paths whose `_access.yaml` tiers all hold for `rel`: its own and, in the folder that a relayout moved the
+    vault out of, each place of the old path (`entry_places`). The strictest tier wins, so a further path can only
+    restrict."""
+    if not in_former_folder(rel):
         return (rel,)
     old = kbdir.managed_join(rel.partition("/")[2], layout=Layout.NESTED)
-    return rel, translate_path(old, Layout.ROOT, selector_areas() or Areas())
+    return rel, *entry_places(old, Layout.ROOT, selector_areas() or Areas())
+
+
+def former_places(rel: str) -> tuple[str, ...]:
+    """The places that `rel` had below the folder that a relayout moved this vault out of (`entry_places`); none elsewhere.
+
+    It asks no registry whether that folder's name is in use now: a tool can give the name to a home, and a rule for a
+    page that stayed behind still holds.
+    """
+    rel = rel.replace("\\", "/").strip("/")
+    below = rel.partition("/")[2]
+    if not below or not in_former_folder(rel):
+        return ()
+    return entry_places(kbdir.managed_join(below, layout=Layout.NESTED), Layout.ROOT, selector_areas() or Areas())
 
 
 def _read_areas(root: Path, previous: Areas | None) -> Areas:
@@ -832,22 +881,77 @@ def _read_selectors(values: tuple[str, ...], areas: Areas) -> tuple[str, ...]:
     return tuple(translate_path(value, Layout.ROOT, areas) for value in values)
 
 
-def read_selectors(values: tuple[str, ...]) -> tuple[str, ...]:
-    """Authored path selector values, read in the layout that this process serves.
+def areas_of(folders: Iterable[str]) -> Areas:
+    """The areas that the `folders` of compiled note types and homes make."""
+    return Areas(frozenset(_area_name(folder) for folder in folders) - {""})
+
+
+def reading_areas(reading: Reading | None = None) -> Areas | None:
+    """The areas that `reading` reads selectors with, or those of the served vault; None where they are read as written."""
+    if reading is None:
+        return selector_areas()
+    return reading.areas if reading.layout is Layout.ROOT else None
+
+
+def read_selectors(values: tuple[str, ...], reading: Reading | None = None) -> tuple[str, ...]:
+    """Authored path selector values, read in the layout that this process serves, or as `reading` says.
 
     Every reader that matches a page by an authored path (a governance `paths` or `refs` value,
-    an `_access.yaml` tier, an instance binding, a topic carrier) reads it through this function,
-    and no file is rewritten. In `nested` the values come back as they are. In `root` each value
-    goes through `translate_path` with the areas of the served vault; the result is cached by
-    the values and the areas, so a policy or registry read translates once, not once per page.
+    an instance binding, a topic carrier) reads it through this function, and an entry of
+    `_access.yaml` through `tier_selectors`; no file is rewritten. In `nested` the values come
+    back as they are. In `root` each value goes through `translate_path` with the areas of the
+    served vault; the result is cached by the values and the areas, so a policy or registry read
+    translates once, not once per page.
     """
-    areas = selector_areas()
+    areas = reading_areas(reading)
     return values if areas is None else _read_selectors(values, areas)
 
 
 def read_selector(value: str) -> str:
     """One authored path selector value, read in the layout that this process serves."""
     return read_selectors((value,))[0]
+
+
+@lru_cache(maxsize=256)
+def _other_places(values: tuple[str, ...], areas: Areas) -> tuple[str, ...]:
+    places = []
+    for value in values:
+        written = translate_path(value, Layout.ROOT, Areas())
+        head, _, tail = written.partition("/")
+        name, below, _ = tail.partition("/")
+        if (
+            head != note_types.NOTES_FOLDER or not name
+            or any(mark in name for mark in "*?[")
+            or not below and name.lower().endswith(".md")  # a page of `Notes/` itself, which is no area
+        ):
+            continue
+        if areas.has_area(name, exact=True):
+            places.append(written)
+        elif vault_name_key(name) not in _shipped_names():
+            places.append(tail)
+    return tuple(dict.fromkeys(places))
+
+
+def other_places(values: tuple[str, ...], reading: Reading | None = None) -> tuple[str, ...]:
+    """The place that `read_selectors` leaves out for each value `Notes/<X>/...` of a `root` vault; none in `nested`.
+
+    A tool can change a registry, and a rule holds until its owner changes it. So a scope also takes in what lies in
+    `<X>/` while no registry names `<X>`, and in `Notes/<X>/` while one does. A glob in the place of `<X>` names no
+    area. A product folder that is no area, such as `Records/`, is no other place: `Notes/Records/` never named it.
+    """
+    areas = reading_areas(reading)
+    return () if areas is None else _other_places(values, areas)
+
+
+@lru_cache(maxsize=256)
+def _tier_selectors(values: tuple[str, ...], areas: Areas) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(place for value in values for place in entry_places(value, Layout.ROOT, areas)))
+
+
+def tier_selectors(values: tuple[str, ...]) -> tuple[str, ...]:
+    """The folders that the entries of one `_access.yaml` tier hold in the layout that this process serves (`entry_places`)."""
+    areas = selector_areas()
+    return values if areas is None else _tier_selectors(values, areas)
 
 
 @lru_cache(maxsize=256)
@@ -863,7 +967,7 @@ def fold_selector_identity(fingerprint: str) -> str:
     In `root` a `Notes/<Area>/` selector selects the area's folder only while `<Area>` is registered,
     so the same file bytes name other pages once a registry save adds an area. Every index, cache and
     recall checkpoint that follows such a fingerprint must therefore follow the area set too, and
-    the folder that a relayout moved the vault out of (`tier_places`). In
+    the folder that a relayout moved the vault out of (`at_former_place`). In
     `nested` a selector is read as written, so the fingerprint comes back as it is and no stored
     state of a `nested` vault is invalidated.
 

@@ -1,5 +1,8 @@
 """An expired audit must never turn incomplete evidence into a clean census."""
 
+import os
+from pathlib import Path
+
 import pytest
 from test_collection_store_service import service as service  # noqa: F401
 
@@ -27,8 +30,54 @@ def test_interrupted_corpus_cannot_report_an_orphan(vault, monkeypatch):
     assert report.summary == {}
     assert report.metadata["coverage"]["corpus_complete"] is False
     assert report.metadata["coverage"]["completed_categories"] == []
+    public = report.as_public_dict()
+    assert public["presentation"]["actionable_count"] is None
+    assert public["presentation"]["returned_actionable_count"] == 0
+    assert public["meta"]["coverage"]["checks"]["orphan_entity"] == {"status": "skipped", "count": None}
     assert "audit.corpus" in budget.truncated
     assert "audit.orphan_entity" in budget.skipped
+
+
+def test_a_slow_role_check_leaves_time_for_later_checks(vault, monkeypatch):
+    from evermatter import artifact_role_state
+
+    now = 0
+    monkeypatch.setattr(request_budget.time, "monotonic", lambda: now)
+    budget = request_budget.RequestBudget(seconds=25)
+    finding = audit.AuditFinding(category="tag_inconsistency", severity="warn", path="Notes/a.md", detail="Tag variants")
+    monkeypatch.setattr(audit, "_check_tag_inconsistency", lambda pages: [finding])
+
+    def slow_roles(*args):
+        nonlocal now
+        while True:
+            now += 1
+            request_budget.checkpoint()
+
+    monkeypatch.setattr(artifact_role_state, "build", slow_roles)
+    report = audit.audit(vault, categories=["artifact_role_promotion", "tag_inconsistency"], budget=budget)
+
+    assert report.findings == [finding]
+    assert report.metadata["coverage"]["artifact_role_promotion"] == "unknown"
+    assert report.metadata["coverage"]["completed_categories"] == ["tag_inconsistency"]
+    assert "audit.artifact_role_promotion" in budget.truncated
+
+
+def test_a_check_that_finishes_after_its_share_keeps_its_result(vault, monkeypatch):
+    now = 0
+    monkeypatch.setattr(request_budget.time, "monotonic", lambda: now)
+    budget = request_budget.RequestBudget(seconds=50)
+    finding = audit.AuditFinding(category="tag_inconsistency", severity="warn", path="Notes/a.md", detail="Tag variants")
+
+    def finishes_late(pages):
+        nonlocal now
+        now += 26
+        return [finding]
+
+    monkeypatch.setattr(audit, "_check_tag_inconsistency", finishes_late)
+    report = audit.audit(vault, categories=["tag_inconsistency", "semantic_contract_drift"], budget=budget)
+
+    assert finding in report.findings
+    assert "tag_inconsistency" in report.metadata["coverage"]["completed_categories"]
 
 
 @pytest.mark.parametrize("detail", ["actionable", "full"])
@@ -51,6 +100,13 @@ def test_completed_category_survives_interrupted_semantic_check(vault, monkeypat
     assert public["presentation"]["observation_complete"] is False
     assert public["presentation"]["upstream_omitted_count"] is None
     assert public["presentation"]["legacy_backlog_complete"] is False
+    assert public["meta"]["coverage"]["checks"] == {
+        "semantic_contract_drift": {"status": "interrupted", "count": None},
+        "tag_inconsistency": {"status": "complete", "count": 1},
+    }
+    if detail == "actionable":
+        assert public["presentation"]["actionable_count"] is None
+        assert public["presentation"]["returned_actionable_count"] == 1
     assert "audit.semantic_contract_drift" in budget.truncated
 
 
@@ -74,7 +130,7 @@ def test_fixed_budget_terminal_never_constructs_an_artifact_census(vault, monkey
     assert error.as_public_dict() == {
         "code": "AUDIT_BUDGET_EXHAUSTED",
         "message": "The audit could not finish fresh authorization within its request budget.",
-        "remediation": "Retry the audit with fewer categories.",
+        "remediation": "Use detail='counts' for default audit progress, or retry with fewer categories.",
     }
 
 
@@ -180,7 +236,12 @@ def test_expired_owner_abandons_its_corpus_flight_for_a_healthy_waiter(vault, mo
     import threading
     from concurrent.futures import ThreadPoolExecutor
 
-    from evermatter import freshness, relation_registry, semantic_contract, semantic_language_registry
+    from evermatter import (
+        freshness,
+        relation_registry,
+        semantic_contract,
+        semantic_language_registry,
+    )
 
     semantic_contract.reset_corpus_context_cache()
     freshness.clear()
@@ -231,7 +292,12 @@ def test_expired_waiter_leaves_a_foreign_corpus_owner_running(vault, monkeypatch
     import threading
     from concurrent.futures import ThreadPoolExecutor
 
-    from evermatter import freshness, relation_registry, semantic_contract, semantic_language_registry
+    from evermatter import (
+        freshness,
+        relation_registry,
+        semantic_contract,
+        semantic_language_registry,
+    )
 
     semantic_contract.reset_corpus_context_cache()
     freshness.clear()
@@ -472,6 +538,29 @@ def test_unavailable_requested_category_is_not_a_completed_check(vault, monkeypa
     assert local.metadata == {"coverage": {"collection_view_corrections": "unknown"}}
 
 
+def test_unreadable_index_leaves_its_count_unknown_and_preserves_a_measured_zero(vault):
+    index = vault / "Knowledge Base" / "index.md"
+    index.write_bytes(b"\xff")
+
+    report = commands.op_audit(vault, categories=["index_drift", "duplicated_sidecar"])
+
+    assert report["meta"]["coverage"]["checks"] == {
+        "duplicated_sidecar": {"status": "readable_only", "count": 0},
+        "index_drift": {"status": "unknown", "count": None},
+    }
+    assert report["presentation"]["actionable_count"] is None
+
+
+def test_unreadable_media_sidecar_leaves_its_count_unknown(vault):
+    sidecar = vault / "Knowledge Base" / "Evidence" / "recording.wav.md"
+    sidecar.parent.mkdir(exist_ok=True)
+    sidecar.write_bytes(b"\xff")
+
+    report = commands.op_audit(vault, categories=["duplicated_sidecar"])
+
+    assert report["meta"]["coverage"]["checks"] == {"duplicated_sidecar": {"status": "unknown", "count": None}}
+
+
 def test_capped_producer_does_not_hide_an_independently_complete_category(vault, monkeypatch):
     from evermatter import artifact_role_state
 
@@ -485,6 +574,10 @@ def test_capped_producer_does_not_hide_an_independently_complete_category(vault,
     coverage = report.as_public_dict()["metadata"]["coverage"]
     assert coverage["artifact_role_promotion"] == "capped"
     assert coverage["completed_categories"] == ["transient_state_review"]
+    assert coverage["checks"] == {
+        "artifact_role_promotion": {"status": "capped", "count": None},
+        "transient_state_review": {"status": "complete", "count": 0},
+    }
     assert coverage["complete"] is False
     assert report.findings == [finding]
 
@@ -797,3 +890,103 @@ def test_audit_expiry_does_not_replace_fatal_or_cancellation_signals(vault, monk
     finally:
         request_budget.reset_current(token)
     assert caught.value is failure
+
+
+def test_a_page_outside_the_managed_folder_that_cannot_be_read_leaves_the_link_count_unknown(vault):
+    page = vault / "Reference" / "Gauge readings.md"
+    page.parent.mkdir(exist_ok=True)
+    page.write_text("---\ntitle: River gauge\n---\n")
+    measured = commands.op_audit(vault, categories=["broken_wikilink"])["meta"]["coverage"]["checks"]
+    assert measured["broken_wikilink"]["status"] == "complete"
+
+    page.write_bytes(b"---\ntitle: River \xff\n---\n")
+    checks = commands.op_audit(vault, categories=["broken_wikilink"])["meta"]["coverage"]["checks"]
+    assert checks == {"broken_wikilink": {"status": "unknown", "count": None}}
+
+
+@pytest.mark.parametrize("check", [
+    "unregistered_project_key", "frontmatter_compliance", "project_binding", "path_variants", "index_drift",
+    "reference_identity", "duplicate_content",
+])
+def test_no_check_is_complete_while_an_input_cannot_be_read(vault, check, monkeypatch):
+    """Each check drops what it cannot open, so its own count looks the same as a clean one."""
+    kb = vault / "Knowledge Base"
+    if check == "project_binding":
+        registry = kb / "_Schema" / "project-keys.yaml"
+        registry.parent.mkdir(exist_ok=True)
+        registry.write_text("version: 1\nprojects: [\n")
+        hidden = registry
+    elif check in ("path_variants", "index_drift"):
+        hidden = kb / "Notes" / "Closed"
+        hidden.mkdir(parents=True)
+        scan = os.scandir
+
+        def refuse(path="."):
+            if Path(os.fsdecode(path)) == hidden:
+                raise PermissionError(13, "closed", str(path))
+            return scan(path)
+
+        monkeypatch.setattr(os, "scandir", refuse)
+    else:
+        hidden = kb / "Notes" / "Insights" / "closed.md"
+        hidden.parent.mkdir(parents=True, exist_ok=True)
+        hidden.write_bytes(b"---\ntype: insight\nproject: gauge\n---\n\xff\n")
+
+    result = commands.op_audit(vault, categories=[check])
+    coverage = result["meta"]["coverage"]
+    assert coverage["unreadable_inputs"] == {"count": 1, "paths": [hidden.relative_to(vault).as_posix()]}
+    assert coverage["checks"][check]["status"] != "complete" and coverage["complete"] is False
+    assert result["presentation"]["actionable_count"] is None
+    assert "could not read 1" in result["outcome"]
+
+
+def test_a_closed_folder_is_no_unreadable_input_but_unreadable_access_rules_are(vault, monkeypatch):
+    from evermatter import access
+
+    page = vault / "Knowledge Base" / "Notes" / "Insights" / "Hidden" / "gauge.md"
+    page.parent.mkdir(parents=True)
+    page.write_bytes(b"---\ntype: insight\n---\n\xff\n")
+    rules = vault / "Knowledge Base" / "_access.yaml"
+    rules.write_text("excluded:\n  - Notes/Insights/Hidden\n")
+    result = commands.op_audit(vault, categories=["frontmatter_compliance"])
+    assert "unreadable_inputs" not in result["meta"]["coverage"]
+    assert result["meta"]["coverage"]["complete"] is True
+    assert "Hidden" not in str(result)
+
+    # Rules that cannot be read close every page, so every check would find nothing.
+    monkeypatch.setattr(access, "_CACHE", {})
+    monkeypatch.setattr(access, "_kept", lambda _root: None)
+    read = Path.read_bytes
+
+    def refuse(path):
+        if path.name == rules.name:
+            raise PermissionError(13, "closed", str(path))
+        return read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", refuse)
+    coverage = commands.op_audit(vault, categories=["frontmatter_compliance"])["meta"]["coverage"]
+    assert coverage["unreadable_inputs"]["count"] == 1 and coverage["complete"] is False
+    assert coverage["checks"]["frontmatter_compliance"]["status"] != "complete"
+
+
+def test_a_broken_schema_file_is_named_only_while_its_folder_is_open(vault):
+    schema = vault / "Knowledge Base" / "_Schema"
+    schema.mkdir(parents=True, exist_ok=True)
+    for name in ("gauges.yaml", "project-keys.yaml"):
+        (schema / name).write_bytes(b"projects: [\xff\n")
+    names = ["Knowledge Base/_Schema/gauges.yaml", "Knowledge Base/_Schema/project-keys.yaml"]
+    assert audit._unreadable_inputs(vault) == names
+    (vault / "Knowledge Base" / "_access.yaml").write_text("excluded:\n  - _Schema\n")
+    assert audit._unreadable_inputs(vault) == []
+
+
+def test_a_sampled_review_and_a_check_that_is_off_hold_no_total_back(vault, monkeypatch):
+    """The generic-share review samples a cohort by design, and a check that is off holds no total back."""
+    from evermatter import relation_census
+
+    monkeypatch.setattr(relation_census, "generic_share_review",
+                        lambda _root: ([], {"status": "partial", "files_unreadable": 0}))
+    checks = ["relation_generic_share", "relevance_pairs_pending", "broken_wikilink"]
+    monkeypatch.setenv("EVERMATTER_DISABLE_RELEVANCE_CHECK", "1")
+    coverage = commands.op_audit(vault, categories=checks)["meta"]["coverage"]
+    assert coverage["complete"] is True

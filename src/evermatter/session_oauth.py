@@ -32,13 +32,15 @@ from pydantic import BaseModel, PrivateAttr
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware import Middleware
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
+from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
 from typing_extensions import override
 
 from . import local_ingress, write_intake_confirmation, write_intake_settle
 from .auth_sessions import (
     ACCESS_TOKEN_TTL_SECONDS,
+    READ_SCOPE,
+    WRITE_SCOPE,
     InvalidRefreshToken,
     SessionAuthority,
     SessionIdentity,
@@ -46,6 +48,7 @@ from .auth_sessions import (
     defer_validation_cache,
 )
 from .cli_ops import OpError
+from .client_documents import ClientDocumentUnavailable, keep_last_known
 from .governance.principal import (
     OriginSessionBinding,
     owner_principal,
@@ -55,9 +58,8 @@ from .governance.principal import (
 
 logger = logging.getLogger(__name__)
 
-# The scope names stay `exomem:*` (D0): registered clients and stored consents hold them.
-OAUTH_AUTHORIZATION_SCOPES = ("offline_access", "exomem:read", "exomem:write")
-OAUTH_RESOURCE_SCOPES = ("exomem:read", "exomem:write")
+OAUTH_AUTHORIZATION_SCOPES = ("offline_access", READ_SCOPE, WRITE_SCOPE)
+OAUTH_RESOURCE_SCOPES = (READ_SCOPE, WRITE_SCOPE)
 # A colon is outside the connector transaction ID's URL-safe alphabet.
 _REVIEW_STATE_PREFIX = "kept-save:"
 
@@ -86,10 +88,12 @@ class EvermatterSessionAccessToken(AccessToken):
     # origin through the same store and stale-grace cache. Never serialized.
     _verifier: Any = PrivateAttr(default=None)
     _login_family: str | None = PrivateAttr(default=None)
+    # Whether the person approved this session for writes too (`load_access_token`).
+    _may_write: bool = PrivateAttr(default=True)
 
 
 class SessionStoreUnavailableMiddleware:
-    """Map only authoritative session-store failures to retryable HTTP 503."""
+    """Map only session-store failures and unreadable app documents to retryable HTTP 503."""
 
     def __init__(self, app: Any):
         self.app = app
@@ -97,20 +101,30 @@ class SessionStoreUnavailableMiddleware:
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         try:
             await self.app(scope, receive, send)
-        except SessionStoreUnavailable:
+        except (SessionStoreUnavailable, ClientDocumentUnavailable) as error:
             if scope.get("type") != "http":
                 raise
-            logger.warning("durable auth session store unavailable")
-            response = JSONResponse(
-                {
-                    "error": "temporarily_unavailable",
-                    "error_description": (
-                        "The authentication session store is temporarily unavailable; retry shortly."
-                    ),
-                },
-                status_code=503,
-                headers={"Retry-After": "5"},
-            )
+            if isinstance(error, ClientDocumentUnavailable):
+                description = "This app's description cannot be read right now; retry shortly."
+            else:
+                logger.warning("durable auth session store unavailable")
+                description = (
+                    "The authentication session store is temporarily unavailable; retry shortly."
+                )
+            headers = {"Retry-After": "5"}
+            if "text/html" in Request(scope).headers.get("accept", ""):
+                # A person is looking at this answer: the sign-in and consent pages.
+                response: Response = HTMLResponse(
+                    create_error_html(error_title="Try again shortly", error_message=description),
+                    status_code=503,
+                    headers=headers,
+                )
+            else:
+                response = JSONResponse(
+                    {"error": "temporarily_unavailable", "error_description": description},
+                    status_code=503,
+                    headers=headers,
+                )
             await response(scope, receive, send)
 
 
@@ -132,6 +146,8 @@ class EvermatterSessionOAuthProxy(OAuthProxy):
             )
         kwargs["upstream_revocation_endpoint"] = None
         super().__init__(**kwargs)
+        if self._cimd_manager is not None:
+            keep_last_known(self._cimd_manager, self._stored_client_record)
         self._session_authority = session_authority
         self._github_cleanup_transport = github_cleanup_transport
         #: Set only on a supervisor-owned worker: arms the local-ingress gate.
@@ -145,6 +161,11 @@ class EvermatterSessionOAuthProxy(OAuthProxy):
             raise_on_validation_error=True,
         )
         self.revocation_options = RevocationOptions(enabled=True)
+
+    async def _stored_client_record(self, client_id: str) -> bool:
+        """Whether an earlier release stored this app with its document, which `get_client` then falls back to."""
+        stored = await self._client_store.get(key=client_id)
+        return stored is not None and stored.cimd_document is not None
 
     @override
     async def exchange_authorization_code(
@@ -252,6 +273,7 @@ class EvermatterSessionOAuthProxy(OAuthProxy):
         )
         verified._verifier = self._session_authority
         verified._login_family = record.family_id
+        verified._may_write = not record.reads_only
         return verified
 
     def _presented_on_mcp_path(self) -> bool:
@@ -334,6 +356,7 @@ class EvermatterSessionOAuthProxy(OAuthProxy):
             token.token,
             reason="oauth-client-revocation",
         )
+        logger.info("event=session_revoked reason=oauth-client-revocation")
 
     @override
     def get_middleware(self) -> list:

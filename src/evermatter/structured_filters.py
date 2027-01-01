@@ -1284,6 +1284,23 @@ def plan_index_eligibility(plan: FilterPlan) -> EligibilityPlan:
     )
 
 
+#: The unit axes whose stored columns only propose a match, which the selected unit then decides.
+PROPOSED_AXES: Final = frozenset({*ENTRY_AXES, "unit.category_key", "unit.row_keys", "unit.edge_families"})
+
+
+def reads_proposed_axis(plan: FilterPlan) -> bool:
+    """Whether an answer from the store's columns alone could be wrong for `plan`, because it asks for a unit's
+    category or kind, or for a dimension that the unit itself states."""
+    def visit(expr: EligibilityExpr) -> bool:
+        if isinstance(expr, AxisTest):
+            return expr.axis in PROPOSED_AXES
+        if isinstance(expr, EligibilityNot):
+            return visit(expr.child)
+        return isinstance(expr, (EligibilityAll, EligibilityAny)) and any(visit(child) for child in expr.children)
+
+    return visit(plan_index_eligibility(plan).expr)
+
+
 def _or_may_name(root: FilterNode | None, expr: EligibilityExpr) -> EligibilityExpr:
     """`expr`, or a text in a field of the plan that can name a page.
 
@@ -2038,6 +2055,11 @@ def _parse_predicate(
             "all temporal operands resolved to dates or all resolved to date-times",
         )
     return Predicate(field=field, operators=tuple(sorted(parsed, key=lambda item: item[0])))
+
+
+def indexed_page_fields() -> tuple[str, ...]:
+    """The page fields that a filter can name, for the refusal of any other one."""
+    return tuple(sorted(_PAGE_FIELDS))
 
 
 def _parse_field(name: str, path: str) -> FieldReference:

@@ -128,7 +128,25 @@ impl Cited {
 impl<'a> Citations<'a> {
     pub(crate) fn open(conn: &'a Connection, control: &'a Control) -> Result<Citations<'a>, Reason> {
         let reader = Reader { conn, control };
-        Ok(Citations { declared: reader.declared()?, reader })
+        Ok(Citations { declared: reader.declared(false)?.0, reader })
+    }
+
+    /// The warming answer precedes looking for the cited page, so it needs no published page index.
+    /// The door decides the release of the collection that makes the state observable.
+    pub(crate) fn page(
+        conn: &'a Connection, control: &'a Control, id: &str, corrected: bool,
+    ) -> Result<(J, Vec<Record>, i64), Reason> {
+        let reader = Reader { conn, control };
+        let (declared, warming) = reader.declared(true)?;
+        if let Some(source) = warming {
+            return Ok((J::obj([("state", J::str("warming"))]), vec![source], 0));
+        }
+        // A ready citation needs the worker's published corpus to settle even an empty answer.
+        if corrected && !declared.is_empty() {
+            return Err(Reason::Citations);
+        }
+        let mut cited = Citations { reader, declared }.of(id, LISTED)?;
+        Ok((cited.reply(), cited.records, cited.count))
     }
 
     /// The citations of the page with `id`, the first `listed` of them with what they show.
@@ -159,6 +177,7 @@ impl<'a> Citations<'a> {
         for citing in &self.declared {
             let mut count = 0;
             for (field, link) in citing.fields.iter().filter_map(|(name, field)| Some((name, field.link()?))) {
+                self.reader.check()?;
                 let entered = self.reader.entered(&citing.id, field, &cited)?;
                 count += entered;
                 if entered > 0 && entries.len() < most && listed(&citing.id, field) {
@@ -180,14 +199,17 @@ impl<'a> Citations<'a> {
     fn items(&self, counted: &[(&Citing, i64)], entries: &[Entry]) -> Result<(i64, Vec<Members>, Vec<Record>), Reason> {
         let (mut items, mut records) = (Vec::new(), Vec::new());
         for of_one in entries.chunk_by(|left, right| std::ptr::eq(left.citing, right.citing)) {
+            self.reader.check()?;
             let (shown, source) = self.reader.shown(of_one[0].citing)?;
             for entry in of_one {
+                self.reader.check()?;
                 items.push(self.reader.citation(entry, &shown)?);
                 records.push(Record { unit: entry.key.clone(), revision: entry.row_version, ..source.clone() });
             }
             records.push(source);
         }
         for (citing, _) in counted {
+            self.reader.check()?;
             if !entries.iter().any(|entry| std::ptr::eq(entry.citing, *citing)) {
                 records.push(self.reader.source(citing)?);
             }
@@ -229,45 +251,54 @@ impl Reader<'_> {
         self.control.stop_reason().unwrap_or(Reason::StoreError)
     }
 
-    /// The collections that declare a link field, in the order that Python reads them. A field that the index has not
-    /// read whole leaves the answer to Python, which then says that the citations are not ready.
-    fn declared(&self) -> Result<Vec<Citing>, Reason> {
+    fn check(&self) -> Result<(), Reason> {
+        self.control.stop_reason().map_or(Ok(()), Err)
+    }
+
+    /// The declarations that decide whether the index has read every link field whole.
+    fn declared(&self, page: bool) -> Result<(Vec<Citing>, Option<Record>), Reason> {
         #[derive(Deserialize)]
         struct Schema {
             fields: BTreeMap<String, Field>,
             #[serde(default)]
             natural_key: Vec<String>,
         }
-        let read = || -> rusqlite::Result<Vec<(String, String)>> {
-            self.conn
-                .prepare(
-                    "SELECT c.collection_id,m.schema_json FROM collections c JOIN collection_manifests m \
-                     ON m.collection_id=c.collection_id AND m.manifest_version=c.manifest_version \
-                     WHERE NOT c.derived AND instr(m.schema_json,'\"link\"')>0 ORDER BY c.collection_id",
-                )?
-                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-                .collect()
-        };
+        let mut statement = self.conn.prepare(
+            "SELECT c.collection_id,m.schema_json FROM collections c JOIN collection_manifests m \
+             ON m.collection_id=c.collection_id AND m.manifest_version=c.manifest_version \
+             WHERE NOT c.derived AND instr(m.schema_json,'\"link\"')>0 ORDER BY c.collection_id",
+        ).map_err(|error| self.failed(error))?;
+        let mut rows = statement.query([]).map_err(|error| self.failed(error))?;
         let mut declared = Vec::new();
-        for (id, schema) in read().map_err(|error| self.failed(error))? {
+        while let Some(row) = rows.next().map_err(|error| self.failed(error))? {
+            self.check()?;
+            let schema: String = row.get(1).map_err(|error| self.failed(error))?;
             let Schema { fields, natural_key } = serde_json::from_str(&schema).map_err(|_| Reason::Citations)?;
-            for (name, _) in fields.iter().filter(|(_, field)| field.link().is_some()) {
+            let citing = Citing { id: row.get(0).map_err(|error| self.failed(error))?, fields, natural_key };
+            for (name, _) in citing.fields.iter().filter(|(_, field)| field.link().is_some()) {
+                self.check()?;
                 let built: bool = self
                     .conn
                     .query_row(
                         "SELECT EXISTS(SELECT 1 FROM item_reference_state \
                          WHERE collection_id=? AND field_path=? AND target_id='' AND ready=1)",
-                        [&id, name],
+                        [&citing.id, name],
                         |row| row.get(0),
                     )
                     .map_err(|error| self.failed(error))?;
                 if !built {
-                    return Err(Reason::Citations);
+                    if !page {
+                        return Err(Reason::Citations);
+                    }
+                    let (_, source) = self.shown(&citing)?;
+                    return Ok((Vec::new(), Some(source)));
                 }
             }
-            declared.push(Citing { id, fields, natural_key });
+            if citing.fields.values().any(|field| field.link().is_some()) {
+                declared.push(citing);
+            }
         }
-        Ok(declared)
+        Ok((declared, None))
     }
 
     fn entered(&self, collection: &str, field: &str, cited: &Match) -> Result<i64, Reason> {
@@ -283,16 +314,18 @@ impl Reader<'_> {
     /// The first rows that cite the page through one field: each one's id, key and version.
     fn rows(&self, collection: &str, field: &str, cited: &Match, most: usize) -> Result<Vec<(i64, String, i64)>, Reason> {
         let Match { each, rule, bound } = cited;
-        let read = || -> rusqlite::Result<Vec<_>> {
-            self.conn
-                .prepare(&format!(
-                    "SELECT {each}r.row_id,i.item_key,i.row_version FROM item_references r JOIN items i ON i.row_id=r.row_id \
-                     WHERE r.collection_id=?1 AND r.field_path=?2 AND r.{rule} ORDER BY r.row_id LIMIT ?4",
-                ))?
-                .query_map((collection, field, bound, most as i64), |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-                .collect()
-        };
-        read().map_err(|error| self.failed(error))
+        let mut statement = self.conn.prepare_cached(&format!(
+            "SELECT {each}r.row_id,i.item_key,i.row_version FROM item_references r JOIN items i ON i.row_id=r.row_id \
+             WHERE r.collection_id=?1 AND r.field_path=?2 AND r.{rule} ORDER BY r.row_id LIMIT ?4",
+        )).map_err(|error| self.failed(error))?;
+        let failed = |error| self.failed(error);
+        let mut rows = statement.query((collection, field, bound, most as i64)).map_err(failed)?;
+        let mut found = Vec::new();
+        while let Some(row) = rows.next().map_err(failed)? {
+            self.check()?;
+            found.push((row.get(0).map_err(failed)?, row.get(1).map_err(failed)?, row.get(2).map_err(failed)?));
+        }
+        Ok(found)
     }
 
     /// The unit that the rows of a collection are counted from.

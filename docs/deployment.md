@@ -221,7 +221,7 @@ OCR leaves each word with a confidence under `EVERMATTER_OCR_WORD_CONFIDENCE_FLO
 `EVERMATTER_MEDIA_ENGINES` limits which engines run, for example `documents,ocr`.
 Unset, a personal install runs every engine and a Cloud cell runs none. cellctl
 renders the variable into a Cloud cell, for one cell or as the fleet default.
-HEIC photos are not decoded; see `docs/runbooks/cloud-media.md`.
+HEIC photos are read only with libheif 1.23.7 or newer. The `ml`, `cuda` and `cloud` images and the `image-codecs` extra hold it; with an older one the photos are kept and wait. See `docs/runbooks/cloud-media.md`.
 
 Lean / CPU-only boxes can skip all of this — set
 `EVERMATTER_DISABLE_MEDIA_EXTRACTION`; uploads still work, just without server-side
@@ -563,7 +563,7 @@ evermatter --version --json
 kb --version
 ```
 
-On macOS/Linux, `bash scripts/upgrade.sh` provides the same behavior with
+On Linux, `bash scripts/upgrade.sh` provides the same behavior with
 `--cli-sync auto|always|never`.
 
 A second service on the same machine (its own unit, port and vault, such as a
@@ -905,7 +905,7 @@ operator credential in `EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN` in the prot
 coordinator environment and offline operator storage. Ordinary service requests
 receive only the writer credential. A managed service that moves file collections
 into the store at an upgrade reads the operator credential from `operator.env`
-beside `service.env`, for its migrator alone, as `docs/managed-service-upgrades.md`
+beside `service.env`, for its migrator and the check before it, as `docs/managed-service-upgrades.md`
 describes. Keep the existing vault identifier,
 replica identifier, signing key, and FastMCP home stable.
 
@@ -1301,22 +1301,34 @@ not turn the vault's summary collections back on.
 
 ### Store mode for vault pages
 
-New vaults start in file mode. An owner can opt in with `evermatter store-mode migrate`.
+On Linux and macOS a new vault starts in store mode when `evermatter init` runs with the operator credential and
+a loopback lease coordinator that answers. Otherwise it starts in file mode. A managed upgrade moves a file-mode vault to store mode after a
+complete backup. That needs the operator credential in `operator.env` and a configured backup: without a
+configured backup, the vault stays in files. It also stays in files when another check refuses, or when you pass
+`--decline-store-migration` to `scripts/upgrade.sh`. To keep a vault in files for good, set
+`EVERMATTER_KEEP_VAULT_IN_FILES=1` in `service.env`, and for `init` in its own environment. `init` also leaves a new
+vault in files when its lease settings already serve another vault: give each vault its own
+`EVERMATTER_WRITER_LEASE_VAULT_ID`. On Windows every vault stays in file mode. An owner can
+also move a vault with `evermatter store-mode migrate`, or return with `evermatter store-mode rollback`.
 Store mode uses SQLite as the source for vault pages and indexes. The service
 projects the stored pages back to Markdown. Migration has been tested on
 Linux. Windows migration awaits NTFS acceptance.
 
-Use an existing collection store and a loopback lease coordinator with
+Use a loopback lease coordinator with
 `EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host`. Upgrade every host that can open the
 vault to a build that checks the vault's store-mode marker before migration.
-Keep the service's vault, state root, and lease environment in your shell.
+Keep the service's vault, state root, and lease environment in your shell, and
+`EVERMATTER_SOURCE_ERASURE_POLICY` if the service sets it.
 Start the service once to build the indexes, then stop it and set
 `EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN`.
 
 1. Run `evermatter store-mode migrate --dry-run` to check the store, lease, and indexes.
-2. Run `evermatter store-mode migrate --apply --why 'Enable store mode'` to move the vault.
-3. Run `evermatter store-mode status` and check for `mode=store`.
-4. Start the service on the same state root so it serves the stored pages.
+2. Take a backup, because this command takes none: `evermatter backup run`
+   (`docs/personal-vault-backup.md`), or a copy of the vault and its state root.
+3. Run `evermatter store-mode migrate --apply --why 'Enable store mode'` to move the vault.
+   It creates the collection store first when the vault has none.
+4. Run `evermatter store-mode status` and check for `mode=store`.
+5. Start the service on the same state root so it serves the stored pages.
 
 CLI subcommands that read or write vault pages directly, such as
 `collections adopt-local`, refuse with `VAULT_STORE_CLI_REFUSED`
@@ -1326,7 +1338,118 @@ To return to files, stop the service. From a directory outside the vault, run
 `evermatter store-mode rollback --apply --export-to ./store-mode-export --why 'Return to file mode'`.
 Use a new or empty export directory. Add `--export-held` to keep unimported
 edits in the export before the store's pages replace the Markdown projections.
+A file that you save while the rollback runs is not lost. `export.json` names each such page: under
+`changed_during_rollback` when your file is in the export's `changed` folder, and under `not_installed` when
+your file stayed in the vault and the store's version is in the export's `not-installed` folder.
+`pages_custody` names a file that a program was still writing, which stays under a dot name in its folder.
+
+If the rollback was killed, `pages_custody` names a dot name for each page that it had to replace. Most of those
+files do not exist. Where one does, it is the page's file as it was when the rollback moved it aside, and a save
+that you made after the export can be in that file only. Before you run the rollback again:
+
+1. If no file has the page's name, rename the file with the dot name back to the page's name.
+2. If a file has the page's name, leave it there: it is newer, or it is the store's version. Compare the two files
+   before you remove the one with the dot name.
+
+Then run the rollback with a new export directory and `--export-held`, and keep the first export.
+
+When the killed rollback had already left store mode, the same command finishes the steps that remained. Run it
+before you start the service: until then the text of the dropped pages can still be in the store file, and a
+release up to 0.164.1 refuses the vault. When nothing remains, the command refuses with
+`VAULT_STORE_NOT_ACTIVE`: start the service.
+
+When the result has a `clean_up` line, the vault is in file mode, but the text of the dropped pages can still be in
+the store file. Do what the line says. A full disk is the usual cause: make room, then run the same command again.
+The compaction needs free space of about the size of the store, and about twice that when the folder for temporary
+files is on the same disk. The store records that this is still to do, so the command also finishes it after you have
+used the vault. A store that an earlier release rolled back with a failed compaction has no such record, so for it the
+command says that there is nothing to do.
+
+Run the command before you run `evermatter collections export` or serve the vault from another host. The store file
+can then get another name, and no command cleans it up there.
+
+Do not delete the store file after a rollback: only the pages went back to files, and the store keeps the Records and
+Planning collections that live in it.
+
+Take a new backup after the rollback. Do not restore the state root from an older one: it holds the pages as they were
+in store mode, and the next rollback would put them over your newer files. If the command says that the store file is
+damaged, the pages in your files need no restore. Stop every program that uses the store and keep a copy of its files,
+because they can hold the only current Records and Planning rows. Restore the state root only from a backup that you
+made after the vault went back to files.
+
+A page that you renamed while the service was stopped comes back under its old name with `--export-held`, and your
+file stays under the new one. `held_deletes` in `export.json` names the old one. To keep one name, remove the file
+that you do not want, or avoid the second file before you roll back: give the file its old name, or start the
+service until it has taken the rename in, then stop it.
+
 Check for `mode=file` before starting the service again.
+
+Migration refuses with `VAULT_STORE_SOURCE_ERASURE_IN_USE` while
+`EVERMATTER_SOURCE_ERASURE_POLICY` in its environment enables source erasure, or an
+admitted erasure is unfinished, because store mode cannot erase a captured Source yet.
+
+A rollback also stops later managed upgrades on the same state root from moving the vault. Your own
+`store-mode migrate --apply` ends that. `docs/managed-service-upgrades.md` describes the managed move,
+what it needs and how to decline it.
+
+#### Restore the backup from before the move
+
+A rollback keeps the changes made since the move, so prefer it. Restore the backup
+only to discard those changes or when the store is lost while the vault is in store mode.
+After a finished rollback the pages are in your files, and this backup would replace them
+with older ones. The coordinator remembers
+the moved store. The restored vault therefore needs a new state root and a new coordinator
+database: with the old coordinator database every save refuses with `WRITER_LEASE_REQUIRED`,
+and with the old state root the service still serves the store's newer pages and
+refuses saves with `COLLECTION_STORE_DIVERGED`.
+
+**Check first whether the backup's collections can be served again.** A new coordinator
+database accepts a collection store of the first generation only. Restore the store's marker
+from the snapshot and read it. If your vault keeps its notes in another folder than
+`Knowledge Base`, use that name:
+`evermatter backup restore --snapshot <id> --target <new-directory> --path "Knowledge Base/_Collections/mode.json"`.
+
+- If the snapshot has no such file, the collections were in files. Leave out step 7.
+- If `generation` under `collection_store_fence` is 1, follow every step.
+- If it is 2 or more, no command can serve these collections with a new coordinator
+  database. A store gets such a generation from a `collections export` followed by a new
+  import, or from a first import whose files changed before it finished. The dry run in
+  step 7 still works, but the apply refuses with `COLLECTION_STORE_MARKER_CONFLICT`, and
+  saves to every collection of the restored vault refuse.
+
+For generation 2 or more, use the rollback while the moved store still exists: it keeps the
+collections. If that store is lost, the restored vault still holds the backup's notes, and
+`collections.sqlite` beside the marker holds the collections' rows. Keep that file and the
+snapshot for a release that can adopt them. Do not edit `mode.json`.
+
+1. Stop the service and its lease coordinator. Keep the old vault, state root and coordinator
+   database until the last step passes.
+2. Find the snapshot id. The managed move reports it in the upgrade result, under
+   `handoff.vault_store.migration.backup.backup.snapshot_id`. `restic snapshots` on the
+   repository lists every snapshot with its time.
+3. Restore the vault to a new directory:
+   `evermatter backup restore --snapshot <id> --target <new-vault>`.
+   With `include_originals` set to `false`, the backup holds no copy of the originals,
+   so copy those from the old vault.
+4. Create an empty state root and point `EVERMATTER_STATE_ROOT` at it. Point
+   `EVERMATTER_VAULT_PATH` at the restored vault. The service rebuilds its indexes there.
+   Do not copy the backup's machine-local state into it: that state belongs to the old
+   vault path, and the service refuses it at another one.
+5. Start the coordinator with a new, empty database path. Other vaults that use the old
+   database need their own coordinator with it.
+6. Prepare the new state root:
+   `evermatter maintain --migrate-state --offline --vault <new-vault>`.
+7. If the vault's collections were already in the store before the move, adopt the copy that
+   the backup holds, with the operator credential set. Run
+   `evermatter collections adopt-local --vault <new-vault> --why "<reason>" --dry-run`, then
+   the same command with `--preview-id <id>` instead of `--dry-run`. Without this step those
+   collections refuse with `COLLECTION_STORE_UNAVAILABLE`.
+8. Start the service, save a test note, and check for `mode=file` in
+   `evermatter store-mode status`.
+9. Configure a backup for the restored vault. The backup settings belong to a vault path,
+   so the restored vault has none until you add it.
+10. To keep the restored vault in files, add `EVERMATTER_KEEP_VAULT_IN_FILES=1` to the service
+    environment. The new state root holds no record of a rollback, so an upgrade can move the vault again.
 
 If a former holder refuses with `VAULT_STORE_CLAIM_DISPLACED`, follow its
 offline rollback instructions on that state root. If it reports
@@ -2055,6 +2178,22 @@ Two consequences follow:
   the English answer. This is an open gap.
 - A Japanese query written mostly in kanji reads as Han and is reranked.
 
+## Reading public pages
+
+With a key of [ScrapeCreators](https://scrapecreators.com), an agent can read public posts, comments, videos and
+profiles that a plain fetch does not get. Put the key in `EVERMATTER_SCRAPECREATORS_API_KEY` and restart the server.
+Without a key the tool `read_public_page` is not listed.
+
+- The service gets the address or the words of each read. It gets nothing from your vault.
+- One read costs one credit of your key. Finding a read, opening a kept reply and repeating a read while its reply
+  is kept cost nothing. Replies are kept for up to six hours. The oldest go first if the cache fills.
+- A personal server makes at most 500 reads in a calendar month (UTC). To change that, set
+  `EVERMATTER_PUBLIC_PAGE_READS_A_MONTH` to a whole number above 0 and restart the server.
+- An agent can ask for only the passages of a long reply that hold some words. That is free while the reply is kept.
+- To turn a site off, set its host to `off` in `EVERMATTER_LINK_ACQUISITION`, for example `{"hosts": {"reddit.com": "off"}}`.
+- Agents see neither the key nor the balance. When the service refuses the key or its credits are used up, the tool
+  says so, and names the setting.
+
 ## Words on pictures
 
 A hybrid search that is restricted to pictures ranks them mostly by how they look. It can
@@ -2081,7 +2220,9 @@ to default PyPI — whose arm64 torch wheel **includes the MPS (Metal) backend**
 Apple Silicon gets GPU acceleration for the torch models with **no extra wheels**
 (see "Apple Silicon" below).
 
-**Apple Silicon (MPS / Metal).** Device selection is centralized in
+**Apple Silicon (MPS / Metal): written ahead, not usable today.** Evermatter does not
+serve a vault on a Mac yet (section 6), so this passage and the next one describe code
+that waits for that. Device selection is centralized in
 `evermatter.accel.select_device` (priority CUDA → MPS → CPU). The torch models — bge
 text embedder, bge reranker, and CLIP — auto-select the Metal GPU when no CUDA is
 present, so interactive `find`, note-write embedding, and CLIP image search run on
@@ -2157,8 +2298,11 @@ chunker segments them at fused topic boundaries — bge similarity valleys plus
 scene-change, speaker-turn, and OCR-change events from the persisted scene
 frames. A transcript match then surfaces `transcript_match_at` on the hit with
 the nearest scene frame attached. Pure measurement, no LLM, no new dependency;
-gate off is byte-identical. The worker re-embeds a video's sidecar once after
-its frame OCRs so segments see all signals (bounded, off the request path).
+gate off is byte-identical. The service's writers and the store's vector drain
+have a fixed memory budget: they score a long transcript in batches. One with too
+many lines, or too much text in them, to fit even so is not found by meaning; its
+words still find it. The worker re-embeds a video's sidecar once after its frame
+OCRs so segments see all signals (bounded, off the request path).
 Upgrade existing recordings with `evermatter backfill-media --retime` (opt-in —
 re-runs ASR; combine with `--rediarize` to gain both markers in one pass).
 
@@ -2285,8 +2429,8 @@ evermatter auth issue-local --client home --output ~/.config/evermatter/home.tok
 The command needs the same environment as `evermatter auth sessions`
 (`EVERMATTER_JWT_SIGNING_KEY`, `EVERMATTER_GITHUB_USER_ID` and `EVERMATTER_GITHUB_USERNAME`)
 and prints only the session id. Every `evermatter auth` command finds the local
-session store through `FASTMCP_HOME` in its environment, else in `service.env`,
-and never through a `.env` in the folder it runs in. From such a `.env`, when it
+session store through `FASTMCP_HOME` in its environment (an empty one counts as unset) or in the file that
+its `FASTMCP_ENV_FILE` names, else in `service.env`, and never through a `.env` in the folder it runs in. From such a `.env`, when it
 [may read it](#whose-env-is-read), it takes only `EVERMATTER_*` settings (or their older names), and it ignores
 `EVERMATTER_SERVICE_ENV` and `EVERMATTER_CLOUD_CELL` there. `issue-local` and `revoke` stop with exit code 2,
 before they write anything, when:
@@ -2295,8 +2439,9 @@ before they write anything, when:
 - that `.env` does not count, and it names another shared storage, or its line for
   either store needs a `${NAME}` from the environment that is not a home folder such as `${HOME}`;
 - `service.env` cannot be read, or sets `FASTMCP_ENV_FILE` without `FASTMCP_HOME`, a `FASTMCP_HOME` that is
-  not a full path, or shared storage, or `EVERMATTER_SERVICE_ENV` names a missing file, and the environment
-  sets neither `FASTMCP_HOME` nor shared storage.
+  not a full path, or shared storage, or sets either in a line that the service reads differently (one with `export`,
+  a `${NAME}` or a note after the value), or `EVERMATTER_SERVICE_ENV` names a missing file, and
+  the environment sets neither `FASTMCP_HOME` nor shared storage.
 
 `sessions` prints a warning in these cases and goes on. Every one of the three
 stops when that `.env` picks another shared storage (`EVERMATTER_OAUTH_STORAGE_URL` and its
@@ -2968,8 +3113,7 @@ change therefore cannot strand a transport session on the old process. OAuth
 is still enforced on every request; a genuinely expired, revoked, or invalid
 credential still requires authorization, but a normal restart does not.
 
-**macOS / Linux:** `bash scripts/restart.sh` — launchd `kickstart -k` on macOS,
-`systemctl --user restart` on Linux. It truncates `logs/exomem.log` and tails it
+**Linux:** `bash scripts/restart.sh` runs `systemctl --user restart`. It truncates `logs/exomem.log` and tails it
 (a repo-mode/dev install; a packaged install's `exomem.log` lives under its
 resolved log directory instead — see § Logs below).
 

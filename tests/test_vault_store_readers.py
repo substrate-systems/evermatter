@@ -11,10 +11,12 @@ import contextlib
 import datetime as dt
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -144,6 +146,7 @@ def test_filter_preserves_served_refusal_and_offline_oracle(
         with pytest.raises(structured_filters.FilterError) as file_error:
             commands.op_ask_memory(vault, **arguments)
         assert file_error.value.code == "UNSUPPORTED_FILTER_FIELD"
+        assert "page.source_kind" in file_error.value.remediation
     else:
         expected = commands.op_ask_memory(vault, **arguments)
     assert migrate_apply(vault) == 0
@@ -760,6 +763,199 @@ def test_managed_recall_serves_stored_evidence_while_promotion_checks_file_ident
     finally:
         release.set()
         reserved_paths.await_identity_catalogue_warm(stored, 10)
+
+
+def test_recall_does_not_wait_for_the_file_identity_check_of_a_page_it_worked_on(
+    stored, writer, monkeypatch,  # noqa: F811
+):
+    """After a restart the check of private file names can take minutes. Recall serves the store meanwhile, but a
+    recently touched page that only a file answers for made it wait for that check until its deadline.
+    """
+    from evermatter import readiness, request_budget, working_set_heat
+
+    path, body = generated_page(0)
+    write.commit(writer, put(path, body))
+    project(writer, stored)
+    unproved = "Reference/only-a-file.md"
+    (stored / unproved).parent.mkdir(parents=True, exist_ok=True)
+    (stored / unproved).write_text("---\ntype: insight\nstatus: active\n---\n\n# Only a file\n\nUnproved words.\n")
+    assert path in task_leads(stored)  # builds the indexes that a managed service has at its start
+    contacts = working_set_heat.recent
+
+    def with_the_file(profile, **kwargs):
+        touched = contacts(profile, **kwargs)
+        return (working_set_heat.Contact(path=unproved, ts_ns=time.time_ns(), reason="edited", tier=0), *touched)
+
+    monkeypatch.setattr(working_set_heat, "recent", with_the_file)
+    started, release = threading.Event(), threading.Event()
+    real_build = reserved_paths._build_baseline_identity_catalogue
+
+    def held_build(root, **kwargs):
+        started.set()
+        assert release.wait(60)
+        return real_build(root, **kwargs)
+
+    monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
+    monkeypatch.setattr(reserved_paths, "_build_baseline_identity_catalogue", held_build)
+    waits = []
+    join = reserved_paths.await_identity_catalogue_warm
+    monkeypatch.setattr(
+        reserved_paths, "await_identity_catalogue_warm", lambda root, timeout: (waits.append(timeout), False)[1],
+    )
+    reserved_paths.schedule_identity_catalogue_warm(stored, defer_projections=True)
+    assert started.wait(10)
+    try:
+        with request_budget.bound_to(50):
+            packet = _activate(stored, turn="the lantern at the lighthouse harbour", max_chars=8000)
+        assert waits == []
+        assert path in {lead["source_ref"] for lead in packet["task_context"]["candidates"]}
+        assert "a check that runs after each restart" in " ".join(packet["limits"]), packet["limits"]
+        assert "only-a-file" not in json.dumps(packet) and "Unproved words" not in json.dumps(packet)
+    finally:
+        release.set()
+        join(stored, 30)
+    monkeypatch.setattr(reserved_paths, "await_identity_catalogue_warm", join)
+    assert reserved_paths.identity_catalogue_ready(stored)
+    with request_budget.bound_to(50):
+        packet = _activate(stored, turn="the lantern at the lighthouse harbour", max_chars=8000)
+    assert "a check that runs after each restart" not in " ".join(packet.get("limits", ())), "the short reply was kept"
+
+
+@pytest.mark.parametrize("who, skips", [("owner", True), ("guest", False)])
+def test_only_a_caller_who_may_see_everything_skips_the_wait_for_the_path_check(
+    stored, writer, monkeypatch, who, skips,  # noqa: F811
+):
+    """A guest's reply that was made without the wait could not pass the gate on the way out, which needs the check
+    for every page that the reply names. A note about a left out file would also tell the guest that it is there.
+    """
+    from evermatter import commands
+
+    if who == "guest":
+        restrict_external(stored, 'paths: ["Reference/**"]')
+    path, body = generated_page(0)
+    write.commit(writer, put(path, body))
+    project(writer, stored)
+    real_body = commands._op_activate_context_body
+    seen = []
+
+    def watched(*args, **kwargs):
+        seen.append(reserved_paths._SKIP_IDENTITY_CATALOGUE_WAIT.get() is not None)
+        return real_body(*args, **kwargs)
+
+    monkeypatch.setattr(commands, "_op_activate_context_body", watched)
+    caller = EXTERNAL if who == "guest" else owner_principal(surface="mcp")
+    _activate(stored, caller, turn="the lantern at the lighthouse harbour", max_chars=8000)
+    assert seen[0] is skips
+
+
+def _held_path_check(stored, monkeypatch):  # noqa: F811
+    """Hold the check of private paths open, and make every wait for it useless. Returns (release, waits)."""
+    from evermatter import context_views, readiness, working_set_runtime
+
+    started, release = threading.Event(), threading.Event()
+    real_build = reserved_paths._build_baseline_identity_catalogue
+
+    def held_build(root, **kwargs):
+        started.set()
+        assert release.wait(60)
+        return real_build(root, **kwargs)
+
+    monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
+    monkeypatch.setattr(reserved_paths, "_build_baseline_identity_catalogue", held_build)
+    waits = []
+    monkeypatch.setattr(
+        reserved_paths, "await_identity_catalogue_warm", lambda root, timeout: (waits.append(timeout), False)[1],
+    )
+    # A worker that has just started: nothing proved and no map held.
+    with reserved_paths._PUBLISHED_IDENTITY_LOCK:
+        reserved_paths._drop_identity_catalogue(reserved_paths._vault_identity_key(stored))
+    working_set_runtime.reset_caches_for_tests(packets_only=True)
+    with context_views._OWNER_MAPS_LOCK:
+        context_views._OWNER_MAPS.clear()
+    reserved_paths.schedule_identity_catalogue_warm(stored, defer_projections=True)
+    assert started.wait(10)
+    return release, waits
+
+
+@pytest.mark.parametrize("who", ["owner", "guest"])
+def test_a_collection_that_the_path_check_has_not_cleared_does_not_cost_the_whole_recall(
+    vault, request, monkeypatch, who,  # noqa: F811
+):
+    """Recall skipped the wait, one empty file collection's state could not be read, and the whole reply came back
+    unavailable where it used to wait and answer. A guest must get a reply too, not an error: the gate on the way out
+    cannot release a page that the check has not cleared.
+    """
+    from evermatter import commands, request_budget
+
+    first, spare = vault / "Knowledge Base/Records/dataset", vault / "Knowledge Base/Records/spare"
+    spare.mkdir()
+    manifest = (first / "_collection.md").read_text().replace("Records/dataset", "Records/spare")
+    manifest = re.sub(r"(exomem_id|evermatter_id): .*", lambda m: f"{m[1]}: {uuid.uuid4()}", manifest)
+    (spare / "_collection.md").write_text(re.sub(r"(?m)^title: .*", "title: Spare readings", manifest))
+    (spare / "readings.csv").write_text((first / "readings.csv").read_text().splitlines()[0] + "\n")
+    build_indexes(vault)
+    stored = request.getfixturevalue("stored")  # noqa: F811
+    writer = request.getfixturevalue("writer")  # noqa: F811
+    if who == "guest":
+        restrict_external(stored, 'paths: ["Reference/**"]')
+    caller = EXTERNAL if who == "guest" else owner_principal(surface="mcp")
+    path, body = generated_page(0)
+    write.commit(writer, put(path, body))
+    project(writer, stored)
+    settle_to_the_end(stored, writer)
+    turn = "the lantern at the lighthouse harbour"
+    assert not _activate(stored, caller, turn=turn, max_chars=8000).get("abstained")
+    real_body = commands._op_activate_context_body
+    runs = []
+
+    def counted(*args, **kwargs):
+        runs.append(1)
+        return real_body(*args, **kwargs)
+
+    monkeypatch.setattr(commands, "_op_activate_context_body", counted)
+    release, waits = _held_path_check(stored, monkeypatch)
+    try:
+        with request_budget.bound_to(50):
+            packet = _activate(stored, caller, turn=turn, max_chars=8000)
+        if who == "owner":
+            assert not packet.get("abstained"), packet.get("abstention")
+            assert waits == [] and len(runs) == 1
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize("still_checking", [False, True])
+def test_recall_runs_again_and_waits_when_skipping_the_wait_lost_a_whole_section(
+    stored, writer, monkeypatch, still_checking,  # noqa: F811
+):
+    from evermatter import commands, request_budget
+
+    if still_checking:
+        monkeypatch.setattr(reserved_paths, "identity_catalogue_ready", lambda root: False)
+
+    path, body = generated_page(0)
+    write.commit(writer, put(path, body))
+    project(writer, stored)
+    assert path in task_leads(stored)
+    real_body = commands._op_activate_context_body
+    skipped_runs = []
+
+    def loses_a_section(*args, **kwargs):
+        packet = real_body(*args, **kwargs)
+        skipped = reserved_paths._SKIP_IDENTITY_CATALOGUE_WAIT.get()
+        skipped_runs.append(skipped is not None)
+        if skipped is not None:
+            skipped.refused = True
+            packet["map"] = {"state": "unavailable"}
+        return packet
+
+    monkeypatch.setattr(commands, "_op_activate_context_body", loses_a_section)
+    with request_budget.bound_to(50):
+        packet = _activate(stored, turn="the lantern at the lighthouse harbour", max_chars=8000)
+    assert skipped_runs == [True, False]
+    assert (packet.get("map") or {}).get("state") != "unavailable"
+    # The second run cannot tell what it left out, so while the check is still open the reply says that it is.
+    assert ("path_check" in packet["generation"]) is still_checking
 
 
 def test_a_rule_that_names_a_unit_of_another_page_as_replaced_is_served(stored, writer, monkeypatch):  # noqa: F811

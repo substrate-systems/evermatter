@@ -14,6 +14,7 @@ from typing import Any
 
 from . import (
     access,
+    header_links,
     move_file,
     provenance,
     record_formats,
@@ -110,7 +111,12 @@ def _corpus(
     blockers: list[dict[str, str]] = []
     truncated = False
     total = 0
-    for index, path in enumerate(vault.walk_vault_md(root), start=1):
+    # A migration rewrites no page of an `excluded` folder, and such a page occupies no name.
+    opened = access.indexable_filter(root)[1]
+    pages = (
+        path for path in vault.walk_vault_md(root) if opened is None or opened(path.relative_to(root).as_posix())
+    )
+    for index, path in enumerate(pages, start=1):
         if index > _MAX_CORPUS_FILES:
             truncated = True
             _add_blocker(
@@ -179,35 +185,31 @@ def _rewrite_links(
     new_stripped = managed_relative(new_full)
     old_basename = old_no_ext.rsplit("/", 1)[-1]
     new_basename = new_no_ext.rsplit("/", 1)[-1]
-    changed = 0
     ambiguous = False
+    quoting = header_links.LinkQuoting(text)
+    edits: list[tuple[int, int, str]] = []
     # An origin carrier is recorded data: a link inside one keeps its bytes.
     inside_carrier = provenance.in_carrier(text)
 
-    def replace(match: re.Match[str]) -> str:
-        nonlocal ambiguous, changed
+    for match in vault.iter_wikilinks(semantic_writes.MOVE_WIKILINK_PATTERN, text):
         if inside_carrier(match.start(), match.end()):
-            return match.group(0)
-        raw = match.group(1).strip()
-        alias = match.group(2) or ""
+            continue
+        raw = quoting.read(match.start(), match.group(1)).strip()
         target_path, marker, anchor = raw.partition("#")
         anchor_suffix = f"#{anchor}" if marker else ""
         target_path = target_path.rstrip()
         target = target_path.removesuffix(".md")
         if target in {old_full, old_stripped}:
-            changed += 1
             replacement = new_full if managed_split(target_path) is not None else new_stripped
-            return f"[[{replacement}{anchor_suffix}{alias}]]"
-        if "/" not in target and target == old_basename:
+        elif "/" not in target and target == old_basename:
             if not allow_bare:
                 ambiguous = True
-                return match.group(0)
-            changed += 1
-            return f"[[{new_basename}{anchor_suffix}{alias}]]"
-        return match.group(0)
-
-    links = vault.iter_wikilinks(semantic_writes.MOVE_WIKILINK_PATTERN, text)
-    return vault.replace_matches(text, links, replace), changed, ambiguous
+                continue
+            replacement = new_basename
+        else:
+            continue
+        edits.append((*match.span(1), f"{replacement}{anchor_suffix}"))
+    return quoting.splice(edits), len(edits), ambiguous
 
 
 def _path_is_transactionally_writable(root: Path, relative: str) -> bool:

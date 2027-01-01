@@ -11,6 +11,8 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -59,6 +61,7 @@ GOALS = [f"Goal {number:02d} keeps every braise slow and warm." for number in ra
 def _roomy_replacement_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
     # What the path serves is under test here, not how fast: see `test_domain_profiles`.
     monkeypatch.setattr(unit_corrections, "REPLACEMENT_SECONDS", 30.0)
+    monkeypatch.setattr(domain_profiles, "SESSION_REPLACEMENT_SECONDS", 30.0)
 
 
 def _lines(texts: list[str], prefix: str = "g") -> str:
@@ -97,6 +100,12 @@ def _context_pages(root: Path) -> list[str]:
         return [entry.path for entry in catalogue.entries_by_id(catalogue.profile_ids())]
     finally:
         catalogue.close()
+
+
+def _stored_pages(root: Path) -> set[str]:
+    """Every page that the catalogue has a row for, also one of a closed folder, which no read of it gives."""
+    with closing(sqlite3.connect(context_catalogue.sidecar_path(root))) as conn:
+        return {path for path, in conn.execute("SELECT path FROM entries WHERE profile = 1")}
 
 
 def _printed(entry: dict) -> int:
@@ -232,6 +241,18 @@ def test_a_vault_without_a_project_registry_has_no_product(bound) -> None:
     (bound / REGISTRY).unlink()
 
     assert _ask(bound, ATLAS)["state"] == "none"
+
+
+def test_a_start_during_a_save_shows_the_lines_and_says_that_they_were_not_checked(bound, monkeypatch) -> None:
+    checked = _ask(bound, ATLAS)
+    # What the lookup answers while a save has moved the graph, or when its time is up.
+    monkeypatch.setattr(unit_corrections, "discover", lambda *_args, **_kwargs: {"status": "unavailable", "replaced": None})
+
+    reply = _ask(bound, ATLAS)
+
+    assert reply["state"] == "ready"
+    assert _texts(_entry(reply, "cooking")) == _texts(_entry(checked, "cooking"))
+    assert reply["about"] == checked["about"] + domain_profiles.SESSION_UNPROVEN
 
 
 def test_an_unreadable_domain_registry_is_unavailable(bound) -> None:
@@ -380,7 +401,7 @@ def test_a_closed_page_beside_an_open_one_is_not_named(bound, monkeypatch, who, 
     path = f"{KB}/{CLOSED}/secret-games.md"
     _write(bound, path, "---\ntype: profile\nstatus: active\ntopics: [games]\n---\n\n- [goal] Keep the closed table shut. ^c1\n")
     _refresh(bound)
-    assert path in _context_pages(bound), "the catalogue holds the page, so only the rule leaves it out"
+    assert path in _stored_pages(bound), "the catalogue holds the page, so only the rule leaves it out"
     if state == "pending":
         _pending(monkeypatch, path)
 

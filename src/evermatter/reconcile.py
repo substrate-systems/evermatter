@@ -39,8 +39,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, TypeVar
 
-from . import audit as audit_module
 from . import (
+    access,
     find_corpus,
     indexes,
     maintenance_jobs,
@@ -50,6 +50,7 @@ from . import (
     semantic_index,
     semantic_writes,
 )
+from . import audit as audit_module
 from .cli_ops import OpError
 from .kbdir import outside_managed_root
 from .vault import PlannedWrite, batch_atomic_write, content_hash, kb_root, read_guarded_text
@@ -493,12 +494,24 @@ def _against_plan(
 
 
 def _media_present(vault_root: Path, path: Path | str) -> bool:
-    """Whether the archive still holds a media file's bytes, so its derived rows keep an owner."""
+    """Whether a media file still exists somewhere, so its derived rows keep an owner.
+
+    A companion that names a stored copy proves that it does, also when this process has no media store,
+    another one, or a configuration it cannot read: a vault restored without that configuration has no file
+    for any offloaded original, and healing "orphans" there would delete their frames and rows.
+    """
+    absolute = path if isinstance(path, Path) and path.is_absolute() else vault_root / path
     try:
-        return originals.available(vault_root, path)
+        if originals.available(vault_root, path):
+            return True
     except (ValueError, reserved_paths.ReservedPathLeafError):
         # A key that names no filing is judged as before: one odd row must not end the whole sweep.
-        return (vault_root / path).exists()
+        if absolute.exists():
+            return True
+    try:
+        return originals.names_stored_copy(vault_root, absolute.relative_to(vault_root).as_posix())
+    except (ValueError, reserved_paths.ReservedPathLeafError):
+        return False
 
 
 def _rel(path: Path, vault_root: Path) -> str:
@@ -1531,6 +1544,9 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
         vault_root, "reconcile_receipts", lambda: receipts.reconcile(vault_root, dry_run=dry_run), dry_run=dry_run
     )
 
+    # The run purges the rows of a page in an `excluded` folder like those of a missing page. Its report names none.
+    for name in report.as_dict().keys() & report.__dataclass_fields__.keys():
+        setattr(report, name, access.without_excluded(vault_root, getattr(report, name)))
     # A job's receipt reads the counts of what this run did; the full report stays the dispatcher's result.
     maintenance_jobs.note(summary=_job_summary(report))
     return report

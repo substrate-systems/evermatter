@@ -114,9 +114,8 @@ On Linux, every upgrade also fetches the optional read engine, `evermatter-core`
 until you switch it on. When it cannot be fetched, the upgrade goes on, the service reads through Python, and the
 status names the reason: [The read engine of a service](release.md#the-read-engine-of-a-service).
 
-The engine reads pages only in a vault of the nested layout so far. A new vault has the root layout unless you chose
-the other one, and Python then answers its page reads. The service status counts each of them under `vault_layout`.
-Records queries have no such limit.
+The engine reads pages in a vault of either layout. In the root layout, which a new vault has unless you chose the other
+one, Python still answers for a page that lies in the vault's own folder and is named by its path, and for a skill there.
 
 For status or recovery, read the runtime directory from the rendered unit's
 `--runtime-dir` argument and use the launcher's interpreter:
@@ -343,8 +342,9 @@ exits 1.
 
 The script verifies the user unit's loaded stop helper. For an existing managed unit, the refresh can install its helper and
 reload the unit definition while the supervisor serves. The script then reserves the stop.
-A running matrix load or a lexical repair can hold the reservation, so the script keeps
-the worker serving and reports the hold.
+A matrix load gives up for the stop unless a search waits for it. A lexical rebuild can
+drop its temporary catalogue and keep the serving one. If work outlasts the wait, the
+script keeps the worker serving and names the hold.
 
 1. Read the unit's control group. A value that cannot prove the stop afterwards ends the run,
    and nothing stops.
@@ -427,6 +427,8 @@ nothing resumes on its own. The report's `next_step` names the step to take befo
 - For the collections migrator outcome `timed_out`, wait for the writer lease time-to-live.
 - For the outcome `unsafe`, rename the superseded store, as "A migrator that timed out or
   left the store unsafe" describes.
+- For a failure after a move into the store, the report also names the way back to files, as
+  "When no worker starts after the move" describes.
 - For any other failure, the report names the step that failed. Fix its cause first.
 
 A later unattended run that finds the transition still waiting writes the same report and
@@ -461,15 +463,20 @@ job must read them.
 ### A busy service defers the run
 
 Before a stop, the stopper holds new background work back and waits up to 60 s for the
-running units to end. If the work still runs after the wait, the stopper lets it resume
-and changes nothing. An unattended run then ends with exit status 75, and its report
-says `deferred` with `unit_state` `unchanged` or `serving`. The run is not broken: the
+running units to end. A matrix load gives up unless a search waits for it. A passage-terms
+backfill or an in-place repair ends after the batch or pass it is writing. A full lexical rebuild
+can give up between pages, or before or after copying and checking its temporary catalogue.
+The next worker retries it. An in-place reconcile can give up during its read-only walk.
+The stop waits once the reconcile begins to write. The stop does not wait for a picture
+or recording that is being read: its job goes back to the queue, and the next worker reads the
+file again. If work still runs after the wait,
+the stopper lets it resume and changes nothing. An unattended run then ends with exit
+status 75, and its report says `deferred` with `unit_state` `unchanged` or `serving`. The run is not broken: the
 next scheduled run retries, systemd records the transient unit as succeeded, and
 `evermatter doctor` reports `pass`. The report's `deferred_since` keeps the start of a
 run of deferrals. After 24 hours of deferrals, doctor reports `warn`: run the install at
-a quiet time. A failed handoff
-names the work that held the stop, where the worker can name it, under
-`last_transition.handoff.background_work` in `--status`.
+a quiet time. The report's `detail` names the work that held the stop, and so does a failed
+handoff, under `last_transition.handoff.background_work` in `--status`.
 
 A report with `unit_state: stopped` means the service is down. Read the journal of the
 service id named in the report, then follow `next_step`.
@@ -965,6 +972,7 @@ list after a promotion means the worker is paying the whole warm again.
 | Cutover (pause to the stop's first signal) | 40 s | supervisor `transition_timeout` |
 | Drain of active finite requests | 30 s per attempt, up to 3 attempts | within the cutover budget |
 | Drain retries (patience window) | the standby warm budget | `EVERMATTER_STANDBY_WARM_SECONDS` |
+| Wait for background work, before the stop | 60 s | none |
 | Stop grace (SIGTERM to SIGKILL) | what remains of the cutover, never under 10 s | `EVERMATTER_UPGRADE_STOP_GRACE_SECONDS` sets the floor, 5 to 120 |
 | Stop proof window (after SIGKILL) | 60 s | `EVERMATTER_UPGRADE_STOP_PROOF_SECONDS`, 10 to 600 |
 | Held-upload cleanup, and the offline migrator | 15 s each, from the start of its step | none |
@@ -1288,9 +1296,10 @@ about 3 s on a test vault with about 3,900 items, and they grow with the store.
 #### The operator credential file
 
 The migrator needs the coordinator's operator credential to cut the store
-fence. The supervisor reads it from one file, and only when it starts the
-migrator. It gives the credential to the migrator's environment alone, never
-to the serving worker or the standby, and never on a command line.
+fence. The supervisor reads it from one file, and only for the migrator and for
+the check that asks the new release whether the vault can move. It gives the
+credential to the environment of these two processes alone, never to the
+serving worker, the standby or the backup tool, and never on a command line.
 
 1. Find the directory that holds the unit's `service.env`, usually
    `~/.config/evermatter` (`~/.config/exomem` on an install that has not moved).
@@ -1410,6 +1419,115 @@ same rerun and the same `pending` as one that failed.
 
 The resume runs the migrator again. The result is `migrated`, or `pending` as
 described above.
+
+### Moving the vault into the store at a handoff
+
+A target release can declare that store mode is the default. After the new worker
+is ready, the supervisor asks the target whether this vault can move. The target
+runs the checks of the move itself and changes nothing. Only when every check
+passes does the supervisor stop the worker once more, take a backup and move the vault.
+
+Nobody is served during these checks. The ingress holds each request, and refuses a
+request that it held for 45 seconds. The checks end after at most 60 seconds, and
+running out of time moves nothing and is recorded as `unknown`.
+
+A refusal costs no second stop. The release serves the vault from its files, and
+`handoff.vault_store` holds `"state": "refused"` with the reason. The next managed
+upgrade tries again. The move needs:
+
+- A platform that `evermatter store-mode migrate` admits, and a loopback writer-lease
+  coordinator that answers.
+- The operator credential in `operator.env`, as "The operator credential file" describes.
+- A configured backup target that answers (`docs/personal-vault-backup.md`). A vault
+  with no configured backup stays in files.
+- A last backup that is complete and no older than two of the backup's own intervals,
+  48 hours by default. The backup in the stop then copies only what changed since. Run
+  `evermatter backup run` when the reason says `backup_not_recent`.
+- A vault that passes `evermatter store-mode migrate --dry-run`.
+- An expected time of at most 3600 s, which is a vault of up to 59,500 pages. To move a larger
+  vault, run `evermatter backup run`, then follow "Store mode for vault pages" in
+  `docs/deployment.md`.
+- No source erasure. Store mode cannot erase a captured Source yet, so
+  `VAULT_STORE_SOURCE_ERASURE_IN_USE` refuses while `EVERMATTER_SOURCE_ERASURE_POLICY`
+  enables a system or cannot be read, or while an admitted erasure is unfinished.
+- No earlier `evermatter store-mode rollback`. A vault that went back to files refuses with
+  `VAULT_STORE_ROLLED_BACK` until its owner runs `evermatter backup run` and then
+  `evermatter store-mode migrate --apply --why 'the owner moves this vault'`.
+  The record is in the vault's state directory, so a vault that starts with a new state
+  directory has none.
+
+To keep a vault in files for one upgrade, run
+`bash scripts/upgrade.sh --decline-store-migration`. The record then says
+`"state": "declined"`. The next upgrade moves the vault, also an unattended one, unless you
+pass the option again. To keep the vault in files for good, add
+`EVERMATTER_KEEP_VAULT_IN_FILES=1` to `service.env`. The reason is then
+`VAULT_STORE_KEPT_IN_FILES`. Every value keeps the vault in files except an empty one,
+`0`, `false`, `no` and `off`. `evermatter init` reads the setting from its own
+environment, and then leaves a new vault in files. Your own `store-mode migrate --apply`
+does not read it.
+
+The stop takes only the backup and the move. Retention, the repository check and
+the sampled restore wait for the backup's own schedule. The expected time is 30 s plus
+0.06 s a page, which is a planning rate. The supervisor ends the backup and the move
+after 3600 s together. When another process has locked the backup repository, the move
+tries three times, 30 s apart, then refuses.
+
+`scripts/upgrade.sh` prints a line that starts with `Vault:`. It says whether the vault
+moved, stayed in files and why, was declined, or is unknown, and what is in the store.
+The report of an unattended run holds the same text in `vault_store`.
+
+After a failure or a timeout, the supervisor reads the vault's records again.
+`handoff.vault_store.in_store` then says whether the pages are in the store and how
+many collections are. The state is `migrated` when the pages are in the store,
+whatever the migrator reported, and `unknown` when the records could not be read.
+
+When the move fails after its store is in place, its process waits for at most one
+lease time-to-live and tries the collections step once more. When that fails too,
+or the time limit stops that step, `in_store.collections_unfinished` is true.
+Upgrade again, or do the steps under "A pending migration" above.
+
+The swap of an existing collection store keeps the old store under a second name first,
+so a stop leaves the old store or the new one live. On a filesystem without hard links,
+and after an older release, a stop can leave no `collections.sqlite` beside a
+superseded one. `in_store.collections_set_aside` is then true. Stop the service, do step 2 of
+"A migrator that timed out or left the store unsafe" above, start the service, and upgrade again.
+
+A supervisor from before these checks shows less: it records a refusal without its
+reason, and it looks for the operator credential only after the second stop.
+`bash scripts/upgrade.sh --refresh-launcher` replaces it.
+
+To undo the move of the pages, use `evermatter store-mode rollback`. Collections stay in the
+store; `evermatter collections export` returns them to files. To return to the backup
+instead, follow "Restore the backup from before the move" in `docs/deployment.md`.
+
+#### When no worker starts after the move
+
+The move can finish and the worker can then fail to become ready, or the supervisor
+can die during the move. The supervisor then reports `recovery-required`, and nothing
+serves the vault until you act.
+
+1. Fix the cause that the journal names, and run `bash scripts/upgrade.sh --resume`. It
+   starts the worker on what the records show: the store when the move finished, the
+   files when it did not. It does not try the move again; the next upgrade does.
+2. If the worker still does not start on the store, wait for the lease time-to-live,
+   30 s by default. Then go back to files, from a directory outside the vault. Use the
+   interpreter of the staged release, which `--status` shows as `pending.target.python`.
+   The command needs the service's own settings: they name the state directory that holds
+   the store, and the coordinator. `systemd-run` reads both files as the service does:
+
+   ```bash
+   systemd-run --user --pipe --wait --collect --same-dir \
+     -p EnvironmentFile="$HOME/.config/evermatter/service.env" \
+     -p EnvironmentFile="$HOME/.config/evermatter/operator.env" \
+     <python> -m evermatter store-mode rollback \
+     --vault <vault> --apply --export-to "$PWD/store-mode-export" --why 'The store did not start'
+   ```
+
+   On an install that has not moved, both files are in `~/.config/exomem`.
+   `VAULT_STORE_NOT_ACTIVE` means that the state directory in those settings holds no store
+   with the pages. When `service.env` is the file that the unit uses, go on with step 3.
+3. Run `bash scripts/upgrade.sh --resume`. After a rollback, the release serves the vault
+   from its files, and no upgrade moves it again until you do.
 
 ### The service environment file
 
@@ -1575,6 +1693,9 @@ It removes every other release-named environment in the same directory that it c
 Such an environment is an owned directory, never a symlink, with a `pyvenv.cfg` and an installed, noneditable package that reports the directory's own release.
 It keeps any other release-named directory and names it, with its reason, under `retention` in the result.
 It never touches a name that is not a release, such as the case files.
+Before a removal it renames the environment to `.removing-<release>`; the next refresh removes such a leftover without a new proof.
+It starts no further removal after a time limit and names the rest under `later`; the next refresh goes on with them.
+It removes nothing when the unit already used the target environment, because no earlier one is named then.
 A removal failure appears under `retention` too and never fails the refresh.
 It skips retention when the unit's two environments do not share one directory that only its owner can write.
 

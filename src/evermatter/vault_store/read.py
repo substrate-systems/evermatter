@@ -15,7 +15,7 @@ import json
 import os
 import sqlite3
 import threading
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any, TypeVar, overload
 
 from rpds import HashTrieMap, HashTrieSet
 
-from .. import find_corpus, request_budget, reserved_paths, semantic_index, vault
+from .. import access, find_corpus, request_budget, reserved_paths, semantic_index, vault
 from ..collection_store import connection, runtime, schema
 from ..governance import trusted_views
 from ..kbdir import managed_state
@@ -229,7 +229,7 @@ class StoreSnapshot:
             # The completed corpus read proves absence too, at this same pinned revision.
             metadata.update(dict.fromkeys(missing))
             return
-        found = {row[0]: PageMeta(*row) for row in self._each(missing, _META_COLUMNS)}
+        found = {row[0]: PageMeta(*row) for row in self._in_steps(missing, _META_COLUMNS, 6, "store_pages_meta")}
         metadata.update((rel, found.get(rel)) for rel in missing)
 
     def page_sources(self) -> Iterator[StoredPage]:
@@ -383,6 +383,13 @@ class StoreSnapshot:
         folder's vault-relative path, or "" for the vault root. Fetch bounded batches of keys and
         skip the rest of each child folder before issuing the next query.
         """
+        return self._children(self._trusted("store_pages"), dir_rel)
+
+    def binary_children(self, dir_rel: str) -> Iterator[Child]:
+        """``children`` for the recorded binaries: the binaries of a folder, and the folders that hold one."""
+        return self._children("store_binaries", dir_rel)
+
+    def _children(self, source: str, dir_rel: str) -> Iterator[Child]:
         from .. import request_budget
 
         prefix = f"{dir_rel}/" if dir_rel else ""
@@ -390,7 +397,7 @@ class StoreSnapshot:
         while True:
             request_budget.checkpoint()
             rows = self.connection.execute(
-                f"SELECT path FROM {self._trusted('store_pages')} WHERE path >= ? AND path < ? ORDER BY path LIMIT ?",
+                f"SELECT path FROM {source} WHERE path >= ? AND path < ? ORDER BY path LIMIT ?",
                 (lower, prefix + AFTER, KEYS_PER_QUERY),
             ).fetchall()
             for (path,) in rows:
@@ -445,16 +452,16 @@ class StoreSnapshot:
                 break
         return frozenset(found)
 
-    def case_twin(self, rel: str, vacated: str | None = None) -> str | None:
+    def case_twin(self, rel: str, vacated: str | None = None, folds_into: str | None = None) -> str | None:
         """The stored spelling that a new path ``rel`` would split by case, as the commit's check finds it.
 
         A file twin is the stored path; a folder twin is the stored folder with a trailing "/". None when
         the store holds ``rel`` itself, holds no twin of it, or has no keys yet. ``vacated`` is the path
-        that the caller's own move leaves.
+        that the caller's own move leaves, and ``folds_into`` the folder that its merge folds a split into.
         """
         from . import case_check
 
-        return case_check.twin_of(self.connection, rel, vacated) if self._keyed() else None
+        return case_check.twin_of(self.connection, rel, vacated, folds_into) if self._keyed() else None
 
     def holds_case_key(self, rel: str) -> bool:
         """Whether the store holds ``rel`` in any spelling, as a page, a binary or a folder that holds one.
@@ -486,8 +493,8 @@ class StoreSnapshot:
         return found
 
     def held_pages(self, rels: Iterable[str]) -> frozenset[str]:
-        """The paths in ``rels`` that the store holds a page at, read in a few queries."""
-        return frozenset(path for path, in self._each(rels, "path"))
+        """The paths in ``rels`` that the store holds a page at, read in a few steps."""
+        return frozenset(path for path, in self._in_steps(rels, "path", 1, "store_pages"))
 
     def page_paths(self) -> frozenset[str]:
         """The path of every page that the store holds, in one query over the key."""
@@ -510,6 +517,17 @@ class StoreSnapshot:
             "WHERE instr(frontmatter_json, ?) AND json_extract(frontmatter_json, ?) IS NOT NULL ORDER BY path",
             (name, f"$.{name}"),
         )]
+
+    def pages_without_field(self, field: str) -> frozenset[str]:
+        """The path of every page whose stored frontmatter proves that it has no ``field``, from the metadata index.
+
+        A page without readable frontmatter proves nothing, so it is left out, and so is a page that only names ``field``.
+        """
+        return frozenset(path for path, in self.connection.execute(
+            f"SELECT path FROM {self._trusted('store_pages_meta')} "
+            "WHERE substr(frontmatter_json, 1, 1) = '{' AND NOT instr(frontmatter_json, ?)",
+            (json.dumps(field, ensure_ascii=False),),
+        ))
 
     def pages_with_text(self, field: str, part: str, *, beside: str) -> list[tuple[str, str]]:
         """Path and value of each page whose text in the frontmatter ``field`` holds ``part``, by path, from the metadata index.
@@ -598,13 +616,29 @@ class StoreSnapshot:
                 prefix = body.read(limit)
             yield path, prefix
 
+    def _in_steps(self, rels: Iterable[str], columns: str, width: int, table: str) -> list[tuple]:
+        """The ``width`` text and integer ``columns`` of each page in ``rels`` that the store holds.
+
+        Each query returns its pages in one row. Python gives up the interpreter lock at every row that SQLite
+        returns, so beside a busy thread a query of one row a page would wait once a page.
+        """
+        from ..query_engine import packed
+
+        source = self._trusted(table)
+
+        def read(chunk: Sequence[str]) -> list[tuple]:
+            return packed.rows(
+                self.connection, f"SELECT {columns} FROM {source} WHERE path IN ({', '.join('?' * len(chunk))})",
+                chunk, width, plain_prefix=width,
+            )
+
+        return packed.in_chunks(read, list(dict.fromkeys(rels)), KEYS_PER_QUERY)
+
     def _each(
         self, rels: Iterable[str], columns: str, *, source: str | None = None,
     ) -> Iterator[tuple]:
         wanted = list(dict.fromkeys(rels))
-        # Metadata batches use the same covering index as point metadata reads.
-        if source is None:
-            source = self._trusted("store_pages_meta" if columns == _META_COLUMNS else "store_pages")
+        source = source or self._trusted("store_pages")
         for start in range(0, len(wanted), KEYS_PER_QUERY):
             chunk = wanted[start : start + KEYS_PER_QUERY]
             yield from self.connection.execute(
@@ -886,15 +920,16 @@ def rows_lag(vault_root: Path, paths: Collection[str]) -> bool:
         return bool(derivation.pending_paths(view.connection, list(paths)))
 
 
-def request_held_back_file(vault_root: Path, file_name: str) -> bool:
+def request_held_back_file(vault_root: Path, file_name: str, seen: Callable[[str], bool] | None = None) -> bool:
     """Whether this request stopped waiting for derivation while a page named ``file_name`` was among the writes it
-    left behind (``request_held_back``), so that page's rows may not show it yet."""
+    left behind (``request_held_back``), so that page's rows may not show it yet. With ``seen``, only a page that it
+    admits counts."""
     from . import derivation
 
     scope = _REQUEST.get()
     if scope is None or not scope.held_back or scope.root != _as_path(vault_root):
         return False
-    return derivation.holds_back_file(scope.view.connection, scope.view.revision, file_name)
+    return derivation.holds_back_file(scope.view.connection, scope.view.revision, file_name, seen)
 
 
 def require_link_rows(conn: Connection) -> None:
@@ -1201,7 +1236,7 @@ def parser_notice(parser_pass: ParserPass | None) -> dict | None:
     return {"notice": PARSER_PASS_SUMMARY, "lag": figures, "degraded": [PARSER_PASS_LANE]}
 
 
-def registry_notice(state: StoreReadiness) -> dict | None:
+def registry_notice(state: StoreReadiness, *, include_pending_pages: bool = True) -> dict | None:
     """The notice and lag figures for a reader to attach, or None when the registry is current.
 
     A reader serves the rows of its snapshot in every state: a pass re-derives pages in path order
@@ -1210,7 +1245,7 @@ def registry_notice(state: StoreReadiness) -> dict | None:
     """
     from . import rederive
 
-    behind = state.derived_pending or state.derived_failed
+    behind = include_pending_pages and (state.derived_pending or state.derived_failed)
     if state.registry == rederive.CURRENT and not behind:
         return None
     parser = parser_notice(state.parser_pass)
@@ -1243,13 +1278,61 @@ def notice_for_caller(notice: dict, *, restricted: bool) -> dict:
     return {key: value for key, value in notice.items() if key != "lag"} if restricted else notice
 
 
-def request_registry_notice(vault_root: Path) -> dict | None:
-    """``registry_notice`` at this request's snapshot, or None when the vault is not in store mode."""
+#: How many of the newest waiting saves are looked at when a restricted caller's notice is decided.
+_WAITING_PAGES = 256
+#: How many of them one release decision takes. The request's time is read before each.
+_DECIDED_TOGETHER = 16
+
+
+def _a_visible_page_waits(root: Path) -> bool:
+    """Whether the rows of a stored page that this request's caller may see still wait to be derived.
+
+    Only the pages that the caller may see are asked for, so a waiting page that is withheld from it
+    never causes the notice. A page that is gone has no label left to judge, so it never counts.
+
+    A page that waits has no derived rows, so each one is decided alone. The look therefore ends after the
+    newest `_WAITING_PAGES` saves, or when the request's time is up. Nothing says that it ended early, in the
+    reply or on the budget: the caller would learn that withheld saves wait.
+
+    Several parts of one reply can ask this. The snapshot fixes the queue and the pages, so an answer
+    stays for the rest of the request while the caller and its rules are the same.
+    """
+    from ..governance import egress
+    from . import derivation
+
+    with snapshot(root) as view:
+        rules = egress.release_identity(root)
+        key = ("a_visible_page_waits", rules)
+        if rules is not None and key in view.memo:
+            return view.memo[key]
+        paths = derivation.waiting_pages(view.connection, limit=_WAITING_PAGES)
+        budget, found = request_budget.current(), False
+        for start in range(0, len(paths), _DECIDED_TOGETHER):
+            if found or (budget is not None and budget.remaining() <= 0):
+                break
+            found = bool(egress.release_among(
+                root, paths[start:start + _DECIDED_TOGETHER], level=egress.RELEASE_FLOOR,
+            ))
+        if rules is not None:
+            view.memo[key] = found
+    return found
+
+
+def request_registry_notice(vault_root: Path, *, restricted: bool = False) -> dict | None:
+    """``registry_notice`` at this request's snapshot, or None when the vault is not in store mode.
+
+    The counts cover the whole vault. A ``restricted`` caller is told that recent saves wait only
+    when a page that it may see is among them.
+    """
     root = _as_path(vault_root)
     if not mode.store_mode_for_reads(root):
         return None
     try:
-        return registry_notice(readiness(root))
+        state = readiness(root)
+        waits = bool(state.derived_pending or state.derived_failed)
+        return registry_notice(
+            state, include_pending_pages=waits and (not restricted or _a_visible_page_waits(root)),
+        )
     except connection.CollectionStoreError as error:
         if error.code != NOT_ACTIVE:
             raise
@@ -1312,6 +1395,58 @@ def _triple(conn: Connection, statement: str, revision: int) -> tuple[int, int, 
 
 def _stamped_triple(count: int, revision: int, rows: str | None) -> tuple[int, int, str]:
     return (count, revision, f"store:{revision}:{rows}:parser:{semantic_index.PARSER_VERSION}")
+
+
+def recorded_revision(key: str) -> int | None:
+    """The store revision that a recorded freshness key names (`_stamped_triple`). None for a key of a vault in files."""
+    revision = key.partition("'store:")[2].partition(":")[0]
+    return int(revision) if revision.isdecimal() else None
+
+
+#: One entry of the store's change log as a text. The read engine makes the same one (`recall/trail.rs`).
+_LOG_ENTRY = "seq || ' ' || at || ' ' || operation || ' ' || COALESCE(sha256, '') || ' ' || COALESCE(path, '')"
+
+
+def log_entry_at(vault_root: Path, key: str | None) -> str:
+    """The newest entry of the change log at the revision that a freshness key names; "" for a vault in files.
+
+    A revision is a count. A store that was put back from a copy counts on from that copy, so one number can name two
+    states. The entry tells them apart: a build records it beside its key, and a store that went another way has
+    another entry there.
+    """
+    revision = recorded_revision(key or "")
+    if revision is None:
+        return ""
+    try:
+        with snapshot(vault_root) as view:
+            row = view.connection.execute(
+                f"SELECT {_LOG_ENTRY} FROM store_audit WHERE revision <= ? ORDER BY seq DESC LIMIT 1", (revision,)
+            ).fetchone()
+    except (connection.CollectionStoreError, sqlite3.Error):
+        return ""  # the rows are served to a reader that compares pages, and to none that trusts the log alone
+    return row[0] if row is not None else ""
+
+
+def pages_changed_after(vault_root: Path, key: str, entry: str | None = None) -> frozenset[str] | None:
+    """The pages that commits changed since the state that a freshness key names, both paths of a move.
+
+    `entry` is the log's entry that a build recorded beside its key (`log_entry_at`); None is for a key that this
+    request read itself. None when the log cannot name the pages, or when the store went another way since. A build
+    can land while a request reads its own snapshot. The log is then read from the older of the two states on, as it
+    is now.
+    """
+    revision = recorded_revision(key)
+    if revision is None:
+        return None
+    newest = f"SELECT seq, {_LOG_ENTRY} FROM store_audit WHERE revision <= ? ORDER BY seq DESC LIMIT 1"
+    with snapshot(vault_root) as asked, snapshot(vault_root, join_request=False) as now:
+        found = now.connection.execute(newest, (revision,)).fetchone()
+        if found is None or revision > now.revision or entry not in (None, found[1]):
+            return None
+        if asked.revision < revision:
+            found = now.connection.execute(newest, (asked.revision,)).fetchone()
+        named = None if found is None else now.pages_changed_since(found[0])
+    return None if named is None else named[1]
 
 
 #: The page rows of each scope, counted through the scope's own index (``pages_kb``,
@@ -1863,7 +1998,9 @@ def serves(vault_root: Path, rel: str) -> bool:
     return owned_as_page(vault_root, rel) and mode.store_mode_for_reads(vault_root)
 
 
-def stored_case_twin(vault_root: Path, rel: str, vacated: str | None = None) -> str | None:
+def stored_case_twin(
+    vault_root: Path, rel: str, vacated: str | None = None, folds_into: str | None = None
+) -> str | None:
     """The stored spelling that a new path ``rel`` would split by case, or None.
 
     A validation asks it before any bytes land, as the commit asks it after: a file twin is the stored
@@ -1874,7 +2011,7 @@ def stored_case_twin(vault_root: Path, rel: str, vacated: str | None = None) -> 
     if owned not in (ownership.Ownership.PAGE, ownership.Ownership.BINARY) or not mode.store_mode_for_reads(vault_root):
         return None
     with snapshot(vault_root) as view:
-        return view.case_twin(rel, vacated)
+        return view.case_twin(rel, vacated, folds_into)
 
 
 def holds_case_key(vault_root: Path, rel: str) -> bool:
@@ -1890,7 +2027,9 @@ def holds_case_key(vault_root: Path, rel: str) -> bool:
         return view.holds_case_key(rel)
 
 
-def case_refusal(vault_root: Path, rel: str, vacated: str | None = None) -> OpError | None:
+def case_refusal(
+    vault_root: Path, rel: str, vacated: str | None = None, folds_into: str | None = None
+) -> OpError | None:
     """The ``CASE_COLLISION`` error that a governed commit of the new path ``rel`` would raise, or None.
 
     A door that takes a path from its caller reads this before any bytes land, so that it refuses a twin with
@@ -1900,12 +2039,12 @@ def case_refusal(vault_root: Path, rel: str, vacated: str | None = None) -> OpEr
     """
     from . import case_check
 
-    twin = stored_case_twin(vault_root, rel, vacated)
+    twin = stored_case_twin(vault_root, rel, vacated, folds_into)
     if twin is None:
         return None
     if twin.endswith("/"):
         rel = "/".join(rel.split("/")[: len(twin.rstrip("/").split("/"))]) + "/"
-    return case_check.refusal(rel, twin)
+    return case_check.refusal(rel, twin, vault_root)
 
 
 def serves_many(vault_root: Path, rels: Iterable[str]) -> dict[str, bool]:
@@ -2079,17 +2218,19 @@ def link_target_exists(reader: Connection, vault_root: Path, rel: str) -> bool:
     """Whether a typed link to ``rel`` lands on a page, as a commit derives the graph rows: for a
     page path, whether ``reader``'s snapshot holds the page; for any other path, the file.
 
+    A target that the access file excludes is none either.
+
     A page path that the store holds no row for is no target, as every reader treats it: its file
     may be one that a commit just removed and the projector has not yet deleted, and nothing
     re-derives the linking page when the file goes. A graph reader that re-derives a page's links
     asks here, so they land as its rows did.
     """
     if ownership.classify(rel) is ownership.Ownership.PAGE:
-        return (
-            reader.execute(f"SELECT 1 FROM {trusted_views.source(reader, 'store_pages')} WHERE path = ?", (rel,)).fetchone()
-            is not None
-        )
-    return (_as_path(vault_root) / rel).exists()
+        held = reader.execute(f"SELECT 1 FROM {trusted_views.source(reader, 'store_pages')} WHERE path = ?", (rel,)).fetchone()
+        exists = held is not None
+    else:
+        exists = (_as_path(vault_root) / rel).exists()
+    return exists and access.is_indexable(_as_path(vault_root), rel)
 
 
 def served_lookup(vault_root: Path) -> Callable[[str], bool | None]:
@@ -2125,7 +2266,8 @@ def held_lookup(vault_root: Path, rels: Iterable[str]) -> Callable[[str], bool |
     if unread:
         with snapshot(root) as view:
             found = view.held_pages(unread)
-        held.update((rel, rel in found) for rel in unread)
+        held.update(dict.fromkeys(unread, False))
+        held.update(dict.fromkeys(found, True))
 
     def lookup(rel: str) -> bool | None:
         served = classified.get(rel)

@@ -48,6 +48,7 @@ from . import (
     corpus_aware,
     indexes,
     lifecycle_statuses,
+    markdown_regions,
     markdown_relations,
     page_ids,
     reserved_paths,
@@ -78,11 +79,14 @@ from .vault import (
     WikilinkResolver,
     admit_write_target,
     content_hash,
+    document_newline,
     escape_wikilinks_for_log,
     excluded_path,
     in_append_only_tree,
     is_casing_only_rewrite,
     kb_root,
+    log_failed_write,
+    markdown_lf,
     normalize_body_wikilinks,
     plan_log_writes,
     read_guarded_text,
@@ -196,6 +200,7 @@ def edit(
     expected_hash: str | None = None,
     validate_only: bool = False,
     create_missing_section: bool = False,
+    fixed_section_heading: bool = False,
     today: dt.date | None = None,
     semantic_transition_token: str | None = None,
     relation_disposition: str | None = None,
@@ -303,12 +308,14 @@ def edit(
         from .write_intake_bound_target import remember_hash
 
         remember_hash(vault_root, rel_path, editable.raw_hash)
-    fm_text = editable.fm_text
+    raw_frontmatter = _FM_PATTERN.match(editable.raw_text) if heading_mode and editable.has_frontmatter else None
+    newline = document_newline(editable.raw_text) if heading_mode else "\n"
+    fm_text = raw_frontmatter[1] if raw_frontmatter is not None else editable.fm_text
     body = editable.body
 
     # Frontmatter-backed pages keep the server-owned timestamp contract.
     if editable.has_frontmatter:
-        fm_text = _set_or_append(fm_text, "updated", date_iso)
+        fm_text = _set_or_append(fm_text, "updated", date_iso, newline=newline)
 
     # Patch tags: if provided.
     tag_warnings: list[str] = []
@@ -317,9 +324,9 @@ def edit(
         tag_warnings = tag_variants.advise_authored(vault_root, tags_clean)
         fm_text = _remove_yaml_key(fm_text, "tags")
         if tags_clean:
-            fm_text = fm_text.rstrip() + "\ntags: " + yaml_flow_list(tags_clean)
+            fm_text = fm_text.rstrip() + newline + "tags: " + yaml_flow_list(tags_clean)
         else:
-            fm_text = fm_text.rstrip() + "\ntags: []"
+            fm_text = fm_text.rstrip() + newline + "tags: []"
 
     # Resolve the new body across the three modes.
     body_warnings: list[str] = []
@@ -339,7 +346,10 @@ def edit(
     if surgical:
         # old_string/new_string are not None here (validated above).
         # One snapshot serves the preview count and the replace, built when first needed.
-        snapshot = functools.cache(lambda: find_module.writer_resolver_snapshot(vault_root))
+        # A preview counts without the corpus; a save has it brought forward first.
+        snapshot = functools.cache(lambda: (
+            find_module.writer_resolver_snapshot if validate_only else semantic_contract.save_resolver
+        )(vault_root))
         if validate_only:
             # Preview only — report the count (don't raise on 0 or >1; seeing
             # the count is the whole point) and write nothing.
@@ -376,39 +386,42 @@ def edit(
             replace_all,
             vault_root,
             rel_path=rel_path,
-            resolver=snapshot(),
+            resolver_of=snapshot,
             stored_old_string=stored_old_string,
         )
         body_changed = True
     elif heading_mode:
         # new_string is not None here (validated above).
-        resolver = find_module.writer_resolver_snapshot(vault_root)
         new_body_final, body_warnings = apply_section_edit(
-            body,
+            raw_frontmatter[2] if raw_frontmatter is not None else editable.raw_text,
             heading,  # type: ignore[arg-type]
             section_position,
             new_string,  # type: ignore[arg-type]
             vault_root,
             rel_path=rel_path,
-            resolver=resolver,
+            resolver_of=lambda: semantic_contract.save_resolver(vault_root),
             create_missing=create_missing_section,
+            fixed_heading=fixed_section_heading,
+            newline=newline,
         )
         body_changed = True
     elif new_body is not None:
         # Normalize wikilinks to canonical full form. Existing body is left
         # alone to preserve user-intended legacy forms in untouched files.
-        resolver = find_module.writer_resolver_snapshot(vault_root)
         new_body_final, body_warnings = normalize_body_wikilinks(
-            new_body, vault_root, resolver=resolver
+            new_body, vault_root, resolver=semantic_contract.save_resolver(vault_root)
         )
         body_changed = True
     else:
         new_body_final = body
 
-    # Normalize trailing newline so we don't accumulate blanks across edits.
-    new_body_final = new_body_final.rstrip() + "\n"
-
-    new_text = render_editable(editable, new_body_final, fm_text)
+    if heading_mode:
+        if raw_frontmatter is None:
+            new_text = new_body_final
+        else:
+            new_text = _render_raw_frontmatter(raw_frontmatter, fm_text, new_body_final, newline)
+    else:
+        new_text = render_editable(editable, new_body_final, fm_text)
 
     if validate_only:
         try:
@@ -925,8 +938,8 @@ def render_editable(editable: _Editable, body: str, fm_text: str) -> str:
     can only ever answer LF, and a call that reads as preservation while
     guaranteeing canonicalization is worse than none. Editing a CRLF page
     through this seam rewrites it as LF -- that is the current contract, not an
-    accident. Restoring real preservation is a larger change than it looks,
-    because `SemanticPageState.source_hash` hashes whatever bytes it is handed
+    accident. A section edit does not come through here: it keeps the page's own
+    endings. Restoring real preservation is a larger change than it looks, because `SemanticPageState.source_hash` hashes whatever bytes it is handed
     while `semantic_index` compares that against a normalized re-read.
     """
     body = body.rstrip() + "\n"
@@ -1215,7 +1228,7 @@ def apply_surgical_replace(
     vault_root: Path,
     *,
     rel_path: str = "",
-    resolver: WikilinkResolver | None = None,
+    resolver_of: Callable[[], WikilinkResolver] | None = None,
     pair_index: int | None = None,
     stored_old_string: bool = False,
 ) -> tuple[str, list[str]]:
@@ -1223,15 +1236,13 @@ def apply_surgical_replace(
 
     Raises EditError (STRING_NOT_FOUND / AMBIGUOUS_MATCH) exactly as `edit`'s
     inline surgical mode did. `pair_index` is woven into messages when called
-    from `multi_edit` so a failing pair is identifiable. Pass a shared
-    `resolver` to avoid rebuilding the wikilink index per pair.
+    from `multi_edit` so a failing pair is identifiable. Pass a cached
+    `resolver_of` to avoid rebuilding the wikilink index per pair; it is called only when a link needs it.
 
     `old_string` may also be copied from the page as a reader sees it, with links shown by
     title (`match_old_string`); the stored bytes it stands for are replaced.
     """
-    resolver_of = functools.cache(
-        lambda: resolver if resolver is not None else find_module.shared_resolver(vault_root)
-    )
+    resolver_of = resolver_of or functools.cache(lambda: find_module.shared_resolver(vault_root))
     found = match_old_string(body, old_string, vault_root, resolver_of, stored=stored_old_string)
     if (refusal := match_refusal(found, replace_all, rel_path=rel_path, pair_index=pair_index)) is not None:
         raise refusal
@@ -1248,6 +1259,48 @@ def apply_surgical_replace(
     return replace_old_string(body, found, old_string, new_string, replace_all, normalized), warnings
 
 
+def _section_text_edit_tools() -> tuple[str, str]:
+    read_tools = capabilities.active_tools("read_memory")
+    read = f"Read the page with {read_tools[0]}." if read_tools else "Read the page."
+    if not capabilities.active_tools("edit_memory"):
+        return read, "Ask the page owner to make a text replacement"
+    edit_tool, args = capabilities.active_spell_call(
+        "edit_memory", {"operation": {"kind": "replace_string"}},
+    )
+    action = f"action={args['action']!r}" if "action" in args else "operation.kind='replace_string'"
+    return read, f"Use {edit_tool} with {action}"
+
+
+#: Two lists that meet become one, which changes no line of either.
+_LISTS = frozenset({"bullet_list_open", "ordered_list_open"})
+_CONTAINERS = _LISTS | {"list_item_open", "blockquote_open"}
+
+
+def _keeps_blocks(above: str, below: str) -> bool:
+    """Whether `below` reads as the same Markdown blocks under `above` as it does alone.
+
+    `above` starts and `below` ends with a root heading or the page: no block goes on across one.
+    """
+    skipped = len(_BLANK_LINES.match(below)[0])
+    above, below = above + below[:skipped], below[skipped:]
+    first = len(markdown_regions.line_bounds(above)[0]) - 1
+
+    def blocks(tokens, line: int) -> list[tuple[str, int, int]]:
+        return [
+            (token.type, token.level, token.map[0] - line) for token in tokens
+            if token.map is not None and token.map[0] >= line and token.type not in _LISTS
+        ]
+
+    joined = markdown_regions.BlockStructure(above + below).tokens
+    if any(t.map is not None and t.map[0] < first < t.map[1] and t.type not in _CONTAINERS for t in joined):
+        return False
+    return blocks(joined, first) == blocks(markdown_regions.BlockStructure(below).tokens, 0)
+
+
+#: The blank lines at the start of a text; a line of spaces is blank in Markdown too.
+_BLANK_LINES = re.compile(r"(?:[ \t]*(?:\r\n|\r|\n))*")
+
+
 def apply_section_edit(
     body: str,
     heading: str,
@@ -1256,105 +1309,108 @@ def apply_section_edit(
     vault_root: Path,
     *,
     rel_path: str = "",
-    resolver: WikilinkResolver | None = None,
+    resolver_of: Callable[[], WikilinkResolver] | None = None,
     create_missing: bool = False,
+    fixed_heading: bool = False,
+    newline: str | None = None,
 ) -> tuple[str, list[str]]:
-    """Replace/prepend/append `content` within the section under `heading`.
-
-    The section runs from the matched `## Heading` line to the next heading of
-    EQUAL-OR-HIGHER level (or EOF). The heading line itself is preserved; only
-    its body is rewritten. Returns `(new_body, warnings)`.
-
-    Raises EditError(code="HEADING_NOT_FOUND") if the heading is absent — UNLESS
-    `create_missing` is set, in which case a new `## <heading>` section is
-    appended at the end of the body with `content`. `create_missing` is off by
-    default so an interactive caller's heading typo still errors rather than
-    silently spawning a section; server-side authors that must be able to write
-    the first entry into an absent section (e.g. the relation-acceptance queue
-    writing `## Relations` into a note that has none) opt in. Only the inserted
-    `content` is wikilink-normalized — the rest of the body is left byte-for-byte
-    untouched (matching `apply_surgical_replace`).
-    """
-    where = f" in {rel_path}" if rel_path else ""
-    # The relation parser decides what counts as a section (case-blind, outside
-    # code fences), so this match follows it; a stricter match would append a
-    # second `## Relations` heading beside one the parser already reads.
-    want_title = markdown_relations.heading_title(heading)
-    want = markdown_relations.heading_key(want_title)
-    lines = body.split("\n")
-    headings = list(markdown_relations.iter_headings(lines))
+    """Edit a section between root Markdown headings, preserving its heading and surrounding bytes."""
     from .governance import egress
 
-    # A restricted caller names a heading as it reads it, so no answer here confirms a hidden name.
-    by_view = egress.stored_values_by_view(vault_root)
-    titles = [title for _, _, title in headings]
-    readable = titles if by_view is None else by_view(titles)
+    where = f" in {rel_path}" if rel_path else ""
+    newline = newline or document_newline(body)
+    supplied = next(markdown_regions.BlockStructure(heading).headings(), None)
+    want_title = supplied.title if supplied is not None and supplied.start == 0 else heading.strip()
+    want = markdown_relations.heading_key(want_title)
+    headings = list(markdown_regions.BlockStructure(body).headings())
+    starts, ends = markdown_regions.line_bounds(body)
 
-    h_idx = -1
-    h_level = 0
-    for (i, level, _), title in zip(headings, readable, strict=True):
-        if markdown_relations.heading_key(title) == want:
-            h_idx = i
-            h_level = level
-            break
-    if h_idx == -1:
+    def offset(line: int) -> int:
+        return starts[line] if line < len(starts) else len(body)
+
+    def holds_relations(item: markdown_regions.BlockHeading) -> bool:
+        text = body[offset(item.start):offset(item.end)]
+        return markdown_relations.scan_markdown_relations(text).canonical_section_present
+
+    # A restricted caller can only match or receive titles as that caller reads them.
+    titles = [item.title for item in headings]
+    by_view = egress.stored_values_by_view(vault_root)
+    readable = titles if by_view is None else by_view(titles)
+    # Exact spelling takes precedence. Document order only names the choices in a refusal.
+    exact = [i for i, title in enumerate(readable) if title == want_title]
+    matches = exact or [i for i, title in enumerate(readable) if markdown_relations.heading_key(title) == want]
+    if len(matches) > 1 and supplied is not None and supplied.start == 0:
+        # The caller gave the level too.
+        matches = [i for i in matches if headings[i].level == supplied.level] or matches
+    if fixed_heading:
+        # The relation reader reads every such section, so a reviewed relation goes to the first one.
+        matches = [i for i, item in enumerate(headings) if holds_relations(item)][:1]
+    if len(matches) > 1:
+        spelled = [f"{'#' * headings[i].level} {readable[i]}" for i in matches]
+        choices = ", ".join(f"'{name}' ({n} of {len(matches)})" for n, name in enumerate(spelled, start=1))
+        if len(set(spelled)) == len(matches):
+            next_step = "Retry with one of the headings exactly as shown."
+        else:
+            read, replace_tool = _section_text_edit_tools()
+            next_step = f"{read} {replace_tool} and nearby text to identify the edit."
+        raise EditError(
+            code="AMBIGUOUS_MATCH", missing=[],
+            reason=f"Heading {heading!r} matches multiple sections{where}. {choices}. {next_step}",
+        )
+
+    if not matches:
         if not create_missing:
             raise EditError(
                 code="HEADING_NOT_FOUND",
                 missing=["heading"],
                 reason=(
-                    f"heading {heading!r} not found{where}. Match an existing `## Heading` "
-                    "(the `#` markers are optional in the arg); read the page first. To add "
-                    "the section instead, send the same `edit_section` operation with "
-                    "`create_missing=true`."
+                    f"Heading {heading!r} was not found{where}. Read the page and use an existing title. "
+                    "To add a section, retry with create_missing=true."
                 ),
             )
-        # The title becomes one heading line. A multi-line argument would write whatever heading
-        # its later lines parse as, and an empty one writes a bare `##`.
         if not want_title or "\n" in heading.strip() or "\r" in heading.strip():
             raise EditError(
-                code="INVALID_EDIT",
-                missing=["heading"],
+                code="INVALID_EDIT", missing=["heading"],
                 reason="`heading` must be one non-empty line to create a section.",
             )
-        # Append a new level-2 section (the scaffold's convention) with `content`.
-        if resolver is None:
-            resolver = find_module.shared_resolver(vault_root)
-        content_norm, warnings = normalize_body_wikilinks(
-            content, vault_root, resolver=resolver
-        )
-        prefix = body.rstrip("\n")
-        joiner = "\n\n" if prefix else ""
-        new_body = f"{prefix}{joiner}## {want_title}\n\n{content_norm}\n"
-        return new_body, warnings
 
-    end = next(
-        (j for j, level, _ in headings if j > h_idx and level <= h_level), len(lines),
-    )
-
-    if resolver is None:
-        resolver = find_module.shared_resolver(vault_root)
     content_norm, warnings = normalize_body_wikilinks(
-        content, vault_root, resolver=resolver
+        content, vault_root, resolver=(resolver_of or (lambda: find_module.shared_resolver(vault_root)))()
     )
-    content_lines = content_norm.split("\n")
+    inserted = markdown_lf(content_norm).replace("\n", newline)
+    if not matches:
+        prefix = body.rstrip("\r\n")
+        joiner = newline * 2 if prefix else ""
+        return f"{prefix}{joiner}## {want_title}{newline * 2}{inserted}{newline}", warnings
 
-    before = lines[:h_idx]
-    head_line = lines[h_idx]
-    section_lines = lines[h_idx + 1 : end]
-    after = lines[end:]
-
-    if position == "replace":
-        new_section = content_lines
-    elif position == "prepend":
-        new_section = content_lines + section_lines
-    else:  # append — after the section's existing content, before the next heading
-        trimmed = list(section_lines)
-        while trimmed and trimmed[-1].strip() == "":
-            trimmed.pop()
-        new_section = trimmed + content_lines
-
-    return "\n".join(before + [head_line] + new_section + after), warnings
+    index = matches[0]
+    target = headings[index]
+    following = next((h for h in headings[index + 1:] if h.level <= target.level), None)
+    section_end = following.start if following is not None else len(starts)
+    while section_end > target.end and not body[starts[section_end - 1]:ends[section_end - 1]].strip(" \t"):
+        section_end -= 1
+    # Keep both the Setext title and underline, and keep the original separator beyond the body.
+    start = offset(section_end if position == "append" else target.end)
+    stop = offset(section_end) if position == "replace" else start
+    before, after = body[:start], body[stop:]
+    if inserted:
+        if before and not before.endswith(("\r", "\n")):
+            inserted = newline + inserted
+        if (after or body.endswith(("\r", "\n"))) and not inserted.endswith(newline):
+            inserted += newline
+    if inserted and after.strip():
+        above = before[offset(target.start):]
+        below = body[stop:next((offset(h.end) for h in headings[index + 1:] if offset(h.start) >= stop), len(body))]
+    if inserted and after.strip() and not _keeps_blocks(above + inserted, below):
+        # A blank line ends a paragraph or a list item that would take in the line below it.
+        inserted += newline
+        if not _keeps_blocks(above + inserted, below):
+            raise EditError(
+                code="INVALID_EDIT", missing=[],
+                reason="The new text leaves a Markdown block open that would take in the text below it. "
+                "Close the block, or end the new text with a blank line and a line of ordinary text, and retry.",
+            )
+    return before + inserted + after, warnings
 
 
 @dataclass(frozen=True, slots=True)
@@ -1519,14 +1575,10 @@ def commit_edit(
     except semantic_writes.SemanticWriteError as error:
         raise EditError(error.code, list(error.missing), error.reason) from error
     except OpError:
-        # Ordinary boundary contention (MUTATION_BUSY/MUTATION_WARMING) from
-        # the commit seam's own guard is not a partial write — nothing was
-        # written. Let it surface with its retryable envelope instead of a
-        # false partial-write alarm.
+        # Ordinary boundary contention (MUTATION_BUSY/MUTATION_WARMING) from the commit seam's own guard.
         raise
     except Exception as e:
-        log.exception("partial write during edit(); some files may be updated")
-        warnings.append(f"partial write — reconcile on desktop: {e}")
+        log_failed_write(log, "edit", e)
         raise
     finally:
         # A refused or failed edit shows the stages it reached. The ledger gets them whatever the
@@ -1600,12 +1652,22 @@ def _lines_of(
 _FM_PATTERN = _VAULT_FM_PATTERN
 
 
-def _set_or_append(fm_text: str, key: str, value: str) -> str:
+def _set_or_append(fm_text: str, key: str, value: str, *, newline: str = "\n") -> str:
     """Set `key: value` in YAML frontmatter — patch existing line or append."""
-    pattern = re.compile(rf"^{re.escape(key)}:.*$", re.MULTILINE)
+    pattern = re.compile(rf"^{re.escape(key)}:[^\r\n]*", re.MULTILINE)
     if pattern.search(fm_text):
         return pattern.sub(f"{key}: {value}", fm_text, count=1)
-    return fm_text.rstrip() + f"\n{key}: {value}"
+    return fm_text.rstrip() + f"{newline}{key}: {value}"
+
+
+def _render_raw_frontmatter(match: re.Match[str], fm_text: str, body: str, newline: str) -> str:
+    raw = match.string
+    fence = raw[match.end(1):match.start(2)]
+    if fence.startswith("---"):
+        fence = newline + fence
+    if body and not fence.endswith(("\r", "\n")):
+        fence += newline
+    return raw[:match.start(1)] + fm_text + fence + body
 
 
 def reviewed_render(text: str, stamp: str) -> str:
@@ -1617,8 +1679,9 @@ def reviewed_render(text: str, stamp: str) -> str:
     match = _FM_PATTERN.match(text)
     if match is None:
         return text
-    fm_text = _set_or_append(match.group(1), "updated", stamp)
-    return render_frontmatter_document(fm_text, match.group(2), newline="\n")
+    newline = document_newline(text)
+    fm_text = _set_or_append(match[1], "updated", stamp, newline=newline)
+    return _render_raw_frontmatter(match, fm_text, match[2], newline)
 
 
 def _remove_yaml_key(fm_text: str, key: str) -> str:

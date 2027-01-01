@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING
 
 import yaml
 
-from . import repository_identity
+from . import access, bounded_yaml, repository_identity
 from .kbdir import managed_join
 from .vault import (
     FILENAME_STYLES,
@@ -38,11 +38,13 @@ from .vault import (
     UnparseableFilenameStyleError,
     batch_atomic_write,
     corrected_title_name,
+    folder_lookalike_key,
     folder_variants,
     kb_root,
     read_bounded_guarded_bytes,
     read_bytes_without_pinning,
     read_guarded_text,
+    yaml_scalar,
 )
 
 if TYPE_CHECKING:
@@ -233,7 +235,7 @@ def load_project_registry(vault_root: Path, *, max_bytes: int | None = None) -> 
 
 def _load_project_registry(path: Path, read_registry: Callable[[], bytes]) -> ProjectRegistry:
     try:
-        data = yaml.safe_load(read_registry().decode("utf-8")) or {}
+        data = bounded_yaml.safe_load(read_registry().decode("utf-8")) or {}
     except (FileNotFoundError, NotADirectoryError):
         log.warning(
             "project-keys.yaml missing at %s; using built-in fallback set", path
@@ -463,7 +465,7 @@ def _parse_filename_style(raw: bytes) -> str | None:
     """`filename_style` parsed from the registry file's bytes."""
     where = registry_relpath()
     try:
-        data = yaml.safe_load(raw.decode("utf-8"))
+        data = bounded_yaml.safe_load(raw.decode("utf-8"))
     except (UnicodeError, yaml.YAMLError) as error:
         raise _style_refusal(error) from error
     if data is None:
@@ -582,12 +584,20 @@ def project_parent_rel(vault_root: Path) -> str | None:
     return None if parent is None else parent.relative_to(vault_root).as_posix()
 
 
-def child_folder_names(vault_root: Path, directory: Path) -> list[str]:
-    """Names of the folders directly under `directory`; stored folders come from the store."""
+def child_folder_names(vault_root: Path, directory: Path, spellings: Iterable[str]) -> list[str]:
+    """Names of the folders directly under `directory` that look like one of `spellings`; stored folders come from the store.
+
+    A new key takes the spelling of such a folder and says so, so a folder that is hidden from a restricted caller is left out.
+    """
+    from .vault import folders_seen
     from .vault_store import directory as store_directory
 
     root = Path(vault_root).resolve()
-    return store_directory.folder_names(root, directory.resolve().relative_to(root).as_posix())
+    parent = directory.resolve().relative_to(root).as_posix()
+    wanted = {folder_lookalike_key(spelling) for spelling in spellings}
+    return folders_seen(root, parent, [
+        name for name in store_directory.folder_names(root, parent) if folder_lookalike_key(name) in wanted
+    ])
 
 
 def _title_case_slug(key: str, existing: Iterable[str] = ()) -> str:
@@ -627,6 +637,38 @@ def require_portable_folder(folder: object) -> str:
 
 class InvalidProjectKeyError(ValueError):
     """A project key that the registry cannot take. Its text says what to change."""
+
+
+class UnreadableProjectKeysError(InvalidProjectKeyError):
+    """The registry file does not load, so neither the folders of its keys nor a place for a new key is known."""
+
+    def __init__(self, relative: str, error: Exception):
+        super().__init__(
+            f"{relative} cannot be read: {bounded_yaml.fault(error)}. Correct the file, then try again; "
+            "nothing was written"
+        )
+
+
+class NoPlaceForProjectKeyError(InvalidProjectKeyError):
+    """The registry file loads, but a new key cannot join its `projects` without a change to something else."""
+
+    def __init__(self, relative: str, keys: Iterable[str], reason: str):
+        super().__init__(
+            f"{relative} cannot take the project key {', '.join(map(repr, keys))}: {reason}. Write the key into the file "
+            "under `projects:`, on lines of its own, then try again; nothing was written"
+        )
+
+
+def require_readable_registry(vault_root: Path) -> None:
+    """Raise `UnreadableProjectKeysError` when the registry file does not load. A missing file is no fault."""
+    root = Path(vault_root)
+    path = root / registry_relpath(root)
+    try:
+        bounded_yaml.safe_load(read_bytes_without_pinning(path, root).decode("utf-8"))
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    except (UnicodeError, yaml.YAMLError) as error:
+        raise UnreadableProjectKeysError(registry_relpath(root), error) from None
 
 
 class ProjectKeyTypoError(InvalidProjectKeyError):
@@ -712,6 +754,77 @@ def _bootstrap_registry_text() -> str:
     return "\n".join(lines) + "\n"
 
 
+def _with_entries(text: str, entries: Sequence[ProjectKeyIntroduction], relative: str) -> str:
+    """The registry text with each entry at the end of its `projects` mapping, and nothing else changed."""
+
+    def refusal(reason: str) -> NoPlaceForProjectKeyError:
+        return NoPlaceForProjectKeyError(relative, (item.key for item in entries), reason)
+
+    if not entries:  # a replay whose keys the file already holds
+        return text if text.endswith("\n") else text + "\n"
+    before = bounded_yaml.safe_load(text)
+    root = bounded_yaml.compose(text)
+    before = {} if before is None else before
+    if not isinstance(before, dict) or (isinstance(root, yaml.MappingNode) and root.flow_style):
+        raise refusal("the file is not a block of `key: value` lines")
+    held = before.get("projects")
+    held = {} if held is None else held
+    if not isinstance(held, dict):
+        raise refusal("`projects` is not a mapping of keys")
+    if known := [item.key for item in entries if item.key in held]:
+        raise refusal(f"the entry of {', '.join(map(repr, known))} names no folder")
+
+    fields = root.value if isinstance(root, yaml.MappingNode) else []  # a file of comments alone can be a null
+    at, indent, opening = len(text), 2, "projects:\n"
+    for place, (name, value) in enumerate(fields):
+        if name.value != "projects":
+            continue
+        opening = ""
+        if place + 1 < len(fields):
+            # The comments right above the next field belong to that field.
+            following = fields[place + 1][0].start_mark
+            lines = text[: following.index - following.column].splitlines(keepends=True)
+            while lines and (not lines[-1].strip() or lines[-1].startswith("#")):
+                lines.pop()
+            at = sum(map(len, lines))
+        if held:
+            if value.flow_style:
+                raise refusal("`projects` is written in braces")
+            indent = value.value[0][0].start_mark.column
+        elif value.start_mark.index != value.end_mark.index:
+            # An empty mapping or a null, written out: entries under it need the place that it takes.
+            start, end = value.start_mark.index, value.end_mark.index
+            if "#" in text[start:end]:
+                raise refusal("a comment stands inside the empty `projects`")
+            rest = text[end:].partition("\n")[0]
+            kept = text[:start] if rest.strip() else text[:start].rstrip(" \t")
+            text, at = kept + text[end:], at + len(kept) - end
+
+    outer, inner = " " * indent, " " * (indent + 2)
+    block = opening
+    for item in entries:
+        # A caller may name the folder, so it is written as a quoted scalar.
+        folder = yaml.safe_dump(item.folder, default_style='"', allow_unicode=True, width=1 << 16)
+        block += (
+            f"\n{outer}# auto-registered by evermatter\n"
+            f"{outer}{yaml_scalar(item.key)}:\n"
+            f"{inner}folder: {folder.strip()}\n"
+            f"{inner}category: {yaml_scalar(item.category)}\n"
+        )
+    above = text[:at]
+    if above and not above.endswith("\n"):
+        above += "\n"
+    updated = above + block + text[at:]
+    added = {item.key: {"folder": item.folder, "category": item.category} for item in entries}
+    try:
+        reads_back = bounded_yaml.safe_load(updated) == {**before, "projects": {**held, **added}}
+    except (yaml.YAMLError, RecursionError):  # a value that holds itself has no end to compare
+        reads_back = False
+    if not reads_back:
+        raise refusal("the key would not read back beside what the file holds")
+    return updated
+
+
 def plan_project_keys(
     vault_root: Path,
     keys: list[str] | tuple[str, ...],
@@ -729,16 +842,20 @@ def plan_project_keys(
         text, guard = read_guarded_text(root, path)
         path_exists = True
         try:
-            parsed = yaml.safe_load(text) or {}
-        except yaml.YAMLError:
+            parsed = bounded_yaml.safe_load(text) or {}
+        except yaml.YAMLError as error:
+            if keys:
+                raise UnreadableProjectKeysError(registry_relpath(root), error) from None
             parsed = {}
-        current = _registry_from_data(parsed) or _fallback_registry()
+        declared = _registry_from_data(parsed)
+        stands_in = declared is None
+        current = declared or _fallback_registry()
     except FileNotFoundError:
         text = _bootstrap_registry_text()
         guard = PathGuard.capture(
             root, path.relative_to(root).as_posix(), leaf_policy="absent"
         )
-        path_exists = False
+        path_exists = stands_in = False
         current = _fallback_registry()
     proposed_folders = dict(current.project_to_folder)
     proposed_categories = dict(current.project_to_category)
@@ -747,7 +864,10 @@ def plan_project_keys(
     seen: set[str] = set()
     parent = project_folder_parent(root)
     known_folders = sorted(
-        set(proposed_folders.values()) | (set() if parent is None else set(child_folder_names(root, parent)))
+        set(proposed_folders.values()) | (set() if parent is None else set(child_folder_names(root, parent, [
+            *(_title_case_slug(key) for key in keys if type(key) is str), *(name for name in (folders or {}).values() if isinstance(name, str)),
+            *(item.folder for item in replay_introductions),
+        ])))
     )
     for raw in keys:
         if type(raw) is not str or not _SLUG_RE.fullmatch(raw):
@@ -779,6 +899,11 @@ def plan_project_keys(
         )
         variant = reuse_folder_spelling(folder_name, known_folders)
         if variant != folder_name:
+            if parent is not None and access.refuse_if_excluded(root, (parent / variant).relative_to(root).as_posix()):
+                raise ValueError(
+                    f"PATH_VARIANT_EXISTS: project folder {folder_name!r} cannot be used, because `_access.yaml` closes "
+                    "one of that name; choose another name"
+                )
             raise ValueError(
                 f"PATH_VARIANT_EXISTS: project folder {folder_name!r} matches the "
                 f"existing folder {variant!r} apart from case, Unicode form or separators; "
@@ -795,19 +920,15 @@ def plan_project_keys(
     if not introductions:
         return ProjectKeyPlan(registry, (), ())
 
-    if not text.endswith("\n"):
-        text += "\n"
-    for item in introductions:
-        if item.key in current.project_to_folder:
-            continue
-        # A caller may name the folder, so it is written as a quoted scalar.
-        folder = yaml.safe_dump(item.folder, default_style='"', allow_unicode=True, width=1 << 16)
-        text += (
-            "\n  # auto-registered by evermatter\n"
-            f"  {item.key}:\n"
-            f"    folder: {folder.strip()}\n"
-            f"    category: {item.category}\n"
-        )
+    entries = [item for item in introductions if item.key not in current.project_to_folder]
+    if stands_in:
+        # The built-in keys go once the file has a key of its own, so the ones that this call names are written too.
+        entries += [
+            ProjectKeyIntroduction(key, folder, "uncategorized")
+            for key, folder in current.project_to_folder.items()
+            if key in seen
+        ]
+    text = _with_entries(text, entries, registry_relpath(root))
     project_directories = (
         ()
         if parent is None

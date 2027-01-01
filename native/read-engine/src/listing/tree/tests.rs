@@ -145,7 +145,7 @@ fn later() -> Instant {
 fn both(listing: &Listing, root: &Path, all: bool) -> [Result<Vec<String>, Reason>; 2] {
     let (layers, skipped) = (["Base/Rows".to_owned()], [".git".to_owned()]);
     let rule = match all {
-        true => Rule { root, managed: "", layers: &[], skipped: &[], append_only: &[] },
+        true => Rule { root, managed: "Nowhere", layers: &[], skipped: &[], append_only: &[] },
         false => Rule { root, managed: "Base", layers: &layers, skipped: &skipped, append_only: &[] },
     };
     let kept = listing.walk(root, later(), |read| loose::walk(&rule, later(), read));
@@ -269,7 +269,7 @@ fn a_refused_watch_leaves_the_walk() {
     assert_eq!(assert_same(&listing, &vault.root, true, "five folders and three watches"), ["a/b/x.md", "c/d/y.md"]);
     let is_off = |held: &super::super::Held| held.tree.is_none() && held.refused.is_some();
     assert!(is_off(&listing.lock()));
-    assert_eq!(listing.state(), "walks");
+    assert_eq!((listing.state(), listing.is_kept()), ("walks", false));
     shell.make("mv a/b/x.md c/d/z.md");
     assert_eq!(assert_same(&listing, &vault.root, true, "the refusal"), ["c/d/y.md", "c/d/z.md"]);
 }
@@ -281,7 +281,7 @@ fn a_listing_goes_on_where_the_time_ran_out() {
     let mut shell = Shell::new(&vault.root);
     shell.make("for i in 0 1 2 3 4 5 6 7 8 9; do mkdir $i && true > $i/x.md; done");
     let listing = Listing::new();
-    let rule = Rule { root: &vault.root, managed: "", layers: &[], skipped: &[], append_only: &[] };
+    let rule = Rule { root: &vault.root, managed: "Nowhere", layers: &[], skipped: &[], append_only: &[] };
     let stopped = listing.walk(&vault.root, later(), |read| {
         let mut left = 5;
         loose::walk(&rule, later(), &mut |folder: &str| {
@@ -300,7 +300,7 @@ fn a_listing_goes_on_where_the_time_ran_out() {
     assert_eq!((late, count(&listing)), (Some(Reason::Deadline), 5));
     shell.make("mv 9 10 && rm 0/x.md");
     assert_eq!(assert_same(&listing, &vault.root, true, "a walk that stopped").len(), 9);
-    assert_eq!((count(&listing), listing.state()), (11, "kept"));
+    assert_eq!((count(&listing), listing.state(), listing.is_kept()), (11, "kept", true));
 }
 
 /// Catches a second request that reads the vault while the first one does, or that waits past its own deadline.
@@ -342,17 +342,68 @@ fn a_new_root_and_a_name_that_is_no_text_are_seen() {
 }
 
 /// Catches a listing that is kept where a change can come without an event. `/proc` is a mount on each Linux system, so
-/// this needs no right to make one.
+/// this needs no right to make one. It names no folder of `/proc` but `sys`: a process that ends while `/proc` itself is
+/// read ends the walk.
 #[test]
 fn nothing_is_kept_on_another_file_system_or_above_a_mount() {
-    for (root, folder) in [("/proc", ""), ("/", "proc")] {
+    for (root, folder) in [("/proc/sys", ""), ("/", "proc/sys")] {
         let listing = Listing::new();
         let found = listing.walk(Path::new(root), later(), |read| {
             read("")?;
-            read(folder).map(|names| names.folders.iter().any(|name| **name == *"sys"))
+            read(folder).map(|names| names.folders.iter().any(|name| **name == *"kernel"))
         });
         assert_eq!((found, listing.state()), (Ok(true), "walks"), "{root}");
     }
+}
+
+/// Catches a listing that is given up for a long time because a folder left the vault while it was opened. The kernel has
+/// the same error for that as for a mount.
+#[test]
+fn a_folder_that_leaves_the_vault_while_it_is_opened_ends_the_walk_alone() {
+    let vault = Vault::new("leaves");
+    fs::create_dir_all(vault.root.join("a/deep/down")).unwrap();
+    let (held, inside, outside) = (Root::open(&vault.root).unwrap(), vault.root.join("a"), vault.above.join("out/a"));
+    let mut tree = Tree::open(&held, None).unwrap();
+    let is_over = AtomicBool::new(false);
+    let refused = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !is_over.load(Ordering::Relaxed) {
+                fs::rename(&inside, &outside).and_then(|()| fs::rename(&outside, &inside)).unwrap();
+            }
+        });
+        let until = Instant::now() + Duration::from_secs(120);
+        let error = std::iter::repeat_with(|| held.file("a/deep/down", libc::O_DIRECTORY).err())
+            .take_while(|_| Instant::now() < until)
+            .find_map(|error| error.filter(|error| error.raw_os_error() == Some(libc::EXDEV)));
+        is_over.store(true, Ordering::Relaxed);
+        error.map(|error| (tree.fail(&held, &error), tree.is_refused()))
+    });
+    let refused = refused.expect("the kernel gave errno 18 for no folder on its way out: nothing is shown");
+    assert_eq!(refused, (Reason::NameUnresolved, false), "errno 18 without a mount");
+
+    // The same error on the way of a request: the walk ends, and the next one has the tree.
+    let listing = Listing::new();
+    let left = listing.walk(&vault.root, later(), |read| read("").and_then(|_| read("../out")).map(|_| ()));
+    assert_eq!((left, listing.state()), (Err(Reason::NameUnresolved), "unfinished"));
+    assert_kept(&listing, &vault.root);
+}
+
+/// Catches a listing that is given up for ten minutes because somebody closed a folder between its opening and its watch.
+#[test]
+fn a_folder_that_is_closed_before_its_watch_ends_the_walk_alone() {
+    let vault = Vault::new("closed");
+    let mut shell = Shell::new(&vault.root);
+    shell.make("mkdir a && true > a/x.md");
+    let held = Root::open(&vault.root).unwrap();
+    let mut tree = Tree::open(&held, None).unwrap();
+    let open = held.file("a", libc::O_DIRECTORY).unwrap();
+    shell.make("chmod 0 a");
+    assert_eq!(tree.watch("a", &open), Err(Reason::NameUnresolved), "this test needs a user whom a folder's rights bind");
+    assert!(!tree.is_refused());
+
+    // The next request that can read the folder keeps it.
+    shell.make("chmod 700 a");
+    assert_eq!((tree.folder(&held, "a", later()).err(), tree.is_refused()), (None, false));
 }
 
 /// Catches a mount below the root that is overlooked, also while a folder above the root has another name, and one

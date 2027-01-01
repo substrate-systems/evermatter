@@ -16,7 +16,7 @@ import threading
 import time
 import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Set
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Generic, Literal, TypeVar
 
@@ -129,6 +129,10 @@ class HeldResult(Generic[T]):
     def __post_init__(self) -> None:
         if (self.value is _MISSING) == (self.error is None):
             raise ValueError("held result must contain exactly one outcome")
+        if self.error is not None and self.error.cause is not None:
+            # The frames of a kept traceback reach the locals of every caller, and so do those of an error that a
+            # caller was handling. The error number and names stay.
+            self.error.cause.__traceback__ = self.error.cause.__context__ = None
 
     @property
     def ok(self) -> bool:
@@ -136,7 +140,7 @@ class HeldResult(Generic[T]):
 
     def require(self) -> T:
         if self.error is not None:
-            raise self.error
+            raise replace(self.error)  # a copy: the kept error would get a traceback, which reaches its own holder
         return self.value  # type: ignore[return-value]
 
 
@@ -488,17 +492,30 @@ def _backend():
     return backend
 
 
-def _capability_cache_key(root: Path) -> tuple[int, str, int, int] | None:
-    try:
-        info = root.lstat()
-    except OSError:
-        return None
+def _capability_cache_key(root: Path, info: os.stat_result) -> tuple[int, str, int, int]:
     return (
         os.getpid(),
         os.path.normcase(os.fspath(root.absolute())),
         int(info.st_dev),
         int(info.st_ino),
     )
+
+
+def _cached_capabilities(
+    root: Path, info: os.stat_result, run_probe: Callable[[], Capabilities]
+) -> Capabilities:
+    key = _capability_cache_key(root, info)
+    with _CAPABILITY_CACHE_LOCK:
+        cached = _CAPABILITY_CACHE.get(key)
+        if cached is not None:
+            return cached
+        capability = run_probe()
+        _CAPABILITY_CACHE[key] = capability
+        return capability
+
+
+def _capabilities_unavailable() -> HeldFsError:
+    return HeldFsError("CAPABILITY_UNAVAILABLE", "required filesystem primitives are unavailable")
 
 
 @dataclass(frozen=True, slots=True)
@@ -545,25 +562,29 @@ def is_probe_entry(name: str) -> bool:
 def probe(root: Path) -> Capabilities:
     """Probe one stable root once per process; no failed probe gets a fallback."""
     root = Path(root)
-    key = _capability_cache_key(root)
-    if key is None:
-        return _backend().probe(root)
-    with _CAPABILITY_CACHE_LOCK:
-        cached = _CAPABILITY_CACHE.get(key)
-        if cached is not None:
-            return cached
-        capability = _backend().probe(root)
-        _CAPABILITY_CACHE[key] = capability
-        return capability
+    backend = _backend()
+    try:
+        info = root.lstat()
+    except OSError:
+        return backend.probe(root)
+    if os.name != "nt":
+        # A pathname observation can find an entry. Only the probed descriptor can fill it.
+        with _CAPABILITY_CACHE_LOCK:
+            cached = _CAPABILITY_CACHE.get(_capability_cache_key(root, info))
+        return cached if cached is not None else backend.probe_root(root)
+    return _cached_capabilities(root, info, lambda: backend.probe(root))
 
 
 def acquire(root: Path, *, required: Set[Capability] = _DEFAULT_REQUIREMENTS) -> HeldResult[HeldFilesystem]:
     """Acquire a root anchor with the requested capabilities, defaulting to vault and state-root requirements."""
     root = Path(root)
+    backend = _backend()
+    if os.name != "nt":
+        return backend.acquire(root, required=required)
     capability = probe(root)
     if any(not getattr(capability, name) for name in required):
-        return HeldResult(error=HeldFsError("CAPABILITY_UNAVAILABLE", "required filesystem primitives are unavailable"))
-    return _backend().acquire(root, capability=capability)
+        return HeldResult(error=_capabilities_unavailable())
+    return backend.acquire(root, capability=capability)
 
 
 def flush_directory_path(path: Path) -> HeldResult[None]:

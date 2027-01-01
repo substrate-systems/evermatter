@@ -11,6 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+import yaml
 from linkify_it import LinkifyIt
 
 from evermatter import (
@@ -27,7 +28,7 @@ from evermatter import (
     working_set_index,
 )
 from evermatter.address_spans import address_spans, addresses
-from evermatter.governance import bridges
+from evermatter.governance import bridges, egress
 
 _ADDRESS_CASES = (
     "See http://a.example/path, then https://b.example.com/q?x=1&y=2#top.",
@@ -77,7 +78,7 @@ _WIKILINK_PATTERNS = (
     artifact_role_state._WIKILINK,
     bridges._WIKILINK_RE,
 )
-_MARKDOWN_LINK_PATTERNS = (entity_recurrence._MARKDOWN_LINK, bridges._MARKDOWN_LINK_RE)
+_MARKDOWN_LINK_PATTERNS = (entity_recurrence._MARKDOWN_LINK, bridges._MARKDOWN_LINK_RE, overview._MD_LINK)
 
 
 def test_address_spans_are_linkify_its_own() -> None:
@@ -121,6 +122,32 @@ def test_markdown_link_iteration_is_finditer() -> None:
             assert found == expected, (pattern.pattern, text)
 
 
+#: A title after a link destination: the definition that `egress._without_link_title` meets in one pass.
+_LINK_TITLE = re.compile(r"""\s+(?:"[^"]*"|'[^']*'|\([^()]*\))?\s*$""")
+
+
+def test_a_destination_without_its_title_is_what_the_pattern_leaves() -> None:
+    every_short_string = ("".join(chars) for length in range(7) for chars in itertools.product(" \"'()a", repeat=length))
+    rng = random.Random(11)
+    composed = ("".join(rng.choice(" \t\r\n\x0b\x1c\x85\xa0\u2003\u3000\"'()a/.") for _ in range(rng.randrange(20)))
+                for _ in range(60_000))
+    cut = 0
+    for text in itertools.chain(every_short_string, composed):
+        expected = _LINK_TITLE.sub("", text)
+        assert egress._without_link_title(text) == expected, repr(text)
+        cut += expected != text.rstrip()
+    assert cut > 500  # the texts do hold titles
+
+
+@pytest.mark.parametrize("inside", ["page" + " " * 3000 + "x", "page" + " " * 3000 + '"x'])
+def test_a_long_link_target_is_judged_in_linear_time(tmp_path: Path, inside: str) -> None:
+    (tmp_path / "Knowledge Base" / "Notes").mkdir(parents=True)
+    gate = egress._ArtifactReferenceGate(tmp_path, principal=None, purpose=None)
+    started = time.process_time()
+    gate._unanswered_destinations(f"See [the page]({inside}) for more.")
+    assert time.process_time() - started < 2
+
+
 def test_replacing_found_links_is_sub() -> None:
     pattern = entity_recurrence._MARKDOWN_LINK
     for text in ("", "plain", "[a](b)", "x [a](b)[c](d) [e](f", "[[a]](b) ](c) [d](e)\n"):
@@ -144,7 +171,7 @@ def _reads_over_openers(pattern: str) -> bool:
     compiled = re.compile(pattern)
     return any(
         (match := compiled.search("a" + text)) is not None and match.span() == (1, 1 + len(text))
-        for text in ("[[a[[b]]", "[a[b](c)", "[a[b]")
+        for text in ("[[a[[b]]", "[a[b](c)", "[a[b]", "[a](b[a](c)")
     )
 
 
@@ -262,6 +289,23 @@ def test_scan_cost_grows_with_the_page_not_its_square(
     assert large < 8 * small, f"{small:.6f}s at 4 KB, {large:.6f}s at 16 KB"
 
 
+def test_a_long_line_of_links_takes_its_context_once() -> None:
+    line = "[[a]] " * 200
+    found = vault._scan_wikilinks(line + "\n")
+    assert len(found) == 200 and {context for _lineno, context, _target in found} == {line.strip()[:240]}
+    # The same string, not 200 copies: a copy for each link costs the square of the line.
+    assert len({id(context) for _lineno, context, _target in found}) == 1
+
+
+def test_a_header_of_open_brackets_is_scanned_quickly() -> None:
+    header = "---\nabout: '[[It''s here]]'\nnote: " + "[[a " * 1_000 + "\n---\n"
+    small = "---\nabout: '[[It''s here]]'\nnote: plain\n---\n"
+    assert [target for _lineno, _context, target in vault._scan_wikilinks(small)] == ["It's here"]
+    # The Python scanner reads each open bracket's stack again and takes about twenty times as long.
+    slow = _cost(lambda text: list(yaml.scan(text, Loader=yaml.SafeLoader)), header[4:-5])
+    assert _cost(vault._scan_wikilinks, header) < slow / 3
+
+
 def _review_vault(root: Path, body: str) -> Path:
     pages = root / "Knowledge Base" / "Notes" / "Insights"
     pages.mkdir(parents=True)
@@ -295,3 +339,18 @@ def test_the_review_audit_counts_links_as_the_pattern_does(tmp_path: Path, monke
     found = findings()
     monkeypatch.setattr(vault, "iter_wikilinks", lambda pattern, text: pattern.finditer(text))
     assert found and found == findings()
+
+
+@pytest.mark.parametrize(
+    ("text", "masked"),
+    [
+        ("no code [[A]]\n", "no code [[A]]\n"),
+        ("слово `[[A]]` [[B]]\n", "слово         [[B]]\n"),
+        ("a\n```py\n[[A]]\r\n```\n[[B]]\n", "a\n     \n      \n   \n[[B]]\n"),
+        ("~~~\n[[A]]\n```\n[[B]]", "   \n     \n   \n     "),
+        ("``a`b`` `x\ny` [[C]]", "`   b`   x\ny` [[C]]"),
+    ],
+    ids=["no-code", "inline", "fence", "open-fence", "uneven-backticks"],
+)
+def test_code_becomes_spaces_at_the_same_offsets(text: str, masked: str) -> None:
+    assert vault._mask_code_spans(text) == masked

@@ -44,6 +44,8 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 import yaml
 
+from .. import bounded_yaml
+
 if TYPE_CHECKING:
     from ..vault import PathGuard
     from ..vault_store.read import PageMeta
@@ -100,6 +102,23 @@ def dependency_unavailable(dependency: Sequence[str]) -> bool:
 
 class RegistryError(ValueError):
     """A refused registry operation; the message starts with a stable code."""
+
+
+def require_readable(filename: str, text: str | None, *, versions_kept: bool = True) -> None:
+    """Refuse a write that would build on an overlay which does not load. Its readers go on with the shipped entries,
+    so such a write would drop or double what the file holds."""
+    if text is None:
+        return
+    try:
+        bounded_yaml.safe_load(text)
+    except yaml.YAMLError as error:
+        reason = bounded_yaml.fault(error)
+    else:
+        return
+    raise RegistryError(
+        f"INVALID_REGISTRY_OVERLAY: {filename} cannot be read: {reason}. Correct the file"
+        f"{' or restore a kept version' if versions_kept else ''}, then try again; nothing was written"
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -252,10 +271,18 @@ def pack_teach(pack: str, key: str, raw: object) -> str | None:
     `teach` is shipped-pack data only: a vault entry that sets it is an unknown field, so
     bootstrap never carries one vault's words to another. A malformed one is a build defect.
     """
+    return pack_line(pack, key, "teach", raw)
+
+
+def pack_line(pack: str, key: str, name: str, raw: object) -> str | None:
+    """A shipped entry's one-line attribute `name`, or None when the entry has none.
+
+    A malformed one is a build defect, so it raises instead of degrading to findings.
+    """
     if raw is None:
         return None
     if not isinstance(raw, str) or not raw.strip() or raw != raw.strip() or "\n" in raw:
-        raise RuntimeError(f"shipped {pack} pack: {key!r} teach: must be one non-empty line")
+        raise RuntimeError(f"shipped {pack} pack: {key!r} {name}: must be one non-empty line")
     return raw
 
 
@@ -266,7 +293,7 @@ def pack_entries(name: str) -> tuple[Entry, ...]:
     A pack is product data: a malformed one is a build defect, so this raises
     instead of degrading to findings.
     """
-    data = yaml.safe_load(pack_text(name))
+    data = bounded_yaml.safe_load(pack_text(name))
     if (
         not isinstance(data, dict)
         or data.get("schema_version") != PACK_SCHEMA_VERSION
@@ -333,7 +360,7 @@ class FixedPackAdapter:
         if text is None:
             return {"schema_version": 1, "entries": {}}
         try:
-            value = yaml.safe_load(text)
+            value = bounded_yaml.safe_load(text)
         except yaml.YAMLError as error:
             raise RegistryError("INVALID_REGISTRY_OVERLAY: overlay YAML is invalid") from error
         if (
@@ -376,6 +403,9 @@ class FixedPackAdapter:
         return typed.findings
 
     def put(self, document: dict[str, Any], key: str, entry: Entry, *, existing: bool) -> None:
+        if self.shadows(document, key):
+            raise RegistryError(f"PACK_ENTRY_FIXED: this vault's own row {key} keeps the key of a shipped entry and stays "
+                                f"as it is; remove {key} to use the shipped entry, or save the change under another key")
         if key in self._shipped():
             raise RegistryError("PACK_ENTRY_FIXED: shipped entries cannot be changed")
         row = entry.as_dict()
@@ -385,6 +415,10 @@ class FixedPackAdapter:
 
     def remove(self, document: dict[str, Any], key: str) -> None:
         document["entries"].pop(key, None)
+
+    def shadows(self, document: Mapping[str, Any], key: str) -> bool:
+        """Whether the overlay document has a row for a shipped `key`, in force or not."""
+        return key in document["entries"] and key in self._shipped()
 
     def render(self, document: Mapping[str, Any]) -> str:
         return yaml.safe_dump(dict(document), allow_unicode=True, sort_keys=True)
@@ -818,7 +852,8 @@ def apply_delta(
     `remove` names vault keys to undo. A registry with a usage check counts it: a key
     nothing uses leaves the overlay, and a used key is deprecated instead so the pages
     that carry it keep resolving. A registry without one deprecates every key it names,
-    without counting. A removed key is returned as the entry it had.
+    without counting. An overlay row under a shipped key leaves the overlay in every
+    registry whose adapter has `shadows`, and the shipped entry applies. A removed key is returned as the entry it had.
     """
     if not isinstance(delta, Mapping) or not delta or set(delta) - _DELTA_VERBS:
         raise RegistryError(
@@ -879,6 +914,7 @@ def apply_delta(
         usage,
         canonical,
         named=set(upserts) | set(aliases) | set(deprecations),
+        shadows=lambda key: getattr(spec.adapter, "shadows", lambda *_: False)(document, key),
     )
     for raw_key, replacement in deprecations.items():
         key = canonical(raw_key, "deprecate")
@@ -933,6 +969,7 @@ def _split_removals(
     canonical: Callable[[object, str], str],
     *,
     named: set[str],
+    shadows: Callable[[str], bool],
 ) -> tuple[list[str], Mapping[str, Any], set[str]]:
     """The keys a `remove` verb takes out, the deprecations it turns into, and the keys it reverts.
 
@@ -959,6 +996,9 @@ def _split_removals(
             raise RegistryError(
                 f"UNKNOWN_REGISTRY_KEY: remove names {key!r}, which is not registered"
             )
+        if shadows(key):
+            removals.append(key)
+            continue
         if base.origin != "vault":
             raise RegistryError(f"PACK_ENTRY_FIXED: {key!r} ships with Evermatter and cannot be removed")
         if spec.usage is None:

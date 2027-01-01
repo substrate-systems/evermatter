@@ -44,6 +44,7 @@ import re
 import sqlite3
 import threading
 import time
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -294,13 +295,15 @@ def _named_line(save: Named, *, refusal: bool = True, step: bool = True, offer: 
     A compact recall leaves out the `offer` to dismiss, and the `refusal` and the `step` where they have no room.
     `below` says that the refusal's words stand in the notice's last line, not in this one.
     """
-    from .write_intake_settle import DISMISSAL_OFFER, unknown_step
+    from .write_intake import _KEPT_CHECK, INCOMPLETE_SAVE
+    from .write_intake_settle import DISMISSAL_OFFER, named, unknown_step
 
-    what = f'"{save.label}"' if save.label else "a save with no title"
+    what = named(save.label) if save.label else "a save with no title"
     dismissal = DISMISSAL_OFFER if offer else ""
+    compare = _KEPT_CHECK if step and not save.queued else ""
     if save.outcome == NOT_CONFIRMED:
         # Queued and kept alike: the agent settles it, or sends it again, or asks the person (decision 7).
-        return _joined(f"Not confirmed: {what}. It may have landed.",
+        return _joined(f"Not confirmed: {what}. It may have landed.", compare,
                        unknown_step(save.label, read_first=save.read_first) if step else "")
     if save.outcome == SAVED_FOLLOW_UP_FAILED:
         return _joined(f"Saved, but its follow-up failed: {what}.", dismissal)
@@ -310,7 +313,11 @@ def _named_line(save: Named, *, refusal: bool = True, step: bool = True, offer: 
     reason = " ".join((save.remediation or "").split())
     if not reason or len(reason) > _REMEDIATION_CHARS:
         reason = "Evermatter refused it; the diagnostics line below has its words." if below else _NO_REASON
-    if save.later:
+    if not save.queued:
+        fix = compare
+    elif save.code == INCOMPLETE_SAVE:
+        fix = ""
+    elif save.later:
         # A later save of the same target already answered this failure, so correcting and sending it
         # again writes twice: the line carries the unsettled block's own next step instead.
         from . import write_intake
@@ -324,6 +331,37 @@ def _named_line(save: Named, *, refusal: bool = True, step: bool = True, offer: 
     # A registration's every conversation reads this line, so its first sentence tells the person a fact
     # about an earlier save, which may not be this conversation's.
     return _joined(f"Earlier, {what} was not saved.", reason if refusal else "", fix if step else "", dismissal)
+
+
+def _named_lines(named: Sequence[Named]) -> list[str]:
+    """The lines of the named saves. Unconfirmed saves with the same step share one line, so a reply gives it once."""
+    shared: dict[tuple[bool, bool], list[Named]] = {}
+    for save in named:
+        if save.outcome == NOT_CONFIRMED:
+            shared.setdefault((save.read_first, save.queued), []).append(save)
+    found = []
+    for save in named:
+        group = shared[save.read_first, save.queued] if save.outcome == NOT_CONFIRMED else [save]
+        if len(group) == 1:
+            found.append(_named_line(save))
+        elif save is group[0]:
+            found.append(_unconfirmed_line(group))
+    return found
+
+
+def _unconfirmed_line(saves: Sequence[Named]) -> str:
+    """One line for several saves of the same step, by title: files of one send often share theirs."""
+    from .write_intake import _KEPT_CHECK
+    from .write_intake_settle import named, unknown_step
+
+    titles = []
+    for label, count in Counter(save.label for save in saves).items():
+        titled = named(label) if label else "with no title"
+        titles.append(f"{count} saves {'titled ' if label else ''}{titled}" if count > 1
+                      else titled if label else "a save with no title")
+    return _joined(f"Not confirmed: {', '.join(titles)}. Each may have landed.",
+                   "" if saves[0].queued else _KEPT_CHECK,
+                   f"For each one: {unknown_step(None, read_first=saves[0].read_first)}")
 
 
 #: The reason in a compact recall's line when the refusal gave none that can be quoted whole.
@@ -360,6 +398,24 @@ def _groups(counts: Counts) -> str:
     return ", ".join(groups)
 
 
+#: What the closing line of a notice tells the person of the saves that it names.
+_FAILED, _FAILED_WHY = "what failed", "what failed and why"
+
+
+def _telling(what: str, outcomes: Sequence[str]) -> str:
+    """Who tells the person about the named saves. A recent save is named to every conversation of the registration,
+    also to one that never sent it, whose answer would otherwise report a save that its sender has long corrected.
+    A save that is not confirmed needs the person's check, so any conversation tells of it. When both kinds are named,
+    each part says which saves it is about."""
+    unconfirmed = [outcome == NOT_CONFIRMED for outcome in outcomes]
+    if all(unconfirmed):
+        return f"Tell the person {what}."
+    if any(unconfirmed):
+        return (f"Tell the person which save is not confirmed. If you sent the one that was not saved, tell the person "
+                f"{what}. Otherwise leave that one out of an answer about something else.")
+    return f"If you sent it, tell the person {what}. Otherwise leave it out of an answer about something else."
+
+
 def _only_past(counts: Counts) -> bool:
     """Whether every save that the notice counts is past its naming window."""
     return 0 < counts.failed <= counts.past_window and not counts.unconfirmed and not counts.named
@@ -383,16 +439,16 @@ def lines(counts: Counts) -> list[str]:
     elif groups:
         found.append(f"{groups}; see review.")
     if counts.named:
-        found += [_named_line(save) for save in counts.named]
+        found += _named_lines(counts.named)
         if (any(save.outcome != NOT_CONFIRMED and save.can_gather for save in counts.named)
                 and not (counts.past_window and counts.gather_past)):
             found.append(DISMISSAL_GATHER)
         more = counts.failed + counts.unconfirmed - counts.past_window - len(counts.named)
         if more > 0:
             found.append(f"And {more} more; see review.")
-        found.append("Tell the person what failed and why.")
+        found.append(_telling(_FAILED_WHY, [save.outcome for save in counts.named]))
         # Codes and references are for the agent's tools and the person's review; they are not the answer.
-        found.append("Diagnostics: " + "; ".join(_diagnostics(save) for save in counts.named))
+        found.append("Diagnostics: " + "; ".join(_all_diagnostics(counts.named)))
     return [*found, FULL_LINE] if counts.full else found
 
 
@@ -400,7 +456,9 @@ def lines(counts: Counts) -> list[str]:
 _CLEARS = " and tells how to clear a save"
 _CHECK_FIRST = "Check a save that is not confirmed in that review before you call it saved."
 _NOT_NAMED = "This reply does not name {more} of them."
-_TELL, _TELL_WHY = "Tell the person what failed.", "Tell the person what failed and why."
+#: Every closing line of `_telling`, with whether the notice has room for the refusals.
+_TELLINGS = {_telling(what, outcomes): what == _FAILED_WHY for what in (_FAILED, _FAILED_WHY)
+             for outcomes in ((NOT_CONFIRMED,), (NOT_SAVED,), (NOT_SAVED, NOT_CONFIRMED))}
 
 
 def recall_lines(counts: Counts, *, refusals: bool, steps: bool, names: bool, listed: frozenset[str]) -> list[str]:
@@ -427,7 +485,7 @@ def recall_lines(counts: Counts, *, refusals: bool, steps: bool, names: bool, li
     if (more := counts.failed + counts.unconfirmed - counts.past_window - len(told)) > 0:
         found.append(_NOT_NAMED.format(more=more))
     if named:
-        found.append(_TELL_WHY if refusals else _TELL)
+        found.append(_telling(_FAILED_WHY if refusals else _FAILED, [save.outcome for save in named]))
     return [*found, FULL_LINE] if counts.full else found
 
 
@@ -461,12 +519,15 @@ def read_recall_lines(notice: str | None) -> RecallLines | None:
     counts = [first.replace(_CLEARS, "", 1)]
     if said and said[0] == _CHECK_FIRST:
         counts.append(said.pop(0))
-    tell = said.pop() if said and said[-1] in (_TELL, _TELL_WHY) else None
+    tell = said.pop() if said and said[-1] in _TELLINGS else None
+    whole = _TELLINGS.get(tell, False)
     more = re.fullmatch(_NOT_NAMED.format(more=r"(\d+)"), said[-1]) if said else None
     if more:
         said.pop()
-    read = [_read_save_line(line, whole=tell == _TELL_WHY) for line in said]
+    read = [_read_save_line(line, whole=whole) for line in said]
     if None in read or bool(read) != (tell is not None) or len(saves := dict(read)) != len(read):
+        return None
+    if saves and tell != _telling(_FAILED_WHY if whole else _FAILED, [save["outcome"] for save in saves.values()]):
         return None
     return RecallLines((*counts, *full), _CLEARS in first, saves, int(more[1]) if more else 0)
 
@@ -477,6 +538,7 @@ def _read_save_line(line: str, *, whole: bool) -> tuple[str, dict[str, Any]] | N
     `whole` says that the notice has room for the refusals. What the `unsettled_writes` block can say of a save, too, has
     the block's name and words: `title`, `refusal` and `next_step`. `step` and `refused` stand in a notice alone.
     """
+    from .write_intake import _KEPT_CHECK
     from .write_intake_settle import NOT_LANDED_CODE
 
     found = _SAVE_LINE.fullmatch(line)
@@ -484,11 +546,14 @@ def _read_save_line(line: str, *, whole: bool) -> tuple[str, dict[str, Any]] | N
         return None
     # Written once more: only what `_named_line` gives for a save counts as read. The held candidate and the review's
     # call, which each surface spells for itself, stay open.
-    for outcome, why in ((NOT_SAVED, {"later": True}), (NOT_SAVED, {"held": "\0"}), (NOT_SAVED, {}),
-                         (NOT_CONFIRMED, {"read_first": True}), (NOT_CONFIRMED, {"read_first": False}),
+    code = found["refuser"].split(" ")[0] if whole else None
+    for outcome, why in ((NOT_SAVED, {}), (NOT_SAVED, {"queued": True, "later": True}),
+                         (NOT_SAVED, {"queued": True, "held": "\0"}), (NOT_SAVED, {"queued": True}),
+                         *((NOT_CONFIRMED, {"queued": queued, "read_first": first})
+                           for queued in (False, True) for first in (True, False)),
                          (SAVED_FOLLOW_UP_FAILED, {})):
         save = replace(Named(found["known"] or found["ref"], 0, outcome, "", found["title"],
-                             None, None, None, None, None), **why)
+                             code, None, None, None, None), **why)
         told = _named_line(save, refusal=False, step=False, offer=False)
         step = re.escape(_named_line(save, refusal=False, offer=False)[len(told) + 1:])
         for varies in ("\0", _review_route()):
@@ -500,11 +565,17 @@ def _read_save_line(line: str, *, whole: bool) -> tuple[str, dict[str, Any]] | N
         reason = ends["reason"]
         says = {"title": save.label, "outcome": outcome}
         if ends["step"]:
-            says["next_step" if outcome == NOT_CONFIRMED else "step"] = ends["step"]
+            # The block gives the step of an unconfirmed save, too, but not the words that a notice puts before it.
+            step = ends["step"]
+            if outcome == NOT_CONFIRMED:
+                says["next_step"] = step.removeprefix(_KEPT_CHECK).strip()
+                step = _KEPT_CHECK if step.startswith(_KEPT_CHECK) else ""
+            if step:
+                says["step"] = step
         if whole:
             says["refused"] = (found["refuser"], found["words"], reason)
             refusal = _sentences(found["words"] or "", "" if reason == _NO_REASON else reason)
-            if refusal and outcome == NOT_SAVED and found["refuser"].split(" ")[0] != NOT_LANDED_CODE:
+            if refusal and outcome == NOT_SAVED and code != NOT_LANDED_CODE:
                 says["refusal"] = refusal
         return save.ref, says
     return None
@@ -543,11 +614,19 @@ def _diagnostics(save: Named, *, titled: bool = True) -> str:
     The title ties the reference to the save's line above; `titled` is False on the save's own line.
     """
     from . import write_intake
+    from .write_intake_settle import named
 
     words = f": {_clip(save.message)}" if save.message else ""
-    title = f' "{save.label}"' if titled and save.label else ""
+    title = f" {named(save.label)}" if titled and save.label else ""
     tool = write_intake._listed_tool(save.command)  # noqa: SLF001
     return f"{save.ref} {save.code or save.outcome} {tool}{title}{words}"
+
+
+def _all_diagnostics(named: Sequence[Named]) -> list[str]:
+    """Each named save's diagnostics. A save refused in the words of the one before it says `the same` for them."""
+    before = [None, *(save.message for save in named)]
+    return [_diagnostics(replace(save, message="the same") if save.message and save.message == last else save)
+            for save, last in zip(named, before, strict=False)]
 
 
 @dataclass(frozen=True, slots=True)
@@ -1155,7 +1234,8 @@ def _named_rows(rows: list[sqlite3.Row]) -> list[Named]:
     return [Named(
         ref=write_intake.ref_for(row["id"]), seq=row["seq"], outcome=_outcome(row),
         command=row["command"],
-        label=row["title"] if isinstance(row["title"], str) and row["title"].strip() else None,
+        # One line, so that a title never starts a line of its own in the notice.
+        label=" ".join(row["title"].split()) or None if isinstance(row["title"], str) else None,
         code=row["code"], message=row["message"], remediation=row["remediation"],
         held=row["held"] if isinstance(row["held"], str) and row["held"] else None,
         # A kept row with no recorded telling is past its grace, as the counts read it.

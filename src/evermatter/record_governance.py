@@ -15,6 +15,7 @@ from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
+from functools import partial
 from math import isfinite
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal, cast, get_args
@@ -57,6 +58,7 @@ from .collection_store.types import reference_fields
 from .governance import egress, scrubber
 from .governance.principal import OWNER_AUDIENCE, effective_principal, invocation_served
 from .kbdir import managed_join, managed_split
+from .query_compat import DEFAULT_DATE_COLUMN
 
 _PUBLIC_LINK_INDEX_RAW_CANDIDATES = 512
 _INTERNAL_LINK_INDEX_RAW_CANDIDATES = 4_096
@@ -120,6 +122,8 @@ _INSPECTION_KEYS = frozenset(
         "coverage",
         "references",
         "inbound",
+        "natural_key",
+        "fields",
     }
 )
 _INSPECTION_VIEW_QUERY_KEYS = frozenset(
@@ -237,6 +241,24 @@ def _inspection_json(value: Any, *, depth: int = 0, nodes: list[int] | None = No
 
 def _inspection_field_name(value: Any) -> str | None:
     return _inspection_string(value, maximum=128)
+
+
+def _inspection_fields(value: Any) -> dict[str, dict[str, Any]] | None:
+    """Rebuild the fields that `inspection_schema` reports: each one's type, unit and required flag."""
+    if not isinstance(value, Mapping) or len(value) > collections._MAX_SCHEMA_FIELDS:
+        return None
+    normalized: dict[str, dict[str, Any]] = {}
+    for name, spec in value.items():
+        if (
+            _inspection_field_name(name) is None
+            or not isinstance(spec, Mapping)
+            or not {"type"} <= set(spec) <= {"type", "unit", "required"}
+            or any(_inspection_string(spec[part], maximum=512) is None for part in set(spec) - {"required"})
+            or spec.get("required", True) is not True
+        ):
+            return None
+        normalized[name] = dict(spec)
+    return normalized
 
 
 def _inspection_observed_values(value: Any) -> dict[str, dict[str, Any]] | None:
@@ -749,6 +771,15 @@ def _validate_record_inspection(payload: Mapping[str, Any]) -> dict[str, Any] | 
     snapshot = payload.get("snapshot")
     if snapshot is not None and _inspection_hash(snapshot) is None:
         return None
+    natural_key, fields = payload.get("natural_key"), payload.get("fields")
+    normalized_fields = None if fields is None else _inspection_fields(fields)
+    if fields is not None and normalized_fields is None:
+        return None
+    if natural_key is not None and (
+        type(natural_key) is not list
+        or any(type(name) is not str or name not in (normalized_fields or {}) for name in natural_key)
+    ):
+        return None
     observed_values = payload.get("observed_values")
     normalized_observed = (
         None if observed_values is None else _inspection_observed_values(observed_values)
@@ -903,6 +934,8 @@ def _validate_record_inspection(payload: Mapping[str, Any]) -> dict[str, Any] | 
         "kind": kind,
         "report_only": True,
         "contract": normalized_contract,
+        **({"natural_key": list(natural_key)} if natural_key is not None else {}),
+        **({"fields": normalized_fields} if normalized_fields is not None else {}),
         "legacy": normalized_legacy,
         "snapshot": snapshot,
         "source_versions": normalized_versions,
@@ -1064,6 +1097,8 @@ egress.register_projector(
         "coverage",
         "references",
         "inbound",
+        "natural_key",
+        "fields",
     ),
     validator=_validate_record_inspection,
 )
@@ -1326,18 +1361,31 @@ class LinkText:
 
 
 def marked_by_view(
-    project: Callable[[Mapping[str, Any]], dict[str, Any]] | None, by_view: Callable[[list[Any]], list[Any]],
+    project: Callable[[Mapping[str, Any]], dict[str, Any]] | None, by_view: egress.StoredValuesByView,
 ) -> Callable[[Mapping[str, Any]], dict[str, Any]]:
     """`project`, then each value of the row as a restricted caller reads it (`egress.stored_values_by_view`).
 
     Whatever the caller asks of the row is then a function of the marked text, never of the stored one.
     """
-    def marked(values: Mapping[str, Any]) -> dict[str, Any]:
-        return by_view([values if project is None else project(values)])[0]
+    return _MarkedRows(project, by_view)
 
-    if project is not None:
-        marked.__wrapped__ = project  # `query_data.prime_rows` finds the projector's `prime` behind it.
-    return marked
+
+class _MarkedRows:
+    """The projector that `marked_by_view` gives, over one row or over many together."""
+
+    def __init__(
+        self, project: Callable[[Mapping[str, Any]], dict[str, Any]] | None, by_view: egress.StoredValuesByView,
+    ) -> None:
+        self._project, self._by_view = project, by_view
+        if project is not None:
+            self.__wrapped__ = project  # `query_data.prime_rows` finds the projector's `prime` behind it.
+
+    def __call__(self, values: Mapping[str, Any]) -> dict[str, Any]:
+        return self._by_view([values if self._project is None else self._project(values)])[0]
+
+    def every(self, rows: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
+        """This projector over each of `rows`, as `query_data.project_rows` asks it."""
+        return self._by_view.each(rows if self._project is None else [self._project(row) for row in rows])
 
 
 @dataclass(slots=True)
@@ -1370,6 +1418,8 @@ class _LinkProjector:
     # corpus coming or a walk that stopped short withheld: a top-level field by name, and a child column
     # by `id`, because two child tables may declare equal columns (`_link_fields` reads both).
     unchecked_values: set[str] = dataclass_field(default_factory=set)
+    # Page references whose owners could not be read. A read shows such a value as saved text; an audit must not call it dead.
+    unread_identities: set[str] = dataclass_field(default_factory=set)
     unchecked: set[str | int] = dataclass_field(default_factory=set)
     # The values shown as saved text because they name no page; `create` always sets it.
     link_text: LinkText | None = None
@@ -1398,6 +1448,8 @@ class _LinkProjector:
     # The fields that hold a reference to another item (`types.reference_fields`), which a row shows in the current
     # scheme as it shows a link's refs; `create` sets them from the manifest.
     references: frozenset[str] = frozenset()
+    # What `_fields` worked out: a projector keeps its manifest for life.
+    shapes: tuple[tuple[str, collections.FieldSpec, bool], ...] | None = None
 
     @classmethod
     def create(
@@ -1511,6 +1563,10 @@ class _LinkProjector:
         """Whether `value` was withheld for want of an index, so that "it names no page" was never found."""
         return value.strip() in self.unchecked_values
 
+    def identity_unread(self, value: str) -> bool:
+        """Whether `value` is a page reference whose owners could not be read, so it proves no missing page."""
+        return value.strip() in self.unread_identities
+
     def page_with_identity(self, identity: str) -> str | None:
         """The one page this reader may see holding the memory identity, else None.
 
@@ -1519,7 +1575,7 @@ class _LinkProjector:
         """
         return self._memory_target(identity) if self._candidate_index_available() else None
 
-    def resolve(self, value: str) -> LinkResolution:
+    def resolve(self, value: str, *, with_label: bool = True) -> LinkResolution:
         """What one link value names for this reader: one visible page or row, several pages, or none.
 
         It decides as a read does, through `_decide`, so a write and a later read cannot disagree. A
@@ -1528,7 +1584,7 @@ class _LinkProjector:
         raw = value.strip()
         if self._allowed(raw):
             if raw in self.named_rows:
-                return LinkResolution("row", label=self.named_rows[raw]())
+                return LinkResolution("row", label=self.named_rows[raw]() if with_label else None)
             page = self.named_pages.get(raw)
             return LinkResolution("page", page) if page is not None else LinkResolution("none")
         candidates = self.ambiguous_pages.get(raw)
@@ -1554,19 +1610,21 @@ class _LinkProjector:
             self.retired_links = aliases.LinkTargets(self.root)
         return self.retired_links(target)
 
-    def _memory_target(self, identity: str) -> str | None:
+    def _memory_target(self, identity: str, *, raw: str | None = None) -> str | None:
         """The one page this reader may see holding `identity`, or into which its page was merged, else None."""
-        found = self._memory_holders(identity)
+        found = self._memory_holders(identity, raw=raw)
         if found is not None and not found:
             found = tuple(filter(self._visible, memory_refs.merged_owners(self.root, [identity])[identity]))
         return found[0] if found is not None and len(found) == 1 else None
 
-    def _memory_holders(self, identity: str) -> tuple[str, ...] | None:
+    def _memory_holders(self, identity: str, *, raw: str | None = None) -> tuple[str, ...] | None:
         """The pages this reader may see that hold `identity`, or None when a pending page may hold it."""
         if self.owners_of is None:
             return tuple(self.memory_targets.get(identity, ()))
         owners = self.owners_of(identity)
         if owners is None:
+            if raw is not None:
+                self.unread_identities.add(raw)
             return None
         # Visibility is applied before uniqueness: a page the reader cannot see
         # neither makes a visible one ambiguous nor tells the reader it exists.
@@ -1664,10 +1722,12 @@ class _LinkProjector:
         # A row that no page primed still resolves its own row refs together.
         self.prime((values,))
         projected = dict(values)
-        for name, spec in self.manifest.schema.fields.items():
+        for name, spec, links in self._fields():
             if name not in projected:
                 continue
-            value = self._project_value(projected[name], spec, name)
+            value = projected[name]
+            if links:
+                value = self._project_value(value, spec, name)
             if name in self.references:
                 value = context_refs.emitted_values(value)
             if value is None or (spec.type == "array" and not value):
@@ -1675,6 +1735,14 @@ class _LinkProjector:
             else:
                 projected[name] = value
         return projected
+
+    def _fields(self) -> tuple[tuple[str, collections.FieldSpec, bool], ...]:
+        """Each field of the manifest and whether it can hold a link, worked out once for all the rows of a query."""
+        if self.shapes is None:
+            assert self.manifest is not None
+            self.shapes = tuple(
+                (name, spec, self.carries_links(spec)) for name, spec in self.manifest.schema.fields.items())
+        return self.shapes
 
     def project_presentation_value(
         self, value: Any, column: collections.RecordPresentationColumn
@@ -1693,17 +1761,23 @@ class _LinkProjector:
         prime = getattr(self.row_label, "prime", None)
         if self.manifest is None or (prime is None and self.authorize_paths is None):
             return
+        fields = [(name, spec) for name, spec, links in self._fields() if links]
+        if not fields and not self.manifest.child_tables:
+            return
         values: dict[str, None] = {}
         for row in rows:
-            for name, spec in self.manifest.schema.fields.items():
+            for name, spec in fields:
                 if name in row:
-                    self._link_values(row[name], spec, values)
+                    values.update((raw, None) for raw, _ in self._link_values(row[name], spec)
+                                  if raw not in self.by_value)
             for table in self.manifest.child_tables:
                 children = row.get(table.field)
                 for child in children if isinstance(children, list) else ():
                     if isinstance(child, Mapping):
                         for column in table.columns:
-                            self._link_values(child.get(column.field), collections.FieldSpec(column.type), values)
+                            values.update((raw, None) for raw, _ in self._link_values(
+                                child.get(column.field), collections.FieldSpec(column.type)
+                            ) if raw not in self.by_value)
         if prime is not None:
             refs = {ref for raw in values if (ref := collections.parse_row_ref(raw)) is not None
                     and self._names_row(raw, ref)}
@@ -1716,17 +1790,18 @@ class _LinkProjector:
         canonical = collections._profile_item_ref(*ref)  # noqa: SLF001
         return context_refs.stored(raw) == context_refs.stored(canonical)
 
-    def _link_values(self, value: Any, spec: collections.FieldSpec, values: dict[str, None]) -> None:
-        """Add to `values` each stripped link value in `value` that this projector has not decided yet."""
+    @staticmethod
+    def _link_values(value: Any, spec: collections.FieldSpec) -> Iterator[tuple[str, str | None]]:
+        """Yield stripped link values and their declared kinds, including nested array and object members."""
         if spec.type == "array" and spec.items is not None and isinstance(value, list | tuple):
             for item in value:
-                self._link_values(item, spec.items, values)
+                yield from _LinkProjector._link_values(item, spec.items)
         elif spec.type == "object" and isinstance(value, Mapping):
             for name, member in spec.properties.items():
                 if name in value:
-                    self._link_values(value[name], member, values)
-        elif spec.type == "link" and type(value) is str and (raw := value.strip()) not in self.by_value:
-            values[raw] = None
+                    yield from _LinkProjector._link_values(value[name], member)
+        elif spec.type == "link" and type(value) is str:
+            yield value.strip(), spec.link_kind
 
     def prime_links(self, values: Iterable[str]) -> None:
         """Decide together whether this reader may see the pages that the stripped link `values` name.
@@ -1861,7 +1936,7 @@ class _LinkProjector:
                 identity = memory_refs.canonical_id(raw)
                 if identity is None:
                     return False
-                target = self._memory_target(identity)
+                target = self._memory_target(identity, raw=raw)
                 if target is None:
                     return self._remember(f"memory:{identity}", False)
             elif (row := collections.parse_row_ref(raw)) is not None:
@@ -1881,46 +1956,50 @@ class _LinkProjector:
                 if not inner or inner.count("|") > 1:
                     return False
                 target_text = inner.split("|", 1)[0].strip().split("#", 1)[0].strip()
-                bare = "/" not in target_text
-                if bare and not self._candidate_index_available():
-                    return self._unchecked(raw)
-                # A bare title resolves over the borrowed generation filtered to the pages
-                # this reader may see. A path-shaped link never reads the borrowed index, so
-                # its verdict does not depend on which value came first; the pages that claim
-                # its path through their lineage count only when this reader may see them.
-                lend = self.borrowed is not None and bare
-                resolver = self.borrowed.resolver if lend else self.resolver
-                visible = self._visible if lend or not bare else None
-                try:
-                    canonical, _warning = vault.normalize_wikilink(
-                        inner.split("|", 1)[0].strip(),
-                        self.root,
-                        resolver=resolver,
-                        targeted_namespace_contains=self._names_file,
-                        strict=True,
-                        visible=visible,
-                    )
-                except vault.UnresolvedWikilinkError:
-                    canonical, _warning = vault.normalize_wikilink(
-                        inner.split("|", 1)[0].strip(), self.root, resolver=resolver,
-                        targeted_namespace_contains=self._names_file,
-                        visible=visible, retired=self._retired_target,
-                    )
-                except vault.AmbiguousWikilinkError as error:
-                    self.ambiguous_pages[raw] = error.candidates
-                    return False
-                except vault.WikilinkError:
-                    return False
-                target = canonical.split("#", 1)[0] + ".md"
+                target = self._attachment_path(target_text)
+                if target is None:
+                    bare = "/" not in target_text
+                    if bare and not self._candidate_index_available():
+                        return self._unchecked(raw)
+                    # A bare title resolves over the borrowed generation filtered to the pages
+                    # this reader may see. A path-shaped link never reads the borrowed index, so
+                    # its verdict does not depend on which value came first; the pages that claim
+                    # its path through their lineage count only when this reader may see them.
+                    lend = self.borrowed is not None and bare
+                    resolver = self.borrowed.resolver if lend else self.resolver
+                    visible = self._visible if lend or not bare else None
+                    try:
+                        canonical, _warning = vault.normalize_wikilink(
+                            inner.split("|", 1)[0].strip(),
+                            self.root,
+                            resolver=resolver,
+                            targeted_namespace_contains=self._names_file,
+                            strict=True,
+                            visible=visible,
+                        )
+                    except vault.UnresolvedWikilinkError:
+                        canonical, _warning = vault.normalize_wikilink(
+                            inner.split("|", 1)[0].strip(), self.root, resolver=resolver,
+                            targeted_namespace_contains=self._names_file,
+                            visible=visible, retired=self._retired_target,
+                        )
+                    except vault.AmbiguousWikilinkError as error:
+                        self.ambiguous_pages[raw] = error.candidates
+                        return False
+                    except vault.WikilinkError:
+                        return False
+                    target = canonical.split("#", 1)[0] + ".md"
             elif "/" in raw and not raw.startswith(("/", "\\")):
-                canonical, _warning = vault.normalize_wikilink(
-                    raw, self.root, resolver=self.resolver,
-                    targeted_namespace_contains=self._names_file, visible=self._visible,
-                    retired=self._retired_target,
-                )
-                if not canonical or "#" in canonical:
-                    return False
-                target = canonical + ".md"
+                target = self._attachment_path(raw)
+                if target is None:
+                    canonical, _warning = vault.normalize_wikilink(
+                        raw, self.root, resolver=self.resolver,
+                        targeted_namespace_contains=self._names_file, visible=self._visible,
+                        retired=self._retired_target,
+                    )
+                    if not canonical or "#" in canonical:
+                        return False
+                    target = canonical + ".md"
             else:
                 return self._as_wikilink(raw)
             with call_spans.span("records.link_path_validation"):
@@ -1944,10 +2023,11 @@ class _LinkProjector:
             # see as far as that collection's governed rows release it (design §17).
             # Only a path names a retired item, which sits under its collection's folder; a bare title never
             # does, so it costs no store lookup.
-            return self._remember(
-                f"forward:{relative}",
-                "/" in target and self._retired_target(vault.wikilink_page_key(relative)) is not None,
-            )
+            retired = self._retired_target(vault.wikilink_page_key(relative)) if "/" in target else None
+            allowed = self._remember(f"forward:{relative}", retired is not None)
+            if allowed and retired is not None:
+                self.named_rows[raw] = partial(str, retired)
+            return allowed
         except (memory_refs.ReferenceError, vault.PathGuardError):
             return False
         if relative in self.verdicts:
@@ -1973,6 +2053,31 @@ class _LinkProjector:
                     connection.track_release_held(conn, entry["collection_id"])
             self.named_pages[raw] = relative
         return allowed
+
+    def _attachment_path(self, target: str) -> str | None:
+        """An explicit file name can open an attachment without the Markdown index.
+
+        A file that this reader may not see is passed over, so the link goes on to answer as one to no file does.
+        A captured file has a page beside it (`scan.pdf.md`). That page holds an identity that survives a rename, so
+        while this reader may see it the link names the page, by whichever spelling.
+        """
+        from .get_page import spellings
+
+        suffix = Path(target).suffix
+        if not suffix or suffix.lower() == ".md":
+            return None
+        paths = spellings(target)
+        if any(self._visible_file(f"{path}.md") is not None for path in paths):
+            return None
+        return next((found for path in paths if (found := self._visible_file(path)) is not None), None)
+
+    def _visible_file(self, path: str) -> str | None:
+        """The vault path of the existing file at `path`, when this reader may see it."""
+        try:
+            _, relative = vault.resolve_under_vault(self.root, path, must_exist=True, must_be_file=True)
+        except vault.VaultPathError:
+            return None
+        return relative if self._visible(relative) else None
 
     def _as_wikilink(self, raw: str) -> bool:
         """Decide a bare value as the wikilink `[[raw]]`, as a write does, so a title saved before its page
@@ -2485,7 +2590,10 @@ def _with_readable_columns(
     """
     if query.get("expand_children") or query.get("expand_child") is not None or "link" in error.details:
         return collections.CollectionError(error.code, error.reason)
-    names = collections.listed_within(record_formats.query_columns(readable))
+    return _listing_columns(error, collections.listed_within(record_formats.query_columns(readable)))
+
+
+def _listing_columns(error: collections.CollectionError, names: str) -> collections.CollectionError:
     return collections.CollectionError(error.code, f"{error.reason}; readable columns: {names}")
 
 
@@ -2730,6 +2838,7 @@ def inspect_collection(
                         is not None
                     ],
                 },
+                **inspection_schema(manifest),
                 "legacy": None,
                 "snapshot": inspection.snapshot,
                 "source_versions": [
@@ -2929,6 +3038,24 @@ def stored_manifest_hashes(vault_root: Path) -> Mapping[str, str]:
                 "ON m.collection_id = c.collection_id AND m.manifest_version = c.manifest_version"
             ).fetchall())
         return view.memo["manifest_hashes"]
+
+
+def manifests_that_wait(vault_root: Path, paths: Collection[str]) -> frozenset[str]:
+    """Those of these manifests of the store whose file is not written yet.
+
+    The release check gives no caller such a file, so its refusal does not say that the caller may not see the
+    collection (`preview.waiting_manifest_is_released`).
+    """
+    from .vault_store import read
+
+    root = Path(vault_root)
+    if not paths or not find_corpus.store_serves(root):
+        return frozenset()
+    with read.snapshot(root) as view:
+        return frozenset(path for (path,) in view.connection.execute(
+            "SELECT path FROM projection_state WHERE state <> 'current' AND path IN (SELECT value FROM json_each(?))",
+            (json.dumps(sorted(paths)),),
+        ))
 
 
 def stored_plan_heads(vault_root: Path) -> Mapping[str, str] | None:
@@ -3194,6 +3321,8 @@ def visible_collection_titles(
         manifests, unreadable = collections.discover_collections_with_errors(
             root, authorize_path=lambda path: _authorize(root, path), ownership_proof=proof,
             reject_duplicates=False, semantic_profile=semantic_profile, title=title,
+            # The create of a collection from its first row looks its title up here on the store thread.
+            listing=collections.handed_declarations(root),
         )
     titles = tuple((manifest.title, manifest.path) for manifest in (*unfinished, *manifests)
                    if manifest.semantic_profile == semantic_profile)
@@ -3576,6 +3705,23 @@ def _inspection_contract(manifest: collections.CollectionManifest) -> dict[str, 
     }
 
 
+def inspection_schema(manifest: collections.CollectionManifest, *, key_withheld: bool = False) -> dict[str, Any]:
+    """The natural key and the fields of a Records collection, for its inspection.
+
+    ``manifest`` is the one that the caller reads, so a withheld field is absent. A key that is partly withheld is left
+    out whole, because the rest of it would read as the full key.
+    """
+    if manifest.semantic_profile != "records":
+        return {}
+    schema = manifest.schema
+    return {
+        **({"natural_key": list(schema.natural_key)} if schema.natural_key and not key_withheld else {}),
+        "fields": {name: {"type": spec.type, **({"unit": spec.unit} if spec.unit is not None else {}),
+                          **({"required": True} if spec.required else {})}
+                   for name, spec in schema.fields.items()},
+    }
+
+
 def _inspection_diagnostics(
     diagnostics: Iterable[collections.CollectionDiagnostic],
 ) -> list[dict[str, str]]:
@@ -3926,9 +4072,11 @@ def _valid_aggregate(
         )
     function, column = (piece.strip() for piece in specification.split(":", 1))
     if function in {"min", "max", "sum", "avg"}:
-        allowed = {function, "n"} if aggregate.get("n") else {function, "n", "note"}
+        names = {function, "n", "note"}
+        # No number needs its note. A sum or an average may carry one that counts the values it did not read whole.
+        noted = "note" in aggregate and function in ("sum", "avg")
         return (
-            set(aggregate) == allowed
+            set(aggregate) == (names if noted or not aggregate.get("n") else names - {"note"})
             and type(aggregate.get("n")) is int
             and 0 <= aggregate["n"] <= total_matched
             and (aggregate[function] is None or type(aggregate[function]) in {int, float})
@@ -3958,11 +4106,12 @@ def _valid_aggregate(
             and type(aggregate["truncated"]) is bool
         )
     if function == "latest":
-        expected_column = query["date_column"] or column
+        # A query that names no date column orders by the default one where the rows hold it.
+        expected_columns = {query["date_column"]} if query["date_column"] else {column, DEFAULT_DATE_COLUMN}
         latest = aggregate.get("row")
         return (
             set(aggregate) == {"latest_by", "row"}
-            and aggregate["latest_by"] == expected_column
+            and aggregate["latest_by"] in expected_columns
             and (
                 latest is None
                 or _valid_row(latest, manifest, query, require_item_version=require_item_version)
@@ -4820,11 +4969,7 @@ def _require_mutation_visibility(
                         "COLLECTION_NOT_FOUND", "collection was not found"
                     )
         return
-    pending = [
-        vault.DirectoryCensusGuard.capture(
-            root, manifest.storage.source, max_entries=_MAX_ITEM_ENTRIES
-        )
-    ]
+    pending = [_item_census(root, manifest.storage.source)]
     candidates = 0
     while pending:
         directory = pending.pop()
@@ -4841,11 +4986,19 @@ def _require_mutation_visibility(
                     "COLLECTION_NOT_FOUND", "collection was not found"
                 )
             if stat.S_ISDIR(entry.mode):
-                pending.append(
-                    vault.DirectoryCensusGuard.capture(
-                        root, entry.relative_path, max_entries=_MAX_ITEM_ENTRIES
-                    )
-                )
+                pending.append(_item_census(root, entry.relative_path))
+
+
+def _item_census(root: Path, relative: str) -> vault.DirectoryCensusGuard:
+    """One folder of a file collection's items; a folder over the bound refuses with the code its reader gives."""
+    try:
+        return vault.DirectoryCensusGuard.capture(root, relative, max_entries=_MAX_ITEM_ENTRIES)
+    except vault.PathGuardError as error:
+        if error.code == vault.PATH_GUARD_LIMIT:
+            raise collections.CollectionError(
+                "RECORD_ITEM_LIMIT", "collection has too many item entries"
+            ) from error
+        raise
 
 
 def _census_covers_collection(census: Sequence[vault.DirectoryCensusGuard], source: str) -> bool:
@@ -4869,8 +5022,16 @@ def _census_covers_collection(census: Sequence[vault.DirectoryCensusGuard], sour
 
 
 def require_candidate_manifest_visibility(vault_root: Path, manifest_path: str) -> None:
-    """Gate create preflight before caller-controlled manifest bytes are parsed."""
+    """Gate create preflight before caller-controlled manifest bytes are parsed.
+
+    A refused path in another spelling than the stored one gets the error for its spelling, whatever is at that place.
+    """
     if not full_release_filter(Path(vault_root))(manifest_path):
+        if not egress.stored_spelling(manifest_path):
+            raise collections.CollectionError(
+                "INVALID_COLLECTION_PATH",
+                "write the collection path from the vault's top folder, with no '..', '.', double slash or backslash",
+            )
         raise collections.CollectionError("COLLECTION_NOT_FOUND", "collection was not found")
 
 

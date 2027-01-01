@@ -303,7 +303,7 @@ def test_a_scope_over_a_renamed_area_keeps_every_member_once_its_paths_are_trans
         assert (scope["entering"], scope["leaving"]) == (0, 0)
 
 
-def test_a_scope_cannot_silently_drop_an_unmanaged_page_when_its_selector_is_translated(governed_vault, capsys):
+def test_a_scope_keeps_an_unmanaged_page_when_its_selector_is_translated(governed_vault, capsys):
     scope_file = governed_vault / KB / "_Governance/scopes/area.yaml"
     scope_file.write_text(scope_file.read_text().replace(f"{KB}/Notes/Insights/**", "Notes/Insights/**"))
     outside = "Notes/Insights/Outside.md"
@@ -313,7 +313,32 @@ def test_a_scope_cannot_silently_drop_an_unmanaged_page_when_its_selector_is_tra
 
     disclosure = disclosure_of(capsys, governed_vault)
 
-    assert outside in paths_of(scope_named(disclosure, "area")["leaving_sample"])
+    area = scope_named(disclosure, "area")
+    # The rule takes in `Insights/` and the folder as written, so the page stays in it.
+    assert outside not in paths_of(area["leaving_sample"]) | paths_of(area["entering_sample"])
+    assert area["members_before"] <= area["members_after"]
+
+
+def test_the_plan_counts_a_page_that_a_rule_holds_at_its_other_place_after_the_move(governed_vault, capsys):
+    """No registry names `Garden`, so in the root layout a rule for `Notes/Garden/` holds the pages of `Garden/` too."""
+    scopes = governed_vault / KB / "_Governance/scopes"
+    rest = "01ARZ3NDEKTSV4RRFFQ69G5FC1"
+    (scopes / "rest.yaml").write_text(f"governance_version: 1\nid: {rest}\nname: rest\nresidual: true\n")
+    garden = (scopes / "area.yaml").read_text().split("paths:")[0]
+    (scopes / "area.yaml").write_text(f'{garden}paths: ["Notes/Garden/**"]\nrefs: ["Notes/Garden/Bed.md"]\n')
+    pages = {f"{KB}/Notes/Garden/Bed.md", "Garden/Shed.md"}
+    for page in pages:
+        (governed_vault / page).parent.mkdir(parents=True, exist_ok=True)
+        (governed_vault / page).write_text("# A page of the garden\n")
+
+    disclosure = disclosure_of(capsys, governed_vault)
+
+    area, residual = (scope_named(disclosure, name) for name in ("area", "rest"))
+    assert (area["members_before"], area["members_after"], area["leaving"]) == (1, 2, 0)
+    assert paths_of(area["entering_sample"]) == {"Garden/Shed.md"}
+    # The page keeps every scope that it has. The other scope is added.
+    assert not pages & paths_of(residual["leaving_sample"])
+    assert not [item for item in disclosure["untranslatable_selectors"]["items"] if "Garden" in item["value"]]
 
 
 def test_the_plan_lists_each_selector_that_names_a_page_whose_name_changes(governed_vault, capsys):
@@ -410,6 +435,19 @@ def test_the_access_tier_of_a_page_that_the_plan_renames_changes_when_the_prefix
     assert (unmapped["value"], unmapped["files_after"]) == ("Notes/Insights/hidden.md", 0)
     # The excluded folder keeps its single page, so its tier does not move.
     assert tiers["files_by_tier_today"]["excluded"] == tiers["files_by_tier_after"]["excluded"] == 1
+
+
+def test_the_report_counts_a_page_that_an_entry_holds_only_after_the_move(governed_vault, capsys):
+    """In `root` an entry `Notes/Later` holds `Later/` too, so a page of that top folder changes its tier."""
+    access = governed_vault / KB / "_access.yaml"
+    access.write_text("excluded:\n  - Notes/Later\n", encoding="utf-8")
+    page = governed_vault / KB / "Later" / "page.md"
+    page.parent.mkdir()
+    page.write_text("---\ntype: insight\ntitle: Page\n---\n", encoding="utf-8")
+
+    (change,) = disclosure_of(capsys, governed_vault)["access_tiers"]["changes"]
+
+    assert (change["from"], change["to"], change["files"]) == ("read-write", "excluded", 1)
 
 
 def test_a_tier_change_is_counted_for_every_file_while_its_sample_stays_short(

@@ -235,3 +235,80 @@ restart once and answer `refused` with "the operator of this service turned this
 before anything is fetched. To take the
 feature out of service, deploy the gateway image that signs no `acquire` grants; cells then answer
 "this service cannot fetch links yet" and keep every saved Source.
+
+## Lists for a provider
+
+The broker also sends a list to a provider for a Cloud cell (`serve-connected-sources-on-cloud`). The cell sends the
+list with a gateway-signed, single-use `deliver_list` grant. The broker builds the request from the shipped provider
+row. `artifactBroker.providers` switches each provider, and every provider is off by default.
+
+1. Deploy the gateway image that signs a `deliver_list` grant only while the person has the provider on in Home. An
+   older gateway signs without asking, so no provider may be on at the broker before this image serves. A cell image
+   from before this change does not read the grant.
+2. Deploy the runtime and broker image that contains `evermatter.provider_broker`. Expect a delivery from a cell to
+   answer `CONNECTED_SOURCE_OFF`, because no provider is on.
+3. Check that the test cell can reach the broker: `artifactBroker.cellIds` lists it or `artifactBroker.allCells` is
+   true. A cell without the broker's address answers `CONNECTED_SOURCE_OFF`.
+4. Name the test cell in this order, one deploy each: `cloudGateway.soundiiz.cellIds`, the web app's
+   `EXOMEM_CLOUD_SOUNDIIZ_CELL_IDS`, `artifactBroker.providers.soundiiz.cellIds`. Expect only the gateway to restart in
+   the first, and only the broker in the last, with `EVERMATTER_ARTIFACT_BROKER_PROVIDERS` rendered. Were the web app
+   first, Home would show the service as on while the gateway refuses every playlist.
+5. Turn Soundiiz on in the Home of the test account and deliver one invented list from its cell. Expect `delivered`
+   with an import link, and
+   `evermatter_artifact_broker_provider_requests_total{provider="soundiiz",outcome="answered"}` to rise by one on the
+   broker's metrics port.
+6. Check that the public privacy page names the provider and what it receives. The page promises that content reaches
+   only the providers that it lists, so stop here until it does.
+7. Select every cell in the same order: `cloudGateway.soundiiz.allCells`, the web app's
+   `EXOMEM_CLOUD_SOUNDIIZ_ALL_CELLS`, `artifactBroker.providers.soundiiz.allCells`.
+
+To go back, switch the provider off at the broker first. Only then remove the other two settings or roll the gateway back.
+
+An empty `cellIds` list means no cell. The chart also gives the broker each cell's `column` from
+`cellctl.linkAcquisitionCellSettings` and `cellctl.linkAcquisitionFleetDefault`. The broker refuses a cell whose
+column has the provider off, such as `business`, even under `allCells`. A cell with no column is `hosted`. A change to
+a column restarts the broker while a provider is on, as well as the cells that it concerns.
+
+The broker reads the columns and not the `hosts` of the link acquisition setting. To stop a provider at the broker,
+use `artifactBroker.providers`.
+
+The provider row's `cloud_limits` holds the limits. When a provider asks for a pause, the broker sends nothing to it
+until that time has passed. A restart clears the counters.
+
+To undo step 7, set `allCells` to false. To undo step 4, set `cellIds` to `[]`. Deploy after each. Expect the broker to
+restart and a delivery to answer `CONNECTED_SOURCE_OFF` with nothing sent. A list that already reached the provider
+stays there until its import link expires.
+
+## Listening history from a source
+
+The broker also fetches from a source for a Cloud cell (`connect-listenbrainz-on-cloud`). The person connects the
+account in Home. The broker needs no secret for it, and its egress rule stays as it is: port 443 to public addresses.
+
+1. Deploy the account service with its connection routes. Its production deploy runs the migration and the grants. Before
+   the gateway, check in the control database that `has_column_privilege('exomem_gateway',
+   'exomem_source_connections', 'identifier', 'SELECT')` is true and that the same question for `account` is false. Then
+   deploy the gateway that sends `x-exomem-source-connection`. A cell that gets no header answers `retry_later`.
+2. Deploy the runtime and broker image that contains `evermatter.source_broker`. Expect a call from a connected test
+   account to answer `CONNECTED_SOURCE_OFF`, because no source is on.
+3. Set `artifactBroker.connectionOrigin` to the public HTTPS origin of the account service, without a path. An empty
+   value turns every source off.
+4. Check that the public privacy page names the source. Stop here until it does.
+5. Set `artifactBroker.providers.listenbrainz.cellIds` to the test cell and deploy. Expect only the broker to restart.
+6. Ask the test cell for a refresh before anything is connected. Expect `CONNECTED_SOURCE_NOT_CONNECTED`. The answer
+   `retry_later` with "could not check" means that the gateway cannot read the row: its log then has
+   `exomem_cloud_gateway_source_connection_unknown`. Stop until it does not.
+7. Connect a test account in Home. Expect the answer `scheduled`, and the newest listens in the vault within minutes.
+8. Disconnect it in Home and wait five minutes. Expect a requested refresh to fetch nothing and to name Home, and the
+   next scheduled run to stop the schedule with the reason `connection_ended`.
+9. Add the other cells to `cellIds`, or set `artifactBroker.providers.listenbrainz.allCells` to true, and deploy. Keep to
+   `cellIds` while a person asked to be left out or a vault keeps its collections as files.
+
+A vault that keeps its collections as files answers `CONNECTED_SOURCE_NEEDS_STORE` and stores nothing. The person
+connects the account after the vault's move.
+
+A schedule does not stop when the broker or the account service is away. Each run waits for a minute and asks again.
+The source row's `interval_ms` sets the pace of all cells together. A cell whose turn does not come runs again after
+the wait that the broker names.
+
+To undo step 9, take the cells out, or set `allCells` to false. To undo step 5, set `cellIds` to `[]`. Deploy after each. Expect each schedule
+to stay on and to look again a cadence later, with nothing fetched. The listens that a vault holds stay there.

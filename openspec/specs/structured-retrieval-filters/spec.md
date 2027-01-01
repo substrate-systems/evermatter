@@ -195,7 +195,7 @@ The bound SHALL count the proposed rows that fail the filter, and the scan SHALL
 For a restricted caller, whose lexical lane ranks by admitted statistics, a unit with several eligible aliases SHALL be checked before scoring, outside the bound.
 The vector lane's read of a dimension's newest members SHALL count against the same bound, and SHALL stop at the first page boundary after the bound, so its cost stays within the bound plus one page.
 A stop SHALL mark the result as partial coverage, never as a failed search method. The stop SHALL NOT keep the result out of the result cache, a cached result SHALL keep its marker, and the stop SHALL NOT count as a degradation.
-A result marked as partial coverage SHALL carry the notice that the dimension filter ran on the best matches only, so more matches in it may exist.
+Each partial-coverage marker SHALL have its own notice. The marker of this stop SHALL carry the notice that the dimension filter ran on the best matches only, so more matches in it may exist.
 A keyword result, which keeps the scan's recency order, SHALL carry that notice when its scan stopped and the result that release keeps holds fewer units than the caller's limit, not counting units of superseded pages when the request prefers active ones. Release SHALL decide this on its final hits, because an active policy or a tombstoned page makes the search fetch more than the caller's limit.
 A hybrid result SHALL carry it when its lexical scan stopped and its vector lane did not rank every member, or when its vector lane ranked the newest members and that read stopped.
 A vector result SHALL carry it when its vector lane ranked the newest members and that read stopped, or when it fell back to a lexical scan that stopped.
@@ -308,6 +308,10 @@ A vector result SHALL carry it when its vector lane ranked the newest members an
 - **WHEN** a served file-mode request names a dimension that has a family member under `$or` or `$not`
 - **THEN** the request is refused with `UNSUPPORTED_FILTER_FIELD`, its message says to move the predicate to the top level of the filter, and no corpus scan runs
 
+#### Scenario: Another partial-coverage marker does not bring the notice of the dimension filter
+- **WHEN** a category search without a dimension predicate is marked as partial because one statement has no vector yet
+- **THEN** `search_memory` says that some statements could only be matched by their words, and does not name the dimension filter
+
 ### Requirement: Project filters use page membership
 
 The filter `page.project` and the project shortcut SHALL use the project membership rule in `governance-kernel` for direct and indexed reads.
@@ -374,3 +378,18 @@ The count SHALL read as exact only for a keyword-mode request whose count is und
 
 - **WHEN** a caller from whom sources are withheld runs a project-filtered search with a query
 - **THEN** the notice says only that more matches may belong to no project
+
+### Requirement: Category Filters Match Any Of A Unit's Categories
+A filter on `unit.category` or `unit.category_key` SHALL be evaluated over every category of the unit, each as a string. `$eq` and `$in` SHALL match when any category matches, and `$ne` SHALL match when no category equals the operand. `$contains` SHALL keep its substring meaning and match when any category contains the operand. The fields SHALL keep their operator set, so `$all` stays refused, and a filter SHALL give the same result as before for a unit with one category.
+
+#### Scenario: A category filter matches a second category
+- **WHEN** recall uses `{"unit.category":{"$eq":"constraint"}}` and a unit carries `[requirement, constraint]`
+- **THEN** the unit matches
+
+#### Scenario: Not-equal excludes a unit that has the category anywhere
+- **WHEN** recall uses `{"unit.category":{"$ne":"constraint"}}` against the same unit
+- **THEN** the unit does not match
+
+#### Scenario: Contains stays a substring test
+- **WHEN** recall uses `{"unit.category":{"$contains":"decision"}}` and one unit carries `[design_decision]`
+- **THEN** that unit matches, as it did before units could carry several categories

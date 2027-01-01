@@ -86,6 +86,63 @@ the cell tables. A compromise of Substrate or of that credential reaches every c
 cell already checks those proofs, but only reports what it would refuse (`ENFORCE` in
 [cloud_containment.py](../src/evermatter/cloud_containment.py)).
 
+## Lists sent to another service
+
+**Claim.** When you ask your assistant to hand a list of tracks to Soundiiz, that list leaves the service. Nothing
+else goes with it, and your cell opens no connection to Soundiiz.
+
+**Public code.**
+- The cell gives the list to the artifact broker, a service inside the cluster. The request names a provider and
+  has no field for an address ([cloud_list_transport.py](../src/evermatter/cloud_list_transport.py)).
+- The broker takes a list only with a grant that the gateway signed for that cell and that exact list. A grant
+  lives for 60 seconds and works once ([provider_broker.py](../src/evermatter/provider_broker.py)).
+- The broker sends the title, the description, the destination and, for each track, its title, artists, album and
+  ISRC. It sends no account name, cell ID or credential. The address comes from
+  [connected-sources.yaml](../src/evermatter/vocabulary/packs/core/connected-sources.yaml).
+- The same file sets the limits: how many lists one cell and all cells together can send.
+- The broker returns the import link and its expiry, and only a link on the provider's own host. It writes no
+  list, link or grant to its logs or metrics.
+
+**Operator's statement.** The operator chooses which cells the broker serves. The broker refuses a cell that the
+platform's settings mark as a business cell. The cell refuses too. No public policy limits this statement.
+
+**Check.** Run `pytest tests/test_cloud_list_delivery.py`.
+
+**Limits.** Soundiiz sees the list and the address of the operator's server, and its own terms apply from there. A
+compromised cell cannot choose an address or change a list that the gateway signed. It could still send the
+lists that its owner's client asks for, within the limits. A compromised gateway could sign any list for any cell
+that the broker serves. The broker holds its counters and used grants in memory. A restart clears both, so a cell
+can then send more lists than its daily limit. A restarted broker refuses every grant from before the restart.
+
+## Listening history from ListenBrainz
+
+**Claim.** When you connect ListenBrainz in Home, your vault receives the listens of the account that you signed in
+with, and of no other account. Your cell never receives your ListenBrainz token. After you disconnect, nothing more is
+fetched, also when your vault is restored from an older backup. A fetch can still happen for up to five minutes.
+
+**Public code.**
+- The cell stores a random identifier of the connection. It sends the broker that identifier and no account name or
+  cell ID ([cloud_source_transport.py](../src/evermatter/cloud_source_transport.py)).
+- For each identifier, the broker asks the account service whether the connection is live, for which account and for
+  which cell. It keeps a yes for at most five minutes, in memory. Without an answer it fetches nothing
+  ([source_broker.py](../src/evermatter/source_broker.py)).
+- The broker fetches from two addresses only: the number of listens and a page of listens. Both come from
+  [connected-sources.yaml](../src/evermatter/vocabulary/packs/core/connected-sources.yaml).
+- The broker writes no account name, identifier or listen to its logs or metrics.
+- The identifier is in the cell's own state and in its backups. It is in no reply and in no export of the vault.
+- A collection that names another account is not filled. It follows a new account name only after you confirmed the
+  name in Home ([source_refresh.py](../src/evermatter/source_refresh.py)).
+
+**Operator's statement.** The account service checks the token once and does not store it. The operator chooses which
+cells may fetch. No public code shows either.
+
+**Check.** Run `pytest tests/test_cloud_source_broker.py tests/test_cloud_source_refresh.py`.
+
+**Limits.** ListenBrainz sees the account name, the time of the oldest listen asked for, and the address of the
+operator's server. Whoever holds a live identifier and can reach the broker can fetch the listens of that one account,
+until the connection ends. With the identifier alone, the account service also tells the account name, its confirmed
+earlier name, the cell ID and the end date. The listens stay in your vault after a disconnect.
+
 ## Encryption at rest and in transit
 
 **Claim.** The knowledge store and its backups are encrypted at rest. Connections from your client are
@@ -109,6 +166,8 @@ encrypted.
 **Limits.** These are also the operator's statements.
 - Two hops use plain HTTP: from the edge to the gateway, and from the gateway to the cell. Pod traffic between
   nodes uses unencrypted VXLAN. Only a node outside the provider's private network joins over WireGuard.
+  The gateway's requests to a cell also carry a key with which the cell makes download tickets for one login.
+  For up to 15 minutes, whoever reads that traffic could make such tickets for the files of that cell.
 - Older cells share one volume passphrase. Dedicated-host cells have no per-cell volume key. A Tang key server
   on a K3s server node unlocks their disks unattended.
 - Exports and export staging have only the storage provider's encryption.
@@ -349,7 +408,8 @@ key watcher; the key custodian limits the locked backups.
 
 ## Backups
 
-**Claim.** Backups are encrypted. Backblaze holds them in its EU region.
+**Claim.** Backups are encrypted. Backblaze holds them. The privacy page says where it holds those of
+cells and of the account database.
 
 **Public code.** The key custodian limits each cell's backup key to that cell's prefix in the backup bucket
 (`create_prefix_key` in [b2_keys.py](../infra/key-custodian/src/keycustodian/storage/b2_keys.py)). So a key
@@ -357,7 +417,7 @@ that the custodian made cannot read another cell's backups.
 
 **Operator's statement.** Each cell's restic repository has its own backup password, wrapped under the cell's
 root key. The backup bucket adds provider encryption and a compliance Object Lock of 30 days by default. The
-bucket's region is a deployment value. No public policy limits these statements.
+region of each bucket is a deployment value. No public policy limits these statements.
 
 **Check.** No check is independent of the operator.
 
@@ -433,5 +493,5 @@ No code proves these claims from the privacy page.
 
 - "Hetzner for the servers in Germany" rests on a deployment value. The platform's default location is in
   Germany, and the platform also accepts one in Finland.
-- "Backblaze for encrypted backups, held in its EU region" rests on a deployment value: the bucket region.
+- The regions in which Backblaze holds each kind of file rest on deployment values: the region of each bucket.
 - "Paddle handles payment-card details" rests on a third party, Paddle.

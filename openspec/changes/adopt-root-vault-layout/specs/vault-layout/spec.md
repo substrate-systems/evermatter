@@ -110,7 +110,7 @@ Area folder names SHALL come from the note-type registry and the collection prof
 - **THEN** `Playbooks/` exists at the vault root
 
 ### Requirement: Path selectors are read through the layout
-Every reader of a path selector SHALL read it through a single layout translation. The selectors are note-type and home `folder` values, governance `paths`, `exclude_paths` and `refs`, `_access.yaml` tiers, vocabulary instance bindings and folder topic carriers. In `root` layout the translation SHALL drop a leading wrapper segment and SHALL read `Notes/<Area>/...` as `<Area>/...` for a registered compiled area or home. The translation SHALL NOT rewrite any governance file, `_access.yaml` or overlay value. A path ref or filename glob that names a page that a relayout renames SHALL NOT be translated. While the registries that name the areas have never been read and cannot be read, the translation SHALL refuse the request with an error that names the unreadable registries, and SHALL NOT read the selectors against no areas, because a `Notes/<Area>/` scope would then select nothing and release its pages. After a successful read, an unreadable registry SHALL keep the areas of that read.
+Every reader of a path selector SHALL read it through a single layout translation. The selectors are note-type and home `folder` values, governance `paths`, `exclude_paths` and `refs`, `_access.yaml` tiers, vocabulary instance bindings and folder topic carriers. In `root` layout the translation SHALL drop a leading wrapper segment and SHALL read `Notes/<Area>/...` as `<Area>/...` for a registered compiled area or home. An entry of an `_access.yaml` tier SHALL hold both places, whether or not `<Area>` is registered, as the `access-file` capability says. A governance scope SHALL also hold both places, as the next requirement says. The translation SHALL NOT rewrite any governance file, `_access.yaml` or overlay value. A path ref or filename glob that names a page that a relayout renames SHALL NOT be translated. While the registries that name the areas have never been read and cannot be read, the translation SHALL refuse the request with an error that names the unreadable registries, and SHALL NOT read the selectors against no areas, because a `Notes/<Area>/` scope would then select nothing and release its pages. After a successful read, an unreadable registry SHALL keep the areas of that read.
 
 #### Scenario: A wrapper-form path scope still selects in a root vault
 - **WHEN** a governance scope selects `Knowledge Base/Notes/Insights/**` and the vault's layout is `root`
@@ -130,8 +130,62 @@ Every reader of a path selector SHALL read it through a single layout translatio
 - **THEN** the request is refused with an error that names the unreadable registry
 - **AND** no page that the scope withholds is released
 
+### Requirement: A governance scope holds both places of an area
+In `root` layout a `paths` or `refs` value `Notes/<X>/...` of a governance scope SHALL select the items of `Notes/<X>/` and those of `<X>/`, whether or not a registry names `<X>`, except for a value that the next requirement gives one place. An item SHALL keep every scope that the single translation gives it, the residual scope included, and SHALL get in addition each scope that selects it at the other place. In `nested` layout each value SHALL keep its single reading.
+
+#### Scenario: Both folders of a rule exist
+- **WHEN** a governance scope selects `Notes/Diary/**` in a `root` vault that holds `Notes/Diary/today.md` and `Diary/today.md`
+- **THEN** both pages are in the scope, while a home names `Diary` and while none does
+- **AND** the page that the single translation leaves in the residual scope is in both scopes
+
+#### Scenario: A home is removed
+- **WHEN** a governance scope selects `Notes/Diary/**`, a caller lacks that scope, and the owner removes the home of `Diary/`
+- **THEN** the caller does not see `Diary/today.md` before the removal or after it
+
+#### Scenario: The residual scope denies
+- **WHEN** a governance scope selects `Notes/Diary/**`, a caller has that scope and lacks the residual scope, and no registry names `Diary`
+- **THEN** the caller does not see `Diary/today.md`
+- **AND** the caller sees it while a home names `Diary`
+
+### Requirement: A selector that opens an item keeps one place
+An `exclude` value SHALL keep the one place that the single translation gives, and so SHALL a scope that serves a read view and the choice of a page's registry instance. An `exclude` that names an item at the other place SHALL only keep it out of the scopes that the other place adds. A value whose area segment is a glob, that names a folder of the product which is no area (`Records`), or that names a page of `Notes/` itself SHALL have one place too.
+
+#### Scenario: An exclude of the same folder
+- **WHEN** a scope selects `Notes/Diary/**` and excludes `Notes/Diary/public/**`
+- **THEN** the pages of `Notes/Diary/public/` and of `Diary/public/` are not in the scope, while a home names `Diary` and while none does
+
+#### Scenario: A read view keeps one place
+- **WHEN** a scope that serves a read view selects `Notes/Diary/**` and no registry names `Diary`
+- **THEN** the view holds `Notes/Diary/today.md`
+- **AND** the view does not hold `Diary/today.md`
+
+#### Scenario: A glob in the place of the area
+- **WHEN** a governance scope selects `Notes/**` in a `root` vault
+- **THEN** `Diary/today.md` is not in the scope
+
+### Requirement: A registry change names each exclude that it moves
+A save, proposal or restore of a registry with a tool that gives an `exclude` path of a scope another folder SHALL be accepted. When the owner makes it, its notices SHALL name the scope, the value and both folders. A restricted caller SHALL NOT get these notices. A domain pack and a change of the registry file on the disk MAY move an `exclude` without a notice. When another registry cannot be read, the change SHALL still be accepted, and a notice SHALL say that the excludes were not checked.
+
+#### Scenario: An exclude moves with the registry
+- **WHEN** a scope selects `**` and excludes `Notes/Diary/public/**`, and the owner adds a home for `Notes/Diary`
+- **THEN** the save lands and its notice names the scope, the exclude, `Diary/public/**` and `Notes/Diary/public/**`
+- **AND** the scope lets out the pages of `Diary/public/` and holds the pages of `Notes/Diary/public/`
+
+### Requirement: A relayout counts the scopes that the served layout gives
+The disclosure report of a relayout and the check after it SHALL give each item the scopes that the matcher of the served layout gives it, at both places of an area. When a registry gives an area the name of the folder that a relayout moved the vault out of, a page left in that folder SHALL be in each scope that holds its old place without the wrapper.
+
+#### Scenario: A page joins a scope with the move
+- **WHEN** a governance scope selects `Notes/Garden/**`, no registry names `Garden`, and a `nested` vault holds `Garden/Shed.md` outside the managed folder
+- **THEN** the report of the move to `root` counts the page as one that enters the scope
+- **AND** `--apply` refuses until the owner gives the folder `Garden` another name or excludes it from the scope
+
+#### Scenario: A home takes the name of the former wrapper
+- **WHEN** a scope selects `Knowledge Base/Notes/Insights/**`, a page stays at `Knowledge Base/Notes/Insights/Harbour.md` after the move, and a home gets the folder `Knowledge Base`
+- **THEN** the page is in the scope
+- **AND** a page of `Knowledge Base/` that no scope names has the membership of any page of a home
+
 ### Requirement: The former managed folder proves no scope
-In a `root` vault that holds a relayout record, a file under the former wrapper SHALL be served to the unrestricted owner only. Every other caller SHALL get no read, search hit, title or count from it. Its access tier SHALL be the strictest of its own path and that path without the wrapper. A record that cannot be read SHALL count as one. Case and Unicode form of the wrapper's name SHALL NOT count. Without a record, and in a `nested` vault, such a folder SHALL keep its ordinary membership.
+In a `root` vault that holds a relayout record, a file under the former wrapper SHALL be served to the unrestricted owner only. Every other caller SHALL get no read, hit, title or count from it. Its access tier SHALL be the strictest of its places with and without the wrapper. An unreadable record SHALL count as one. The wrapper's case and Unicode form SHALL NOT count. Without a record, in `nested`, or while the product or a registry uses the wrapper's name, its membership SHALL be ordinary.
 
 #### Scenario: A device brings a page back at its old place
 - **WHEN** a device that was offline adds `Knowledge Base/Notes/Insights/Harbour.md` to a vault that a relayout moved to `root`
@@ -221,7 +275,7 @@ In `root` layout, a page path SHALL hold an area, the group folders that the pag
 - **AND** its metadata records the new domain
 
 ### Requirement: Derived names are unique across the vault
-A page name derived under `title` style in a `root` vault SHALL be unique among owned Markdown pages across the vault, compared after NFC normalisation and casefolding. A restricted writer SHALL use a suffix from the page's identity on every derived name it chooses: in a create, a restore, a relocation and an import plan. On a collision the writer SHALL append ` (2)`, ` (3)` and so on, taking the lowest number that no page holds. Suffixes SHALL count toward the filename length cap. A derived name SHALL yield to fixed names whatever the path order. A relayout SHALL resolve collisions among derived names in ascending order of the pages' current paths, so that the same plan input gives the same names. A slug name, and a `title` name in a `nested` vault, SHALL keep the collision contract of the `vault-file-naming` requirement "Case-Insensitive Collision Detection".
+A page name derived under `title` style in a `root` vault SHALL be unique among owned Markdown pages across the vault, compared after NFC normalisation and casefolding. In a `root` vault, a restricted writer SHALL use a suffix from the page's identity on every derived name it chooses: in a create, a restore and a relocation. A restricted caller's import plan SHALL use that suffix in either layout. On a collision the writer SHALL append ` (2)`, ` (3)` and so on, taking the lowest number that no page holds. Suffixes SHALL count toward the filename length cap. A derived name SHALL yield to fixed names whatever the path order. A relayout SHALL resolve collisions among derived names in ascending order of the pages' current paths, so that the same plan input gives the same names. A slug name, and a `title` name in a `nested` vault, SHALL otherwise keep the collision contract of the `vault-file-naming` requirement "Case-Insensitive Collision Detection".
 
 #### Scenario: Two pages with the same title get distinct names
 - **WHEN** an unrestricted writer creates a second page with the same derived name in a `root` vault
@@ -258,11 +312,11 @@ A page name derived under `title` style in a `root` vault SHALL be unique among 
 - **THEN** the relocated page takes the lowest free numbered suffix
 
 #### Scenario: A restricted import plan names its note from the note's identity
-- **WHEN** a restricted caller plans the import of a note with a title-derived name in a `root` vault
+- **WHEN** a restricted caller plans the import of a note with a title-derived name in a `root` or a `nested` vault
 - **THEN** the plan names the note with the suffix from an identity that the plan mints and records
 - **AND** the name is the same whether or not a page withheld from the caller holds the title
 - **AND** the apply writes the note under the planned name with that identity
-- **AND** an apply that computes a different name for the caller refuses as a stale plan and writes no note
+- **AND** the name is the same when another caller, such as the owner, applies the plan
 
 #### Scenario: A derived name yields to an original
 - **WHEN** a relayout plans a derived name that an Evidence original already holds, and the derived page's path sorts before the original's
@@ -380,7 +434,7 @@ The relayout SHALL write a durable record in the vault with a row for each moved
 ### Requirement: Relayout is a single verified governed move
 `exomem store-mode relayout` SHALL move a store-mode vault from `nested` to `root` in a single store change that holds the page moves, the repointed pages, the relayout record and the layout record. It SHALL rewrite no governance file, no `_access.yaml` and no note-type overlay `folder` value, because those are read through the layout translation.
 
-`--plan` toward `root` SHALL work in file mode and in store mode, and `--plan --target nested` SHALL require a move to `root` recorded in the store. The plan SHALL compute every move, name, suffix, truncation, wikilink repoint and pointer-field repoint, and SHALL write nothing. It SHALL plan no edit in a history page that the store renders for a collection, because the store renders that page again with each link at its new path. The relayout SHALL repoint every pointer field that names a moved page or file, including `evidence_file`, `data_file`, `parent_media`, `governance_companion.artifact_path`, `raw_protection.artifact_path` and the `parent_path`, `parent_page` and `artifact_path` of a document container member's binding. A frontmatter wikilink written as a path SHALL be repointed to the target's new full vault path, not to a shorter text, because a read that has no index of page names at hand takes a frontmatter link as the path that it writes. A body link or embed whose target has no unique name after the move SHALL be repointed to the full vault path too, because a full path needs no resolution by position. In an append-only `Sources/` or `Evidence/` page, the relayout SHALL use the governed pointer write of `add-curation-relocation-protocol`. The preview SHALL give the digest when repointing the append-only page requires approval. Apply and revert SHALL check it before any such write. Each changed wikilink target of an append-only page SHALL keep its unique `exomem_id`. For each scope, tier and instance binding, `--plan` SHALL compare affected and unchanged members by identity, including unmanaged files that the vault can serve. This comparison SHALL leave out a class scope, which selects by class and not by path; the comparison of classes covers it. The plan SHALL list each path ref and filename glob that names a page the relayout renames, which an operator converts to an id ref.
+`--plan` toward `root` SHALL work in file mode and in store mode, and `--plan --target nested` SHALL require a move to `root` recorded in the store. The plan SHALL compute every move, name, suffix, truncation, wikilink repoint and pointer-field repoint, and SHALL write nothing. It SHALL plan no edit in a history page that the store renders for a collection, because the store renders that page again with each link at its new path. The relayout SHALL repoint every pointer field that names a moved page or file, including `evidence_file`, `data_file`, `parent_media`, `governance_companion.artifact_path`, `raw_protection.artifact_path` and the `parent_path`, `parent_page` and `artifact_path` of a document container member's binding. An entry of a relation field that writes the path of a page or file without brackets SHALL be repointed too. A frontmatter wikilink written as a path SHALL be repointed to the target's new full vault path, not to a shorter text, because a read that has no index of page names at hand takes a frontmatter link as the path that it writes. A body link or embed whose target has no unique name after the move SHALL be repointed to the full vault path too, because a full path needs no resolution by position. In an append-only `Sources/` or `Evidence/` page, the relayout SHALL use the governed pointer write of `add-curation-relocation-protocol`. The preview SHALL give the digest when repointing the append-only page requires approval. Apply and revert SHALL check it before any such write. Each changed wikilink target of an append-only page SHALL keep its unique `exomem_id`. For each scope, tier and instance binding, `--plan` SHALL compare affected and unchanged members by identity, including unmanaged files that the vault can serve. This comparison SHALL leave out a class scope, which selects by class and not by path; the comparison of classes covers it. The plan SHALL list each path ref and filename glob that names a page the relayout renames, which an operator converts to an id ref.
 
 `--apply` SHALL refuse unless store mode is active, the service is stopped, no item is held, the projection and derivation queues are empty, the owner supplies a reason and a store backup taken at the current store revision, store id and collection head and kept outside the vault and the store directory, and free disk space is at least the size of the store. It SHALL also refuse while any page cannot map to a single new path, while any member set differs, while a path ref to a renamed page stays unconverted, and while a top-level entry outside the old wrapper has the name of an area, `index.md` or `log.md`, until the owner renames or removes that entry. Before the marker, `--apply` and `--revert` SHALL refuse while a page file, a relations file or a collection view differs from the one that the store last wrote or took in. They SHALL also refuse while a binary is missing or has another size, and while a page does not derive. Each of these errors SHALL name the file or page, and SHALL say that the running service takes the change in or lets the owner repair it. The apply SHALL write a `relayout_pending` marker first, then commit the store change, then project every queued intent offline, then move the disk-canonical files (`_Governance/`, `_access.yaml` and the collection replica), then recheck disclosure membership under the installed policy, derive the rows of every page again and compare sensitivity classes, then publish the collection replica, then remove each folder that the move emptied, and only then clear the marker. A move out of `nested` SHALL leave no empty folder in the wrapper, apart from dot-named folders other than part folders, which belong to other tools. While the marker stands, the service start and every CLI read SHALL refuse with an error that names `--apply` to resume and `--revert`. Governance root resolution SHALL refuse when the root-layout `_Governance/` is missing and the wrapper `_Governance/` exists. A copy of the collection replica and of the collection marker SHALL stay at the old path, so that a build from before the layout record refuses with `VAULT_STORE_ELSEWHERE`. Doctor SHALL report that copy and, on request, SHALL remove both once their bytes match the relayout's record, with each folder that their removal empties. A completed revert SHALL remove its own copy at the vault root, or SHALL name the folder that stays, so that nothing it leaves blocks the next move unseen.
 
@@ -420,6 +474,19 @@ Apply and revert SHALL preserve RAW and lifecycle protection. They SHALL refuse 
 - **WHEN** the plan rewrites a link or a pointer inside a frontmatter value, in any quoting
 - **THEN** the page's frontmatter reads back with exactly the planned value, including characters outside ASCII and quotes in a new name
 - **AND** a value that cannot be written to read back as planned fails the plan with `RELAYOUT_FRONTMATTER`, naming the page and the field
+
+#### Scenario: A relation field names a file by its plain path
+
+- **GIVEN** a page whose `sources` or `evidence` entry is the path of a page or an attachment, with no brackets
+- **WHEN** the relayout moves the vault, and a revert moves it back
+- **THEN** the entry names the same file after each move
+- **AND** the revert gives the page its earlier bytes
+
+#### Scenario: A relation names a page that does not exist
+
+- **GIVEN** a relation whose link writes the path of a page that the vault does not hold
+- **WHEN** `--verify` compares the graph after the move
+- **THEN** the relation counts as unchanged, with or without the managed folder in its text
 
 #### Scenario: An append-only page changes only in its pointers
 - **WHEN** the relayout moves a note that an `Evidence/` page links from its body

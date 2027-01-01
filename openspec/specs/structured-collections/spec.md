@@ -1107,3 +1107,129 @@ A store-mode revise refused because a removed field is held by some current item
 #### Scenario: Edit-back holds the edit with the remedy
 - **WHEN** a manifest edit applied through edit-back removes a field that a current item holds
 - **THEN** the edit is held as a view correction whose reason names the remedy
+
+### Requirement: A new collection's paths can hold its files
+
+Before any write, a create and its validation SHALL refuse, with `INVALID_COLLECTION_PATH`, a manifest path or a `storage.source` with a folder name that the write path refuses on the serving machine, or that a later call reads as another path. The error SHALL say which of the two it is, its part and the character at fault, if one is. A name that only another platform refuses SHALL be accepted.
+
+A collection that already has such a path SHALL still be read and changed as any other.
+
+#### Scenario: The folder name holds a colon
+
+- **WHEN** a caller creates a collection in a folder named `Read: ings`
+- **THEN** the call returns `INVALID_COLLECTION_PATH`, names `Read: ings` and the colon, and writes nothing
+
+#### Scenario: Only another platform refuses the name
+
+- **WHEN** a caller on Linux creates a collection in a folder named `What did I eat?`
+- **THEN** the collection is created and its files are written
+
+### Requirement: The service does not try a file that can never be written
+
+A publication pass SHALL leave out a pending view file that can never be written, because the write path refuses a folder name in its path, and log each such collection once. `inspect` SHALL report `VIEW_PATH_REFUSED` with the part, the character and what to do, and `doctor` SHALL warn with the collection's path. `inspect` SHALL report `PROJECTION_PENDING` only for the other pending files.
+
+`inspect` SHALL take both diagnostics only from files that its caller may learn about.
+
+#### Scenario: An earlier release made such a collection
+
+- **WHEN** a store holds a collection in a folder named `Read: ings` and a row is appended to it and to another collection
+- **THEN** both appends commit and the other collection's files are written
+- **AND** the service does not try to write files in `Read: ings`, and `inspect` and `doctor` name the folder and the colon
+
+#### Scenario: Another file waits for its own reason
+
+- **WHEN** one file can never be written and another collection's file cannot be written yet
+- **THEN** each later pass tries only the other file
+
+#### Scenario: The file belongs to a withheld row
+
+- **WHEN** a restricted caller inspects a collection whose only such file is that of a row withheld from it
+- **THEN** the answer holds neither diagnostic for that file
+
+### Requirement: The create of a collection walks no files in its turn
+
+When a served vault with an enrolled store creates a collection, also one that a row save starts, the thread that sends the save SHALL list the file declarations before the save's turn. With that listing, the save SHALL NOT walk the managed folder in its turn, unless the next requirement asks for a walk. A listing SHALL serve only its own request. A caller without a listing, such as a pack install, SHALL walk in its turn. A row save into an existing collection by its path SHALL NOT walk.
+
+#### Scenario: Another save arrives during the walk
+
+- **WHEN** a create walks a large vault and another save arrives
+- **THEN** the other save commits before the create does
+
+#### Scenario: A row arrives during the walk of its create
+
+- **WHEN** a save names a collection, by title or by path, whose create still walks
+- **THEN** it answers busy with its input kept, or queues where the queue applies that create, and does not say that the collection is unknown
+
+#### Scenario: A create waits in the queue
+
+- **WHEN** the service queues a create and applies it later
+- **THEN** the worker that applies it lists the files again before the create's turn
+
+#### Scenario: The store thread finishes a create
+
+- **WHEN** the store thread finishes a create that stayed pending
+- **THEN** it walks the files itself, and an overlapping file collection keeps the create pending
+
+### Requirement: A create refuses a file collection that came after its listing
+
+Each file check of a create SHALL read again every manifest that the listing names, and SHALL look at the new collection's own paths on the disk. A save of this process that places a declaration after the listing SHALL add it. After a save of another process, or where a folder on these paths is unknown to the listing, the check SHALL walk. An overlapping or unreadable declaration SHALL refuse the create, or keep a committed one pending.
+
+#### Scenario: A save adds an overlapping file collection
+
+- **WHEN** a save places a file collection over the new collection's paths after the listing and before the create's turn
+- **THEN** the create is refused and nothing is created
+
+#### Scenario: Another program writes at the new paths
+
+- **WHEN** another program writes a declaration at the new collection's manifest path after the listing and before the create commits
+- **THEN** the create is refused and nothing is created
+
+#### Scenario: Another program makes a folder on the new paths
+
+- **WHEN** a folder that the listing does not hold, and that is not the view of a stored collection, appears on the new collection's paths
+- **THEN** the check walks, and the folder alone does not refuse the create
+
+#### Scenario: A command line saves during the walk
+
+- **WHEN** a second Evermatter process places an overlapping file collection after the listing and before the create's turn
+- **THEN** the check walks, and the create is refused
+
+### Requirement: One hold proves the store's chain once
+
+Under one hold of the vault boundary, a create or its resume SHALL prove the store's chain from its first transaction once. Each later proof in that hold SHALL start from the head that the same hold proved, and SHALL refuse when the store no longer records that head. A head that this hold did not prove SHALL NOT be a start.
+
+#### Scenario: A create checks the chain several times
+
+- **WHEN** a create checks the chain before its commit, after it and after the publication
+- **THEN** the first check covers the whole chain and the later ones only the transactions after the proved head
+
+
+### Requirement: A collection manifest may declare one capture method
+
+A collection manifest MAY carry an optional `capture` block with one key, `method`: a non-empty string of at most 512 characters naming one vault page by wiki link or Exomem reference. The page MAY be of any kind, such as a procedure, a pattern, a skill page or a note. The system SHALL validate the block with the manifest and round-trip it unchanged through inspection and `describe`. An unknown key, a block that is not a mapping, and a missing, empty, non-string or oversized `method` SHALL refuse with `INVALID_COLLECTION_CAPTURE` naming the key. Validation SHALL NOT require the page to exist.
+
+The system SHALL resolve the reference only when a route or an inspection needs it, for the caller asking, through the existing link resolver confined to the vault. A reference that names no page, that leaves the vault or that names a reserved path SHALL resolve to nothing. A page the caller may not read SHALL resolve to nothing as well, and nothing in an answer SHALL tell the two cases apart. A resolved method SHALL carry the page's stable reference where it holds an identity, its path otherwise, and its title without link markup, bounded to 160 characters. Inspection of the collection SHALL report one `CAPTURE_METHOD_UNAVAILABLE` finding when a declared method resolves to nothing for the caller, with the same reason for missing and withheld pages. A switched-off skill SHALL NOT resolve. Inspection SHALL say it is switched off only if the caller may read it. Routing, validation and writes SHALL NOT depend on the resolution, and a failure to resolve SHALL cost only the method.
+
+#### Scenario: A declared capture method round-trips
+- **WHEN** a manifest declares `capture: {method: "[[Dock capture method]]"}`
+- **THEN** validation accepts it, inspection returns the block unchanged, and `describe` documents its key and bound
+
+#### Scenario: A malformed capture block refuses
+- **WHEN** `capture` is a list, names an unknown key, omits `method`, or gives `method` as an empty string, a number or a string over 512 characters
+- **THEN** manifest validation refuses with `INVALID_COLLECTION_CAPTURE` naming the offending key
+
+#### Scenario: A reference resolves to the page's stable identity
+- **WHEN** the declared reference is a wiki link by title, with an alias or an anchor, an Exomem reference or a vault path, naming an available method page that holds an identity
+- **THEN** each form resolves to the same method, carrying that page's stable reference and its title
+
+#### Scenario: A missing and a withheld page are indistinguishable
+- **WHEN** one manifest declares a page that does not exist and another declares a page that governance withholds from the caller
+- **THEN** both resolve to nothing, inspection reports the same `CAPTURE_METHOD_UNAVAILABLE` finding for both, and no answer names the withheld page
+
+#### Scenario: A resolved method leaves inspection quiet
+- **WHEN** the declared page exists, the caller may read it, and it is not a switched-off skill
+- **THEN** inspection reports no capture finding
+
+#### Scenario: A title carries no link and stays bounded
+- **WHEN** the declared page's title contains wiki-link markup or exceeds 160 characters
+- **THEN** the resolved title carries the link's text without markup and at most 160 characters

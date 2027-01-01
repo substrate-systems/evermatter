@@ -36,6 +36,7 @@ from . import (
     foreground_priority,
     freshness,
     kind_move,
+    life_dates,
     lifecycle_statuses,
     memory_refs,
     memory_schema,
@@ -238,13 +239,12 @@ def _stable_value_key(value: Any) -> tuple[str, str, str]:
 
 
 def _freeze(value: Any) -> Any:
+    if type(value) is str:
+        return value
     if isinstance(value, Mapping):
-        return MappingProxyType(
-            {
-                key: _freeze(child)
-                for key, child in sorted(value.items(), key=lambda item: _stable_value_key(item[0]))
-            }
-        )
+        # `_stable_value_key` orders keys of one type by their `repr`.
+        order = repr if all(type(key) is str for key in value) else _stable_value_key
+        return MappingProxyType({key: _freeze(value[key]) for key in sorted(value, key=order)})
     if isinstance(value, (list, tuple)):
         return tuple(_freeze(child) for child in value)
     if isinstance(value, (set, frozenset)):
@@ -365,14 +365,26 @@ class SemanticPageState:
         }
 
 
+def _is_plain_page_path(path: object) -> bool:
+    """Whether `path` is a safe vault-relative Markdown path as text already, which the path checks give back as it is.
+
+    False only means that the caller's full check decides.
+    """
+    if type(path) is not str or not path.endswith(".md") or "\\" in path or ":" in path:
+        return False
+    parts = path.split("/")
+    return not (parts[-1].startswith(".") or "" in parts or "." in parts or ".." in parts)
+
+
 @dataclass(frozen=True, slots=True)
 class StableIdentityEntry:
     path: str
     page_identity: str | None
 
     def __post_init__(self) -> None:
-        path = PurePosixPath(str(self.path).replace("\\", "/")).as_posix()
-        if (
+        plain = _is_plain_page_path(self.path)
+        path = self.path if plain else PurePosixPath(str(self.path).replace("\\", "/")).as_posix()
+        if not plain and (
             not path
             or path.startswith("/")
             or any(part in {"", ".", ".."} for part in PurePosixPath(path).parts)
@@ -1299,6 +1311,19 @@ _DECIDE = object()
 
 
 @dataclass(frozen=True, slots=True)
+class StoreRelationUses:
+    """A conservative set of raw spellings at one store audit point, plus pages the parser missed.
+
+    A delta can leave obsolete spellings here. They cost a redundant pass until the next cold build.
+    """
+
+    store: tuple[str, str]
+    point: int
+    names: frozenset[str]
+    unchecked: frozenset[str]
+
+
+@dataclass(frozen=True, slots=True)
 class SemanticCorpusContext:
     """One corpus judged for one operation.
 
@@ -1333,6 +1358,8 @@ class SemanticCorpusContext:
     resolver_link_index: Mapping[str, tuple[str, ...]] | None = field(default=None, repr=False, compare=False)
     #: Obsidian's rule over this snapshot's pages, made on the first link that no earlier step resolves.
     obsidian_rule: list = field(default_factory=list, init=False, repr=False, compare=False)
+    #: The facts of `relation_facts` by identity, made on the first page that a restricted writer judges.
+    facts_by_identity: dict[str, RelationFact] = field(default_factory=dict, init=False, repr=False, compare=False)
     #: The prior-path claims its links resolved against when those are not the index's current
     #: ones: a move's after corpus binds the claims its commit leaves (`PriorClaims.with_pages`).
     prior_claims: Any = field(default=None, repr=False, compare=False)
@@ -1386,6 +1413,14 @@ class SemanticCorpusContext:
         object.__setattr__(self, "inbound", _mapping_of_tuples(self.inbound))
         object.__setattr__(self, "outbound", _mapping_of_tuples(self.outbound))
         object.__setattr__(self, "registry", _copy_registry(self.registry))
+
+    def identity_owners(self, identity: str) -> tuple[str, ...] | None:
+        """The pages with this stable identity. One in an `excluded` folder counts only while no open page has it."""
+        owners = self.identity_census.paths_by_identity.get(identity)
+        if owners is None or len(owners) < 2:
+            return owners
+        opened = access.indexable_filter(self.vault_root)[1]
+        return owners if opened is None else tuple(filter(opened, owners)) or owners
 
     @classmethod
     def from_states(
@@ -1537,6 +1572,8 @@ class SemanticCorpusContext:
 
 
 def _normalize_path(vault_root: Path, path: Path | str) -> str:
+    if _is_plain_page_path(path):
+        return path
     candidate = Path(path)
     if candidate.is_absolute():
         try:
@@ -1920,8 +1957,13 @@ def _parse_page_state(
     complete_authored_effects: bool = False,
     owner_type_basis: note_types.Basis | None = None,
     retain_candidates: bool = True,
+    parsed_header: _ParsedHeader | None = None,
+    collect_relations: set[str] | None = None,
 ) -> SemanticPageState:
     """Build detached semantic state from one already-read Markdown string.
+
+    ``parsed_header`` is the parse of this ``source`` by `_page_header`, so that a page
+    whose identity was just read does not parse its YAML again.
 
     ``owner_type_basis`` is the owner-local note-type basis that the caller shares across the pages
     it parses, so that each page does not load the registry again.
@@ -1933,7 +1975,7 @@ def _parse_page_state(
     rel_path = _normalize_path(root, path)
     raw_source = source
     logical_source = raw_source.replace("\r\n", "\n").replace("\r", "\n")
-    frontmatter, body, _ = vault.parse_frontmatter(logical_source)
+    frontmatter, body, _ = parsed_header or vault.parse_frontmatter(logical_source)
     source_body_start = len(logical_source) - len(body)
     page_type_value = frontmatter.get("type")
     page_type = str(page_type_value) if page_type_value else None
@@ -1945,6 +1987,8 @@ def _parse_page_state(
     title = vault.resolve_display_title(frontmatter, body, rel_path)
     body, prose_carriers = authored_body(body, rel_path)
     candidates = semantic_units.scan_semantic_units(body, path=rel_path)
+    if collect_relations is not None:
+        collect_relations.update(semantic_units.relation_spellings(candidates))
     document = semantic_units.parse_semantic_units(
         body,
         candidates=candidates,
@@ -2006,12 +2050,9 @@ def _parse_page_state(
         title=title,
         mtime=0.0,
     )
-    connectable_placed = activation.structurally_placed(
-        root, parsed, tiers=activation.CONNECTABLE_TIERS
-    )
-    writable_placed = (
-        connectable_placed and access.access_tier(root, rel_path) == access.TIER_READ_WRITE
-    )
+    placed_tier = activation.placed_tier_at(root, parsed)
+    connectable_placed = placed_tier in activation.CONNECTABLE_TIERS
+    writable_placed = placed_tier == access.TIER_READ_WRITE
     if owner_type_basis is None:
         owner_type_basis = note_types.Basis(root, owner_local=True)
     compiled = writable_placed and owner_type_basis.selects(
@@ -2084,6 +2125,7 @@ _CORPUS_CONTEXT_EVENT_CHECKPOINTS: dict[
     tuple[str, str], freshness.FreshnessCheckpoint
 ] = {}
 _CORPUS_CONTEXT_LANGUAGE_HASHES: dict[tuple[str, str], str] = {}
+_STORE_RELATION_USES: dict[tuple[str, str], StoreRelationUses] = {}
 _CORPUS_CONTEXT_CACHE_LOCK = threading.Lock()
 # Enrichment for a caller who admits every page, per structural cache key and
 # per whether the caller supplied registries: (structural context, (status,
@@ -2193,9 +2235,12 @@ _CORPUS_CONTEXT_JOIN_TIMEOUT_SECONDS = 2.0
 
 @dataclass(frozen=True, slots=True)
 class ReferenceIdentitySnapshot:
-    """One immutable, event-captioned view of canonical reference ownership."""
+    """One immutable view of canonical reference ownership.
 
-    checkpoint: freshness.FreshnessCheckpoint
+    ``checkpoint`` is the event caption of a file-mode vault, and None in store mode.
+    """
+
+    checkpoint: freshness.FreshnessCheckpoint | None
     reference_paths: frozenset[str]
     canonical_refs_by_path: Mapping[str, str | None]
     # Identity -> every reference path holding it. Unlike
@@ -2224,6 +2269,7 @@ def _forget_corpus_entry_locked(cache_key: tuple[str, str]) -> bool:
     removed = _CORPUS_CONTEXT_CACHE.pop(cache_key, None) is not None
     _drop_corpus_caption_locked(cache_key)
     _CORPUS_CONTEXT_LANGUAGE_HASHES.pop(cache_key, None)
+    _STORE_RELATION_USES.pop(cache_key, None)
     for supplied in (False, True):
         _ENRICHED_CONTEXT_MEMO.pop((cache_key, supplied), None)
         _PREPARED_ENRICHMENT.pop((cache_key, supplied), None)
@@ -2255,6 +2301,7 @@ def reset_corpus_context_cache() -> None:
         _CORPUS_CONTEXT_EVENT_TOKENS.clear()
         _CORPUS_CONTEXT_EVENT_CHECKPOINTS.clear()
         _CORPUS_CONTEXT_LANGUAGE_HASHES.clear()
+        _STORE_RELATION_USES.clear()
         _ENRICHED_CONTEXT_MEMO.clear()
         _PREPARED_ENRICHMENT.clear()
         _FILTERED_CENSUS = None
@@ -2378,6 +2425,37 @@ def reference_identity_snapshot_is_current(
             )
 
 
+def graph_identity_snapshot(vault_root: Path) -> ReferenceIdentitySnapshot | None:
+    """The canonical references for a read of the stored graph, in either vault mode.
+
+    In store mode no file registry proves the identities (``current_reference_identity_snapshot``).
+    There the resident corpus does, whose census names the store's point.
+    """
+    root = Path(vault_root)
+    if _store_census_owns(root) is None:
+        return current_reference_identity_snapshot(root)
+    published = borrow_published_corpus(root)
+    if published is None:
+        return None
+    identity = published._corpus.identity_census
+    return ReferenceIdentitySnapshot(
+        None,
+        identity._reference_paths,
+        identity._canonical_refs_by_path,
+        identity._reference_owners,
+        published._corpus,
+    )
+
+
+def graph_identity_snapshot_is_current(vault_root: Path, snapshot: ReferenceIdentitySnapshot) -> bool:
+    """Whether ``snapshot`` of ``graph_identity_snapshot`` still stands, without a walk."""
+    root = Path(vault_root)
+    if snapshot.checkpoint is not None:
+        return reference_identity_snapshot_is_current(root, snapshot)
+    published = borrow_published_corpus(root)
+    return published is not None and published._corpus is snapshot._cache_context_identity
+
+
 def current_identity_paths(vault_root: Path, identity: str) -> tuple[str, ...] | None:
     """The pages that the stable identity census holds `identity` in, or None when unknown here.
 
@@ -2392,7 +2470,7 @@ def current_identity_paths(vault_root: Path, identity: str) -> tuple[str, ...] |
     context = snapshot._cache_context_identity
     if not isinstance(context, SemanticCorpusContext):
         return None
-    paths = tuple(context.identity_census.paths_by_identity.get(identity, ()))
+    paths = tuple(context.identity_owners(identity) or ())
     return paths if reference_identity_snapshot_is_current(root, snapshot) else None
 
 
@@ -2696,17 +2774,21 @@ def resolve_reference_wikilinks(
     snapshot: ReferenceIdentitySnapshot | None,
     raw_targets: Iterable[str],
 ) -> dict[str, ReferenceWikilinkResolution]:
-    """Resolve from one exact current cached context without walking the vault or rereading pages."""
+    """Resolve from one exact current cached context without walking the vault or rereading pages.
+
+    `snapshot` keeps the proof it was taken with: the file registry's, or the store's in a
+    served vault.
+    """
     root = Path(vault_root)
     targets = tuple(dict.fromkeys(raw_targets))
     unavailable = ReferenceWikilinkResolution("unavailable")
-    if snapshot is None or not reference_identity_snapshot_is_current(root, snapshot):
+    if snapshot is None or not graph_identity_snapshot_is_current(root, snapshot):
         return dict.fromkeys(targets, unavailable)
     context = snapshot._cache_context_identity
     if not isinstance(context, SemanticCorpusContext):
         return dict.fromkeys(targets, unavailable)
     results = resolve_corpus_wikilinks(context, targets)
-    if not reference_identity_snapshot_is_current(root, snapshot):
+    if not graph_identity_snapshot_is_current(root, snapshot):
         return dict.fromkeys(targets, unavailable)
     return results
 
@@ -2822,8 +2904,8 @@ def _store_resident_entry(
 ) -> tuple[tuple, SemanticCorpusContext] | None:
     """In store mode, the resident entry when the store and the disk both stand where it was built.
 
-    The store's point and its recorded registry revisions are in the configuration census, and every
-    commit moves the point, so a census that holds them equal needs no row of the store: the stored
+    The store's point and the inputs that shape the parse are in the configuration census. Every
+    page commit moves the point, so a census that holds them equal needs no page body: the stored
     pages are those that the entry was built or advanced from. The point is the store revision with
     the S1 switch off (``advance_corpus_for_store_commit``), and the audit log's last row on its
     arm (``advance_corpus_to_audit_point``), which a derivation batch does not move.
@@ -2923,11 +3005,11 @@ def _advance_unowned_files(
     with _corpus_update_turn(root):
         with _CORPUS_CONTEXT_CACHE_LOCK:
             if _CORPUS_CONTEXT_CACHE.get(cache_key) is not entry:
-                return declined("census_moved")
+                return declined("entry_replaced")
         # The configuration and the capture inventory's store witness read one store state.
         with read.snapshot(root) as view, read.pinned(root, view):
             if _config_census(root) != _stored_config_census(entry[0]):
-                return declined("census_moved")
+                return declined("config_moved")
             try:
                 context = _reconcile_markdown_delta(
                     root, entry[1], changed,
@@ -2941,7 +3023,7 @@ def _advance_unowned_files(
         advanced = (walked, context)
         with _CORPUS_CONTEXT_CACHE_LOCK:
             if _CORPUS_CONTEXT_CACHE.get(cache_key) is not entry:
-                return declined("census_moved")
+                return declined("entry_replaced")
             _CORPUS_CONTEXT_CACHE[cache_key] = advanced
             # A store-mode vault keeps no caption (`advance_corpus_for_store_commit`).
             _drop_corpus_caption_locked(cache_key)
@@ -3816,8 +3898,7 @@ def _config_census(root: Path) -> tuple[tuple[str, str, int, int], ...] | None:
     """O(1) freshness stamp for non-Markdown semantic inputs.
 
     In store mode it also holds the store's point, so a commit that a file event never reports
-    still retires a cached context, and the two ``store_meta`` revisions that an overlay change and
-    a finished registry pass move. The point is the store revision with the S1 switch off, and the
+    still retires a cached context. The point is the store revision with the S1 switch off, and the
     audit log's last row with the store's lineage on the S1 arm (``_configuration_entries``).
     """
     owned = _store_census_owns(root)
@@ -3830,9 +3911,13 @@ def _config_census(root: Path) -> tuple[tuple[str, str, int, int], ...] | None:
 
 
 def _configuration_entries(
-    root: Path, owned: Callable[[str], bool] | None, view: Any
+    root: Path, owned: Callable[[str], bool] | None, view: Any, *, verdict: bool = False,
 ) -> tuple[tuple[str, str, int, int], ...] | None:
-    """``_config_census``, reading a store-mode vault's store through ``view``."""
+    """The structural parser reads core registries and the explicit inputs in `_config_inputs`.
+
+    The overlay revisions guard write verdicts. The worker's structural corpus reads neither
+    the selected relations (enrichment checks those) nor the rows of the registry pass.
+    """
     entries: list[tuple[str, str, int, int]] = []
     if view is not None:
         from .vault_store import rederive
@@ -3847,14 +3932,15 @@ def _configuration_entries(
             entries.append((_STORE_CENSUS_MARKER, lineage, view.audit_point(), 0))
         else:
             entries.append((_STORE_CENSUS_MARKER, "r", view.revision, 0))
-        recorded = rederive.recorded_revisions(view.connection)
-        for key in sorted(recorded):
-            value = recorded[key]
-            entries.append(
-                (f"<store:{key}>", "absent", -1, -1)
-                if value is None
-                else (f"<store:{key}>", "cfg:" + value, 0, 0)
-            )
+        if verdict or not _worker_writes():
+            recorded = rederive.recorded_revisions(view.connection)
+            for key in sorted(recorded):
+                value = recorded[key]
+                entries.append(
+                    (f"<store:{key}>", "absent", -1, -1)
+                    if value is None
+                    else (f"<store:{key}>", "cfg:" + value, 0, 0)
+                )
     try:
         for extra in _config_inputs(root):
             marker = extra.relative_to(root).as_posix()
@@ -3934,7 +4020,7 @@ def entry_store_identity(root: Path) -> StoreIdentity | None:
         return None
     try:
         with read.snapshot(root) as view:
-            entries = _configuration_entries(root, owned, view)
+            entries = _configuration_entries(root, owned, view, verdict=True)
             return None if entries is None else StoreIdentity(entries, view.revision)
     except (connection.CollectionStoreError, OSError, ValueError):
         return None
@@ -3955,7 +4041,7 @@ def _store_identity_current(root: Path, identity: StoreIdentity) -> bool:
         with read.snapshot(root, join_request=False) as view:
             return (
                 view.revision == identity.revision
-                and _configuration_entries(root, owned, view) == identity.entries
+                and _configuration_entries(root, owned, view, verdict=True) == identity.entries
             )
     except (connection.CollectionStoreError, OSError, ValueError):
         return False
@@ -4151,6 +4237,7 @@ def _reconcile_markdown_delta(
     relation_definitions: relation_registry.RelationRegistry,
     language: semantic_language_registry.SemanticLanguageRegistry,
     patch_only: bool = False,
+    collect_relations: set[str] | None = None,
 ) -> SemanticCorpusContext | None:
     """Apply current Markdown bytes to an already-materialized context.
 
@@ -4221,10 +4308,6 @@ def _reconcile_markdown_delta(
                 if body is not None else (None, False)
             )
             identity_member = source is not None
-            if source is not None:
-                # The cold build's refusal, so that whether a page is accepted never depends on
-                # the cache. A parse that it accepts reads the identity that the state below holds.
-                _strict_page_identity(rel_path, source)
             # Only a page that a build over the disk indexes but the identity walk prunes (the cold
             # build's `eligible` less its states); a page outside the vault corpus, such as a trashed
             # one, is in no resolver.
@@ -4259,6 +4342,7 @@ def _reconcile_markdown_delta(
             relation_registry=relation_definitions,
             language_registry=language,
             retain_candidates=False,
+            collect_relations=collect_relations,
         )
         if included:
             states[rel_path] = state
@@ -4721,6 +4805,7 @@ def publish_store_corpus(vault_root: Path) -> bool:
                     return False
                 _CORPUS_CONTEXT_CACHE[key] = (built.census, built.context)
                 _CORPUS_CONTEXT_LANGUAGE_HASHES[key] = built.language_hash
+                _STORE_RELATION_USES[key] = built.relation_uses
                 _drop_corpus_caption_locked(key)
                 _trim_corpus_cache_locked(key)
         _catch_up_published_corpus(root, built.census)
@@ -4747,6 +4832,7 @@ class StoreCorpusBuild:
     context: SemanticCorpusContext
     census: tuple
     language_hash: str
+    relation_uses: StoreRelationUses
 
 
 # A snapshot holds at most one window of bodies while the background builder reads them.
@@ -4767,7 +4853,7 @@ def collect_store_corpus(vault_root: Path) -> StoreCorpusBuild | None:
     lineage or configuration, or ``_CORPUS_BUILD_ROUNDS`` rounds that never came within a page
     delta leave the caller to start over at a later point.
     """
-    from . import capture_inventory, state_migration
+    from . import capture_inventory, state_migration, state_paths
     from .collection_store import connection
     from .collection_store.views import store_identity
     from .vault_store import mode, ownership, read
@@ -4787,17 +4873,23 @@ def collect_store_corpus(vault_root: Path) -> StoreCorpusBuild | None:
     unparsed: dict[str, str | None] = {}
     raw_inputs: dict[str, capture_inventory.CaptureInput] = {}
     stored_entries: dict[str, tuple[str, str, int, int]] = {}
+    spellings: set[str] = set()
+    unchecked: set[str] = set()
 
     def consume(rel: str, source: str, *, identity: bool, member: bool) -> None:
+        header = None
         if identity:
-            identities[rel] = StableIdentityEntry(rel, _strict_page_identity(rel, source))
+            stable_id, header = _page_header(source)
+            identities[rel] = StableIdentityEntry(rel, stable_id)
         if member:
             states[rel] = _parse_page_state(
                 root, rel, source,
+                parsed_header=header,
                 relation_registry=relation_definitions,
                 language_registry=language,
                 owner_type_basis=owner_type_basis,
                 retain_candidates=False,
+                collect_relations=spellings,
             )
 
     def include_stored(rel: str) -> bool:
@@ -4824,7 +4916,9 @@ def collect_store_corpus(vault_root: Path) -> StoreCorpusBuild | None:
             return _configuration_entries(root, owned, view)
 
     def reread(view: read.StoreSnapshot, rels: Iterable[str]) -> dict[str, read.StoredPage | None]:
-        wanted = tuple(rel for rel in rels if owned(rel) and include_stored(rel))
+        rels = tuple(rel for rel in rels if owned(rel))
+        wanted = tuple(rel for rel in rels if include_stored(rel))
+        unchecked.update(view.page_metas(set(rels) - set(wanted)))
         view.prefetch_pages(wanted)
         return {rel: view.page(rel) for rel in wanted}
 
@@ -4838,6 +4932,9 @@ def collect_store_corpus(vault_root: Path) -> StoreCorpusBuild | None:
             stored_entries.pop(rel, None)
             if page is not None:
                 consume_stored(page)
+            unchecked.discard(rel)
+            if page is not None and rel not in states:
+                unchecked.add(rel)
 
     try:
         if not mode.store_mode_active(root):
@@ -4854,8 +4951,12 @@ def collect_store_corpus(vault_root: Path) -> StoreCorpusBuild | None:
                 revision = view.revision
             if initial is None or (start := _store_census_point(initial)) is None:
                 return None
-            owner_type_basis.loaded_dependency()
-            capture_type_dependency = note_types.Basis(root).loaded_dependency()
+            # Each load asks for the vault's state directory at every step. A request asks once, and so does the build:
+            # it runs beside saves, and what it burns here they wait for.
+            for basis in (owner_type_basis, capture_basis := note_types.Basis(root)):
+                with state_paths.resolution_scope():
+                    basis.loaded_dependency()
+            capture_type_dependency = capture_basis.dependency
 
             after = ""
             while True:
@@ -4871,6 +4972,8 @@ def collect_store_corpus(vault_root: Path) -> StoreCorpusBuild | None:
                         if not owned(meta.path):
                             return None
                         consume_stored(read.StoredPage(bodies[meta.path], meta))
+                    if ownership.is_markdown(meta.path) and meta.path not in states:
+                        unchecked.add(meta.path)
                 if len(metas) < _CORPUS_BUILD_BATCH_SIZE:
                     break
                 after = metas[-1].path
@@ -4983,8 +5086,11 @@ def collect_store_corpus(vault_root: Path) -> StoreCorpusBuild | None:
     context = replace(
         context, capture_inventory=inventory, unparsed_titles=MappingProxyType(unparsed)
     )
+    uses = StoreRelationUses(
+        (lineage["store_id"], lineage["instance_id"]), point, frozenset(spellings), frozenset(unchecked),
+    )
     census = tuple(sorted((*disk, *stored_entries.values(), *final)))
-    return StoreCorpusBuild(context, census, f"{language.schema_version}:{language.content_hash}")
+    return StoreCorpusBuild(context, census, f"{language.schema_version}:{language.content_hash}", uses)
 
 
 def advance_corpus_for_store_commit(
@@ -5114,7 +5220,7 @@ def advance_corpus_to_audit_point(
                 # it fires on every read until a build lands, so it stays out of the INFO log.
                 return False
             if (found := _moved_unowned_pages(root, walked[0])) is None:
-                return declined("census_moved")
+                return declined("unowned_census_unusable")
             moved = (*committed, *found)
         with _corpus_update_turn(root, hook=not for_reader):
             with _CORPUS_CONTEXT_CACHE_LOCK:
@@ -5140,17 +5246,19 @@ def advance_corpus_to_audit_point(
                     or _without_commit_point(config)
                     != _without_commit_point(_stored_config_census(entry[0]))
                 ):
-                    return declined("too_many_audit_rows" if named is None else "census_moved")
+                    return declined("too_many_audit_rows" if named is None else "config_moved")
                 delta = set(named[1])
                 delta.update(moved)
                 if len(delta) > limit:
                     return declined("too_many_pages_named")
                 changed = tuple(sorted(delta))
+                spellings: set[str] = set()
                 if changed:
                     context = _reconcile_markdown_delta(
                         root, entry[1], changed,
                         relation_definitions=relation_definitions, language=language,
                         patch_only=holds_saves,
+                        collect_relations=spellings,
                     )
                 else:
                     # Derivation changes the inventory's raw revision witness while its inputs stay
@@ -5166,6 +5274,9 @@ def advance_corpus_to_audit_point(
                         return True
                 if context is None:
                     return declined("delta_not_local")
+                # A move names both paths. Only a surviving, unparsed page remains to check.
+                missing = {rel for rel in named[1] if rel not in context.pages}
+                missed = frozenset(view.page_metas(missing)) if missing else frozenset()
                 patched = _patch_markdown_census(
                     root, entry[0], changed_paths=changed, deleted_paths=()
                 )
@@ -5174,13 +5285,20 @@ def advance_corpus_to_audit_point(
                 if _CORPUS_CONTEXT_CACHE.get(cache_key) is not entry:
                     continue
                 _CORPUS_CONTEXT_CACHE[cache_key] = (census, context)
+                uses = _STORE_RELATION_USES.get(cache_key)
+                if (uses is not None and uses.point == point
+                        and (_STORE_CENSUS_MARKER, f"r:{uses.store[0]}:{uses.store[1]}", named[0], 0) in config):
+                    _STORE_RELATION_USES[cache_key] = StoreRelationUses(
+                        uses.store, named[0], uses.names if spellings <= uses.names else uses.names.union(spellings),
+                        (uses.unchecked - named[1]) | missed if named[1] else uses.unchecked,
+                    )
                 # A store-mode vault's registry never sees a file event (the watcher seeds none), so a
                 # kept caption always matches and every build would be an event hit that never proves
                 # the files the store does not own. The next reader proves them
                 # (`_store_resident_entry`).
                 _drop_corpus_caption_locked(cache_key)
             return True
-    return declined("census_moved")
+    return declined("attempts_exhausted")
 
 
 def _moved_unowned_pages(root: Path, census: tuple) -> tuple[str, ...] | None:
@@ -5431,6 +5549,13 @@ def corpus_registry_overrides(
     return registry, language_registry
 
 
+def resident_relation_uses(root: Path) -> StoreRelationUses | None:
+    """Borrow the raw candidates without a walk. The writer must prove the store and audit point."""
+    key = _corpus_cache_key(root)
+    with _CORPUS_CONTEXT_CACHE_LOCK:
+        return _STORE_RELATION_USES.get(key)
+
+
 def resident_pages(vault_root: Path) -> Mapping[str, SemanticPageState]:
     """The page states that the shared structural corpus holds now, or none: no build and no currency proof.
 
@@ -5489,6 +5614,32 @@ def _rereading(cache_key: tuple[str, str]) -> dict[str, str]:
     with _CORPUS_CONTEXT_CACHE_LOCK:
         resident = cache_key in _CORPUS_CONTEXT_CACHE
     return {"lead": "Memory is re-reading the notes after a change."} if resident else {}
+
+
+def require_store_corpus_for_save(root: Path) -> None:
+    """Catch up a bounded page change before the save builds a resolver or judges its text.
+
+    Only the store worker with a background publisher would refuse this save later anyway. An existing page is read
+    first: a kept save must hold the version that its caller meant (`remember_hash`), and an edit that can never apply
+    must hear why.
+    """
+    from .collection_store import runtime
+
+    if (runtime.worker_writes_enabled() and corpus_context_cache_enabled() and runtime.on_store_thread(root)
+            and _store_census_owns(root) is not None and not corpus_is_resident(root)
+            and not advance_corpus_to_audit_point(root, for_reader=True)):
+        raise _store_corpus_warming(root)
+
+
+def save_resolver(root: Path) -> Any:
+    """The link resolver of a save. With the corpus behind, building it would read every page of the vault.
+
+    `find.writer_resolver_snapshot` also serves callers that never need a semantic preflight.
+    """
+    from . import find
+
+    require_store_corpus_for_save(root)
+    return find.writer_resolver_snapshot(root)
 
 
 def _store_corpus_warming(root: Path) -> OpError:
@@ -5756,6 +5907,19 @@ def build_corpus_context_with_census(
                 report["kept"] = "prospective"
                 emit_enrichment()
                 return context, census
+        # A save racing publication would otherwise repeat the whole warm here. Only a
+        # retryable store attempt can hand the wait back to its request thread.
+        if (writer_preflight and memo is None and not restricted
+                and find_module.writer_enrichment_in_flight(root) is not None):
+            from . import writer_lease
+            from .collection_store import runtime
+
+            if runtime.on_store_thread(root) and writer_lease._active_capture_preparation_retry() is not None:
+                raise CorpusBehind(
+                    "MUTATION_WARMING", "the store is preparing the changed definitions for saves",
+                    "Retry the same save after the definitions are ready.",
+                    details={"status": "retryable", "committed": False, "retry_after_ms": 750},
+                )
         # A filter decides every page: as one set, under one snapshot.
         admit_started = time.perf_counter()
         cache = None if visible is None else _bound_release_cache(root)
@@ -6452,6 +6616,42 @@ def _build_corpus_context_uncached(
     relation_definitions: relation_registry.RelationRegistry,
     language: semantic_language_registry.SemanticLanguageRegistry,
 ) -> SemanticCorpusContext:
+    """The corpus context from every page. The build reads the vault's mode once, not once for each page."""
+    from .vault_store import mode
+
+    with mode.read_mode_scope(root):
+        return _corpus_context_of_every_page(
+            root, candidate=candidate, relation_definitions=relation_definitions, language=language,
+        )
+
+
+def _corpus_context_of_every_page(
+    root: Path,
+    *,
+    candidate: SemanticPageState | None,
+    relation_definitions: relation_registry.RelationRegistry,
+    language: semantic_language_registry.SemanticLanguageRegistry,
+) -> SemanticCorpusContext:
+    def read() -> SemanticCorpusContext:
+        return _read_every_page(
+            root, candidate=candidate, relation_definitions=relation_definitions, language=language,
+        )
+
+    with access.held_policy(root) as moved:
+        context = read()
+        if not moved():
+            return context
+    # The Access rules changed while the pages were read. This pass reads them for each page, as they are now.
+    return read()
+
+
+def _read_every_page(
+    root: Path,
+    *,
+    candidate: SemanticPageState | None,
+    relation_definitions: relation_registry.RelationRegistry,
+    language: semantic_language_registry.SemanticLanguageRegistry,
+) -> SemanticCorpusContext:
     request_budget.checkpoint()
     from . import capture_inventory
 
@@ -6459,7 +6659,10 @@ def _build_corpus_context_uncached(
     states: dict[str, SemanticPageState] = {}
     candidate_path = candidate.path if candidate is not None else None
     eligible: dict[str, Path] = {}
-    paths = find_corpus.corpus_paths(root, "vault", lambda **walk: vault.walk_vault_md(root, **walk))
+    # Closed pages stay: the context is matched with the file registry, which lists each page. Its readers filter.
+    paths = find_corpus.corpus_paths(
+        root, "vault", lambda **walk: vault.walk_vault_md(root, **walk), with_closed_pages=True
+    )
     # A stored page's path is the store's: resolving its file would stat a projection.
     store_mode = isinstance(paths, find_corpus.StoreCorpus)
     stored = {root.joinpath(*meta.path.split("/")): meta.path for meta in paths.pages} if store_mode else {}
@@ -6481,7 +6684,7 @@ def _build_corpus_context_uncached(
     # state shares the document held here, so the new structural state takes the same one when it is equal.
     replaced = resident_pages(root)
 
-    def consume(rel_path: str, source: str) -> None:
+    def consume(rel_path: str, source: str, header: _ParsedHeader | None = None) -> None:
         if capture_inventory.raw_path(root, rel_path):
             raw_inputs[rel_path] = capture_inventory.input_from_bytes(root, rel_path, source.encode("utf-8"))
         if rel_path in eligible:
@@ -6493,6 +6696,7 @@ def _build_corpus_context_uncached(
                 language_registry=language,
                 owner_type_basis=owner_type_basis,
                 retain_candidates=False,
+                parsed_header=header,
             )
             held = replaced.get(rel_path)
             if held is not None and held.source_hash == state.source_hash and held.document == state.document:
@@ -6513,14 +6717,11 @@ def _build_corpus_context_uncached(
         identity_census = identity_census.with_page(
             candidate, casefold_paths=vault.vault_casefolds(root)
         )
-    context = _context_from_state_map(
+    return _context_from_state_map(
         root,
         states,
         _copy_registry(relation_definitions),
         identity_census,
-    )
-    return replace(
-        context,
         capture_inventory=capture_inventory.collect(root, raw_inputs),
         unparsed_titles=(
             _unparsed_titles(
@@ -6605,30 +6806,22 @@ def _unreadable_identity_page(
     )
 
 
-def _strict_page_identity(rel: str, source: str) -> str | None:
-    """The stable identity that the identity census reads from a page's text, by its strict parse.
+#: What `vault.parse_frontmatter` returns for a page whose line breaks are all LF.
+_ParsedHeader = tuple[dict[str, Any], str, str | None]
 
-    Frontmatter that the strict parse refuses holds no identity when the lenient parse, which every
-    read uses, finds no identity key either: reads resolve no reference to such a page, so it cannot
-    take part in uniqueness, and one broken page never blocks writes to the others. The audit names
-    it (`frontmatter_compliance`). A refused page whose lenient parse still finds an identity key,
-    such as a duplicated key that the lenient parse resolves to its last value, refuses the census:
-    leaving it out would let a second page take its identity unseen.
+
+def _page_header(source: str) -> tuple[str | None, _ParsedHeader]:
+    """The stable identity that the identity census reads from a page's text, and the parse that it read it from.
+
+    One broken page never blocks writes to the others. The parse is the lenient one that every read uses,
+    so a page with a repeated key keeps its identity from a second page exactly as references resolve it.
+    The audit names such a page (`frontmatter_compliance`), and a write to it says which line to fix.
     """
     # Newlines as `_parse_page_state` and the reference scan read them:
     # on raw bytes a CR-only page shows no frontmatter, so no identity.
     logical_source = source.replace("\r\n", "\n").replace("\r", "\n")
-    try:
-        frontmatter, _, _ = vault.parse_frontmatter(logical_source, strict=True)
-    except vault.FrontmatterError as error:
-        lenient, _, _ = vault.parse_frontmatter(logical_source)
-        if not read_identity(lenient).present:
-            return None
-        raise activation_manifest.ActivationManifestError(
-            error.code,
-            f"could not safely inspect stable identity at {rel}: {error.reason}",
-        ) from error
-    return read_identity(frontmatter).id
+    header = vault.parse_frontmatter(logical_source)
+    return read_identity(header[0]).id, header
 
 
 def _casefolded_name(item: os.DirEntry) -> str:
@@ -6638,18 +6831,19 @@ def _casefolded_name(item: os.DirEntry) -> str:
 def _build_identity_census(
     root: Path,
     *,
-    consume: Callable[[str, str], None] | None = None,
+    consume: Callable[[str, str, _ParsedHeader], None] | None = None,
 ) -> tuple[StableIdentityCensus, Mapping[str, str]]:
-    """Validate canonical KB pages and immediately consume each page's raw text."""
+    """Validate canonical KB pages and immediately consume each page's raw text and parsed header."""
     request_budget.checkpoint()
     kb = vault.kb_root(root)
     entries: list[StableIdentityEntry] = []
     owned = _store_census_owns(root)
 
-    def admit(rel: str, source: str, path: Path) -> None:
-        entries.append(StableIdentityEntry(rel, _strict_page_identity(rel, source)))
+    def admit(rel: str, source: str) -> None:
+        stable_id, header = _page_header(source)
+        entries.append(StableIdentityEntry(rel, stable_id))
         if consume is not None:
-            consume(rel, source)
+            consume(rel, source, header)
 
     def unreadable(rel: str, path: Path) -> activation_manifest.ActivationManifestError:
         return _unreadable_identity_page(root, rel, path)
@@ -6746,7 +6940,7 @@ def _build_identity_census(
                 continue
             except (OSError, UnicodeDecodeError) as error:
                 raise unreadable(rel, path) from error
-            admit(rel, source, path)
+            admit(rel, source)
 
     def stored_pages() -> None:
         # The walk's name rules, applied to each folder and file name of a stored page's path.
@@ -6762,8 +6956,7 @@ def _build_identity_census(
                 chunk = members[start : start + read.KEYS_PER_QUERY]
                 bodies = view.bodies(chunk)
                 for rel in chunk:
-                    path = root.joinpath(*rel.split("/"))
-                    admit(rel, _decode_stored_identity_source(root, rel, bodies[rel]), path)
+                    admit(rel, _decode_stored_identity_source(root, rel, bodies[rel]))
 
     if owned is not None:
         stored_pages()
@@ -6808,6 +7001,8 @@ def _context_from_state_map(
     *,
     writer_visibility: Any = _DECIDE,
     prior_claims: Any = None,
+    capture_inventory: Any = None,
+    unparsed_titles: Any = None,
 ) -> SemanticCorpusContext:
     request_budget.checkpoint()
     ordered_pages = {path: states[path] for path in sorted(states)}
@@ -6825,6 +7020,8 @@ def _context_from_state_map(
         facts=facts,
         writer_visibility=writer_visibility,
         prior_claims=prior_claims,
+        capture_inventory=capture_inventory,
+        unparsed_titles=unparsed_titles,
     )
 
 
@@ -7129,12 +7326,18 @@ def _context_from_resolved_state(
     writer_visibility: Any = _DECIDE,
     validated_census: activation_manifest.ActivationCensus | None = None,
     prior_claims: Any = None,
+    capture_inventory: Any = None,
+    unparsed_titles: Any = None,
 ) -> SemanticCorpusContext:
     inbound: dict[str, list[RelationFact]] = {}
     outbound: dict[str, list[RelationFact]] = {}
     dependencies: dict[str, list[str]] = {}
+    # A vault repeats few link targets over many facts, so the keys of each are read once.
+    keys_by_target: dict[str, tuple[str, ...]] = {}
     for fact in foreground_priority.yielding_in_bulk(facts):
-        for key in _dependency_keys(fact.raw_target):
+        if (keys := keys_by_target.get(fact.raw_target)) is None:
+            keys = keys_by_target[fact.raw_target] = _dependency_keys(fact.raw_target)
+        for key in keys:
             dependencies.setdefault(key, []).append(fact.identity)
         if fact.logical_source_path in ordered_pages:
             outbound.setdefault(fact.logical_source_path, []).append(fact)
@@ -7159,9 +7362,7 @@ def _context_from_resolved_state(
         resolver_titles=resolver.titles,
         resolver_candidates_by_key=resolver.candidates_by_key,
         resolver_link_index=resolver.link_index,
-        raw_target_dependencies=_mapping_of_tuples(
-            {key: tuple(sorted(values)) for key, values in dependencies.items()}
-        ),
+        raw_target_dependencies={key: sorted(values) for key, values in dependencies.items()},
         relation_facts=facts,
         eligible_governed_paths=frozenset(
             state.path for state in ordered_pages.values() if state.eligible_governed
@@ -7172,23 +7373,15 @@ def _context_from_resolved_state(
         connectable_target_paths=frozenset(
             state.path for state in ordered_pages.values() if state.connectable_target
         ),
-        inbound=_mapping_of_tuples(
-            {
-                key: tuple(sorted(values, key=lambda item: item.identity))
-                for key, values in inbound.items()
-            }
-        ),
-        outbound=_mapping_of_tuples(
-            {
-                key: tuple(sorted(values, key=lambda item: item.identity))
-                for key, values in outbound.items()
-            }
-        ),
+        inbound={key: sorted(values, key=lambda item: item.identity) for key, values in inbound.items()},
+        outbound={key: sorted(values, key=lambda item: item.identity) for key, values in outbound.items()},
         activation_census=census,
         identity_census=identity_census,
         registry=registry,
         writer_visibility=writer_visibility,
         prior_claims=prior_claims,
+        capture_inventory=capture_inventory,
+        unparsed_titles=unparsed_titles,
     )
 
 
@@ -7311,9 +7504,11 @@ def _registry_resolution(
     return selected
 
 
+_FACT_JSON = json.JSONEncoder(sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
 def _fact_identity(payload: Mapping[str, Any]) -> str:
-    encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+    return hashlib.sha256(_FACT_JSON.encode(payload).encode("utf-8")).hexdigest()
 
 
 def _authored_relations(
@@ -7355,14 +7550,18 @@ def _derive_relation_facts(
     *,
     target_states: Mapping[str, SemanticPageState] | None = None,
     complete_authored_effects: bool = False,
-    writer_view: tuple[str, Callable[[str], bool]] | None = None,
+    visible: Callable[[str], bool] | None = None,
+    only_targets: Mapping[str, Collection[str]] | None = None,
 ) -> tuple[RelationFact, ...]:
-    """`writer_view` is `(page path, visible)`: that page's targets resolve
-    only over the pages `visible` admits (a writer's own view, see
-    `vault.writer_link_visibility`); every other page resolves over all.
+    """With `visible`, the targets of `states` resolve only over the pages it admits (a writer's own view, see
+    `vault.writer_link_visibility`); without it they resolve over all.
+
+    A page that `only_targets` names gives only its relations with one of those targets as written. Relations that are
+    counted as repeats of each other have the same target, so each fact keeps its identity.
     """
     resolved_states = target_states if target_states is not None else states
     raw_facts: list[dict[str, Any]] = []
+    frontmatter_fields = registry.frontmatter_fields()
     for state in foreground_priority.yielding_in_bulk(states.values()):
         for relation in state.document.note_relations:
             raw_facts.append(
@@ -7393,7 +7592,7 @@ def _derive_relation_facts(
                         "reverse": False,
                     }
                 )
-        for field_name, binding in registry.frontmatter_fields().items():
+        for field_name, binding in frontmatter_fields.items():
             reverse = binding.direction == "reverse"
             for raw_target in _frontmatter_targets(state.frontmatter.get(field_name)):
                 raw_facts.append(
@@ -7425,7 +7624,12 @@ def _derive_relation_facts(
                         "reverse": False,
                     }
                 )
-    return _relation_facts_from_rows(root, raw_facts, resolver, registry, resolved_states, writer_view)
+    if only_targets:
+        raw_facts = [
+            row for row in raw_facts
+            if (targets := only_targets.get(row["authored"].path)) is None or str(row["raw_target"]) in targets
+        ]
+    return _relation_facts_from_rows(root, raw_facts, resolver, registry, resolved_states, visible)
 
 
 def stored_relationship_fact(
@@ -7468,12 +7672,16 @@ def _relation_facts_from_rows(
     resolver: vault.WikilinkResolver | None,
     registry: relation_registry.RelationRegistry,
     resolved_states: Mapping[str, SemanticPageState],
-    writer_view: tuple[str, Callable[[str], bool]] | None,
+    visible: Callable[[str], bool] | None,
 ) -> tuple[RelationFact, ...]:
     from .collection_store import aliases
 
     occurrences: Counter[tuple[str, str, str, str, str, str]] = Counter()
     facts: list[RelationFact] = []
+    # A vault repeats few relations over many rows. The registry stands in the value, so its id names it alone.
+    resolutions: dict[tuple, tuple[relation_registry.RelationRegistry, relation_registry.RelationResolution]] = {}
+    # They repeat the target of a link too. Only a link that names no page (`#anchor`) depends on the page that holds it.
+    targets: dict[tuple[str, str | None], tuple[str, str | None, str | None, str | None]] = {}
     retired = aliases.batch_link_targets(
         root, lambda: (raw["raw_target"] for raw in raw_facts if not raw.get("bound_target")),
     )
@@ -7485,16 +7693,13 @@ def _relation_facts_from_rows(
             target_status, target_alias = "resolved", None
         else:
             assert resolver is not None
-            target_status, resolved_target, target_anchor, target_alias = _resolve_target(
-                root,
-                raw["raw_target"],
-                resolver,
-                writer_view[1]
-                if writer_view is not None and state.path == writer_view[0]
-                else None,
-                source_path=state.path,
-                retired=retired,
-            )
+            raw_target = raw["raw_target"]
+            link = raw_target, None if _target_parts(raw_target)[0] else state.path
+            if link not in targets:
+                targets[link] = _resolve_target(
+                    root, raw_target, resolver, visible, source_path=state.path, retired=retired,
+                )
+            target_status, resolved_target, target_anchor, target_alias = targets[link]
         resolved_base = resolved_target.split("#", 1)[0] if resolved_target else None
         target_state = resolved_states.get(resolved_base or "")
         target_kind = "file" if target_state is not None else "unresolved"
@@ -7519,15 +7724,19 @@ def _relation_facts_from_rows(
                 target_ref = target_unit.unit_ref
                 target_unit_fingerprint = target_unit.fingerprint
                 target_kind = target_unit.kind
-        resolution = _registry_resolution(
-            selected_registry,
-            raw["raw_relation"],
-            projects=state.projects,
-            page_type=state.page_type,
-            source_kind=raw["source_kind"],
-            target_kind=target_kind,
-            origin=raw["origin"],
-        )
+        scope = (id(selected_registry), raw["raw_relation"], state.projects, state.page_type, raw["source_kind"],
+                 target_kind, raw["origin"])
+        if scope not in resolutions:
+            resolutions[scope] = selected_registry, _registry_resolution(
+                selected_registry,
+                raw["raw_relation"],
+                projects=state.projects,
+                page_type=state.page_type,
+                source_kind=raw["source_kind"],
+                target_kind=target_kind,
+                origin=raw["origin"],
+            )
+        resolution = resolutions[scope][1]
         definition = resolution.definition
         if raw["reverse"]:
             logical_source = resolved_base or _target_parts(raw["raw_target"])[0]
@@ -7535,10 +7744,11 @@ def _relation_facts_from_rows(
         else:
             logical_source = state.path
             logical_target = resolved_base or _target_parts(raw["raw_target"])[0]
+        relation = relation_registry.normalize_relation(raw["raw_relation"])
         occurrence_key = (
             f"{state.identity_kind}:{state.identity}",
             raw["origin"],
-            relation_registry.normalize_relation(raw["raw_relation"]),
+            relation,
             str(raw["raw_target"]),
             str(raw["anchor"] or ""),
             str(raw["element_identity"] or ""),
@@ -7548,7 +7758,7 @@ def _relation_facts_from_rows(
             "authored_identity_kind": state.identity_kind,
             "authored_identity": state.identity,
             "origin": raw["origin"],
-            "relation": relation_registry.normalize_relation(raw["raw_relation"]),
+            "relation": relation,
             "raw_target": raw["raw_target"],
             "authored_anchor": raw["anchor"],
             "authored_element_identity": context_refs.stored(raw["element_identity"]),
@@ -7879,7 +8089,7 @@ def _qualifying_body_wikilink_targets(
 def _unique_stable_identity(page: SemanticPageState, corpus: SemanticCorpusContext) -> bool:
     return (
         page.identity_kind == "exomem_id"
-        and corpus.identity_census.paths_by_identity.get(page.identity) == (page.path,)
+        and corpus.identity_owners(page.identity) == (page.path,)
     )
 
 
@@ -7913,72 +8123,109 @@ def is_relation_review_current(
     )
 
 
+def _possible_links(page: SemanticPageState, corpus: SemanticCorpusContext) -> dict[str, set[str]]:
+    """The targets as written of each relation that reaches `page`, or that would if other pages were absent, by author."""
+    from . import prior_claims as claims_module
+
+    root = corpus.vault_root
+    claims = corpus.prior_claims if corpus.prior_claims is not None else claims_module.current(root)
+    keys = _resolver_dependency_keys(root, {page.path: page.title}) | _resolver_dependency_keys(
+        root, {prior.removesuffix(".md") + ".md": "" for prior in claims.priors_of(page.path)}
+    )
+    if not corpus.facts_by_identity:
+        corpus.facts_by_identity.update((fact.identity, fact) for fact in corpus.relation_facts)
+    reaching = [*corpus.outbound.get(page.path, ()), *corpus.inbound.get(page.path, ())]
+    reaching.extend(
+        corpus.facts_by_identity[identity] for key in keys for identity in corpus.raw_target_dependencies.get(key, ())
+    )
+    links: dict[str, set[str]] = {}
+    for fact in reaching:
+        links.setdefault(fact.authored_path, set()).add(fact.raw_target)
+    return links
+
+
+def relations_in_view(
+    corpus: SemanticCorpusContext, visible: Callable[[str], bool] | None
+) -> dict[str, list[RelationFact]]:
+    """What `writer_view_relations` derives for each page, by page, for a caller that judges every page of a corpus."""
+    facts = _stored_facts_in_view(corpus, visible)
+    if visible is not None:
+        facts += _derive_relation_facts(
+            corpus.vault_root,
+            {path: state for path, state in corpus.pages.items() if visible(path)},
+            corpus.link_resolver(),
+            corpus.registry,
+            target_states=corpus.pages,
+            visible=visible,
+        )
+    view: dict[str, list[RelationFact]] = {}
+    for fact in facts:
+        for path in {fact.logical_source_path, fact.logical_target_path}:
+            view.setdefault(path, []).append(fact)
+    return view
+
+
 def writer_view_relations(
     page: SemanticPageState,
     corpus: SemanticCorpusContext,
     *,
     visible: Callable[[str], bool] | None | object = _DECIDE,
-    resolver: vault.WikilinkResolver | None = None,
+    view: Mapping[str, Sequence[RelationFact]] | None = None,
 ) -> tuple[tuple[RelationFact, ...], tuple[RelationFact, ...], Callable[[str], bool] | None]:
     """The page's outbound and inbound facts as the current writer may judge them.
 
     For the owner, an ungoverned vault, or a page the writer may not see, the
     corpus facts as they stand and `None`. For any other writer judging a page
-    it may see: the page's own targets resolve only over the pages that writer
-    may see, and a fact a page withheld from it authors is dropped, so the
-    judgement reads as it would without those pages. The corpus itself, which
-    also feeds the published graph, keeps every fact.
+    it may see: the page's own targets, and those of every link that could reach
+    it, resolve only over the pages that writer may see, and a fact a page
+    withheld from it authors is dropped, so the judgement reads as it would
+    without those pages. The corpus itself, which also feeds the published
+    graph, keeps every fact.
 
     A caller judging many pages of one corpus passes the writer's `visible`
-    (from `vault.writer_link_visibility`) rather than deciding it per page. The
-    `resolver` defaults to the maps the corpus already holds, so no page builds one.
+    (from `vault.writer_link_visibility`) rather than deciding it per page, and
+    the `view` of `relations_in_view`, so that no page is derived twice.
     """
-    outbound = corpus.outbound.get(page.path, ())
-    inbound = corpus.inbound.get(page.path, ())
     if visible is _DECIDE:
         visible = corpus.writer_visibility
     if visible is _DECIDE:
         visible = vault.writer_link_visibility(corpus.vault_root)
-    stored = _stored_facts_in_view(corpus, visible)
-    extra_out = tuple(fact for fact in stored if fact.logical_source_path == page.path)
-    extra_in = tuple(fact for fact in stored if fact.logical_target_path == page.path)
-    if visible is None or not callable(visible) or not visible(page.path):
-        return (*outbound, *extra_out), (*inbound, *extra_in), None
-    if resolver is None:
-        resolver = corpus.link_resolver()
-    own = _derive_relation_facts(
-        corpus.vault_root,
-        {page.path: page},
-        resolver,
-        corpus.registry,
-        target_states=corpus.pages,
-        writer_view=(page.path, visible),
-    )
-
-    def _kept(facts: Iterable[RelationFact]) -> list[RelationFact]:
-        return [
-            fact for fact in facts if fact.authored_path != page.path and visible(fact.authored_path)
-        ]
-
+    judged = callable(visible) and visible(page.path)
+    if view is not None:
+        # The text of a link that resolves nowhere in the view can still be the path of a page that the view hides.
+        facts = view.get(page.path, ()) if judged or not callable(visible) else ()
+    else:
+        facts = _stored_facts_in_view(corpus, visible)
+        if judged:
+            links = _possible_links(page, corpus)
+            links.pop(page.path, None)
+            authors = sorted(filter(visible, links))
+            facts += _derive_relation_facts(
+                corpus.vault_root,
+                {page.path: page, **{path: corpus.pages[path] for path in authors}},
+                corpus.link_resolver(),
+                corpus.registry,
+                target_states=corpus.pages,
+                visible=visible,
+                only_targets=links,
+            )
+    outbound = tuple(fact for fact in facts if fact.logical_source_path == page.path)
+    inbound = tuple(fact for fact in facts if fact.logical_target_path == page.path)
+    if not judged:
+        return (*corpus.outbound.get(page.path, ()), *outbound), (*corpus.inbound.get(page.path, ()), *inbound), None
     return (
-        tuple(
-            sorted(
-                (*_kept(outbound), *(f for f in own if f.logical_source_path == page.path), *extra_out),
-                key=lambda item: item.identity,
-            )
-        ),
-        tuple(
-            sorted(
-                (*_kept(inbound), *(f for f in own if f.logical_target_path == page.path), *extra_in),
-                key=lambda item: item.identity,
-            )
-        ),
+        tuple(sorted(outbound, key=lambda item: item.identity)),
+        tuple(sorted(inbound, key=lambda item: item.identity)),
         visible,
     )
 
 
 def writer_visible(corpus: SemanticCorpusContext) -> Callable[[str], bool]:
-    """Whether the current writer may see a page; every page for the owner or an ungoverned vault."""
+    """Whether a page counts for the current writer: one that the writer may see and that no `excluded` folder holds.
+
+    It leaves pages out for the owner too once `_access.yaml` closes a folder, so it does not tell who is restricted:
+    `egress.caller_restricted` does.
+    """
     visible = corpus.writer_visibility
     if visible is _DECIDE:
         visible = vault.writer_link_visibility(corpus.vault_root)
@@ -8011,7 +8258,7 @@ def writer_authored_facts(
         corpus.link_resolver(),
         corpus.registry,
         target_states=corpus.pages,
-        writer_view=(page.path, visible),
+        visible=visible,
     )
     return tuple(sorted((*authored, *stored), key=lambda item: item.identity))
 
@@ -8958,10 +9205,13 @@ def _self_mark_findings(
 
     The type is judged by the entity type's `self_identity` attribute, never by its key. A second holder
     refuses only the write that sets the mark: a mark that two pages already carry is reported by the
-    `owner_page` state, and it blocks no unrelated edit of either page.
+    `owner_page` state, and it blocks no unrelated edit of either page. A restricted writer never sets the
+    mark: an answer that followed from the holder would tell of a page withheld from that writer.
     """
     if page_fields.SHIPPED_IDENTITY_FIELDS.isdisjoint(page.frontmatter):
         return []
+    from .governance import egress
+    from .governance.principal import effective_principal
 
     findings: list[ContractFinding] = []
     for name in sorted(page_fields.identity_fields(corpus.vault_root)):
@@ -8990,12 +9240,27 @@ def _self_mark_findings(
             ))
         if before is not None and before.frontmatter.get(name) is True:
             continue
+        # The explicit principal keeps a caller that no surface bound restricted. In a vault that can hide nothing from
+        # that caller there is no filter, and it sets the mark.
+        if egress.caller_restricted(corpus.vault_root, principal=effective_principal()) and (
+            egress.restricted_release_filter(corpus.vault_root) is not None
+        ):
+            findings.append(ContractFinding(
+                code="SELF_MARK_OWNER_ONLY", severity="error", path=page.path, span=None,
+                detail=f"{name}: true marks the owner's own page, and this client cannot set it",
+                remediation=f"Remove {name} from this page. The owner sets it.",
+                governed_element_identity=identity, resolved_rule=("semantic_contract", name, "writer"),
+            ))
+            continue
         status_basis = lifecycle_statuses.Basis(corpus.vault_root)
+        counts = writer_visible(corpus)
         # A page whose lifecycle class cannot be told holds the mark until someone shows it does not.
         holders = sorted(
             f'{other.path} ("{other.title}")'
             for other in corpus.pages.values()
             if other.path != page.path and other.frontmatter.get(name) is True
+            # A page in a closed folder is not the owner's page in `owner_page`, so it holds nothing here either.
+            and counts(other.path)
             # A mark on a type that cannot carry it claims nothing, so it holds nothing either.
             and types.carries_self_mark(str(other.frontmatter.get("entity_type") or ""))
             and (other.status_class or status_basis.classify(
@@ -9012,6 +9277,64 @@ def _self_mark_findings(
                 governed_element_identity=identity, resolved_rule=("semantic_contract", name, "single_holder"),
             ))
     return findings
+
+
+def _life_date_findings(
+    page: SemanticPageState, root: Path, before: SemanticPageState | None,
+) -> list[ContractFinding]:
+    if page_fields.SHIPPED_LIFE_DATE_FIELDS.isdisjoint(page.frontmatter) or page_role(page) != "entity":
+        return []
+    fields = page_fields.life_date_fields(root)
+    if before is not None and (
+        page.page_type == before.page_type
+        and page.frontmatter.get("entity_type") == before.frontmatter.get("entity_type")
+        and all(
+            (key in page.frontmatter) == (key in before.frontmatter)
+            and type(page.frontmatter.get(key)) is type(before.frontmatter.get(key))
+            and page.frontmatter.get(key) == before.frontmatter.get(key)
+            for key in fields.values()
+        )
+    ):
+        return []
+    try:
+        life_dates.check_page(root, page.path, page.frontmatter, fields, life_dates.owner_day(root))
+    except life_dates.LifeDateError as error:
+        return [ContractFinding(
+            code=life_dates.INVALID_LIFE_DATE, severity="error", path=page.path, span=None,
+            detail=error.detail, remediation=error.remediation,
+            governed_element_identity=("frontmatter", error.field),
+            resolved_rule=("semantic_contract", error.field, page_fields.LIFE_DATE_ROLE),
+        )]
+    return _several_date_findings(page, root, before, fields)
+
+
+def _several_date_findings(
+    page: SemanticPageState, root: Path, before: SemanticPageState | None, fields: Mapping[str, str],
+) -> list[ContractFinding]:
+    """Hold a changed life-date field that the type declares as a facet of several values to the facet's own rules."""
+    from datetime import date
+
+    from . import kind_move, link
+
+    types = kind_move.page_entity_types(root, page.path, page.frontmatter)
+    type_name = str(page.frontmatter.get("entity_type") or "")
+    for name in sorted(life_dates.facets_of_several(types, type_name) & set(fields.values()) & set(page.frontmatter)):
+        value = page.frontmatter[name]
+        if before is not None and before.frontmatter.get(name) == value:
+            continue
+        # The page state holds a list as a tuple, and YAML reads an unquoted day as a date.
+        several = isinstance(value, (list, tuple))
+        given = [day.isoformat() if isinstance(day, date) else day for day in value] if several else value
+        try:
+            link.check_facets(types, type_name, {name: given})
+        except link.LinkError as error:
+            return [ContractFinding(
+                code=error.code, severity="error", path=page.path, span=None, detail=error.reason,
+                remediation=f"Give {name} the values that its facet declaration takes.",
+                governed_element_identity=("frontmatter", name),
+                resolved_rule=("semantic_contract", name, page_fields.LIFE_DATE_ROLE),
+            )]
+    return []
 
 
 def _raw_findings(
@@ -9053,12 +9376,13 @@ def _raw_findings(
             resolved_rule=("semantic_contract", "stance", "boolean"),
         ))
     findings.extend(_self_mark_findings(page, corpus, before))
+    findings.extend(_life_date_findings(page, corpus.vault_root, before))
     findings.extend(_profile_topic_findings(page, corpus.vault_root))
     findings.extend(_diagnostic_findings(page))
     minimum_finding = _missing_semantic_unit_finding(page)
     if minimum_finding is not None:
         findings.append(_definitions_unavailable_finding(page) if page.definitions_unavailable else minimum_finding)
-    owners = corpus.identity_census.paths_by_identity.get(page.identity)
+    owners = corpus.identity_owners(page.identity)
     if page.identity_kind == "exomem_id" and not identity_owners_match(
         owners, page.path, folds=vault.vault_casefolds(corpus.vault_root)
     ):

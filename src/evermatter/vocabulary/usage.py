@@ -14,6 +14,7 @@ owner only (`egress.owner_only_aggregate`), decided before anything is read.
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -64,8 +65,9 @@ def _graph_rows(vault_root: Path, sql: str, *, semantic: bool = False) -> list[t
 
     `sql` names a stored table as a `{graph_nodes}`, `{graph_node_rows}`, `{graph_edges}` or
     `{graph_unit_categories}` field, which each snapshot fills with its trusted source: the usage report reads
-    every stored row, for an owner only.
+    every stored row outside the closed folders, for an owner only.
     """
+    from .. import access
     from ..epistemic_graph import UNIT_CATEGORIES, EpistemicGraphIndex, trusted_source
 
     refusal: list[str] = []
@@ -89,6 +91,9 @@ def _graph_rows(vault_root: Path, sql: str, *, semantic: bool = False) -> list[t
             # A snapshot from before the table holds no unit with a second category.
             else "(SELECT NULL AS path, NULL AS node_key, NULL AS position, NULL AS category_key WHERE 0)"
         )
+        for name, source in sources.items():
+            if kept := access.open_rows(connection, vault_root, "source_path" if name == "graph_edges" else "path"):
+                sources[name] = f"(SELECT * FROM {source} WHERE {kept})"
         return [tuple(row) for row in connection.execute(sql.format(**sources)).fetchall()]
     except Exception:  # noqa: BLE001
         return "graph_unavailable"
@@ -288,6 +293,74 @@ def categories(vault_root: Path, snapshot: Snapshot) -> Usage:
         )
 
     return _guarded(vault_root, "graph semantic units", read)
+
+
+#: Why the categories in use are unknown when the request's clock stopped the store's read.
+STORE_DEADLINE = "catalogue_deadline"
+
+#: The categories in use, per vault: `root -> ((store identity, registry digest), Usage)`.
+_IN_USE: dict[str, tuple[tuple[object, ...], Usage]] = {}
+_IN_USE_LOCK = threading.Lock()
+
+
+def categories_in_use(vault_root: Path, snapshot: Snapshot, *, scope: str = "kb") -> Usage:
+    """The categories that the statements of `scope` carry, with their units, from the lexical store's units.
+
+    It reads the same unit rows that a search counts, within the caller's released parents and outside the closed
+    folders, so it needs no graph and answers on a process's first search. A unit counts once under each key that
+    its categories resolve to. Only keys that the category parser accepts count: a stored label such as a dated log
+    heading is never a category a search can name. A rich unit whose primary is only its heading, with no category
+    written, counts under its later categories alone, unless the registry registers that heading as a category. The
+    answer is kept per vault on the store snapshot's revision, the scope, the released parents, the access rules and
+    the registry digest; a kept answer is the answer a fresh read gives. Unavailable for a caller who may not see
+    whole-vault counts and while the store cannot serve the read.
+    """
+    from .. import lexstore
+    from ..semantic_units import canonicalize_category
+
+    source = "store semantic units"
+    reason = restricted(vault_root)
+    if reason is not None:
+        return _unavailable(reason, source)
+    root = str(Path(vault_root).resolve())
+    with _IN_USE_LOCK:
+        held = _IN_USE.get(root)
+    digest = snapshot.effective_digest
+    held_identity = held[0][0] if held is not None and held[0][1] == digest else None
+    try:
+        result = lexstore.get_store(Path(vault_root)).unit_category_labels(scope, held=held_identity)
+    except Exception:  # noqa: BLE001 — a store fault is reported as unavailable, never raised
+        return _unavailable("catalogue_unavailable", source)
+    if not result.readiness.complete or result.value is None:
+        return _unavailable(f"catalogue_{result.readiness.status}", source)
+    identity, rows = result.value
+    if rows is None and held is not None:
+        return held[1]
+    resolve = snapshot.typed.resolve_category
+
+    def key_of(label: str) -> str | None:
+        key = resolve(label).resolved
+        if key is None:
+            return None
+        if key in snapshot.entries:
+            return key
+        try:
+            return key if canonicalize_category(key) == key else None
+        except ValueError:
+            return None
+
+    counts: dict[str, int] = {}
+    for primary, titled, others, units in rows or ():
+        first = key_of(primary)
+        keys = {first} if first is not None and (not titled or first in snapshot.entries) else set()
+        if others:
+            keys.update(key for label in json.loads(others) if (key := key_of(str(label))) is not None)
+        for key in keys:
+            counts[key] = counts.get(key, 0) + units
+    found = Usage(True, MappingProxyType(counts), source=source)
+    with _IN_USE_LOCK:
+        _IN_USE[root] = ((identity, digest), found)
+    return found
 
 
 def catalogue_axis(vault_root: Path, snapshot: Snapshot, *, column: str) -> Usage:

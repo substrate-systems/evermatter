@@ -44,13 +44,23 @@ def test_the_file_reference_promises_no_more_removal_than_a_save_does() -> None:
     kept = "password: tide-lamp-42"
     assert capture_redaction.redact(kept) == capture_redaction.Redaction(kept, ())
     words = " ".join(directory_edition.FILE_ROUTES.split())
-    assert "Never keep a payment card number, a card security code, a PIN, a password or a live key, by any route." in words
+    assert (
+        "A payment card number, a card security code, a PIN, a password, a login code or a live key stays out until the person asks to keep it."
+    ) in words
     assert "it keeps a short password as written" in words
 
 
 def test_a_failed_link_is_not_reported_as_evermatter_being_down() -> None:
     text = flat("references/tools.md")
     assert "read `if_transfer_fails` in the reply before you report it" in text and "never report it as down" in text
+
+
+def test_a_stored_file_comes_back_by_its_link_and_the_replys_fetch_values_are_never_used() -> None:
+    text = (SKILL / "references/tools.md").read_text(encoding="utf-8")
+    section = " ".join(text.split("## Recover a stored original\n")[1].split("\n## ")[0].split())
+    assert "give the person the reply's link" in section
+    assert "Never use or show the reply's `fetch` values." in section
+    assert "upload-block" not in section and "curl" not in section
 
 
 @pytest.mark.parametrize("name", [
@@ -128,6 +138,7 @@ BARRED_TEXT = [
     ]),
     ("must handle no credential", [
         "Keep that bearer in memory.", "Pass `send.ticket` on.", "Put TICKET in quotes.", "Use the upload ticket.",
+        "Pass `fetch.ticket` on.", "Open `fetch.url`.",
         'Pass `{"upload": "<token>"}`.', "Set your API key.", "Send the access token.", "`Authorization: ...`",
         "The reply holds `issued_credential`.", '{"headers": {"X-Key": "a"}}',
     ]),

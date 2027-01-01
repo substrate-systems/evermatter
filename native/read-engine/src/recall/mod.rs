@@ -22,14 +22,16 @@ mod manifests;
 mod map;
 mod moment;
 mod parts;
-mod pyjson;
+pub(crate) mod pyjson;
 mod reach;
 mod resolve;
+pub(crate) mod row_names;
 mod short_name;
 mod slice;
 mod state;
 mod text;
-mod tokens;
+pub(crate) mod tokens;
+mod trail;
 mod turn;
 mod units;
 mod work;
@@ -60,8 +62,9 @@ use map::State;
 use parts::{Draft, Parts};
 use reach::Words;
 use resolve::Names;
-use slice::Leads;
+use slice::{Lead, Leads, Match};
 use state::States;
+use trail::Trail;
 use turn::Language;
 use work::Claims;
 
@@ -77,9 +80,10 @@ pub struct Frame {
     /// The setting of the worker that leaves every recall to Python (`read_engine_settings.leaves_recall`).
     left_by: Option<String>,
     files: Files,
+    row_names: Option<row_names::Rules>,
     stamp: Stamp,
-    /// The language of a turn, as the JSON text of `turn::Sent`: it is read once, not with each frame.
-    language: String,
+    /// The worker's turn grammar and deadline cue as JSON text, read once for as long as it stays the same.
+    language: Option<String>,
     placement: catalogue::Placement,
     map: map::Spelling,
     slice: slice::Spelling,
@@ -87,6 +91,7 @@ pub struct Frame {
     states: state::Rules,
     leads: leads::Rules,
     room: Bounds,
+    behind: trail::Rules,
     conversation: Conversation,
     token: Token,
     host: Host,
@@ -135,6 +140,7 @@ impl Schema {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Files {
+    names: Option<String>,
     activation: String,
     catalogue: String,
 }
@@ -185,8 +191,11 @@ struct Recall<'a> {
     world: Arc<World>,
     /// Whether files hold a Records collection: such a collection gives a state, and only Python queries it.
     filed: bool,
+    names: Option<row_names::Checked>,
     /// The state of the corpus that this snapshot has, as the reply and the sidecars write it (`FreshnessSnapshot`).
     stamp: String,
+    /// What the anchors and the world are behind by. None when they are current.
+    trail: Option<Trail>,
     graph: String,
     meaning: Option<Meaning<'a>>,
     resident: &'a Arc<Resident>,
@@ -220,12 +229,17 @@ impl Recall<'_> {
             return Ok(Leads::default());
         }
         let turn = self.language.analyse(&self.asked.turn)?;
+        let resolution = self.frame.leads.resolution();
+        let said = || self.frame.conversation.phrases(&turn, &self.language);
+        if let Some(trail) = &self.trail {
+            trail.unnamed(&said()?, &self.language, resolution)?;
+        }
         // The worker gives a short name back where it looks at the anchors for the caller once more.
         let short = match self.asked.refresh {
-            true => short_name::restored(&self.anchors, &self.frame.conversation.phrases(&turn, &self.language)?, &self.language),
+            true => short_name::restored(&self.anchors, &said()?, &self.language),
             false => HashMap::new(),
         };
-        let names = Names::of(&self.anchors, &short, &self.language, self.frame.leads.resolution());
+        let names = Names::of(&self.anchors, &short, &self.language, resolution);
         let claims = Claims::of(self)?;
         let basis = Basis {
             reader: self.reader,
@@ -239,9 +253,30 @@ impl Recall<'_> {
             claims: &claims,
             meaning: self.meaning.as_ref(),
             conversation: &self.frame.conversation,
+            trail: self.trail.as_ref(),
             refresh: self.asked.refresh,
         };
-        basis.leads(&self.asked.turn, &turn)
+        let leads = basis.leads(&self.asked.turn, &turn)?;
+        if let Some(trail) = &self.trail {
+            leads.leads.iter().try_for_each(|lead| self.leads_now(trail, lead))?;
+        }
+        Ok(leads)
+    }
+
+    /// Refuse a lead that is not as the store has it, also one that the slice has no room for: the slice counts it.
+    fn leads_now(&self, trail: &Trail, lead: &Lead) -> Result<(), Reason> {
+        trail.unmoved(&lead.reference)?;
+        match self.world.named.get(&lead.reference) {
+            Some(row) => self.stands(row),
+            // The index has an anchor that the catalogue does not have yet. Python leaves it out without a word.
+            None if lead.matched == Match::Resolved => Err(trail.reason),
+            None => Ok(()),
+        }
+    }
+
+    /// Refuse an entry that is not as the store has it.
+    fn stands(&self, row: &Row) -> Result<(), Reason> {
+        self.trail.as_ref().map_or(Ok(()), |trail| trail.stands(row, self.catalogue, &self.anchors))
     }
 
     /// The words that the parts rank by: the turn's, and those of the focus that its caller gave it.
@@ -252,6 +287,9 @@ impl Recall<'_> {
     /// What stands for a page's revision. A collection's manifest has none among the pages: its rows report the
     /// generation of the collection.
     fn revision(&self, path: &str) -> Result<i64, Reason> {
+        if let Some(trail) = &self.trail {
+            trail.unmoved(path)?;
+        }
         if !self.pages.in_layer(path)? {
             return self.pages.revision(path);
         }
@@ -262,8 +300,18 @@ impl Recall<'_> {
             .map_err(self.reader.fail(Reason::StoreError))
     }
 
+    /// Refuse a line that is not as the store has it, in its row or in the page that its state quotes.
+    fn holds(&self, row: &Row, state: Option<&State>) -> Result<(), Reason> {
+        self.stands(row)?;
+        match (&self.trail, state.and_then(|state| state.path.as_ref())) {
+            (Some(trail), Some(quoted)) => trail.unmoved(quoted),
+            _ => Ok(()),
+        }
+    }
+
     /// Record a served line, and the page that its state names, so that the door decides the release of both.
     fn serves(&self, draft: &mut Draft, row: &Row, state: Option<&State>, line: String) -> Result<(), Reason> {
+        self.stands(row)?;
         // A topic is a name of the vault's vocabulary, not a page.
         if row.path.is_empty() {
             return Ok(());
@@ -290,6 +338,7 @@ pub struct Admitted {
     frame: Frame,
     asked: Asked,
     parts: Parts,
+    language: Arc<Language>,
 }
 
 /// The decisions that read no store. They run before the window opens.
@@ -297,6 +346,7 @@ pub fn admit(request: &Request) -> Result<Admitted, Reason> {
     let sent = request.state.get("recall").ok_or(Reason::BadFrame)?;
     // The hook of a coding agent fetches its session's context over REST.
     let (read, search) = search::open(request, &["mcp", "rest"])?;
+    search.ranks_alike()?;
     let frame: Frame = Frame::deserialize(sent).map_err(|_| Reason::BadFrame)?;
     if frame.left_by.is_some() {
         return Err(Reason::Surface);
@@ -306,7 +356,8 @@ pub fn admit(request: &Request) -> Result<Admitted, Reason> {
     }
     let asked = Asked::parse(&request.args, &frame.room, &frame.host, &frame.token)?;
     let parts = parts::admit(&asked, &frame.parts)?;
-    Ok(Admitted { read, search, frame, asked, parts })
+    let language = turn::language(frame.language.as_deref().ok_or(Reason::RecallLanguageUnavailable)?)?;
+    Ok(Admitted { read, search, frame, asked, parts, language })
 }
 
 /// Whether the store does not hold one of these collections.
@@ -333,7 +384,7 @@ pub fn serve(
     resident: &Arc<Resident>,
     client: &Client,
 ) -> Result<Reply, Reason> {
-    let Admitted { read: state, search, frame, asked, parts } = admitted;
+    let Admitted { read: state, search, frame, asked, parts, language } = admitted;
     let control = window.control();
     let vectors = search.vectors.as_ref().map(|vectors| (vectors, Path::new(&vectors.sidecar.file)));
     let sidecars = [Path::new(&frame.files.activation), Path::new(&frame.files.catalogue)];
@@ -344,12 +395,27 @@ pub fn serve(
         }
         window.read(name)?;
     }
+    if let Some(name) = frame.files.names.as_deref().map(Path::new) {
+        if !window.granted(name) {
+            return Err(Reason::IndexMissing);
+        }
+        window.read(name)?;
+    }
     read::recall_settled(window, state, &control)?;
     window.read(Path::new(STORE_FILE))?;
     let window = &*window;
     let [activation, catalogue] = sidecars.map(|name| window.opened(name));
     let (activation, catalogue) = (activation?, catalogue?);
     let reader = Reader { conn: window.opened(Path::new(STORE_FILE))?, control: &control, state };
+    let names = match (&frame.row_names, &frame.files.names) {
+        // A message without a word asks for no name.
+        (Some(_), Some(_)) if [&frame.conversation.focus, &asked.turn].iter().all(|text| text.trim().is_empty()) => None,
+        (Some(rules), Some(name)) => Some(rules.read(
+            window.opened(Path::new(name))?, &reader, &[&frame.conversation.focus, &asked.turn],
+        )?),
+        (None, None) => None,
+        _ => return Err(Reason::BadFrame),
+    };
     search::current(&reader, search)?;
     frame.schema.unmoved(&reader)?;
     let pages = search.pages(&reader);
@@ -394,10 +460,9 @@ pub fn serve(
         projects: &frame.stamp.projects,
         rules: &frame.stamp.rules,
     };
-    // Python serves a lagging catalogue from the map it held before, and says so. Nothing here does that yet.
-    if let Some(reason) = catalogue::lag(catalogue, activation, &frame.placement, &current)?.reason() {
-        return Err(reason);
-    }
+    let lag = catalogue::lag(catalogue, activation, &frame.placement, &current)?;
+    let read = trail::Files { reader: &reader, pages: &pages, activation, catalogue, anchors: &anchors };
+    let trail = Trail::of(lag, &frame.behind, &stamp, &frame.stamp.projects, &read)?;
     manifests::unmoved(&reader, activation, catalogue)?;
     let world = catalogue::world(catalogue, &catalogue_place, &frame.placement, pages.silence()?)?;
     let recall = Recall {
@@ -409,10 +474,12 @@ pub fn serve(
         search,
         activation,
         catalogue,
-        language: turn::language(&frame.language)?,
+        language: language.clone(),
         filed: filed(&reader, &world.records)?,
+        names,
         world,
         stamp,
+        trail,
         graph: catalogue::meta(catalogue, "graph_state").map_err(reader.fail(Reason::StoreError))?.unwrap_or_default(),
         anchors,
         meaning,
@@ -435,6 +502,10 @@ pub fn serve(
     }
     let mut draft = Draft::new(asked.limit);
     parts::run(parts, &recall, &mut draft)?;
+    // A part may name a page by a row of its own, or by what the store says of it now. Python's row may differ.
+    if let Some(trail) = &recall.trail {
+        draft.records.iter().try_for_each(|record| trail.unmoved(&record.path))?;
+    }
     let (reply, records, intents) = draft.packet();
     Ok(Reply {
         id: Some(request.id.clone()),

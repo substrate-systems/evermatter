@@ -991,6 +991,90 @@ def test_a_raising_transport_requests_native_activation(
     assert checkpoint.MEMORY_CITATION_GUIDANCE in context
 
 
+@pytest.mark.parametrize("mode", ["", "mcp", "working_set", "1"])
+@pytest.mark.parametrize(("level", "prompt", "asked"), [
+    ("balanced", "[Image #7]", True),
+    ("maximal", "[Image #3] [Image #4] what do you make of these?", True),
+    ("light", "[Image #7] what is this?", False),
+    ("maximal", "Which image should go on the cover?", False),
+    ("maximal", 'The notes say "[Image #1]" where the cover was. Can you find it?', False),
+    ("maximal", "The log ends like this:\n```\nsent [Image #1]\n```\nWhy?", False),
+    ("maximal", "The log ends like this:\n~~~\nsent [Image #1]\n~~~\nWhy?", False),
+    ("maximal", "The log ends like this:\n```\nsent it\n\nAnd what is this? [Image #1]", True),
+    ("maximal", "<pasted_content id=1>\nsent it\n\nAnd what is this? [Image #1]", True),
+    ("maximal", "> [Image #1] from the last chat\n\nWhat was that about?", False),
+    ("maximal", "`[Image #1]` is what I saw before. Now this one: [Image #2]", True),
+])
+def test_a_pasted_picture_asks_for_its_bytes_and_its_meaning_once(
+    monkeypatch, capsys, tmp_path, mode, level, prompt, asked,
+) -> None:
+    """Catches a prompt that is only a picture and gets no line, a line at `light`, and a line without a picture."""
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", mode)
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", level)
+    _serve(monkeypatch, None)
+
+    context = _context(_run(monkeypatch, capsys, _event(prompt), tmp_path / "home"))
+
+    assert context.count(hook._PICTURE_CAPTURE) == int(asked)
+
+
+@pytest.mark.parametrize("mode", ["", "mcp", "working_set", "1"])
+def test_a_level_that_is_not_known_still_asks_for_the_picture(monkeypatch, capsys, tmp_path, mode) -> None:
+    """The picture is gone by the time the agent learns that it may save."""
+    monkeypatch.delenv("EVERMATTER_PROMINENCE", raising=False)
+    monkeypatch.setattr(hook, "_account_level", False)  # restored after `main` sets it
+    for name in ("HOME", "USERPROFILE", "EVERMATTER_HOOK_HOME"):
+        monkeypatch.setenv(name, str(tmp_path / "home"))
+    monkeypatch.setattr(hook.sys, "stdin", io.StringIO(json.dumps(_event("[Image #1] look"))))
+
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", mode)
+    _serve(monkeypatch, None)
+
+    hook.main(["--account-level"])
+
+    assert hook._prominence() is None
+    assert _context(capsys.readouterr().out).count(hook._PICTURE_CAPTURE) == 1
+
+
+def test_the_default_mode_asks_for_each_pasted_picture_and_reminds_once(monkeypatch, capsys, tmp_path) -> None:
+    monkeypatch.delenv("EVERMATTER_RETRIEVE_INJECT", raising=False)
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "balanced")
+
+    contexts = [
+        _context(_run(monkeypatch, capsys, _event(prompt), tmp_path / "home"))
+        for prompt in ("[Image #1] what is this?", "[Image #2] and this one?")
+    ]
+
+    assert contexts == [f"{hook.REMINDER}\n{hook._PICTURE_CAPTURE}", hook._PICTURE_CAPTURE]
+
+
+@pytest.mark.parametrize("client", ["claude", "codex"])
+@pytest.mark.parametrize("mode", ["working_set", "mcp"])
+def test_a_pasted_picture_leaves_room_for_the_lines_that_follow_the_context(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path,
+    every_prompt: None, client: str, mode: str,
+) -> None:
+    """Catches a full reply that the picture's line pushes past the client's limit, so that the client cuts it."""
+    from evermatter import prominence
+
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", client)
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", mode)
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "maximal")
+    sizes = []
+    for count in range(4, 40, 2):
+        packet = _shaped_packet("map", None)
+        packet["capture_policy"] = prominence.capture_policy("silent", "advisory")
+        packet["skills"] = {"state": "ready", "items": [
+            {"name": f"skill-{at:03d}", "summary": "Stock control. " * 16, "ref": f"exomem://skill/{at}"}
+            for at in range(count)
+        ]}
+        _serve(monkeypatch, packet)
+        context = _context(_run(monkeypatch, capsys, _event("[Image #1]"), tmp_path / str(count)))
+        assert hook._PICTURE_CAPTURE in context
+        sizes.append(len(context.encode()) if client == "codex" else len(context))
+    assert max(sizes) <= hook.HOOK_CONTEXT_MAX_CHARS - hook._HOOK_CONTEXT_EXTRAS_CHARS
+
+
 def test_a_malformed_response_is_not_usable(monkeypatch: pytest.MonkeyPatch) -> None:
     assert hook._parse_packet({"success": True, "data": [1, 2]}) is None
     assert hook._parse_packet({"success": False, "data": {}}) is None
@@ -2678,6 +2762,13 @@ def test_status_only_block_renders_one_line() -> None:
     assert len(_upkeep_lines(hook._format_working_set_block(both, 4000))) == 2
 
 
+def test_late_upkeep_renders_the_standstill() -> None:
+    packet = {**_packet(), "upkeep": {"status": "late", "since": "2026-09-20T08:00:00Z"}}
+    assert _upkeep_lines(hook._format_working_set_block(packet, 4000)) == [
+        "- upkeep: the background pass has made no progress since 2026-09-20T08:00:00Z."
+    ]
+
+
 def test_a_unit_carried_beside_the_anchor_says_so_for_three_bytes() -> None:
     def unit(carried: bool) -> dict:
         provenance = {"path": "Knowledge Base/Notes/Research/window.md"}
@@ -3201,6 +3292,48 @@ def every_prompt(monkeypatch: pytest.MonkeyPatch, working_set_mode) -> None:
     monkeypatch.setenv("EVERMATTER_RETRIEVE_NUDGE_COOLDOWN_SEC", "0")
     monkeypatch.setenv("EVERMATTER_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC", "0")
     monkeypatch.setenv("EVERMATTER_PROMINENCE", "maximal")
+
+
+@pytest.mark.parametrize("client", ["claude", "codex"])
+@pytest.mark.parametrize("skill_count", [17, 24], ids=["rules-give-way", "context-gives-way"])
+def test_crowded_working_set_fits_without_acknowledging_hidden_content(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path,
+    every_prompt: None, client: str, skill_count: int,
+) -> None:
+    from evermatter import prominence
+
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", client)
+    _serve(monkeypatch, _shaped_packet("map", None))
+    assert "Depot Ledger 0" in _context(_run(monkeypatch, capsys, _event(), tmp_path))
+
+    packet = _shaped_packet("map", _DELTA)
+    packet["map"]["generation"] = "map-2"
+    packet["continuity"] = "new-token"
+    policy = prominence.capture_policy("silent", "advisory")
+    rule = "é" * (900 if client == "codex" else 1800)
+    packet["capture_policy"] = {**policy, "rules": rule}
+    packet["skills"] = {"state": "ready", "items": [
+        {"name": f"skill-{at:03d}", "summary": "Stock control. " * 16, "ref": f"exomem://skill/{at}"}
+        for at in range(skill_count)
+    ]}
+    if skill_count == 24:
+        packet["task_context"] = {"methods": {"reset": True}}
+    seen = _serve(monkeypatch, packet)
+
+    context = _context(_run(monkeypatch, capsys, _event(), tmp_path))
+    _context(_run(monkeypatch, capsys, _event(), tmp_path))
+
+    size = len(context.encode()) if client == "codex" else len(context)
+    assert size <= 10_000
+    assert policy["say"] in context and "vault.hosts" in context
+    assert rule[:20] not in context and "`response_detail` to full" in context
+    assert "Omit `continuity`" in context
+    if skill_count == 17:
+        assert "Depot Ledger 0" in context and "skill-016" in context
+    else:
+        assert "recalled context" in context and "skill-000" not in context
+        assert "discard the skills, collections and approaches" in context
+    assert [request["continuity"] for request in seen] == ["opaque-token", "opaque-token"]
 
 
 @pytest.mark.parametrize("shape", ["anchors", "map"])

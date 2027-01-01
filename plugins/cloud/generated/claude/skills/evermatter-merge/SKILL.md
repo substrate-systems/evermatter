@@ -2,7 +2,7 @@
 name: evermatter-merge
 description: 'Merge duplicate, stale or conflicting notes in Evermatter while keeping history: fold together, supersede or leave alone. Use when the user asks to merge, reconcile, deduplicate or defrag notes, or asks what is stale or contradictory on a topic.'
 metadata:
-  skill_contract: 0.261.1
+  skill_contract: 0.267.0
   version: "0.2.0"
 ---
 
@@ -25,7 +25,7 @@ The user asks to merge or reconcile notes on a topic, find what is stale, or res
 2. Find the candidates: `list_review_items(queue="stale")` and `list_review_items(queue="contradiction")`, then `search_memory(query=...)` on the topic, with `deep=true` when the state needs synthesis.
 3. Read each candidate with `read_page`, and its history with `inspect_memory(operation="review.evolution", arguments={...})` when it matters.
 4. Group the findings into keep, merge, supersede or leave alone.
-5. A changed conclusion: `supersede_note`. One outdated claim inside a note: `edit_note(action="supersede_observation", ...)`. A minor correction: `edit_note`.
+5. A changed conclusion: `supersede_note`, with `by` when the note that holds the newer one exists already. One outdated claim inside a note: `add_observation` with the old one in `replaces`. A minor correction: `edit_note`.
 6. Two pages about the same person, thing or statement: make them one page, after the user agrees which one stays. Both need the same type.
    1. Add to the kept page what only the other holds, its sources and links included (`edit_note`, `add_observation`).
    2. Join them with `manage_memory(operation="files.move", arguments={"old_path": "<other page>", "new_path": "<its folder>/_archive/<its file name>", "merged_into": "<kept page>"})`. This one call archives the other page and marks it, so set no status yourself.
@@ -34,7 +34,7 @@ The user asks to merge or reconcile notes on a topic, find what is stale, or res
 
    To take it back ("those are two different people"), read the page by its old name with `read_page`. That opens the kept page, whose `merged_from` field lists `archived` and `path` for each page that went into it. Move that page back with `manage_memory(operation="files.move", arguments={"old_path": "<archived>", "new_path": "<path>"})`: both pages get their own text again. Merges are taken back latest first. What you copied by hand in step 1 stays on the kept page, so remove it there.
 
-   Do not use `supersede_note` here: it always writes a third note. Copies of one Source or Evidence file take another route: a `fold-duplicate` step in the curation flow (`curation.work_item`, `curation.propose`, preview, one confirmation, `curation.apply`). That step refuses notes.
+   Do not use `supersede_note` here, also not with `by`: that is for a conclusion that changed, and it leaves the other page's names and links on the old page. Copies of one Source or Evidence file take another route: a `fold-duplicate` step in the curation flow (`curation.work_item`, `curation.propose`, preview, one confirmation, `curation.apply`). That step refuses notes.
 7. Close the review items you resolved with `decide_review_item(review_item=..., decision=..., why=...)`.
 
 ## Output contract

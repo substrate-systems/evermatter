@@ -23,7 +23,7 @@ from enum import StrEnum
 from sqlite3 import Connection
 from typing import TYPE_CHECKING, Any
 
-from .. import epistemic_graph, lexstore, vault
+from .. import epistemic_graph, lexstore, request_budget, vault
 from ..cli_ops import OpError
 from ..collection_store import connection
 from ..kbdir import Managed
@@ -301,9 +301,13 @@ class StoreChange:
     #: (``folder_intent``), and the projector removes the folder once nothing queued below it is
     #: left to move and it is empty.
     vacated_folders: tuple[str, ...] = ()
+    #: The folder that a merge folds the other spellings of its name into (``case_check``); no other change has one.
+    folds_into: str | None = None
     relationship_change: relationships.Change | None = None
     anchor_landings: tuple[unit_anchors.AnchorLanding, ...] = ()
     supersessions: tuple[canonicity.Supersession, ...] = ()
+    #: The history and operation log that the vocabulary writer sealed with its primary write.
+    registry_audit: frozenset[str] = frozenset()
 
     @property
     def paths(self) -> tuple[str, ...]:
@@ -1035,7 +1039,7 @@ def derived_room(
 
 def commit(
     writer: CollectionWriter, change: StoreChange, *, before_move_commit: Callable[[], None] | None = None,
-    layout_transfer: LayoutTransfer | None = None,
+    layout_transfer: LayoutTransfer | None = None, committed: Callable[[], None] | None = None,
 ) -> CommitResult:
     """Apply ``change`` in one transaction on the store thread's writer, and return its revision.
 
@@ -1049,6 +1053,9 @@ def commit(
     The commit derives no row: each page path and each refreshed file gets a derivation intent, and
     the store thread derives the rows from it after this transaction (``derivation``). The writing
     request derives its own intents once it has released the vault mutation boundary.
+
+    ``committed`` runs directly after the COMMIT. Any later step here serves derived rows and room, so
+    the change stands whatever that step does.
     """
     _require_owned(change, layout_transfer)
     if derivation.in_scope():
@@ -1066,9 +1073,27 @@ def commit(
         unchanged = {path for move in change.moves if move.body is None for path in (move.src, move.dst)}
         overlay_paths = tuple(path for path in overlay_paths if path not in unchanged)
     overlay = rederive.changes_overlay(writer.root, overlay_paths)
+    proof = None
+    if (overlay and layout_transfer is None and len(change.paths) == len(change.puts)
+            and not (change.refresh or change.relationship_change or change.anchor_landings or change.supersessions
+                     or change.meta_entries or change.meta_removals or change.vacated_folders)):
+        from . import relation_additions
+
+        primary = [put for put in change.puts if put.rel not in change.registry_audit]
+        if len(primary) == 1:
+            proof = relation_additions.prepare(writer.connection, writer.root, primary[0].rel, primary[0].body)
     collections = layout_transfer.collections if layout_transfer is not None else None
+
+    def durable() -> None:
+        if committed is not None:
+            committed()
+        if layout_transfer is None:
+            # The intents are durable with the rows: a later step that stops must not leave them waiting for a start.
+            derivation.owe(writer.root)
+
     transaction = writer.handle.transaction(
         before_commit=before_move_commit, collection_free=not overlay and collections is None,
+        committed=durable,
     )
     with ExitStack() as allocations, transaction as tx:
         row = tx.execute("SELECT mode, revision FROM store_mode WHERE id = 1").fetchone()
@@ -1087,7 +1112,7 @@ def commit(
         newly_occupied = case_check.plan(tx, change) if change.origin is Origin.GOVERNED else None
         # Read before the puts land: the overlay's stored bytes are the version this commit replaces.
         settle = overlay and rederive.changes_rows(
-            tx, writer.root, overlay_paths, {put.rel: put.body for put in change.puts},
+            tx, writer.root, overlay_paths, {put.rel: put.body for put in change.puts}, proof=proof,
         )
         _refuse_owned_refresh(tx, change.refresh)
         retained_moves = _marked_moves(tx, change)
@@ -1158,7 +1183,7 @@ def commit(
         )
         if newly_occupied is not None:
             # An outside edit imports at the person's path, so only a governed commit is refused.
-            case_check.verify(tx, newly_occupied)
+            case_check.verify(tx, newly_occupied, writer.root)
         relationship_paths: list[str] = []
         if change.relationship_change is not None:
             affected = relationships.apply(
@@ -1238,7 +1263,12 @@ def commit(
     # Relayout settles its queued pages after it establishes the destination layout and policy on disk.
     if layout_transfer is None:
         # A refreshed file is a page of the corpus too (the importer's non-owned Markdown).
-        derivation.committed(writer, before, after, (*change.paths, *change.refresh, *relationship_paths))
+        try:
+            derivation.committed(writer, before, after, (*change.paths, *change.refresh, *relationship_paths))
+        except (Exception, request_budget.ReadBudgetExhausted):  # noqa: BLE001
+            # The change and its intents are durable, so the save keeps its result and the rows follow later.
+            log.warning("a commit's derived rows wait for the next drain", exc_info=True)
+            derivation.owe(writer.root)
     return CommitResult(revision, tuple(audit.written), tuple(audit.deleted))
 
 

@@ -29,6 +29,7 @@ import logging
 import secrets
 import sqlite3
 import threading
+from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import closing, nullcontext
 from dataclasses import dataclass, field
@@ -36,6 +37,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from . import (
+    access,
     activation,
     build_record,
     call_spans,
@@ -54,6 +56,7 @@ from . import (
     topic_carriers,
     vault,
     vault_skills,
+    view_lag,
     working_set_index,
     working_set_runtime,
 )
@@ -291,6 +294,14 @@ class ContextCatalogue:
             except OSError:
                 log.warning("context catalogue could not be removed: %s", self.path, exc_info=True)
 
+    def _opened(self) -> Callable[[str], bool] | None:
+        """Which pages a read gives; None while the access policy closes no folder.
+
+        The sidecar keeps a page's row until a fold takes it away, so each read leaves out the pages of a closed
+        folder itself. The folds do not ask: they compare every stored row with the vault.
+        """
+        return access.request_indexable_filter(self.vault_root)[1]
+
     def _connect(self, *, named: bool = False) -> sqlite3.Connection | None:
         if disabled():
             return None
@@ -458,8 +469,40 @@ class ContextCatalogue:
     def freshness_stamp(self) -> str:
         return self._meta("freshness_key") or ""
 
+    def edges_owed(self) -> bool:
+        """Whether a rebuild met a graph without its edges, and no whole fold has pulled them since."""
+        return self._meta("edges_owed") == "1"
+
+    def built_at(self) -> tuple[str, str]:
+        """The `freshness_stamp`, and the newest entry that the store's change log had at it (`read.log_entry_at`)."""
+        conn = self._connect()
+        found = {} if conn is None else dict(conn.execute(
+            "SELECT key, value FROM catalogue_meta WHERE key IN ('freshness_key', 'freshness_entry')").fetchall())
+        return str(found.get("freshness_key", "")), str(found.get("freshness_entry", ""))
+
+    def project_registry_hash(self) -> str:
+        """The project registry that the activation index of the last fold was built from."""
+        return self._meta("project_registry_hash") or ""
+
     def mirrored_activation_token(self) -> str:
         return self._meta("activation_token") or ""
+
+    def anchors_behind(self, index: working_set_index.WorkingSetIndex) -> list[Any]:
+        """The anchors of `index` that the last fold did not mirror as they are: plans, projects and new collections.
+
+        One that `index` has no more is not here. The page anchors are the pages' own lag.
+        """
+        conn = self._connect()
+        if conn is None or self.mirrored_activation_token() == json.dumps(list(index.token())):
+            return []
+        held = {row[0]: tuple(row[1:]) for row in conn.execute(
+            f"SELECT entry_id, path, ref, title, status FROM entries WHERE kind IN ('{KIND_ANCHOR}', '{KIND_COLLECTION}')")}
+        return [
+            row for row in index.anchors()
+            if (row.anchor_id not in held if row.kind == KIND_COLLECTION
+                else row.anchor_id != row.path
+                and held.get(row.anchor_id) != (row.path, row.ref, _title(row.title), row.lifecycle))
+        ]
 
     def graph_state(self) -> str:
         """What the last membership-edge pull saw: `available`, `warming` or `temporarily_unavailable`."""
@@ -502,12 +545,12 @@ class ContextCatalogue:
             return ()
         if not yielding or conn.in_transaction:
             # No pause inside the caller's transaction: it may hold the write lock, and a pause holds it as long.
-            return _load(conn, kind=kind)
+            return _load(conn, opened=self._opened(), kind=kind)
         # One read snapshot for all five tables: a writer that commits while the read pauses would otherwise
         # pair one entry's row with another moment's declarations. In WAL mode the snapshot blocks no writer.
         conn.execute("BEGIN")
         try:
-            return _load(conn, kind=kind, yielding=True)
+            return _load(conn, opened=self._opened(), kind=kind, yielding=True)
         finally:
             conn.rollback()
 
@@ -516,10 +559,12 @@ class ContextCatalogue:
         conn = self._connect()
         if conn is None:
             return ()
-        return tuple(TaskEntry(*row) for row in conn.execute(
+        opened = self._opened()
+        rows = (TaskEntry(*row) for row in conn.execute(
             "SELECT entry_id, anchor_kind, path, ref, title, status, kind, thread_key, thread_order, source_signature"
             " FROM entries ORDER BY entry_id",
         ))
+        return tuple(row for row in rows if opened is None or not row.path or opened(row.path))
 
     def stance_ids(self) -> list[str]:
         """Only entries with the schema boolean mark, without loading declarations."""
@@ -551,6 +596,7 @@ class ContextCatalogue:
         conn = self._connect()
         if conn is None:
             return []
+        opened = self._opened()
         # GLOB is case-sensitive, as the format's file name is; `SKILL_FILE` holds no wildcard character.
         return [
             (str(path), str(skill), None if lifecycle_class is None else str(lifecycle_class))
@@ -558,6 +604,7 @@ class ContextCatalogue:
                 "SELECT path, skill, lifecycle_class FROM entries WHERE path GLOB ? ORDER BY path",
                 (f"*/{vault_skills.SKILL_FILE}",),
             )
+            if opened is None or opened(str(path))
         ]
 
     def skills_named(self, names: Iterable[str], *, limit: int) -> tuple[dict[str, list[str] | None], bool]:
@@ -675,9 +722,10 @@ class ContextCatalogue:
             return None
         declared = (str(row[0]) for row in conn.execute("SELECT DISTINCT raw FROM declared_topics_raw"))
         values = [value for value in declared if accepts(value)]
+        opened = self._opened()
         return {str(row[0]) for row in _selected(
             conn, "SELECT e.path FROM declared_topics_raw t JOIN entries e ON e.entry_id = t.entry_id", "t.raw", values,
-        )}
+        ) if opened is None or opened(str(row[0]))}
 
     def entries_sharing(
         self, accepts: Callable[[str], bool], *, projects: Iterable[str] = (), reached: Iterable[tuple[str, str]] = (),
@@ -709,24 +757,33 @@ class ContextCatalogue:
             request_budget.checkpoint()
             carried.extend(self.reached_ids(kind, match))
         streams.extend(_newest(conn, None, "entry_id", carried))
-        return _loaded_newest_first(conn, heapq.merge(*streams, key=lambda row: row[0], reverse=True))
+        return _loaded_newest_first(conn, self._opened(), heapq.merge(*streams, key=lambda row: row[0], reverse=True))
 
     def reached_ids(self, kind: str, match: str) -> list[str]:
         """The ids of the entries one carrier reaches: a project key, a folder (by `folder_reaches`) or a tag form."""
         conn = self._connect()
         if conn is None:
             return []
-        if kind == topic_carriers.KIND_PROJECT:
-            return [row[0] for row in conn.execute("SELECT entry_id FROM entry_projects WHERE project_key = ?", (match,))]
-        if kind == topic_carriers.KIND_TAG:
-            return [row[0] for row in conn.execute("SELECT entry_id FROM entry_tags WHERE tag = ?", (match,))]
+        opened = self._opened()
+        if kind in (topic_carriers.KIND_PROJECT, topic_carriers.KIND_TAG):
+            table, column = (
+                ("entry_projects", "project_key") if kind == topic_carriers.KIND_PROJECT else ("entry_tags", "tag")
+            )
+            ids = [row[0] for row in conn.execute(f"SELECT entry_id FROM {table} WHERE {column} = ?", (match,))]
+            if opened is None or not ids:
+                return ids
+            held = {row[0]: row[1] for row in _selected(conn, "SELECT entry_id, path FROM entries", "entry_id", ids)}
+            return [entry_id for entry_id in ids if not held.get(entry_id) or opened(held[entry_id])]
         folder = topic_carriers.fold_folder(match)
-        return [entry_id for entry_id, path in conn.execute("SELECT entry_id, path FROM entries") if folder_reaches(folder, path)]
+        return [
+            entry_id for entry_id, path in conn.execute("SELECT entry_id, path FROM entries")
+            if folder_reaches(folder, path) and (opened is None or opened(path))
+        ]
 
     def entries_reached(self, kind: str, match: str) -> tuple[Entry, ...]:
         """The entries one carrier reaches, with their declarations."""
         conn = self._connect()
-        return () if conn is None else _load(conn, ids=self.reached_ids(kind, match))
+        return () if conn is None else _load(conn, opened=self._opened(), ids=self.reached_ids(kind, match))
 
     def membership_edges_of(self, ids: Iterable[str]) -> dict[str, tuple[str, ...]]:
         """`membership_edges` for the named entries only."""
@@ -736,7 +793,7 @@ class ContextCatalogue:
     def entries_by_id(self, ids: Iterable[str]) -> tuple[Entry, ...]:
         """The named entries with their declarations, ordered by id; an unknown id is skipped."""
         conn = self._connect()
-        return () if conn is None else _load(conn, ids=list(ids))
+        return () if conn is None else _load(conn, opened=self._opened(), ids=list(ids))
 
     def membership_edges(self) -> dict[str, tuple[str, ...]]:
         """Entry id -> the page paths its authored membership relations name."""
@@ -879,9 +936,14 @@ class ContextCatalogue:
             return {"available": False, "reason": "catalogue_unavailable"}
         by_kind: dict[str, int] = {}
         descriptions: dict[str, dict[str, int]] = {}
-        for kind, origin, count in conn.execute(
+        opened = self._opened()
+        counted = conn.execute(
             "SELECT kind, description_origin, COUNT(*) FROM entries GROUP BY kind, description_origin"
-        ):
+        ) if opened is None else [(*key, count) for key, count in Counter(
+            (kind, origin) for kind, origin, path in conn.execute("SELECT kind, description_origin, path FROM entries")
+            if not path or opened(path)
+        ).items()]
+        for kind, origin, count in counted:
             by_kind[kind] = by_kind.get(kind, 0) + count
             descriptions.setdefault(kind, {})[origin] = count
         joined = self.memberships()
@@ -933,9 +995,14 @@ class ContextCatalogue:
 
     # -- writes ------------------------------------------------------------- #
 
-    def rebuild(self) -> dict[str, Any]:
-        """Fold every page and replace what is stored."""
-        return self._write(full=True)
+    def rebuild(self, *, freshness_stamp: str | None = None) -> dict[str, Any]:
+        """Fold every page and replace what is stored.
+
+        `freshness_stamp` is the vault's stamp from before this call. Without it the next reader cannot
+        know that the build is current, and walks the vault again to bring it forward. A build that met a graph
+        without its edges owes them (`edges_owed`), and the next reader has them pulled once more.
+        """
+        return self._write(full=True, freshness_stamp=freshness_stamp)
 
     def update(
         self,
@@ -1017,13 +1084,16 @@ class ContextCatalogue:
             elif not plan.decide_named():
                 return {"generation": token[1], "changed": False, "folded": 0, "owed": True}
             foreground_priority.check_cancelled()
+            log_entry = working_set_index.log_entry_at(self.vault_root, freshness_stamp)
             try:
                 conn.execute("BEGIN IMMEDIATE")
                 if sidecar_store.read_meta_token(conn) != token:
                     # Another writer committed while this fold read the vault: its rows are newer than the ones read here.
                     conn.rollback()
                     continue
-                moved = plan.commit(conn, freshness_stamp=freshness_stamp)
+                # Rows of a named fold keep the edges as they are, so they also keep what a rebuild owes.
+                owed = None if named is not None else full and plan.edge_state != EDGES_AVAILABLE
+                moved = plan.commit(conn, freshness_stamp=freshness_stamp, log_entry=log_entry, edges_owed=owed)
                 generation = (
                     sidecar_store.bump_meta(conn, "generation") if moved else sidecar_store.read_meta_token(conn)[1]
                 )
@@ -1073,9 +1143,10 @@ def _grouped(
 
 
 def _load(
-    conn: sqlite3.Connection, *, kind: str | None = None, ids: list[str] | None = None, yielding: bool = False
+    conn: sqlite3.Connection, *, opened: Callable[[str], bool] | None, kind: str | None = None,
+    ids: list[str] | None = None, yielding: bool = False,
 ) -> tuple[Entry, ...]:
-    """Rows with their declarations: all of them, one kind, or the named ids.
+    """Rows with their declarations: all of them, one kind, or the named ids, each only where `opened` gives its page.
 
     `yielding` pauses a read of whole tables for a request in flight (`_scanned`).
     """
@@ -1097,6 +1168,8 @@ def _load(
     out = []
     for row in rows:
         values = dict(zip(columns, row, strict=True))
+        if opened is not None and values["path"] and not opened(values["path"]):
+            continue
         values["stance"] = bool(values["stance"])
         values["profile"] = bool(values["profile"])
         values["self_mark"] = bool(values["self_mark"])
@@ -1152,6 +1225,8 @@ class _Fold:
         index = working_set_index.WorkingSetIndex(vault_root)
         anchor_rows: Iterable[tuple[str, str, str]] | None
         if self.only is None:
+            #: The projects that the mirrored anchors are of. Read before them, so that it is never newer than they are.
+            self.project_registry_hash = index.project_registry_hash()
             self.activation_token = index.token()
             anchors = index.anchors()
             # A page anchor's id is its page; plan and project anchors have no page of their own.
@@ -1254,6 +1329,7 @@ class _Fold:
                 "kb",
                 lambda **walk: working_set_index._walk_kb(self.root, skip_folders=self.skip_folders, **walk),  # noqa: SLF001 - the one KB walk
                 member=self.in_walk,
+                with_closed_pages=True,  # The catalogue keeps a row of each page. `context_views` leaves them out.
             )
             self.signatures.update(find_corpus.stored_signatures(corpus))
             walked = {self._relative(path): path for path in corpus}
@@ -1385,7 +1461,7 @@ class _Fold:
         candidate = Path(path)
         if candidate.is_absolute():
             try:
-                return candidate.relative_to(self.root).as_posix()
+                return vault.relative_posix(candidate, self.root)
             except ValueError:
                 return candidate.as_posix()
         return candidate.as_posix()
@@ -1624,7 +1700,9 @@ class _Fold:
 
     # -- committing --------------------------------------------------------- #
 
-    def commit(self, conn: sqlite3.Connection, *, freshness_stamp: str | None) -> bool:
+    def commit(
+        self, conn: sqlite3.Connection, *, freshness_stamp: str | None, log_entry: str, edges_owed: bool | None
+    ) -> bool:
         """Apply the fold inside the caller's write transaction. True when any row changed."""
         moved = False
         digests = {
@@ -1652,7 +1730,7 @@ class _Fold:
         if self.only is not None:
             # The state the meta records is the last full or delta fold's: a named fold judged a few rows of it.
             return moved
-        for key, value in self._meta_updates(freshness_stamp).items():
+        for key, value in self._meta_updates(freshness_stamp, log_entry, edges_owed).items():
             conn.execute("INSERT OR REPLACE INTO catalogue_meta (key, value) VALUES (?, ?)", (key, value))
         return moved
 
@@ -1679,19 +1757,22 @@ class _Fold:
         conn.executemany("INSERT INTO membership_edges (entry_id, target_path) VALUES (?, ?)", inserted)
         return True
 
-    def _meta_updates(self, freshness_stamp: str | None) -> dict[str, str]:
+    def _meta_updates(self, freshness_stamp: str | None, log_entry: str, edges_owed: bool | None) -> dict[str, str]:
         updates = {
             "built": _built_basis(),
             "conventions_hash": self.registry.conventions_hash,
             "status_dependency": json.dumps(list(self.basis.dependency)),
             "activation_token": json.dumps(list(self.activation_token)),
+            "project_registry_hash": self.project_registry_hash,
             "graph_state": self.edge_state,
             "graph_token": self.graph_token,
         }
         if self.full:
             updates["entry_tags_filled"] = "1"
+        if edges_owed is not None:
+            updates["edges_owed"] = "1" if edges_owed else ""
         if freshness_stamp is not None:
-            updates["freshness_key"] = freshness_stamp
+            updates |= {"freshness_key": freshness_stamp, "freshness_entry": log_entry}
         return updates
 
 
@@ -1733,6 +1814,13 @@ def pages_behind(vault_root: Path, held: Mapping[str, str]) -> dict[str, bool]:
         elif not _same_page(page, now[path]):
             behind[path] = bool(now[path])
     return behind
+
+
+def pages_gone(vault_root: Path, paths: Collection[str]) -> frozenset[str]:
+    """Those of these pages that the vault has no more."""
+    # No page has this signature, so each one is behind, and says whether it is there.
+    behind = pages_behind(vault_root, dict.fromkeys(paths, "unread")) if paths else {}
+    return frozenset(path for path, there in behind.items() if not there)
 
 
 def _built_basis() -> str:
@@ -1918,7 +2006,9 @@ def _newest(conn: sqlite3.Connection, table: str | None, column: str, keys: list
     return cursors
 
 
-def _loaded_newest_first(conn: sqlite3.Connection, rows: Iterable[tuple[str, str]]) -> Iterator[Entry]:
+def _loaded_newest_first(
+    conn: sqlite3.Connection, opened: Callable[[str], bool] | None, rows: Iterable[tuple[str, str]],
+) -> Iterator[Entry]:
     """The entries of `rows`, newest first and each once, loaded `SHARING_CHUNK` at a time."""
     seen: set[str] = set()
     chunk: list[str] = []
@@ -1928,16 +2018,18 @@ def _loaded_newest_first(conn: sqlite3.Connection, rows: Iterable[tuple[str, str
         seen.add(entry_id)
         chunk.append(entry_id)
         if len(chunk) == SHARING_CHUNK:
-            yield from _loaded_chunk(conn, chunk)
+            yield from _loaded_chunk(conn, opened, chunk)
             chunk = []
     if chunk:
-        yield from _loaded_chunk(conn, chunk)
+        yield from _loaded_chunk(conn, opened, chunk)
 
 
-def _loaded_chunk(conn: sqlite3.Connection, ids: list[str]) -> list[Entry]:
+def _loaded_chunk(
+    conn: sqlite3.Connection, opened: Callable[[str], bool] | None, ids: list[str],
+) -> list[Entry]:
     request_budget.checkpoint()
     # `_load` returns its entries by id; the chunk keeps the order of the read that named them.
-    return sorted(_load(conn, ids=ids), key=lambda entry: entry.activity, reverse=True)
+    return sorted(_load(conn, opened=opened, ids=ids), key=lambda entry: entry.activity, reverse=True)
 
 
 def _selected(
@@ -2113,12 +2205,13 @@ def ensure_unlisted(
     `fold` says how far a managed runtime advances a warm catalogue here
     (`FOLD_MODES`). A reader that can serve the rows it has, and has another
     thread to bring them forward, passes `defer`: any movement of the vault
-    then answers unlisted with no fold and no scheduling. The scheduled pass
-    itself passes `background`.
+    then answers unlisted with no fold and no scheduling, apart from the edges
+    that a rebuild owes. The scheduled pass itself passes `background`.
 
     `abstains_on_lag` says the reader answers warming while the catalogue is
     behind by unlisted work, so a background build scheduled for that lag
-    starts without waiting out its gap.
+    starts without waiting out its gap. When its request holds back the index
+    build that it needs too, the fold follows that build.
     """
     if fold not in FOLD_MODES:
         raise ValueError(f"unknown fold mode: {fold!r}")
@@ -2144,30 +2237,40 @@ def ensure_unlisted(
             return WARMING, None, False
         with _inline_lock(root.absolute()):
             if not catalogue.built():
-                result = catalogue.rebuild()
+                # With no state recorded, the next recall would call these new rows older than the vault.
+                keep = _point_of_fold(root)
+                result = catalogue.rebuild(freshness_stamp=freshness_stamp or None)
+                keep(result)
                 if result.get("unavailable"):
                     return UNAVAILABLE, None, False
         return READY, catalogue, index_stale
     if not _managed():
         if (
             freshness_stamp and catalogue.freshness_stamp() == freshness_stamp
-            and not catalogue.pending() and catalogue.tags_filled() and _rules_hold(root, catalogue)
+            # A new project moves the activation index and no page, so the stamp alone does not tell of it.
+            and catalogue.mirrored_activation_token() == json.dumps(list(index.token()))
+            and not catalogue.pending() and catalogue.tags_filled() and not catalogue.edges_owed()
+            and _rules_hold(root, catalogue)
         ):
             return READY, catalogue, index_stale
         with _inline_lock(root.absolute()):
             result = catalogue.update(freshness_stamp=freshness_stamp or None, fill_tags=True)
         return READY, catalogue, index_stale or bool(result.get("unavailable"))
-    unlisted = _advance(root, catalogue, index, freshness_stamp, fold, cold=abstains_on_lag)
+    if index_stale and abstains_on_lag and working_set_runtime.fold_after_held_index(root):
+        return READY, catalogue, True  # its reader needs that index build too, and a fold before it would not mirror it
+    unlisted = _advance(root, catalogue, index, freshness_stamp, fold, visible, registry_visible, cold=abstains_on_lag)
     return READY, catalogue, unlisted or index_stale
 
 
 def _advance(
     root: Path, catalogue: ContextCatalogue, index: working_set_index.WorkingSetIndex, freshness_stamp: str, fold: str,
-    *, cold: bool = False,
+    visible: Callable[[str], bool] | None = None, registry_visible: bool = True, *, cold: bool = False,
 ) -> bool:
     """Fold the freshness delta of a warm catalogue; True when it may be behind by work `pending()` cannot list.
 
-    `cold` starts a pass scheduled for such work without its gap, for a reader that abstains until it lands.
+    `cold` starts a pass scheduled for such work without its gap, for a reader that abstains until it lands. A reader
+    with `visible` is not told of a movement that shows nothing it may see (`view_lag.catalogue_only_withheld`): it
+    would learn that something else changed. The two folds that every row needs, moved by no page, are told to all.
     """
     # A catalogue from before `entry_tags` serves its rows, marked stale, while one background fold stores the tags.
     if not catalogue.tags_filled():
@@ -2175,7 +2278,24 @@ def _advance(
         return _catch_up(root, freshness_stamp, fold, "tags_not_filled", cold=cold)
     if not _rules_hold(root, catalogue):
         return _catch_up(root, freshness_stamp, fold, "rules_moved", cold=cold)
-    return _advance_delta(root, catalogue, index, freshness_stamp, fold, cold=cold)
+    if fold == FOLD_BACKGROUND and _graph_arrived(root, catalogue):
+        return _catch_up(root, freshness_stamp, fold, "graph_published", cold=cold)
+    if catalogue.edges_owed():
+        # One more pull, as the reader after a rebuild has always made. The page rows are current, so no reader is told.
+        # A deferring reader asks for it too: its map matches the stamp, so no other pass would ever pay this debt.
+        _catch_up(root, freshness_stamp, FOLD_INLINE if fold == FOLD_DEFER else fold, "edges_owed", cold=cold)
+    return _advance_delta(root, catalogue, index, freshness_stamp, fold, cold=cold) and (
+        visible is None
+        or not view_lag.catalogue_only_withheld(root, catalogue, index, visible, registry_visible=registry_visible)
+    )
+
+
+def _graph_arrived(root: Path, catalogue: ContextCatalogue) -> bool:
+    """Whether the last fold found no graph to read membership edges from, and one can be read now.
+
+    A graph that a publication brings moves no page, so the freshness delta alone never asks for its edges.
+    """
+    return catalogue.graph_state() == EDGES_WARMING and _graph_token(root) not in ("", GRAPH_UNPROVEN)
 
 
 def _rules_hold(root: Path, catalogue: ContextCatalogue) -> bool:
@@ -2293,6 +2413,20 @@ def _store_basis(root: Path, view: Any) -> _StoreBasis:
     )
 
 
+def fold_basis_holds(root: Path) -> bool:
+    """Whether a store has what this process last folded its catalogue from, besides the pages that its log names.
+
+    A process that folded nothing yet knows of no other basis, and the change log alone then answers for the pages.
+    """
+    from .vault_store import read
+
+    since = _STORE_POINTS.get(root.absolute())
+    if since is None:
+        return True
+    with read.snapshot(root) as view:
+        return _store_basis(root, view) == since[1]
+
+
 def _store_point(root: Path) -> tuple[int, _StoreBasis] | None:
     """The audit point and basis that a whole-vault fold starting now covers; None for a file-mode vault."""
     if not find_corpus.store_serves(root):
@@ -2384,6 +2518,10 @@ def _schedule(root: Path, freshness_stamp: str, reason: str | None, *, cold: boo
     replaces a pending pass, so the pass that runs records its newer key.
     """
     def advance() -> None:
+        if reason == "edges_owed":
+            with closing(ContextCatalogue(root)) as catalogue:
+                if not catalogue.edges_owed() and catalogue.freshness_stamp() == freshness_stamp:
+                    return  # asked for while the pass before it ran, which has paid the debt
         if reason is not None:
             _fold_all(root, freshness_stamp, reason)
         else:
@@ -2399,9 +2537,11 @@ def _schedule(root: Path, freshness_stamp: str, reason: str | None, *, cold: boo
     )
 
 
-def follow_index_build(root: Path) -> None:
+def follow_index_build(root: Path, *, cold: bool = False) -> None:
     """Fold the catalogue to the activation index build that just landed, as the catalogue's own job in the slot.
 
+    `cold` asks for it without its gap, for a request that waits for both; of the builds that are ready the slot runs
+    the index first (`working_set_runtime._schedule_build`).
     The fold reads the key the index records when it runs, since a later build may have recorded a newer one.
     A catalogue that has no sidecar yet is left to the first request that reads it.
     """
@@ -2418,7 +2558,7 @@ def follow_index_build(root: Path) -> None:
         if catalogue is not None:
             catalogue.close()
 
-    working_set_runtime._schedule_build(root, job=fold, label="context catalogue")
+    working_set_runtime._schedule_build(root, job=fold, label="context catalogue", cold=cold)
 
 
 def _fold_all(root: Path, freshness_stamp: str, reason: str) -> dict[str, Any]:
@@ -2428,21 +2568,36 @@ def _fold_all(root: Path, freshness_stamp: str, reason: str) -> dict[str, Any]:
     write during it is in the next delta. Runs on the scheduled pass, never on a request thread.
     """
     log.info("context catalogue folds the whole vault reason=%s", reason)
-    key = root.absolute()
-    checkpoint = freshness.consumer_checkpoint(root, "kb") if _kb_delta_bridges(root) else None
-    point = _store_point(root)
+    keep = _point_of_fold(root)
     with (
         call_spans.span("recall.working_set.catalogue.fold", {}) as measured,
         foreground_priority.recording_waits(measured),
     ):
         result = ContextCatalogue(root).update(freshness_stamp=freshness_stamp or None, fill_tags=True)
         _measure_fold(measured, result)
-    if not result.get("unavailable"):
+    keep(result)
+    return result
+
+
+def _point_of_fold(root: Path) -> Callable[[Mapping[str, Any]], None]:
+    """Take the point that a fold of the whole vault covers, before the fold. The result keeps it once the fold landed.
+
+    The next change is named from that point. A fold that records its freshness key and keeps no point leaves the
+    catalogue current until the first change, which then has no list, whoever may see the changed page.
+    """
+    key = root.absolute()
+    checkpoint = freshness.consumer_checkpoint(root, "kb") if _kb_delta_bridges(root) else None
+    point = _store_point(root)
+
+    def keep(result: Mapping[str, Any]) -> None:
+        if result.get("unavailable"):
+            return
         if checkpoint is not None:
             _CHECKPOINTS[key] = checkpoint
         if point is not None:
             _STORE_POINTS[key] = point
-    return result
+
+    return keep
 
 
 class FoldFailed(RuntimeError):
@@ -2541,17 +2696,19 @@ def _settle_behind(vault_root: Path, rels: Iterable[str] | None, started: int, p
             del _BEHIND[key]
 
 
-def skill_rows_unconfirmed(vault_root: Path) -> bool:
+def skill_rows_unconfirmed(vault_root: Path, seen: Callable[[str], bool] | None = None) -> bool:
     """Whether a skill page written in this process waits on a fold, so the stored rows may not show it yet.
+
+    For a restricted reader, only the pages that it has `seen` count. It is told of no others.
 
     A marked vault also schedules the background whole fold in a managed runtime, which clears the mark: a recall
     that only serves stored rows would otherwise report the lag until the next write moved the vault.
     """
     with _BEHIND_LOCK:
-        marked = bool(_BEHIND.get(Path(vault_root).absolute()))
+        marked = tuple(_BEHIND.get(Path(vault_root).absolute(), ()))
     if marked and _managed():
         _schedule(Path(vault_root), "", "skill_rows_behind")
-    return marked
+    return any(seen is None or seen(rel) for rel in marked)
 
 
 def unfolded(vault_root: Path, catalogue: ContextCatalogue) -> frozenset[str] | None:

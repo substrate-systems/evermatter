@@ -86,11 +86,15 @@ const ROOM: &str = "budget";
 const ORDERS: usize = 24;
 
 pub fn admit(asked: &Asked, sent: Option<&Value>) -> Result<Box<dyn Part>, Reason> {
+    let mut rules: Rules = parts::rules(sent)?;
+    // A session fetch without a turn stops before discovery, including on a host that uses a model.
+    if asked.turn.is_empty() {
+        return Ok(Box::new(NoTurn));
+    }
     // A model may choose the methods and order the leads.
     if asked.host.judged {
         return Err(Reason::NotPorted);
     }
-    let mut rules: Rules = parts::rules(sent)?;
     let methods = rules.methods.take().ok_or(Reason::NotPorted)?;
     Ok(Box::new(Task { rules, methods }))
 }
@@ -143,9 +147,21 @@ struct Named {
     item: Item,
 }
 
+struct NoTurn;
+
+impl Part for NoTurn {
+    fn attach(&self, recall: &Recall, draft: &mut Draft) -> Result<(), Reason> {
+        if !recall.frame.conversation.focus.is_empty() {
+            return Err(Reason::BadFrame);
+        }
+        draft.hold(Reached { pages: Default::default(), gap: None });
+        draft.put("task_context", block(Vec::new(), &[], None, None)?)
+    }
+}
+
 impl Part for Task {
     fn warm(&self, recall: &Recall) -> Result<(), Reason> {
-        if recall.asked.turn.is_empty() { Ok(()) } else { self.corpora(recall, |_| Ok(())) }
+        self.corpora(recall, |_| Ok(()))
     }
 
     fn attach(&self, recall: &Recall, draft: &mut Draft) -> Result<(), Reason> {
@@ -157,10 +173,6 @@ impl Part for Task {
         let covered = |path: &str| {
             sliced.contains(path) || world.carriers.get(path).is_some_and(|carrier| sliced.contains(&carrier.reference))
         };
-        if recall.asked.turn.is_empty() {
-            draft.hold(Reached { pages: Default::default(), gap: None });
-            return draft.put("task_context", block(Vec::new(), &[], None)?);
-        }
         let focus = &recall.frame.conversation.focus;
         let said = [(TURN, &recall.asked.turn), (FOCUS, focus)];
         let said: Vec<_> = said.into_iter().filter(|(_, text)| !text.trim_matches(space).is_empty()).collect();
@@ -177,7 +189,7 @@ impl Part for Task {
             .zip(&readings)
             .map(|((origin, text), near)| Query { origin, text: text.as_str(), near: near.as_ref() })
             .collect();
-        let found = self.find(recall, &queries)?;
+        let mut found = self.find(recall, &queries)?;
         let mut gaps = Vec::new();
         if found.truncated {
             gaps.push(TRUNCATED);
@@ -189,7 +201,25 @@ impl Part for Task {
             limit: rules.most,
             depth: search.ranking.depth(rules.most),
         };
-        let outcome = recordings.outcome(recall.meaning.as_ref(), queries.first().and_then(|query| query.near), &found.leads)?;
+        let mut brought = None;
+        let outcome = recordings.outcome(
+            recall.meaning.as_ref(), queries.first().and_then(|query| query.near), &found.leads, &mut brought,
+        )?;
+        let mut displaced = None;
+        if let Some(path) = brought {
+            if found.leads.len() == rules.most {
+                let last = found.leads.pop().ok_or(Reason::BadFrame)?;
+                let reference = &world.carriers.get(&last).ok_or(Reason::EntryMissing)?.reference;
+                // The report still names the displaced page, so the door must decide its release too.
+                super::record(recall, draft, &last, reference, String::new())?;
+                displaced = Some(reference.as_str());
+                if !found.truncated {
+                    gaps.push(TRUNCATED);
+                }
+            }
+            found.origins.insert(path.clone(), vec![TURN]);
+            found.leads.push(path);
+        }
         let leads = self.named(recall, &found)?;
 
         let paths: Vec<String> = leads.iter().map(|lead| lead.path.clone()).collect();
@@ -203,8 +233,10 @@ impl Part for Task {
             rules: &rules.links,
         };
         let connected = if paths.is_empty() { Some(Default::default()) } else { basis.connections(&paths)? };
-        let gap = connected.is_none().then(|| FAILED.to_owned());
-        gaps.extend(connected.is_none().then_some(FAILED));
+        // Discovery and link placement can both miss the same graph. The packet names that gap once.
+        let failed = outcome == near::READ_FAILED || connected.is_none();
+        let gap = failed.then(|| FAILED.to_owned());
+        gaps.extend(failed.then_some(FAILED));
         let connected = connected.unwrap_or_default();
         let reasons = RefCell::new(Reasons::new(&basis, &paths)?);
         // The other pages that the reason of a link names, by the paths of its lead and of its own page.
@@ -268,12 +300,12 @@ impl Part for Task {
         draft.hold(reached);
         draft.used += chars;
         draft.prose += chars;
-        draft.put("task_context", block(items, &gaps, Some(outcome))?)
+        draft.put("task_context", block(items, &gaps, Some(outcome), displaced)?)
     }
 }
 
 /// The block with its digest. It has no `outcome` when no page was looked for.
-fn block(items: Vec<J>, gaps: &[&str], outcome: Option<&str>) -> Result<J, Reason> {
+fn block(items: Vec<J>, gaps: &[&str], outcome: Option<&str>, displaced: Option<&str>) -> Result<J, Reason> {
     let state = match (gaps.is_empty(), items.is_empty()) {
         (false, _) => "partial",
         (true, false) => "ready",
@@ -281,7 +313,10 @@ fn block(items: Vec<J>, gaps: &[&str], outcome: Option<&str>) -> Result<J, Reaso
     };
     let missing = gaps.iter().map(|gap| J::obj([("role", J::str("task_context")), ("reason", J::str(*gap))])).collect();
     let off = || J::obj([("state", J::str("disabled"))]);
-    let cited = outcome.map(|outcome| ("cited_recording", J::obj([("outcome", J::str(outcome))])));
+    let cited = outcome.map(|outcome| {
+        let lost = displaced.map(|reference| ("displaced", J::str(reference)));
+        ("cited_recording", J::obj([("outcome", J::str(outcome))].into_iter().chain(lost)))
+    });
     let mut block = J::obj([
         ("state", J::str(state)),
         ("candidates", J::Arr(items)),
@@ -343,10 +378,7 @@ impl Task {
         // Every order of the first query's near pages with every order of the second's.
         let mut orders: Vec<Vec<Vec<String>>> = vec![Vec::new()];
         for query in queries {
-            let these = match (query.near, &recall.meaning) {
-                (Some(reading), Some(meaning)) => reading.orders(recall, meaning, depth)?,
-                _ => vec![Vec::new()],
-            };
+            let these = query.near.map_or_else(|| Ok(vec![Vec::new()]), |reading| reading.orders(depth))?;
             orders = orders
                 .iter()
                 .flat_map(|before| {
@@ -459,7 +491,7 @@ impl Task {
         let Recall { asked, reader, pages, language, .. } = recall;
         let rules = recall.frame.leads.reach();
         let reach = Reach::new(reader, pages, language, rules, &asked.turn, &[]);
-        let links = Links::new(reader, pages.silence()?, pages.behind()?, pages.passages);
+        let links = Links::new(reader, pages.silence()?, pages.behind()?, pages.passages).with_files();
         let mut leads: Vec<Named> = Vec::new();
         for path in &found.leads {
             let origins = found.origins.get(path).map(Vec::as_slice).unwrap_or_default();
@@ -516,9 +548,7 @@ impl Task {
         if skill.is_some() && !skills.modes.offers(&carrier.skill_mode, carrier.class.as_ref()) {
             return Ok(None);
         }
-        // An approved page serves its method, and a manifest that names one serves that.
-        let id = carrier.reference.rsplit('/').next().unwrap_or_default();
-        if self.rules.decided.contains(id) || self.guides(recall, path)? {
+        if self.guides(recall, path)? {
             return Err(Reason::NotPorted);
         }
         let page = pages.page(path)?;
@@ -526,6 +556,12 @@ impl Task {
         let current = reach.current(path)?;
         if current {
             self.whole(recall, path, &version)?;
+        }
+        // Only sources offering methods reach the approval check. A retired page offers no units, and a
+        // live skill can offer itself even without units.
+        let id = carrier.reference.rsplit('/').next().unwrap_or_default();
+        if self.rules.decided.contains(id) && (skill.is_some() || (current && !unitless(recall, path)?)) {
+            return Err(Reason::NotPorted);
         }
         let successor = if current { None } else { self.successor(recall, reach, links, path)? };
         let advice = match &successor {
@@ -594,6 +630,13 @@ impl Task {
             }
             match links.target(page_part(link), |_| Ok(true))? {
                 Some(next) if !seen.contains(&next) => {
+                    // A correction can silence even an intermediate Source. Never follow it to a visible page.
+                    if !pages.speaks(&next)? {
+                        return Err(Reason::Replaced);
+                    }
+                    if !pages.recalled(&next)? {
+                        return Err(Reason::PageUnported);
+                    }
                     seen.push(next.clone());
                     last = next;
                 }
@@ -604,7 +647,10 @@ impl Task {
             return Ok(None);
         }
         // Python reads the reference of a page outside the catalogue, such as a Source, from the page itself.
-        let reference = world.carriers.get(&last).ok_or(Reason::NotPorted)?.reference.clone();
+        let reference = match world.carriers.get(&last) {
+            Some(carrier) => carrier.reference.clone(),
+            None => page_ref(recall, &last)?,
+        };
         Ok(Some((last, reference)))
     }
 
@@ -642,6 +688,27 @@ impl Task {
     }
 }
 
+/// Only a complete reading by the worker's parser proves that a current page offers no unit.
+fn unitless(recall: &Recall, path: &str) -> Result<bool, Reason> {
+    let page = crate::search::units::of_page(recall.reader, recall.search.units(), path)?;
+    Ok(page.is_some_and(|page| page.units.is_empty()))
+}
+
+/// `working_set_index._page_ref` reads this page's own identity, even when another page has the same one.
+fn page_ref(recall: &Recall, path: &str) -> Result<String, Reason> {
+    let reader = recall.reader;
+    let (status, id): (String, Option<String>) = reader
+        .conn
+        .prepare_cached("SELECT status, exomem_id FROM identities WHERE path = ?")
+        .and_then(|mut statement| statement.query_row([path], |row| Ok((row.get(0)?, row.get(1)?))))
+        .map_err(reader.fail(Reason::PageUnported))?;
+    match (status.as_str(), id) {
+        ("valid", Some(id)) if crate::read::canonical_uuid(&id) => Ok(format!("evermatter://memory/{id}")),
+        ("missing" | "malformed" | "conflict", None) => Ok(path.to_owned()),
+        _ => Err(Reason::PageUnported),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -650,7 +717,7 @@ mod tests {
     #[test]
     fn a_block_says_what_it_lacks() {
         let written =
-            |gaps: &[&str], items: Vec<J>| serde_json::to_string(&block(items, gaps, Some("not_cited")).unwrap()).unwrap();
+            |gaps: &[&str], items: Vec<J>| serde_json::to_string(&block(items, gaps, Some("not_cited"), None).unwrap()).unwrap();
         assert!(written(&[], Vec::new()).starts_with(r#"{"state":"empty","candidates":[],"#));
         assert!(written(&[], vec![J::Null]).starts_with(r#"{"state":"ready","#));
         let cut = written(&[ROOM], vec![J::Null]);

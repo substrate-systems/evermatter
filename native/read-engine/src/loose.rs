@@ -27,7 +27,7 @@ use crate::yaml::{self, Mode};
 /// Which names a walk of the vault meets as loose files.
 pub struct Rule<'a> {
     pub root: &'a Path,
-    /// The managed root's name below the vault root.
+    /// The managed root's name below the vault root, empty where the vault root is the managed root.
     pub managed: &'a str,
     /// The vault-relative roots of the collection layers.
     pub layers: &'a [String],
@@ -181,6 +181,9 @@ pub fn stem_of(path: &str) -> &str {
     key_of(path).rsplit('/').next().unwrap_or_default()
 }
 
+/// `kbdir.IMPORT_STAGE_DIRNAME`: the folder of staged imports, which is outside a managed root that is the vault root.
+const IMPORT_STAGE: &str = "_Imports";
+
 /// The path of each loose file. `read` gives the names in a folder.
 pub fn walk(rule: &Rule, deadline: Instant, read: Read) -> Result<Vec<String>, Reason> {
     let layered = rule.layered();
@@ -193,7 +196,11 @@ pub fn walk(rule: &Rule, deadline: Instant, read: Read) -> Result<Vec<String>, R
         }
         let names = read(&folder)?;
         let path = |name: &str| if folder.is_empty() { name.to_owned() } else { format!("{folder}/{name}") };
-        let outside = |name: &str| loose && !(folder.is_empty() && name == rule.managed);
+        let outside = |name: &str| match (folder.as_str(), rule.managed) {
+            ("", "") => name == IMPORT_STAGE,
+            ("", managed) => name != managed,
+            _ => loose,
+        };
         for name in names.folders.iter().filter(|name| !rule.skipped.iter().any(|skipped| **skipped == ***name)) {
             let path = path(name);
             let loose = outside(name) || name.starts_with('.') || layered(&path);
@@ -269,15 +276,20 @@ fn title_in(path: &str, bytes: &[u8], named: bool, live: &dyn Fn() -> bool) -> R
     display_title(path, name.as_deref(), Some(&frontmatter), body).map(Some)
 }
 
+/// The words that Python writes for a value that is no string, such as a time in a list.
+pub(crate) const WRITTEN: [&str; 13] = [
+    "true", "false", "none", "inf", "nan", "datetime", "date", "tzinfo", "timezone", "utc", "timedelta", "days", "seconds",
+];
+
 /// Whether a page whose title this port cannot read may have the title that `wanted` keys.
 ///
 /// YAML keeps each run of letters of a string as written, unless an escape or a tag in the header writes it, or an
 /// escaped line end joins it. So a title is ruled out when its longest run of letters is nowhere in the page or its
-/// path. YAML also writes the words below for a value that is no string.
+/// path. For a list or a mapping Python writes an escape too, for a character that it does not print.
 pub fn may_hold(wanted: &str, path: &str, text: &str) -> bool {
-    const WRITTEN: [&str; 5] = ["true", "false", "none", "inf", "nan"];
     let header = split_frontmatter(text).map_or(text, |(header, _)| header);
-    if ["\\x", "\\u", "\\U", "\\\n", "\\\r", "!!", "!<"].iter().any(|written| header.contains(written)) {
+    let escapes = ["\\x", "\\u", "\\U", "\\\n", "\\\r", "!!", "!<"];
+    if wanted.contains('\\') || escapes.iter().any(|written| header.contains(written)) {
         return true;
     }
     let letters = wanted
@@ -368,6 +380,29 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+    /// Catches a page of the store whose own file refuses each lookup of its name, where the pages lie in the vault's own
+    /// folder, and a file outside the store that no lookup counts there.
+    #[test]
+    fn a_vault_without_a_managed_folder_keeps_its_pages_apart_from_its_loose_files() {
+        let root = std::env::temp_dir().join(format!("evermatter-loose-root-{}", std::process::id()));
+        let loose = ["Records/Tides/r-1.md", ".kept/draft.md", "Notes/.draft.md", ".draft.md", "_Imports/a/quay.md"];
+        let stored = ["index.md", "Notes/stored.md", "Notes/_Imports/stored.md", "Notes/Records/stored.md"];
+        for path in loose.iter().chain(&stored).chain(&[".git/x.md"]) {
+            let file = root.join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, "# Quay\n").unwrap();
+        }
+        let (layers, skipped) = (["Records".to_owned()], [".git".to_owned()]);
+        let rule = Rule { root: &root, managed: "", layers: &layers, skipped: &skipped, append_only: &[] };
+        let files = Files::list(&rule, Instant::now() + Duration::from_secs(60)).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        let mut found: Vec<_> = files.paths().collect();
+        found.sort_unstable();
+        let mut loose = loose;
+        loose.sort_unstable();
+        assert_eq!(found, loose);
+    }
+
     /// Catches a skill that a lookup finds by its heading or under a name with other spaces, and a source file that is
     /// taken for a skill.
     #[test]
@@ -431,6 +466,9 @@ mod tests {
         assert!(!may_hold("tide table", "a.md", "---\ntitle: !odd \"Log\\n\"\n---\nWrite \\x41.\n"), "none of them");
         assert!(may_hold("2026-01-02", "a.md", page), "no word to look for");
         assert!(may_hold("true", "a.md", "---\ntitle: yes\n---\n"), "a value that is no string");
+        let day = "---\ntitle: [2024-01-01]\n---\n";
+        assert!(may_hold("[datetime.date(2024, 1, 1)]", "a.md", day), "a day in a list");
+        assert!(may_hold("['tide\\ttable']", "a.md", "---\ntitle: [\"Tide\tTable\"]\n---\n"), "a tab in a list");
     }
 
     /// Catches one file of the vault that stops the engine at every title lookup.

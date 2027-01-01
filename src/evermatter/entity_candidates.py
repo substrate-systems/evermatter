@@ -11,7 +11,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
-from . import find_corpus, memory_refs, note_types
+from . import access, find_corpus, memory_refs, note_types
 from .entity_types import EntityTypeRegistry, load_entity_types
 from .kbdir import managed_join
 from .vault import (
@@ -252,7 +252,7 @@ def resolve_entity_candidate(
                 f"Active families: {list(registry.families)}"
             )
 
-    visible = egress.restricted_release_filter(vault_root)
+    visible = access.outside_excluded(vault_root, egress.restricted_release_filter(vault_root))
     matches: list[dict[str, str]] = []
     for rel_path in _entity_paths(vault_root, registry, [name]):
         if visible is not None and not visible(rel_path):
@@ -348,7 +348,7 @@ def claimed_names(
                 if key in wanted:
                     found.setdefault(wanted[key], set()).add(rel_path)
 
-    visible = egress.restricted_release_filter(vault_root)
+    visible = access.outside_excluded(vault_root, egress.restricted_release_filter(vault_root))
     out: dict[str, tuple[str, ...]] = {}
     for name, paths in found.items():
         kept = sorted(

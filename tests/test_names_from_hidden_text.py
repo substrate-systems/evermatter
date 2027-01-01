@@ -7,6 +7,10 @@ pages and the plan of an import; this file covers collection rows, stored propos
 from __future__ import annotations
 
 import ast
+import datetime as dt
+import json
+import re
+import sys
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
@@ -43,9 +47,13 @@ from test_root_unique_names import root_vault as root_vault
 from test_structured_file_migration import FIRST_ID, _seed, _update_title
 
 from evermatter import (
+    access,
+    adoption_plan,
     adoption_proposals,
     adoption_run,
+    attention,
     curation,
+    due_state,
     find,
     note,
     note_types,
@@ -210,6 +218,150 @@ def test_a_restricted_caller_still_retries_an_import_that_they_read_whole(journa
         assert _apply_journal(journal_vault, run_id, planned["plan"]["plan_id"])["outcomes"]
 
 
+def _import_old_notes(vault: Path, day: dt.date) -> tuple[dict, dict]:
+    """The plan and the outcomes of an import of `Old Notes`, each file as a Source and a note."""
+    find.clear_cache()
+    run_id = adoption_run.start(vault, path="Old Notes", today=day)["run_id"]
+    adoption_run.select(
+        vault, run_id=run_id, include=[{"path": "Old Notes", "adopt_as": "note", "note_type": "insight"}]
+    )
+    planned = adoption_run.plan(vault, run_id=run_id, today=day)
+    while planned.get("continuation"):
+        planned = adoption_run.plan(vault, run_id=run_id, continuation=planned["continuation"], today=day)
+    plan = planned["plan"]
+    applied = adoption_run.apply(vault, run_id=run_id, plan_id=plan["plan_id"], today=day)
+    while applied.get("continuation"):
+        applied = adoption_run.apply(
+            vault, run_id=run_id, plan_id=plan["plan_id"], continuation=applied["continuation"], today=day
+        )
+    return plan, applied["outcomes"]
+
+
+def _import_answers(vault: Path, day: dt.date) -> list:
+    """What an import tells a restricted caller about each file, with the random suffix of a new name left out."""
+    with request_scope(RESTRICTED_WRITER):
+        plan, outcomes = _import_old_notes(vault, day)
+    rows = [
+        [
+            {key: item.get(key) for key in ("action", "target_path", "previous_import", "existing_note", "previous_note")},
+            {key: (item.get("note") or {}).get(key) for key in ("target_path", "name_number")},
+            item["links"],
+            outcomes[item["original_path"]]["status"],
+            outcomes[item["original_path"]]["target_path"],
+        ]
+        for item in plan["items"]
+    ]
+    # A busy machine can leave a file without its check for an earlier copy, in either vault.
+    skipped = [row for row in plan["skipped"] if row["code"] != "DUPLICATE_CHECK_UNAVAILABLE"]
+    return json.loads(re.sub(r" \([0-9a-f]{16}\)", "", json.dumps([*rows, plan["warnings"], skipped])))
+
+
+@pytest.mark.parametrize("changed", [False, True], ids=["same-bytes", "changed-bytes"])
+def test_an_import_that_a_withheld_page_records_never_happened_for_a_restricted_caller(
+    tmp_path: Path, changed: bool, hidden_by: str
+) -> None:
+    """The earlier Source and its note carry the original's path, so `already-imported` would tell of a withheld page."""
+
+    def answers(held: str) -> list:
+        legacy = _legacy_vault(tmp_path / held)
+        (legacy / "Old Notes/b.md").write_text("# B\n\nSee [[a]] and [[c]].\n", encoding="utf-8")
+        gone = legacy / "Old Notes/c.md"
+        gone.write_text("# C\n\nThird imported note about gauges.\n", encoding="utf-8")
+        with library_scope():
+            _plan, outcomes = _import_old_notes(legacy, ADOPTION_DAY)
+        made = [path for row in outcomes.values() for path in (row["target_path"], row["note"]["target_path"])]
+        _withhold_from_external(legacy, *(path.removeprefix("Knowledge Base/") for path in made))
+        # The third file was imported once and is no longer in the folder, so only its import could still answer a link.
+        gone.unlink()
+        if changed:
+            (legacy / "Old Notes/a.md").write_text("# A\n\nThe same note, edited since.\n", encoding="utf-8")
+        if held == "absent":
+            for path in made:
+                (legacy / path).unlink()
+        return _import_answers(legacy, ADOPTION_DAY + dt.timedelta(days=1))
+
+    withheld = answers("withheld")
+    assert withheld == answers("absent")
+    # No import goes to a place that the access file closes, whether a file is there or not.
+    assert hidden_by == "excluded" or [row[0]["action"] for row in withheld[:2]] == ["copy-as-source"] * 2
+
+
+def test_an_import_plan_shows_a_restricted_caller_no_number_that_a_withheld_file_decides(
+    tmp_path: Path, hidden_by: str
+) -> None:
+    """The plan names a Source and a note beside files of the folder that the caller may not see."""
+    holders = ("Sources/Imported/2026-07-14-a.md", "Notes/Insights/A.md")
+
+    def answers(held: str) -> list:
+        legacy = _legacy_vault(tmp_path / held)
+        for holder in holders:
+            page = legacy / "Knowledge Base" / holder
+            page.parent.mkdir(parents=True, exist_ok=True)
+            if held == "withheld":
+                page.write_text("---\ntype: insight\ntitle: Harbour\n---\n# Harbour\n\nText.\n", encoding="utf-8")
+        _withhold_from_external(legacy, *holders)
+        return _import_answers(legacy, ADOPTION_DAY)
+
+    withheld = answers("withheld")
+    assert withheld == answers("absent")
+    if hidden_by == "excluded":
+        return  # No import goes to a place that the access file closes, whether a file is there or not.
+    row, note_plan = withheld[0][:2]
+    assert row["target_path"] == "Knowledge Base/Sources/Imported/2026-07-14-a.md"
+    assert note_plan == {"target_path": "Knowledge Base/Notes/Insights/A.md", "name_number": None}
+
+
+def test_the_owner_of_a_nested_vault_applies_the_import_that_a_restricted_caller_planned(tmp_path: Path) -> None:
+    legacy = _legacy_vault(tmp_path / "owner")
+    _withhold_from_external(legacy, "Private/**")
+    find.clear_cache()
+    with request_scope(RESTRICTED_WRITER):
+        run_id = adoption_run.start(legacy, path="Old Notes", today=ADOPTION_DAY)["run_id"]
+        adoption_run.select(
+            legacy, run_id=run_id, include=[{"path": "Old Notes", "adopt_as": "note", "note_type": "insight"}])
+        plan = adoption_run.plan(legacy, run_id=run_id, today=ADOPTION_DAY)["plan"]
+    with library_scope():
+        outcomes = adoption_run.apply(legacy, run_id=run_id, plan_id=plan["plan_id"], today=ADOPTION_DAY)["outcomes"]
+
+    made = {row["original_path"]: (outcomes[row["original_path"]]["target_path"],
+                                   outcomes[row["original_path"]]["note"].get("target_path")) for row in plan["items"]}
+    assert made == {row["original_path"]: (row["target_path"], row["note"]["target_path"]) for row in plan["items"]}, outcomes
+    assert all((legacy / path).is_file() for pair in made.values() for path in pair)
+
+
+def test_an_import_asks_once_what_its_caller_may_see_whatever_the_vault_holds(tmp_path: Path, monkeypatch) -> None:
+    """The filter was made again for each file that an earlier import holds, so the time told of such an import."""
+    legacy = _legacy_vault(tmp_path / "owner")
+    _withhold_from_external(legacy, "Private/**")
+    find.clear_cache()
+    make, made = egress.restricted_release_filter, []
+
+    def counted(*args, **kwargs):
+        if sys._getframe(1).f_globals["__name__"] == adoption_plan.__name__:
+            made.append(args)
+        return make(*args, **kwargs)
+
+    monkeypatch.setattr(egress, "restricted_release_filter", counted)
+
+    def imported() -> tuple[int, int, set[str]]:
+        """How often a plan and its application make the filter, and what the plan does with the files."""
+        with request_scope(RESTRICTED_WRITER):
+            run_id = adoption_run.start(legacy, path="Old Notes", today=ADOPTION_DAY)["run_id"]
+            adoption_run.select(
+                legacy, run_id=run_id, include=[{"path": "Old Notes", "adopt_as": "note", "note_type": "insight"}])
+            made.clear()
+            plan = adoption_run.plan(legacy, run_id=run_id, today=ADOPTION_DAY)["plan"]
+            planned = len(made)
+            made.clear()
+            adoption_run.apply(legacy, run_id=run_id, plan_id=plan["plan_id"], today=ADOPTION_DAY)
+        assert len(plan["items"]) > 1
+        return planned, len(made), {row["action"] for row in plan["items"]}
+
+    first, again = imported(), imported()
+    assert (first[2], again[2]) == ({"copy-as-source"}, {"already-imported"})
+    assert (first[:2], again[:2]) == ((1, 1), (1, 1))
+
+
 def test_a_restricted_caller_resumes_no_run_that_would_make_a_hidden_name(root_vault: Path, monkeypatch) -> None:
     """The owner approved the plan and its budget ended after one page. The rest took the hidden names on a resume."""
 
@@ -252,7 +404,9 @@ def test_a_restricted_caller_resumes_no_run_that_would_make_a_hidden_name(root_v
 #: The shared helpers that turn a text into a file name.
 NAMING = {"resolve_filename_slug", "title_filename", "sanitize_title_filename", "slugify_title",
           "slugify_with_truncation_check", "corrected_title_name", "render_item_path", "title_stem", "planned_path",
-          "planned_destination"}
+          "planned_destination", "fit_filename", "unique_path", "unique_vault_path"}
+#: A format string that ends in ``.md`` and holds a value with one of these words in its name makes a file name too.
+NAME_WORDS = ("title", "slug", "stem", "filename")
 
 #: Every function that calls one, by why a restricted caller gets no hidden name through it. A new caller is added
 #: here with its reason: whose text it is, and what asks `egress.title_hider` when the text is a stored one.
@@ -267,6 +421,7 @@ CALLERS = {
         "structured_files.py:_build_plan",
     },
     "the caller's own argument": {
+        "adopt.py:_resolve_manifest_path",
         "automatic_collection.py:minimal_manifest",
         "automatic_collection.py:usable_title",
         "episode_capture.py:_subject_slug",
@@ -278,9 +433,14 @@ CALLERS = {
     # `curation._require_readable_names` asks for a stored plan, `adoption_run.apply` for an import of files and
     # `adoption_proposals.apply_proposal` for a proposal.
     "a direct write's own argument, or a title that the stored operation above it asked about": {
+        "add.py:add",
+        "add.py:admit_source_destination",
+        "add.py:artifact_pair",
         "add.py:prepare_source_metadata",
         "link.py:link",
         "note.py:_legacy_note",
+        "note.py:_numbered_slug",
+        "note.py:_resolve_path",
         "note.py:note",
         "note.py:planned_destination",
         "skill_notes.py:_name",
@@ -302,21 +462,44 @@ CALLERS = {
         "record_formats.py:inspection_contribution",
         "relayout/alternatives.py:drift",
     },
-    "the relayout, which only the operator of the vault's machine runs": {"layout.py:place"},
+    "the relayout, which only the operator of the vault's machine runs": {"layout.py:allocate", "layout.py:place"},
+    "the file name that a page or a file has already": {
+        "commands.py:_link_target_pages",
+        "export_expansion.py:_free_stem",
+        "export_expansion.py:_write",
+        "extraction_parts.py:source_page_for",
+        "kind_move.py:_unknown_kind",
+        "kind_move.py:refuse_kind_change",
+        "page_names.py:_spellings_by_root",
+        "recover_from_trash.py:_vault_unique_page",
+        "skill_block.py:_trashed_path",
+    },
     "a name from a collection's manifest, for a page that lists its rows": {"collection_store/summary.py:view_pages"},
     "a title that the package ships": {"source_refresh.py:_create"},
     "a helper of these helpers": {
         "relocate.py:title_stem",
+        "structured_collections.py:_item_path_candidate",
         "structured_collections.py:disambiguate_item_path",
         "structured_collections.py:render_item_path",
+        "title_occupancy.py:TitleCheck.unique_page_path",
         "vault.py:corrected_title_name",
         "vault.py:filename_adjusted_warning",
+        "vault.py:numbered_stem",
         "vault.py:resolve_filename_slug",
         "vault.py:safe_name_parts",
         "vault.py:slugify_with_truncation_check",
         "vault.py:title_filename",
+        "vault.py:unique_vault_path",
     },
 }
+
+
+def _formats_a_name(node: ast.AST) -> bool:
+    if not isinstance(node, ast.JoinedStr) or not node.values:
+        return False
+    end = node.values[-1]
+    values = " ".join(ast.unparse(part.value) for part in node.values if isinstance(part, ast.FormattedValue))
+    return isinstance(end, ast.Constant) and str(end.value).endswith(".md") and any(word in values for word in NAME_WORDS)
 
 
 def _naming_callers() -> set[str]:
@@ -330,11 +513,13 @@ def _naming_callers() -> set[str]:
                 called = child.func.attr if isinstance(child.func, ast.Attribute) else getattr(child.func, "id", None)
                 if called in NAMING:
                     found.add(f"{file}:{'.'.join(inside)}")
+            elif _formats_a_name(child):
+                found.add(f"{file}:{'.'.join(inside)}")
             visit(child, (*inside, child.name) if named else inside, file)
 
     for path in source.rglob("*.py"):
         text = path.read_text(encoding="utf-8")
-        if any(name in text for name in NAMING):
+        if ".md" in text or any(name in text for name in NAMING):
             visit(ast.parse(text), (), path.relative_to(source).as_posix())
     return found
 
@@ -435,13 +620,41 @@ def _curate(root: Path, action: str, **sent: object) -> dict:
     return writer_lease.invoke_command(MAINTAIN, root, mode="curation", curation_action=action, **sent)
 
 
+def _edit_args(root: Path, page: str) -> dict:
+    return {"path": page, "why": "The order changed.", "operation": {
+        "kind": "replace_string", "old_string": "restart order", "new_string": "stop order",
+        "expected_hash": vault.content_hash((root / page).read_text(encoding="utf-8")),
+        "relation_disposition": "reviewed_none", "relation_review_reason": "No relation changes."}}
+
+
 def _planned_edit(root: Path) -> tuple[str, dict]:
     page = _write(root, "Zebra quorum lantern", note_type="insight")
     return page, _curate(root, "propose", plan={"version": 1, "title": f"Correct {page}, the lantern page", "steps": [
-        {"step_id": "s1", "kind": "edit", "args": {"path": page, "why": "The order changed.", "operation": {
-            "kind": "replace_string", "old_string": "restart order", "new_string": "stop order",
-            "expected_hash": vault.content_hash((root / page).read_text(encoding="utf-8")),
-            "relation_disposition": "reviewed_none", "relation_review_reason": "No relation changes."}}}]})
+        {"step_id": "s1", "kind": "edit", "args": _edit_args(root, page)}]})
+
+
+def test_a_plan_on_a_withheld_page_answers_as_one_on_a_page_that_is_gone(root_vault: Path, hidden_by: str) -> None:
+    """The preview told them apart by the health of the plan, and the run by its code. Neither refusal ends the run."""
+    with library_scope():
+        page, plan = _planned_edit(root_vault)
+    find.clear_cache()
+    _withhold_from_external(root_vault, "Insights/**")
+
+    def asked() -> tuple[object, str]:
+        with request_scope(RESTRICTED_WRITER):
+            shown = _curate(root_vault, "preview", run_id=plan["run_id"])
+            with pytest.raises((OpError, ValueError)) as refused:
+                _apply(root_vault, plan)
+        return shown, str(refused.value)
+
+    withheld, text = asked(), (root_vault / page).read_bytes()
+    (root_vault / page).unlink()
+    assert withheld == asked()
+    assert withheld[0]["binding_health"] == "stale"
+    (root_vault / page).write_bytes(text)
+    if hidden_by == "rule":
+        with library_scope():
+            assert _apply(root_vault, plan)["phase"] == "completed"
 
 
 NAME = ("zebra", "quorum", "lantern")
@@ -450,7 +663,7 @@ TEXT = ("runbook", "restart", "stop order", "order changed")
 
 @pytest.mark.parametrize("held", ["withheld", "absent", "namesake"])
 def test_a_stored_step_shows_nothing_of_a_page_the_caller_cannot_see(
-    root_vault: Path, held: str, monkeypatch: pytest.MonkeyPatch
+    root_vault: Path, hidden_by: str, held: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The writer's own refusal repeated the path of the page to edit, and only its last word became the marker. The
     preview repeated that path in the plan's title, and the text that the plan holds of the page. A visible page with
@@ -474,7 +687,8 @@ def test_a_stored_step_shows_nothing_of_a_page_the_caller_cannot_see(
         about.setattr(store, "identities", lambda self, run_id: sealed)
         about.setattr(curation, "_validate_entity_candidate_plan", Mock(side_effect=stale))
         with library_scope():
-            assert "Zebra restart lantern" in str(_curate(root_vault, "preview", run_id=plan["run_id"]))
+            owned = str(_curate(root_vault, "preview", run_id=plan["run_id"]))
+        assert ("Zebra restart lantern" in owned) is (hidden_by == "rule")  # A closed folder is closed to the owner too.
         with request_scope(RESTRICTED_WRITER):
             shown = _curate(root_vault, "preview", run_id=plan["run_id"])
 
@@ -511,6 +725,88 @@ def test_a_stored_step_on_a_readable_page_shows_until_the_page_changes(root_vaul
         assert not any(word in str(shown).lower() for word in TEXT)
 
 
+def _refusal(call) -> tuple[object, str]:
+    with pytest.raises((OpError, ValueError)) as refused:
+        call()
+    return getattr(refused.value, "code", None), str(refused.value)
+
+
+@pytest.mark.parametrize("kind", ["edit", "move"])  # A stored plan holds no delete: its rename cannot be proved.
+def test_a_step_on_a_withheld_page_answers_like_one_on_a_page_that_is_gone(root_vault: Path, kind: str) -> None:
+    """Catches a preview that calls the withheld page current, an approval left behind, and a proposal that tells how
+    the withheld page differs from what the caller guessed."""
+    with library_scope():
+        pages = [_write(root_vault, title, note_type="insight") for title in ("Zebra quorum lantern", "Zebra harbour lantern")]
+        steps = [{"edit": _edit_args(root_vault, page),
+                  "move": {"old_path": page, "new_path": page.replace("lantern", "beacon")}}[kind] for page in pages]
+        drafts = [{"version": 1, "title": "Change", "steps": [{"step_id": "s1", "kind": kind, "args": args}]} for args in steps]
+        plans = [curation.propose(root_vault, draft) for draft in drafts]
+        (root_vault / pages[1]).unlink()
+    find.clear_cache()
+    _withhold_from_external(root_vault, "Insights/**")
+
+    def answers(page: str, draft: dict, plan: dict) -> list[object]:
+        run = {"run_id": plan["run_id"]}
+        shown = curation.preview(root_vault, **run)
+        found = [
+            {key: shown[key] for key in ("title", "actions", "binding_manifest", "binding_health", "blockers")},
+            _refusal(lambda: curation.apply(root_vault, **run, plan_id=plan["plan_id"], why="Approved.",
+                                            expected_plan_fingerprint=plan["plan_fingerprint"])),
+            {key: value for key, value in curation.status(root_vault, **run).items() if key not in ("run_id", "plan_id", "plan_fingerprint")},
+            _refusal(lambda: curation.propose(root_vault, draft)),
+        ]
+        assert not curation.CurationStore(root_vault).approval_path(plan["run_id"]).exists()
+        return json.loads(json.dumps(found).replace(page, "PAGE"))
+
+    with request_scope(RESTRICTED_WRITER):
+        withheld, gone = (answers(*each) for each in zip(pages, drafts, plans, strict=True))
+    assert withheld == gone
+    assert withheld[0]["binding_health"] == "stale"
+
+
+def test_a_restricted_resume_leaves_the_run_open_for_the_owner(root_vault: Path, hidden_by: str) -> None:
+    """Catches a refusal that ends the approved run of an owner who may read the page. A page that the access file
+    excludes is gone for the owner too, so the run goes on when the page opens again."""
+    with library_scope():
+        pages = [_write(root_vault, title, note_type="insight") for title in ("Zebra quorum lantern", "Zebra harbour lantern")]
+        plan = curation.propose(root_vault, {"version": 1, "title": "Correct", "steps": [
+            {"step_id": f"s{index}", "kind": "edit", "args": _edit_args(root_vault, page)}
+            for index, page in enumerate(pages)]})
+        run = {"run_id": plan["run_id"], "plan_id": plan["plan_id"]}
+        store = curation.CurationStore(root_vault)
+        store.create_approval(run["run_id"], plan_id=run["plan_id"], fingerprint=plan["plan_fingerprint"], why="Approved.")
+    _withhold_from_external(root_vault, "Insights/**")
+    with request_scope(RESTRICTED_WRITER):
+        assert _refusal(lambda: curation.resume(root_vault, **run))[0] == "CURATION_BINDING_STALE"
+        assert curation.status(root_vault, run_id=run["run_id"])["receipts"] == []
+    if hidden_by == "excluded":
+        access.access_config_path(root_vault).unlink()
+    with library_scope():
+        done = curation.resume(root_vault, **run)
+        while done["phase"] == "executing":
+            done = curation.resume(root_vault, **run)
+    assert done["phase"] == "completed"
+
+
+def test_the_entity_of_a_plan_shows_to_no_restricted_caller(root_vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its name can come from pages that no step binds, so a readable step does not make it readable."""
+    with library_scope():
+        page, plan = _planned_edit(root_vault)
+    store = curation.CurationStore
+    load, sealed = store.load_plan, store(root_vault).identities(plan["run_id"])
+    monkeypatch.setattr(store, "load_plan", lambda self, run_id: {
+        **load(self, run_id), "entity_candidate": {"identity": "Meadow tide gauge", "target_refs": []}})
+    monkeypatch.setattr(store, "identities", lambda self, run_id: sealed)
+    monkeypatch.setattr(curation, "_validate_entity_candidate_plan", Mock())
+    _withhold_from_external(root_vault, "Archive/**")
+    with library_scope():
+        assert "Meadow tide gauge" in str(curation.preview(root_vault, run_id=plan["run_id"]))
+    with request_scope(RESTRICTED_WRITER):
+        shown = curation.preview(root_vault, run_id=plan["run_id"])
+    assert shown["actions"][0]["args"]["path"] == page
+    assert "Meadow tide gauge" not in str(shown)
+
+
 def test_the_answer_to_a_planned_move_names_no_hidden_file_beside_the_page(root_vault: Path) -> None:
     """The plan keeps the endings of neighbour names that start with the page's name, to tell its links apart. The
     short answer leaves the plan out, so ask the module that builds the long one."""
@@ -534,9 +830,41 @@ def test_the_answer_to_a_planned_move_names_no_hidden_file_beside_the_page(root_
     assert "zebra" in str(sealed["binding_manifest"])
 
 
-def test_a_proposed_undo_shows_a_restricted_caller_no_line_that_it_puts_back(root_vault: Path, hidden_by: str) -> None:
-    """The answer to a proposed undo holds the whole plan of the undo, with the lines to put back. A page that the
-    access file excludes is gone for a plan, so the undo is refused as when the page was deleted."""
+def test_a_stored_plan_names_no_page_of_a_folder_that_closed_after_it_was_sealed(root_vault: Path) -> None:
+    """The owner too: a closed page is absent for everybody, and a plan can wait for months."""
+    with library_scope():
+        shut = _write(root_vault, "Quay runbook", note_type="insight")
+        opened = _write(root_vault, "Harbour budget", note_type="insight")
+        plan = curation.propose(root_vault, {"version": 1, "title": "Rename the quay runbook", "steps": [
+            {"step_id": "shut", "kind": "move", "args": {"old_path": shut, "new_path": "Insights/Quay handbook.md"}},
+            {"step_id": "open", "kind": "move", "args": {"old_path": opened, "new_path": "Insights/Pier budget.md"}}]})
+        whole = curation.preview(root_vault, run_id=plan["run_id"])
+        (root_vault / "_access.yaml").write_text(f"excluded:\n  - {shut}\n", encoding="utf-8")
+        find.clear_cache()
+        shown = curation.preview(root_vault, run_id=plan["run_id"])
+    assert "uay" in str(whole) and "uay" not in str(shown), shown
+    assert shown["binding_health"] == "stale" and shown["title"] == egress.UNAVAILABLE_REFERENCE
+    assert [step["args"] for step in shown["actions"]] == [egress.UNAVAILABLE_REFERENCE, whole["actions"][1]["args"]]
+
+
+def test_a_review_item_of_a_folder_that_closed_after_the_check_is_gone_for_the_owner(
+    root_vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with library_scope():
+        page = _write(root_vault, "Quay runbook", note_type="insight")
+        asked = []
+        monkeypatch.setattr(due_state, "stored_identity", lambda _root, _ref: ("print", "stale_review", page))
+        monkeypatch.setattr(due_state, "recheck_page", lambda _root, _category, path, **_when: asked.append(path) or [])
+        attention._item_from_projection(root_vault, "ref", None)
+        assert asked == [page]
+        (root_vault / "_access.yaml").write_text(f"excluded:\n  - {page}\n", encoding="utf-8")
+        assert attention._item_from_projection(root_vault, "ref", None) is None
+    assert asked == [page]
+
+
+def test_a_proposed_undo_shows_a_restricted_caller_no_line_that_it_puts_back(root_vault: Path) -> None:
+    """The answer to a proposed undo holds the whole plan of the undo, with the lines to put back. A page that is hidden
+    from the caller is gone for a plan, so the undo is refused as when the page was deleted."""
     with library_scope():
         moved = _write(root_vault, "Quay runbook", note_type="insight")
         with (root_vault / _write(root_vault, "Harbour budget", note_type="insight")).open("a", encoding="utf-8") as page:
@@ -552,29 +880,29 @@ def test_a_proposed_undo_shows_a_restricted_caller_no_line_that_it_puts_back(roo
             done = curation.resume(root_vault, run_id=plan["run_id"], plan_id=plan["plan_id"])
         whole = curation.propose_compensation(root_vault, run_id=plan["run_id"])["plan"]
     find.clear_cache()
-    _withhold_from_external(root_vault, HIDDEN)
-    if hidden_by != "rule":
-        def refusal() -> str:
-            with request_scope(RESTRICTED_WRITER), pytest.raises(curation.CurationError) as refused:
-                writer_lease.invoke_command(
-                    MAINTAIN, root_vault, mode="curation", curation_action="propose-compensation", run_id=plan["run_id"])
-            return str(refused.value)
-
-        excluded = refusal()
-        assert excluded.startswith("CURATION_BINDING_STALE") and "Harbour" not in excluded
-        (root_vault / "Insights/Harbour budget.md").unlink()
-        find.clear_cache()
-        assert refusal() == excluded
-        return
-
+    _withhold_from_external(root_vault, "Insights/Another page.md")
     # The dispatcher's own check leaves out most of it too, so ask the module that builds the answer.
     with request_scope(RESTRICTED_WRITER):
         undo = curation.propose_compensation(root_vault, run_id=plan["run_id"])["plan"]
     assert "zebra lantern" in str(whole["steps"])
     assert "zebra lantern" not in str([undo["steps"], undo["binding_manifest"]])
-    # The moved page is readable, but the owner can have opened it because the plan took a line out.
+    # Both pages are readable, but the owner can have opened them because the plan took a line out.
     assert [(step["kind"], step["args"]) for step in undo["steps"]] == [
         ("unrepoint-links", egress.UNAVAILABLE_REFERENCE), ("unmove", egress.UNAVAILABLE_REFERENCE)]
+
+    def refusal() -> str:
+        with request_scope(RESTRICTED_WRITER), pytest.raises(curation.CurationError) as refused:
+            writer_lease.invoke_command(
+                MAINTAIN, root_vault, mode="curation", curation_action="propose-compensation", run_id=plan["run_id"])
+        return str(refused.value)
+
+    _withhold_from_external(root_vault, HIDDEN)
+    find.clear_cache()
+    hidden = refusal()
+    assert hidden.startswith("CURATION_BINDING_STALE") and "Harbour" not in hidden
+    (root_vault / HIDDEN).unlink()
+    find.clear_cache()
+    assert refusal() == hidden
 
 
 @pytest.mark.parametrize("identity, moves", [("01" * 16, False), (None, True)])
@@ -611,3 +939,24 @@ def test_a_place_can_have_a_space_in_its_folder_or_no_folder() -> None:
     for place in ("Harbour Works/Plan of the quay.md", "Plan of the quay.md"):
         assert egress._names_a_file(place) is None
         assert egress._names_a_file(place, place=True) == place
+
+
+def test_a_save_of_a_page_that_a_note_links_answers_alike_beside_a_withheld_page_of_its_name(tmp_path: Path) -> None:
+    """The visible note's link connects the new page. A withheld namesake made it ambiguous, so the save was refused."""
+
+    def answer(held: str) -> tuple[str, list[str]]:
+        legacy = _legacy_vault(tmp_path / held)
+        notes = legacy / "Knowledge Base/Notes"
+        text = "---\ntype: insight\ntitle: {0}\nstatus: active\n---\n\n# {0}\n\n" + UNIT
+        for page, body in (("Insights/a.md", text.format("Tide log") + "\n## Relations\n\n- supports [[guess]]\n"),
+                           ("Patterns/guess.md", text.format("Quarry"))):
+            if held == "withheld" or page != "Patterns/guess.md":
+                (notes / page).parent.mkdir(exist_ok=True)
+                (notes / page).write_text(body, encoding="utf-8")
+        _withhold_from_external(legacy, "Notes/Patterns/guess.md")
+        find.clear_cache()
+        with request_scope(RESTRICTED_WRITER):
+            preview = note.note(legacy, validate_only=True, content=UNIT, note_type="insight", title="Guess", slug="guess")
+        return preview.destination, [finding.code for finding in preview.contract_result.findings]
+
+    assert answer("withheld") == answer("absent")

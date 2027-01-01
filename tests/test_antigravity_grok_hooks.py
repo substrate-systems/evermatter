@@ -91,6 +91,8 @@ def _run(
     *flags: str,
 ) -> str:
     monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", client)
+    for nudge in (hook, retrieve_hook):
+        monkeypatch.setattr(nudge, "_account_level", False)  # `main` sets it for the process; a later test must not see it
     if module is tool_result_hook:
         monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "mcp")  # as `--activation-mode mcp` in both editions' commands
     else:
@@ -362,7 +364,9 @@ def _grok_prompt(
     return event
 
 
-def _grok_stop(*, reason: str = "end_turn", active: bool = False, message: str | None = SUBSTANTIVE) -> dict:
+def _grok_stop(
+    *, reason: str = "end_turn", active: bool = False, message: str | None = SUBSTANTIVE, subagent: str | None = None,
+) -> dict:
     """`HookPayload::Stop` in its envelope."""
     event = {
         "hookEventName": "stop",
@@ -373,6 +377,8 @@ def _grok_stop(*, reason: str = "end_turn", active: bool = False, message: str |
     }
     if message is not None:
         event["lastAssistantMessage"] = message
+    if subagent is not None:
+        event["subagentType"] = subagent
     return event
 
 
@@ -406,6 +412,27 @@ def grok(maximal: dict[str, float], monkeypatch: pytest.MonkeyPatch, capsys: pyt
 
 def _is_capture_reminder(reply: dict | None) -> bool:
     return bool(reply) and reply["reason"].startswith("[Evermatter capture check]")
+
+
+def test_the_end_of_a_grok_helper_is_not_asked_for_a_save(grok: Grok) -> None:
+    """A helper reports to the turn that started it. Asked itself, it would save beside that turn, or repeat its report."""
+    assert grok.stop(subagent="general-purpose") is None
+    assert _is_capture_reminder(grok.stop())
+
+
+def test_a_grok_helpers_save_counts_for_the_turn_that_started_it(grok: Grok, tmp_path: Path) -> None:
+    """The client runs a helper in a session of its own, so its save would otherwise be asked for once more."""
+    saved = {**_grok_tool("create_note", args={"title": "n"}), "sessionId": "helper-session", "subagentType": "general-purpose"}
+    assert _run(tool_result_hook, "grok", saved, grok.monkeypatch, grok.capsys) == ""
+
+    # Recorded from Grok Build 1.0.116: the reply of the call that started the helper names the helper's session.
+    result = {"type": "SubagentCompleted", "output": "Kept.", "subagent_id": "helper-session"}
+    ended = {**_grok_tool("x", result), "toolName": "spawn_subagent", "toolInput": {"prompt": "Keep it.", "background": False}}
+    assert _run(tool_result_hook, "grok", ended, grok.monkeypatch, grok.capsys) == ""
+
+    assert core.take_nudge_marks(tmp_path / "state", "grok", "helper-session") == []
+    assert grok.stop() is None
+    assert _is_capture_reminder(grok.stop())  # it answers one Stop only
 
 
 def test_a_grok_save_is_counted_by_the_stop_hook(
@@ -512,6 +539,15 @@ def test_a_grok_result_teaches_the_saved_coding_level(
     grok.tool("read_instructions", result)
 
     assert (hook._prominence(), retrieve_hook._prominence()) == ("light", "light")
+
+
+@pytest.mark.parametrize(("cut", "read"), [
+    ('{"level": "light", "bytes": 12', {"level": "light"}),  # the whole number can be 125
+    ('{"bytes": 125, "level": "light"', {"bytes": 125, "level": "light"}),
+    ('{"bytes": 125, "level": "lig', {"bytes": 125}),
+])
+def test_a_cut_reply_gives_only_the_members_that_stand_whole(cut: str, read: dict) -> None:
+    assert tool_result_hook._leading_object(cut + "\n\n[MCP output truncated: showing first 1 KB]") == read
 
 
 def _changed_to(level: str) -> str:

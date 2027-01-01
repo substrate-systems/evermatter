@@ -23,7 +23,7 @@ from .. import (
 )
 from .. import structured_collections as collections
 from ..cli_ops import target_unavailable
-from ..kbdir import managed_join, managed_split
+from ..kbdir import managed_join, managed_split, managed_state
 from . import companions, membership, policy
 from .decisions import Decision, decide
 from .principal import OWNER_AUDIENCE, ClientBinding, RequestPrincipal, effective_principal
@@ -638,8 +638,9 @@ def _membership_sets(root: Path, path: str, compiled: policy.Policy,
             return (membership.evaluate_snapshot(
                 page, compiled, content_hash=hashlib.sha256(raw).hexdigest(), authored=authored,
             ),)
-        return (membership.evaluate_path_only(root, path, compiled, proposed_companion=proposed_companion,
-                                              artifact_copy=artifact_copy).require_classified(),)
+        # A stored original is admitted with its page: each has to be, so neither lends the other a view or a write.
+        return membership.evaluate_path_only(root, path, compiled, proposed_companion=proposed_companion,
+                                             artifact_copy=artifact_copy).require_subjects()
 
 
 def _permits_membership(root: Path, path: str, bound: Ceiling, compiled: policy.Policy,
@@ -813,8 +814,10 @@ def _is_writable_page(root: Path, path: str, ceiling: WriteCeiling, *, missing_a
     return bool(sets) and all(_writable(ceiling, scopes) for scopes in sets)
 
 
-def _is_policy_storage(root: Path, path: str) -> bool:
+def _is_policy_storage(root: Path, path: str, *, adds: bool = False) -> bool:
     """Whether `path` holds rules about what a caller may do: the policy tree, the manifest or the access file.
+
+    A folder that the access file links into holds them too, except for a call that only `adds` a file to the folder.
 
     No writable scope admits it, because these files confine the writer.
     """
@@ -822,11 +825,14 @@ def _is_policy_storage(root: Path, path: str) -> bool:
         policy.is_governance_path(path)
         or Path(root) / path == activation_manifest.manifest_path(root)
         or access.holds_access_rules(root, path)
+        or not adds and access.holds_linked_rules(Path(root), path)
     )
 
 
-def _target_admitted(root: Path, path: str, ceiling: WriteCeiling, *, existing: bool, directory: bool = False) -> bool:
-    if _is_policy_storage(root, path):
+def _target_admitted(
+    root: Path, path: str, ceiling: WriteCeiling, *, existing: bool, directory: bool = False, adds: bool = False,
+) -> bool:
+    if _is_policy_storage(root, path, adds=adds):
         return False
     inbox = _in_inbox(root, path, ceiling, directory=directory)
     if inbox and (not existing or directory or not ceiling.compiled.class_scope_ids):
@@ -836,7 +842,7 @@ def _target_admitted(root: Path, path: str, ceiling: WriteCeiling, *, existing: 
 
 
 def _require_target(
-    root: Path, path: str, *, existing: bool, directory: bool = False, moving_tree: bool = False,
+    root: Path, path: str, *, existing: bool, directory: bool = False, moving_tree: bool = False, adds: bool = False,
 ) -> None:
     """Refuse a registry path, then a target outside the caller's ceiling.
 
@@ -851,7 +857,7 @@ def _require_target(
         raise RegistryStorageRefused(registry.name)
     try:
         ceiling = write_ceiling(root, effective_principal())
-        if ceiling is None or _target_admitted(root, path, ceiling, existing=existing, directory=directory):
+        if ceiling is None or _target_admitted(root, path, ceiling, existing=existing, directory=directory, adds=adds):
             return
     except BoundaryUnavailable:
         pass
@@ -859,9 +865,39 @@ def _require_target(
     raise target_unavailable()
 
 
-def require_create(root: Path, path: str, *, replace_existing: bool = False, directory: bool = False) -> None:
-    """Decide destination eligibility before revealing existence or allocating names."""
-    _require_target(root, path, existing=replace_existing, directory=directory)
+def _changes_the_trash(path: str) -> bool:
+    """Whether a write at `path` changes what the trash holds, under any spelling of the folder.
+
+    An entry comes back as the file that was deleted, so a restricted writer may delete and restore,
+    but never put its own bytes in an entry that the owner restores.
+    """
+    from .. import trash_metadata
+
+    return trash_metadata.is_inside_trash(path, key=str.casefold)
+
+
+def _refuse_trash_change(root: Path, path: str) -> None:
+    from .principal import effective_principal
+
+    if not _changes_the_trash(path):
+        return
+    try:
+        if write_ceiling(root, effective_principal()) is None:
+            return
+    except BoundaryUnavailable:
+        pass
+    raise target_unavailable()
+
+
+def require_create(
+    root: Path, path: str, *, replace_existing: bool = False, directory: bool = False, adds: bool = False,
+) -> None:
+    """Decide destination eligibility before revealing existence or allocating names.
+
+    `adds` says that the call puts a new file into the folder `path` and leaves the folder as it is.
+    """
+    _refuse_trash_change(root, path)
+    _require_target(root, path, existing=replace_existing, directory=directory, adds=adds)
 
 
 def require_no_rules(root: Path, paths: Iterable[str]) -> None:
@@ -900,7 +936,10 @@ def effect_admission(root: Path) -> Callable[[str | Path], bool]:
         return lambda page: False
     if ceiling is None:
         return lambda page: True
-    return lambda page: (rel := relative(page)) is not None and _target_admitted(root, rel, ceiling, existing=True)
+    return lambda page: (
+        (rel := relative(page)) is not None
+        and not _changes_the_trash(rel) and _target_admitted(root, rel, ceiling, existing=True)
+    )
 
 
 def capture_folders(root: Path, *, tree: str | None = None) -> tuple[str, ...]:
@@ -1075,7 +1114,7 @@ def require_write(
         raise refused
     if ceiling is not None and policy.is_workflow_state_path(path):
         return
-    if ceiling is not None and _is_policy_storage(root, path):
+    if ceiling is not None and (_is_policy_storage(root, path) or _changes_the_trash(path)):
         raise refused
     scope_exempt = ceiling is not None and granted
     if ceiling is not None and not scope_exempt and not _target_admitted(root, path, ceiling, existing=True):
@@ -1277,7 +1316,28 @@ def requirement_relative_path() -> str:
     return managed_join(reserved_paths.CONNECTOR_BOUNDARY_REQUIREMENT_NAME)
 
 
+#: The exact documents that passed every check of `parse_requirement`, each with the managed root it was checked
+#: under. Those checks read nothing else, and a request with several scopes reads the same document many times.
+_CHECKED_MAX = 8
+_CHECKED: OrderedDict[tuple, None] = OrderedDict()
+_CHECKED_LOCK = threading.Lock()
+
+
 def parse_requirement(raw: bytes) -> dict:
+    key = (bytes(raw), managed_state())
+    with _CHECKED_LOCK:
+        checked = key in _CHECKED
+    if checked:
+        return json.loads(raw)
+    data = _parse_requirement(raw)
+    with _CHECKED_LOCK:
+        _CHECKED[key] = None
+        while len(_CHECKED) > _CHECKED_MAX:
+            _CHECKED.popitem(last=False)
+    return data
+
+
+def _parse_requirement(raw: bytes) -> dict:
     try:
         data = json.loads(raw, object_pairs_hook=_object)
         if not isinstance(data, dict) or type(data.get("version")) is not int:

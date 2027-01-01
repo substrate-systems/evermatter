@@ -242,7 +242,8 @@ _GOVERNANCE_TREES = frozenset({"_Schema", "_Governance", "_Adoption"})
 #: pin; the walk itself reads the effective conventions' skip folders).
 _SKIP_DIR_NAMES = frozenset({"_trash", "_attachments", "_Staging", "Templates"})
 _WIKILINK = re.compile(r"\[\[([^\]|\n]+)(?:\|[^\]\n]*)?\]\]")
-_HEADING = re.compile(r"^#{2,3}\s+(.+?)\s*$", re.MULTILINE)
+# A title is words with spaces between them, or one space character when the line has nothing else.
+_HEADING = re.compile(r"^#{2,3}\s+(\S+(?:[^\S\n]+\S+)*|[^\S\n])\s*$", re.MULTILINE)
 
 #: The FAST PATH: basic-Latin terms only. Kept byte-for-byte as it always
 #: was — every ASCII turn and title must tokenise exactly as it did before
@@ -1627,7 +1628,8 @@ def _kb_corpus(
     # Read before the listing: a commit in between is named again by the next patch, which reads
     # its pages a second time and leaves them as they are.
     point = _store_point(vault_root)
-    corpus = find_corpus.corpus_paths(vault_root, "kb", disk, member=member)
+    # Closed pages stay: the index keeps a row of each page and marks it, and its readers leave such a page out.
+    corpus = find_corpus.corpus_paths(vault_root, "kb", disk, member=member, with_closed_pages=True)
     if isinstance(corpus, find_corpus.StoreCorpus):
         listed.update(prefix + meta.path.replace("/", os.sep) for meta in corpus.pages)
     if point is None or not isinstance(corpus, find_corpus.StoreCorpus):
@@ -2406,6 +2408,11 @@ def _project_candidates(
     return out, edges
 
 
+def projects_now(vault_root: Path) -> dict[str, _Candidate]:
+    """The anchor of each project that the registry has now, by anchor id, without the project's member pages."""
+    return {candidate.anchor_id: candidate for candidate in _project_candidates(vault_root, {})[0]}
+
+
 def _resolve_links(
     outbound: Mapping[str, tuple[str, ...]],
     names: Mapping[str, Sequence[str]],
@@ -2844,6 +2851,23 @@ _CATALOGUE_TABLES: tuple[str, ...] = (*(table for table, _columns in _ANCHOR_TAB
 #: One anchor's rows in each `_ANCHOR_TABLES` table, without its id: the value of a one-column table,
 #: the tuple of a wider one.
 _AnchorRows = tuple[frozenset[Any], ...]
+
+
+def log_entry_at(root: Path, freshness_stamp: str | None) -> str:
+    """The entry of the store's change log that a build records beside its freshness key (`read.log_entry_at`)."""
+    from .vault_store import read as store_read
+
+    return store_read.log_entry_at(root, freshness_stamp)
+
+
+def _record_state(conn: sqlite3.Connection, freshness_stamp: str | None, log_entry: str) -> None:
+    """Record, inside the caller's transaction, the vault's state that this build read: its freshness key, and the
+    entry of the store's change log there, which says which store the key counts in (`log_entry_at`)."""
+    if freshness_stamp is not None:
+        conn.executemany(
+            "INSERT OR REPLACE INTO index_meta (key, value) VALUES (?, ?)",
+            (("freshness_key", freshness_stamp), ("freshness_entry", log_entry)),
+        )
 
 
 def _record_discovery(conn: sqlite3.Connection, found: _Discovery) -> None:
@@ -3385,6 +3409,16 @@ class WorkingSetIndex:
             return ""
         return str(row[0]) if row else ""
 
+    def built_at(self) -> tuple[str, str]:
+        """The `freshness_stamp`, and the newest entry that the store's change log had at it (`read.log_entry_at`)."""
+        conn = self._connect()
+        try:
+            found = {} if conn is None else dict(conn.execute(
+                "SELECT key, value FROM index_meta WHERE key IN ('freshness_key', 'freshness_entry')").fetchall())
+        except sqlite3.Error:
+            found = {}
+        return str(found.get("freshness_key", "")), str(found.get("freshness_entry", ""))
+
     def store_unread(self) -> bool:
         """Whether the last build could not read collections that a collection store owns.
 
@@ -3585,7 +3619,8 @@ class WorkingSetIndex:
         restricted caller's own filter is its `asked`, so no page it may not see takes one of its reads.
 
         With `collections`, only they are compared: an index at a store's freshness key has every page as it is, but
-        that key covers no collection's manifest. The Planning items are always compared (`follow_the_plans`).
+        that key covers no collection's manifest. The Planning items are always compared (`follow_the_plans`). A project
+        that left the registry has no row, and a renamed one has its names of now.
         """
         from . import record_governance
 
@@ -3615,11 +3650,28 @@ class WorkingSetIndex:
                 entity_type=candidate.entity_type, relationship=candidate.relationship,
                 source_signature=candidate.source_signature,
             )
+        if not collections:  # an index of now was built with the projects of now (`working_set_runtime.ensure_index`)
+            self._moved |= self._projects_moved()
         try:
             self._moved |= self._plans_now()
         except Exception:  # noqa: BLE001 - what cannot be compared is left out, and the pages still answer
             log.warning("the Planning items could not be compared with the vault, so recall names none", exc_info=True)
             self._moved |= {row.anchor_id: None for row in self._anchor_rows() if row.kind == PLAN_ANCHOR_KIND}
+
+    def _projects_moved(self) -> dict[str, AnchorRow | None]:
+        """The rows of the projects that the registry names otherwise than the last build; None for one that left it."""
+        rows = [row for row in self._anchor_rows() if row.kind == PROJECT_ANCHOR_KIND]
+        now = projects_now(self.vault_root) if rows else {}
+        moved: dict[str, AnchorRow | None] = {}
+        for row in rows:
+            project = now.get(row.anchor_id)
+            if project is None:
+                moved[row.anchor_id] = None
+            elif project.signature != row.signature:
+                moved[row.anchor_id] = replace(
+                    row, title=project.title, signature=project.signature, terms=project.terms, aliases=project.aliases,
+                )
+        return moved
 
     def follow_the_plans(self, asked: Collection[str] | None = None) -> None:
         """From here on `anchors` of this reader gives each Planning item as it is now, by the store.
@@ -3976,6 +4028,7 @@ class WorkingSetIndex:
         diff = _catalogue_diff(base, build)
         changed = full or registry_moved or not diff.empty
         plan = self._plan_vectors(conn, candidates, load_encoder=load_encoder)
+        log_entry = log_entry_at(self.vault_root, freshness_stamp)
         # Cancellation ends preparation, never an open publication transaction.
         foreground_priority.check_cancelled()
         if not changed and plan is not None and plan.changed:
@@ -3985,11 +4038,7 @@ class WorkingSetIndex:
                 conn.execute("BEGIN IMMEDIATE")
                 current = sidecar_store.read_meta_token(conn) == base.token
                 self._apply_vectors(conn, plan, base=plan.stored if current else None)
-                if freshness_stamp is not None:
-                    conn.execute(
-                        "INSERT OR REPLACE INTO index_meta (key, value) VALUES ('freshness_key', ?)",
-                        (freshness_stamp,),
-                    )
+                _record_state(conn, freshness_stamp, log_entry)
                 _record_discovery(conn, found)
                 generation = sidecar_store.bump_meta(conn, "generation")
                 vector_token = sidecar_store.read_meta_token(conn)
@@ -4029,12 +4078,7 @@ class WorkingSetIndex:
                 conn.execute("DELETE FROM index_meta WHERE key = 'activation_encoder_fingerprint'")
             else:
                 self._apply_vectors(conn, plan, base=plan.stored if current else None)
-            if freshness_stamp is not None:
-                conn.execute(
-                    "INSERT OR REPLACE INTO index_meta (key, value) VALUES "
-                    "('freshness_key', ?)",
-                    (freshness_stamp,),
-                )
+            _record_state(conn, freshness_stamp, log_entry)
             _record_discovery(conn, found)
             conn.execute(
                 "INSERT OR REPLACE INTO index_meta (key, value) VALUES "
@@ -4521,13 +4565,9 @@ class WorkingSetIndex:
     def _stamp(self, conn: sqlite3.Connection, freshness_stamp: str | None, found: _Discovery) -> None:
         """Record the freshness key and what the build found of the store's collections, without touching the
         write generation."""
+        log_entry = log_entry_at(self.vault_root, freshness_stamp)
         try:
-            if freshness_stamp is not None:
-                conn.execute(
-                    "INSERT OR REPLACE INTO index_meta (key, value) VALUES "
-                    "('freshness_key', ?)",
-                    (freshness_stamp,),
-                )
+            _record_state(conn, freshness_stamp, log_entry)
             _record_discovery(conn, found)
             conn.commit()
         except sqlite3.Error:
@@ -4612,7 +4652,8 @@ class WorkingSetIndex:
         }
         # Only the pages that an index names: to look for the others would read every page of the vault,
         # and a reply drops those by itself (`Silence.covers`).
-        replaced = replace(source_corrections.silence(self.vault_root), unplaced=frozenset())
+        # The index keeps each closed page, so that a folder opens again without a build; readers leave them out.
+        replaced = replace(source_corrections.silence(self.vault_root, with_closed_pages=True), unplaced=frozenset())
         edges = _resolve_links(outbound, names, anchor_paths, replaced)
         # A project anchor's member links, merged the same way a page's own
         # wikilink edges are: only for an anchor that survived the cap (the

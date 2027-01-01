@@ -20,6 +20,13 @@
         }
       }
     },
+    "providerSwitch": {
+      "type": "object", "additionalProperties": false, "required": ["cellIds", "allCells"],
+      "properties": {
+        "cellIds": {"type": "array", "uniqueItems": true, "maxItems": 1024, "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}},
+        "allCells": {"type": "boolean"}
+      }
+    },
     "servingVaultSetting": {
       "type": "object",
       "additionalProperties": false,
@@ -151,6 +158,14 @@
     "cellctl": {
       "type": "object",
       "additionalProperties": false,
+      "allOf": [{
+        "if": {"anyOf": [
+          {"required": ["storeMigrationCellIds"], "properties": {"storeMigrationCellIds": {"minItems": 1}}},
+          {"required": ["storeCreationImages"], "properties": {"storeCreationImages": {"minItems": 1}}},
+          {"required": ["storeCreationAllImages"], "properties": {"storeCreationAllImages": {"const": true}}}
+        ]},
+        "then": {"required": ["storeBackupChecks"], "properties": {"storeBackupChecks": {"const": true}}}
+      }],
       "required": ["enabled", "image", "keyRetentionMaxAge", "cellImageRepositories", "namespace", "replicas", "b2BucketName", "b2BucketId", "b2Endpoint", "initDeadlineMinutes", "upgradeReadyDeadlineMinutes", "upgradeRebuildDeadlineMinutes", "upgradeConcurrencyPerNode", "upgradePrepareEnabled", "upgradeWindow", "exportDeadlineMinutes", "exportPauseCopyFloorMiB", "exportConcurrencyPerNode", "exportTtlHours", "databaseDsnSecretName", "databaseDsnSecretKey", "cellTokenKeySecretName", "backupMasterKeySecretName", "cellDataStagingSecretName", "cellDataBackupListSecretName", "hetznerReadTokenSecretName", "databaseEgressCidrs", "cellResources", "resources", "seccompProfile"],
       "properties": {
         "accessRecord": {
@@ -320,11 +335,34 @@
           "type": "array", "maxItems": 1024, "uniqueItems": true,
           "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}
         },
+        "storeBackupChecks": {"type": "boolean"},
+        "storeMigrationEstimates": {
+          "type": "object", "maxProperties": 1024,
+          "propertyNames": {"pattern": "^[a-z2-7]{16}$"},
+          "additionalProperties": {
+            "type": "object", "additionalProperties": false,
+            "required": ["pages", "millisecondsPerPage"],
+            "properties": {
+              "pages": {"type": "integer", "minimum": 1},
+              "millisecondsPerPage": {"type": "integer", "minimum": 1}
+            }
+          }
+        },
+        "storeCreationAllImages": {"type": "boolean"},
+        "storeCreationImages": {
+          "type": "array", "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^[^@\\s]+@sha256:[0-9a-f]{64}$"}
+        },
         "storeMigrationCellIds": {
           "type": "array", "maxItems": 1024, "uniqueItems": true,
           "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}
         },
-        "storeMigrationFleetDefault": {"type": "boolean", "const": false, "description": "false until make-vault-store-canonical task 7.5 lifts this: that task stops re-admitting a cell whose last store migration failed. Helm refuses true here, before an upgrade starts a cellctl that would refuse it at startup. List the cells in storeMigrationCellIds instead."},
+        "storeMigrationRetryAfter": {
+          "type": "object", "maxProperties": 1024,
+          "propertyNames": {"pattern": "^[a-z2-7]{16}$"},
+          "additionalProperties": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+        },
+        "storeMigrationFleetDefault": {"type": "boolean", "const": false},
         "storeMigrationRollbackCellIds": {
           "type": "array", "maxItems": 1024, "uniqueItems": true,
           "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}
@@ -590,6 +628,11 @@
             "scratchMiB": {"type": "integer", "minimum": 256, "maximum": 65536}
           }
         },
+        "providers": {
+          "type": "object", "additionalProperties": false,
+          "properties": {"soundiiz": {"$ref": "#/$defs/providerSwitch"}, "listenbrainz": {"$ref": "#/$defs/providerSwitch"}}
+        },
+        "connectionOrigin": {"type": "string", "pattern": "^(?:https://[a-z0-9](?:[a-z0-9-]{0,62}\\.)+[a-z]{2,63})?$"},
         "resources": {
           "type": "object", "additionalProperties": false, "required": ["requests", "limits"],
           "properties": {"requests": {"type": "object"}, "limits": {"type": "object"}}
@@ -720,6 +763,15 @@
           "additionalProperties": false,
           "required": ["enabled"],
           "properties": {"enabled": {"type": "boolean"}}
+        },
+        "soundiiz": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The cells for which the gateway signs a playlist for Soundiiz while the person has it on in Home.",
+          "properties": {
+            "cellIds": {"type": "array", "uniqueItems": true, "maxItems": 1024, "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}},
+            "allCells": {"type": "boolean", "description": "Select every cell, also one enrolled later."}
+          }
         },
         "uploadAllCells": {"type": "boolean", "description": "Select every cell for uploads and downloads; the uploadCellIds list is then ignored."},
         "uploadCellIds": {"type": "array", "uniqueItems": true, "maxItems": 1024, "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}},

@@ -6,6 +6,7 @@ paths; only the caller's session identity is chosen by the test.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -21,7 +22,16 @@ from test_vault_store_migration import migrate_apply
 from test_vault_store_migration import vault as store_vault  # noqa: F401
 from test_vocabulary_registries import _served
 
-from evermatter import commands, request_budget, vocabulary_delta
+from evermatter import (
+    command_surface,
+    commands,
+    read_door,
+    read_door_shadow,
+    read_engine_recall_day,
+    registry_history,
+    request_budget,
+    vocabulary_delta,
+)
 from evermatter import due_state as due_state_module
 from evermatter.governance.principal import library_scope
 
@@ -53,6 +63,34 @@ def _write(call, name: str, **extra) -> dict:
         "operation": "create-entity", "entity_type": "concept", "name": name,
         "summary": f"A synthetic concept named {name}.", **extra,
     })
+
+
+def test_an_empty_history_root_is_probed_once_and_new_history_is_seen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault, call = _served(tmp_path, monkeypatch)
+    _as(monkeypatch, "reader")
+    request = {"turn": "which relations exist in this vault?"}
+    history = registry_history.history_dir(vault, "")
+    assert not history.exists()
+    probes = []
+    original_lstat = Path.lstat
+
+    def lstat(path, *args, **kwargs):
+        if path == history or path.parent == history:
+            probes.append(path)
+        return original_lstat(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "lstat", lstat)
+        packet = call("recall_context", request)
+    assert "vocabulary_delta" not in packet
+    assert probes == [history]
+
+    _as(monkeypatch, "writer")
+    _promote(call, "vault.hosts")
+    _as(monkeypatch, "reader")
+    assert _keys(call("recall_context", request).get("vocabulary_delta")) == ["vault.hosts"]
 
 
 def test_another_session_is_told_once_at_the_activation_door_and_a_new_promotion_tells_it_again(
@@ -506,3 +544,102 @@ def test_a_stored_commit_to_an_overlay_moves_the_kept_owner_pass(
     loads.clear()
     activate()
     assert "relations" in loads, "a stored overlay commit must move the key"
+
+
+def test_one_caller_s_name_for_its_conversation_reaches_no_other_caller_s_record(
+    private_instances, vault, monkeypatch,  # noqa: F811
+) -> None:
+    """A caller chooses its own `session` value. The same value from a client with narrower access has its own record."""
+    from evermatter.governance.principal import request_scope
+
+    full, limited = private_instances("full"), private_instances("limited")
+    with request_scope(full):
+        inspected = commands.op_schema_memory(vault, "inspect", subject="entity-types")
+        commands.op_schema_memory(
+            vault, "save", subject="entity-types", expected_hash=inspected["content_hash"], why="Add a synthetic type.",
+            proposal={"upsert": {"depot": {"label": "Depot", "guidance": "A synthetic place.", "parent": "concept",
+                                           "attributes": {"folder": "Depot"}}}})
+    _as(monkeypatch, "one-request")
+    monkeypatch.setattr(command_surface, "mcp_session_is_per_call", lambda: True)
+
+    def told(principal) -> list[str]:
+        packet = {"budget": {"limit_chars": 4000, "used_chars": 0}}
+        with request_scope(principal):
+            vocabulary_delta.for_packet(vault, packet, session="the same value")
+        return _keys(packet.get("vocabulary_delta"))
+
+    assert told(full) == ["depot"] and told(full) == []
+    assert told(limited) == ["depot"] and told(limited) == []
+
+
+def test_a_claim_goes_back_under_the_key_it_was_made_with(vault, monkeypatch) -> None:
+    """The door gives a claim back after the request, when the caller is no longer known and the day may be another."""
+    from evermatter import due_state, read_door, read_door_recall
+
+    who = {"conversation": "client:one@a day"}
+    monkeypatch.setattr(due_state, "conversation_session", lambda session=None, **_: who["conversation"])
+    attempt = read_door.Attempt(command="recall_context")
+    claim = {"scope": "vocabulary", "value": "told", "previous": None}
+    assert read_door_recall._won(attempt, claim, {"previous": None, "vault_root": vault, "session": None})
+    who["conversation"] = None
+    attempt.take_back()
+    who["conversation"] = "client:one@a day"
+    assert due_state.acknowledged("vocabulary", vault_root=vault) is None
+
+
+def test_a_recall_that_had_no_time_for_the_words_answers_for_them_when_the_door_asks_again(tmp_path, monkeypatch):
+    """Catches a right engine that counts as wrong, because the second read is silent on the words that the first one did
+    not get to, and one whose missing or wrong words nobody ever finds."""
+    vault, call = _served(tmp_path, monkeypatch)
+    _as(monkeypatch, "session-a")
+    _promote(call, "vault.hosts")
+    _as(monkeypatch, "session-b")
+    real, late = request_budget.skipped_at_deadline, [True]
+    monkeypatch.setattr(request_budget, "skipped_at_deadline", lambda stage, **how: (
+        True if late[0] and stage == vocabulary_delta.STAGE else real(stage, **how)))
+    turn = "which relations exist in this vault?"
+
+    def asked(again=b"", sample=None):
+        marks = []
+        held = [(var, var.set(value)) for var, value in (
+            (read_door._LEFT, marks), (read_door._AGAIN, again),
+            (read_door.VOCABULARY_REPLAY, None if sample is None else read_door.vocabulary_replay(json.dumps(sample).encode())))]
+        try:
+            return call("recall_context", {"turn": turn}), marks
+        finally:
+            for var, token in held:
+                var.reset(token)
+
+    def judged(worker, engine, left, kept):
+        sent = (json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"structuredContent": reply}}).encode() for reply in (worker, engine))
+        # The engine is Python here, too, so only what the two leave of the vocabulary counts.
+        left, kept = ([one for one in side if one.startswith(told) or one == unread] for side in (left, kept))
+        return read_door_shadow.compare(*sent, (left, kept), recall=True)
+
+    unread, told = read_door.mark({"kind": read_door.VOCABULARY_UNREAD}), ("claim:", "vocabulary_proposal:")
+    first, left = asked()
+    assert unread in left and "vocabulary_delta" not in first and read_door.vocabulary_basis(left) is None
+    # The engine's shadow reads the ledger itself then, and the door hands on what it found there.
+    attempt = read_door.Attempt(shadow=True, vocabulary=read_door.vocabulary_basis(left))
+    token = read_door.ATTEMPT.set(attempt)
+    try:
+        with library_scope():
+            assert read_engine_recall_day._vocabulary_delta(vault, {"turn": turn})["added"]
+    finally:
+        read_door.ATTEMPT.reset(token)
+    assert attempt.vocabulary == (None, True)
+    late[0] = False
+    silent, said = asked(b"anew")
+    assert "vocabulary_delta" not in silent and unread in said, "without the sample it says again that it did not read them"
+    second, again = asked(b"anew", attempt.vocabulary)
+    engine, kept = asked()
+    assert _keys(second["vocabulary_delta"]) == _keys(engine["vocabulary_delta"]) == ["vault.hosts"], "neither second read told them"
+    assert unread not in again and [one for one in again if one.startswith(told)] == [one for one in kept if one.startswith(told)]
+    for worker, marks in ((first, left), (silent, said)):
+        found = judged(worker, engine, marks, kept)
+        assert found == read_door_shadow.Compared("worker_warming", ("$.reply.vocabulary_delta",)), found.classes
+    assert judged(second, engine, again, kept).verdict == "same"
+    without = {name: value for name, value in engine.items() if name != "vocabulary_delta"}
+    other = {**engine, "vocabulary_delta": {**engine["vocabulary_delta"], "new": 2}}
+    for wrong in (without, other):
+        assert judged(second, wrong, again, kept).verdict == "differs"

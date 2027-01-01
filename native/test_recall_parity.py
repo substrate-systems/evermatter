@@ -8,6 +8,7 @@ Python is the oracle, as in ``test_read_page_parity``.
 from __future__ import annotations
 
 import asyncio
+import base64
 import dataclasses
 import datetime as dt
 import functools
@@ -15,10 +16,13 @@ import inspect
 import json
 import logging
 import os
+import random
 import shutil
 import sqlite3
 import sys
+import threading
 import time
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from difflib import unified_diff
@@ -33,6 +37,7 @@ REPOSITORY = Path(__file__).resolve().parents[1]
 for entry in (REPOSITORY, REPOSITORY / "native"):
     sys.path.insert(0, str(entry))
 
+import test_vector_search_parity  # noqa: E402
 from _public_call import public_call  # noqa: E402
 from test_managed_collections_migration import loopback_coordinator  # noqa: E402
 from test_read_page_parity import (  # noqa: E402
@@ -45,9 +50,9 @@ from test_read_page_parity import (  # noqa: E402
     store_vault,
     vault_root,  # noqa: F401
 )
-from test_search_parity import BENCHMARK, serving, settled  # noqa: E402
+from test_search_parity import BENCHMARK, proven, serving, settled  # noqa: E402
 from test_vector_search_parity import embedded, install_encoder  # noqa: E402
-from test_working_set_carry import seed_ordinary_notes  # noqa: E402
+from test_working_set_carry import _ORDINARY_NOTES, seed_ordinary_notes  # noqa: E402
 from test_working_set_index import _seed_structure  # noqa: E402
 
 from benchmarks.read_conformance import cases, fixtures  # noqa: E402
@@ -66,14 +71,19 @@ from evermatter import (  # noqa: E402
     hook_cadence_carrier,
     ranking_config,
     read_door_recall,
+    read_door_search,
+    read_door_state,
     read_engine_client,
     read_engine_recall_day,
     read_engine_recall_state,
     read_engine_search_state,
     readiness,
     recall_migration,
+    recall_summary,
     records_rows,
     reply_judge,
+    row_name_index,
+    row_names,
     semantic_contract,
     source_corrections,
     state_migration,
@@ -84,7 +94,7 @@ from evermatter import (  # noqa: E402
     working_set_runtime,
     writer_lease,
 )
-from evermatter.collection_store import capability, connection  # noqa: E402
+from evermatter.collection_store import capability, connection, runtime  # noqa: E402
 from evermatter.governance.principal import (  # noqa: E402
     effective_principal,
     library_scope,
@@ -310,8 +320,29 @@ FOLLOWED = frozenset({  # nosemgrep: ep-word-set -- the engine's closed set of r
 })
 
 
+def behind(served: read_engine_client.EngineReply) -> bool:
+    """Whether a pass of the service had yet to follow a save. Python then answers from the map that it held before,
+    which is not always the one that the engine answers from."""
+    return served.reason in FOLLOWED or (
+        served.status == "served" and bool(served.reply.get("generation", {}).get("index_stale")))
+
+
+def names_read(root: Path) -> None:
+    """Bring the index of row names to the store's state, as a running service does after each commit of a row. Until
+    then the engine leaves every recall to Python."""
+    if not (row_names.enabled() and connection.store_path(root).exists() and runtime.admitted(root)):
+        return
+    for _ in range(100):
+        if row_name_index.run_pass(root):
+            return
+        time.sleep(0.1)
+    raise AssertionError("the names of the rows were not read")
+
+
 def indexed(root: Path) -> None:
-    """Fold every page into the two sidecars that index what exists, with the stamp of the store's state."""
+    """Fold every page into the two sidecars that index what exists, with the stamp of the store's state, and read the
+    names of the rows."""
+    names_read(root)
     stamp = working_set_runtime._key_text(find.FreshnessSnapshot(root).projection_key("kb"))
     working_set_index.WorkingSetIndex(root).rebuild(freshness_stamp=stamp)
     context_catalogue._fold_all(root, stamp, "not_built")
@@ -384,30 +415,64 @@ def recall_frame(root: Path, args: dict) -> dict:
 
 
 def engine_recall(engine_client, root: Path, args: dict) -> read_engine_client.EngineReply:
-    """Ask the engine as the door will."""
-    answer = read_engine_recall_day.answers(root, args.get("purpose"))
-    return engine_client.request("recall", args, answer=answer, **recall_frame(root, args))
+    """Ask the engine as the door will. The door hands a reply back when a commit landed before its proof, so the engine is
+    asked again then. A fault while no commit landed is the engine's."""
+    for attempt in range(4):
+        answer, due_rows, before = read_engine_recall_day.answers(root, args.get("purpose")), [], read_door_search.commits(root)
+
+        def told(question: str, about: dict, answer=answer, due_rows=due_rows) -> dict:
+            said = answer(question, about)
+            due_rows.extend(said["rows"])
+            return said
+
+        reply = engine_client.request("recall", args, answer=told, **recall_frame(root, args))
+        try:
+            return proven(root, reply, due_rows=due_rows)
+        except AssertionError:
+            now = read_door_search.commits(root)
+            if now == before or attempt == 3:
+                raise
+            logging.getLogger(__name__).warning("a commit landed before the proof: %s, then %s", before, now)
+    raise AssertionError("unreachable")
+
+
+def with_a_method(token: str, ref: str) -> str:
+    """This continuity token once a method was served beside what it names."""
+    payload = json.loads(base64.urlsafe_b64decode(token + "=" * (-len(token) % 4)))
+    payload["method_versions"] = [{"ref": ref, "source_ref": ref, "source_version": "1"}]
+    return base64.urlsafe_b64encode(json.dumps(payload).encode()).decode()
+
+
+class Unnamed(dict):
+    """A recall over REST that does not name itself as a session fetch. The hook's other mode sends one with the turn."""
 
 
 async def hook_fetch(client, args: dict) -> None:
     """The session fetch of a coding agent's hook, at the service's REST door."""
     transport = httpx.ASGITransport(app=client.transport.server.http_app())
-    headers = {"Authorization": f"Bearer {os.environ['EVERMATTER_REST_API_KEY']}", hook_cadence_carrier.HEADER: "1"}
+    headers = {"Authorization": f"Bearer {os.environ['EVERMATTER_REST_API_KEY']}"}
+    if not isinstance(args, Unnamed):
+        headers[hook_cadence_carrier.HEADER] = "1"
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver", headers=headers) as door:
         reply = await door.post("/api/recall_context", json=args)
     assert reply.status_code == 200, reply.text
 
 
-def engine_fetch(served: dict, *asked: Any) -> read_engine_client.EngineReply:
+def engine_fetch(served: dict, engine_client, root: Path, args: dict) -> read_engine_client.EngineReply:
     """Ask the engine within the scope that the REST door opened for the hook's fetch that Python ``served``."""
     with (capabilities.active_surface(served["surface"]), request_scope(served["principal"]),
-          hook_cadence_carrier.session_fetch(True)):
-        return engine_recall(*asked)
+          hook_cadence_carrier.session_fetch(not isinstance(args, Unnamed))):
+        return engine_recall(engine_client, root, args)
 
 
 def difference(theirs: dict, ours: dict) -> str:
     lines = (json.dumps(block, indent=1).splitlines() for block in (theirs, ours))
     return "\n".join(unified_diff(*lines, "python", "engine", n=1, lineterm=""))
+
+
+def days() -> tuple[dt.date, dt.date]:
+    """Today where this process runs, and today in UTC. A recall words some of itself by one or the other."""
+    return dt.date.today(), dt.datetime.now(dt.UTC).date()
 
 
 def at_one_time(theirs: Any, ours: Any) -> Any:
@@ -435,7 +500,10 @@ def unread(packet: dict) -> set[str]:
     blocks = [packet, *(block for block in packet.values() if isinstance(block, dict))]
     gaps = {gap.get("reason") for block in blocks for gap in block.get("missing") or ()}
     rows = {records_rows.TIMED_OUT} if records_rows.TIMED_OUT in json.dumps(packet.get("records", {})) else set()
-    return gaps & {"lane_failed", "task_lookup_budget", "task_lookup_unavailable"} | rows
+    lookups = {key for key in ("record_words", "row_names") if packet.get("generation", {}).get(key) == "incomplete"}
+    # A busy machine can end the look for replaced lines too, and then a block of standing lines says no more than this.
+    blank = {f"{name} unavailable" for name, block in packet.items() if isinstance(block, dict) and block.get("state") == "unavailable"}
+    return gaps & {"lane_failed", "task_lookup_budget", "task_lookup_unavailable"} | rows | lookups | blank
 
 
 def loaded(root: Path) -> None:
@@ -466,13 +534,13 @@ def readings_by_meaning(root: Path) -> Iterator[list[dict]]:
 
 def same_parts(
     vault_root, engine, tmp_path, packets, pages, turns, carried=(), meaning=False, hook=False, steps=(),  # noqa: F811
-    files=False,
+    files=False, then=None,
 ) -> list[dict]:
     """The engine's recalls of these turns equal Python's, and it refuses the carried turns, each for the reason given.
 
     A turn may be a recall's whole arguments. A ``hook`` asks at the REST door. The ``steps`` are tool calls that write to
-    the vault before the pages do. With ``files`` the recalls wait until the store has written its pages out. Returns
-    Python's packets.
+    the vault before the pages do. With ``files`` the recalls wait until the store has written its pages out. ``then``
+    asks both sides more at the end. Returns Python's packets.
     """
     engine_client = read_engine_client.ReadEngineClient(engine[1])
     engine_client.reopen_store(1)
@@ -528,6 +596,7 @@ def same_parts(
             for args in ({"turn": turn} if isinstance(turn, str) else turn for turn in turns):
                 turn = args["turn"]
                 for _ in range(10):
+                    asked_on = days()
                     kept = await recall(client, args)
                     packet, ask = kept["packet"], functools.partial(engine_fetch, kept) if hook else engine_recall
                     for _ in range(300):
@@ -535,7 +604,10 @@ def same_parts(
                         if served.reason != "warming":
                             break
                         await asyncio.sleep(0.1)
-                    if served.reason in FOLLOWED:
+                    if days() != asked_on:
+                        # Midnight fell between the two answers, so each holds a day of its own: both are asked again.
+                        continue
+                    if behind(served):
                         # A pass of the store that ended late leaves the two indexes behind, and only a service folds them
                         # again.
                         await asyncio.sleep(0.5)
@@ -573,6 +645,8 @@ def same_parts(
             expected = expected if isinstance(expected, dict) else dict.fromkeys(expected, "not_ported")
             assert refused == expected, [(turn[:40], why) for turn, why in refused.items()]
             assert reached or len(refused) == len(turns), [packet.get("turn_slice") for packet in compared]
+            if then is not None:
+                await then(client, engine_client)
 
     readiness.reset()
     try:
@@ -580,6 +654,10 @@ def same_parts(
             asyncio.run(scenario())
     finally:
         readiness.reset()
+        # What is due can be read again in the background. After the test, that would write into the state of this machine.
+        for thread in threading.enumerate():
+            if thread.name == "exomem-due-state-rebuild":
+                thread.join(60)
     return compared
 
 
@@ -590,6 +668,16 @@ def test_the_engine_adds_each_part_of_a_recall_as_python_does(
 ):
     """The few anchors of this vault do not tell chance, and then neither side reads the turn for them."""
     if meaning:
+        # The encoder knows the number of each ordinary note. Else all of them had one vector, and Python answered each
+        # turn that is near to them.
+        plain = test_vector_search_parity.tokenizer_json
+
+        def numbered():
+            spec = plain()
+            spec["model"]["vocab"] += [(f"\u2581{at:05}", -2.0) for at in range(_ORDINARY_NOTES)]
+            return spec
+
+        monkeypatch.setattr(test_vector_search_parity, "tokenizer_json", numbered)
         install_encoder(tmp_path / "model", monkeypatch)
     if meaning == "ready":
         # Python ranks by the vectors that it has while its pass over the pages is not done, as after each start.
@@ -598,6 +686,27 @@ def test_the_engine_adds_each_part_of_a_recall_as_python_does(
         monkeypatch.setattr(ranking_config, "DEFAULT_RANKING", few)
     served = same_parts(vault_root, engine, tmp_path, packets, {**LOOSE, **SHUTTERS}, TURNS, CARRIED, bool(meaning))
     assert not meaning or f'"semantic_evidence":"{meaning}"' in compact(served), served[0]
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_a_null_that_python_refuses_is_not_answered_by_the_engine(vault_root, engine, tmp_path, packets):  # noqa: F811
+    """Catches a recall whose caller misspelled an argument, or left one empty that may not be, and is not told so."""
+    ask, decided = {"turn": "when does the quillon vantry open"}, {}
+
+    async def nulls(client, engine_client):
+        for name in (*list(inspect.signature(commands.op_activate_context).parameters)[1:], "nope"):
+            episode_nudge.reset_state()
+            oracle = await client.call_tool("recall_context", {**ask, name: None}, raise_on_error=False)
+            ours = await asyncio.to_thread(engine_recall, engine_client, vault_root, {**ask, name: None})
+            told = oracle.structured_content or {}
+            refuses = oracle.is_error or "error" in told.get("result", told)
+            decided[name] = (refuses, ours.status, ours.reason)
+
+    same_parts(vault_root, engine, tmp_path, packets, LOOSE, [ask["turn"]], then=nulls)
+    refused = {name for name, (error, *_) in decided.items() if error}
+    assert "nope" in refused and "session" not in refused, decided
+    assert {name for name, (_, _, reason) in decided.items() if reason == "args_unported"} == refused, decided
+    assert {status for error, status, _ in decided.values() if not error} == {"served"}, decided
 
 
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)
@@ -991,12 +1100,186 @@ GAUGE = {
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)
 def test_the_public_recalls_are_answered(vault_root, engine, tmp_path, monkeypatch, packets):  # noqa: F811
     """The scoreboard's own turns on its own pages, and words of a script that writes no spaces. A name inside a longer
-    word of such a script, or glued to a Latin word, is Python's to find."""
+    word of such a script and a change of script must both be served exactly as Python answers."""
     monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1})
     public = [case.args["turn"] for case in cases.load(BENCHMARK / "public_cases.jsonl")
               if (case.op, case.fixture, set(case.args)) == ("recall", "open", {"turn"})]
     assert len(public) >= 6 and any(not turn.isascii() for turn in public)
     glued = ("\u6e2f\u53e3\u7ba1\u7406\u5c40 hours", "harbor\u306e\u6f6e\u4f4d")
     alone = ("\u7ba1\u7406\u5c40 hours", "\u6f6e\u4f4d", "When does \u6f6e\u4f4d change at the harbor?")
-    same_parts(vault_root, engine, tmp_path, packets, GAUGE, (*public, *alone, *glued), glued,
+    # One has more words than the lookup of row names reads. Both engines answer it and say that they did not read all.
+    assert any(len(turn.split()) > row_names.TURN_WORDS for turn in public)
+    same_parts(vault_root, engine, tmp_path, packets, GAUGE, (*public, *alone, *glued), carried=(),
                steps=fixtures.steps("open", fixtures.NESTED))
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_row_names_hand_the_turn_to_python_even_when_only_a_count_is_due(
+    vault_root, engine, tmp_path, packets, register,  # noqa: F811
+):
+    manifest = ledger("Visits", "", "a4").replace("[night]", "[keeper, night]").replace(
+        "keeper: {type: string}", "keeper: {type: string, required: true}")
+    register(f"{LEDGER}/_collection.md", manifest, [
+        {"night": f"2026-09-{day:02d}", "keeper": "North Quay Inn"} for day in range(1, 13)
+    ] + [{"night": "2026-10-01", "keeper": "Quillmere"}])
+    turns = ["what about North Quay Inn?", "have we watched Quillmere?"]
+
+    async def misses(client, engine_client):
+        # The step to check the owner's skills and collections stays, and only the opening sentence points at the title. An
+        # everyday word in small letters changes nothing, and neither does a capital that only the start of the sentence
+        # gives.
+        for turn, likely in (("quillmere?", True), ("what about QUILLMERE?", True),
+                             ("have we watched quillmere?", False), ("Quillmere was busy.", False)):
+            packets.clear()
+            await client.call_tool(*public_call("recall_context", {"turn": turn}))
+            weak = await answered(engine_client, vault_root, turn)
+            assert weak.status == "served", (turn, weak.reason)
+            assert weak.reply["next_action"]["state"] == "skill_check", turn
+            assert weak.reply["user_summary"].startswith(recall_summary._SUMMARY_WEAK_NAME) == likely, turn
+            expected = packets[-1]["packet"]
+            assert [weak.reply.get(name) for name in ("next_action", "user_summary", "limits")] == [
+                expected.get(name) for name in ("next_action", "user_summary", "limits")], turn
+        ordinary = await answered(engine_client, vault_root, "unrelated")
+        assert ordinary.status == "served", ordinary.reason
+        assert "title" not in ordinary.reply.get("next_action", {}).get("args", {})
+
+    shared, single = same_parts(vault_root, engine, tmp_path, packets, {}, turns, carried=turns, then=misses)
+    entry, = shared["records"]["entries"]
+    assert entry["matched"]["rows"] == 12 and not entry.get("rows")
+    assert shared["next_action"]["args"]["title"] == "North Quay Inn"
+    assert "Quillmere" in single["records"]["entries"][0]["rows"][0]["key"]
+
+
+#: What a caller may put under `include_timings` and `response_detail`: taken, left out, empty and of the wrong type.
+TIMES = (True, True, True, False, None, 0, 1, "", "yes", [])
+DETAILS = (None, "compact", "full")
+#: The same for `purpose`. A null declares none; every text, an empty one too, is a declared purpose.
+PURPOSES = (None, None, None, "planning", "Answering a customer", "audit", "", "é" * 70, 7, ["planning"])
+#: The same for `anchor`: a ref that the vault holds (`HELD`), a path, a title, a ref that nothing has, empty, no text.
+HELD = "a ref of the vault"
+ANCHORS = (
+    HELD, f"{NOTES}/quillon-window.md", "Quillon Vantry window",
+    "evermatter://memory/00000000-0000-4000-8000-000000000000", "", "  ", None, 7, ["x"],
+)
+#: What the table of times holds. Its values are measured, so only its shape can be compared.
+TIMINGS = {"total_ms", "unattributed_ms", "cache", "profile", "stages"}
+ASKED_TURNS = (TURNS[0], TURNS[1], TURNS[2], TURNS[4])
+
+
+def at_the_door(args: dict, surface: str) -> tuple[str | None, dict]:
+    """What the door does with these arguments over ``surface``: why it hands the recall back, and what it would ask the
+    engine otherwise."""
+    descriptor = capabilities.ActiveSurfaceDescriptor(surface, "full", True, ("activate_context",))
+    with capabilities.active_surface(descriptor):
+        return read_door_recall.known_refusal(args), read_door_recall.for_engine(args)
+
+
+def recall_cases(count: int) -> list[tuple[dict, str]]:
+    """Fixed calls of each kind, then drawn ones, each with the surface that it arrives at. The draw is the same each run."""
+    rng, ask = random.Random("recall arguments"), {"turn": ASKED_TURNS[0]}
+    fixed = [({**ask, "include_timings": times, **({"response_detail": detail} if detail else {})}, surface)
+             for times in (True, False, None, "yes") for detail in DETAILS for surface in ("mcp", "rest")]
+    fixed += [({**ask, "purpose": purpose}, surface) for purpose in PURPOSES[2:] for surface in ("mcp", "rest")]
+    fixed += [({**ask, "anchor": anchor}, surface) for anchor in ANCHORS for surface in ("mcp", "rest")]
+    drawn = []
+    for _ in range(count):
+        args: dict = {"turn": rng.choice(ASKED_TURNS)}
+        for name, chance, values in (
+            ("include_timings", 0.6, TIMES), ("purpose", 0.25, PURPOSES), ("anchor", 0.5, ANCHORS),
+        ):
+            if rng.random() < chance:
+                args[name] = rng.choice(values)
+        if (detail := rng.choice(DETAILS)) is not None:
+            args["response_detail"] = detail
+        drawn.append((args, "mcp" if rng.random() < 0.85 else "rest"))
+    return fixed + drawn
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_a_drawn_recall_is_pythons_reply_or_is_handed_back_by_name(vault_root, engine, tmp_path, packets, monkeypatch):  # noqa: F811
+    """Catches a recall that the door takes from the engine and whose reply differs from the one that Python sends its
+    caller, one that the door takes and the engine then refuses for its arguments, and one handed back under no reason."""
+    monkeypatch.setattr(read_door_state, "current", lambda _link: True)
+    handed: Counter[str] = Counter()
+    served_cases, wrong, timed, anchored = [], [], [], []
+
+    async def drawn(client, engine_client):
+        packets.clear()
+        await client.call_tool(*public_call("recall_context", {"turn": ASKED_TURNS[0]}))
+        refs = [item["ref"] for block in ("map", "turn_slice")
+                for item in (packets[-1]["packet"].get(block) or {}).get("items") or () if item.get("ref")]
+        assert refs, "control: the vault names a page that an anchor can name"
+        for args, surface in recall_cases(240):
+            if args.get("anchor") == HELD:
+                args = {**args, "anchor": refs[-1]}
+            reason, asked = at_the_door(args, surface)
+            if args.get("purpose") is not None:
+                assert reason == "args_unported", ("a declared purpose is Python's alone", args)
+            if reason is not None:
+                handed[reason] += 1
+                continue
+            assert surface == "mcp" or not args.get("include_timings"), ("times over REST are Python's", args)
+            for _ in range(10):
+                packets.clear()
+                await asyncio.to_thread(warmed, vault_root)
+                episode_nudge.reset_state()
+                reply = await client.call_tool(*public_call("recall_context", args), raise_on_error=False)
+                if reply.is_error or "request_budget" not in packets[-1]["packet"]:
+                    break
+            served = await asyncio.to_thread(engine_recall, engine_client, vault_root, asked)
+            if reply.is_error:
+                assert served.status != "served", ("Python refuses this call, and the engine answers it", args)
+                handed[served.reason] += 1
+                continue
+            packet = packets[-1]["packet"]
+            if served.status != "served":
+                assert served.reason != "args_unported", ("the door takes what the engine refuses", args)
+                handed[served.reason] += 1
+                continue
+            served_cases.append(args)
+            if args.get("anchor") is not None:
+                anchored.append(args["anchor"])
+            # A caller over REST gets the whole packet, whatever detail it names.
+            detail = "full" if surface == "rest" else args.get("response_detail") or "compact"
+            if args.get("include_timings"):
+                assert set(packet["timings"]) == TIMINGS and packet["timings"]["stages"], packet["timings"]
+                timed.append(args)
+            theirs = recall_summary.project(packet, detail)
+            ours = recall_summary.project(at_one_time(packet, served.reply), detail)
+            if found := difference(theirs, ours):
+                wrong.append(f"{args}\n{found}")
+
+    same_parts(vault_root, engine, tmp_path, packets, LOOSE, [ASKED_TURNS[0]], then=drawn)
+    print(f"drawn recalls: {len(served_cases)} served, {len(timed)} of them with times and {len(anchored)} with an "
+          f"anchor, handed back {dict(handed)}")
+    assert not wrong, "\n".join(wrong)[:9000]
+    assert set(handed) == {"args_unported"}, handed
+    assert len(served_cases) > 100 and len(timed) > 20, (len(served_cases), len(timed), handed)
+    assert len(set(anchored)) == 6 and len(anchored) > 40, (len(anchored), set(anchored))
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_a_recall_with_a_purpose_is_left_to_python(vault_root, engine, tmp_path, packets, register, monkeypatch):  # noqa: F811
+    """Why the door hands every declared purpose back, an empty one too: Python's own reply under one lacks a collection
+    that the reply without one shows, and the engine holds no rule of purpose. The door and the engine refuse it alike."""
+    monkeypatch.setattr(read_door_state, "current", lambda _link: True)
+    register(f"{LEDGER}/_collection.md", ledger("Beacon ledger", "", "a1", status="lit every night", updated="2026-09-04"),
+             [{"night": "2026-09-01", "keeper": "Marit"}])
+    register(f"{LEDGER} spare/_collection.md", ledger("Spare ledger", "", "a2"))
+    turn, said = "What does the Beacon ledger say?", {}
+
+    async def purposes(client, engine_client):
+        for purpose in (None, "planning", ""):
+            args = {"turn": turn, "purpose": purpose}
+            packets.clear()
+            episode_nudge.reset_state()
+            reply = await client.call_tool(*public_call("recall_context", args), raise_on_error=False)
+            assert not reply.is_error, reply
+            said[purpose] = compact(packets[-1]["packet"])
+            if purpose is not None:
+                ours = await asyncio.to_thread(engine_recall, engine_client, vault_root, args)
+                assert (at_the_door(args, "mcp")[0], ours.status, ours.reason) == ("args_unported", "not_served", "args_unported")
+
+    same_parts(vault_root, engine, tmp_path, packets, {}, (turn,), then=purposes)
+    assert "Spare ledger" in said[None], said[None]
+    assert "Spare ledger" not in said["planning"] and "Spare ledger" not in said[""], (said["planning"], said[""])

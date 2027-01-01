@@ -16,6 +16,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import partial, wraps
 from pathlib import Path, PurePosixPath
@@ -24,6 +25,7 @@ from typing import Any
 from urllib.parse import urljoin, urlsplit
 
 from . import (
+    access,
     duplicates,
     evidence_reuse,
     evidence_title,
@@ -329,9 +331,14 @@ def _cancel_connection(connection: http.client.HTTPConnection) -> None:
 
 
 def _bounded_retrieval_call(
-    operation: Callable[[], object], *, deadline: float, cancel: Callable[[], None] | None = None
+    operation: Callable[[], object], *, deadline: float, cancel: Callable[[], None] | None = None,
+    slots: threading.BoundedSemaphore | None = None, longest: float | None = None,
 ) -> object:
-    """Run a blocking HTTP operation within the remaining wall-clock budget."""
+    """Run a blocking HTTP operation within the remaining wall-clock budget.
+
+    A caller with other traffic brings its own `slots`, so that it never holds up the file and link fetches, and
+    `longest` when its peer may take more time than an origin.
+    """
     def timed_out() -> SafeFetchError:
         if cancel is not None:
             try:
@@ -342,8 +349,8 @@ def _bounded_retrieval_call(
 
     try:
         return request_budget.bounded_blocking_call(
-            operation, remaining=lambda: min(_TIMEOUT_SECONDS, deadline - _monotonic()),
-            slots=_RETRIEVAL_WORKERS,
+            operation, remaining=lambda: min(longest or _TIMEOUT_SECONDS, deadline - _monotonic()),
+            slots=slots or _RETRIEVAL_WORKERS,
         )
     except TimeoutError as error:
         raise timed_out() from error
@@ -382,11 +389,12 @@ def validate_redirect_url(current_url: str, location: str):
 
 
 def _bounded_resolve(
-    resolver: Callable[[], list[str]], *, deadline: float
+    resolver: Callable[[], list[str]], *, deadline: float, slots: threading.BoundedSemaphore | None = None
 ) -> list[str]:
     """Bound one blocking resolver call without retaining unbounded workers."""
+    workers = slots or _DNS_WORKERS
     timeout = remaining_retrieval_timeout(deadline)
-    if not _DNS_WORKERS.acquire(timeout=timeout):
+    if not workers.acquire(timeout=timeout):
         raise SafeFetchError("SAFE_FETCH_FAILED", "download destination could not be resolved", cause="timeout")
     result: Queue[tuple[bool, object]] = Queue(maxsize=1)
 
@@ -396,7 +404,7 @@ def _bounded_resolve(
         except Exception as error:  # noqa: BLE001 - normalized below
             result.put((False, error))
         finally:
-            _DNS_WORKERS.release()
+            workers.release()
 
     threading.Thread(target=_resolve, daemon=True).start()
     try:
@@ -414,6 +422,7 @@ def resolve_public_addresses(
     *,
     resolver: Callable[..., list[str]] | None = None,
     deadline: float | None = None,
+    slots: threading.BoundedSemaphore | None = None,
 ) -> tuple[str, ...]:
     """Return DNS answers only when every answer is globally routable."""
     def resolve() -> list[str]:
@@ -422,7 +431,7 @@ def resolve_public_addresses(
         return resolver(host, port)
 
     try:
-        answers = _bounded_resolve(resolve, deadline=deadline) if deadline is not None else resolve()
+        answers = _bounded_resolve(resolve, deadline=deadline, slots=slots) if deadline is not None else resolve()
     except OSError as error:
         raise SafeFetchError("SAFE_FETCH_FAILED", "download destination could not be resolved", cause="dns") from error
     public: list[str] = []
@@ -1494,8 +1503,11 @@ def _find_adoption_receipt(
 ) -> AdoptionReceiptSnapshot | None:
     """Locate portable receipt truth from canonical vault-owned pages."""
     matches: list[AdoptionReceiptSnapshot] = []
+    opened = access.indexable_filter(vault_root)[1]
     for page in walk_vault_md(vault_root):
         if _canonical_page_lane(vault_root, page) is None:
+            continue
+        if opened is not None and not opened(page.relative_to(vault_root).as_posix()):
             continue
         try:
             source, page_guard = read_guarded_text(vault_root, page)
@@ -2598,6 +2610,31 @@ def _commit_staged_sources(
     return out if wrote_import_receipt else _unless_written(out)
 
 
+def _original_beside(vault_root: Path, page: str, stored: str, sha256: object) -> str | None:
+    """Where the original of the card `page` stands when that card records it in another folder.
+
+    None unless the file beside the card holds the recorded bytes and the caller may read it: a card that moved
+    without its original still names the right place.
+    """
+    from . import media_store, reserved_paths, source_corrections
+
+    beside = PurePosixPath(page).with_name(PurePosixPath(stored).name)
+    if (
+        beside.as_posix() == stored
+        or PurePosixPath(page) not in _expected_companion_paths(beside, lane="source")
+        or not source_corrections.may_read(vault_root, beside.as_posix())
+    ):
+        return None
+    digest = hashlib.sha256()
+    try:
+        with media_store.open_original(vault_root, beside.as_posix()) as original:
+            while chunk := original.stream.read(1 << 20):
+                digest.update(chunk)
+    except (OSError, ValueError, reserved_paths.ReservedPathLeafError, media_store.MediaStoreError):
+        return None
+    return beside.as_posix() if digest.hexdigest() == sha256 else None
+
+
 def capture_source_correction(
     vault_root: Path,
     *,
@@ -2633,6 +2670,8 @@ def capture_source_correction(
     if source_fields.get("source_type") is None:
         raise add_module.kind_required(vault_root, supplied=None)
     recorded, stored, filename = (metadata.get(name) for name in ("binary_sha256", "evidence_file", "original_filename"))
+    if isinstance(stored, str) and stored and (place := _original_beside(vault_root, plan.old_path, stored, recorded)):
+        raise source_corrections.card_outdated(plan.old_path, stored, place)
     if (
         not all(isinstance(value, str) and value for value in (recorded, stored, filename))
         # The page is vault data: an original outside its own folder is some other file's bytes.
@@ -2647,6 +2686,13 @@ def capture_source_correction(
         raise source_capture.SourceCaptureError(
             "SOURCE_HASH_MISMATCH: expected_sha256 differs from the stored original this correction reuses"
         )
+    unreadable = (
+        "SOURCE_ORIGINAL_CHANGED: the stored original of this Source cannot be read; "
+        "correct it with the corrected file instead"
+    )
+    # The card can be released while its original is not: a copy would then hand out the withheld bytes.
+    if not source_corrections.may_read(vault_root, stored):
+        raise ValueError(unreadable)
     descriptor, name = tempfile.mkstemp(prefix="exomem-correction-", suffix=Path(str(filename)).suffix)
     staged_path = Path(name)
     digest = hashlib.sha256()
@@ -2661,10 +2707,7 @@ def capture_source_correction(
                 size += len(chunk)
     except (OSError, reserved_paths.ReservedPathLeafError, media_store.MediaStoreError):
         staged_path.unlink(missing_ok=True)
-        raise ValueError(
-            "SOURCE_ORIGINAL_CHANGED: the stored original of this Source cannot be read; "
-            "correct it with the corrected file instead"
-        ) from None
+        raise ValueError(unreadable) from None
     if digest.hexdigest() != recorded:
         staged_path.unlink(missing_ok=True)
         raise ValueError(
@@ -2686,13 +2729,28 @@ def capture_source_correction(
         correction_speech_original=speech_original,
         source_fields={
             **source_fields,
-            # The plan read above, so `add` commits it without scanning every canonical Source again.
+            # The plan read above, so `add` commits what was checked here.
             "correction": plan,
             # A successor is never less protected than its predecessor.
             "raw_protection": bool(source_fields.get("raw_protection")) or raw_guard.marked(plan.old_path),
             "ingested_into": [str(entry) for entry in ingested] if isinstance(ingested, list) else [],
         },
     )
+
+
+_EVIDENCE_SOURCE_ACCESS: ContextVar[Callable[[], tuple[bool, list[str]]] | None] = ContextVar(
+    "evidence_source_access", default=None,
+)
+
+
+@contextmanager
+def evidence_source_access(resolve: Callable[[], tuple[bool, list[str]]]) -> Iterator[None]:
+    """Resolve restrictions on related Sources inside the Evidence commit guard."""
+    token = _EVIDENCE_SOURCE_ACCESS.set(resolve)
+    try:
+        yield
+    finally:
+        _EVIDENCE_SOURCE_ACCESS.reset(token)
 
 
 @_names_unapplied_files
@@ -2877,19 +2935,23 @@ def preserve_artifacts(
                         vault_root, artifact, scope=scope, category=category, guard=commit_guard
                     )
                     continue
-                protected = validate_raw_capture(
-                    artifact.filename, destination=_destination(vault_root, "Evidence", scope, category),
-                    raw_protection=raw_protection,
-                )
                 transcription = transcribed.get(index)
                 with commit_guard():
+                    resolve_access = _EVIDENCE_SOURCE_ACCESS.get()
+                    current_protection, current_sensitivity = (
+                        resolve_access() if resolve_access is not None else (raw_protection, declared_sensitivity)
+                    )
+                    protected = validate_raw_capture(
+                        artifact.filename, destination=_destination(vault_root, "Evidence", scope, category),
+                        raw_protection=current_protection,
+                    )
                     # A retry under a new identity must report what is already there rather than write a
                     # second copy of one fact into an append-only tree, and two identical files, in this
                     # batch or two calls, must not both find nothing. So the lookup runs under the same hold
                     # that stores a miss.
                     held = evidence_reuse.reuse(
                         vault_root, scope=scope, category=category, sha256=artifact.sha256, protected=protected,
-                        filename=artifact.filename, description=description, sensitivity=declared_sensitivity,
+                        filename=artifact.filename, description=description, sensitivity=current_sensitivity,
                         title=page_title if title is not None else None, domain=domain,
                     )
                     if held.duplicate is None:
@@ -2902,12 +2964,12 @@ def preserve_artifacts(
                                 stream=stream,
                                 content_type=artifact.content_type,
                                 max_bytes=budget.max_file_bytes,
-                                raw_protection=raw_protection,
+                                raw_protection=current_protection,
                                 media_pending=True,
                                 diarize=artifact.diarize,
                                 tracks=artifact.tracks,
                                 description=description,
-                                sensitivity=declared_sensitivity,
+                                sensitivity=current_sensitivity,
                                 title=page_title,
                                 domain=domain,
                                 **(

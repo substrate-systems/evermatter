@@ -20,6 +20,9 @@ from . import deferred_index, foreground_priority, mode, process_memory, runtime
 log = logging.getLogger(__name__)
 SCAN_LIMIT = 64
 TURN_LIMIT = 8
+#: How many saves that waited for the bulk slot may take it before the sweep of older work has it again. One
+#: recording can hold the slot for minutes, and a stream of saves must not keep it from the recordings for good.
+SAVES_AHEAD_LIMIT = 16
 #: Quick retries after a concurrent receipt moved a recovery's proof, before the idle poll takes over.
 RECOVERY_CHANGED_RETRIES = 3
 TURN_OVERHEAD_SECONDS = 1.0
@@ -28,9 +31,10 @@ RETRY_POLL_SECONDS = 1.0
 MIN_WAKE_SECONDS = 0.05
 PROOF_LIMIT = 64
 # On an overloaded machine three parts rest to one part work leave most of the time to the person's own programs;
-# the limit keeps a very long turn from putting off the next one for hours.
+# the limit keeps a very long turn from putting off the next one for hours. It is below the 15 minutes after which an
+# unused model is unloaded, so a rest does not make the next turn load the model again.
 OVERLOAD_REST_FACTOR = 3.0
-OVERLOAD_REST_MAX_SECONDS = 15 * 60.0
+OVERLOAD_REST_MAX_SECONDS = 10 * 60.0
 _LOCK = threading.Lock()
 _ACTIVE: dict[str, SemanticDrain] = {}
 _STORE_ACTIVE: dict[str, StoreVectorDrain] = {}
@@ -42,10 +46,10 @@ def _key(root: Path) -> str:
 
 def preparation_policy(root: Path) -> str:
     """Identity of the effective peak envelope; no model load or source read."""
-    from . import embeddings, recall_space, semantic_index
+    from . import embedding_index, embeddings, recall_space, semantic_index
 
     values = (
-        "service-semantic-preparation-v1", runtime_resources.SEMANTIC_PREPARATION_BYTES,
+        "service-semantic-preparation", embedding_index.PARKED_ATTEMPTS, runtime_resources.SEMANTIC_PREPARATION_BYTES,
         runtime_resources.SEMANTIC_SMALL_RESERVE_BYTES, runtime_resources.SEMANTIC_SOURCE_MAX_BYTES,
         semantic_index.PARSER_VERSION, recall_space.configured_recall_model(),
         recall_space.current_dim(), embeddings.get_embedding_index(root).identity,
@@ -70,7 +74,7 @@ def _small_parent(root: Path, path: Path) -> bool:
     try:
         if path.stat().st_size > 1024:
             return False
-        with runtime_resources.semantic_preparation(root, path) as prepared:
+        with runtime_resources.semantic_preparation(root, path, vectors=True) as prepared:
             page = find_corpus.parse_page(
                 path, path.stat().st_mtime, root,
                 content=prepared.source.encode("utf-8"),
@@ -249,7 +253,8 @@ def _load_average() -> float | None:
 def _overload_rest(took: float) -> float:
     """The seconds to rest after a turn of `took` seconds: none unless the machine is overloaded."""
     load = _load_average()
-    if load is None or load <= runtime_resources.effective_online_cpus():
+    # The load average counts the whole machine, so it is compared with all its processors, not with this process's share.
+    if load is None or load <= (os.cpu_count() or 1):
         return 0.0
     return min(OVERLOAD_REST_FACTOR * took, OVERLOAD_REST_MAX_SECONDS)
 
@@ -270,6 +275,7 @@ class StoreVectorDrain:
         self._wake = threading.Event()
         self._thread: threading.Thread | None = None
         self._failure: str | None = None
+        self._resting = False
         self._catching_up = False
 
     def start(self) -> StoreVectorDrain:
@@ -301,6 +307,10 @@ class StoreVectorDrain:
             began = time.monotonic()
             progressed, interval = self._turn()
             rest = _overload_rest(time.monotonic() - began) if progressed else 0.0
+            if bool(rest) != self._resting and progressed:  # once for each busy time, not for each turn
+                self._resting = bool(rest)
+                log.info("store-mode vectors %s", "rest between turns: the machine is overloaded" if rest
+                         else "no longer rest between turns")
             if rest:
                 # Not on `_wake`: a commit must not end the rest. It stays set, so the commit is seen right after.
                 self._stop.wait(timeout=rest)
@@ -363,6 +373,9 @@ class SemanticDrain:
         self._bulk_thread: threading.Thread | None = None
         self._bulk_path: str | None = None
         self._hints: set[str] = set()
+        #: The hinted pages that found the bulk slot taken, and how many such pages in a row have had it since.
+        self._held: set[str] = set()
+        self._saves_ahead = 0
         self._scan_after = 0
         self._scan_through: int | None = None
         self._proofs: OrderedDict[str, Any] = OrderedDict()
@@ -498,12 +511,21 @@ class SemanticDrain:
                 self.root, after_rowid=0, through_rowid=self._scan_through, limit=SCAN_LIMIT,
             )
         seen: set[str] = set()
+        ahead = self._held if self._saves_ahead < SAVES_AHEAD_LIMIT else frozenset()
+        held: set[str] = set()
         attempted = int(proof_progressed)
         overhead = proof_elapsed
         progressed = proof_progressed
         runnable_pending = False
         policy = preparation_policy(self.root)
         def candidates():
+            # A save that waited while a long page held the bulk slot has it before the sweep takes it again.
+            for receipt in hinted:
+                with self._lock:
+                    if self._bulk_path is not None:
+                        break
+                if receipt.rel_path in ahead:
+                    yield receipt, False
             # Reserve one execution for the finite sweep before hints. The
             # frozen rowid tail prevents arrivals from postponing old debt or
             # revisits of work skipped while the bulk slot was occupied.
@@ -532,6 +554,8 @@ class SemanticDrain:
             with self._lock:
                 inflight = self._bulk_path == receipt.rel_path
             if inflight:
+                if receipt.rel_path in hints:
+                    held.add(receipt.rel_path)  # saved again while its earlier bytes are embedded
                 overhead += time.monotonic() - began
                 continue  # the bulk thread wakes the loop when it finishes
             if not deferred_index.semantic_receipt_eligible(
@@ -554,8 +578,11 @@ class SemanticDrain:
             else:
                 with self._lock:
                     if self._bulk_path is not None:
+                        if receipt.rel_path in hints:
+                            held.add(receipt.rel_path)
                         continue  # the bulk thread wakes the loop when it finishes
                     attempted += 1
+                    self._saves_ahead = self._saves_ahead + 1 if receipt.rel_path in ahead else 0
                     self._bulk_path = receipt.rel_path
                     thread = threading.Thread(
                         target=self._bulk, args=(receipt, signature, policy),
@@ -565,9 +592,13 @@ class SemanticDrain:
                     thread.start()
                 progressed = True
         # Retain hinted paths not visited in this bounded turn. Their rows, not
-        # this volatile hint, own execution across crashes and hint overflow.
+        # this volatile hint, own execution across crashes and hint overflow. A page that waited for
+        # the bulk slot keeps its hint for as long as it has a row.
+        gone = self._held - {receipt.rel_path for receipt in hinted}
+        self._held = held | (self._held - seen - gone)
+        kept = [*sorted(self._held), *sorted(hints - seen - gone - self._held)]
         with self._lock:
-            self._hints.update(sorted(hints - seen)[:max(0, SCAN_LIMIT - len(self._hints))])
+            self._hints.update(kept[:max(0, SCAN_LIMIT - len(self._hints))])
         if progressed:
             return True, MIN_WAKE_SECONDS
         if not page or page[-1].scan_rowid >= self._scan_through:

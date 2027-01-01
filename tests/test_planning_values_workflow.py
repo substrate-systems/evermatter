@@ -258,6 +258,8 @@ def test_plan_write_help_exposes_only_admitted_values_and_parent_rules(
     assert "milestone-review" in add["kind"]["description"]
     assert "milestone-review: initiative" in add["parent"]["description"]
     assert "active committed item requires a parent" in add["parent"]["description"]
+    assert ("Without a parent, save a commitment with commitment committed, horizon inbox and status candidate or "
+            "waiting, and its dates in window_start and window_end.") in add["parent"]["description"]
     parent = initiative_ref(vault)
     outcome = call("add_plan_item", {"collection": PLANNING_PATH, "why": "plan the review", "item": {
         "title": "Review the release", "kind": "milestone-review", "commitment": "committed",
@@ -289,41 +291,63 @@ def test_plan_write_help_exposes_only_admitted_values_and_parent_rules(
             assert "reconciling" not in restricted
 
 
-def _inbox_item(call, title: str) -> dict:
+def test_plan_write_help_answers_when_no_commitment_value_means_agreed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    vault, call = _served(tmp_path, monkeypatch)
+    seed_vault(vault)
+    (vault / "Knowledge Base/_Schema/planning-values.yaml").write_text(
+        "schema_version: 1\nentries:\n  commitment.committed:\n"
+        "    attributes: {agreed: false}\n", encoding="utf-8")
+
+    parent = call("bootstrap", {"topic": "add_plan_item"})["arguments"]["item"]["properties"]["parent"]["description"]
+
+    assert "active committed item requires a parent" in parent
+    assert "Without a parent" not in parent
+
+
+def _inbox_item(call, title: str, **fields: str) -> dict:
     """The collection and row id that the public edit takes, of one default inbox item."""
-    added = call("add_plan_item", {"collection": PLANNING_PATH, "item": {"title": title}, "why": "keep it"})
+    added = call("add_plan_item", {"collection": PLANNING_PATH, "item": {"title": title, **fields}, "why": "keep it"})
     assert "error" not in added, added
     return {"collection": PLANNING_PATH, "plan_item": added["id"], "why": "it is finished"}
 
 
-@pytest.mark.parametrize("word", ["done", "completed"])
-def test_one_refusal_says_all_that_finishing_an_inbox_item_takes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, word: str,
+def _archived(call, title: str) -> dict:
+    return next(row for row in call("plan_memory", {"action": "query", "collection": PLANNING_PATH,
+                "lifecycle": "archived"})["rows"] if row["title"] == title)
+
+
+def test_an_inbox_item_that_is_done_closes_in_one_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Defect: a finished to-do was refused for a commitment, a horizon and a parent that no longer say anything."""
+    vault, call = _served(tmp_path, monkeypatch)
+    seed_vault(vault)
+
+    finished = call("edit_plan_item", {**_inbox_item(call, "Return the ladder"), "status": "completed"})
+    closed = call("edit_plan_item", {**_inbox_item(call, "Oil the hinge"), "status": "completed",
+                                     "changes": {"lifecycle": "archived"}})
+
+    assert "error" not in finished and "error" not in closed, (finished, closed)
+    row = _archived(call, "Oil the hinge")
+    # What was done says nothing about what had been planned, so both stay as the person left them.
+    assert (row["status"], row["commitment"], row["horizon"]) == ("completed", "uncommitted", "inbox")
+
+
+def test_the_refusal_of_a_status_word_names_the_statuses_and_what_the_live_ones_need(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Defect: finishing an inbox to-do met one refusal for each fault: the status word, the commitment and the
-    horizon, a horizon that no text had listed, and the parent chain. Each had to be sent to learn the next one."""
     vault, call = _served(tmp_path, monkeypatch)
     seed_vault(vault)
     item = _inbox_item(call, "Return the ladder")
 
-    refused = call("edit_plan_item", {**item, "status": word})["error"]
+    refused = call("edit_plan_item", {**item, "status": "done"})["error"]
 
     assert refused["code"] == "INVALID_PLAN"
     message = refused["message"]
-    assert ("status must be one of" in message.lower()) == (word == "done")
-    assert ("completed need committed" if word == "done" else "commitment committed") in message
-    # A kept promise may stay in the inbox; a status that is no status may be one that may not.
-    assert ("horizon week, month, quarter, year, multi-year" in message) == (word == "done")
-    assert "kind work-item takes an active parent of kind: initiative" in message
-    assert "lifecycle archived" in message
-
-    # What the refusal named, in one corrected call.
-    landed = call("edit_plan_item", {**item, "status": "completed", "changes": {
-        "commitment": "committed", "horizon": "week", "lifecycle": "archived"}})
-    assert "error" not in landed, landed
-    row = next(row for row in call("plan_memory", {"action": "query", "collection": PLANNING_PATH,
-               "lifecycle": "archived"})["rows"] if row["title"] == "Return the ladder")
-    assert row["status"] == "completed"
+    assert "status must be one of" in message.lower() and "completed, cancelled" in message
+    assert "active and blocked need committed" in message and "completed need" not in message
+    assert "planned, active and blocked need horizon week, month, quarter, year, multi-year" in message
+    assert "error" not in call("edit_plan_item", {**item, "status": "completed"})
 
 
 def test_a_refused_horizon_does_not_hide_the_missing_parent(
@@ -353,6 +377,76 @@ def test_the_parent_rule_of_a_finished_item_names_the_way_without_a_parent(
     refused = call("edit_plan_item", {**item, "changes": {**changes, "status": "planned"}})["error"]
     assert refused["code"] == "INVALID_PLAN_RELATION"
     assert "lifecycle archived" not in refused["message"]
+
+
+def test_the_refusal_of_a_missing_parent_names_the_commitment_that_an_edit_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: an edit that sent a commitment beside other fields was told only that the item takes a parent."""
+    vault, call = _served(tmp_path, monkeypatch)
+    seed_vault(vault)
+    item = _inbox_item(call, "Return the ladder", status="planned", commitment="considering", horizon="week")
+    changes = {"horizon": "month", "priority": "high"}
+
+    refused = call("edit_plan_item", {**item, "changes": {**changes, "commitment": "committed"}})["error"]
+
+    assert refused["code"] == "INVALID_PLAN_RELATION"
+    assert "kind work-item takes an active parent of kind: initiative" in refused["message"]
+    assert INBOX_WAY in refused["message"]
+    assert "commitment committed needs a parent here; without that field the change saves" in refused["message"]
+    assert "error" not in call("edit_plan_item", {**item, "changes": changes})
+
+
+@pytest.mark.parametrize("cause", ["a status that needs it", "a stored commitment", "a wrong parent"])
+def test_the_refusal_of_a_parent_blames_no_commitment_that_did_not_cause_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cause: str,
+) -> None:
+    vault, call = _served(tmp_path, monkeypatch)
+    seed_vault(vault)
+    item = _inbox_item(call, "Return the ladder", **({"commitment": "committed"} if cause == "a stored commitment" else {}))
+    changes = {"status": "active", "commitment": "committed", "horizon": "week"}
+    if cause == "a stored commitment":
+        changes = {"status": "planned", "horizon": "week"}
+    elif cause == "a wrong parent":
+        changes = {"status": "planned", "commitment": "considering", "horizon": "week",
+                   "parent": collections.plan_ref(PLANNING_ID, _inbox_item(call, "Paint the shed")["plan_item"])}
+
+    refused = call("edit_plan_item", {**item, "changes": changes})["error"]
+
+    assert refused["code"] == "INVALID_PLAN_RELATION", refused
+    assert "takes an active parent of kind" in refused["message"]
+    assert "needs a parent here" not in refused["message"]
+
+
+INBOX_WAY = "with horizon inbox and status candidate or waiting it needs none"
+
+
+@pytest.mark.parametrize("kind", ["work-item", "initiative"])
+@pytest.mark.parametrize("edit", [False, True], ids=["an add", "an edit"])
+def test_a_promise_without_a_parent_is_saved_as_the_refusal_says(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, edit: bool,
+) -> None:
+    """Defect: a refused promise led the agent to store it as something that nobody had agreed."""
+    vault, call = _served(tmp_path, monkeypatch)
+    seed_vault(vault)
+    fields = {"kind": kind, "status": "active", "commitment": "committed", "horizon": "week"}
+
+    def save(status: str | None = None) -> dict:
+        sent = fields if status is None else {**fields, "horizon": "inbox", "status": status}
+        if edit:
+            return call("edit_plan_item", {**item, "changes": sent})
+        return call("add_plan_item", {
+            "collection": PLANNING_PATH, "item": {**sent, "title": f"Dinner with Ann, {status}"}, "why": "she said yes"})
+
+    for status in ("candidate", "waiting"):
+        if edit:
+            item = _inbox_item(call, f"Dinner with Ann, {status}")
+        refused = save()["error"]
+        assert refused["code"] == "INVALID_PLAN_RELATION"
+        assert INBOX_WAY in refused["message"]
+        # No other commitment is offered: the promise stays one.
+        assert "commitment" not in refused["message"].replace("commitment committed needs a parent here", "")
+        assert "error" not in (saved := save(status)), saved
 
 
 def test_the_way_without_a_parent_names_the_statuses_that_the_registry_calls_finished(
@@ -388,7 +482,7 @@ def test_a_refusal_of_every_value_fits_the_message_and_ends_with_a_whole_rule(tm
     assert len(message.encode("utf-8")) <= collections.REFUSAL_MESSAGE_MAX_BYTES, message
     for name in ("status", "priority", "commitment", "horizon", "health"):
         assert f"{name} must be one of: " in message
-    assert message.endswith("each needs horizon outside inbox")
+    assert message.endswith("planned, active and blocked need horizon outside inbox")
 
 
 def test_a_refused_value_that_breaks_no_other_rule_is_named_alone(

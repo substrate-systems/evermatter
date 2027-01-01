@@ -925,11 +925,11 @@ def collect_candidates(
                             "rounding": 6,
                         },
                     }
-        except embeddings.ClipUnavailable as e:
+        except (embeddings.ClipUnavailable, MemoryError) as e:
             if capture_trace:
                 lane_statuses["clip"] = {
                     "status": "unavailable",
-                    "reason": "dependency_unavailable",
+                    "reason": "insufficient_memory" if isinstance(e, MemoryError) else "dependency_unavailable",
                     "model": embeddings.CLIP_MODEL_NAME,
                 }
             log.warning("CLIP search unavailable (%s); skipping image search", e)

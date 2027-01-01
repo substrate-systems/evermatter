@@ -86,7 +86,7 @@ _COMPOSED_REFUSALS = {
 #: The same reviewed-none call resolves both, so both name it as the retry.
 _RELATION_DECISION_MESSAGES = {
     "RELATION_DISPOSITION_MISSING": (
-        "This page links to no other page, so it needs a link or a reason it stands alone."
+        "No link on this page leads to a page that exists, so it needs one that does or a reason it stands alone."
     ),
     "RELATION_DISPOSITION_STALE": (
         "The reason this page stands alone no longer holds, so it needs a link or a new reason."
