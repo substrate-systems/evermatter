@@ -19,4 +19,4 @@ None.
 
 ## Impact
 
-One clause in the server's instructions, and shorter words elsewhere in them to stay within their limit of 900 characters. The first sentence now reads "The user's memory." A job costs one more memory call in clients without hooks.
+One clause in the server's instructions, and shorter words elsewhere in them to stay within their limit of 900 characters. The first sentence now reads "User's memory." A job costs one more memory call in clients without hooks.
