@@ -489,9 +489,29 @@ class _FakeWhisper:
 
 def test_diarize_disabled_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("EVERMATTER_DIARIZE", raising=False)
+    monkeypatch.setattr(extract.diarizer_sidecar, "installed", lambda: False)
     assert extract._diarize_enabled() is False
     monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
     assert extract._diarize_enabled() is True
+
+
+def test_who_installed_the_speaker_part_gets_speaker_turns_without_a_setting(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: a person installs the speaker part, and their recordings still come without speakers."""
+    monkeypatch.delenv("EVERMATTER_DIARIZE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DIARIZE_SIDECAR_PYTHON", raising=False)
+    sidecar = extract.diarizer_sidecar
+    monkeypatch.setattr(sidecar, "venv_dir", lambda: tmp_path / "diarizer" / "this-release")
+    assert extract._diarize_enabled() is False
+
+    # Built for an earlier release: the upgrade then builds this release's, and speakers stay on.
+    built = tmp_path / "diarizer" / "an-earlier-release" / sidecar._PYTHON
+    built.parent.mkdir(parents=True)
+    built.write_text("")
+    assert sidecar.python() is None and extract._diarize_enabled() is True
+    monkeypatch.setenv("EVERMATTER_DIARIZE", "0")
+    assert extract._diarize_enabled() is False
 
 
 def test_transcribe_plain_when_diarize_off(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -816,7 +836,7 @@ def test_transcribe_soft_fails_to_plain_when_diarization_unavailable(
 
 
 def test_transcribe_gate_off_is_byte_identical_plain(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EVERMATTER_SEMANTIC_SEGMENTS", raising=False)
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "0")
     monkeypatch.delenv("EVERMATTER_DIARIZE", raising=False)
     segs = [_FakeSeg("hello there", 0.0, 1.0), _FakeSeg("general kenobi", 1.0, 2.0)]
     monkeypatch.setattr(extract, "_get_whisper", lambda: _FakeWhisper(segs))
@@ -839,7 +859,7 @@ def test_transcribe_timed_plain_lines(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_transcribe_explicit_timestamps_override_environment_gate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("EVERMATTER_SEMANTIC_SEGMENTS", raising=False)
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "0")
     monkeypatch.delenv("EVERMATTER_DIARIZE", raising=False)
     segs = [_FakeSeg("automatic transcript", 65.0, 67.0)]
     monkeypatch.setattr(extract, "_get_whisper", lambda: _FakeWhisper(segs))
@@ -853,7 +873,7 @@ def test_transcribe_explicit_timestamps_override_environment_gate(
 def test_transcribe_diarization_records_anonymous_verification(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("EVERMATTER_SEMANTIC_SEGMENTS", raising=False)
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "0")
     monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
     segs = [_FakeSeg("unknown participant", 0.0, 1.0)]
     monkeypatch.setattr(extract, "_get_whisper", lambda: _FakeWhisper(segs))
@@ -871,7 +891,7 @@ def test_transcribe_diarization_records_anonymous_verification(
 def test_transcribe_profile_label_is_only_used_when_resolver_returns_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("EVERMATTER_SEMANTIC_SEGMENTS", raising=False)
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "0")
     monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
     segs = [_FakeSeg("known participant", 0.0, 1.0)]
     monkeypatch.setattr(extract, "_get_whisper", lambda: _FakeWhisper(segs))
@@ -963,7 +983,7 @@ def test_transcribe_accepts_legacy_two_tuple_diarization_result(
 def test_transcribe_records_unavailable_when_requested_diarization_cannot_run(
     monkeypatch: pytest.MonkeyPatch, deployment_default: str, requested: bool | None,
 ) -> None:
-    monkeypatch.delenv("EVERMATTER_SEMANTIC_SEGMENTS", raising=False)
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "0")
     monkeypatch.setenv("EVERMATTER_DIARIZE", deployment_default)
     segs = [_FakeSeg("plain fallback", 2.0, 3.0)]
     monkeypatch.setattr(extract, "_get_whisper", lambda: _FakeWhisper(segs))
@@ -1004,7 +1024,7 @@ def test_transcribe_timed_diarized_per_segment_lines(monkeypatch: pytest.MonkeyP
 
 
 def test_transcribe_gate_off_diarized_byte_identical(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EVERMATTER_SEMANTIC_SEGMENTS", raising=False)
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "0")
     monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
     segs = [_FakeSeg("part one", 0.0, 1.0), _FakeSeg("part two", 1.0, 2.0)]
     monkeypatch.setattr(extract, "_get_whisper", lambda: _FakeWhisper(segs))
@@ -1050,7 +1070,7 @@ def test_transcribe_timed_render_failure_falls_back_flat(
 def test_explicit_timestamp_render_failure_does_not_return_untimed_transcript(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("EVERMATTER_SEMANTIC_SEGMENTS", raising=False)
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "0")
     monkeypatch.delenv("EVERMATTER_DIARIZE", raising=False)
     segs = [_FakeSeg("must stay timed", 0.0, 1.0)]
     monkeypatch.setattr(extract, "_get_whisper", lambda: _FakeWhisper(segs))
@@ -1071,7 +1091,7 @@ def test_explicit_timestamp_render_failure_does_not_return_untimed_transcript(
 def test_explicit_timestamp_transcription_treats_silent_audio_as_success(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("EVERMATTER_SEMANTIC_SEGMENTS", raising=False)
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "0")
     monkeypatch.delenv("EVERMATTER_DIARIZE", raising=False)
     monkeypatch.setattr(extract, "_get_whisper", lambda: _FakeWhisper([]))
 

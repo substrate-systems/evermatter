@@ -62,6 +62,13 @@ def python() -> Path | None:
     return candidate if candidate.is_file() else None
 
 
+def installed() -> bool:
+    """Whether the owner built the sidecar here, for this release's lock or an earlier one."""
+    if python() is not None:
+        return True
+    return any(path.is_file() for path in venv_dir().parent.glob(f"*/{_PYTHON.as_posix()}"))
+
+
 def worker_script() -> Path:
     return PROJECT / "worker.py"
 
@@ -96,13 +103,13 @@ def build(*, prewarm: bool = False) -> Path:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Build the speaker-diarization sidecar venv.")
     parser.add_argument("--prewarm", "-p", action="store_true", help="download the pyannote weights now")
-    parser.add_argument("--if-enabled", action="store_true", help="do nothing unless EVERMATTER_DIARIZE is on")
+    parser.add_argument("--if-enabled", action="store_true", help="do nothing unless speaker turns are on (EVERMATTER_DIARIZE, or an earlier build)")
     args = parser.parse_args(argv)
     if args.if_enabled:
         from . import extract  # imported here: extract imports this module
 
         if not extract._diarize_enabled():
-            print("diarizer sidecar: EVERMATTER_DIARIZE is off; nothing to build")
+            print("diarizer sidecar: speaker turns are off; nothing to build")
             return 0
     print(f"diarizer sidecar ready: {build(prewarm=args.prewarm)}")
     return 0

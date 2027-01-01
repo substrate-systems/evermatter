@@ -1430,7 +1430,7 @@ def _disable_embeddings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None
     # Media upgrades must not leak from a developer's real environment into default
     # tests. Tests that exercise these gates set them explicitly. The scene pass decodes a
     # whole video, so the suite runs without it, as it runs without CLIP.
-    monkeypatch.delenv("EVERMATTER_SEMANTIC_SEGMENTS", raising=False)
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "0")
     monkeypatch.setenv("EVERMATTER_VIDEO_SCENE_FRAMES", "0")
     # An exported EVERMATTER_LOG_DIR must not decide where a test's records land.
     # `query_log._target` consults it per call and short-circuits ahead of the

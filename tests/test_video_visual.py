@@ -357,7 +357,7 @@ def test_worker_gate_on_enqueues_parent_reembed_after_ocr(
 def test_worker_reembed_gate_off_not_enqueued(vault, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     monkeypatch.setenv("EVERMATTER_VIDEO_SCENE_FRAMES", "1")
-    monkeypatch.delenv("EVERMATTER_SEMANTIC_SEGMENTS", raising=False)
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "0")
     res = preserve.preserve_bytes(
         vault, scope="Rental", category="clips", filename="demo.mp4", data=b"\x00video", text="x",
     )

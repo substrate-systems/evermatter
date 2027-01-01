@@ -2550,7 +2550,7 @@ def test_automatic_audio_and_video_jobs_explicitly_require_timestamps(
     do_clip: bool,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("EVERMATTER_SEMANTIC_SEGMENTS", raising=False)
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "0")
     result = _preserve_media_stub(vault, filename=filename)
     calls: list[tuple[str, bool]] = []
     clip_calls: list[str] = []

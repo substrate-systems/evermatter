@@ -2297,14 +2297,14 @@ after it. To upgrade already-indexed videos,
 run `evermatter backfill-media` — idempotent, and it replaces the
 old uniform CLIP rows with scene-aware ones.
 
-**Semantic video segments** (`EVERMATTER_SEMANTIC_SEGMENTS`, default off) make the
+**Semantic video segments** (`EVERMATTER_SEMANTIC_SEGMENTS`, on at home, off on Cloud unless set) make the
 moment the retrieval unit for audio/video. Transcripts render as one timed line
 per ASR segment (`[51:20] …`, diarized `[51:20] [Alice]: …`), and the embedding
 chunker segments them at fused topic boundaries — bge similarity valleys plus
 scene-change, speaker-turn, and OCR-change events from the persisted scene
 frames. A transcript match then surfaces `transcript_match_at` on the hit with
 the nearest scene frame attached. Pure measurement, no LLM, no new dependency;
-gate off is byte-identical. The service's writers and the store's vector drain
+`EVERMATTER_SEMANTIC_SEGMENTS=0` or the config key `semantic_segments: false` turns them off. The service's writers and the store's vector drain
 have a fixed memory budget: they score a long transcript in batches. One with too
 many lines, or too much text in them, to fit even so is not found by meaning; its
 words still find it. The worker re-embeds a video's sidecar once after its frame
@@ -2319,7 +2319,8 @@ sidecar with `pwsh -File scripts/setup-diarizer.ps1 -Prewarm` on Windows or
 service's `EVERMATTER_STATE_ROOT` when its unit sets one. The sidecar
 venv lives under the machine-local state root, keyed by the sidecar's lock, so a
 release switch keeps it. `scripts/upgrade.sh` builds a new one after a switch to a
-release that changes the lock, while `EVERMATTER_DIARIZE` is on.
+release that changes the lock, while speaker turns are on. They are on once the sidecar
+is built; `EVERMATTER_DIARIZE=0` turns them off.
 
 Named-speaker diarization's ECAPA voice embedder (`diarization` extra) runs on
 torch and follows the same precedent: it defaults to **CPU when ASR is active** (and

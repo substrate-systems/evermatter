@@ -49,6 +49,7 @@ from . import (
     diarizer_sidecar,
     language_runs,
     media_open,
+    mode,
     page_text,
     runtime_resources,
     speech_tracks,
@@ -96,17 +97,13 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-_SEMANTIC_SEGMENTS_FALSY = {"", "0", "false", "no", "off"}
 _TIMED_LINE_RE = re.compile(
     r"^\[(?:(\d+):)?(\d{1,2}):(\d{2})\](?:\s\[([^\]\n]+)\]:)?\s?(.*)$"
 )
 
 
 def _semantic_segments_enabled() -> bool:
-    return (
-        os.environ.get("EVERMATTER_SEMANTIC_SEGMENTS", "").strip().lower()
-        not in _SEMANTIC_SEGMENTS_FALSY
-    )
+    return _semantic_segments_module().semantic_segments_enabled()
 
 
 def _semantic_segments_module():
@@ -1656,9 +1653,10 @@ def _env_flag(name: str) -> bool:
 
 
 def _diarize_enabled() -> bool:
-    """True only when EVERMATTER_DIARIZE is set truthy. OFF by default — diarization never
-    changes existing extraction unless explicitly opted in."""
-    return _env_flag("EVERMATTER_DIARIZE")
+    """Whether recordings get speaker turns: `EVERMATTER_DIARIZE`, else whether its owner installed the speaker part.
+
+    The part is a separate install with a model whose terms each person accepts, so to install it is to ask for it."""
+    return mode.flag_setting("diarize", default=diarizer_sidecar.installed())
 
 
 def _diarizer_sidecar_python() -> Path | None:
