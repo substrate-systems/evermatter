@@ -904,16 +904,24 @@ def _rank(reply: dict[str, Any], half: int) -> tuple[int, ...]:
 
 
 @pytest.mark.parametrize("rules", (2, 0))
-@pytest.mark.parametrize("profile", (True, False), ids=("with a profile", "stance alone"))
+@pytest.mark.parametrize("route", ("subject", "words", None), ids=("with a profile", "with a selected profile", "stance alone"))
 def test_the_dates_of_the_day_go_only_where_the_reply_then_holds_more_in_the_order(
-    monkeypatch: pytest.MonkeyPatch, profile: bool, rules: int,
+    monkeypatch: pytest.MonkeyPatch, route: str | None, rules: int,
 ) -> None:
-    """With the dates gone, the rows themselves came back in place of the counts and took the room of the second lead."""
+    """With the dates gone, the rows themselves came back in place of the counts and took the room of the second lead.
+
+    A profile that the message selected stands before the rows of the day, so beside it the reply without the short rows
+    gives up the rows themselves: the short rows are then what it holds more."""
     packet = _busy_day(
         stance=_stance(*(f"Wish number {n} for every single chat of this person." for n in range(8))),
         capture_policy=prominence.capture_policy("silent", "advisory"),
-        **({"domain_profiles": _profiles(_entry("Cooking", COOKING, "Cooks for two.", "Eats fish twice a week."))} if profile else {}),
+        **({"domain_profiles": _profiles(_entry("Cooking", COOKING, "Cooks for two.", "Eats fish twice a week.", basis={"route": route}))} if route else {}),
         **({"standing_rules": _whole_packet(rules=rules)["standing_rules"]} if rules else {}))
+
+    def rank(reply: dict[str, Any]) -> tuple[int, ...]:
+        before = (len(_entries_of(reply)), _day_rows_of(reply)) if route == "words" else ()
+        return (*before, *_rank(reply, 4))
+
     half = 4 * (len(stance.item_line(packet["stance"]["items"][0])) + 1)
     sizes = range(1500, 7000, 25)
     found = dict(_cuts(packet, sizes, stance_half=half))
@@ -924,7 +932,7 @@ def test_the_dates_of_the_day_go_only_where_the_reply_then_holds_more_in_the_ord
     short = [size for size, reply in found.items() if _dates_of(reply) == "short"]
     for size, reply in found.items():
         if size in short:
-            assert _rank(reply, 4) > _rank(whole[size], 4), size
+            assert rank(reply) > rank(whole[size]), size
         else:
             assert reply == whole[size], size
     assert short
@@ -1683,9 +1691,52 @@ def test_a_profile_that_the_message_selected_goes_before_the_days_rows(route: st
         assert not rows_without_lines, "a reply with room for the profile kept rows of the day instead"
         assert lines_before_rows, "no size made the profile take the room of a row of the day"
         # The rows that gave way are still counted.
-        assert all(reply["agenda"]["counts"]["today"] == 6 for reply in lines_before_rows if "agenda" in reply)
+        for reply in lines_before_rows:
+            assert reply["agenda"]["counts"]["today"] == 6 and reply["agenda"]["cut"]["rows"] == 6 - _day_rows_of(reply)
+            assert "agenda" in reply["omitted"]
+        # They went only where the rows without their dates did not fit beside the profile either.
+        short = {"today": [{key: row[key] for key in ("title", "state", "id")} for row in packet["agenda"]["today"]]}
+        for size, reply in cuts:
+            if _entries_of(reply) and not _day_rows_of(reply):
+                assert recall_fit.text_chars({**reply, "agenda": {**reply["agenda"], **short}}) > size, size
     else:
         assert not lines_before_rows, "a profile that only a working subject brought cost a row of the day"
+
+
+def _finds_of(reply: dict[str, Any]) -> tuple[int, int]:
+    """The found rows that a reply shows, and its leads up to the second."""
+    rows = sum(len(entry.get("rows", ())) for entry in (reply.get("records") or {}).get("entries", ()))
+    return rows, min(_leads_of(reply), 2)
+
+
+def _raised_in(reply: dict[str, Any]) -> list[str]:
+    return [row["id"] for part in ("today", "overdue", "next_days") for row in reply["agenda"].get(part, ()) if row.get("raise")]
+
+
+@pytest.mark.parametrize("marked", (False, True), ids=("no row to raise", "rows to raise"))
+def test_a_selected_profile_costs_no_found_row_no_early_lead_and_no_row_to_raise(
+    monkeypatch: pytest.MonkeyPatch, marked: bool,
+) -> None:
+    """The profile took the room of a found row that was there, and of a row to raise, together with the rows of the day."""
+    block = _agenda(today=3, overdue=3, next_days=2)
+    if marked:
+        block["raise_rule"] = agenda.RAISE_RULE
+        block["today"][0]["raise"] = block["next_days"][0]["raise"] = True
+    packet = _packet(agenda=block, records=None if marked else _tastings(6), task_context=_leads(4), stance=_stance(*WISHES),
+                     domain_profiles=_profiles(_entry("Cooking", COOKING, *(f"Dish {n} is served warm to all guests." for n in range(9)))))
+    sizes = range(2500, 5000, 50)
+    found = dict(_cuts(packet, sizes))
+    with monkeypatch.context() as patched:
+        patched.setattr(recall_fit, "_selected", lambda entry: False)
+        without = dict(_cuts(packet, sizes))
+    traded = [size for size, reply in found.items() if reply != without[size]]
+
+    assert traded and all(_entries_of(found[size]) and not _entries_of(without[size]) for size in traded)
+    for size in traded:
+        now, then = _finds_of(found[size]), _finds_of(without[size])
+        assert all(here >= there for here, there in zip(now, then, strict=True)), (size, now, then)
+    # Also where the profile did not fit beside the rows to raise.
+    assert all(_raised_in(reply) == _raised_in(without[size]) for size, reply in found.items())
 
 
 def _list_line(n: int, row: str | None) -> dict[str, Any]:

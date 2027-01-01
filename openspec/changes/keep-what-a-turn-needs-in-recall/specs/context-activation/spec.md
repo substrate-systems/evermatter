@@ -116,11 +116,23 @@ that field. A row that no date field orders SHALL say that it is one row of the 
 - **THEN** the line says that it is one row of the list
 
 ### Requirement: A profile that the message selected is kept before the rows of the day
-Where a reply must be cut, a form of the agenda that keeps fewer rows SHALL be preferred when it holds the whole of each
-profile that the message itself selected and a fuller form does not, also where the caller named a size. A profile that
-only a working subject or a profile below it brought SHALL NOT take a row of the day. The agenda SHALL still count the
-rows that gave way.
+In a cut reply the agenda's `today` and `overdue` rows SHALL give way to each whole profile that the message itself
+selected, also at a named size: first their dates, then the rows. No found row, no first or second lead and no row marked
+to raise SHALL give way to it. A profile that a working subject or one below it brought SHALL take no row. The agenda
+SHALL count the rows that went, and `omitted` SHALL name it. Rules by which these rows outlive owed lines yield to this.
 
 #### Scenario: A named size with a selected profile and rows of the day
 - **WHEN** a reply of a named size cannot hold both the rows of the day and the selected profile
 - **THEN** the reply holds the profile's lines and the counts of the day's rows
+
+#### Scenario: The profile fits without the dates
+- **WHEN** the selected profile fits beside every row of the day only when these rows give up their dates
+- **THEN** the reply holds the profile's lines and every row of the day without its dates
+
+#### Scenario: The profile fits only without a found row
+- **WHEN** the reply holds rows found for the turn, and the selected profile fits only when one of them goes too
+- **THEN** the found rows stay and the reply names the profile among what it lacks
+
+#### Scenario: A row to raise beside a selected profile
+- **WHEN** the agenda marks a row to raise, and the selected profile fits only without that row
+- **THEN** the marked row stays

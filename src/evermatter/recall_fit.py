@@ -107,6 +107,8 @@ _REACHED = frozenset({  # nosemgrep: ep-word-set -- closed wire fields of the ac
 })
 #: The owner's approaches for the task, all as one item of `task_context`.
 _APPROACHES = ("methods", 0)
+#: The steps that take the second lead and the first.
+_FIRST_LEADS = ((_LEADS, 1), (_LEADS, _GONE))
 #: The blocks of rows, which a page search never finds.
 _ROWS = ("records", "subject_records")
 #: How many collections, and how many rows of each, make the short form of the rows that a reached collection keeps.
@@ -278,8 +280,8 @@ def fit(
                 best, held, kept = found
                 break
     if best is not None:
-        best = work.day_in_short(kept) or best
-        best = work.for_the_selected(best, held)
+        best, held, kept = work.day_in_short(kept) or (best, held, kept)
+        best = work.for_the_selected(best, held, kept)
     if best is not None and bare is not packet:
         for sentence in (recall_summary._LIMIT_WORDS_UNSHOWN, recall_summary._SUMMARY_WORDS_UNSHOWN):  # noqa: SLF001
             named = recall_summary.reworded(best.reply, sentence, bare, packet)
@@ -445,9 +447,9 @@ class _Cutting:
             return max(len(self.own), 1)
         return int(part == _POLICY or how in (_LEAD, _BRIEF))
 
-    def day_in_short(self, kept: Mapping[str, int]) -> Fitted | None:
-        """The reply with only title, state and id of the items for the day, where an owed line is missing at the levels in
-        `kept` and that reply holds more in the order of the steps. None where the items keep their dates.
+    def day_in_short(self, kept: Mapping[str, int]) -> tuple[Fitted, tuple[int, bool, bool], dict[str, int]] | None:
+        """What `fitted` gives with only title, state and id of the items for the day, where an owed line is missing at the
+        levels in `kept` and that reply holds more in the order of the steps. None where the items keep their dates.
 
         They go for owed lines, so a second lead that fits without them never takes the room of these lines."""
         owed = [part for part, lines in ((_STANCE, self.stance), (_PROFILES, self.owed)) if lines]
@@ -456,25 +458,29 @@ class _Cutting:
         found = self.fitted(_WHOLE, short=True)
         if found is None:
             return None
-        reply, held, levels = found
+        _, held, levels = found
         more = self._after_dates(levels) > self._after_dates(kept) and self._owed_first(levels) >= self._owed_first(kept)
-        return reply if held >= self._held(kept) and more else None
+        return found if held >= self._held(kept) and more else None
 
-    def for_the_selected(self, best: Fitted, held: tuple[int, bool, bool]) -> Fitted:
-        """`best`, or the first form with fewer rows of the day that holds what `best` holds and each profile that the
-        message itself selected. Rows of the day give way to such a profile, and nothing found does. Their dates have
-        given way before, so this is reached only where that was not enough."""
+    def for_the_selected(self, best: Fitted, held: tuple[int, bool, bool], kept: Mapping[str, int]) -> Fitted:
+        """`best`, or the fullest form of the agenda that holds the lines of each profile that the message itself selected.
+
+        The dates of the day's rows give way to such a profile first, then the rows, which the agenda still counts.
+        Nothing found does: the reply holds no less than `held`, nor than the finds at the levels in `kept`. A row to
+        raise does not either: no standing line takes its place."""
         def holds(reply: Fitted) -> bool:
             return self.picked <= {entry["domain"] for entry in (reply.packet.get(_PROFILES) or {}).get("profiles", ())
                                    if entry.get("lines")}
 
         if holds(best):
             return best
+        raised = _rows_to_raise(best.packet.get("agenda"))
         for form in _FORMS:
             if form in (_MARKED, _RAISED) and not self.marks:
                 continue
-            found = self.fitted(form)
-            if found is not None and found[1] >= held and holds(found[0]):
+            found = self.fitted(form, short=True)
+            if (found is not None and found[1] >= held and holds(found[0]) and self._finds(found[2]) >= self._finds(kept)
+                    and _rows_to_raise(found[0].packet.get("agenda")) >= raised):
                 return found[0]
         return best
 
@@ -482,16 +488,25 @@ class _Cutting:
         """The owed lines that outlive the third lead: the first half of the stance, then the profile entries."""
         return min(levels.get(_STANCE, 0), self.half), levels.get(_PROFILES, 0)
 
+    def _finds(self, levels: Mapping[str, int]) -> list[int]:
+        """What a reply holds of the rows that the turn found and of the first two leads, to compare two replies by. The
+        third lead and the positions are none of it: a whole profile outlives them on a day without an agenda too."""
+        return self._by_step(levels, self.steps, lambda place, step: step[0] in (*_ROWS, _FOUND) or step in _FIRST_LEADS)
+
     def _after_dates(self, levels: Mapping[str, int]) -> list[int]:
         """What a reply holds of all that goes after the dates of the day, to compare two replies by."""
-        return self._by_step(levels, self.steps, self.steps.index((_DETAILS, _GONE)) + 1)
+        first = self.steps.index((_DETAILS, _GONE)) + 1
+        return self._by_step(levels, self.steps, lambda place, _step: place >= first)
 
-    def _by_step(self, levels: Mapping[str, int], steps: list[tuple[str, str | int]], first: int) -> list[int]:
-        """Of the part that each step from the place `first` takes, how much a reply holds, the last step first. The
-        sentence on missing lines is none of it, nor is the key `durable`: neither the dates nor a notice goes for it."""
+    def _by_step(
+        self, levels: Mapping[str, int], steps: list[tuple[str, str | int]], counts: Callable[[int, tuple[str, str | int]], bool],
+    ) -> list[int]:
+        """How much a reply holds of the part that each step takes, the last step first. Only a step that `counts`, asked
+        with its place and the step, is in it. The sentence on missing lines is none of it, nor is the key `durable`:
+        neither the dates nor a notice goes for it."""
         there, amounts = dict(self.full), []
         for place, (part, how) in enumerate(steps):
-            if place >= first and part not in (_COUNTED, _DURABLE):
+            if part not in (_COUNTED, _DURABLE) and counts(place, (part, how)):
                 amounts.append(min(levels[part], there[part]))
             there[part] = min(there[part], self._floor(part, how))
         return amounts[::-1]
@@ -501,7 +516,8 @@ class _Cutting:
         longest decides first. Then the blocks that the turn reached, and their items and rows."""
         first = next((at for at, step in enumerate(self.last) if step in _WANTED), len(self.last))
         whole, held = (
-            (*self._by_step(at, self.last, first), *_reached_counts(of)) for at, of in ((self.full, self.packet), (levels, packet)))
+            (*self._by_step(at, self.last, lambda place, _step: place >= first), *_reached_counts(of))
+            for at, of in ((self.full, self.packet), (levels, packet)))
         lacks = tuple(there - here for there, here in zip(whole, held, strict=True))
         return lacks if any(lacks) else ()
 
@@ -959,6 +975,12 @@ def _marks(block: Any) -> bool:
 def _raised(row: Any) -> bool:
     """Whether the agenda marks this row. The rows of some parts are bare titles."""
     return isinstance(row, Mapping) and bool(row.get("raise"))
+
+
+def _rows_to_raise(block: Any) -> int:
+    """How many rows that the agenda marks it shows."""
+    parts = (block.get(part) for part in agenda.PARTS) if isinstance(block, Mapping) else ()
+    return sum(_raised(row) for part in parts if isinstance(part, list) for row in part)
 
 
 def _agenda_in(block: Any, form: int) -> Any:

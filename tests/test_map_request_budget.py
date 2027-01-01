@@ -171,7 +171,8 @@ def test_a_state_read_the_deadline_cut_is_not_cached_as_no_state(vault: Path, mo
     assert _depot_stock_item(cut).get("state") is None
     assert cut["map"].get("state_available") is False, "the map claimed states it only failed to read"
 
-    after = _activate(vault, turn="", max_chars=8000)
+    # A list's line shows its row only to a turn that names the list.
+    after = _activate(vault, turn="What is new in Depot Stock?", max_chars=8000)
     assert "serviced" in _depot_stock_item(after)["state"]["statement"], (
         "the cut read was cached as 'no state': the unbudgeted activation served it again"
     )
