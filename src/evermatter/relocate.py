@@ -39,6 +39,7 @@ from . import (
     curation,
     maintenance_jobs,
     memory_refs,
+    needed_pages,
     note_types,
     page_fields,
     project_keys,
@@ -832,6 +833,12 @@ def _destination_registry(
         raise _error("PROJECT_KEY_TYPO", str(error)) from error
     except ValueError as error:
         raise _error("INVALID_PROJECT_KEY", str(error)) from error
+    if key_plan.unregistered:
+        # The pages would move into a folder that no list ties to the project.
+        try:
+            needed_pages.require_vault_here(root)
+        except needed_pages.VaultNotConnected as error:
+            raise _error(error.code, error.reason) from error
     registers = to_project in key_plan.introduced_keys
     kept = key_plan.registry.folder_for(to_project) or ""
     if folder and not registers and kept.casefold() != folder.casefold():

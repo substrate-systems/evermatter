@@ -2,12 +2,18 @@
 
 ### Requirement: A start puts missing shipped files back in a known vault
 
-Before a service start checks its folder, it SHALL put back the missing shipped schema files that it could not go on without. It SHALL do so only when this machine has a completed state record for the folder and the folder holds one of its lists: `index.md`, `log.md` or `Sources/index.md`. It SHALL change no file that is there, and SHALL name the files in the service log. Otherwise the start SHALL go on to its ordinary check.
+Before a service start checks its folder, it SHALL put back the missing shipped schema files that it could not go on without. It SHALL do so only on file storage, and only when this machine has a completed state record for the folder and the folder holds one of its lists: `index.md`, `log.md` or `Sources/index.md`. It SHALL change no file that is there, and SHALL name the files in the service log. Otherwise the start SHALL go on to its ordinary check.
 
 #### Scenario: The shipped folder was removed
 
-- **WHEN** `.exomem/schema/` is missing from a vault that still has its lists and that this machine has a completed state record for, and the service starts
+- **WHEN** `.exomem/schema/` is missing from a file-storage vault that still has its lists and that this machine has a completed state record for, and the service starts
 - **THEN** the shipped files are written again and the service starts
+
+#### Scenario: The single store
+
+- **WHEN** `.exomem/schema/` is missing from a vault in the single store, and the service starts
+- **THEN** the start writes nothing and is refused as before
+- **AND** its log names `evermatter init --force`, which writes the files again
 - **AND** the log names the files
 
 #### Scenario: A folder that lost its content

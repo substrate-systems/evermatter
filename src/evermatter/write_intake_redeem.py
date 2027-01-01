@@ -259,6 +259,8 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
     except Exception as error:
         if not same_row:
             raise
+        # An error without a code that ended before the commit wrote nothing, as at the first save.
+        error = write_intake_kept._unexpected(error)  # noqa: SLF001 - one rule for both doors
         if _uncommitted(error):
             if held is not None and custody is not None and kept is not None:
                 try:

@@ -139,7 +139,7 @@ def _restore_shipped_schema() -> None:
         return
     try:
         restored = init.restore_shipped_schema(Path(configured).resolve())
-    except (OSError, ValueError, RuntimeError):
+    except Exception:  # noqa: BLE001 - whatever stopped it, the check below decides about the start
         log.warning("The shipped instruction files of this vault are missing and could not be put back", exc_info=True)
         return
     if restored:

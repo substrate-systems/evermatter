@@ -2463,6 +2463,7 @@ def test_a_decision_made_through_an_edit_stays_in_force_on_later_edits(tmp_path:
     The slot's `carried_from` is how the third edit finds a decision recorded for
     bytes that no longer exist; without it that edit is refused as STALE again.
     """
+    _write(tmp_path, "Knowledge Base/log.md", "# Activity log\n")
     observation = "## Observations\n\n- [operating constraint] Keep retries bounded #reliability\n"
     first = note_module.note(
         tmp_path, content=f"# First\n\n{observation}", note_type="insight", title="First",

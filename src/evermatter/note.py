@@ -146,7 +146,7 @@ def _plan_project_registrations(
         + (f", category: {item.category!r}" if item.category != "uncategorized" else "")
         + ")."
         for item in plan.introductions
-    ]
+    ] + project_keys_module.missing_list_warnings(plan)
     return plan.registry, plan.writes[0] if plan.writes else None, warnings
 
 
@@ -595,8 +595,6 @@ def _legacy_note(
                     missing=["project" if e.key == project else "projects"],
                     reason=str(e),
                 ) from e
-            except needed_pages.VaultNotConnected:
-                raise
             except ValueError as e:
                 raise NoteError("INVALID_NOTE", ["project"], str(e)) from e
         else:
@@ -2257,8 +2255,6 @@ def note(
             ["project" if error.key == project else "projects"],
             str(error),
         ) from error
-    except needed_pages.VaultNotConnected:
-        raise
     except ValueError as error:
         raise NoteError("INVALID_NOTE", ["project"], str(error)) from error
 
@@ -2545,7 +2541,7 @@ def note(
             f"Auto-registered project key {item.key!r} (folder: {item.folder!r}, "
             f"category: {item.category!r})."
         )
-    warnings.extend(project_keys_module.missing_list_warnings(key_plan.writes))
+    warnings.extend(project_keys_module.missing_list_warnings(key_plan))
     auxiliary: list[PlannedWrite] = [*key_plan.writes, *topic_writes]
     # Source closure and the guarded source→note back-reference writes live in
     # the shared semantic commit boundary. Keeping that plan here would give

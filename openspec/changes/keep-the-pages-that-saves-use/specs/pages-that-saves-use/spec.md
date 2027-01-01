@@ -123,6 +123,17 @@ A save that names a project and finds `_Schema/project-keys.yaml` missing SHALL 
 - **THEN** the note is saved and a new list holds the project
 - **AND** the reply says that the list was missing
 
+#### Scenario: The folder is not known to be the whole vault
+
+- **WHEN** pages are there but `index.md`, `log.md`, `Sources/index.md` and the list of projects are not, and a client saves a note for a new project or sets one on a page
+- **THEN** the save goes on, no list is built, and the reply names the project that it did not add
+- **AND** a relocation to a new project is refused with `VAULT_NOT_CONNECTED`
+
+#### Scenario: A save without a project
+
+- **WHEN** the list of projects is missing and a client saves a note that names no project
+- **THEN** the save does not read the trash
+
 ### Requirement: A missing collection page names the way back
 
 A refusal with `COLLECTION_NOT_FOUND` SHALL say how to find a deleted `_collection.md` page in Evermatter's trash and put it back. The words SHALL be the same for a collection that is absent and for one that the caller may not see.

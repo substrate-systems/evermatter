@@ -15,6 +15,7 @@ from .. import (
     automatic_collection,
     edit,
     memory_refs,
+    project_keys,
     record_memory,
     semantic_contract,
     semantic_writes,
@@ -148,8 +149,10 @@ def _edit_skill(root: Path, landed: record_mod.PartRecord, part: Part, bindings:
         for key, value in {**changes, **dict.fromkeys(removed)}.items()
     }
     values = {key: prepared[key].value for key in changes}
-    auxiliary = (*plan_field_project_keys(root, values), *(write for field in prepared.values() for write in field.writes))
+    projects = plan_field_project_keys(root, values)
+    auxiliary = (*projects.writes, *(write for field in prepared.values() for write in field.writes))
     warnings = [warning for field in prepared.values() for warning in field.warnings]
+    warnings.extend(project_keys.missing_list_warnings(projects))
     date_iso = semantic_writes.resolve_reviewed_date_iso(None, temporal.now())
     fields = splice_frontmatter_fields(editable.fm_text + "\n", {**values, "updated": date_iso}, delete_fields=removed)
     changed = [*changes, *removed]

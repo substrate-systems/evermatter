@@ -1172,8 +1172,6 @@ def link(
         )
     except project_keys_module.ProjectKeyTypoError as error:
         raise LinkError("PROJECT_KEY_TYPO", ["project"], str(error)) from error
-    except needed_pages.VaultNotConnected:
-        raise
     except ValueError as error:
         raise LinkError("INVALID_LINK", ["project"], str(error)) from error
     now = today or temporal.now()
@@ -1383,7 +1381,7 @@ def link(
         + list(summary_warnings)
         + list(why_warnings)
         + tag_variants.advise_authored(vault_root, _clean_tags(tags))
-        + project_keys_module.missing_list_warnings(key_plan.writes)
+        + project_keys_module.missing_list_warnings(key_plan)
     )
     auxiliary: list[PlannedWrite] = list(key_plan.writes)
     derived_auxiliaries: list[tuple[str, PlannedWrite]] = []

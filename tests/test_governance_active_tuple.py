@@ -4910,6 +4910,7 @@ def test_content_publication_wins_a_race_with_a_reviewed_policy_commit(
     companion_proposal_id: str | None = None
 
     if mutation == "create":
+        _has_pages(monkeypatch)
         _write_workspace(vault, _documents(ceiling=2))
         migration = _migrate_with_empty_projection_catalog(vault, now=now)
     elif mutation == "companion":

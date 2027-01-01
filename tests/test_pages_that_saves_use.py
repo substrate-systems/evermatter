@@ -557,7 +557,34 @@ def test_a_save_into_a_folder_with_pages_but_no_vault_mark_builds_no_list(new_va
 
     assert (_code(note), _code(source)) == ("done", "VAULT_NOT_CONNECTED")
     assert _warned(note, "index.md is missing, so this save has no entry on it")
+    assert "are all missing" in source["error"]["message"]
     assert [page for page in lists if page.exists()] == []
+
+
+def test_a_project_named_where_no_list_can_be_built_is_saved_and_the_reply_says_it(new_vault, monkeypatch):
+    """Pages are there, none of the lists is: the save goes on, nothing is built, and the project is not registered."""
+    from evermatter import relocate, set_frontmatter_field
+
+    mcp = _mcp(monkeypatch)
+    assert _code(_mcp_call(mcp, "create_note", _call_of("create_note", "Before"))) == "done"
+    page = next(path for path in (new_vault / KB / "Notes").rglob("*.md") if "Before" in path.read_text(encoding="utf-8"))
+    gone = [new_vault / page for page in (KB + "index.md", KB + "log.md", KB + "Sources/index.md", KEYS)]
+    for missing in gone:
+        missing.unlink()
+
+    field = set_frontmatter_field.set_frontmatter_field(
+        new_vault, path=page.relative_to(new_vault).as_posix(), field="project", value="tide-works", why="file it")
+    note = _mcp_call(mcp, "create_note", {**_call_of("create_note", "Early"), "projects": ["tide-works"]})
+
+    assert "project: tide-works" in page.read_text(encoding="utf-8")
+    assert any("did not add tide-works" in warning for warning in field.warnings), field.warnings
+    assert _code(note) == "done"
+    assert _warned(note, "did not add tide-works")
+    assert not _warned(note, "Auto-registered")
+    assert [page for page in gone if page.exists()] == []
+    # A move files pages under the project's folder, which only the list ties to it.
+    with pytest.raises(relocate.curation.CurationError, match="VAULT_NOT_CONNECTED"):
+        relocate._destination_registry(new_vault, "tide-works", None)
 
 
 @pytest.mark.parametrize("left", [(), ("Notes",)])
@@ -716,7 +743,7 @@ def test_a_missing_project_list_comes_back_from_the_trash(new_vault):
     assert plan.registry.folder_for("tide") == "Tide Works"
     assert plan.introductions == ()
     assert [write.content for write in plan.writes] == [own]
-    assert "Check the folder names" in project_keys.missing_list_warnings(plan.writes)[0]
+    assert "Check the folder names" in project_keys.missing_list_warnings(plan)[0]
 
 
 def test_a_save_that_starts_a_new_project_list_says_so(new_vault, monkeypatch):
@@ -731,6 +758,30 @@ def test_a_save_that_starts_a_new_project_list_says_so(new_vault, monkeypatch):
     assert _warned(first, "list of projects was missing")
     assert not _warned(second, "list of projects was missing")
     assert _warned(first, "the computer's trash")
+
+
+def test_only_the_save_that_builds_the_project_list_looks_into_the_trash(new_vault, monkeypatch):
+    """The trash grows with use, so no save may list it again and again."""
+    from evermatter import list_trash
+
+    mcp = _mcp(monkeypatch)
+    (new_vault / KEYS).unlink()
+    listed = []
+    real = list_trash.list_trash
+    monkeypatch.setattr(list_trash, "list_trash", lambda *args, **kwargs: listed.append(args) or real(*args, **kwargs))
+    built_in = next(iter(project_keys._fallback_registry().project_to_folder))
+
+    unkeyed = [_mcp_call(mcp, "create_note", _call_of("create_note", title)) for title in ("Early", "Later")]
+    counts = [len(listed)]
+    for title in ("First", "Second"):
+        keyed = _mcp_call(mcp, "create_note", {**_call_of("create_note", title), "projects": [built_in]})
+        assert _code(keyed) == "done", keyed
+        counts.append(len(listed))
+
+    assert [_code(reply) for reply in unkeyed] == ["done", "done"]
+    assert counts[0] == 0
+    assert counts[1] > 0 and counts[2] == counts[1]
+    assert (new_vault / KEYS).exists()
 
 
 # --- starts and set-up -------------------------------------------------------------------------------------------
@@ -752,6 +803,36 @@ def test_a_start_puts_missing_shipped_files_back_in_a_vault_that_this_machine_kn
     assert schema.load_source_schema(new_vault).source_types
     assert "missing shipped instruction files" in caplog.text
     assert not gone or "My own line." in kept.read_text(encoding="utf-8")
+
+
+def test_a_start_in_the_single_store_says_how_to_put_the_shipped_files_back(store_vault, monkeypatch, caplog):
+    """Only the thread that serves the store may write there, so the start goes on to its check and names the command."""
+    from test_vault_store_migration import OPERATOR, OPERATOR_SECRET
+
+    from evermatter.governance.principal import library_scope
+
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(store_vault))
+    shutil.rmtree(store_vault / ".exomem/schema")
+
+    server_runtime._restore_shipped_schema()
+
+    assert "evermatter init --force" in caplog.text
+    assert not (store_vault / ".exomem/schema").exists()
+    with pytest.raises(RuntimeError, match="does not look like a vault"):
+        vault.resolve_vault()
+    monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
+    with library_scope():
+        init.init_vault(store_vault, force=True)
+    assert vault.resolve_vault() == store_vault.resolve()
+
+
+@pytest.mark.parametrize("error", [OSError("gone"), KeyError("odd")])
+def test_a_start_that_cannot_put_the_files_back_goes_on_to_its_check(new_vault, monkeypatch, error):
+    def broken(_root):
+        raise error
+
+    monkeypatch.setattr(init, "restore_shipped_schema", broken)
+    server_runtime._restore_shipped_schema()
 
 
 def test_a_start_writes_nothing_in_a_folder_that_no_record_proves_a_vault(tmp_path, monkeypatch):
@@ -815,8 +896,11 @@ def test_an_unexpected_error_before_the_commit_keeps_the_text(new_vault, monkeyp
         for module in (add, episode_memory):
             failing.setattr(module, "batch_atomic_write", broken)
         refused = _mcp_call(mcp, tool, arguments)
+        again = _mcp_call(mcp, "manage_memory", {
+            "operation": "review.redeem_save", "arguments": {"ref": refused["error"]["kept"]["ref"]}})
 
-    assert _code(refused) == "SAVE_FAILED"
+    assert (_code(refused), _code(again)) == ("SAVE_FAILED", "SAVE_FAILED")
+    assert "no such thing" not in json.dumps(again) and str(new_vault) not in json.dumps(again)
     if tool == "save_source":
         _the_reply_leads_to_the_text(mcp, refused, called="Harbour first", text=whole)
     else:

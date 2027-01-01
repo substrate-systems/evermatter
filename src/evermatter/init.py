@@ -195,6 +195,9 @@ def restore_shipped_schema(vault_root: Path) -> list[str]:
     layout.bind(vault_root)
     if not needed_pages.a_list_is_here(vault_root):
         return []
+    if _store_mode(vault_root):
+        # Only the thread that serves the store may write in such a vault, and a start has none yet.
+        raise RuntimeError("stop the service and run `evermatter init --force`, which puts them back in this vault")
     return refresh_shipped_schema(vault_root, only_missing=True)
 
 

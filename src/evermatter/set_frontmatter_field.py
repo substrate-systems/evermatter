@@ -15,7 +15,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 from collections.abc import Callable, Collection, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +25,7 @@ from . import (
     kind_move,
     life_dates,
     memory_refs,
+    needed_pages,
     note_types,
     page_fields,
     page_ids,
@@ -312,7 +313,7 @@ def set_frontmatter_field(
     warnings.extend(project_keys.missing_list_warnings(project_plan))
 
     # A pack records the status it wrote in the same commit, so a retry can distinguish it from a manual edit.
-    auxiliaries = [*project_plan, *prepared.writes, *log_plan.writes, *_auxiliary_writes]
+    auxiliaries = [*project_plan.writes, *prepared.writes, *log_plan.writes, *_auxiliary_writes]
     try:
         committed = semantic_writes.commit_existing(
             vault_root,
@@ -518,7 +519,7 @@ def set_pointer_field(
     landed = _land_pointer_write(
         vault_root, rel_path=rel_path, guard=guard, after=after, write=write, why=why,
         expected_hash=expected_hash, today=today, validate_only=validate_only,
-        operation=operation, auxiliary=project_plan,
+        operation=operation, auxiliary=project_plan.writes,
         note=lambda record_id: (
             f"set_frontmatter_field via evermatter (pointer write {record_id}). {why.strip()} "
             f"Field: {field!r}. Old: {old_value!r}. New: {value!r}."
@@ -534,7 +535,7 @@ def set_pointer_field(
         transcript_links.queue_undo(vault_root, rel_path, after)
     return SetFrontmatterResult(
         path=rel_path, field=field, old_value=old_value, new_value=value,
-        warnings=landed.warnings, semantic=landed.semantic, pointer_write=landed.record_id,
+        warnings=[*landed.warnings, *project_keys.missing_list_warnings(project_plan)], semantic=landed.semantic, pointer_write=landed.record_id,
     )
 
 
@@ -744,7 +745,14 @@ def pointer_patch_writes(
     """
     writes: dict[Path, PlannedWrite] = {}
     for field, value in fields.items():
-        for write in _plan_project_keys(vault_root, field, value, folders=folders):
+        plan = _plan_project_keys(vault_root, field, value, folders=folders)
+        if plan.unregistered:
+            # A move files the page under the project's folder, which only the list ties to the project.
+            try:
+                needed_pages.require_vault_here(vault_root)
+            except needed_pages.VaultNotConnected as error:
+                raise SetFrontmatterError(code=error.code, reason=error.reason) from error
+        for write in plan.writes:
             held = writes.get(write.path)
             if held is not None and held.content != write.content:
                 raise SetFrontmatterError(
@@ -758,13 +766,13 @@ def pointer_patch_writes(
 
 def _plan_project_keys(
     vault_root: Path, field: str, value: Any, *, folders: Mapping[str, str] | None = None
-) -> tuple[PlannedWrite, ...]:
+) -> project_keys.ProjectKeyPlan:
     return plan_field_project_keys(vault_root, {field: value}, folders=folders)
 
 
 def plan_field_project_keys(
     vault_root: Path, changes: Mapping[str, Any], *, folders: Mapping[str, str] | None = None
-) -> tuple[PlannedWrite, ...]:
+) -> project_keys.ProjectKeyPlan:
     """If the patched field carries project keys (page-field registry), validate via the registry.
 
     Mirrors note.py's behaviour: slug-shaped new keys auto-register,
@@ -774,7 +782,7 @@ def plan_field_project_keys(
     carrying = page_fields.fields_carrying(vault_root, page_fields.CARRIES_PROJECT_KEY)
     candidates = [key for field, value in changes.items() if field in carrying for key in page_fields.carried_keys(value)]
     if not candidates:
-        return ()
+        return _NO_PROJECTS
 
     try:
         plan = project_keys.plan_project_keys(
@@ -787,9 +795,9 @@ def plan_field_project_keys(
     except ValueError:
         # Preserve the legacy escape hatch: invalid values land and are later
         # surfaced by audit rather than mutating the registry.
-        return ()
-    if plan.writes:
-        return plan.writes
+        return _NO_PROJECTS
+    if plan.writes or plan.unregistered:
+        return plan
 
     # Keep the auxiliary target/content digest stable across an exact retry
     # after a newly introduced key was written but before the primary page.
@@ -797,8 +805,12 @@ def plan_field_project_keys(
     try:
         current, guard = read_guarded_text(vault_root, registry_path)
     except FileNotFoundError:
-        return ()
-    return (PlannedWrite(registry_path, current, guard=guard),)
+        return plan
+    return replace(plan, writes=(PlannedWrite(registry_path, current, guard=guard),))
+
+
+#: The plan of a field write that names no project key, or none that the registry can hold.
+_NO_PROJECTS = project_keys.ProjectKeyPlan(project_keys.ProjectRegistry({}, {}), (), ())
 
 
 @dataclass(frozen=True, slots=True)

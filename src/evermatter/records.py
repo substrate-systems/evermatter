@@ -2676,7 +2676,7 @@ def create_collection(
             outcome="committed",
             audit_correlation=audit_correlation,
         )
-        return _with_warnings({**receipt, "automatic": True} if automatic else receipt, _rebuilt_log(log_plan))
+        return _with_warnings({**receipt, "automatic": True} if automatic else receipt, [] if log_plan.warning is None else [log_plan.warning])
 
 
 def validate_collection_create(
@@ -6491,8 +6491,11 @@ def _plan_required_audit(
 
 
 def _rebuilt_log(plan: vault.LogWritePlan) -> list[str]:
-    """The warning of a write whose event starts a log that was missing."""
-    return [] if plan.warning is None else [plan.warning]
+    """The warnings of a write to a collection whose event starts a log that was missing."""
+    return [] if plan.warning is None else [
+        plan.warning,
+        "The collection's earlier events may not be in the log now, so a revision of it can ask for a new baseline first.",
+    ]
 
 
 def _collection_archive_token(

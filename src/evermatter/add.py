@@ -1655,7 +1655,7 @@ def _vocabulary_warnings(
         )
     for key in project_plan.introduced_keys:
         warnings.append(f"NEW_PROJECT_KEY: registered {key!r}")
-    warnings.extend(project_keys.missing_list_warnings(project_plan.writes))
+    warnings.extend(project_keys.missing_list_warnings(project_plan))
     if domain is not None and domain.close_match:
         warnings.append(
             f"DOMAIN_NEAR_MISS: {domain.key!r} closely resembles existing domain "

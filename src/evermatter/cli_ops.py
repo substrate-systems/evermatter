@@ -72,6 +72,19 @@ def _not_found_remediation() -> str:
     return "Check the path."
 
 
+def _collection_not_found_remediation() -> str:
+    # The same words whether the collection is withheld or absent, so they tell a caller nothing about which.
+    check = "Check the collection's name or path."
+    if not capabilities.active_tools("manage_memory_file"):
+        return check
+    find, recover = (
+        capabilities.active_call_text("manage_memory_file", {"operation": operation}) for operation in ("trash-list", "recover"))
+    return (
+        f"{check} If its `_collection.md` page was deleted through Evermatter, find it in Evermatter's trash with "
+        f"{find} and put it back with {recover}."
+    )
+
+
 def find_or_create_note_steps() -> str:
     """What to do about a note that a call names and the vault does not hold, in the tools the serving surface lists."""
     return (
@@ -115,11 +128,7 @@ _REMEDIATION: dict[str, str | Callable[[], str]] = {
     "BAD_JSON": "Pass valid JSON for this field.",
     "BINARY_BLOB_REJECTED": "Don't push binaries through text fields; use the /upload endpoint.",
     "NOT_FOUND": _not_found_remediation,
-    # The same words whether the collection is withheld or absent, so they tell a caller nothing about which.
-    "COLLECTION_NOT_FOUND": (
-        "Check the collection's name or path. If its `_collection.md` page was deleted through Evermatter, find it "
-        "in Evermatter's trash with files.trash on inspect_memory and put it back with files.recover on manage_memory."
-    ),
+    "COLLECTION_NOT_FOUND": _collection_not_found_remediation,
     "ENTITY_AMBIGUOUS": (
         "Review the returned active candidates and reconcile the identity before creating."
     ),

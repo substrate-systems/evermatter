@@ -198,6 +198,8 @@ class ProjectKeyPlan:
     registry: ProjectRegistry
     introductions: tuple[ProjectKeyIntroduction, ...]
     writes: tuple[PlannedWrite, ...]
+    #: New keys that the plan does not register, because the registry is missing and cannot be built at the moment.
+    unregistered: tuple[str, ...] = ()
 
     @property
     def introduced_keys(self) -> tuple[str, ...]:
@@ -839,15 +841,20 @@ def _trashed_registry(root: Path) -> tuple[str, ProjectRegistry] | None:
     return None if declared is None else (copy[0], declared)
 
 
-def missing_list_warnings(writes: Iterable[PlannedWrite]) -> list[str]:
-    """What the reply of a save says when `writes`, a project plan's, put a missing registry back or start a new one."""
+def missing_list_warnings(plan: ProjectKeyPlan) -> list[str]:
+    """What the reply of a save says when `plan` builds a missing registry, or cannot build it now."""
     from . import needed_pages
 
+    if plan.unregistered:
+        return [
+            f"The vault's list of projects is missing, so this save did not add {', '.join(plan.unregistered)} to it. "
+            "Once the list is back, name the project again on a save."
+        ]
     return [
         f"The vault's list of projects was missing, so Evermatter wrote it again at {write.guard.target}. "
         "Check the folder names in it, and put your own file back if they are wrong. "
         f"{needed_pages.OTHER_TRASH}"
-        for write in writes if write.guard is not None and write.guard.expects_absence
+        for write in plan.writes if write.guard is not None and write.guard.expects_absence
     ]
 
 
@@ -859,14 +866,18 @@ def plan_project_keys(
     folders: dict[str, str] | None = None,
     replay_introductions: tuple[ProjectKeyIntroduction, ...] = (),
 ) -> ProjectKeyPlan:
-    """Purely plan a folded registry update for zero or more project keys."""
+    """Purely plan a folded registry update for zero or more project keys.
+
+    A missing registry is built by the plan that names a key, from its newest copy in the trash. Where the folder is no
+    vault at the moment nothing is built: the plan then writes nothing and names the new keys in `unregistered`.
+    """
     if type(keys) not in {list, tuple} or len(keys) > 64:
         raise ValueError("project key plan must contain at most 64 keys")
     from . import needed_pages
 
     root = Path(vault_root)
     path = root / registry_relpath(root)
-    restored: tuple[str, ProjectRegistry] | None = None
+    buildable = True
     try:
         text, guard = read_guarded_text(root, path)
         path_exists = True
@@ -880,13 +891,13 @@ def plan_project_keys(
         stands_in = declared is None
         current = declared or _fallback_registry()
     except FileNotFoundError:
-        if keys:
-            needed_pages.require_vault_here(root)
+        buildable = bool(keys) and needed_pages.can_take_entry(root, path)
         guard = PathGuard.capture(
             root, path.relative_to(root).as_posix(), leaf_policy="absent"
         )
         path_exists = False
-        restored = _trashed_registry(root)
+        # The plan that lists the trash also writes the registry, so the next save does not list it again.
+        restored = _trashed_registry(root) if buildable else None
         stands_in = False
         text, current = restored or (_bootstrap_registry_text(), _fallback_registry())
     proposed_folders = dict(current.project_to_folder)
@@ -949,7 +960,9 @@ def plan_project_keys(
         proposed_categories[raw] = item_category
 
     registry = ProjectRegistry(proposed_folders, proposed_categories)
-    if not introductions and (restored is None or not keys):
+    if not buildable:
+        return ProjectKeyPlan(registry, (), (), tuple(item.key for item in introductions))
+    if not introductions and path_exists:
         return ProjectKeyPlan(registry, (), ())
 
     entries = [item for item in introductions if item.key not in current.project_to_folder]
@@ -1004,6 +1017,10 @@ def register_project_key(
         category=category,
         folders={key: folder} if folder is not None else None,
     )
+    if plan.unregistered:
+        from . import needed_pages
+
+        needed_pages.require_vault_here(vault_root)
     if not plan.introductions:
         return key, plan.registry.folder_for(key) or folder or _title_case_slug(key), False
     batch_atomic_write(plan.writes, vault_root=vault_root)

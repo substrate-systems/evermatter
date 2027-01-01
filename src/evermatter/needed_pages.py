@@ -32,7 +32,11 @@ _FOLDER = "This folder holds pages that Evermatter needs, so it cannot be delete
 _NOT_CONNECTED = (
     "The vault's folder looks empty or not connected, so Evermatter saves nothing in it. "
     "Connect its drive or let its sync finish, then save again. "
-    "If its pages were removed by hand, put them back or restart Evermatter first."
+    "If its pages were removed by hand, put them back first."
+)
+_NO_SHIPPED_FILES = (
+    "The files that Evermatter ships are missing from the vault's folder, so Evermatter builds no page in it. "
+    "Let its sync finish or restart Evermatter, then save again."
 )
 #: Evermatter lists only its own trash; a page removed in a file manager or in Obsidian lies in another one.
 OTHER_TRASH = (
@@ -177,8 +181,14 @@ def require_vault_here(vault_root: Path) -> None:
 
     if mode.store_mode_active(vault_root):
         return
-    if not vault._is_vault(vault_root) or not a_list_is_here(vault_root):
-        raise VaultNotConnected(VAULT_NOT_CONNECTED, _NOT_CONNECTED)
+    if a_list_is_here(vault_root):
+        if vault._is_vault(vault_root):
+            return
+        raise VaultNotConnected(VAULT_NOT_CONNECTED, _NO_SHIPPED_FILES)
+    raise VaultNotConnected(VAULT_NOT_CONNECTED, (
+        f"The pages {', '.join(_listings())} are all missing, so Evermatter cannot tell that the whole vault is there, "
+        "and this was not saved. Let its sync finish or put one of these pages back, then save again."
+    ) if _holds_a_page(vault_root) else _NOT_CONNECTED)
 
 
 def _within(rel: str, folder: str) -> bool:
