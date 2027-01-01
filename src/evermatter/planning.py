@@ -1362,7 +1362,8 @@ def query(
                 manifest,
             )
             # The ids go on before the projection is sealed: a sealed payload that changes is refused.
-            projected = collection_refs.mark_rows(projected, profile="planning")
+            readable = manifest if writer is None else writer._operation.field_plan(manifest).manifest
+            projected = collection_refs.mark_rows(projected, profile="planning", declared=readable.schema.fields)
             if writer is not None:
                 projected = writer._operation.query_metadata_evidence(
                     projected, writer, manifest, result, contributors=hierarchy_contributors)

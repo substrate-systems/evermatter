@@ -227,7 +227,7 @@ pub(super) fn serve(
     // Its row gets an id and its last change after the text is made, as the rows of a page do.
     let answer = match &latest {
         Some(shown) => {
-            let mut row = with_id(shown);
+            let mut row = with_id(collection, shown);
             query.mark(collection, shown, &mut row)?;
             latest_of(column.as_deref().unwrap_or_default(), Some(row))
         }

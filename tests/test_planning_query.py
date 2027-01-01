@@ -252,3 +252,30 @@ def test_a_plan_in_files_answers_by_a_row_id_and_leaves_out_a_column_it_does_not
     assert "no column 'owner'" in first["column_note"] and [row["title"] for row in first["rows"]] == [
         "Book the ferry", "Oil the gate"]
     assert [row["title"] for row in named["rows"]] == ["Oil the gate"] and "column_note" not in named
+
+
+def test_finding_rows_by_their_ids_reads_a_plan_in_files_once_however_many_ids(tmp_path: Path, monkeypatch) -> None:
+    from evermatter import record_formats
+    from evermatter.planning import add, create_collection, query
+
+    (tmp_path / "Knowledge Base").mkdir()
+    (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
+    manifest_path = "Knowledge Base/Planning/Work/_collection.md"
+    create_collection(tmp_path, manifest_path, _manifest(), why="create planning collection")
+    for title in ("Oil the gate", "Book the ferry", "Sort the seeds"):
+        add(tmp_path, manifest_path, item={"title": title, "status": "planned", "commitment": "considering", "horizon": "week"},
+            why="capture intent")
+    ids = [row["id"] for row in query(tmp_path, manifest_path, columns=["title"])["rows"]]
+    reads = []
+    read = record_formats.MarkdownItemsAdapter.read
+    monkeypatch.setattr(record_formats.MarkdownItemsAdapter, "read", lambda self: reads.append(1) or read(self))
+
+    def whole_reads(column: str, asked: list[str], found: int) -> int:
+        reads.clear()
+        answer = query(tmp_path, manifest_path, filters=[{"column": column, "op": "in", "value": asked}])
+        assert answer["total_matched"] == found
+        return len(reads)
+
+    plain = whole_reads("title", ["Oil the gate"], 1)
+    assert whole_reads("id", ids[:1], 1) == plain + 1
+    assert whole_reads("id", [*ids, *(f"aaaaaa{letter}.aaaa" for letter in "bcdefghijk")], 3) == plain + 1

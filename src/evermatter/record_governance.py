@@ -2241,34 +2241,31 @@ def project_keyed_row(writer, manifest, row, columns):
     return result.rows[0]
 
 
-#: Pages of rows that a read without the store's head map goes through to find a row by its id.
-_ID_SCAN_PAGES = 100
-
-
 def _keys_of(
-    root: Path, manifest: collections.CollectionManifest, item_id: str, *, writer: Any,
-    readable: collections.CollectionManifest, authorize_path: Callable[[str], bool], links: _LinkProjector,
-) -> list[str]:
-    """The keys of the rows that the caller may read and that carry the head of `item_id`."""
+    root: Path, manifest: collections.CollectionManifest, item_ids: Sequence[str], *, writer: Any,
+    authorize_path: Callable[[str], bool],
+) -> dict[str, list[str]]:
+    """The keys of the rows that the caller may read, under each of `item_ids` whose head they carry.
+
+    The store's head map finds the rows by their heads. Where it has no answer, one read of the collection finds them
+    all, however many ids there are.
+    """
     from . import collection_refs
     from .collection_store import row_binding
 
-    head = collection_refs.id_head(item_id)
-    if writer is not None and (found := row_binding.readable_matches(writer, manifest, head)) is not None:
-        return [key for key, _ in found[0]]
-    column = collection_profiles.profile_for(manifest.semantic_profile).item_id_property
-    keys: list[str] = []
-    continuation: str | None = None
-    for _ in range(_ID_SCAN_PAGES):
-        page = record_formats.query_collection(
-            root, manifest, readable=readable, authorize_path=authorize_path, project_values=links,
-            columns=[column], limit=query_data.DEFAULT_LIMIT, continuation=continuation)
-        keys += [row[column] for row in page.rows
-                 if isinstance(row.get(column), str) and page_ids.part_head(row[column]) == head]
-        if (continuation := page.continuation) is None:
-            return keys
-    raise collections.CollectionError(
-        "ITEM_SCAN_INCOMPLETE", f"this collection is too large to find a row by its id; filter on its {column}")
+    heads = {item_id: collection_refs.id_head(item_id) for item_id in item_ids}
+    wanted = list(dict.fromkeys(heads.values()))
+    keys: dict[str, list[str]] = {}
+    if writer is not None and (found := row_binding.readable_rows(writer, manifest, wanted)) is not None:
+        keys = {head: [key for key, _ in rows] for head, rows in found[0].items()}
+    else:
+        adapter = record_formats.load_adapter(root, manifest, authorize_path=authorize_path)
+        if (begin_query := getattr(adapter, "begin_query", None)) is not None:
+            begin_query()  # a store read is bounded by one Records query deadline
+        for record in adapter.read().records:
+            if (head := page_ids.part_head(record.identity.key)) in wanted:
+                keys.setdefault(head, []).append(record.identity.key)
+    return {item_id: keys.get(head, []) for item_id, head in heads.items()}
 
 
 def query_collection_and_links(
@@ -2364,8 +2361,9 @@ def query_collection_and_links(
             plan = None if writer is None else writer._operation.field_plan(manifest)
             readable = manifest if plan is None else plan.manifest
             read_scan = authorize_path if writer is not None else authorize_item
-            named = query_names.read(readable, kwargs, keys_of=lambda item_id: _keys_of(
-                root, manifest, item_id, writer=writer, readable=readable, authorize_path=read_scan, links=links))
+            named = query_names.read(
+                readable, kwargs, row_ids=writer is not None or manifest.storage.strategy != "dataset",
+                keys_of=lambda item_ids: _keys_of(root, manifest, item_ids, writer=writer, authorize_path=read_scan))
             kwargs = named.query
             view = kwargs.get("view")
             shaping = kwargs
@@ -2405,8 +2403,8 @@ def query_collection_and_links(
                 kwargs["page"] = replace(
                     page, reserve=record_page.wrapper_reserve(),
                     rows_reserve=2 * reserve,
-                    measure=lambda candidate: _released_page_bytes(manifest, annotated(candidate),
-                                                                   stored=writer is not None),
+                    measure=lambda candidate: _released_page_bytes(
+                        manifest, annotated(candidate), stored=writer is not None, readable=readable),
                 )
             # A restricted caller's filter, sort and aggregate read marked text, so each row is marked before them.
             by_view = egress.stored_values_by_view(root, policy=policy, rows=True)
@@ -2426,7 +2424,7 @@ def query_collection_and_links(
             except collections.CollectionError as error:
                 if error.code != "INVALID_RECORD_QUERY_FIELD":
                     raise
-                raise _with_readable_columns(error, readable, kwargs, nearest=named.nearest) from error
+                raise _with_readable_columns(error, readable, kwargs, hints=named.hints) from error
             # Only a field that lost a value to a missing index can answer wrongly or be marked.
             unchecked = _link_fields(readable, result.query, links.unchecked)
             if lost := tuple(name for name in selected if name in unchecked):
@@ -2457,7 +2455,7 @@ LINKS_WITHOUT_PAGE_MAX_BYTES = (
 
 
 def _released_page_bytes(manifest: collections.CollectionManifest, candidate: record_formats.RecordQueryResult, *,
-                         stored: bool = True) -> int:
+                         stored: bool = True, readable: collections.CollectionManifest | None = None) -> int:
     """The bytes of the MCP result that a flat page `candidate` releases, with the row ids that a reply adds.
 
     It runs the page through the release that the reply takes (the default-deny envelope and the terminal
@@ -2469,7 +2467,7 @@ def _released_page_bytes(manifest: collections.CollectionManifest, candidate: re
     if not isinstance(reply.get("rows"), list):
         # A refusal has no row list. Halve the candidate when retrying its prefix.
         return 2 * record_page.BUDGET_BYTES
-    marked = collection_refs.mark_rows(reply, profile="records")
+    marked = collection_refs.mark_rows(reply, profile="records", declared=(readable or manifest).schema.fields)
     if not stored:
         marked = {**marked, "row_ages": record_currency.UNKNOWN}
     cleaned, _blocked = scrubber.scrub_value(marked)
@@ -2621,19 +2619,22 @@ def _with_readable_columns(
     readable: collections.CollectionManifest,
     query: Mapping[str, Any],
     *,
-    nearest: str | None = None,
+    hints: Mapping[str, str] | None = None,
 ) -> collections.CollectionError:
     """The refused-field error plus the columns the caller can read, from the caller's own field plan.
 
     `readable` is the manifest after the caller's field plan, so a withheld field never
     appears in the list. The refusal's own details stay out: it carries only the reason.
+    `hints` holds what the refusal of each unknown name adds, and only the name that is refused gives its own.
     A child expansion changes which columns a query may name, so it gets no list. A path through a link names a
     readable column already, so its refusal gets none either.
     """
     if query.get("expand_children") or query.get("expand_child") is not None or "link" in error.details:
         return collections.CollectionError(error.code, error.reason)
-    if nearest is not None:
-        error = collections.CollectionError(error.code, f"{error.reason}; the nearest is {nearest!r}")
+    hint = next((hint for name, hint in (hints or {}).items()
+                 if record_formats.undeclared_field(name).reason == error.reason), None)
+    if hint is not None:
+        error = collections.CollectionError(error.code, f"{error.reason}; {hint}")
     return _listing_columns(error, collections.listed_within(record_formats.query_columns(readable)))
 
 

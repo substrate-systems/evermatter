@@ -566,7 +566,7 @@ def record_memory(
                 manifest,
                 output_format=_query_output_format(output_format),
                 agent_history=history,
-            ), profile="records")
+            ), profile="records", declared=manifest.schema.fields)
             return {**reply, "row_ages": record_currency.UNKNOWN} if record_currency.returned_rows(reply) else reply
         if action == "history":
             assert collection is not None
