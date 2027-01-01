@@ -556,7 +556,7 @@ def test_a_door_reads_the_collections_without_the_credential_of_the_lease(servic
     service.running()
     alone = answered(call)
     service.running(**ON)
-    assert service.through(lambda: answered(call)) == (alone, "")
+    assert service.through(lambda: answered(call)) == (alone, "served")
     held = b"".join(Path(f"/proc/{service.pid(process)}/environ").read_bytes() for process in ("door", "engine"))
     said = service.log.read_bytes() + b"".join(log.read_bytes() for log in (service.root / "logs").iterdir())
     assert LEASE_CREDENTIAL.encode() not in held + said + json.dumps(service.status()).encode()

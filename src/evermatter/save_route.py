@@ -30,7 +30,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import Context
 from dataclasses import dataclass
 from functools import partial
@@ -169,7 +169,7 @@ _ASKS_AGAIN = 4
 #: How often a save looks at the files again outside the turn, because another save committed first. After that it takes
 #: its turn and looks inside it, so that a busy vault does not send it round for ever.
 _LOOKS_AGAIN = 2
-#: How long after a save the state is read again: what follows a commit has followed it by then.
+#: How long after the last save the state is read again: what follows a commit has followed it by then.
 _FOLLOWED_SECONDS = 0.5
 #: How many time-outs in a row it takes until no save waits for the core, and how often it is then asked whether it answers.
 _SILENCES = 2
@@ -610,12 +610,18 @@ class Route:
             self._stale.set()
 
     def _keep_fresh(self) -> None:
+        """Read the state ahead for the next save, once no save runs: the reading takes the processor from those that do.
+
+        One owner's parts after the other, as a save that comes meanwhile waits for the reading that has begun."""
         while True:
             self._stale.wait()
             time.sleep(_FOLLOWED_SECONDS)
+            _RUNNING.wait_until_quiet()
             self._stale.clear()
             try:
-                self.state(tuple({owner for command in commands() if is_on(command) for owner in _PORTED[command]}))
+                for owner in sorted({owner for command in commands() if is_on(command) for owner in _PORTED[command]}):
+                    _RUNNING.wait_until_quiet()
+                    self.state((owner,))
             except save_protocol.FAILED:  # the next save reads it itself, or passes
                 logger.debug("the save core's state could not be read ahead", exc_info=True)
 
@@ -712,6 +718,35 @@ def _announce(root: Path) -> None:
         _ANNOUNCED.add(root)
 
 
+class _Running:
+    """The saves that this process makes now, and when the last one ended."""
+
+    def __init__(self) -> None:
+        self._lock, self._count, self._ended = threading.Lock(), 0, 0.0
+
+    @contextmanager
+    def one(self) -> Iterator[None]:
+        with self._lock:
+            self._count += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._count, self._ended = self._count - 1, time.monotonic()
+
+    def quiet_in(self) -> float:
+        """The seconds until no save has run for `_FOLLOWED_SECONDS`, as far as that is known now."""
+        with self._lock:
+            return _FOLLOWED_SECONDS if self._count else self._ended + _FOLLOWED_SECONDS - time.monotonic()
+
+    def wait_until_quiet(self) -> None:
+        while (left := self.quiet_in()) > 0:
+            time.sleep(left)
+
+
+_RUNNING = _Running()
+
+
 def run(
     manager: LeaseManager, command: Any, injected: tuple[Any, ...], arguments: dict[str, Any],
     *, key: str | None, public_key: str | None,
@@ -732,7 +767,7 @@ def run(
     root = Path(injected[0]).resolve()
     holder = _FILED.get(public) if tool is not None and wire.get("files") else None
     options = {"key": key} if key is not None and _is_batch(wire) else {}
-    with nullcontext() if holder is None else holder(manager, root, wire, **options) as filed:
+    with _RUNNING.one(), nullcontext() if holder is None else holder(manager, root, wire, **options) as filed:
         _announce(root)
         if filed is not None and filed.parts is not None:
             with filed.parts(partial(_save_part, manager, root, public, key=key, public_key=public_key)):

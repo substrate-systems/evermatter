@@ -42,17 +42,24 @@ def service(tmp_path_factory, built_engine):  # noqa: F811
         yield found
 
 
-def _times(service, calls, way: str) -> dict[str, list[float]]:
-    """The milliseconds of each call, once the process that should answer it does so."""
+def _times(service, calls, way: str | None) -> dict[str, list[float]]:
+    """The milliseconds of each call, once the process that should answer it does so. Without a ``way`` no door runs."""
     found = {}
     for name, call in calls.items():
-        service.until(lambda call=call: service.through(call)[1] == way, 180)
         found[name] = spent = []
 
         def timed(call=call) -> tuple:
             began = time.perf_counter()
             return call(), (time.perf_counter() - began) * 1_000
 
+        if way is None:
+            service.until(lambda call=call: call().status_code == 200, 180)
+            for _ in range(CALLS):
+                answer, took = timed()
+                assert answer.status_code == 200, (name, answer.text[:400])
+                spent.append(took)
+            continue
+        service.until(lambda call=call: service.through(call)[1] == way, 180)
         others = []
         while len(spent) < CALLS:
             (answer, took), taken = service.through(timed)
@@ -75,7 +82,7 @@ def test_the_engine_answers_each_read_as_fast_as_python(service, rows):  # noqa:
     }
     took: dict[tuple[str, str], list[float]] = {}
     for _ in range(2):  # one after the other twice, so that a slow minute of the computer does not fall on one alone
-        for by, settings, way in (("engine", ON, "served"), ("python", {}, "")):
+        for by, settings, way in (("engine", ON, "served"), ("python", {}, None)):
             service.running(**settings)
             for name, spent in _times(service, calls, way).items():
                 took.setdefault((name, by), []).extend(spent)

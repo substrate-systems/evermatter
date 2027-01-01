@@ -28,10 +28,10 @@ _FILES = ("save_state", "files")
 
 def _files(root: Path, view: StoreSnapshot) -> object:
     """Every Markdown file that the store does not own, with its stat; a value of its own when the tree has an alias."""
-    from . import semantic_contract
+    from . import save_files_beside
 
     if _FILES not in view.memo:
-        census = semantic_contract._disk_page_census(root)
+        census = save_files_beside.census(root)
         view.memo[_FILES] = object() if census is None else census
     return view.memo[_FILES]
 

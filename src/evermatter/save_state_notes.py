@@ -46,6 +46,7 @@ from . import (
     relation_registry,
     relation_review,
     review_state,
+    save_files_beside,
     save_state_classes,
     save_state_entities,
     save_state_fields_note,
@@ -255,7 +256,7 @@ def watch(vault_root: Path) -> save_watch.Watch | None:
         listing = artifact_census.vault_listing(vault_root)
         found = save_state_records.registry_files(listing)
         registries[:], folders[:] = registries or found, folders or save_state_records.registry_folders(listing)
-        return semantic_contract._disk_page_census(vault_root), save_state_records.stamps(vault_root, found)  # noqa: SLF001
+        return save_files_beside.census(vault_root), save_state_records.stamps(vault_root, found)
 
     made = save_watch.Watch(vault_root, look, lambda: save_state_records.standing(vault_root, registries),
                             lambda: save_state_records.standing(vault_root, folders))
@@ -281,7 +282,7 @@ class Titles:
         have moved. The walk runs again when a file came or went, or may be one that the walk leaves out now, and for each
         save in a tree with an alias of a folder, which has no marks."""
         # The marks first: a file that changes after them has others at the next save.
-        census = semantic_contract._disk_page_census(vault_root)  # noqa: SLF001
+        census = save_files_beside.census(vault_root)
         layout = kbdir.managed_state()
         marks = {entry[0]: (layout, *entry) for entry in census or ()}
         where = (vault_root, layout, frozenset((entry[0], *entry[4:]) for entry in census or ()))

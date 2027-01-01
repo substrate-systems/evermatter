@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import sqlite3
 import threading
 from contextlib import closing
@@ -32,6 +33,7 @@ from evermatter import (
     project_keys,
     relation_registry,
     review_state,
+    save_files_beside,
     save_route,
     save_state,
     save_state_move,
@@ -648,6 +650,49 @@ def test_a_state_takes_the_census_of_the_watch_and_walks_only_without_one(door, 
     assert loose.name in json.dumps(sorted(stated(census(door.root))["loose_files"]))
     walks.clear()
     assert loose.name in json.dumps(sorted(stated()["loose_files"])) and walks
+
+
+@pytest.mark.parametrize("below", ["", "Beside", "Beside/Deeper", "Knowledge Base/Records/Loose shelf"])
+def test_the_kept_census_says_what_a_walk_says(door, monkeypatch, below):
+    """Catches a save that no longer hears of a file that came, went, changed or became a link, in any kind of folder, and
+    a look that walks the whole vault though nothing came that the store does not own."""
+    walk, walks = semantic_contract._disk_page_census, []
+    monkeypatch.setattr(semantic_contract, "_disk_page_census", lambda root: walks.append(root) or walk(root))
+    folder = door.root / below
+    folder.mkdir(parents=True, exist_ok=True)
+    page, other, away = folder / "Loose.md", folder / "Other.md", door.root / "Away"
+    (door.root / "Elsewhere").mkdir()
+
+    def same(*, walked: bool | None = None) -> None:
+        walks.clear()
+        assert save_files_beside.census(door.root) == walk(door.root)
+        assert walked is None or bool(walks) is walked, "the look walked" if walks else "nobody walked"
+
+    same()
+    same(walked=False)
+    for change in (
+        lambda: page.write_text("# One\n", encoding="utf-8"),
+        lambda: page.write_text("# Another text\n", encoding="utf-8"),
+        lambda: page.chmod(0o600),
+        lambda: page.rename(other),
+        lambda: os.link(other, page),
+        page.unlink,
+        lambda: page.symlink_to(other),
+        page.unlink,
+        lambda: page.symlink_to(door.root / "nowhere.md"),
+        page.unlink,
+        lambda: folder.rename(away) if below and not below.startswith("Knowledge Base") else other.unlink(),
+        lambda: (folder.mkdir(exist_ok=True), (folder / "Linked").symlink_to(door.root / "Elsewhere")),
+        lambda: (folder / "Linked").unlink(),
+    ):
+        change()
+        same()
+    (folder / "notes.txt").write_text("An invented remark.", encoding="utf-8")
+    same(walked=False)
+    projected = kb_root(door.root) / "Notes/Insights/Projected by the store.md"
+    projected.parent.mkdir(parents=True, exist_ok=True)
+    projected.write_text("# An invented page\n", encoding="utf-8")
+    same(walked=False)
 
 
 def test_a_remark_reads_no_index_page_after_another_save(door, monkeypatch):

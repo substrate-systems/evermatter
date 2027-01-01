@@ -218,14 +218,16 @@ def test_the_door_asks_the_lease_coordinator_for_its_status_only(tmp_path, monke
         held = client.acquire()
         given = {"fencing_token": held.fencing_token, "holder_replica_id": "service", "expected_generation": 1,
                  "schema_version": 4, "store_id": str(uuid.uuid4())}
-        reads = {"status", "anonymous_status_code"}  # the second sends no credential
+        # `anonymous_status_code` sends no credential, and both others read the status.
+        reads = {"status", "stated", "anonymous_status_code"}
         calls = {name: call for name, call in inspect.getmembers(client, inspect.ismethod) if not name.startswith("_")}
         assert calls.keys() >= {*reads, "acquire", "renew", "release"}
-        monkeypatch.setattr(read_door, "_dispatcher", lambda *_: None)
-        for name in calls.keys() - reads:
-            needed = [asked.name for asked in inspect.signature(calls[name]).parameters.values() if asked.default is asked.empty]
-            with pytest.raises(RuntimeError, match="its status only"):
-                calls[name](**{asked: given[asked] for asked in needed})
+        with monkeypatch.context() as door:
+            door.setattr(read_door, "_dispatcher", lambda *_: None)
+            for name in calls.keys() - reads:
+                needed = [asked.name for asked in inspect.signature(calls[name]).parameters.values() if asked.default is asked.empty]
+                with pytest.raises(RuntimeError, match="nothing but its status"):
+                    calls[name](**{asked: given[asked] for asked in needed})
         found = client.status()
     assert (found.holder, found.fencing_token) == ("service", held.fencing_token)
 

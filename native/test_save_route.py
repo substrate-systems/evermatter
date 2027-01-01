@@ -718,7 +718,8 @@ def test_the_advice_of_a_note_names_the_tool_of_the_app_that_saved_it(service: S
 
     listed, grouped = "inspect_memory(operation='connections.suggest_relations')", "connect_memory(operation='suggest-relations')"
     for title, is_listed in (("North berth", True), ("South berth", False), ("East berth", True)):
-        said = advised(title, listed=is_listed)
+        # A service that is short of time leaves the advice out, and says so.
+        said = next((said for turn in range(10) if "advice_skipped" not in (said := advised(f"{title} {turn}", listed=is_listed))), "skipped")
         assert (listed in said, grouped in said) == (is_listed, not is_listed), said
 
 

@@ -720,7 +720,9 @@ def test_a_registry_is_saved_once_over_a_crash_and_answered_the_same(shipped, op
             assert _forms(shipped) == before, "a worker that ended before the commit left something"
     shipped.until(answered, 120)
     replies.append(_saved(shipped, operation, f"{operation}-{fault}", **arguments))
-    assert all(reply == replies[0] for reply in replies)
+    told = [{name: (reply.get(name), replies[0].get(name)) for name in {*reply, *replies[0]} if reply.get(name) != replies[0].get(name)}
+            for reply in replies]
+    assert not any(told), json.dumps(told, default=str)[:3000]
     text, *counts = _forms(shipped)
     assert (text.count(f"{key}:"), [now - then for now, then in zip(counts, before[1:], strict=True)]) == (1, [1, 1, 1])
     known, forms = _known(shipped)

@@ -643,6 +643,49 @@ def test_a_save_that_waited_behind_others_looks_at_the_files_outside_its_turn(
     assert max(asks) <= save_route.BUDGET_MS
 
 
+def test_the_state_is_read_ahead_only_once_no_save_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a reading of the whole state that takes the processor from other saves, and one that never comes."""
+    monkeypatch.setattr(save_route, "_FOLLOWED_SECONDS", 0.05)
+    monkeypatch.setattr(save_route, "commands", lambda: ("create_note",))
+    monkeypatch.setattr(save_route, "is_on", lambda _command: True)
+    running, read = save_route._Running(), threading.Event()
+    monkeypatch.setattr(save_route, "_RUNNING", running)
+    route = SimpleNamespace(_stale=threading.Event(), state=lambda _owners: read.set())
+    with running.one():
+        threading.Thread(target=save_route.Route._keep_fresh, args=(route,), daemon=True).start()
+        save_route.Route.saved(route)
+        with running.one():
+            pass
+        assert not read.wait(0.4), "the state was read while a save ran"
+    assert read.wait(5)
+
+
+def test_a_save_waits_for_no_more_of_the_reading_ahead_than_what_has_begun(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a reading of the whole state in one go, for which a save that comes meanwhile waits."""
+    monkeypatch.setattr(save_route, "_FOLLOWED_SECONDS", 0.05)
+    monkeypatch.setattr(save_route, "commands", lambda: ("create_note",))
+    monkeypatch.setattr(save_route, "is_on", lambda _command: True)
+    running, begun, done = save_route._Running(), threading.Event(), []
+    monkeypatch.setattr(save_route, "_RUNNING", running)
+
+    def state(owners: tuple[str, ...]) -> None:
+        done.extend(owners)
+        begun.set()
+        time.sleep(0.2)
+
+    route = SimpleNamespace(_stale=threading.Event(), state=state)
+    threading.Thread(target=save_route.Route._keep_fresh, args=(route,), daemon=True).start()
+    save_route.Route.saved(route)
+    assert begun.wait(5)
+    with running.one():
+        time.sleep(0.5)
+        assert len(done) == 1, "another part was read while the save ran"
+    until = time.monotonic() + 5
+    while len(done) < len(save_route._PORTED["create_note"]) and time.monotonic() < until:
+        time.sleep(0.02)
+    assert sorted(done) == sorted(save_route._PORTED["create_note"])
+
+
 def test_a_short_look_sends_no_save_round(watched) -> None:
     """Catches a row that waits again behind each other save, for the sake of files that take no walk to look at."""
     stands, walks = watched("row of a named collection")

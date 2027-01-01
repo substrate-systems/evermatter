@@ -6,7 +6,7 @@
 
 ## 2. Proof
 
-- [ ] 2.1 A sidecar that holds `vec0` tables opens, takes writes, is searched, purged and rebuilt without the extension, and the schema walk passes. Verify: `tests/test_vault_store_sidecar_registry.py`.
+- [x] 2.1 A sidecar that holds `vec0` tables opens, takes writes, is searched, purged and rebuilt without the extension, and the schema walk passes. Verify: `tests/test_vault_store_sidecar_registry.py`.
 - [ ] 2.2 The default search is unchanged. Verify: the golden retrieval, embedding and CLIP tests.
 
 ## 3. Proof on a real install
