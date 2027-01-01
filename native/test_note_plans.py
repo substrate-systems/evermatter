@@ -621,10 +621,10 @@ CALLS[CREATE] = {
         page("Suggested pier", suggest_links=True, back="args_unported"),
         page("Unknown project", project="lighthouse", type="failure", back="args_unported"),
     ],
-    # A title of two lines leaves half a row in the index of recent notes, which Python puts right on the next save.
+    # A title of two lines leaves half a row in the index of recent notes. The next save keeps it, as a line of its owner.
     "half_row": [
         page("Two\nlines", back="args_unported"),
-        page("Quiet pier", back="edge_check"),
+        page("Quiet pier"),
         page("Quieter pier"),
     ],
 }
