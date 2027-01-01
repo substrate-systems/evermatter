@@ -13,6 +13,7 @@ import io
 import json
 import sqlite3
 from contextlib import closing
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -38,6 +39,7 @@ from evermatter import (
     server,
     session_units,
     unit_corrections,
+    working_set_currency,
 )
 from evermatter._hooks import evermatter_retrieve_nudge as hook
 from evermatter.governance import egress, principal
@@ -123,6 +125,18 @@ def _is_named_only(entry: dict) -> bool:
 
 
 # --- the path --------------------------------------------------------------------------------------------
+
+
+def test_a_start_reads_the_profile_on_the_owners_day(bound, monkeypatch) -> None:
+    """Admission took the owner's day and the selection the server's, so a line could be over on one and not the other."""
+    last = (date.today() + timedelta(days=1)).isoformat()
+    _profile(bound, "cooking", ["cooking"], f"## Constraint\n- id: feast\n- as_of: 2026-01-01\n- until: {last}\n\nThe feast is planned.\n")
+    _refresh(bound)
+    assert any("feast" in text for text in _texts(_ask(bound, ATLAS)["profiles"][0]))
+
+    monkeypatch.setattr(working_set_currency, "owner_day", lambda root: date.today() + timedelta(days=3))
+
+    assert not any("feast" in text for entry in _ask(bound, ATLAS)["profiles"] for text in _texts(entry))
 
 
 def test_a_bound_product_with_24_lines_is_whole_in_page_order(bound) -> None:

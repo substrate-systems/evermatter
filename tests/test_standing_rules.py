@@ -737,12 +737,51 @@ def test_a_change_that_starts_today_replaces_the_rule(vault: Path, maps: pytest.
     assert _lines(vault, maps) == {LATER: EARLIER}
 
 
-def test_a_change_that_has_ended_gives_the_earlier_rule_back(vault: Path, maps: pytest.MonkeyPatch) -> None:
+def test_a_change_that_has_ended_gives_the_earlier_rule_back_without_claiming_it_holds(vault: Path, maps: pytest.MonkeyPatch) -> None:
     """Its end retired the change and the change still retired the rule, so no rule was left."""
     ended = (date.today() - timedelta(days=2)).isoformat()
     _changed(vault, f"- as_of: 2026-01-01\n- until: {ended}\n")
 
-    assert _lines(vault, maps) == {f"[In force again: the change to it ended {ended}] {EARLIER}": None}
+    mark = f"[Not confirmed in force: a change to this ran from 2026-01-01 to {ended}; read that change first]"
+    assert _lines(vault, maps) == {f"{mark} {EARLIER}": None}
+
+
+def test_a_rule_retired_by_a_lasting_change_stays_retired_after_an_exception_to_it_ends(
+    vault: Path, maps: pytest.MonkeyPatch,
+) -> None:
+    """Saved as two lines, a lasting withdrawal and a bounded exception to it, the old rule has no way back."""
+    ended = (date.today() - timedelta(days=2)).isoformat()
+    lasting = "The kiln has no fixed firing day any more."
+    _schedule(vault, (
+        "Glaze firing schedule for the kiln.\n\n"
+        f"- [constraint] {EARLIER} ^weekdays\n\n"
+        f"## Constraint\n- id: any-day\n- relations: supersedes: [[#weekdays]]\n\n{lasting}\n\n"
+        f"## Constraint\n- id: holiday\n- as_of: 2026-01-01\n- until: {ended}\n- relations: supersedes: [[#any-day]]\n\n"
+        f"{LATER}\n"
+    ))
+    _ready(vault)
+
+    lines = _lines(vault, maps)
+
+    assert [text for text in lines if EARLIER in text] == []
+    assert [text for text in lines if text.endswith(lasting)] and list(lines.values()) == [EARLIER]
+
+
+def test_a_rule_that_ended_itself_does_not_come_back_when_its_temporary_change_ends(
+    vault: Path, maps: pytest.MonkeyPatch,
+) -> None:
+    """The owner withdrew the rule for good while a temporary change stood in for it."""
+    withdrawn, ended = ((date.today() - timedelta(days=days)).isoformat() for days in (3, 2))
+    _schedule(vault, (
+        "Glaze firing schedule for the kiln.\n\n"
+        f"- [decision] {UNDATED}\n\n"
+        f"## Constraint\n- id: weekdays\n- until: {withdrawn}\n\n{EARLIER}\n\n"
+        f"## Constraint\n- id: weekends\n- as_of: 2026-01-01\n- until: {ended}\n- relations: supersedes: [[#weekdays]]\n\n"
+        f"{LATER}\n"
+    ))
+    _ready(vault)
+
+    assert [text for text in _lines(vault, maps) if EARLIER in text or "a change to this" in text] == []
 
 
 @pytest.mark.parametrize(("first", "second", "served"), [

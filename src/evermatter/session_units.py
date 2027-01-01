@@ -93,6 +93,7 @@ def admit(
     units: Callable[[Any], bool] | None = None,
     *, release_groups: Mapping[str, str] | None = None, keep_unproven: bool = False, with_pairs: bool = False,
     text_of: Callable[[semantic_units.SemanticUnit], str] | None = None, replacement_seconds: float | None = None,
+    today: date | None = None,
 ) -> tuple[tuple[working_set.LaneItem, ...], lifecycle_statuses.Basis] | Admitted:
     """The units that pass unit admission, from the pages `accepts` takes and, when given, the units `units` takes.
 
@@ -188,7 +189,9 @@ def admit(
         admitted.extend(item for item, verdict in zip(group_items, verdicts, strict=True) if verdict == egress.UNIT_KEPT)
     vault.recheck_path_guards(root, (guards[path] for path in {item.path for item in admitted}))
     basis = lifecycle_statuses.Basis(root)
-    annotated, pairs = working_set_currency.annotate(admitted, status_basis=basis, visible=caller.visible, pairs=True)
+    annotated, pairs = working_set_currency.annotate(
+        admitted, status_basis=basis, visible=caller.visible, pairs=True, today=today,
+    )
     current = tuple(item for item in annotated if (item.path, item.ref) in wanted)
     detailed = keep_unproven or with_pairs
 

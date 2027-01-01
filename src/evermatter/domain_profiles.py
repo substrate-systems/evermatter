@@ -431,7 +431,9 @@ def compile_block(
     ]
     domain_by_path = {page.path: domain for domain in (*order, *cut) for page in by_domain[domain]}
     reader = _Reader(root, caller, catalogue, taxonomy, domain_by_path)
-    admitted, status_basis = session_units.admit(root, caller, domain_by_path, reader.accepts, release_groups=domain_by_path)
+    admitted, status_basis = session_units.admit(
+        root, caller, domain_by_path, reader.accepts, release_groups=domain_by_path, today=today,
+    )
     admitted_by_domain: dict[str, list[working_set.LaneItem]] = {}
     for item in admitted:
         admitted_by_domain.setdefault(domain_by_path[item.path], []).append(item)
@@ -571,7 +573,7 @@ def compile_session_profile(
     try:
         if state != context_catalogue.READY or not catalogue.readable():
             return unread
-        return _session_profile(root, caller, catalogue, subjects, unlisted, today or date.today())
+        return _session_profile(root, caller, catalogue, subjects, unlisted, today or working_set_currency.owner_day(root))
     finally:
         catalogue.close()
 
@@ -784,7 +786,7 @@ class _SessionDomains:
         # checked, because a session without its profile is worse than one line that another page replaced.
         admission = session_units.admit(
             self._root, self._caller, paths, self._accepts, release_groups=paths, text_of=session_units.authored_text,
-            keep_unproven=True, replacement_seconds=SESSION_REPLACEMENT_SECONDS,
+            keep_unproven=True, replacement_seconds=SESSION_REPLACEMENT_SECONDS, today=self._today,
         )
         admitted, basis = admission.items, admission.basis
         self.unproven |= admission.replacements == session_units.REPLACEMENTS_UNPROVEN

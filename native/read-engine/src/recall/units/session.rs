@@ -231,15 +231,19 @@ fn mark(units: &mut [Candidate], edges: &BTreeSet<(usize, usize)>, today: (u32, 
         let unit = &units[at];
         let mark = match unit.from.as_deref() {
             Some(from) if unit.starts_later(today) => Some(format!("[Not in force before {from}]")),
-            _ if !unit.line.live => None,
+            // A unit that was replaced, or that ended itself, does not come back when a change to it ends.
+            _ if !unit.line.live || unit.line.ended => None,
             _ => edges
                 .iter()
                 .filter(|&&(to, from)| to == at && from != at)
                 .map(|&(_, from)| &units[from])
                 .filter(|successor| !successor.starts_later(today) && successor.line.ended)
-                .filter_map(|successor| successor.until.as_deref())
+                .filter_map(|successor| successor.until.as_deref().map(|until| (until, successor.from.as_deref().unwrap_or(""))))
                 .max()
-                .map(|until| format!("[In force again: the change to it ended {until}]")),
+                .map(|(until, since)| {
+                    let ran = if since.is_empty() { format!("ended {until}") } else { format!("ran from {since} to {until}") };
+                    format!("[Not confirmed in force: a change to this {ran}; read that change first]")
+                }),
         };
         if let Some(mark) = mark.filter(|_| !units[at].line.text.is_empty()) {
             units[at].line.text = format!("{mark} {}", units[at].line.text);

@@ -262,7 +262,9 @@ def annotate(
         if index in superseded
         and (ordering := status_basis.ordering(item.lifecycle, path=item.path or None)) is not None
         and ordering.live
-        else _marked(item, today, [items[new] for new, old in edges if old == index and new != index and index not in superseded])
+        else _marked(item, today, [] if index in superseded or state(item, today=today, status_basis=status_basis)[0] else [
+            items[new] for new, old in edges if old == index and new != index
+        ])
         for index, item in enumerate(items)
     )
     if checkpoint is not None and not freshness.recall_checkpoint_is_current(status_basis.root, "vault", checkpoint):
@@ -270,7 +272,7 @@ def annotate(
     return (annotated, tuple(pair for pair, stated in found.items() if effective.intersection(stated))) if pairs else annotated
 
 
-_MARKS = ("[Not in force before ", "[In force again: the change to it ended ")
+_MARKS = ("[Not in force before ", "[Not confirmed in force: ")
 
 
 def _stated(item: LaneItem, row: str) -> Any:
@@ -331,17 +333,26 @@ def _effective(items: Sequence[LaneItem], edges: set[tuple[int, int]], today: da
 
 
 def _marked(item: LaneItem, today: date, successors: Sequence[LaneItem]) -> LaneItem:
-    """Say in front of the text, where no cut reaches it, that a unit does not hold yet or holds again."""
+    """Say in front of the text, where no cut reaches it, that a unit does not hold yet, or that a change to it has run.
+
+    A change that has ended may have paused the unit or retired it for good, and its words say which, not a field.
+    So the mark gives the change's days and claims nothing about the unit.
+    """
     # A second annotation adds no second mark. A text that starts with a bracket of its own still gets one.
     if item.level != "unit" or not item.text or item.text.startswith(_MARKS):
         return item
     if starts_later(item, today):
         mark = f"{_MARKS[0]}{_stated(item, 'as_of')}]"
     else:
-        lapsed = [str(_stated(new, "until")) for new in successors if not starts_later(new, today) and _ended(new, today)]
+        lapsed = [
+            (str(_stated(new, "until")), str(_stated(new, "as_of") or ""))
+            for new in successors if not starts_later(new, today) and _ended(new, today)
+        ]
         if not lapsed:
             return item
-        mark = f"{_MARKS[1]}{max(lapsed)}]"
+        until, since = max(lapsed)
+        ran = f"ran from {since} to {until}" if since else f"ended {until}"
+        mark = f"{_MARKS[1]}a change to this {ran}; read that change first]"
     return replace(item, text=f"{mark} {item.text}")
 
 
