@@ -80,6 +80,8 @@ struct Domain {
     label: String,
     /// The domains above it, the nearest first.
     above: Vec<String>,
+    /// The projects that hold it, where all of them are clients' (`client_domains`).
+    clients: Vec<String>,
 }
 
 /// A project that the request works on.
@@ -359,8 +361,9 @@ impl Profiles {
                 .map_err(lost)?;
             let Some(domain) = place(&declared, &recall.frame.placement)? else { continue };
             // `_fitting_here`: the profile of a client that this request is not about.
-            let of: Vec<String> =
+            let mut of: Vec<String> =
                 projects.query_map([&entry], |row| row.get(0)).and_then(|rows| rows.collect()).map_err(lost)?;
+            of.extend_from_slice(&self.domain(&domain)?.clients);
             if of.iter().any(|project| self.scoped.contains(project))
                 && !self.subjects.iter().any(|subject| of.contains(&subject.project))
                 && !self.names(&domain)?.iter().any(|name| said.contains(&format!(" {} ", spoken(name))))

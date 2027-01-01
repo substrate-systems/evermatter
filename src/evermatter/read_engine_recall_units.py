@@ -177,6 +177,8 @@ def _domains(root: Path) -> dict[str, Any]:
     most_domains = budget("profile_domains_max")
     taxonomy = source_taxonomy.load_taxonomy(root)
     language = semantic_language_registry.load_registry(root)
+    projects = project_keys.load_project_registry(root)
+    clients = domain_profiles.client_domains(root, taxonomy, projects) if projects.tenant_scoped else {}
     definitions = {
         key: found.definition
         for key in {
@@ -194,9 +196,11 @@ def _domains(root: Path) -> dict[str, Any]:
         "most_subjects": max(0, int(budget("profile_subject_domains_max") or 0)),
         "each": max(0, budget("domain_profile_max_chars") or 0),
         "total": max(0, budget("profiles_max_chars") or 0),
-        "scoped": sorted(project_keys.load_project_registry(root).tenant_scoped),
+        "scoped": sorted(projects.tenant_scoped),
         "domains": {
-            key: {"label": definition.label, "above": list(taxonomy.domain_ancestors(key))}
+            key: {
+                "label": definition.label, "above": list(taxonomy.domain_ancestors(key)), "clients": clients.get(key, []),
+            }
             for key, definition in taxonomy.domains.items()
         },
         "meanings": {key: definition.teach or definition.description for key, definition in definitions.items()},

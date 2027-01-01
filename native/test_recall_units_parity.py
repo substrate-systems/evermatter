@@ -176,7 +176,7 @@ VOCABULARY = {
     f"{SCHEMA}/source-taxonomy.yaml":
         "schema_version: 1\ndomains:\n  media: {label: Media}\n  games: {label: Games, parent: media}\n"
         "  music: {label: Music, parent: media}\n  cooking: {label: Cooking}\n  sailing: {label: Sailing}\n"
-        "  dredging: {label: Dredging}\n  chartering: {label: Chartering}\n",
+        "  dredging: {label: Dredging}\n  chartering: {label: Chartering}\n  piloting: {label: Piloting}\n",
     f"{SCHEMA}/activation-conventions.yaml":
         "schema_version: 1\nbudgets:\n  profile_lexical_floor: 1.0\n  domain_profile_max_chars: 700\n"
         "  profiles_max_chars: 1000\n",
@@ -193,7 +193,8 @@ VOCABULARY = {
     f"{SCHEMA}/project-keys.yaml":
         "projects:\n  northern-corridor:\n    folder: Northern Corridor\n    category: logistics\n"
         "    label: Northern corridor\n    domain: [cooking, sailing, dredging]\n"
-        "  outer-pier:\n    folder: Outer Pier\n    category: logistics\n    label: Outer pier\n    tenant_scoped: true\n",
+        "  outer-pier:\n    folder: Outer Pier\n    category: logistics\n    label: Outer pier\n    tenant_scoped: true\n"
+        "    domain: [piloting, cooking]\n",
 }
 DOMAINS = {
     **profile("media", "media", "[rule] Finished stories beat endless series.", "[preference] \u201cQuiet\u201d rooms\tonly"),
@@ -207,6 +208,8 @@ DOMAINS = {
     **profile("sailing", "sailing", "[rule] Reef the mainsail early."),
     **profile("dredging", "dredging", f"[rule] Dredge at {'very ' * 200}low water."),
     **profile("chartering", "chartering", "[rule] Charter tactical crews by the season.", more="project: outer-pier\n"),
+    # No project of its own, but the registry gives its domain to that client alone.
+    **profile("piloting", "piloting", "[rule] Pilot tactical crews at slack water."),
     **profile("two", "games, music", "[rule] Tactical albums name two domains."),
     **profile("nowhere", "silent-cinema", "[rule] Tactical films name no domain."),
     # A second page says the same words, so that no profile carries a turn alone.
@@ -242,8 +245,9 @@ def test_the_profiles_and_the_registers_are_python_s(
     routes = {entry["basis"]["route"] for entry in entries}
     # A domain above the turn's own is taken only where the turn's words choose, and those choose more than fits.
     assert {"subject", "semantic", "named"} <= routes if meaning else {"ancestor", "subject", "lexical", "named"} <= routes, blocks
-    assert all("others" in block for block in blocks) and "Chartering" not in str([*blocks[:8]]), blocks
-    assert "Chartering" in str(blocks[8]) and blocks[9]["profiles"][0]["domain"] == "chartering", blocks[8:]
+    assert all("others" in block for block in blocks) and not re.search("Chartering|Piloting", str(blocks[:8])), blocks
+    assert all(name in str(blocks[8]) for name in ("Chartering", "Piloting")), blocks[8]
+    assert blocks[9]["profiles"][0]["domain"] == "chartering", blocks[9]
     if not meaning:
         assert any(block["omitted"] for block in blocks) and any(entry["omitted"] for entry in entries), blocks
     assert any("subjects" in entry for entry in entries), blocks

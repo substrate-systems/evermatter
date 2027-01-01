@@ -38,6 +38,7 @@ from . import (
     session_units,
     skills_context,
     source_taxonomy,
+    topic_carriers,
     vocabulary_resolution,
     vocabulary_topics,
     working_set,
@@ -243,21 +244,48 @@ def _label(taxonomy: source_taxonomy.SourceTaxonomy, domain: str) -> str:
     return definition.label if definition is not None else source_taxonomy.derive_label(domain)
 
 
+def client_domains(
+    root: Path, taxonomy: source_taxonomy.SourceTaxonomy, registry: project_keys.ProjectRegistry,
+) -> dict[str, list[str]]:
+    """The domains that the vault gives to clients alone, each with the `tenant_scoped` projects that hold it.
+
+    A domain that another project holds too is not a client's. It reads every project topic carrier, also one that this
+    caller may not read: what it does not know it must not serve.
+    """
+    topics: dict[str, set[str]] = {key: set(registry.domains_for(key)) for key in registry.keys}
+    for carrier in topic_carriers.load(root).of_kind(topic_carriers.KIND_PROJECT):
+        topics.setdefault(carrier.match, set()).update(carrier.topics)
+    holders: dict[str, set[str]] = {}
+    for project, values in topics.items():
+        for domain in vocabulary_resolution.resolve_topics(taxonomy, sorted(values)).resolved:
+            holders.setdefault(domain, set()).add(project)
+    return {domain: sorted(held) for domain, held in holders.items() if held <= registry.tenant_scoped}
+
+
 def _fitting_here(
-    root: Path, pages: Sequence[ProfilePage], names: Mapping[str, tuple[str, str]], turn: str, projects: Collection[str],
+    root: Path, taxonomy: source_taxonomy.SourceTaxonomy, pages: Sequence[ProfilePage], turn: str,
+    projects: Collection[str],
 ) -> list[ProfilePage]:
     """`pages` without the profile of a client that this request is not about.
 
-    A page that belongs to a project which the project registry marks `tenant_scoped` stays only where the request works
-    on that project or the turn says the profile's name.
+    A page is a client's when it belongs to a project that the project registry marks `tenant_scoped`, or when its
+    domain does (`client_domains`). It stays only where the request works on that project or the turn says the
+    profile's name.
     """
-    scoped = project_keys.load_project_registry(root).tenant_scoped
+    registry = project_keys.load_project_registry(root)
+    if not registry.tenant_scoped:
+        return list(pages)
+    clients = client_domains(root, taxonomy, registry)
     said = f" {domain_profile_selection.spoken(turn)} "
 
     def fits(page: ProfilePage) -> bool:
+        holders = {*page.projects, *clients.get(page.domain, ())}
         return (
-            scoped.isdisjoint(page.projects) or not set(projects).isdisjoint(page.projects)
-            or any(f" {domain_profile_selection.spoken(name)} " in said for name in names[page.path])
+            registry.tenant_scoped.isdisjoint(holders) or not holders.isdisjoint(projects)
+            or any(
+                f" {domain_profile_selection.spoken(name)} " in said
+                for name in (page.domain, _label(taxonomy, page.domain))
+            )
         )
 
     return [page for page in pages if fits(page)]
@@ -355,8 +383,8 @@ def read(
         taxonomy = source_taxonomy.load_taxonomy(root)
         request_budget.checkpoint()
         pages = profile_pages(root, caller, catalogue, taxonomy)
+        pages = _fitting_here(root, taxonomy, pages, turn, projects)
         names = {page.path: (page.domain, _label(taxonomy, page.domain)) for page in pages}
-        pages = _fitting_here(root, pages, names, turn, projects)
     finally:
         if own_catalogue:
             catalogue.close()
@@ -773,7 +801,8 @@ def _session_profile(
     pending = set(catalogue.pending())
     by_domain: dict[str, list[ProfilePage]] = {}
     shown = session_pages(root, caller)
-    for page in profile_pages(root, caller, catalogue, taxonomy, with_pending=True):
+    found = profile_pages(root, caller, catalogue, taxonomy, with_pending=True)
+    for page in _fitting_here(root, taxonomy, found, "", [subject.project for subject in subjects]):
         if shown(page.path):
             by_domain.setdefault(page.domain, []).append(page)
     waiting = {domain for domain, pages in by_domain.items() if any(page.path in pending for page in pages)}

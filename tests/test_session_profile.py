@@ -163,6 +163,14 @@ def test_a_second_product_and_a_parent_follow_whole_inside_the_ceiling(bound) ->
     assert _texts(_entry(reply, "games")) == [RULE["games"]] and _texts(_entry(reply, "media")) == [RULE["media"]]
 
 
+def test_the_profile_of_another_client_stays_out_of_a_start(bound) -> None:
+    """A parent domain that the registry gives to one client came at the start of another project's session."""
+    _write(bound, REGISTRY, PROJECTS + "  quay:\n    path: Projects/Quay\n    domain: media\n    tenant_scoped: true\n")
+    _refresh(bound)
+
+    assert [entry["domain"] for entry in _ask(bound, HARBOR)["profiles"]] == ["games"]
+
+
 def test_profiles_that_do_not_fit_whole_all_come_with_their_long_lines_cut(bound) -> None:
     cooking = [f"{at} " + "slow " * 95 for at in range(12)]
     _profile(bound, "cooking", ["cooking"], _lines(cooking))

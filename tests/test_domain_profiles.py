@@ -516,13 +516,22 @@ def test_the_profiles_that_did_not_come_are_named_once_and_a_name_opens_its_prof
     assert shown == f"- profiles: {OTHERS}"
 
 
-def test_a_clients_profile_comes_only_by_its_name_or_for_its_project(profiles_vault) -> None:
+@pytest.mark.parametrize("known_by", ["its own project", "the project registry", "a topic carrier"])
+def test_a_clients_profile_comes_only_by_its_name_or_for_its_project(profiles_vault, known_by) -> None:
     """Defect: a client's profile could come into an unrelated conversation as one that may fit."""
     _write(profiles_vault, f"{KB}/_Schema/project-keys.yaml", (
         "projects:\n  harbour:\n    path: Projects/Harbour\n    tenant_scoped: true\n"
-        "  pantry:\n    path: Projects/Pantry\n"
+        # Music belongs to the owner's own project too, so it is no client's.
+        f"    domain: [{'cooking, ' if known_by == 'the project registry' else ''}music]\n"
+        "  pantry:\n    path: Projects/Pantry\n    domain: music\n"
     ))
-    _profile(profiles_vault, "cooking", ["cooking"], _rule("cooking"), "project: harbour\n")
+    if known_by == "a topic carrier":
+        _write(profiles_vault, f"{KB}/_Schema/topic-carriers.yaml", (
+            "schema_version: 1\nentries:\n  harbour-work:\n    description: The client's work.\n"
+            "    attributes: {kind: project, match: harbour, topics: [cooking], origin: {cooking: inferred}}\n"
+        ))
+    own = "project: harbour\n" if known_by == "its own project" else ""
+    _profile(profiles_vault, "cooking", ["cooking"], _rule("cooking"), own)
     _profile(profiles_vault, "music", ["music"], _rule("music"), "project: pantry\n")
     _refresh(profiles_vault)
     turn = "Pick analogue warm albums and slow braises"
