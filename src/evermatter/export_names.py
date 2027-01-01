@@ -72,10 +72,10 @@ def _filed(member: Member) -> originals.BinaryBinding | None:
 
 
 def _placeable(path: str, allowed: Callable[[str], bool]) -> bool:
-    """Whether an original may be written at `path`. One that is named as the access file would add rules."""
-    rules = vault_name_key(access.ACCESS_FILENAME)
-    return (not trash_metadata.is_trash_path(path) and allowed(path)
-            and not any(vault_name_key(part) == rules for part in PurePosixPath(path).parts))
+    """Whether an original may be written at `path`. One that is named as the access file would add rules, and a
+    Markdown file would be a live page."""
+    return (not trash_metadata.is_trash_path(path) and allowed(path) and not path.casefold().endswith(".md")
+            and not any(access.is_access_filename(part) for part in PurePosixPath(path).parts))
 
 
 def _prefixes(path: str) -> Iterator[str]:

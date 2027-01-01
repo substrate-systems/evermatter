@@ -720,6 +720,7 @@ def test_a_new_vault_of_each_layout_exports_and_restores_in_a_process_that_bound
     kbdir.unbind()
 
     exported = portability.export_quiesced_vault(vault, tmp_path / "artifacts", context=_context())
+    kbdir.unbind()
     prepared = portability.prepare_restore(
         exported.archive_path, tmp_path / "staging",
         context=_context(operation_id="operation-restore-001", lifecycle_state="restore-staging"))

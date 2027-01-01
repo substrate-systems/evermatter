@@ -343,6 +343,8 @@ def test_an_often_filed_logo_leaves_a_recording_that_two_pages_file_its_names(tm
 @pytest.mark.parametrize(("layout", "name"), [
     (kbdir.Layout.NESTED, "Exomem-Manifest.JSON"),
     (kbdir.Layout.ROOT, "Knowledge Base/collections.sqlite"),
+    (kbdir.Layout.NESTED, "Knowledge Base/_acc\u200cess.yaml"),
+    (kbdir.Layout.NESTED, "Knowledge Base/Evidence/notes.md"),
 ])
 def test_a_name_that_a_later_check_of_the_archive_refuses_is_not_given(tmp_path, layout, name) -> None:
     wrapper = "Knowledge Base/" if layout is kbdir.Layout.NESTED else ""

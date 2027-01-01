@@ -188,6 +188,11 @@ def _leads_to(root: Path, rel_path: str, file: Path) -> bool:
     )
 
 
+def is_access_filename(name: str) -> bool:
+    """Whether some disk could open `name` as the access file's name."""
+    return _letters(name) == _letters(ACCESS_FILENAME)
+
+
 def _letters(name: str) -> str:
     """The ASCII letters and digits of `name`, without its case and without a Windows stream behind a colon.
 

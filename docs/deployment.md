@@ -3038,6 +3038,10 @@ Replace the three paths, and give the `vault_id` that the export used. The
 staging folder must not exist yet either. The restore never writes over an
 existing folder.
 
+The script refuses one kind of export with `DISALLOWED_ARTIFACT`: that of an
+archive with a connector boundary whose pages lie at the top of its folder, not
+in `Knowledge Base`.
+
 A refused or failed attempt, such as one that stops with `PUBLICATION_FAILED`,
 can leave files in its staging folder and state for its restore folder. A
 rerun into either folder refuses, so each rerun needs two new folders.

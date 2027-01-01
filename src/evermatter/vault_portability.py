@@ -1192,6 +1192,20 @@ def export_compatible_vault(
                            artifact_prefix="exomem-compatible-export")
 
 
+def _bind_layout(vault_root: Path) -> None:
+    """Bind the vault's own layout before a check reads a file at the managed root.
+
+    A script outside the service has bound none. It would then look for the connector protection of a vault whose
+    root is the managed root in the wrapper folder, find none, and export the vault as an unprotected one.
+    """
+    from . import layout
+
+    try:
+        layout.bind(vault_root)
+    except layout.LayoutError as error:
+        raise PortabilityError("INVALID_VAULT_STRUCTURE", "the vault's folder layout cannot be read") from error
+
+
 def _publish_export(
     vault_root: Path | str,
     artifact_root: Path | str,
@@ -1210,6 +1224,7 @@ def _publish_export(
     effective_limits = limits or PortabilityLimits()
     _validate_limits(effective_limits)
     source_root = Path(vault_root).absolute()
+    _bind_layout(source_root)
     # Whole-vault export includes private contributors. A limited connector
     # loses this operation; explicit maintenance ingress retains export authority.
     if not connector_boundary.unrestricted(source_root, effective_principal()):
@@ -1307,6 +1322,7 @@ def prepare_quiesced_export(vault_root: Path) -> dict | None:
 
     The Cloud export's pause runs these on the live vault, because its pack reads only staged copies.
     """
+    _bind_layout(vault_root)
     if not connector_boundary.unrestricted(vault_root, effective_principal()):
         _fail("EXPORT_UNAVAILABLE", "whole-vault export is unavailable")
     armed_requirement = connector_boundary.read_requirement(vault_root)
