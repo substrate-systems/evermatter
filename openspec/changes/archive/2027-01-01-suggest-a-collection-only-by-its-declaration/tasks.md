@@ -17,4 +17,5 @@
 ## 4. Proof and delivery
 
 - [x] 4.1 Prove that a save, the audit and the served list agree on one table of invented pages.
-- [ ] 4.2 After `declare-collection-capture-methods` archives and the release is installed, check the installed service with invented pages in a separate vault, then archive this change.
+- [x] 4.2 After `declare-collection-capture-methods` archives and the release is installed, check the installed service with invented pages in a separate vault, then archive this change.
+  Done 1 January 2027 on release 0.267.0, with throwaway vaults and invented pages: pass in file and store mode.

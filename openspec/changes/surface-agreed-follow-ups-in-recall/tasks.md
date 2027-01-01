@@ -183,8 +183,9 @@ what it exercises.
 - [x] 12.1 Run the review: a full blind review, because the change migrates stored data and touches the hook.
   The reviewer decides whether the risk lens applies, because rollback needs a restore. Proof: the verdict names
   scale and C4 on the PR.
-- [ ] 12.2 Merge and release in the ordinary way. Tell the owner of the census script that rows moved from `open`
+- [x] 12.2 Merge and release in the ordinary way. Tell the owner of the census script that rows moved from `open`
   to `agreed_undated`. Proof: the release notes name the move.
+  Done: the v0.254.0 release notes name the census readers.
 - [ ] 12.3 Archive this change with `openspec archive`, and run the strict gate before and after. Proof: the gate
   passes both times and `openspec/specs` holds the new requirements.
 - [x] 12.4 After release, the owner session adds `vault_owner` or `vault_owner_default` to each plan that holds the
