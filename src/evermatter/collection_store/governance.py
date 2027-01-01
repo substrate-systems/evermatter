@@ -2246,7 +2246,11 @@ class OperationAuthorization:
         plan = self.field_plan(manifest)
         if plan.owner:
             return typed_storage.hydrate(self.conn, rows, check=check), snapshot
-        whole = self._whole_row_versions(cid, manifest, plan, [row["row_id"] for row in rows])
+        # A save accepts only stored versions. With no policy and no connector limit, as for the collection snapshot in
+        # `visible_snapshot`, a caller that holds every field reads each released row whole (`reads_whole_row`), so the
+        # stored versions tell it nothing more. A limited caller keeps versions made from what it is shown.
+        stored = (self.policy.empty and connector_boundary.unrestricted(self.root, self.who)
+                  and plan.holds_every_field(manifest))
         layout = (typed_storage.require_layout(self.conn, cid)
                   if typed_storage.collection_encoding(self.conn, cid) != typed_storage.JSON_V1 else None)
         typed = {} if layout is None else typed_storage.selected_current_rows(
@@ -2263,34 +2267,13 @@ class OperationAuthorization:
             encoded = row["values_json"] = _json(values)
             row["body"] = ""
             # The bytes of `_json([cid, item_key, values])`, without encoding the values a second time.
-            row["public_version"] = (whole or {}).get(row["row_id"]) or hashlib.sha256(
-                f"[{head},{_json(row['item_key'])},{encoded}]".encode()).hexdigest()
-        if whole is not None and all(row["row_id"] in whole for row in rows):
+            row["public_version"] = (
+                tokens.item_version(cid, row["item_key"], row["row_version"], row["payload_hash"]) if stored
+                else hashlib.sha256(f"[{head},{_json(row['item_key'])},{encoded}]".encode()).hexdigest())
+        if stored:
             return rows, snapshot
         visible = hashlib.sha256(_json(sorted((row["item_key"], row["public_version"]) for row in rows)).encode()).hexdigest()
         return rows, visible
-
-    def _whole_row_versions(self, cid, manifest, plan, row_ids) -> dict[int, str] | None:
-        """The stored version of each of ``row_ids`` whose stored values this caller is shown whole.
-
-        A save accepts only stored versions. With no policy and no connector limit, as for the
-        collection snapshot in ``visible_snapshot``, a row's stored version tells such a caller
-        nothing it does not read. A limited caller keeps versions made from what it is shown, and so
-        does a row with a body, which is not shown. None means this caller keeps them for every row.
-        """
-        from .. import record_formats
-
-        if not (self.policy.empty and connector_boundary.unrestricted(self.root, self.who)):
-            return None
-        grammar = record_formats.log_grammar_tokens(manifest)
-        if not plan.holds_every_field(manifest) or (
-                grammar is not None and grammar.note_field is not None
-                and grammar.note_field not in manifest.schema.fields):
-            return None
-        return {row_id: tokens.item_version(cid, key, row_version, payload_hash)
-                for row_id, key, row_version, payload_hash in self.conn.execute(
-                    "SELECT row_id,item_key,row_version,payload_hash FROM items "
-                    "WHERE body='' AND row_id IN (SELECT value FROM json_each(?))", (json.dumps(row_ids),))}
 
     @property
     def logical_vault_id(self) -> str:

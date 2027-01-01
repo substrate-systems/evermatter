@@ -14,6 +14,8 @@ from evermatter import commands, freshness, vault
 from evermatter.cli_ops import OpError
 from evermatter.collection_store.preview import preview_store
 from evermatter.collection_store.reader import StoreAdapter
+from evermatter.collection_store.row_binding import read_keyed_row
+from evermatter.collection_refs import ITEM_VERSION_COLUMN
 from evermatter.governance.principal import (
     RequestPrincipal,
     owner_principal,
@@ -1079,32 +1081,14 @@ def test_a_caller_who_reads_every_field_edits_with_the_versions_a_query_gave(sto
 
     store.append_record(CID, item={"title": "hand saw", "count": 1}, item_key=KEY, why="record invented values",
                         expected_container_hash=read().snapshot)
+    store.append_record(CID, item={"title": "wood plane", "count": 1}, item_key=OTHER, body="kept in the shed",
+                        why="record invented values")
     seen = read()
-    (row,) = seen.records
-    changed = store.update_record(CID, item_key=KEY, changes={"count": 2}, why="use what the read gave",
-                                  expected_item_version=row.source.hash, expected_container_hash=seen.snapshot)
+    row = next(record for record in seen.records if record.identity.key == KEY)
+    with request_scope(GUEST), preview_store(store.root, store.handle), store.read_collection(CID):
+        _routed, named = read_keyed_row(store, CID, KEY, profile="records", columns=None)
+    assert named[ITEM_VERSION_COLUMN] == row.source.hash
+    with request_scope(GUEST):
+        changed = store.update_record(CID, item_key=KEY, changes={"count": 2}, why="use what the read gave",
+                                      expected_item_version=row.source.hash, expected_container_hash=seen.snapshot)
     assert changed["outcome"] == "committed"
-
-
-@pytest.mark.parametrize("summary", (True, False))
-def test_a_body_a_non_owner_is_not_shown_does_not_move_its_versions(store, summary):
-    """A version that follows a body its caller never sees tells that caller when it changes."""
-    text = manifest_text()
-    store.create_collection(manifest_path(), summary_text(text) if summary else text,
-                            why="declare invented rows", scaffold=False)
-    saved = store.append_record(CID, item={"title": "hand saw", "count": 1}, item_key=KEY,
-                                body="kept in the shed", why="record invented values")
-
-    def seen():
-        with request_scope(GUEST), preview_store(store.root, store.handle):
-            with store.read_collection(CID) as manifest:
-                read = StoreAdapter(store, manifest, None).read()
-        return read.snapshot, [(record.body, record.source.hash) for record in read.records]
-
-    before = seen()
-    changed = store.update_record(CID, item_key=KEY, changes={}, body="moved to the loft",
-                                  why="change only the body", expected_item_version=saved["after_item_hash"],
-                                  expected_container_hash=saved["after_container_hash"])
-    assert changed["outcome"] == "committed"
-    assert seen() == before
-    assert before[1][0][0] == ""

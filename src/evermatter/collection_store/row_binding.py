@@ -191,7 +191,7 @@ def read_keyed_row(writer, collection, key, *, profile, columns):
     if metadata_only and plan.owner:
         return True, {**metadata, version_column: version}
     cursor = writer.connection.execute(
-        "SELECT row_id,collection_id,item_key,encoding,values_json FROM items WHERE row_id=?",
+        "SELECT row_id,collection_id,item_key,row_version,payload_hash,encoding,values_json FROM items WHERE row_id=?",
         (subject.row_id,),
     )
     row = dict(zip((column[0] for column in cursor.description), cursor.fetchone(), strict=True))
