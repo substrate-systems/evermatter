@@ -317,11 +317,30 @@ The second half of proof 1 is missed by the order itself: asked again with the t
 
 ## Narrowed plan after the fourth rejected review round
 
-The product code is the patch that a review has approved. The last rejection is not about it: after `main` was merged in, one test still asked for a map row at a size that the sentence on where durable material is found had taken.
+### What the four rejected rounds were about
 
-- This change makes no further product edit. What remains is the test expectations that the decisions above alter on purpose: a cut reply names a lead by one reference, a default reply may keep the map, and a restricted map needs a larger size to hold a row.
-- The restricted-map test keeps what it guards: no withheld page is decided at any size, and the reply is the same with and without the withheld pages.
-- A defect that a later check finds in the product code goes to its own change. It does not grow this one.
+1. At some small sizes the owed lines turned an answer into a refusal, and one sentence of the request text was wrong.
+2. The long text of a rules block without a rule came back before the wishes.
+3. After a join with `main`: the plugin version was set back, the joined saving rules passed their own length bound, standing lines could cost the rows to raise, and a second test was red with them.
+4. After the next join with `main`: one test still asked for a map row at a size that no longer holds one. The other points of that round were not about the product code.
+
+Each point of rounds 1 to 3 was repaired and approved. Round 4 asks for one value in one test.
+
+### What the change still does
+
+The behaviour that the decisions above describe, unchanged: a cut reply keeps the owed lines and the rows to raise before later leads. It makes no further product edit.
+
+### The five tests that failed after the join
+
+| Test | Reason | What changes |
+|---|---|---|
+| `test_facts_about_a_subject_reach_its_reader.py`, the compact reply carries the fact about a lead | It looked a lead up by `read_ref`. A cut reply now names a lead once. | The test finds the lead by its title. |
+| the same file, a withheld page stays out of the compact reply | The same. | The same. |
+| `test_cloud_home_recall_counts.py`, a cut map packet counts as unknown | The default reply now has room for the map, so nothing was cut. | The cut case asks for a smaller size. |
+| `test_vault_store_lexical_cut.py`, a restricted activation decides no withheld stored page | The sentence that says where durable material is found takes the room of the one map row at the old size. What the test guards, no withheld page decided and the same reply with and without those pages, holds at every larger size. | The test asks for a larger size. |
+| `test_collection_title_while_creating.py`, a refusal records its release, owner append | Not this change. A lookup of another open change resolves a collection title in a served read and records one more release, depending on whether a pending create has just ended. | Nothing here. The repair belongs to that change. |
+
+A defect that a later check finds in the product code goes to its own change. It does not grow this one.
 
 ## Rejected alternatives
 
