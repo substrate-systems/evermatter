@@ -21,4 +21,3 @@
   - Count a turn once, however many copies checked it, and only where the capture check itself fired, not the episode ask or the file check.
   - Leave out `claude -p` turns, and count a save by the same rule, in both weeks.
   - The result covers the feedback channel together with the new texts, and a file check can join the capture check in the later week. It does not separate them, so a small drop can stay hidden.
-  - Result: the share fell. The check also fired far more often in the later week, and the earlier week held few sessions, so the fall does not show that the check works worse.

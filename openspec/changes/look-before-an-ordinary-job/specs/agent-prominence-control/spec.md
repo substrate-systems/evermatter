@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Recall is asked for before an ordinary job
-The server instructions SHALL ask the agent to recall before it does a job for the person, however ordinary, because the person may have said how they want it done. General questions SHALL still need no recall.
+The server instructions, and the recall text of the `balanced` and `maximal` contracts, SHALL ask the agent to recall before it does a job for the person, however ordinary, because the person may have said how they want it done. At `light` and `off` no job SHALL need a recall that the level does not already ask for. General questions SHALL still need no recall.
 
 #### Scenario: An ordinary job
 - **WHEN** a person asks for a job that names nothing from their life or work, such as labels for six jars, in a client without hooks

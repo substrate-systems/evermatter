@@ -278,7 +278,8 @@ disposition; it is what the next session on any client sees first.
 
 At `balanced` or `maximal`:
 
-Follow the live recall policy: at `balanced`, skip unrelated fresh tasks; at
+Follow the live recall policy: at `balanced`, recall before a job for the person
+too, and skip general questions; at
 `maximal`, recall before every substantive turn. Connection alone does not
 authorize sending context or saving it.
 
@@ -400,8 +401,9 @@ apply — deletion needs its explicit confirm, and the adoption apply surface
 commits only a plan that was previewed. Supersession has no
 server-side gate today; that is named future work, not an implied gate, so the
 confirmation is yours to obtain. When the person says that a saved line is wrong
-and what holds now, those words are the confirmation: replace it at once and say
-so. What you conclude yourself, from a source or a comparison, still needs a yes.
+and what holds now, those words are the confirmation
+([one claim](references/supersession.md#supersede-one-claim)). What you conclude
+yourself, from a source or a comparison, still needs a yes.
 
 `curation.work_item`, `curation.propose`, `curation.preview`, `curation.status` and `curation.propose_compensation` map to `structural_suggestions`; `off` still permits an explicit user request. `curation.relocate` maps to `structural_suggestions` too: it derives and seals the plan that moves or renames a set of pages, and answers with the grouped summary you preview, or with `preparing` when the same call must run again. `curation.apply`, `curation.resume` and `curation.apply_compensation` use `restructure_execution`: preview and confirm one immutable plan fingerprint, let each request run the steps its time allows, let resume continue that approval until the run ends, and confirm compensation separately.
 

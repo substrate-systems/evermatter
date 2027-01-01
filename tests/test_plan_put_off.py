@@ -182,26 +182,40 @@ def test_a_plan_that_holds_the_field_but_does_not_name_it_gains_the_declaration(
     _until(lambda: marked_on(root) == [18, 19])  # The dates are indexed again, since rows already hold the field.
 
 
-@pytest.mark.parametrize(("changes", "warned"), [
-    ({"deferred_until": "2026-12-18"}, True),
-    ({"deferred_until": "2026-12-11"}, False),
-    ({"deferred_until": "2026-12-18", "window_end": "2026-12-24"}, False),
+@pytest.mark.parametrize(("changes", "said"), [
+    ({"deferred_until": "2026-12-18"}, "Its date stays 2026-12-11, and nothing raises it before 2026-12-18"),
+    ({"deferred_until": "2026-12-11"}, None),
+    ({"deferred_until": "2026-12-18", "window_end": "2026-12-24"}, None),
 ])
-def test_a_put_off_past_the_last_day_names_that_day(service, changes, warned):
-    """The item ends on the 11th; a person who says "next Friday" may not have that in mind."""
+def test_a_put_off_past_the_date_of_an_item_names_both_days(service, changes, said):
+    """The item's date is the 11th; a person who says "next Friday" may not have that in mind."""
     root = service.root
     row = served_plan(root, of_the_example())
 
     summary = put_off(root, row, **changes)["user_summary"]
 
-    assert ("That is after its last day, 2026-12-11, so nothing reminds you before it ends" in summary) is warned
+    assert (said in summary) if said else ("stays" not in summary)
 
 
-def test_a_new_item_put_off_past_its_last_day_names_that_day(file_vault):
+def test_a_new_item_put_off_past_its_date_names_both_days(file_vault):
     create_plan(file_vault)
     reply = call(file_vault, "plan_memory", action="add", collection=PLAN, why=WHY, item={
         "title": "Use the voucher", "window_end": "2026-12-11", "deferred_until": "2026-12-18"})
-    assert "after its last day, 2026-12-11" in reply["user_summary"]
+    assert "Its date stays 2026-12-11, and nothing raises it before 2026-12-18" in reply["user_summary"]
+
+
+def test_a_put_off_in_the_plans_own_field_names_both_days(service):
+    """Defect: the reply judged `deferred_until`, which this plan does not read, and said nothing about `later`."""
+    root = service.root
+    row = served_plan(root, before_the_field(
+        "follow_up: {owner: who, deferred_until: later}\n",
+        "    who: {type: string}\n    later: {type: date}\n    deferred_until: {type: date}\n"))
+
+    both = put_off(root, row, later="2026-12-10", deferred_until="2026-12-18")["user_summary"]
+    late = put_off(root, row_of(root), later="2026-12-18")["user_summary"]
+
+    assert "stays" not in both
+    assert "Its date stays 2026-12-11, and nothing raises it before 2026-12-18" in late
 
 
 def test_a_write_that_only_names_the_fields_in_follow_up_says_so(service):

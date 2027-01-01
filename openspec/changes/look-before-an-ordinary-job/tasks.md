@@ -1,7 +1,7 @@
 ## 1. Change
 
 - [x] 1.1 Add the clause to the server's instructions within their limit.
-- [x] 1.2 Play ordinary jobs, passing remarks and general questions on the old and the new text.
+- [ ] 1.2 With the sentence as it ships, play ordinary jobs, passing remarks and general questions on the old and the new text.
 
 ## 2. After the release
 

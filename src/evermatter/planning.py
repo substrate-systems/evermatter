@@ -201,22 +201,33 @@ def unread_put_off(manifest: collections.CollectionManifest, supplied: Mapping[s
     return named if supplied.get(DEFERRED_UNTIL) is not None and named not in supplied else None
 
 
-def put_off_past_the_end(
-    manifest: collections.CollectionManifest, supplied: Mapping[str, Any], stored: Mapping[str, Any] | None,
-) -> str | None:
-    """The item's last day, when this write puts the item off to a day after it; None also where either is unknown.
+def sets_a_day(supplied: Mapping[str, Any]) -> bool:
+    """Whether a write sets any day. Only then can it put an item off in a field that the plan itself names."""
+    return any(_calendar_day(value) is not None for value in supplied.values())
 
-    The dates are the ones that the agenda reads. An item with an end and a due day lasts to the later one.
+
+def put_off_to(manifest: collections.CollectionManifest, supplied: Mapping[str, Any]) -> dt.date | None:
+    """The day that this write puts the item off to, read from the field that the plan's `follow_up` names."""
+    follow_up = manifest.follow_up
+    return _calendar_day(supplied.get(follow_up.deferred_until)) if follow_up and follow_up.deferred_until else None
+
+
+def dates_put_off_past(
+    manifest: collections.CollectionManifest, supplied: Mapping[str, Any], stored: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """The item's own dates that stand before the day that this write puts it off to, with that day; empty without one.
+
+    The dates are the ones that the agenda reads, the end and the due day.
     """
     from .collection_store import date_index
 
-    dated = date_index.effective(manifest)
-    until = _calendar_day(supplied.get(DEFERRED_UNTIL))
+    dated, until = date_index.effective(manifest), put_off_to(manifest, supplied)
     if dated is None or until is None:
-        return None
+        return {}
     item = {**(stored or {}), **supplied}
-    days = [day for name in (dated.ends, dated.due) if name and (day := _calendar_day(item.get(name))) is not None]
-    return max(days).isoformat() if days and until > max(days) else None
+    days = {day for name in (dated.ends, dated.due) if name and (day := _calendar_day(item.get(name))) is not None}
+    passed = sorted(day.isoformat() for day in days if day < until)
+    return {"put_off_to": until.isoformat(), "put_off_past": passed} if passed else {}
 
 
 def _calendar_day(value: Any) -> dt.date | None:

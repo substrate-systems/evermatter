@@ -144,6 +144,7 @@ _PLAN_RECEIPT_FIELDS = (
     "put_off_declared",
     # The item's last day, where the write put the item off to a later one.
     "put_off_past",
+    "put_off_to",
 )
 
 #: The closed mutation state machine. A client may branch on exactly these values and
@@ -3159,8 +3160,9 @@ def project_terminal(
             compact["user_summary"] += f". This plan now has {added}"
         if valid_planning_receipt(leaf) and isinstance(field := leaf.get("put_off_field"), str):
             compact["user_summary"] += f". The item is not put off yet: this plan keeps that day in {field}"
-        if valid_planning_receipt(leaf) and isinstance(ended := leaf.get("put_off_past"), str):
-            compact["user_summary"] += f". That is after its last day, {ended}, so nothing reminds you before it ends"
+        if valid_planning_receipt(leaf) and isinstance(passed := leaf.get("put_off_past"), list):
+            compact["user_summary"] += (
+                f". Its date stays {' and '.join(passed)}, and nothing raises it before {leaf.get('put_off_to')}")
     flagged = _identity_findings(artifact_receipt)
     if flagged and "user_summary" in compact:
         compact["user_summary"] += f". {flagged[0][1]}"

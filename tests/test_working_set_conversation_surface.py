@@ -67,6 +67,11 @@ def test_the_instructions_still_say_what_the_server_is() -> None:
     assert len(text) <= 900, len(text)
 
 
+def test_the_instructions_ask_for_recall_before_an_ordinary_job() -> None:
+    """A client without hooks did an ordinary job its own way, though the person had said how they want it."""
+    assert "do jobs for or write as them (may've said how), call recall_context" in server.SERVER_INSTRUCTIONS
+
+
 def test_initialize_requires_live_policy_before_sending_context() -> None:
     """Connection alone must not override an explicit-only engagement setting."""
     text = server.SERVER_INSTRUCTIONS
