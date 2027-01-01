@@ -494,14 +494,17 @@ class PreparationCapacityBusy(RuntimeError):
     """Another admitted parent temporarily occupies preparation capacity."""
 
 
-#: Every character at which `str.splitlines` ends a line.
-_LINE_ENDS = "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
+#: The general charge excludes carriage returns, which its readers can normalize on input.
+_GENERAL_LINE_ENDS = "\n\v\f\x1c\x1d\x1e\x85\u2028\u2029"
+#: The vector charge also covers lines split on a lone carriage return.
+_LINE_ENDS = _GENERAL_LINE_ENDS + "\r"
 
 
-def _source_line_bound(source: str) -> int:
-    # Match str.splitlines' separators without allocating its line list before
-    # the parser reservation. CRLF ends one line, not two.
-    return 1 + sum(source.count(marker) for marker in _LINE_ENDS) - source.count("\r\n")
+def _source_line_bound(source: str, *, lone_cr: bool = False) -> int:
+    lines = 1 + sum(source.count(marker) for marker in _GENERAL_LINE_ENDS)
+    if lone_cr:
+        lines += source.count("\r") - source.count("\r\n")
+    return lines
 
 
 #: What reading and cutting a page for its vectors takes at most: per source byte, per byte of the
@@ -564,7 +567,7 @@ def _vector_page_bytes(source: str) -> int:
         + sum(_PAGE_RELATION_CHARACTER_BYTES * len(row) + _PAGE_RELATION_BYTES * row.count(",") for row in relations)
         + _PAGE_WORD_BYTES * short_words
         + _PAGE_LINK_BYTES * source.count("[[")
-        + _PAGE_LINE_BYTES * _source_line_bound(source)
+        + _PAGE_LINE_BYTES * _source_line_bound(source, lone_cr=True)
         + _PAGE_ENTRY_BYTES * entries
     )
 
@@ -704,7 +707,8 @@ class SemanticPreparation:
 
         Taking the lower one means that no page is refused which the general charge admits. Neither is a proof:
         the one for vectors is measured on the kinds of page that `tests/test_long_pages_get_vectors.py` lists,
-        and the general one undercounts a page that is mostly links.
+        and the general one undercounts a page that is mostly links, long rows of relation targets or lines that end
+        in a lone carriage return. Such a page is admitted at the general charge, as it was before the lower one.
         """
         return general if vectors is None else min(general, vectors)
 
@@ -720,6 +724,8 @@ class SemanticPreparation:
         frontmatter = find_corpus.FRONTMATTER_PATTERN.match(self.source)
         # The claim reader, the reader of an origin comment and the one of block names each parse the Markdown of the
         # page. The lower charge does not count that, so a page that one of them may parse keeps the general one.
+        # A reading whose JSON spells the marker of an origin comment with escapes is charged too low. Only a page
+        # edited by hand can hold one: the writer of readings escapes no letter.
         parsed = (
             claims.claim_level_enabled() or provenance.may_have_origin(self.source)
             or semantic_blocks.may_read_block_names(self.source)
@@ -760,8 +766,8 @@ class SemanticPreparation:
         """The bound on cutting the page.
 
         The general charge counts an upper bound of paragraphs, hard-split pieces and one possible
-        unit per line, four bytes per codepoint, and eight vector copies: retained encode parts,
-        concatenation and reuse assembly, both projections and publication blobs.
+        unit per line, four bytes per codepoint, and eight vector copies across encoding, reuse assembly,
+        both projections and publication blobs.
         `vector_page_bytes` already holds the page's text and lines, so only the title is added, which
         every chunk repeats: at most one chunk per line and per 250 characters.
         Pass the width only before timed segmentation, which encodes one window of lines per line, and

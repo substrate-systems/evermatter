@@ -206,7 +206,7 @@ STORE_PICTURE_TERMS = "store_picture_terms_seen"
 #: File mode does the same through `semantic_drain.preparation_policy`, which contains this count.
 #: A build with a lower count skips every count from its own up, so nothing is tried twice after a
 #: rollback, and a page that it parks is tried once more when the update returns.
-PARKED_ATTEMPTS = (1 << 30) + 2
+PARKED_ATTEMPTS = (1 << 30) + 3
 #: The lowest count that a build parked with. No page fails that often.
 _FIRST_PARKED_ATTEMPTS = 1 << 30
 #: Joins a page's byte hash to the picture-terms version in a picture page's stamp (`stamp_basis`).

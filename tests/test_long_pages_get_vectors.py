@@ -17,6 +17,7 @@ from evermatter import (
     embeddings,
     find_corpus,
     markdown_regions,
+    media_readings,
     preserve,
     runtime_resources,
     semantic_blocks,
@@ -56,6 +57,7 @@ KINDS = {
     "long statements with an emoji": "- [decision] " + "word " * 400 + "😀\n",
     "one line of single letters": "я " * 60,
     "one line of number signs": "## " * 60,
+    "one line of short sentences": "1." * 100,
     "relations with many targets": "## Decision\n- relations: " + "a: [[b]], " * 200 + "\n",
     "relations with short targets": "## Decision\n- relations: " + "a," * 400 + "\n",
     "a long Russian relation": "## Decision\n- relations: " + "слово" * 400 + "\n",
@@ -167,7 +169,7 @@ DEAR = {
 
 def general_charge(source: str, page, chunks: list[str], units, *, timed: int = 0) -> tuple[int, int, int]:
     """What every reader of the page is charged to parse, cut and publish it."""
-    lines = runtime_resources._source_line_bound(source)
+    lines = 1 + sum(source.count(end) for end in "\n\v\f\x1c\x1d\x1e\x85\u2028\u2029")
     frontmatter = find_corpus.FRONTMATTER_PATTERN.match(source).group(1)
     parse = 8 * len(source.encode()) + 4096 * lines + 512 * len(frontmatter.encode())
     parse += 2 * runtime_resources._yaml_expanded_cost(frontmatter, maximum=1 << 40)
@@ -225,6 +227,30 @@ def test_a_page_whose_markdown_is_parsed_keeps_the_general_charge_at_every_stage
     assert held == general_charge(source, page, chunks, state.occurrences)
 
 
+def test_lone_carriage_returns_count_only_in_the_lower_page_charge(tmp_path: Path, monkeypatch) -> None:
+    source = HEAD + "<!-- exomem-origin:v2 -->\n" + "- a\r" * 1_000 + "last\n"
+    page, chunks, state = cut(tmp_path, source)
+
+    assert charges(monkeypatch, source, page, chunks, state.occurrences) == general_charge(
+        source, page, chunks, state.occurrences,
+    )
+    assert runtime_resources._vector_page_bytes(source) == runtime_resources._vector_page_bytes(source.replace("\r", "\n"))
+
+
+@pytest.mark.parametrize("text", ["- 04:00, 4 \\u00b0C\n", "- the tide, 3 m\\u00e8tres\n"], ids=ascii)
+def test_an_escape_in_a_readings_block_costs_a_long_page_no_vectors(text: str) -> None:
+    """The writer of readings escapes signs such as `#`, and a note may hold any escape."""
+    source = HEAD + "<!-- a remark -->\n\n## Readings\n\n```json\n" + text * 20 + "```\n\n" + "A line.\n" * 6_000
+    plain = source.replace("\\u", "u")
+
+    def charge(text: str) -> int:
+        with runtime_resources.parser_preparation(len(text.encode())) as preparation:
+            preparation.hold(text.encode(), vectors=True)
+            return preparation.reserved
+
+    assert charge(source) == pytest.approx(charge(plain), rel=0.01)
+
+
 @pytest.mark.parametrize("line_end", ["\n", "\r\n", "\r", "\x85", "\u2028"], ids=ascii)
 @pytest.mark.parametrize("row", ["- id: a", "* ID : a", "+ _id_: a", "  -   - id: a", "-\t__Id -: a", "-\u00a0id:a", "- _-_ id: a"])
 def test_every_section_whose_block_names_are_read_is_known_beforehand(monkeypatch, row: str, line_end: str) -> None:
@@ -257,7 +283,13 @@ def imported_page(text: str) -> str:
     return adopt.render_text_source(planned, text, date_iso="2026-01-02", collection=None)
 
 
-@pytest.mark.parametrize("render", [scan_page, imported_page])
+def scan_with_readings(text: str) -> str:
+    unit = media_readings.Unit("c1", (0.0, 0.0, 0.5, 0.5), "A line read by hand", None)
+    batch = media_readings.Batch("0" * 64, 1, "example-vision-model", media_readings.CLIENT, None, units=(unit,))
+    return media_readings.with_block(scan_page(text), [batch])
+
+
+@pytest.mark.parametrize("render", [scan_page, scan_with_readings, imported_page])
 def test_a_long_scan_or_import_fits_the_preparation_limit(tmp_path: Path, render) -> None:
     source = render("a line of a scanned document\n" * 12_000)
 
@@ -305,6 +337,35 @@ def test_waiting_chunks_are_charged_for_a_wide_character_in_the_title(tmp_path: 
 
     assert len(chunks) > 10
     assert vectors._rows_bytes(rows) >= kept
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param("- supports [[a]]\n" * 2_000, id="note relations"),
+        pytest.param(
+            "## Decision\n- relations: " + ", ".join(["supports: [[a]]"] * 2_000) + "\n\nWhat we chose.\n",
+            id="statement relations",
+        ),
+        pytest.param("## Decision\n" * 5_000, id="headings without a text"),
+        pytest.param("- [decision!] a\n" * 5_000, id="malformed labels"),
+        pytest.param("## Decision\n- relations: " + ", ".join(["zzz: [[a]]"] * 2_000) + "\n\nWhat we chose.\n", id="unknown relations"),
+    ],
+)
+def test_a_waiting_page_is_charged_for_the_records_it_keeps(tmp_path: Path, body: str) -> None:
+    source = HEAD + body
+    none = np.zeros((0, WIDTH), dtype=np.float32)
+    semantic_index.current_parent_index_state(tmp_path, REL, source=HEAD + "Warm.\n")
+    gc.collect()
+    tracemalloc.start()
+    try:
+        state = semantic_index.current_parent_index_state(tmp_path, REL, source=source)
+        rows = embeddings.ParentRows(replacement=None, unit=(state, none, 1.0), producer=None)
+        retained = tracemalloc.get_traced_memory()[0]
+    finally:
+        tracemalloc.stop()
+
+    assert vectors._rows_bytes(rows) >= 1.15 * retained
 
 
 def test_a_file_in_slices_holds_one_array_and_keeps_the_order(monkeypatch: pytest.MonkeyPatch) -> None:
