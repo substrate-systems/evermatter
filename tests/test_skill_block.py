@@ -97,28 +97,47 @@ def test_a_skill_linked_twice_or_by_itself_or_through_a_plain_note_is_listed_onc
     assert _block(skills_vault, MEETING)["skills"] == [{"name": "check-earlier-notes", "ref": CHECK}]
 
 
-def test_a_long_page_resolves_no_more_than_twenty_distinct_links(skills_vault):
-    """A page that links dozens of skills must not cost a lookup for each."""
-    total = skill_block.MAX_LINKS + 5
+def test_a_page_lists_every_skill_it_links(skills_vault):
+    """Defect: a page that linked more than twenty skills listed the first twenty and told of no cut."""
+    total = 25
     for number in range(total):
         _skill_page(skills_vault, f"{KB}/Skills/s{number:02d}/SKILL.md", f"s{number:02d}")
     links = "".join(f"{n}. [[Skills/s{n:02d}/SKILL]]\n" for n in range(total))
     _skill_page(skills_vault, MEETING, "meeting", links)
     _refresh(skills_vault)
 
-    names = [item["name"] for item in _block(skills_vault, MEETING)["skills"]]
+    block = _block(skills_vault, MEETING)
 
-    assert names == [f"s{n:02d}" for n in range(skill_block.MAX_LINKS)]
+    assert [item["name"] for item in block["skills"]] == [f"s{n:02d}" for n in range(total)]
+    assert "links_unchecked" not in block
 
 
-def test_ordinary_path_links_cost_no_lookup_and_leave_the_cap_to_skill_links(skills_vault):
-    """A step list that cites many notes by path must still list the skills it links after them."""
+def test_links_that_were_not_looked_up_are_counted(skills_vault, monkeypatch):
+    """A link by title costs file checks, so their number is bounded, and the block says how many it left."""
+    monkeypatch.setattr(skill_block, "MAX_LOOKUPS", 3)
     _skill_page(skills_vault, CHECK, "check-earlier-notes")
-    cited = "".join(f"- [[Notes/Insights/note-{n}]]\n" for n in range(skill_block.MAX_LINKS + 5))
+    titles = "".join(f"- [[Unknown title {n}]]\n" for n in range(5))
+    _skill_page(skills_vault, MEETING, "meeting", titles + "Last: [[Skills/check-earlier-notes/SKILL]].\n")
+    _refresh(skills_vault)
+
+    block = _block(skills_vault, MEETING)
+
+    assert block["skills"] == [{"name": "check-earlier-notes", "ref": CHECK}]
+    assert block["links_unchecked"] == skill_block.LINKS_UNCHECKED.format(count=2)
+
+
+def test_a_path_to_an_ordinary_note_counts_as_no_lookup(skills_vault, monkeypatch):
+    """A step list that cites many notes by path still lists the skills it links after them, and misses none."""
+    monkeypatch.setattr(skill_block, "MAX_LOOKUPS", 3)
+    _skill_page(skills_vault, CHECK, "check-earlier-notes")
+    cited = "".join(f"- [[Notes/Insights/note-{n}]]\n" for n in range(8))
     _skill_page(skills_vault, MEETING, "meeting", cited + "Last: [[Skills/check-earlier-notes/SKILL]].\n")
     _refresh(skills_vault)
 
-    assert _block(skills_vault, MEETING)["skills"] == [{"name": "check-earlier-notes", "ref": CHECK}]
+    block = _block(skills_vault, MEETING)
+
+    assert block["skills"] == [{"name": "check-earlier-notes", "ref": CHECK}]
+    assert "links_unchecked" not in block
 
 
 def test_a_linked_skill_written_after_the_catalogue_was_built_is_listed_from_its_page(skills_vault):

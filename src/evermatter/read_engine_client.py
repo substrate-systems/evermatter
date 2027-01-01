@@ -899,7 +899,7 @@ def read_frame_state(
             "mode_change": skill_block.MODE_CHANGE,
             # A key that is there may give the skill another mode, whatever its value.
             "mode_keys": [vault_skills.DISABLE_MODEL_INVOCATION, vault_skills.USER_INVOCABLE, vault_skills.STATUS],
-            "links": skill_block.MAX_LINKS,
+            "links": skill_block.MAX_LOOKUPS,
             "files": {
                 "listed": skill_files.BLOCK_FILES,
                 "scanned": skill_files.SCAN_MAX,

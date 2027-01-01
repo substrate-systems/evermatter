@@ -524,14 +524,20 @@ def test_names_outside_the_agent_skills_format_and_names_two_skills_share_are_no
     assert "plan-a-trip" in names
 
 
-def test_a_skill_whose_manifest_would_pass_the_limit_is_not_offered_and_the_others_are(trip_vault, monkeypatch):
+def test_a_skill_with_too_many_files_is_served_and_names_those_it_lacks(trip_vault, monkeypatch):
+    """Defect: a skill whose folder passed the limits was missing from the client's list, and nothing said so."""
     monkeypatch.setattr(skill_files, "SERVED_MAX_FILES", 3)
     for number in range(3):
-        _write(trip_vault, f"{TRIP}/references/extra-{number}.md", "# Extra\n")
+        _write(trip_vault, f"{TRIP}/references/extra-{number}.md", "# Extra\n" * 200)
 
-    names = [entry["frontmatter"]["name"] for entry in _list(trip_vault)["skills"]]
+    entry = _entry(trip_vault, "plan-a-trip")
 
-    assert "plan-a-trip" not in names and "book-a-hotel" in names
+    uris = [resource["uri"] for resource in entry["resources"]]
+    page = _bytes(trip_vault, f"{skills_extension.SCHEME}plan-a-trip/SKILL.md").decode()
+    assert len(uris) == 3 and uris[0].endswith("plan-a-trip/SKILL.md")
+    for number in range(3):
+        path = f"references/extra-{number}.md"
+        assert f"`{path}`" in page and f"{skills_extension.SCHEME}plan-a-trip/{path}" not in uris
 
 
 def test_the_list_pages_by_name_with_a_cursor_that_loses_and_repeats_no_skill(trip_vault, monkeypatch):

@@ -126,7 +126,7 @@ def test_a_skill_page_whose_body_passes_the_authoring_limit_is_reported_and_its_
 
 
 def test_a_skill_folder_past_the_extension_limits_is_reported(skills_vault, monkeypatch):
-    """The extension leaves such a skill out of the client's list, so the owner learns why it is missing there."""
+    """The extension hands such a skill over without some of its files, so the owner learns why they are missing there."""
     monkeypatch.setattr(skill_files, "SERVED_MAX_FILES", 3)
     _skill_page(skills_vault, CHECK, "check-earlier-notes")
     _skill_page(skills_vault, MEETING, "meeting")
