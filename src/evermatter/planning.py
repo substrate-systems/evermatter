@@ -201,6 +201,32 @@ def unread_put_off(manifest: collections.CollectionManifest, supplied: Mapping[s
     return named if supplied.get(DEFERRED_UNTIL) is not None and named not in supplied else None
 
 
+def put_off_past_the_end(
+    manifest: collections.CollectionManifest, supplied: Mapping[str, Any], stored: Mapping[str, Any] | None,
+) -> str | None:
+    """The item's last day, when this write puts the item off to a day after it; None also where either is unknown.
+
+    The dates are the ones that the agenda reads. An item with an end and a due day lasts to the later one.
+    """
+    from .collection_store import date_index
+
+    dated = date_index.effective(manifest)
+    until = _calendar_day(supplied.get(DEFERRED_UNTIL))
+    if dated is None or until is None:
+        return None
+    item = {**(stored or {}), **supplied}
+    days = [day for name in (dated.ends, dated.due) if name and (day := _calendar_day(item.get(name))) is not None]
+    return max(days).isoformat() if days and until > max(days) else None
+
+
+def _calendar_day(value: Any) -> dt.date | None:
+    """The day that a stored or supplied date or time names, or None."""
+    try:
+        return dt.date.fromisoformat(str(value)[:10])
+    except ValueError:
+        return None
+
+
 def require_valid_window(supplied: Mapping[str, Any]) -> None:
     """Refuse a bad window value before a write adds the fields that would carry it."""
     _validate_optional(

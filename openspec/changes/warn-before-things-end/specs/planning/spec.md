@@ -39,6 +39,14 @@ When a plan declares a field `deferred_until` and its `follow_up` names another 
 - **WHEN** an agent sets `deferred_until` on an item
 - **THEN** the value is saved, and the reply says that the item is not put off yet and names `later`
 
+### Requirement: A put-off past the last day says so
+When a write puts an item off to a day after its end or due day, the write SHALL be saved, and the reply SHALL name that last day and say that nothing reminds the person before it.
+
+#### Scenario: A voucher put off too far
+- **GIVEN** an item that ends on the 11th
+- **WHEN** an agent puts it off to the 18th
+- **THEN** the item is put off, and the reply says that the 18th is after its last day, the 11th
+
 ### Requirement: The shipped example of a plan names its deferral
 The plan example that `records.describe` serves SHALL declare `owner`, `deferred_until` and `deferral_note`, and a `follow_up` that names them.
 

@@ -345,7 +345,8 @@ def _with_own_fields(
     edited in place refuses the write, naming the fields.
 
     The second value is what the reply adds to the receipt: the fields that the plan gained, whether its `follow_up`
-    now names one for the day of a put-off, and the field for that day that this write missed (`planning.unread_put_off`).
+    now names one for the day of a put-off, the field for that day that this write missed (`planning.unread_put_off`), and the last
+    day of an item that is put off to a later one (`planning.put_off_past_the_end`).
     """
     supplied = values.get("item") if action == "add" else values.get("changes") if action == "update" else None
     if not isinstance(supplied, Mapping) or not planning.sets_an_own_field(supplied):
@@ -355,9 +356,13 @@ def _with_own_fields(
         raise refused
     unread = planning.unread_put_off(manifest, supplied)
     told: dict[str, Any] = {"put_off_field": unread} if unread else {}
+    puts_off = supplied.get(planning.DEFERRED_UNTIL) is not None and not unread
+    stored = _stored_item(vault_root, manifest, values) if puts_off and action == "update" else None
     added = planning.fields_to_add(manifest, supplied)
     if not added or _undeclared(manifest, supplied, added):
         # Another undeclared field refuses the write anyway; adding these first would leave them behind.
+        if puts_off and (ended := planning.put_off_past_the_end(manifest, supplied, stored)):
+            told["put_off_past"] = ended
         return values, told
     planning.require_valid_window(supplied)
     try:
@@ -387,6 +392,8 @@ def _with_own_fields(
         told["added_fields"] = list(added.fields)
     if planning.DEFERRED_UNTIL in added.follow_up:
         told["put_off_declared"] = True
+    if puts_off and (ended := planning.put_off_past_the_end(revised_manifest, supplied, stored)):
+        told["put_off_past"] = ended
     return values, told
 
 

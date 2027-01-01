@@ -182,6 +182,28 @@ def test_a_plan_that_holds_the_field_but_does_not_name_it_gains_the_declaration(
     _until(lambda: marked_on(root) == [18, 19])  # The dates are indexed again, since rows already hold the field.
 
 
+@pytest.mark.parametrize(("changes", "warned"), [
+    ({"deferred_until": "2026-12-18"}, True),
+    ({"deferred_until": "2026-12-11"}, False),
+    ({"deferred_until": "2026-12-18", "window_end": "2026-12-24"}, False),
+])
+def test_a_put_off_past_the_last_day_names_that_day(service, changes, warned):
+    """The item ends on the 11th; a person who says "next Friday" may not have that in mind."""
+    root = service.root
+    row = served_plan(root, of_the_example())
+
+    summary = put_off(root, row, **changes)["user_summary"]
+
+    assert ("That is after its last day, 2026-12-11, so nothing reminds you before it ends" in summary) is warned
+
+
+def test_a_new_item_put_off_past_its_last_day_names_that_day(file_vault):
+    create_plan(file_vault)
+    reply = call(file_vault, "plan_memory", action="add", collection=PLAN, why=WHY, item={
+        "title": "Use the voucher", "window_end": "2026-12-11", "deferred_until": "2026-12-18"})
+    assert "after its last day, 2026-12-11" in reply["user_summary"]
+
+
 def test_a_write_that_only_names_the_fields_in_follow_up_says_so(service):
     """Every field is there, so the write adds none, and the plan still changes."""
     root = service.root
