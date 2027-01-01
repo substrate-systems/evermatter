@@ -625,7 +625,53 @@ def test_capture_namespace_rejects_private_writes_even_from_unrestricted_owner(c
             vault_module.batch_atomic_write([
                 vault_module.PlannedWrite(target, "---\nproject: private-project\n---\nprivate body\n"),
             ], vault_root=vault)
+        from evermatter import save_targets
+
+        page = {"kind": "page", "path": target.relative_to(vault).as_posix()}
+        outside = {"kind": "page", "path": PUBLIC}
+        assert save_targets.allowed(vault, [page, outside]) == [outside]
     assert not target.exists()
+
+
+def test_a_row_goes_back_to_python_once_the_vault_has_a_scope(vault):
+    from evermatter import save_targets
+
+    collection = "Knowledge Base/Records/Invented moorings/_collection.md"
+    targets = [{"kind": kind, "path": collection} for kind in ("collection", "row")]
+    with principal.request_scope(principal.owner_principal(surface="cli")):
+        assert save_targets.allowed(vault, targets) == targets
+        scope = policy.governance_root(vault) / "scopes/boathouse.yaml"
+        scope.parent.mkdir(parents=True, exist_ok=True)
+        scope.write_text(f'governance_version: 1\nid: {SCOPE}\npaths: ["Boathouse/**"]\n', encoding="utf-8")
+        assert save_targets.allowed(vault, targets) == []
+
+
+def test_a_protected_original_is_refused_though_its_page_may_be_written(vault):
+    from evermatter import access, preserve, save_targets
+
+    kept = "Knowledge Base/Evidence/Harbor watch/Lamp logs/order.txt"
+    page, original = {"kind": "page", "path": f"{kept}.md"}, {"kind": "original", "path": kept}
+    with principal.request_scope(principal.owner_principal(surface="cli")):
+        assert save_targets.allowed(vault, [page, original]) == [page, original]
+        (vault / "Knowledge Base" / access.ACCESS_FILENAME).write_text(
+            "readonly: ['Evidence/Harbor watch/Lamp logs/order.txt']\n", encoding="utf-8")
+        assert save_targets.allowed(vault, [page]) == [page]
+        with pytest.raises(preserve.PreserveError) as refused:
+            save_targets.allowed(vault, [page, original])
+    assert refused.value.code == "READONLY_PROTECTED"
+
+
+def test_an_original_beside_a_protected_name_goes_back_to_python(vault):
+    """Python asks about more names than a save writes: of a Source with a file, the page that it has without one."""
+    from evermatter import access, save_targets
+
+    folder = "Knowledge Base/Sources/App notes"
+    original = {"kind": "original", "path": f"{folder}/2026-03-10-winch-order.csv"}
+    page = {"kind": "page", "path": f"{original['path']}.md"}
+    with principal.request_scope(principal.owner_principal(surface="cli")):
+        for rule, allowed in (("Sources/Bells", [page, original]), ("Sources/App notes/2026-03-10-winch-order.md", [page])):
+            (vault / "Knowledge Base" / access.ACCESS_FILENAME).write_text(f"readonly: ['{rule}']\n", encoding="utf-8")
+            assert save_targets.allowed(vault, [page, original]) == allowed
 
 
 def test_unresolved_configuration_stays_unavailable_to_reads_and_capture(configured_boundary, vault):
@@ -1159,6 +1205,17 @@ def test_no_writer_moves_protected_content_into_a_capture_namespace(configured_b
             commands.op_move_file(vault, old_path=PRIVATE, new_path="Knowledge Base/Capture/private.md")
     assert (vault / PRIVATE).exists()
     assert not (vault / "Knowledge Base/Capture/private.md").exists()
+
+
+def test_a_change_of_capture_folders_invalidates_a_save(configured_boundary, vault):
+    from evermatter import read_engine_client
+
+    config, _ = configured_boundary
+    before = read_engine_client.governance_digest(vault)
+    data = json.loads(config.read_text(encoding="utf-8"))
+    data["capture_paths"].append("Knowledge Base/Notes")
+    config.write_text(json.dumps(data), encoding="utf-8")
+    assert read_engine_client.governance_digest(vault) != before
 
 
 def test_a_limited_caller_hears_no_name_of_a_folder_that_it_may_not_see(configured_boundary, vault):

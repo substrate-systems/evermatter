@@ -4,6 +4,8 @@
   - Proof: `tests/test_request_latency_contract.py` passes, and it fails when a command is taken out of both rows.
 - [x] 1.2 Record in `move-store-writer-out-of-process` which decisions D5 replaces.
   - Proof: its proposal names this change and the three decisions.
+- [ ] 1.3 Audit the core's saves once a day, off by default, and report the result in the service's status.
+  - Proof: `tests/test_save_audit.py` passes. `native/test_served_saves.py` audits the saves of the core itself without a difference.
 
 ## 2. Pieces
 
@@ -20,6 +22,21 @@ Each task closes when its piece's own change archives. That change holds the pie
 - [ ] 2.8 The protocol, with a setting that brings the Python listener and its filter back until 2.9.
 - [ ] 2.9 Retirement of Python's core paths, after an explicit approval.
   - Before it: the core computes the list of due items itself. Until then the worker computes it, and during a recall the engine asks the door's copy of it, never the worker (D1, D10).
+- [ ] 2.10 A core that can be neither closed nor killed stops the shutdown of the service from passing in silence. Today `collection_store/runtime.py` writes a warning, and nothing that a person reads tells of it. It holds back no switch: a core that its service cannot stop saves nothing once the service is gone.
+  - Proof: a test holds such a core through a shutdown, and the service's next status names it.
+- [ ] 2.11 Before a store-mode vault takes a source erasure: `source_eraser.py` also removes the text from the save journals of the core, from those that the folder `held` keeps for an open finding, and from the `core.result.*` rows. They keep it for days after a save, and the folder `held` keeps it until the owner closes the finding. A note that cites a source writes a link into the page of the source, so the journals of `create_note` and `supersede_note` hold that page too. The erasure of a store-mode vault is refused until then.
+  - Proof: a test erases a source that the core saved and that a note of the core cites, one of the two saves with an open finding. It finds the text in no journal, no kept journal and no row, and the status says that the journal of the finding is gone.
+- [ ] 2.12 Before `save_evidence` or `save_source` may be switched on: a file that Python placed for a core which then died, and that the importer registered before the save was settled, goes or is named for the owner. Today it stays in the vault, and nothing is lost.
+  - Proof: a test imports the placed file between the death of the core and the settling of its save.
+- [ ] 2.13 Before `save_evidence` or `save_source` may be switched on: a save that a retry or the sweep settles gets the same work after it as one that answers its own call. Today `save_door.follow_settled` calls neither the `follow` of the kept file nor `_advise_text`, as `save_route.run` does. So the reading of the file waits for the file watcher or the next sweep, the upload is not released, the names of its tables are not stored, and the answer does not say what the text is near to.
+  - Proof: a test settles such a save by a retry and by the sweep, and finds the same work done as after a save that answered.
+- [ ] 2.14 Before the door hands saves over (`save_settle.arriving`): `IdempotencyStore.run` also does the work after a save whose token arrives with the request and is already saved. Today it only answers there, with and without a key, and only a test comes in this way.
+  - Proof: a test hands over a token that is saved, and finds the line in the log and the heat once.
+- [ ] 2.15 Before `save_evidence` or `save_source` may be switched on: the folder of the core's journals outlives a loss of power right after a vault's first save that places a file. `Route.grant` makes the folder and does not sync the one above it. It runs at every save, so it syncs only when it made the folder.
+  - Proof: a test counts one sync of the folder above at the first grant, and none at the next.
+- [ ] 2.16 Before bin saves may switch on, prove that Python places the side file and the core records its move (design D17).
+  - Proof: `native/test_save_bin.py` compares the rows and files of both writers and checks refusal, a late rename and a dead writer.
+  - Proof: `note::lifecycle::delete::tests::a_side_file_prepared_for_one_slot_cannot_commit_to_another` checks a change of slot.
 
 ## 3. Reads 1 (design D10)
 
@@ -124,3 +141,61 @@ Each task closes when its piece's own change archives. That change holds the pie
 - [ ] 6.1 On the installed service, every command in `programme-public-warm` meets its row over one window, on Linux and on Windows.
   - Proof: a private report names the release and the window for each command.
 - [ ] 6.2 Archive this change with `openspec archive`. Run the strict gate before and after.
+
+## Save withdrawal (design D18)
+
+- [ ] Record the store audit number and collection transaction heads before the first core save of an opening.
+- [ ] Close the interval on withdrawal, resume its Python derivations after a restart and show completion in status.
+- [ ] Run the withdrawal drill with both writers and a Python-only twin in Full CI.
+- [ ] Check that the comparison sees a planted fault in each derived table.
+- [ ] Derive the pages again that link to a page of the interval or name it, and take back one save of each open command in the drill.
+  - Proof: the drill and `tests/test_save_rebuild.py` are red with a wrong row of such a page until the rebuild reaches it.
+- [ ] Put the earlier text of a note back with `revert` in the drill, after a save by the core and a withdrawal.
+- [ ] Judge what a save did against its request in the daily audit, by the exact rules of D12.
+  - Proof: no difference over the conformance cases and the histories, and a difference for a lost line, a moved line, a changed word and a lost value.
+- [ ] Remove outcomes and journals that are older than 30 days in the audit's daily run, also after a withdrawal.
+- [ ] Hand an operation back to Python that no compared save proved, by a list beside `_OPEN` that names the operations of each command.
+- [ ] Name for each operation that the core accepts the case that compares it, and turn the run red when one has none.
+- [ ] Check each save by the core soon after its commit, and withdraw its command over a difference (D12). No save command is switched on before this runs.
+  - Proof: `tests/test_save_check.py`: a right save leaves the switches, a wrong one turns its command off, and a save that seemed wrong during another commit does not.
+- [ ] Hand the saves of every core command to Python while checks are behind, and let the core go on by itself.
+  - Proof: `tests/test_save_check.py`: little memory, a failed check, a dead thread, an unreadable record and a page without its scope set each lead there, and no switch moves.
+- [ ] Judge the scope set of a saved page in the check, and report damage from before a save without blame.
+- [ ] Take a scope set of the core that is resolved where Python's is not, or the other way round, as a difference.
+  - Proof: `tests/test_save_check_scopes.py`: a frame without its video that the core opened withdraws the command in a vault of either layout, at once and after seven days. A page that the core opened and at which Python fails withdraws it too. A frame whose video waits for its derivation, a store right after an upgrade and a policy that cannot be read withdraw nothing.
+- [ ] Let a page go by name whose scope set is not made for seven days, without a withdrawal.
+  - Proof: `tests/test_save_check.py`: a set that both programs leave `unresolved` is judged as right, and one that is never made holds the core for seven days and no longer.
+- [ ] Take a page that Python gives no scope set as right without one at once.
+  - Proof: `tests/test_save_check_scopes.py`: a file of the registries, a part of a container, a frame of such a part and a page whose front matter does not read hold nothing while the pass of the scopes cannot run.
+- [ ] Say who can read a page without its scope set, without a promise that one is made, and say that the rebuild after the withdrawal makes a wrong one anew.
+  - Proof: `tests/test_save_rebuild.py`: a set that opens a page to all, a lost one, one that Python cannot make and one at which Python fails are right again after the rebuild alone. `tests/test_save_check.py`: the pass of the scopes leaves a wrong set as it is, and the status says what holds for a page without one. `tests/test_save_findings.py`: the notice says it for a missing and for a wrong set.
+- [ ] Withdraw the command of a save whose outcome cannot be read, and judge the earlier text that a save keeps in the history.
+  - Proof: `tests/test_save_check.py`: a spoiled result withdraws the command of its journal, or all that are on without one, and a history entry with another text is a difference.
+- [ ] Take a save as wrong that lacks the evidence which the core itself has to leave.
+  - Proof: `tests/test_save_check_evidence.py`: a journal without the earlier text, one with another text and a second row withdraw the command, for an edit and for a replacement. A page that the store took over with a vault of files stays unjudged.
+- [ ] Look for unchecked saves as far back as a token may be old, and keep over an upgrade what waits and what nobody judged.
+  - Proof: `tests/test_save_check.py`: a save with an old token is checked, and three pages that wait still do after the release changed.
+- [ ] Give a save up that ends every check, after at least five tries alone over at least an hour. Withdraw its command only where the check's own error ended these.
+  - Proof: `tests/test_save_check.py`: such a save is found as `check_failed`, and one whose checks run out is counted as `check_ran_out` with its switch as it was. The core goes on after both, and at the third save in a row that runs out Python saves.
+- [ ] Say that a save which a later one replaced before its check is not judged again there, and that the daily audit still looks at it.
+  - Proof: `tests/test_save_check.py`: the save stays `changed_since` also after the later one had its check, the status says who still looks at it, and the daily audit judges both.
+- [ ] Say what ends the hold after three checks in a row that ran out, and let the owner end it.
+  - Proof: `tests/test_save_check.py`: the hold ends with a check that comes to its end, and at once when the owner closes the third save. `tests/test_save_findings.py`: one reply tells of it, once, and sends nobody to repair a page.
+- [ ] Take an error of one rule as an error of the check at that save, and keep what the other rules found there.
+  - Proof: `tests/test_save_check.py`: a `ValueError` and a `KeyError` in the rule for a text, a row, a request and a scope set lead to `check_failed` after the tries alone, with the other saves judged in the first round. A difference found before the error withdraws the command at once and counts once. A `MemoryError` stays one.
+- [ ] Keep all that a damaged or older record of the checks still holds.
+  - Proof: `tests/test_save_check.py`: a damaged entry is left out and counted, and a record without a later field keeps its finding and its owed withdrawal.
+- [ ] Tell the person of a wrong save in the next reply, with what was asked and how to put it right.
+  - Proof: `tests/test_save_findings.py`: the notice for an edited page, a new page and a row, three tellings of one finding, a name that reads like an order, a finding that only its owner closes, and one that comes after that. `tests/test_write_intake_notice.py`: the same through the notice of a signed login, also when its last check takes the names out.
+- [ ] Close nothing and drop no kept text while the record of the checks cannot be read, leave no part of a copy that failed, and do not call a kept text settled whose finding may be lost.
+  - Proof: `tests/test_save_findings.py`: closing a save over a damaged record changes nothing and says so, a part of a copy goes in the same call or with the closing, and the status names the lost entries first, then how to look at the text. `tests/test_save_check.py`: a save that the check could not judge is not called wrong.
+- [ ] Keep the journal of a save with an open finding until its owner closes that finding.
+  - Proof: `tests/test_save_findings.py`: the request and the earlier text are still printed after the daily run removed the old journals, and closing the finding drops them. The unit tests of `journal.rs`: the core's own removal leaves that journal too.
+- [ ] Let the real engine save each kind on a live store, and judge it before its derived rows are made.
+  - Proof: `native/test_saves_right_after.py`: no difference for a right save of each kind, and one for the same save with one other value in its request.
+- [ ] Run drawn, invented saves through both programs on a copy of a large vault, once for each command, with a bounded time. Explain every difference before the command is switched on.
+- [ ] In the same run, time one check of a save on that copy and read the memory of its process, before the first command is switched on. Until then the 60 seconds and the 1 GiB of a check are provisional.
+- [ ] Change the shared config file under one lock, and read the switch back.
+- [ ] Show the switches, the saves of each program, the reasons, the added time and what a rebuild left out in the plain `evermatter status`.
+- [ ] Say in `docs/release.md` what to do before a release without save rebuild is installed.
+- [ ] Measure the rebuild for 10, 1,000 and 10,000 saves in an invented vault on the runner.

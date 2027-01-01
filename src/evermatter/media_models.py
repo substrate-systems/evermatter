@@ -32,6 +32,10 @@ def check_entry(kind: str, spec: dict[str, Any]) -> None:
         _check_recognisers(kind, spec)
     if "faster_whisper" in spec:
         _check_declared_set(kind, spec)
+    if "speaker_policy" in spec:
+        from . import speaker_policy
+
+        speaker_policy.check(kind, spec["speaker_policy"])
 
 
 #: The keys each node of a recogniser group must hold. The reader reads them on a picture's path, so a
