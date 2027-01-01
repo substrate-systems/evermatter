@@ -136,7 +136,8 @@ def planned(cluster, earlier=None, **changes):
     run = tool.begin(cluster, CELL)
     tool.ask(cluster, run, earlier, **PLAN)
     (run.folder / "operator.json").write_text(json.dumps({
-        "item": f"evermatter://memory/{ITEM}", "binding": "4" * 64, "digest": "5" * 64, "lines": [{"id": "a"}], "open": 0,
+        "item": f"evermatter://memory/{ITEM}", "binding": "4" * 64, "digest": "5" * 64, "open": 0,
+        "lines": [{"id": "a", "covers": ["a"]}],
         "goes": [{"id": "g"}], "wait_again": earlier is None, "blocks": {}, **changes}))
     run.done = "planned"
     return run

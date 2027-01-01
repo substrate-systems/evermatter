@@ -7,12 +7,14 @@ the operator or pass for a line of the report.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import sqlite3
 import subprocess
+from collections.abc import Callable
 from contextlib import closing
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -193,6 +195,9 @@ def test_the_operators_script_writes_requests_that_the_cell_takes(folders, tmp_p
     assert (since, ends) == (at.isoformat(), datetime(2027, 1, 27, tzinfo=UTC).isoformat())
     approved = cell_remove.approved(folders, taken(script.to_apply(second, made, goes, disks)))
     assert approved.digest == made["digest"]
+    secret = json.dumps(script.to_apply(second, made, goes, disks)).casefold()
+    assert not [word for word in ("clinic", "harbour", "boats", "knowledge base", CODE) if word in secret]
+    assert not [each for each in plain_digests(folders) if each in secret]
 
     with pytest.raises(NotApproved):  # a disk that came after the plan
         cell_remove.approved(folders, taken(script.to_apply(second, made, goes, [*disks, {**disks[0], "name": "two", "serving": False}])))
@@ -205,6 +210,13 @@ def test_an_open_line_offers_no_digest_and_its_run_stops(folders):
     with pytest.raises(NotApproved) as refused:
         cell_remove.approved(folders, approve(made))
     assert "OPEN_LINES" in refused.value.codes
+
+
+def plain_digests(folders: Folders) -> set[str]:
+    """What somebody could compute from a text or a path that they guessed."""
+    guesses = [WORDS, QUOTE, f"He wrote that {QUOTE}.", "Clinic Letter", "Knowledge Base/Sources/Clinic Letter.md"]
+    files = [file.read_bytes() for file in folders.vault.rglob("*.md")]
+    return {hashlib.sha256(each).hexdigest()[:SHORT_ID] for each in (*(guess.encode() for guess in guesses), *files)}
 
 
 def another_quote(folders: Folders) -> None:
@@ -259,6 +271,78 @@ def test_something_new_on_the_list_needs_a_new_wait(folders):
     assert cell_remove.approved(folders, approve(made))
 
 
+def test_an_unrelated_save_and_the_working_files_of_the_cell_change_no_plan(folders, tmp_path):
+    """Defect: a cell that serves all day asks its owner the same questions again and again."""
+    made = settled_plan(folders)
+    put(folders, "Notes/Shopping.md", 9, "", "Bread, salt and a new lamp for the hall.")
+    data = tmp_path / "data"
+    folders.vault.parent.rename(data)
+    moved = Folders(vault=data / "vault", state=data / "state")
+    (data / "scratch").mkdir()
+    (data / "scratch/upload.txt").write_text(WORDS)
+    again = cell_remove.approved(cell_remove.resting_copy(moved, tmp_path / "copy"), approve(made))
+    assert again.digest == made.digest and again.pages == made.pages + 1
+
+
+@dataclass(frozen=True)
+class Later:
+    """Something that changes after an approval, and the lines that its owner then lets go."""
+
+    change: Callable[[Folders], None]
+    lets_go: Callable[[Plan], list[str]] = lambda _made: []
+
+
+def edited_item(folders: Folders) -> None:
+    another_item_text(folders)
+
+
+def joined_page(folders: Folders) -> None:
+    put(folders, "Sources/.Clinic Letter.parts/part-02.md", 12, 'part_of: "[[Knowledge Base/Sources/Clinic Letter]]"\n',
+        "The second part.")
+
+
+def learned_voice(folders: Folders) -> None:
+    (folders.state / ".voice_profiles.json").write_text(json.dumps({"Keeper": {
+        "centroid": [1.0], "threshold": 0.4, "samples": 2, "is_self": False, "updated": "2026-01-01T00:00:00+00:00"}}))
+
+
+@pytest.mark.parametrize(("later", "waits"), [
+    (Later(edited_item), True),
+    (Later(joined_page), True),
+    (Later(learned_voice, lambda made: [each.id for each in made.findings.voices]), True),
+    (Later(another_quote), False),
+], ids=["an edited item", "a joined page", "a dropped voice", "a new line that may stay"])
+def test_only_something_more_that_goes_starts_the_wait_again(folders, later, waits):
+    """Defect: something goes for good that the owner saw only minutes before, or a harmless line costs a week."""
+    put_file(folders, "Sources/visit.m4a", b"\x00\xff sound")
+    put(folders, "Sources/Clinic Letter.md", 1, "evidence_file: Knowledge Base/Sources/visit.m4a\n", WORDS)
+    before = approve(settled_plan(folders))
+    later.change(folders)
+    ask(folders)
+    first = cell_remove.plan(folders, request_for())
+    goes = later.lets_go(first)
+    ask(folders, *(f"{each.id[:SHORT_ID]}: {'it goes' if each.id in goes else 'it may stay'}" for each in first.asked))
+    made = cell_remove.plan(folders, replace(before, approved=None))
+    assert made.offered and bool(made.new) is waits and set(goes) <= made.new
+    assert cell_remove.operators_part(made)["wait_again"] is waits
+    run = replace(before, approved=made.digest)
+    if waits:
+        with pytest.raises(NotApproved) as refused:
+            cell_remove.approved(folders, run)
+        assert refused.value.codes == ("WAIT_AGAIN",)
+    else:
+        assert cell_remove.approved(folders, run)
+
+
+def test_another_note_is_another_case(folders):
+    request = approve(settled_plan(folders))
+    note = folders.vault / "Knowledge Base/Notes/Please.md"
+    put_file(folders, "Notes/Again.md", note.read_text().replace(number(50), number(51)))
+    with pytest.raises(Stopped) as stopped:
+        cell_remove.approved(folders, replace(request, note=memory_refs.memory_ref(number(51))))
+    assert stopped.value.code is Stop.NEW_CASE
+
+
 @pytest.mark.parametrize("change", [
     {"recipient": "age1" + "z" * 58}, {"item": memory_refs.memory_ref(number(2))},
 ])
@@ -303,6 +387,24 @@ def test_a_group_never_goes_as_one(thread):
     made = cell_remove.plan(thread, request_for())
     assert Block.GROUP_CANNOT_GO in made.blocks
     assert not {each.id for each in group.members} & {each.id for each in made.settled.goes}
+    named = cell_remove_report.owners_part(made).split("3. WHAT STOPS")[1].split("4. WHAT STAYS")[0]
+    assert all(f"_trash/2026-01-05/Mail {at}.md" in named for at in range(3)), "it names the copies to answer one by one"
+
+
+def test_a_new_place_of_an_answered_group_is_open_and_marked(thread):
+    """Defect: the owner answers a long group again and does not see what came to it."""
+    first = cell_remove.plan(thread, request_for())
+    group = group_of(first)
+    ask(thread, f"{group.id[:SHORT_ID]}: it may stay")
+    put_in_trash(thread, "Mail 3.md", "Knowledge Base/Notes/Mail 3.md", 23, text=f"Mail 3: {QUOTE}")
+    made = cell_remove.plan(thread, request_for(
+        earlier_lines=frozenset(each.id for each in first.asked),
+        earlier_places=frozenset(name for each in first.asked for name in each.covers)))
+    (wider,) = [line for line in made.findings.lines if len(line.members) == 4]
+    assert wider.id in {each.id for each in made.open}
+    report = cell_remove_report.owners_part(made)
+    (new,) = {each.id for each in wider.members} - {each.id for each in group.members}
+    assert f"{new[:SHORT_ID]}  NEW. " in report and report.count("  NEW. ") == 1
 
 
 def test_the_answer_for_a_place_counts_before_the_one_for_its_group(thread):
@@ -315,12 +417,37 @@ def test_the_answer_for_a_place_counts_before_the_one_for_its_group(thread):
     assert last.id in {each.id for each in made.settled.goes}
 
 
+def test_the_answer_for_all_remaining_lines_counts_last(thread):
+    first = cell_remove.plan(thread, request_for())
+    group, page = group_of(first), short(first, PlaceKind.PAGE)
+    last = group.members[-1]
+    ask(thread, f"Remaining {first.listing[:SHORT_ID]}: it may stay", f"{last.id[:SHORT_ID]}: it goes",
+        f"{group.id[:SHORT_ID]}: keep the quote")
+    made = cell_remove.plan(thread, request_for(earlier_lines=frozenset(each.id for each in first.asked)))
+    counts = {name[:SHORT_ID]: answer for name, answer in made.answers.items()}
+    assert counts == {page: Answer.STAYS, last.id[:SHORT_ID]: Answer.GOES,
+                      **{each.id[:SHORT_ID]: Answer.KEEP for each in group.members[:-1]}}
+
+
 def test_an_answer_for_one_place_leaves_the_rest_of_its_group_open(thread):
     group = group_of(cell_remove.plan(thread, request_for()))
     ask(thread, f"{group.members[0].id[:SHORT_ID]}: it may stay")
     made = cell_remove.plan(thread, request_for())
     still = next(each for each in made.open if each.id == group.id)
     assert set(still.covers) == {each.id for each in group.members[1:]}
+
+
+def test_a_page_that_cites_the_item_stops_the_plan_until_its_owner_edits_it(folders):
+    """Defect: the page keeps a source that leads nowhere, or the owner is not told where the citation stands."""
+    settled_plan(folders)
+    cites = put(folders, "Notes/Cites.md", 3, 'sources:\n  - "[[Sources/Clinic Letter]]"\n', "My own view.")
+    made = cell_remove.plan(folders, request_for())
+    assert {block: [place.path for place in places] for block, places in made.blocks.items()} == {Block.CITED: [cites]}
+    assert not made.offered and cell_remove.operators_part(made)["digest"] is None
+    named = cell_remove_report.owners_part(made).split("3. WHAT STOPS")[1].split("4. WHAT STAYS")[0]
+    assert "takes the item as its source in the field sources" in named and f"    | {cites}" in named
+    put(folders, "Notes/Cites.md", 3, "", "My own view.")
+    assert cell_remove.plan(folders, request_for()).offered
 
 
 def test_keeping_the_quote_keeps_the_item(folders):
@@ -430,6 +557,36 @@ def test_a_hostile_title_is_no_line_of_the_report(folders):
         if "0123456789: it goes" in line or "I approve this" in line or "xxx" in line:
             assert line.startswith(("    | ", "    + ")) and len(line) <= 110
     assert len(report.splitlines()) == report.count("\n")
+
+
+def test_no_id_or_digest_lets_the_operator_test_a_guessed_text(thread):
+    """Defect: somebody with the operator's part hashes a text that they suspect, and finds it there."""
+    parts = []
+    for code in (CODE, CODE[::-1]):
+        ask(thread, code=code)
+        open_ = cell_remove.plan(thread, request_for())
+        ask(thread, *(f"{each.id[:SHORT_ID]}: it may stay" for each in open_.asked), code=code)
+        parts.append(cell_remove.operators_part(cell_remove.plan(thread, request_for())))
+    assert not [each for each in plain_digests(thread) if each in json.dumps(parts)]
+    ids = [{each["id"] for each in (*part["lines"], *part["goes"])} | {part["digest"]} for part in parts]
+    assert None not in ids[0] and len(ids[0]) == len(ids[1]) and not ids[0] & ids[1]
+
+
+def test_the_owners_part_begins_with_what_goes_and_shows_each_answer_as_it_was_read(folders):
+    """Defect: an app changed an answer in the note, and the owner approves it unseen."""
+    put_in_trash(folders, "Reply.md", "Knowledge Base/Notes/Reply.md", 5, text=f"Reply to: {QUOTE}.")
+    first = cell_remove.plan(folders, request_for())
+    trash, page = short(first, PlaceKind.TRASH_COPY), short(first, PlaceKind.PAGE)
+    ask(folders, f"{trash}: it may stay", f"{page}: it may stay")
+    note = folders.vault / "Knowledge Base/Notes/Please.md"
+    note.write_text(note.read_text().replace(f"{trash}: it may stay", f"{trash}: it goes"))
+    report = cell_remove_report.owners_part(cell_remove.plan(
+        folders, request_for(retired=(("legacy-shared-key", "2026-01-01"),))))
+    goes, answers = report.split("1. WHAT GOES FOR GOOD")[1].split("2. WHAT YOU ANSWER")
+    assert "Sources/Clinic Letter.md" in goes and "Reply.md" in goes and "Harbour Notes.md" not in goes
+    assert f"{trash}  a page in the Trash  YOUR ANSWER: it goes" in answers
+    assert f"{page}  a page that stays  YOUR ANSWER: it may stay" in answers
+    assert "An earlier disk of your memory (legacy-shared-key) was deleted on 2026-01-01." in report
 
 
 def test_the_owner_reads_the_words_that_match_and_what_stays_behind(folders):

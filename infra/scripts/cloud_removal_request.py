@@ -81,6 +81,7 @@ def after(request: dict, part: dict, approved_goes: list[str] | None) -> dict:
     """What a plan adds when one was made before: `part` is the operator's part of that one, and `approved_goes` is what
     goes in the plan whose approval started the wait."""
     return {**request, "earlier_lines": _ids(part, "lines"), "earlier_goes": _ids(part, "goes"),
+            "earlier_places": sorted({place for line in part["lines"] for place in line["covers"]}),
             **({"approved_goes": approved_goes, "binding": part["binding"]} if approved_goes is not None else {})}
 
 

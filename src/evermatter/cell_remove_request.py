@@ -131,6 +131,8 @@ class Request:
     retired: tuple[tuple[str, str], ...] = ()
     #: The whole line ids of the plan before.
     earlier_lines: frozenset[str] = frozenset()
+    #: The single places that those lines covered, so that the plan can mark a new one. None for the first plan.
+    earlier_places: frozenset[str] | None = None
     #: The list of what goes in the plan before, None for the first plan.
     earlier_goes: frozenset[str] | None = None
     #: The list of what goes that the running wait began with.
@@ -166,9 +168,9 @@ def _request(raw: Mapping[str, Any]) -> Request:
     values["speeds"] = Speeds(**{name: _whole(raw["speeds"][name]) for name in Speeds.__dataclass_fields__})
     values["retired"] = tuple((_text(kind), _text(day)) for kind, day in _list(raw.get("retired", [])))
     values["earlier_lines"] = _ids(raw.get("earlier_lines", []))
-    for name in ("earlier_goes", "approved_goes"):
-        goes = raw.get(name)
-        values[name] = None if goes is None else _ids(goes)
+    for name in ("earlier_places", "earlier_goes", "approved_goes"):
+        ids = raw.get(name)
+        values[name] = None if ids is None else _ids(ids)
     for name in ("binding", "approved"):
         value = raw.get(name)
         values[name] = None if value is None else next(iter(_ids([value])))

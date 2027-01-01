@@ -271,7 +271,7 @@ def _answers(
         whole = said(line.id) if len(line.members) > 1 else None
         rest = Answer.STAYS if line.id in earlier else None
         if whole is Answer.GOES:
-            blocks.setdefault(Block.GROUP_CANNOT_GO, []).append(line.shown.places[0])
+            blocks.setdefault(Block.GROUP_CANNOT_GO, []).extend(each.places[0] for each in line.members)
             whole = None
         single = {each.id: answer for each in line.members if (answer := said(each.id)) is not None}
         for each in line.members:
@@ -438,8 +438,8 @@ def operators_part(made: Plan) -> dict[str, Any]:
         "binding": binding_of(made.note.item, request.note, made.note.recipients),
         "digest": made.digest if made.offered else None,
         "case_code_in_note": made.note.code is not None,
-        "lines": [{"id": each.id, "kind": kinds[each.id], "places": len(each.covers), "answered": each.answer is not None}
-                  for each in made.asked],
+        "lines": [{"id": each.id, "kind": kinds[each.id], "places": len(each.covers), "answered": each.answer is not None,
+                   "covers": list(each.covers)} for each in made.asked],
         "open": len(made.open), "answers_without_a_line": len(made.unmatched), "answer_for_the_rest_is_old": made.rest_is_old,
         "goes": [{"id": each.id, "kind": each.kind, "new": each.id in made.new} for each in made.settled.goes],
         "wait_again": bool(made.new),

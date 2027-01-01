@@ -169,16 +169,22 @@ def _closed(made: Plan, places: Iterable[Place]) -> str:
         place.tree is Tree.VAULT and place.path in made.closed for place in places) else ""
 
 
+def _new(made: Plan, each: Occurrence) -> str:
+    earlier = made.request.earlier_places
+    return "NEW. " if earlier is not None and each.id not in earlier else ""
+
+
 def _line(made: Plan, line: Line, given: Mapping[str, Asked]) -> Iterator[str]:
     if len(line.members) == 1:
-        yield f"{line.id[:SHORT_ID]}  {_closed(made, line.shown.places)}{_KIND[line.kind]}{_said(given.get(line.id))}"
+        yield f"{line.id[:SHORT_ID]}  {_new(made, line.shown)}{_closed(made, line.shown.places)}{_KIND[line.kind]}{_said(given.get(line.id))}"
         yield from _place(line.shown)
         return
     yield f"{line.id[:SHORT_ID]}  {len(line.members)} places, {_KIND[line.kind]} first{_said(given.get(line.id))}"
     yield "The words of the first place hold those of each other one. Each place also has an id of its own:"
     for each in line.members:
         answer = made.answers.get(each.id)
-        yield f"{each.id[:SHORT_ID]}  {_closed(made, each.places)}{_KIND[each.kind]}{f'  COUNTS: {answer.value}' if answer else ''}"
+        counts = f"  COUNTS: {answer.value}" if answer else ""
+        yield f"{each.id[:SHORT_ID]}  {_new(made, each)}{_closed(made, each.places)}{_KIND[each.kind]}{counts}"
         yield from _place(each)
 
 
