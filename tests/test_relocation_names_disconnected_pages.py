@@ -1,7 +1,7 @@
 """A move, its undo and a recovery say in `warnings` which pages they leave without a connection.
 
-`Kite` has one connection, `- supports [[Anchor]]`. A second page named `Anchor` makes that link ambiguous, so it
-counts as no connection. Before the missing link became a warning, such a move was refused.
+`Kite` has one connection, `- supports [[Anchor]]`, which connects `Anchor` too. A second page named `Anchor` makes
+that link ambiguous, so it counts for neither page. Before the missing link became a warning, such a move was refused.
 """
 
 from __future__ import annotations
@@ -10,12 +10,13 @@ import uuid
 from pathlib import Path
 
 import pytest
-from _vault_backend import backend_writer, prepare_vault
+from _vault_backend import backend_writer, delete_page, page_bytes, prepare_vault, write_page
 from _vault_backend import coordinator_url as coordinator_url
 from _vault_backend import vault_backend as vault_backend
 
 from evermatter import commands, curation, move_file, recover_from_trash, semantic_contract
 from evermatter.governance import egress
+from evermatter.governance.principal import library_scope
 
 NOTES = "Knowledge Base/Notes"
 ANCHOR, OTHER, TWIN = f"{NOTES}/Insights/Anchor.md", f"{NOTES}/Insights/Other.md", f"{NOTES}/Failures/Anchor.md"
@@ -27,11 +28,12 @@ def _write(vault: Path, rel: str, *rows: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     title, kind = path.stem, "failure" if "Failures" in rel else "insight"
     relations = "\n## Relations\n" + "".join(f"- {row}\n" for row in rows) if rows else ""
-    path.write_text(
+    text = (
         f"---\nexomem_id: {uuid.uuid4()}\ntitle: {title}\ntype: {kind}\nstatus: active\ncreated: 2026-04-01\n---\n\n"
-        f"# {title}\n\n## Observations\n- [fact] {title} was settled.\n{relations}",
-        encoding="utf-8",
+        f"# {title}\n\n## Observations\n- [fact] {title} was settled.\n{relations}"
     )
+    path.write_text(text, encoding="utf-8")
+    write_page(vault, rel, text.encode())
 
 
 def _said(*pages: str, count: int | None = None, more: int = 0) -> str:
@@ -48,12 +50,15 @@ def _named(warnings: list[str]) -> list[str]:
 
 
 @pytest.fixture
-def pages(vault: Path) -> Path:
+def pages(vault: Path, vault_backend: str):
+    """The pages, in a vault of files and in a store, for the owner."""
     _write(vault, ANCHOR)
     _write(vault, OTHER)
     _write(vault, KITE, "supports [[Anchor]]")
     _write(vault, LONE)
-    return vault
+    prepare_vault(vault)
+    with backend_writer(vault), library_scope():
+        yield vault
 
 
 def _move(vault: Path, old: str = OTHER, new: str = TWIN, **arguments) -> dict:
@@ -65,7 +70,7 @@ def test_a_move_and_its_preview_name_the_page_that_loses_its_last_connection(pag
     move did not take one from it."""
     kite = (pages / KITE).read_bytes()
     for arguments in ({"validate_only": True}, {}):
-        assert _named(_move(pages, **arguments)["warnings"]) == [_said(KITE)]
+        assert _named(_move(pages, **arguments)["warnings"]) == [_said(ANCHOR, KITE)]
     assert (pages / KITE).read_bytes() == kite
 
 
@@ -79,9 +84,9 @@ def test_a_move_names_three_pages_and_the_number_of_all(pages: Path) -> None:
     for rel in more:
         _write(pages, rel, "supports [[Anchor]]")
 
-    named = sorted([KITE, *more])
+    named = sorted([ANCHOR, KITE, *more])
 
-    assert _named(_move(pages)["warnings"]) == [_said(*named[:3], count=5, more=2)]
+    assert _named(_move(pages)["warnings"]) == [_said(*named[:3], count=6, more=3)]
 
 
 def test_a_move_neither_names_nor_counts_a_page_that_the_caller_may_not_see(
@@ -94,7 +99,7 @@ def test_a_move_neither_names_nor_counts_a_page_that_the_caller_may_not_see(
 
     for arguments in ({"validate_only": True}, {}):
         reply = _move(pages, **arguments)
-        assert _named(reply["warnings"]) == [_said(KITE)]
+        assert _named(reply["warnings"]) == [_said(ANCHOR, KITE)]
         assert "Kite 2" not in str(reply)
 
 
@@ -113,14 +118,14 @@ def test_a_plan_and_its_run_name_the_page_that_a_move_step_disconnects(pages: Pa
     preview = curation.preview(pages, run_id=plan["run_id"])
     done = _apply(pages, plan)
 
-    assert plan["warnings"] == preview["warnings"] == [f"Step rename {_said(KITE)}"]
+    assert plan["warnings"] == preview["warnings"] == [f"Step rename {_said(ANCHOR, KITE)}"]
     assert done["phase"] == "completed", done
-    assert _named(done["step"]["leaf_result"]["warnings"]) == [_said(KITE)]
+    assert _named(done["step"]["leaf_result"]["warnings"]) == [_said(ANCHOR, KITE)]
 
 
 def test_an_undo_names_the_page_that_it_disconnects(pages: Path) -> None:
     """`Kite` gained its connection while the twin of `Anchor` had another name; the undo gives the name back."""
-    (pages / KITE).unlink()
+    delete_page(pages, KITE)
     _write(pages, TWIN)
     done = _apply(pages, plan := _plan(pages, TWIN, f"{NOTES}/Failures/Renamed.md"))
     assert done["phase"] == "completed", done
@@ -131,19 +136,9 @@ def test_an_undo_names_the_page_that_it_disconnects(pages: Path) -> None:
     undone = _apply(pages, undo, curation.apply_compensation)
 
     (warning,) = undo["warnings"]
-    assert warning.startswith("Step ") and warning.endswith(f" {_said(KITE)}")
+    assert warning.startswith("Step ") and warning.endswith(f" {_said(ANCHOR, KITE)}")
     assert undone["phase"] == "compensated", undone
-    assert _named(undone["step"]["leaf_result"]["warnings"]) == [_said(KITE)]
-
-
-def test_the_undo_of_a_delete_names_the_recovered_page(pages: Path) -> None:
-    plan = curation.propose(pages, {"version": 1, "title": "Drop", "steps": [
-        {"step_id": "drop", "kind": "delete", "args": {"path": LONE, "confirm": True}}]})
-    assert _apply(pages, plan)["phase"] == "completed"
-
-    undo = curation.propose_compensation(pages, run_id=plan["run_id"])
-
-    assert _named(undo["warnings"]) == [_said(LONE)]
+    assert _named(undone["step"]["leaf_result"]["warnings"]) == [_said(ANCHOR, KITE)]
 
 
 def test_a_plan_shows_a_restricted_caller_no_page_that_is_hidden_from_it(
@@ -159,16 +154,8 @@ def test_a_plan_shows_a_restricted_caller_no_page_that_is_hidden_from_it(
     preview = curation.preview(pages, run_id=plan["run_id"])
 
     assert preview["binding_manifest"][0]["path"] == OTHER, preview
-    assert "warnings" not in preview
+    assert preview["warnings"] == [f"Step rename {_said(ANCHOR)}"]
     assert "Kite" not in str(preview)
-
-
-@pytest.fixture
-def stored(pages: Path, vault_backend: str):
-    """The same pages, in a vault of files and in a store."""
-    prepare_vault(pages)
-    with backend_writer(pages):
-        yield pages
 
 
 def _recovered(vault: Path, trashed: str) -> tuple[list[str], list[str]]:
@@ -179,10 +166,10 @@ def _recovered(vault: Path, trashed: str) -> tuple[list[str], list[str]]:
 
 
 @pytest.mark.parametrize("page", [LONE, KITE])
-def test_a_recovered_page_without_a_connection_gets_the_ordinary_sentence(stored: Path, page: str) -> None:
-    trashed = commands.op_delete(stored, page, confirm=True)["trash_path"]
+def test_a_recovered_page_without_a_connection_gets_the_ordinary_sentence(pages: Path, page: str) -> None:
+    trashed = commands.op_delete(pages, page, confirm=True)["trash_path"]
 
-    for warnings in _recovered(stored, trashed):
+    for warnings in _recovered(pages, trashed):
         assert (semantic_contract.UNLINKED_DETAIL in warnings) is (page == LONE), warnings
 
 
@@ -212,7 +199,9 @@ def test_a_move_out_of_the_trash_gives_the_warning_of_its_recovery(pages: Path) 
 def test_a_complete_decision_on_a_page_without_an_id_is_dropped_and_the_edit_saves(pages: Path) -> None:
     """Defect: the edit was refused whole for a decision that is optional."""
     text = (pages / LONE).read_text(encoding="utf-8").splitlines(keepends=True)
-    (pages / LONE).write_text("".join(line for line in text if "exomem_id" not in line), encoding="utf-8")
+    without_id = "".join(line for line in text if "exomem_id" not in line)
+    (pages / LONE).write_text(without_id, encoding="utf-8")
+    write_page(pages, LONE, without_id.encode())
     operation = {
         "kind": "replace_string", "old_string": "was settled", "new_string": "was agreed",
         "relation_disposition": "reviewed_none", "relation_review_reason": "stands alone",
@@ -222,7 +211,7 @@ def test_a_complete_decision_on_a_page_without_an_id_is_dropped_and_the_edit_sav
     saved = commands.op_edit_memory(pages, path=LONE, why="correct it", operation=operation)
 
     assert preview["semantic"]["relation_review_fields"] == {"missing": ["exomem_id"]}
-    assert "- [fact] Lone was agreed." in (pages / LONE).read_text(encoding="utf-8")
+    assert "- [fact] Lone was agreed." in page_bytes(pages, LONE).decode()
     assert semantic_contract.UNLINKED_DETAIL in saved["warnings"]
     assert "The page was saved without the reason for having no link: a page needs an id of its own to hold one." in (
         saved["warnings"])

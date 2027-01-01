@@ -34,7 +34,9 @@ drops that review at commit. Proposal SHALL refuse with
 `SEMANTIC_CONTRACT_BLOCKED` a step whose leaf validation reports a blocking
 finding, because the leaf refuses that step at commit. This covers create, supersede
 and edit steps. A relation-disposition finding SHALL block no step. The plan's
-preview SHALL name each page that the plan leaves without a link.
+preview SHALL name each page that the plan leaves without a link, and each page
+whose last connection a move step or its undo takes, except one that the caller
+may not see.
 
 #### Scenario: Plan requests an arbitrary command
 
@@ -62,6 +64,13 @@ preview SHALL name each page that the plan leaves without a link.
   and gives no new review
 - **THEN** proposal stores the plan, its preview names the page that the
   plan leaves without a link, and the step commits when it runs
+
+#### Scenario: A move step takes the last connection of another page
+
+- **WHEN** a move step gives a page the name that the only connection of
+  another page uses
+- **THEN** proposal stores the plan, its warnings name the other page, and the
+  step commits when it runs
 
 #### Scenario: Edit approved days after proposal
 

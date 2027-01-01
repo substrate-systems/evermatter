@@ -28,7 +28,7 @@ There is one rule for a create, a replacement, an edit, an activation, a status 
 
 **An incomplete decision.** A decision without its reason or its hash is dropped with one warning that names the field. This is the rule for a page that needs no review today, now for every page. A decision on an edit of a page without an id of its own is dropped with a warning too: the decision is stored under that id. A hash of other content is still refused, because the text is not the text that was reviewed. A `generic` disposition keeps its validated route.
 
-**A relocation.** A move can take the last connection of a page that nobody wrote to: a second page with the name that its link uses makes that link ambiguous. So a move and its undo compare the page before and after, and put one sentence in `warnings`, in the preview and in the reply. It gives the number of those pages and names three. A page that had no connection before is not among them, and a page that the caller may not see is neither named nor counted. A curation plan seals the names with the step, and shows a caller only those that it may see. A recovered page without a connection gets the sentence of any save; a recovered folder names its pages. A recovery does not judge pages outside the trash, as before.
+**A relocation.** A move can take the last connection of a page that nobody wrote to: a second page with the name that its link uses makes that link ambiguous. So a move and its undo compare the page before and after, and put one sentence in `warnings`, in the preview and in the reply. It gives the number of those pages and names three. A typed link connects both of its pages, so the page that it names can be among them. A page that had no connection before is not among them, and a page that the caller may not see is neither named nor counted. A curation plan seals the names with the step, and shows a caller only those that it may see. A recovered page without a connection gets the sentence of any save; a recovered folder names its pages. A recovery does not judge pages outside the trash, as before.
 
 ## The reply
 
@@ -61,7 +61,7 @@ A page whose links all go to pages that do not exist yet, or stand on lines with
 | 13 | new note without a link, of a type whose schema requires a relation | | | refused by the schema, as today |
 | 14 | queued save of 1 | as 1 | as 1 | its row closes as done |
 | 15 | first page of an empty vault | none | no | as today |
-| 16 | move that makes `[[Hub]]` ambiguous, the only connection of another page | that page by name, in the preview and in the reply | no | that page has a link in its text, so it is not in `unlinked` |
+| 16 | move that makes `[[Hub]]` ambiguous, the only connection of another page | that page by name, and `Hub` when it has no other connection, in the preview and in the reply | no | that page has a link in its text, so it is not in `unlinked` |
 | 17 | recovery of page 1 from the trash | as any save, in the validation and in the reply | no | in `unlinked` |
 
 ## What this reverses

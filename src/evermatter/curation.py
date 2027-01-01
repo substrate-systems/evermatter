@@ -2744,8 +2744,6 @@ def _prepare_step(
             effect_after = [{"path": path, "absent": True}]
         else:
             assert kind == "recover"
-            from . import semantic_contract
-
             path = args["trash_path"]
             # The undo deletes the restored path again, so no preimage.
             _source, before_hash = _read_target(vault_root, path)
@@ -2764,8 +2762,6 @@ def _prepare_step(
                 )
             expected_absent = True
             prepared = {"destination": destination}
-            if semantic_contract.UNLINKED_DETAIL in validation.warnings:
-                prepared["disconnected"] = [destination]
             after_hash = before_hash
             effect_before = [
                 {"path": path, "content_hash": before_hash},
@@ -3265,7 +3261,7 @@ def _plan_warnings(binding_manifest: Iterable[Mapping[str, Any]]) -> list[str]:
     A repoint step whose catalogue lookup could not answer leaves prose mentions of the old
     paths unchecked (`repoint_links.prepare`). A create-entity step saves its entity without the
     edges the relation barrier refuses (`link`). A page without a link commits all the same, and so does a
-    move, an undo or a recovery that leaves one without a connection.
+    move or its undo that leaves one without a connection.
     """
     from . import path_mentions, relation_barrier, semantic_writes
 

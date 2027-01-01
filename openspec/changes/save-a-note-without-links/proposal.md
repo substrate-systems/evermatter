@@ -40,7 +40,7 @@ None.
 
 ## Impact
 
-- **Code:** `semantic_contract.py`, `relation_review.py`, `semantic_writes.py`, `guarded_notes.py`, `curation.py`, `adoption_proposals.py`, `audit.py`, `observe_memory.py`, `mutation_terminal.py`, `commands.py`, `public_tools.py`, `agent_refusal.py`, `semantic_authoring.py`, `cli_ops.py`, the terminal app and the shipped skill.
+- **Code:** `semantic_contract.py`, `relation_review.py`, `semantic_writes.py`, `guarded_notes.py`, `curation.py`, `move_file.py`, `recover_from_trash.py`, `adoption_proposals.py`, `audit.py`, `observe_memory.py`, `mutation_terminal.py`, `commands.py`, `public_tools.py`, `agent_refusal.py`, `semantic_authoring.py`, `cli_ops.py`, the terminal app and the shipped skill.
 - **People:** more pages in `unlinked`, and no note refused because it has no link.
 - **The Rust core:** the same rule, from the cases in the design.
 - **Data:** no page is rewritten and no stored format changes.
