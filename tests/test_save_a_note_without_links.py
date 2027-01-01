@@ -430,3 +430,69 @@ def test_the_same_save_again_finishes_or_says_that_it_is_saved(served, stopped: 
     with pytest.raises(ValueError, match="DRAFT_ALREADY_COMMITTED"):
         commands.op_remember(vault, **arguments)
     assert page.read_bytes() == saved
+
+
+FOLDED = (
+    "---\ntype: insight\ntitle: {title}\nstatus: active\ncreated: 2026-03-06\nupdated: 2026-03-06\n"
+    "exomem_id: 5b0c1f0e-6a51-4f0e-9a55-0c5b7f1e7701\nfolded: >\n  two\n  words\n---\n\n# {title}\n\n"
+    "Another hand wrote this page.{link}\n\n## Observations\n\n- [finding] The bell hangs still\n"
+)
+
+
+@pytest.mark.parametrize(("linked", "decision"), [
+    (False, {}), (False, {"unlinked_reason": "It stands alone."}), (True, {}),
+], ids=["no-link", "no-link-with-a-reason", "link"])
+def test_an_edit_that_damages_the_pages_own_id_is_never_saved(served, linked: bool, decision: dict) -> None:
+    """Defect: the refusal for a missing link also stopped such an edit, so without it the page lost its id.
+
+    The writer of a field leaves the lines of a folded value behind, and they join the line above: the page's id."""
+    vault, call, anchor, _source_page = served
+    page = vault / "Knowledge Base/Notes/Insights/Ferry bell.md"
+    text = FOLDED.format(title="Ferry bell", link=f" It follows [[{anchor}]]." if linked else "")
+    page.write_text(text, encoding="utf-8")
+
+    reply = call("edit_note", {
+        "note": page.relative_to(vault).as_posix(), "why": "Say it in fewer words.", "action": "set_fields",
+        "fields": {"folded": "one"}, **decision})
+
+    assert "error" in reply, reply
+    assert page.read_text(encoding="utf-8") == text
+    assert reply["error"]["code"] == "RELATION_REVIEW_STABLE_ID_REQUIRED"
+    assert "`exomem_id`" in reply["error"]["message"] and "without that field" in reply["error"]["message"]
+
+
+@pytest.mark.parametrize("new_id", ["", "evermatter_id: 5b0c1f0e-6a51-4f0e-9a55-0c5b7f1e7702\n"], ids=["no-id", "another-id"])
+def test_a_skill_file_is_replaced_as_a_whole_as_before(served, new_id: str) -> None:
+    """Defect: the guard of an edit also met the new text of a whole file, which seldom holds the line of the id."""
+    vault, call, _anchor, _source_page = served
+    head = "---\nname: bell-check\ndescription: Use when a bell is checked.\n"
+    page = vault / "Knowledge Base/Skills/bell-check/SKILL.md"
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text(f"{head}evermatter_id: 5b0c1f0e-6a51-4f0e-9a55-0c5b7f1e7701\n---\n\nRing it once.\n", encoding="utf-8")
+
+    reply = call("manage_memory", {"operation": "files.create", "arguments": {
+        "path": page.relative_to(vault).as_posix(), "content": f"{head}{new_id}---\n\nRing it twice.\n", "overwrite": True}})
+
+    assert "error" not in reply, reply
+    assert "Ring it twice." in page.read_text(encoding="utf-8")
+
+
+def test_an_untyped_page_that_becomes_an_unlinked_note_keeps_its_id(served) -> None:
+    """Defect: only the refusal for the missing link stopped a whole new text that dropped the id of such a page."""
+    vault, call, _anchor, _source_page = served
+    page, own = vault / "Knowledge Base/Notes/Insights/Ferry bell.md", "evermatter_id: 5b0c1f0e-6a51-4f0e-9a55-0c5b7f1e7701\n"
+    old = f"---\ntitle: Ferry bell\n{own}---\n\n# Ferry bell\n\nIt rings.\n"
+    page.write_text(old, encoding="utf-8")
+
+    def replace(head: str) -> dict:
+        return call("manage_memory", {"operation": "files.create", "arguments": {
+            "path": page.relative_to(vault).as_posix(), "overwrite": True, "content":
+            "---\ntype: insight\ntitle: Ferry bell\nstatus: active\ncreated: 2026-03-06\nupdated: 2026-03-06\n"
+            f"{head}---\n\n# Ferry bell\n\n## Observations\n\n- [finding] The bell hangs still\n"}})
+
+    refused = replace("")
+    assert refused["error"]["code"] == "RELATION_REVIEW_STABLE_ID_REQUIRED", refused
+    assert own.strip() in refused["error"]["message"] and page.read_text(encoding="utf-8") == old
+    saved = replace(own)
+    assert "error" not in saved, saved
+    assert own in page.read_text(encoding="utf-8") and "hangs still" in page.read_text(encoding="utf-8")

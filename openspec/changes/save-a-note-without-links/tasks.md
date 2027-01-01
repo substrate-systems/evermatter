@@ -15,6 +15,7 @@ This change ships alone, before `save-the-note-first`. Groups 1 to 3 go into one
 - [x] 2.4 Drop an incomplete decision with one warning, on a create and on an edit, in the preview and in the commit. **Check:** cases 3 and 4; one test for each missing field and each route; a `generic` disposition keeps its refusals.
 - [x] 2.5 Let adoption read `relation_review_hash` to know that a review applies. Let guarded notes commit without the review fields. Let a curation plan store a step whose page stays unlinked, and name the page in its preview. **Check:** an approved adoption page still records the approver's reason; a guarded create and a restore land without review fields; a plan step with another blocking finding is still refused.
 - [x] 2.6 Keep the audit useful. **Check:** `test_semantic_audit_routing.py`; an audit over one real blocker and several unlinked pages puts the blocker first and the unlinked pages in one group.
+- [x] 2.7 Refuse an edit that damages or changes the id of a page that has one, on a page with a link too, and leave a call that replaces a whole file as it was. **Check:** `test_an_edit_that_damages_the_pages_own_id_is_never_saved`; `test_a_skill_file_is_replaced_as_a_whole_as_before`; `test_an_untyped_page_that_becomes_an_unlinked_note_keeps_its_id`; the comparison case `edit_note/fields_old_words` keeps its refusal.
 
 ## 3. The reply and the texts
 

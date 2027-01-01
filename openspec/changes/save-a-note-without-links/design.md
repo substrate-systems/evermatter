@@ -26,9 +26,31 @@ There is one rule for a create, a replacement, an edit, an activation, a status 
 - `relation_review_hash` is derived from `reviewed_none_required`, so it would become null, and no caller could record a decision for a previewed draft. It must be derived from the disposition instead: set when the disposition is `missing` or `stale`, else null.
 - Adoption reads `committable_without_review` to know that it must record the approver's reason. It must read `relation_review_hash` instead.
 
-**An incomplete decision.** A decision without its reason or its hash is dropped with one warning that names the field. This is the rule for a page that needs no review today, now for every page. A decision on an edit of a page without an id of its own is dropped with a warning too: the decision is stored under that id. A hash of other content is still refused, because the text is not the text that was reviewed. A `generic` disposition keeps its validated route.
+**An incomplete decision.** A decision without its reason or its hash is dropped with one warning that names the field. This is the rule for a page that needs no review today, now for every page. A decision on an edit of a page that never had an id of its own is dropped with a warning too: the decision is stored under that id. A hash of other content is still refused, because the text is not the text that was reviewed. A `generic` disposition keeps its validated route.
 
 **A relocation.** A move can take the last connection of a page that nobody wrote to: a second page with the name that its link uses makes that link ambiguous. So a move and its undo compare the page before and after, and put one sentence in `warnings`, in the preview and in the reply. It gives the number of those pages and names three. A typed link connects both of its pages, so the page that it names can be among them. A page that had no connection before is not among them, and a page that the caller may not see is neither named nor counted. A curation plan seals the names with the step, and shows a caller only those that it may see. A recovered page without a connection gets the sentence of any save; a recovered folder names its pages. A recovery does not judge pages outside the trash, as before.
+
+**The page's own id.** See "What the old refusals also guarded".
+
+## What the old refusals also guarded
+
+Each round of review found one more thing that hung on the old refusal. So this is the whole list: every refusal code whose `raise` this change removes or narrows, what it guarded, and what guards that now.
+
+| Code | What it guarded besides the missing link | Now |
+|---|---|---|
+| `RELATION_DISPOSITION_MISSING`, `RELATION_DISPOSITION_STALE` | that an edit without a reason does not take the id of an unlinked page; that a move does not take another page's last connection | the id: the check below. The connection: a warning that names the page |
+| `RELATION_REVIEW_REQUIRED`, `INVALID_RELATION_REVIEW` | that a decision is complete | an incomplete decision, or one whose reason has the wrong type or length, is dropped with a warning. An unknown value of the decision is still refused. |
+| `LIFECYCLE_TRANSITION_REVIEW_MISMATCH` | that a decision belongs to the text that was reviewed | still refused when the page needs a decision |
+| `RELATION_REVIEW_HISTORY_LIMIT`, `SEMANTIC_FEEDBACK_LIMIT` | the size of a recovery's list of decisions | none is required; the list is cut to its bound and says how many it leaves out |
+| `DRAFT_ID_IN_USE` | that a draft's id is used once | still refused, where the stored receipt is compared with the new one |
+| `SEMANTIC_CONTRACT_BLOCKED` | every other error of the contract | still refused, by one test of all errors |
+| `RELATION_REVIEW_STABLE_ID_REQUIRED` | that an edit does not take the page's own id, but only on a page without a link; that a decision is not recorded for a page that never had an id, or whose id another page has too | the page's own id: one check, below. In the other two cases the page is saved and the decision is dropped with a warning |
+
+An edit can take an id by accident: the writer of a field leaves the second line of a folded value behind, and that line joins the id above it. On a page with a link such an edit was saved before, and the id was lost. Every edit of an existing page now compares the id before and after. When the page had one, and the edit damages it or puts another in its place, the edit is refused and nothing is written. A link, a reason or a decision makes no difference, and neither does the kind of edit, because all of them pass the same check. A page that never had an id, and an edit that gives one its first id, are not touched by it. The code keeps its name, because callers and the engine's comparison cases know it. Its text names the field of the id that the page holds, and what to leave out of the next call.
+
+A call that replaces a whole file (`files.create` with `overwrite`) is no such edit, and this change leaves it as it was, but for one case. For a note or an entity page its older guard `STABLE_ID_BYPASS` refuses a text that lacks the id or holds another. A skill page gets a new id when the text holds none, and another untyped page can lose its id there. The one case is an untyped page with an id that becomes a note without a link. Only the old refusal kept its id there, so a new text that leaves the id out is refused, and the reply gives the line to add. The rest is an older fault with a cure of its own, because a copied page that shares its id with the original must stay able to get a new one.
+
+The writer of a folded value keeps its fault for now. It now ends in this refusal and no longer in a damaged page. Its repair is a change of its own.
 
 ## The reply
 
@@ -63,6 +85,9 @@ A page whose links all go to pages that do not exist yet, or stand on lines with
 | 15 | first page of an empty vault | none | no | as today |
 | 16 | move that makes `[[Hub]]` ambiguous, the only connection of another page | that page by name, and `Hub` when it has no other connection, in the preview and in the reply | no | that page has a link in its text, so it is not in `unlinked` |
 | 17 | recovery of page 1 from the trash | as any save, in the validation and in the reply | no | in `unlinked` |
+| 18 | edit that damages or changes the id of a page that has one, with or without a link or a reason | | | refused, nothing written |
+| 19 | whole new text for a skill page, without an id or with another | as any save | as any save | as before this change |
+| 20 | whole new text that makes an untyped page with an id a note, without a link and without an id | | | refused, nothing written; with the line of the id it saves |
 
 ## What this reverses
 

@@ -76,6 +76,30 @@ When a caller's reviewed-none decision lacks a valid reason, lacks the hash of t
 - **WHEN** a commit gives reviewed-none with a hash of other content
 - **THEN** the write is refused and the page is unchanged
 
+### Requirement: An edit keeps the page's own id
+
+When an existing page has an id of its own, an edit that would damage or change it SHALL be refused with `RELATION_REVIEW_STABLE_ID_REQUIRED`, and nothing SHALL be written. The refusal SHALL NOT depend on a link, a reason or a decision, and SHALL say what to leave out of the next call. A call that replaces a whole file is no such edit and SHALL keep its own guards. An edit that gives a page its first id SHALL be allowed.
+
+#### Scenario: Lines of another field join the id
+- **WHEN** an edit replaces a folded field value that stands right below the id and its old lines would join the id
+- **THEN** the edit is refused, the reply says that the page's own id would be damaged, and the page is unchanged
+
+#### Scenario: The page has a link
+- **WHEN** the same edit is made on a page that links to an existing page
+- **THEN** it is refused in the same way
+
+#### Scenario: A file of a skill is replaced as a whole
+- **WHEN** a call replaces the whole text of a skill page that has an id, and the new text holds none or another
+- **THEN** the new text is saved, as before
+
+### Requirement: A page that becomes an unlinked note keeps its id
+
+A whole new text that makes an untyped page with an id a note without a connection SHALL be refused with `RELATION_REVIEW_STABLE_ID_REQUIRED` when it holds no id. The reply SHALL give the line to add.
+
+#### Scenario: The new text leaves the id out
+- **WHEN** a call replaces such a page with a note that has no link and no id
+- **THEN** nothing is written, and the same text with the line of the id is saved
+
 ### Requirement: Unregistered relations warn and never qualify
 
 When an authored relation row resolves with registry status `unregistered`, the evaluator SHALL emit an `unregistered_relation` warning and no blocking error. The fact SHALL NOT qualify as a typed edge or as connectivity, and SHALL NOT satisfy the relation disposition. Deprecated relations and registry scope violations SHALL stay blocking errors under their existing rules. A successful write SHALL show the unknown-relation guidance through the shared compact reply.

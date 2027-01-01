@@ -2506,6 +2506,46 @@ def _skill_page_source(
         raise SemanticWriteError(error.code, error.reason) from error
 
 
+def _require_kept_page_id(
+    before: semantic_contract.SemanticPageState, after: semantic_contract.SemanticPageState, before_source: str,
+) -> None:
+    """Refuse an edit that damages the page's own id: every link, decision and receipt names the page by it."""
+    if before.identity_kind != "exomem_id" or (after.identity_kind, after.identity) == (before.identity_kind, before.identity):
+        return
+    key = _id_line(before_source)[0]
+    raise SemanticWriteError(
+        "RELATION_REVIEW_STABLE_ID_REQUIRED",
+        "a field in this edit has an old value of several lines, and what is left of it would damage the page's own id "
+        f"(`{key}`), so nothing was saved; send the edit without that field",
+    )
+
+
+def _require_id_in_new_note(
+    before: semantic_contract.SemanticPageState, after: semantic_contract.SemanticPageState, before_source: str,
+) -> None:
+    """Refuse a whole new text that makes an untyped page an unlinked note and drops the page's own id.
+
+    `STABLE_ID_BYPASS` guards only a page that was a note before. The refusal for the missing link covered this one.
+    """
+    if before.identity_kind != "exomem_id" or after.identity_kind == "exomem_id":
+        return
+    key, value = _id_line(before_source)
+    raise SemanticWriteError(
+        "RELATION_REVIEW_STABLE_ID_REQUIRED",
+        "the new text makes this page a note and leaves out the page's own id, so nothing was saved; "
+        f"send the text again with the line `{key}: {value}` in its frontmatter",
+    )
+
+
+def _id_line(source: str) -> tuple[str, str]:
+    """The key and the value of the id that a page holds."""
+    from . import memory_refs  # deferred: memory_refs imports the writers
+
+    held = vault.parse_frontmatter(source)[0]
+    key = next(key for key in memory_refs.IDENTITY_KEYS if held.get(key) is not None)
+    return key, str(held[key])
+
+
 def _preflight_existing(
     vault_root: Path,
     *,
@@ -2697,6 +2737,8 @@ def _preflight_existing(
             before_corpus, after_corpus = unit_edges.with_stored_facts(
                 root, path, before_corpus, after_corpus, relationship_plan,
             )
+        if operation != "tier2_overwrite":  # a whole new text has a guard of its own (`STABLE_ID_BYPASS`)
+            _require_kept_page_id(before, after, before_source)
         _check_unit_names(after.document, before.document)
         unit_names = [(path, before.document, after.document)]
         moved = relationship_plan.moved_unit_refs if relationship_plan is not None else ()
@@ -2932,6 +2974,8 @@ def _preflight_existing(
                 # A retry of a transition whose slot already names this decision (pending after
                 # a crash, or committed) keeps it, so the rebuilt slot equals the stored one.
                 requested_decision = None
+        if operation == "tier2_overwrite" and _unlinked(result):
+            _require_id_in_new_note(before, after, before_source)
     with mutation_timing_span(timings, "preflight.validity_token"):
         census_token = _capture_validity_stamp(
             root,
