@@ -1030,7 +1030,7 @@ def _list_members(root: Path, listing: Any, unreadable: list[Any]) -> str:
                                  for row in unreadable],
         "legacy_trackers": [{"path": tracker.path, "inspect_only": tracker.inspect_only} for tracker in legacy],
         "truncated": {"collections": False, "unreadable_manifests": False, "legacy_trackers": truncated},
-        "contract_route": {"tool": route["tool"], "arguments": route["args"]},
+        **({"contract_route": {"tool": route["tool"], "arguments": route["args"]}} if "tool" in route else {}),
     }, ensure_ascii=False, separators=(",", ":"))
 
 

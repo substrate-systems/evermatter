@@ -54,6 +54,7 @@ from . import (
     request_budget,
     reserved_paths,
     stack_sites,
+    unicode_forms,
     view_lag,
 )
 from .cli_ops import target_unavailable
@@ -803,7 +804,7 @@ def sanitize_title_filename(title: str, max_length: int = SLUG_MAX_LENGTH) -> st
     """
     # NFKC is a closed Unicode rule. It runs before the filter so that a full-width colon
     # is read as the reserved colon it becomes.
-    normalized = unicodedata.normalize("NFKC", title)
+    normalized = unicode_forms.normalize("NFKC", title)
     kept: list[str] = []
     for character in normalized:
         # Whitespace is classified BEFORE the category filter. A tab is category
@@ -819,7 +820,7 @@ def sanitize_title_filename(title: str, max_length: int = SLUG_MAX_LENGTH) -> st
         else:
             kept.append(character)
     # Dropping a character can join a base to a mark that follows it, so normalise again.
-    collapsed = " ".join(unicodedata.normalize("NFKC", "".join(kept)).split())
+    collapsed = " ".join(unicode_forms.normalize("NFKC", "".join(kept)).split())
     if max_length and len(collapsed) > max_length:
         # Word boundary, matching what `slugify_title` does, so a truncated name
         # still ends on something readable.
@@ -843,7 +844,7 @@ def safe_name_parts(name: str) -> tuple[str, str]:
     It reads the file name, not the page title: the stem goes through the rule and the suffix stays. The stem
     is "" when the rule leaves no character of it.
     """
-    folded = unicodedata.normalize("NFKC", name)
+    folded = unicode_forms.normalize("NFKC", name)
     suffix = PurePosixPath(folded).suffix
     # A suffix that the rule would change, such as the lone dot of `Phase 1.`, is part of the stem.
     if suffix and sanitize_title_filename(suffix) != suffix:
@@ -1065,7 +1066,7 @@ def filename_adjusted_warning(
     """
     if not derives_title_name(slug, vault_root, dated=dated):
         return None
-    given = unicodedata.normalize("NFC", title).strip()
+    given = unicode_forms.normalize("NFC", title).strip()
     if final == date_prefix + given:
         return None
     name = corrected_title_name(title).name
@@ -1213,7 +1214,7 @@ def title_key(title: str) -> str:
     decomposed (or padded) finds the page whose title is stored composed. It does not
     case-fold: folding merges titles that differ (`ß` and `ss`).
     """
-    return unicodedata.normalize("NFC", title).strip().lower()
+    return unicode_forms.normalize("NFC", title).strip().lower()
 
 
 def display_title_from_bytes(raw: bytes, path: Path | str) -> str | None:
@@ -8513,7 +8514,7 @@ def canonical_variant(
     def rank(name: str) -> tuple[bool, bool, bool, int, str]:
         path = paths[name]
         return (
-            unicodedata.normalize("NFC", name) != name,
+            unicode_forms.normalize("NFC", name) != name,
             path not in declared and name not in registered,
             view is not None and name != asked and not view.holds_below(path),
             -counts[name],
@@ -11253,7 +11254,7 @@ def _store_case_names(
     stems = {
         spelled for key in keys for form in ("NFC", "NFD")
         for spelled in _seek_spellings(
-            stem_seek, "", unicodedata.normalize(form, key.rsplit("/", 1)[-1]), whole=True
+            stem_seek, "", unicode_forms.normalize(form, key.rsplit("/", 1)[-1]), whole=True
         )
     }
     tails: dict[str, tuple[str, ...]] = {}
@@ -12972,6 +12973,18 @@ def writer_link_visibility(vault_root: Path) -> Callable[[str], bool] | None:
     )
 
 
+_UNRESOLVED_LINK_LEAD, _UNRESOLVED_LINK_REST = "wikilink ", " does not resolve to any file in the vault"
+
+
+def unresolved_link_warning(target: str) -> str:
+    """The warning about a link that names no page the writer may see."""
+    return f"{_UNRESOLVED_LINK_LEAD}{target!r}{_UNRESOLVED_LINK_REST}"
+
+
+def is_unresolved_link_warning(text: str) -> bool:
+    return text.startswith(_UNRESOLVED_LINK_LEAD) and text.endswith(_UNRESOLVED_LINK_REST)
+
+
 def normalize_wikilink(
     target: str,
     vault_root: Path,
@@ -13394,9 +13407,7 @@ def _normalize_wikilink(
     # - otherwise (a bare name, or a title that holds a slash) → leave as-is: it is a
     #   forward reference to a title, which the title lookup tries later
     if strict:
-        raise UnresolvedWikilinkError(
-            f"wikilink {target!r} does not resolve to any file in the vault"
-        )
+        raise UnresolvedWikilinkError(unresolved_link_warning(target))
     if managed_split(cleaned) is not None:
         fallback = cleaned
     elif "/" in cleaned and _is_curated_top_level(vault_root, cleaned.split("/", 1)[0]):
@@ -13408,7 +13419,7 @@ def _normalize_wikilink(
         if "/" in cleaned and resolver is not None:
             if resolver_path_check(resolver, vault_root, visible)(cleaned):
                 fallback = managed_join(cleaned)
-    return fallback + anchor, (f"wikilink {target!r} does not resolve to any file in the vault"), None
+    return fallback + anchor, unresolved_link_warning(target), None
 
 
 #: The opening line of a fenced code block (``` or ~~~), with up to 3 leading spaces per CommonMark.

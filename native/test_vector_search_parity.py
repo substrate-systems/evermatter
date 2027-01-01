@@ -429,6 +429,39 @@ def test_the_engine_ranks_by_vectors_as_python_does(vault_root, owners_searches,
     owners_searches(scenario)
 
 
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_pages_that_wait_for_their_vector_stand_where_python_puts_them(vault_root, owners_searches, monkeypatch):  # noqa: F811
+    """A page without a vector yet takes its word rank in the lane by meaning, and the reply counts such pages."""
+
+    async def scenario(client, engine_client, log):
+        texts = pages()
+        for path, text in texts.items():
+            await asyncio.to_thread(save, vault_root, path, text)
+        await settled(vault_root, list(texts))
+        await embedded(vault_root)
+        await warmed(client, engine_client, vault_root)
+        before = {query: (await python_search(client, {"query": query}))["hits"] for query in SEARCHES}
+        # The server's own thread would embed the pages while the searches are compared.
+        monkeypatch.setattr(vectors, "drain", lambda *args, **options: vectors.Drained(blocked="held by the test"))
+        waiting = [f"{INSIGHTS}/Log {at}.md" for at in (2, 9, 17)]
+        await asyncio.to_thread(vectors.owe, vault_root, waiting)
+        # A save would also have changed the store, which the server's kept results depend on.
+        find.clear_cache()
+        moved = 0
+        for query in SEARCHES:
+            for args in ({"query": query}, {"query": query, "types": ["insight"], "limit": 3}):
+                await compared(client, engine_client, vault_root, log, args)
+            reply = await python_search(client, {"query": query})
+            assert "3 saved pages are still being indexed" in reply["notice"]
+            moved += [hit["title"] for hit in reply["hits"]] != [hit["title"] for hit in before[query]]
+        assert moved, "no search ranks a page that waits"
+        # The filter leaves none of them, so the reply counts none.
+        row = await compared(client, engine_client, vault_root, log, {"query": SEARCHES[0], "types": ["entity"]})
+        assert not {hit["path"] for hit in row["top_k"]} & set(waiting)
+
+    owners_searches(scenario)
+
+
 def statements() -> dict[str, str]:
     """Pages of statements over the encoder's own words. Each has a number of its own, so no two score alike."""
     rng = random.Random(31)

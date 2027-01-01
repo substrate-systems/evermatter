@@ -31,14 +31,13 @@ from __future__ import annotations
 
 import hashlib
 import os
-import unicodedata
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, TypeVar
 
-from . import machine_paths
+from . import machine_paths, unicode_forms
 
 ENV_STATE_ROOT = "EVERMATTER_STATE_ROOT"
 ENV_HOSTED_STATE_ROOT = "EVERMATTER_HOSTED_STATE_ROOT"
@@ -344,7 +343,7 @@ def state_store_root() -> Path:
 
 def _slug(name: str) -> str:
     """A filesystem-safe tail of the vault directory name, for navigability."""
-    normalized = unicodedata.normalize("NFC", name)
+    normalized = unicode_forms.normalize("NFC", name)
     safe = "".join(
         character if character.isalnum() or character in "._-" else "-"
         for character in normalized
@@ -366,7 +365,7 @@ def vault_state_key(vault_root: Path) -> str:
     text = str(resolved)
     if _is_windows():
         text = text.casefold()
-    text = unicodedata.normalize("NFC", text)
+    text = unicode_forms.normalize("NFC", text)
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
     return f"{_slug(resolved.name)}-{digest}"
 
