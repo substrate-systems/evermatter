@@ -1669,7 +1669,7 @@ class ReleaseCache:
         Raises `history.Paused` where ``pause`` answers true; the next call goes on from there. A history that fails
         its check is left to the request that reads it, which reports it, and does not keep the others from theirs.
         """
-        from . import chain
+        from . import chain, typed_storage
 
         self.check()
         for (cid,) in self.conn.execute("SELECT collection_id FROM collections ORDER BY collection_id LIMIT ?",
@@ -1677,7 +1677,7 @@ class ReleaseCache:
             if not self.kept.proved(cid):
                 try:
                     self.verify_events(cid, pause=pause)
-                except chain.StoreChainError:
+                except (chain.StoreChainError, typed_storage.TypedStorageError):
                     continue
 
     def _share_events(self, cid):

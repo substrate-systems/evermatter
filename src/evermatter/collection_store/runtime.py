@@ -5579,7 +5579,7 @@ class StoreServer:
         now = time.monotonic()
         if now < self._proofs_rest:
             return self._proofs_rest - now  # every write wakes the ticks, and a commit keeps its own proof
-        ends = now + PROOF_SLICE_SECONDS
+        ends, rest = now + PROOF_SLICE_SECONDS, PROOF_REST_SECONDS
         try:
             # It writes nothing, so it holds no vault boundary.
             with (principal.library_scope(), preview_store(self.root, self.runtime) as writer,
@@ -5590,8 +5590,9 @@ class StoreServer:
             return 0.0
         except Exception:  # noqa: BLE001 - a request proves for itself what this step could not
             logger.warning("the histories of the collections could not be checked ahead; retrying later", exc_info=True)
-        self._proofs_rest = time.monotonic() + PROOF_REST_SECONDS
-        return PROOF_REST_SECONDS
+            rest = IMPORT_RETRY_SECONDS
+        self._proofs_rest = time.monotonic() + rest
+        return rest
 
     def _lineage_tick(self):
         """Derive the sensitivity lineage that commits left owed: page debt, Records rows and rechecks.

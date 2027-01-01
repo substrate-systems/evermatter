@@ -14,7 +14,7 @@ import pytest
 from test_collection_store_service import CID, _until, call
 from test_collection_store_service import service as service  # noqa: F401  (the pytest fixture)
 
-from evermatter.collection_store import chain, connection, governance, history, runtime
+from evermatter.collection_store import chain, connection, governance, history, runtime, typed_storage
 
 
 @pytest.fixture
@@ -188,13 +188,15 @@ def test_a_step_that_gives_way_goes_on_where_it_ended(service, verified):
     assert _kept(service).proved(CID)
 
 
-def test_a_history_that_fails_its_check_is_left_to_the_request_that_reads_it(service, monkeypatch):
+@pytest.mark.parametrize("fault", [chain.StoreChainError(1, "altered"), typed_storage.TypedStorageError("no payload")],
+                         ids=["altered", "no payload"])
+def test_a_history_that_fails_its_check_is_left_to_the_request_that_reads_it(service, monkeypatch, fault):
     root = service.root
     _until(lambda: runtime._server(root)._proofs_rest > 0)
     server = _forget(service)
 
     def refused(*_args, **_kwargs):
-        raise chain.StoreChainError(1, "altered")
+        raise fault
 
     with monkeypatch.context() as patched:
         patched.setattr(history, "verify", refused)

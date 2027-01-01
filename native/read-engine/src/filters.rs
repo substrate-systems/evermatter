@@ -301,6 +301,7 @@ mod tests {
 
     #[test]
     fn a_choice_is_its_whole_words_or_its_number() {
+        let text = J::str;
         let same = |value: J, actual: J| {
             let filter = |op| Filter::new("c".into(), op, &value, Reading::Choice).unwrap();
             let equal = filter(Op::Eq).matches(&actual).unwrap();
