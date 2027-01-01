@@ -1815,25 +1815,18 @@ def look_again(vault: Path, rels: Iterable[str]) -> None:
 
 
 def retire_scene_pictures(vault: Path, old_rel: str) -> None:
-    """Take a moved video's scene pictures away from its old path: new ones are made at the new path.
+    """Move a moved video's scene pictures from its old path to Trash, because somebody may have written on a page.
 
-    They go to Trash, because somebody may have edited a page. In Sources and Evidence nobody can, and no folder
-    goes to Trash, so they are removed there.
+    New ones are made at the new path.
     """
     from . import delete_directory, scene_frames
 
     video = vault / old_rel
-    if media_types.media_type_for(old_rel) != "video" or not scene_frames.list_scene_frame_children(vault, video):
-        return
-    try:
+    if media_types.media_type_for(old_rel) == "video" and scene_frames.list_scene_frame_children(vault, video):
         delete_directory.delete_directory(
             vault, path=scene_frames.frames_dir_for(video).relative_to(vault).as_posix(),
-            confirm=True, recursive=True, force_orphan=True, allow_curated=True,
+            confirm=True, recursive=True, force_orphan=True, allow_curated=True, derived=True,
         )
-    except delete_directory.DeleteDirectoryError as error:
-        if error.code != "APPEND_ONLY":
-            raise
-        scene_frames.clear_scene_frames(vault, video)
 
 
 def pictures_follow_move(vault: Path, old_rel: str, new_rel: str) -> None:

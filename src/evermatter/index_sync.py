@@ -2271,7 +2271,7 @@ def upsert_after_write(
     return report
 
 
-def drop_media_residue(vault_root: Path, removed_rel_paths: list[str]) -> None:
+def drop_media_residue(vault_root: Path, removed_rel_paths: list[str], *, keep_scene_pictures: bool = False) -> None:
     """Drop previews, speech progress and scene frames for filings that left these paths.
 
     A removed video drops its scene-frame derivatives: clear_scene_frames deletes the
@@ -2295,7 +2295,7 @@ def drop_media_residue(vault_root: Path, removed_rel_paths: list[str]) -> None:
                 onnx_asr_runtime.discard_progress(vault_root, rel)
             except OSError:
                 log.warning("speech progress cleanup failed for %s", rel, exc_info=True)
-        if media_type != "video":
+        if media_type != "video" or keep_scene_pictures:
             continue
         try:
             scene_frames.clear_scene_frames(vault_root, vault_root / rel)

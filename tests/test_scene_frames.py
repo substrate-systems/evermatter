@@ -315,7 +315,7 @@ def test_a_moved_video_gets_its_pictures_at_the_new_path_without_a_restart(vault
     assert moved.is_file() and not list(scene_frames.frames_dir_for(video).glob("scene-*"))
     assert _waits_for_pictures(vault, moved)
     kept = [path.read_text(encoding="utf-8") for path in (vault / "Knowledge Base/_trash").rglob(page.name)]
-    assert ["Our own remark." in text for text in kept] == ([True] if home.startswith("Notes") else []), "nobody edits Evidence"
+    assert ["Our own remark." in text for text in kept] == [True]
 
     move_file.move_file(
         vault, old_path=moved.relative_to(vault).as_posix(), new_path=video.relative_to(vault).as_posix())

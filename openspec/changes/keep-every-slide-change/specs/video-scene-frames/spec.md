@@ -119,7 +119,7 @@ Scene detection and frame persistence SHALL run on a personal server unless `EVE
 - **WHEN** Evermatter moves a video, renames it, or recovers it from Trash
 - **THEN** its scene pictures are made again at the new path without a restart
 - **AND** no picture vector stays at the old path
-- **AND** the old pictures of a moved video go to Trash with their pages, or are deleted in Sources and Evidence
+- **AND** the old pictures of a moved video go to Trash with their pages, also from Sources and Evidence
 
 #### Scenario: The owner turns it off
 
