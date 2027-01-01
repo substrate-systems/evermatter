@@ -33,7 +33,8 @@ from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import closing
 from dataclasses import asdict, dataclass, field
 from enum import StrEnum
-from pathlib import Path
+from fnmatch import fnmatchcase
+from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 
 import numpy as np
@@ -116,6 +117,8 @@ class Record:
     changed: list[str] = field(default_factory=list)
     #: The count and the sum of the rows of each table that stays.
     tables: dict[str, list[str]] = field(default_factory=dict)
+    #: The files and tables that no backup holds.
+    unsaved: list[str] = field(default_factory=list)
     #: Whether the old store had published a replica, so that the cell must publish one again.
     published: bool = False
     #: The last row of each log that only grows, as the copy has it.
@@ -203,11 +206,12 @@ def verify(serving: Folders, scratch: Path, *, step: Step = _no_step) -> Proof:
 
 
 def restored(copy: Folders, scratch: Path) -> Proof:
-    """Compare a restore of the clean backup with the record, and search it. It must hold what `apply` proved."""
+    """Compare a restore of the clean backup with the record, and search it. It must hold what `apply` proved, apart from
+    the files that no backup holds."""
     record, faults, named = _read(scratch), _Faults(), 0
     kept = set(record.kept)
     with cell_remove_carry.layout_of(copy.vault):
-        files, rows = _compare(copy, record, faults)
+        files, rows = _compare(copy, record, faults, without=frozenset(record.unsaved))
         _check_joins(copy, faults)
         for place, forms in _naming(copy, record.names(), faults):
             named += 1
@@ -274,10 +278,22 @@ def recorded(source: Folders, removal: Removal, key: bytes) -> Record:
             if place.tree is Tree.VAULT and not cell_remove_carry.searched(place):
                 record.owners.append(record.place(place))
             if _has_rows(place, path):
-                rows = cell_remove_carry.rows_to_write(roots[place.tree], place, removal, key)
-                record.tables.update(_sums(record, rows))
+                sums = _sums(record, cell_remove_carry.rows_to_write(roots[place.tree], place, removal, key))
+                record.tables.update(sums)
+                record.unsaved += sums if _unsaved(place) else []
+            if _unsaved(place):
+                record.unsaved.append(record.place(place))
         record.published = _published(source) is not None
     return record
+
+
+def _unsaved(place: Place) -> bool:
+    """Whether a backup of the cell leaves this file out, so that a restore does not have it."""
+    from .cell_backup import STATE_EXCLUDES
+
+    below = PurePosixPath(place.path)
+    return place.tree is Tree.INIT or place.tree is Tree.STATE and any(
+        fnmatchcase(part.as_posix(), name) for part in (below, *below.parents) for name in STATE_EXCLUDES)
 
 
 def _published(folders: Folders) -> str | None:
@@ -382,7 +398,9 @@ def _all_files(folders: Folders) -> Iterator[tuple[Place, Path]]:
                 yield Place(tree, name), Path(entry.path)
 
 
-def _compare(target: Folders, record: Record, faults: _Faults) -> tuple[int, int]:
+def _compare(
+    target: Folders, record: Record, faults: _Faults, *, without: frozenset[str] = frozenset(),
+) -> tuple[int, int]:
     """Look for each recorded file and table in the copy, and for each file and table of the copy in the record."""
     seen, tables = set(), {}
     roots = dict(target.trees())
@@ -400,9 +418,9 @@ def _compare(target: Folders, record: Record, faults: _Faults) -> tuple[int, int
             faults.add(Fault.ROWS_DIFFER, *(
                 Place(place.tree, place.path, table) for table, name in _tables(record, place, path)
                 if found.get(name) != record.tables.get(name)))
-    if record.files.keys() - seen:
+    if record.files.keys() - seen - without:
         faults.add(Fault.FILE_MISSING, Place(Tree.VAULT, ""))
-    if tables.keys() != record.tables.keys():
+    if tables.keys() ^ record.tables.keys() - without:
         faults.add(Fault.ROWS_DIFFER, Place(Tree.STATE, ""))
     return len(seen), sum(int(count) for count, _total in tables.values())
 

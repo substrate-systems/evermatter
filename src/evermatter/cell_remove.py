@@ -525,8 +525,10 @@ def _run(args: argparse.Namespace, folders: Folders) -> dict[str, Any]:
 
 
 def main(argv: list[str]) -> int:
-    from . import cell_remove_local
+    from . import cell_remove_backup, cell_remove_local
 
+    if argv[:1] and argv[0] in cell_remove_backup.PHASES:
+        return cell_remove_backup.main(argv)
     parser = argparse.ArgumentParser(prog="evermatter cell-remove", allow_abbrev=False)
     parser.add_argument("phase", choices=("plan", "apply", "verify", "restored"), help=(
         "plan: list what goes. apply: write the clean copy of a stopped cell and prove it. verify: prove what the cell "
@@ -548,22 +550,22 @@ def main(argv: list[str]) -> int:
         parser.error("apply needs --new-vault and --new-state")
     try:
         if args.phase != "plan":
-            return _say(_run(args, folders), 0)
+            return say(_run(args, folders), 0)
         made = run_plan(folders, read_request(args.request_dir), args.scratch, args.out)
     except Stopped as stopped:
-        return _say({"code": stopped.code.value}, 1)
+        return say({"code": stopped.code.value}, 1)
     except NotApproved as changed:
-        return _say({"code": "NOT_APPROVED", "blocks": sorted(set(changed.codes))}, 1)
+        return say({"code": "NOT_APPROVED", "blocks": sorted(set(changed.codes))}, 1)
     except CarryRefused as refused:
-        return _say({"code": "STATE_REFUSED", "blocks": sorted(refused.blockers)}, 1)
+        return say({"code": "STATE_REFUSED", "blocks": sorted(refused.blockers)}, 1)
     except cell_remove_local.NotProven as fault:
-        return _say({"code": "NOT_PROVEN", "blocks": cell_remove_local.places_of(fault.faults)}, 1)
+        return say({"code": "NOT_PROVEN", "blocks": cell_remove_local.places_of(fault.faults)}, 1)
     except Exception as error:  # noqa: BLE001 -- every reader can see a pod log, and a message could hold a path or a word
-        return _say({"code": "FAILED", "kind": type(error).__name__}, 1)
-    return _say({"digest": made["digest"], "blocks": sorted(made["blocks"]), "open": made.get("open", 0)}, 0)
+        return say({"code": "FAILED", "kind": type(error).__name__}, 1)
+    return say({"digest": made["digest"], "blocks": sorted(made["blocks"]), "open": made.get("open", 0)}, 0)
 
 
-def _say(line: Mapping[str, Any], status: int) -> int:
+def say(line: Mapping[str, Any], status: int) -> int:
     """The one line of this command. It holds codes and counts alone."""
     text = json.dumps(line, sort_keys=True)
     with suppress(OSError):
