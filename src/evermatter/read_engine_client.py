@@ -248,12 +248,12 @@ class _Connection:
 
         A caller that must know what was sent gives the encoded ``frame`` as ``body``.
         """
-        said = _encoded(frame) if body is None else body
+        said: dict[str, Any] | bytes = frame if body is None else body
         while True:
             try:
                 # The last receive left its own limit on the socket.
                 self.sock.settimeout(max(0.001, deadline - time.monotonic()))
-                _send(self.sock, said)
+                _send(self.sock, said if isinstance(said, bytes) else _encoded(said))
             except TimeoutError as error:
                 raise EngineFailure("engine_timeout") from error
             except OSError as error:
@@ -274,8 +274,8 @@ class _Connection:
             except Exception:  # noqa: BLE001 -- an empty answer says that nobody could look, and the engine refuses
                 log.warning("the read engine's question had no answer", exc_info=True)
                 told = None
-            said = _encoded({"id": frame["id"], "op": "answer", "answer": told,
-                             "worked_ms": (time.monotonic() - started) * 1000})
+            said = {"id": frame["id"], "op": "answer", "answer": told,
+                    "worked_ms": (time.monotonic() - started) * 1000}
 
     def close(self) -> None:
         try:
