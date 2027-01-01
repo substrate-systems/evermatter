@@ -30,8 +30,18 @@ pub struct Bounds {
     least: i64,
     most: i64,
     default: i64,
+    choice: Choice,
     /// What the packet's next action always holds back.
     pub next_action: i64,
+}
+
+/// The characters that the map, the slice and the leads are chosen for (`working_set.choice_size`).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Choice {
+    /// At most this, where the caller names a size.
+    named: i64,
+    unnamed: i64,
 }
 
 /// Where a recall is served: `read_engine_recall_state._host`.
@@ -73,6 +83,8 @@ pub struct Asked {
     pub turn: String,
     /// The characters that the packet may take (`working_set.clamp_budget`).
     pub limit: i64,
+    /// The characters that the map, the slice and the leads are chosen for. Never more than `limit`.
+    pub choice: i64,
     /// Whether the agent asks for a new subject in the same turn, which the focus names (`trigger=task_refresh`).
     pub refresh: bool,
     pub host: Host,
@@ -94,9 +106,12 @@ impl Asked {
         if turn.trim_matches(space).is_empty() {
             turn.clear();
         }
-        let limit = match given.remove("max_chars") {
-            None => bounds.default,
-            Some(value) => value.as_i64().ok_or(Reason::ArgsUnported)?.min(bounds.most).max(bounds.least),
+        let (limit, choice) = match given.remove("max_chars") {
+            None => (bounds.default, bounds.choice.unnamed),
+            Some(value) => {
+                let limit = value.as_i64().ok_or(Reason::ArgsUnported)?.min(bounds.most).max(bounds.least);
+                (limit, limit.min(bounds.choice.named))
+            }
         };
         let refresh = match given.get("trigger").map(Value::as_str) {
             None | Some(Some("user_turn")) => false,
@@ -112,7 +127,7 @@ impl Asked {
         if token.methods || no_text("continuity") || no_text("anchor") {
             return Err(Reason::ArgsUnported);
         }
-        let asked = Asked { turn, limit, refresh, host: host.clone(), token: token.clone(), given };
+        let asked = Asked { turn, limit, choice, refresh, host: host.clone(), token: token.clone(), given };
         asked.refuse(&WHOLE)?;
         Ok(asked)
     }
@@ -139,12 +154,15 @@ mod tests {
     /// Catches a recall that answers without what its caller asked for, or in another room than Python's.
     #[test]
     fn an_argument_is_followed_or_refused() {
-        let bounds = Bounds { least: 500, most: 8000, default: 6000, next_action: 240 };
+        let bounds = Bounds { least: 500, most: 8000, default: 6000, choice: Choice { named: 5000, unnamed: 4000 }, next_action: 240 };
         let host = Host { judged: false };
         let token = Token::default();
         let parse = |args: Value| Asked::parse(&args, &bounds, &host, &token);
         let limit = |chars: Value| parse(json!({"turn": "t", "max_chars": chars})).unwrap().limit;
         assert_eq!([limit(json!(1)), limit(json!(9999)), limit(json!(700))], [500, 8000, 700]);
+        let choice = |args: Value| parse(args).unwrap().choice;
+        assert_eq!(choice(json!({"turn": "t"})), 4000);
+        assert_eq!([700, 6000].map(|chars| choice(json!({"turn": "t", "max_chars": chars}))), [700, 5000]);
         assert_eq!(parse(json!({"turn": "t", "session": null, "purpose": null})).unwrap().limit, 6000);
         assert_eq!(parse(json!({"turn": "t", "max_chars": null})).unwrap().limit, 6000);
         for refused in [

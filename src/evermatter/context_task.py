@@ -1015,13 +1015,16 @@ def compile_context(
     timings: find_types.FindTimings | None = None,
     index_token: tuple[int, int, int] | None = None,
     prepare_slice: Callable[[], tuple[frozenset[str], int]] | None = None,
-    reach: Reach | None = None,
+    reach: Reach | None = None, spare_chars: int = 0,
 ) -> dict[str, Any]:
     """Revalidate before selection, then allocate complete source-bound read routes.
 
     `reach`, when given, receives the paths of the pages this response serves for the turn: each lead that this
     block or the turn slice routes, and each link target that the block lists. It also learns when a lane that
     decides those pages failed, or discovery did not run.
+
+    Leads are chosen for `max_chars`. Only a page that the turn names may use the `spare_chars` beyond it: a larger reply
+    must not bring weaker leads.
     """
     from . import recall_recording, working_set_runtime
 
@@ -1212,9 +1215,12 @@ def compile_context(
         )
         completion_holds.enter_context(request_budget.leaving(completion_reserve))
         unfinished = ["method_fit", "interpretation"]
+        named_by_turn: set[str] = set()
         try:
             if len(candidates) > 1 and full_source_access(root, caller):
-                working_set_runtime.prefer_named_task_notes(root, turn, candidates, routed, current, turn_terms)
+                named_by_turn = working_set_runtime.prefer_named_task_notes(
+                    root, turn, candidates, routed, current, turn_terms,
+                )
             with find_types.timing_span(timings, "working_set.method_fit"):
                 selected, block["method_fit"] = _selected_methods(
                     root, caller=caller, catalogue=catalogue, turn=turn, conversation=conversation, sources=sources,
@@ -1323,6 +1329,8 @@ def compile_context(
         )
         for reason in gaps:
             _add_missing(block, reason)
+        # The pages that the turn names and that found no room, each with whether the passage took it.
+        waiting: list[tuple[dict[str, Any], bool]] = []
         for item in candidates:
             links = links_of[id(item)]
             # Guarded turn leads already carry this route, and a page the method-fit judgment selected is routed by its
@@ -1333,10 +1341,14 @@ def compile_context(
                 if item is not carrier:
                     block["candidates"].append(item)
                 if item is not carrier and packet_chars(block) > allowance:
-                    if carrier is not None and recall_recording.evicts(block, carrier, allowance):
-                        cited.evicted.append(item["ref"])
+                    evicted = carrier is not None and recall_recording.evicts(block, carrier, allowance)
                     block["candidates"].pop()
-                    _add_missing(block, "budget")
+                    if item["source_ref"] in named_by_turn:
+                        waiting.append((item, evicted))
+                    else:
+                        if evicted:
+                            cited.evicted.append(item["ref"])
+                        _add_missing(block, "budget")
                 elif links and _reasoned(block, links[0], reach):
                     item["links"] = links[:1]
                     if packet_chars(block) > allowance:
@@ -1364,10 +1376,10 @@ def compile_context(
                 if not _fit_contract(block, method, allowance):
                     block["methods"]["items"].pop()
                     _add_missing(block, "budget")
+        rank = {id(item): place for place, item in enumerate(candidates)}
         if carrier is not None:
             recall_recording.grow(block, carrier, passage, allowance)
             # The carrier took its seat first; the block still lists the leads in rank order.
-            rank = {id(item): place for place, item in enumerate(candidates)}
             block["candidates"].sort(key=lambda item: rank.get(id(item), len(rank)))
         for item, links, named in linked:
             if named:
@@ -1398,6 +1410,17 @@ def compile_context(
                     # A named lead without one listed link would only repeat the turn slice's route.
                     block["candidates"].remove(item)
                     _add_missing(block, "budget")
+        for item, evicted in waiting:
+            if links := links_of[id(item)]:
+                item["links_omitted"] = item.get("links_omitted", 0) + len(links)
+            listed = block["candidates"]
+            place = next((at for at, one in enumerate(listed) if rank.get(id(one), len(rank)) > rank[id(item)]), len(listed))
+            listed.insert(place, item)
+            if packet_chars(block) > allowance + spare_chars:
+                del listed[place]
+                if evicted:
+                    cited.evicted.append(item["ref"])
+                _add_missing(block, "budget")
         if reach is not None:
             _record_reach(reach.paths, candidates, block["candidates"], covered, target_paths)
             if carrier is not None:

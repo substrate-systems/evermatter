@@ -21,6 +21,8 @@ pub struct Lead<'a> {
     pub item: Item,
     /// The turn slice serves the page already.
     pub covered: bool,
+    /// The turn names the page.
+    pub named: bool,
     /// The characters of the lead's line without its links.
     pub line: i64,
     pub links: Vec<Link<'a>>,
@@ -93,14 +95,16 @@ impl<'a> Seat<'a> {
 }
 
 /// Seat each lead with its first link, then fill the room that is left with their other links, in the leads' order.
+/// Only a page that the turn names may use the `spare` room beyond `allowance`, and it takes no links there.
 /// `advice` is the length of the line that a packet with links ends with.
-pub fn pack(leads: Vec<Lead>, allowance: i64, advice: i64) -> Result<Packed, Reason> {
+pub fn pack(leads: Vec<Lead>, allowance: i64, spare: i64, advice: i64) -> Result<Packed, Reason> {
     let mut seats: Vec<Seat> = Vec::new();
     let mut named = Vec::new();
+    let mut waiting = Vec::new();
     let mut served = vec![(false, 0); leads.len()];
     let mut cut = false;
     for (at, lead) in leads.into_iter().enumerate() {
-        let Lead { item, covered, line, links } = lead;
+        let Lead { item, covered, named: asked, line, links } = lead;
         let mut seat = Seat { lead: at, item, line, links: Vec::new(), listed: 0, rest: links };
         served[at].0 = covered;
         if covered {
@@ -113,8 +117,13 @@ pub fn pack(leads: Vec<Lead>, allowance: i64, advice: i64) -> Result<Packed, Rea
         let mut rest = std::mem::take(&mut seat.rest).into_iter();
         seats.push(seat);
         if chars(&seats, advice) > allowance {
-            seats.pop();
-            cut = true;
+            match seats.pop().filter(|_| asked) {
+                Some(mut seat) => {
+                    seat.omit(rest.len());
+                    waiting.push(seat);
+                }
+                None => cut = true,
+            }
             continue;
         }
         served[at].0 = true;
@@ -153,6 +162,16 @@ pub fn pack(leads: Vec<Lead>, allowance: i64, advice: i64) -> Result<Packed, Rea
         seats[at].omit(left);
         if again && seats[at].links.is_empty() {
             // Without a link it would only repeat the slice.
+            seats.remove(at);
+            cut = true;
+        }
+    }
+    for seat in waiting {
+        let lead = seat.lead;
+        let at = seats.iter().position(|one| one.lead > lead).unwrap_or(seats.len());
+        seats.insert(at, seat);
+        served[lead].0 = chars(&seats, advice) <= allowance + spare;
+        if !served[lead].0 {
             seats.remove(at);
             cut = true;
         }

@@ -324,6 +324,7 @@ def _room() -> dict[str, int]:
         "least": working_set.MIN_BUDGET_CHARS,
         "most": working_set.MAX_BUDGET_CHARS,
         "default": working_set.DEFAULT_BUDGET_CHARS,
+        "choice": {"named": working_set.CHOICE_BUDGET_CHARS, "unnamed": working_set.choice_size(None)},
         "next_action": read_next_action.MAX_CHARS,
     }
 

@@ -25,7 +25,7 @@ envelope of `ask_memory`/`find`, and SHALL run no model other than the retrieval
 
 #### Scenario: No size named
 - **WHEN** a command or API caller names no `max_chars`
-- **THEN** the packet is compiled for 20000 characters, and a compact connector reply is bounded as
+- **THEN** the packet may hold 20000 characters, and a compact connector reply is bounded as
   "A recall reply keeps what the turn needs" says
 
 ## ADDED Requirements
@@ -54,6 +54,21 @@ it left out.
 #### Scenario: A named size
 - **WHEN** the caller names a `max_chars` that an answer fits
 - **THEN** the reply is no longer than that
+
+### Requirement: A larger reply brings no weaker pages
+The map, the turn slice and the leads SHALL be chosen for at most 8000 characters, and for 6000 where the command line,
+the API or a full reply names no `max_chars`. The room above that size SHALL keep what was chosen and SHALL bring one
+more lead only for a page that the turn names: the turn routes to it, or it is a current compiled page and one sentence of
+the turn holds two of the title's words. Such a lead SHALL stand in the order in which the leads were ranked.
+
+#### Scenario: Pages that share only a word
+- **WHEN** a turn shares one word with many pages and names none of them
+- **THEN** a packet of 20000 characters holds the leads that a packet of 8000 holds
+
+#### Scenario: Two things are named in one question
+- **WHEN** a turn asks about one kind of event for two things, and the notes of both do not fit the size that leads are
+  chosen for
+- **THEN** a packet with room above that size leads to the notes of both
 
 ### Requirement: A packet that nobody cuts keeps the smaller bounds
 The shipped bounds of the rules in force and of the record rows, 8000 characters each, SHALL hold only in a compact
@@ -122,6 +137,28 @@ named value of a row other than its state. Otherwise the line SHALL keep its tit
 #### Scenario: The list is named
 - **WHEN** a turn holds the collection's whole title
 - **THEN** its line carries the row
+
+### Requirement: A recall reads the rows of a list only for a turn that names one
+For a list that is kept in files, a recall SHALL decide and read rows for the list's line only when the turn holds a name
+that stands in a row which the caller may read. The names kept for that question SHALL follow the files as they are at
+the turn, SHALL be shown to nobody, and SHALL end with the recall's time and a cap of their own.
+
+#### Scenario: A turn that names nothing in a list
+- **WHEN** a turn names no value of any row of the lists that a reply shows
+- **THEN** no row of those lists is decided or read for the turn
+
+#### Scenario: A row is written, changed or removed
+- **WHEN** a row's file is written, changed or removed before a turn that names a value of it
+- **THEN** that turn's line follows the files as they are now
+
+#### Scenario: A withheld row holds the name
+- **WHEN** only a row that the caller may not read holds the named value
+- **THEN** the line is the same as when no row holds it, and the list is not read
+
+#### Scenario: The time ends first
+- **WHEN** the lookup ends before it reaches a list
+- **THEN** that list's line keeps its newest row if the turn holds the list's title, and otherwise says that its row
+  could not be read in time
 
 ### Requirement: A list's row is dated by the field its schema declares
 Where a collection's schema declares one date or date-time field, the row that states the collection SHALL be chosen by

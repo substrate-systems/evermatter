@@ -58,6 +58,7 @@ from . import (
     foreground_priority,
     homes,
     lifecycle_statuses,
+    list_row_names,
     plan_row_release,
     project_keys,
     published_admission,
@@ -2876,8 +2877,9 @@ def _signed_state(
     return state, None
 
 
-#: The most words of a value that still reads as a name.
-_NAME_WORDS = 4
+#: The stage and the most seconds in which a recall looks for the turn's names in the lists of one block.
+LIST_ROWS_STAGE = "working_set.list_rows"
+LIST_ROWS_SECONDS = 1.0
 
 
 def _list_states(
@@ -2887,35 +2889,34 @@ def _list_states(
 
     A list's line was built without the turn, so it carries the list's newest row. Where the turn names something that
     stands in rows, the line shows those rows instead. Where it names only the list, the newest stays. On an ask about
-    something else a row would read as an answer to it, so the line carries none.
+    something else a row would read as an answer to it, so the line carries none. The lookup ends with the recall's own
+    time and at a cap of its own; a list that it did not reach says so, unless the turn names the list.
     """
-    words = working_set_index.tokens_of(turn)
+    said = list_row_names.said_in(turn)
+    lists = [
+        at for at, item in enumerate(items)
+        if item.get("kind") == KIND_COLLECTION and (item.get("state") or {}).get("source") == working_set_state.RECORDS
+    ]
+    out = [item.get("state") for item in items]
+    for at in lists:
+        if list_row_names.name_of(str(items[at].get("title") or "")) not in said:
+            out[at] = dict(STATE_UNREAD_FOR_BUDGET) if said else None
+    if not lists or not said:
+        return out
+    from . import activation_conventions
 
-    def says(value: str) -> bool:
-        name = working_set_index.tokens_of(value.removesuffix(working_set_state.GOES_ON))
-        if len(name) > _NAME_WORDS or sum(map(len, name)) < 3 or not any(c.isalpha() for word in name for c in word):
-            return False
-        return any(words[at:at + len(name)] == name for at in range(len(words) - len(name) + 1))
-
-    out: list[dict[str, Any] | None] = []
-    conventions = None
-    for item in items:
-        state = item.get("state")
-        if item.get("kind") != KIND_COLLECTION or (state or {}).get("source") != working_set_state.RECORDS:
-            out.append(state)
-            continue
-        if conventions is None:
-            from . import activation_conventions
-
-            conventions = activation_conventions.load_conventions(vault_root).conventions
-        found = working_set_state.named_rows(
-            vault_root, str(state["path"]), says=says,
-            state_fields=conventions.state_fields, date_fields=conventions.date_fields,
-        ) if words else None
-        if found is not None:
-            out.append(_served_state({**state, "statement": found[0], "as_of": found[1]}))
-        else:
-            out.append(state if says(str(item.get("title") or "")) else None)
+    conventions = activation_conventions.load_conventions(vault_root).conventions
+    with request_budget.capped(LIST_ROWS_SECONDS), request_budget.optional_read(LIST_ROWS_STAGE) as run:
+        for at in lists if run else ():
+            state = items[at]["state"]
+            found = working_set_state.named_rows(
+                vault_root, str(state["path"]), said=said,
+                state_fields=conventions.state_fields, date_fields=conventions.date_fields,
+            )
+            if found is not None:
+                out[at] = _served_state({**state, "statement": found[0], "as_of": found[1]})
+            elif out[at] is not state:
+                out[at] = None
     return out
 
 

@@ -288,6 +288,29 @@ def test_a_turn_leads_to_the_pages_that_the_worker_leads_it_to(
     assert {tuple(lead["origins"]) for lead in leads} == {("turn",), ("focus",), ("turn", "focus")}
 
 
+#: Two boats, with more notes of their names than the leads have room for, and names long enough to fill it.
+BOATS = {
+    f"{NOTES}/{boat}-{at}.md": page(
+        f"{boat.title()} survey of the {job} done on the slip behind the old harbour shed with a list of every fitted part",
+        f"The {boat} had its survey.\n\n- links_to [[Wick trimming]]\n",
+    )
+    for boat in ("marten", "plover") for at, job in enumerate(("keel", "rudder", "mast step", "bilge", "galley", "windlass"))
+}
+BOAT_TURN = "When was the last survey of the Marten and of the Plover?"
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_more_room_brings_only_the_pages_that_the_turn_names(vault_root, engine, tmp_path, packets):  # noqa: F811
+    """A door that grows its packet must not fill it with pages that share a word, and keeps both things that are named."""
+    sizes = (working_set.CHOICE_BUDGET_CHARS, working_set.MAX_BUDGET_CHARS)
+    weak = [compiled_at("Where is the slip?", chars) for chars in sizes]
+    named = [compiled_at(BOAT_TURN, chars) for chars in (working_set.LISTS_BUDGET_CHARS, None)]
+    served = same_parts(vault_root, engine, tmp_path, packets, LAMP | BOATS, [*weak, *named])
+    leads = [[lead["title"] for lead in packet["task_context"]["candidates"]] for packet in served]
+    assert leads[0] and leads[0] == leads[1], leads
+    assert len(leads[2]) < len(leads[3]), leads
+
+
 #: One paragraph under one title in two pages has one vector. The first page says more, so the words of a turn find the
 #: second one before it, and the nearness of each decides which of the two leads. Each lists a link, with which a page
 #: that the turn slice serves is named again as a lead.
