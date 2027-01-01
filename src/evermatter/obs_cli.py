@@ -54,7 +54,10 @@ def resolve_log_file(name: str) -> Path:
         raise ValueError(
             f"unknown log file {name!r}; choose one of {sorted(_FILE_ALIASES)}"
         )
-    return resolve_log_dir() / filename
+    path = resolve_log_dir() / filename
+    # A later release names a new log folder's files after the product's new name (design D8).
+    renamed = path.with_name(filename.replace("exomem", "evermatter", 1))
+    return renamed if not path.exists() and renamed.exists() else path
 
 
 def _ledger_archive_generations() -> list[Path]:
