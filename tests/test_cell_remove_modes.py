@@ -19,9 +19,11 @@ from _cell_remove import (
     SCAN,
     SCAN_ID,
     SUMMARY,
+    TIDES,
     at_rest,
     fresh,
     holds,
+    kept_history,
     number,
     opened,
     put,
@@ -31,12 +33,18 @@ from _cell_remove import (
     settled,
     stored,
 )
+from test_cell_remove import OPERATOR, request_for
+from test_cell_remove import OWNER as RECIPIENT
+from test_cell_remove_set import bound as filed
+from test_cell_remove_set import kinds
 from test_collection_store_writer import CID
 from test_managed_collections_migration import coordinator_url  # noqa: F401
-from test_sensitivity_lineage import OWNER
+from test_sensitivity_lineage import OWNER, note
 from test_vault_store_migration import build_indexes, migrate_apply, vault  # noqa: F401
+from test_vault_store_scope_sets import commit
 
 from evermatter import (
+    cell_remove,
     cell_remove_carry,
     cell_remove_goes,
     cell_remove_local,
@@ -46,10 +54,13 @@ from evermatter import (
     memory_refs,
     write_intake,
 )
+from evermatter.cell_remove import Block
 from evermatter.cell_remove_carry import Folders, Place
 from evermatter.cell_remove_places import CitationForm, Findings, PlaceKind
+from evermatter.cell_remove_request import read_note
 from evermatter.cell_remove_set import Kind
-from evermatter.collection_store import connection, derived_rows
+from evermatter.collection_store import connection, derived_rows, replica
+from evermatter.governance import store as governance_store
 from evermatter.governance.principal import request_scope
 from evermatter.state_families import Tree
 from evermatter.vault_store import store_guard
@@ -110,6 +121,50 @@ def test_a_cell_gives_the_same_lines_and_groups_in_each_mode(vault):  # noqa: F8
     assert in_store.item.digest == in_files.item.digest
     assert every_line(in_store) == every_line(in_files)
 
+    later = "Knowledge Base/Notes/Later Quote.md"
+    with opened(vault) as bound:
+        commit(bound, {later: note(f"title: Later Quote\ntype: note\nexomem_id: {number(7)}\n", f"Later: {QUOTE}.\n")})
+        settled(vault, bound)
+    after = find(at_rest(vault), number(1))
+    assert every_line(in_store) < every_line(after), "each answer still fits its line"
+    (new,) = every_line(after) - every_line(in_store)
+    assert [line.shown.places[0].path for line in after.lines if line.id == new[0]] == [later]
+
+
+def test_each_kind_of_item_is_the_same_set_in_each_mode(vault):  # noqa: F811
+    """Defect: a store cell leaves a part, a frame, a member or a copied transcript behind, or takes shared comments."""
+    folders = Folders(vault=vault, state=vault)
+    put(folders, "Sources/Tide Book.md", 1, filed(folders, "Sources/tide-book.pdf", b"%PDF tide book"), WORDS)
+    put(folders, "Sources/.Tide Book.parts/part-02.md", 2, 'part_of: "[[Knowledge Base/Sources/Tide Book]]"\n', WORDS)
+    put(folders, "Sources/Harbour Film.md", 3, filed(folders, "Sources/harbour.mp4", b"film"), WORDS)
+    put(folders, "Sources/Harbour Film frame 1.md", 4, filed(folders, "Sources/frame-1.png", b"picture")
+        + 'parent_media: "[[Knowledge Base/Sources/Harbour Film]]"\n')
+    put(folders, "Sources/Signed Papers.md", 5, filed(folders, "Sources/papers.asice", b"container"))
+    put(folders, "Sources/Signed Paper One.md", 6,
+        'container_member:\n  parent_page: "[[Knowledge Base/Sources/Signed Papers]]"\n  name: one.pdf\n'
+        + filed(folders, "Sources/one.pdf", b"paper one"), WORDS)
+    put(folders, "Sources/Lamp Transcript.md", 7, "", WORDS)
+    recording = put(folders, "Sources/Lamp Recording.md", 8, filed(folders, "Sources/lamp.m4a", b"sound")
+                    + 'text_from: "[[Knowledge Base/Sources/Lamp Transcript]]"\n',
+                    f"My own line about the lamp.\n\n## Extracted text\n\n{WORDS}")
+    comments = put(folders, "Sources/Film Comments.md", 9, "", WORDS)
+    for at, name in ((10, "Film One"), (11, "Film Two")):
+        put(folders, f"Sources/{name}.md", at, 'discussion: "[[Knowledge Base/Sources/Film Comments]]"\n')
+    build_indexes(vault)
+
+    def sets() -> dict[int, tuple]:
+        found = {at: cell_remove_set.resolve(at_rest(vault), number(at)) for at in (1, 3, 5, 7, 10)}
+        return {at: (each.digest, kinds(each), dict(each.cleared), dict(each.shared)) for at, each in found.items()}
+
+    in_files = sets()
+    assert [len(in_files[at][1]) for at in (1, 3, 5)] == [3, 4, 4]
+    assert set(in_files[7][2]) == {recording} and set(in_files[10][3]) == {comments}
+    assert migrate_apply(vault) == 0
+    with opened(vault) as bound:
+        settled(vault, bound)
+    assert sets() == in_files
+
+
 
 def test_a_record_version_is_a_place_that_cannot_go(cell, tmp_path):
     """Defect: the words of the item in a record are not shown, or an answer removes a version out of a history."""
@@ -137,6 +192,32 @@ def test_what_refers_to_the_item_is_named_and_what_cites_it_blocks(cell):
     assert (SUMMARY, CitationForm.FIELD) in {(each.page, each.form) for each in found.citations}
     assert HARBOUR not in {each.place.path for each in found.mentions}, "it shares the original, and never names the item"
     assert set(found.item.shared.values()) == {(HARBOUR,)}
+
+
+def test_state_that_only_refers_to_the_item_is_listed_and_state_with_its_words_cannot_go(cell):
+    """Defect: a receipt that keeps another Source out of every reply is removed, or the owner never hears that a version,
+    a receipt or a grant keeps the name of the item."""
+    version, *_ = kept_history(cell.root, TIDES, note("title: Tide Table\ntype: note\n", "High water.\n").decode(),
+                               ["It follows [[Sources/Clinic Scan]]."])
+    entry = {"version": 1, "old_ref": memory_refs.memory_ref(number(6)), "expected_hash": "0" * 64,
+             "timestamp": "2026-01-03T00:00:00+00:00"}
+    refers = put_file(cell.folders, "_Sources/corrections/one.json", json.dumps(
+        {**entry, "new_ref": memory_refs.memory_ref(SCAN_ID), "new_path": SCAN, "reason": "A better copy."}))
+    quotes = put_file(cell.folders, "_Sources/corrections/two.json", json.dumps(
+        {**entry, "new_ref": memory_refs.memory_ref(number(8)), "new_path": "Knowledge Base/Sources/Other.md",
+         "reason": f"It says: {PHRASE} It heals. See it."}))
+    with closing(governance_store.open_connection(cell.root)) as grants, grants:
+        grants.execute("UPDATE governance_session_grants SET paths = ?", (json.dumps([SCAN]),))
+
+    folders = at_rest(cell.root)
+    found = find(folders, SCAN_ID)
+    named = {mention.place for mention in found.mentions}
+    assert {version, refers} <= {place.path for place in named}
+    assert "governance_session_grants" in {place.table for place in named}
+    (words,) = [each for each in found.occurrences() if each.places[0].path == quotes]
+    assert words.kind is PlaceKind.OTHER_STATE and not words.can_go
+    with pytest.raises(ValueError, match="cannot go"):
+        cell_remove_goes.settle(folders, found, CODE, [words.id])
 
 
 def _hold(root: Path, path: str, body: bytes, *, in_row: bool = True) -> None:
@@ -196,18 +277,31 @@ def test_the_item_goes_from_a_store_cell_by_what_the_plan_found(cell, tmp_path):
     assert {each.kind for each in done.goes} == {Kind.ITEM}
 
 
-def _import_of_the_item(root: Path, collection: str, job: str) -> None:
-    """The rows by which the store says that `collection` imported the item: one job with one member."""
+def _imported(root: Path, collection: str, job: str, item: str, digest: str) -> None:
+    """The rows by which the store says that `collection` imported this file: one job with one member."""
     with closing(sqlite3.connect(connection.store_path(root))) as conn, conn:
         conn.execute(
             "INSERT INTO import_jobs(job_id, identity, collection_id, binding_json, state, checkpoint_json, "
             "progress_json, window_started, window_expires, created_at, updated_at) VALUES (?, ?, ?, ?, 'complete', "
             "'{}', '{}', 1, 2, '2026-01-02', '2026-01-02')",
-            (job, job, collection, json.dumps({"source": {"ref": memory_refs.memory_ref(SCAN_ID), "sha256": "0" * 64}})))
+            (job, job, collection, json.dumps({"source": {"ref": memory_refs.memory_ref(item), "sha256": digest}})))
         conn.execute(
             "INSERT INTO import_members(collection_id, seq, txn_id, job_id, member_index, member_sha256, "
             "manifest_sha256, mapping_sha256, accepted, rejected, rows_digest, row_count_after, importer_version) "
-            "SELECT ?, 1, min(txn_id), ?, 0, 'a', 'b', 'c', 1, 0, 'd', 1, '1' FROM txns", (collection, job))
+            "SELECT ?, 1 + (SELECT count(*) FROM import_members WHERE collection_id = ?), min(txn_id), ?, 0, 'a', 'b', 'c', "
+            "1, 0, 'd', 1, '1' FROM txns", (collection, collection, job))
+
+
+def _total_and_summary(folders: Folders, collection: str) -> str:
+    """One kept total of the collection and its summary page, as the store records them. Return the path of the page."""
+    page = put_file(folders, "Records/Samples/items/_summary.md", "# Samples: summary\n\n2 imported rows.\n")
+    with closing(sqlite3.connect(folders.state / connection.STORE_FILENAME)) as conn, conn:
+        total = conn.execute("INSERT INTO rollup_definitions(collection_id, name, state, definition_json) "
+                             "VALUES (?, 'by month', 'ready', '{}')", (collection,)).lastrowid
+        conn.execute("INSERT INTO rollup_buckets VALUES (?, '2026-01', '[]', '{\"sum\": 2}')", (total,))
+        conn.execute("INSERT INTO projection_state(path, collection_id, kind, published_row_version, published_sha256, "
+                     "state) VALUES (?, ?, 'summary', 1, ?, 'current')", (page, collection, "0" * 64))
+    return page
 
 
 def test_a_collection_that_imported_the_item_is_one_line_and_gets_empty(cell, tmp_path):
@@ -221,8 +315,13 @@ def test_a_collection_that_imported_the_item_is_one_line_and_gets_empty(cell, tm
         row = dict(zip(names, conn.execute("SELECT * FROM collections WHERE collection_id = ?", (CID,)).fetchone(), strict=True))
         conn.execute(f"INSERT INTO collections({', '.join(names)}) VALUES ({', '.join('?' * len(names))})",
                      [{**row, **made}[name] for name in names])
-    _import_of_the_item(cell.root, derived, "job-1")
-    _import_of_the_item(cell.root, CID, "job-2")
+    # Two files went into the derived collection, and only the first of them is the item.
+    digests = [hashlib.sha256(each).hexdigest() for each in (b"the item", b"the other file")]
+    _imported(cell.root, derived, "job-1", SCAN_ID, digests[0])
+    _imported(cell.root, CID, "job-2", SCAN_ID, "0" * 64)
+    _imported(cell.root, derived, "job-3", number(9), digests[1])
+    summary = _total_and_summary(cell.folders, derived)
+    assert replica.replica_path(cell.root).is_file()
     tables = {each: f"{derived_rows.tables_prefix(each)}rows" for each in (derived, other)}
     with closing(sqlite3.connect(cell.folders.state / derived_rows.FILENAME)) as conn, conn:
         for table in tables.values():
@@ -232,14 +331,25 @@ def test_a_collection_that_imported_the_item_is_one_line_and_gets_empty(cell, tm
     folders = at_rest(cell.root)
     found = find(folders, SCAN_ID)
     lines = {each.collection_id: each for each in found.collections}
-    assert {name: (each.can_empty, each.imports) for name, each in lines.items()} == {derived: (True, 1), CID: (False, 1)}
+    assert {name: (each.can_empty, each.imports) for name, each in lines.items()} == {derived: (True, 2), CID: (False, 1)}
     assert {place.table for each in found.occurrences() for place in each.places} == {tables[other]}
     with pytest.raises(ValueError, match="cannot go"):
         cell_remove_goes.settle(folders, found, CODE, [lines[CID].id])
 
+    def answer(words: str) -> tuple:
+        said = read_note(f"Item: {memory_refs.memory_ref(SCAN_ID)}\nRecipient: {RECIPIENT}\n"
+                         f"{lines[derived].id[:cell_remove_places.SHORT_ID]}: {words}", [OPERATOR])
+        asked, blocks, _old = cell_remove._answers(found, said, request_for(), CODE)
+        return blocks, cell_remove._goes(asked, found)
+
+    page = Place(Tree.VAULT, "Knowledge Base/Records/Samples/collection.md")
+    assert answer("it may stay") == ({Block.COLLECTION_HOLDS_ITEM: (page,)}, frozenset())
+    assert answer("it goes") == ({}, {lines[derived].id})
+
     target = fresh(tmp_path)
     done = cell_remove_goes.settle(folders, found, CODE, [lines[derived].id])
-    assert not done.blockers and lines[derived].id in {each.id for each in done.goes}
+    plain = {each.id for each in cell_remove_goes.settle(folders, found, CODE).goes}
+    assert not done.blockers and {each.id for each in done.goes} - plain == {lines[derived].id}, "so a new wait begins"
     cell_remove_carry.carry(folders, target, done.removal, KEY)
     with closing(sqlite3.connect(target.state / derived_rows.FILENAME)) as conn:
         assert [conn.execute(f"SELECT count(*) FROM {tables[each]}").fetchone() for each in (derived, other)] == [(0,), (2,)]
@@ -247,6 +357,11 @@ def test_a_collection_that_imported_the_item_is_one_line_and_gets_empty(cell, tm
         assert conn.execute("SELECT job_id FROM import_jobs").fetchall() == [("job-2",)]
         assert conn.execute("SELECT job_id FROM import_members").fetchall() == [("job-2",)]
         assert conn.execute("SELECT count(*) FROM collections WHERE collection_id = ?", (derived,)).fetchone() == (1,)
+        assert conn.execute("SELECT count(*) FROM rollup_buckets").fetchone() == (0,)
+        assert conn.execute("SELECT state FROM projection_state WHERE path = ?", (summary,)).fetchone() == ("pending",)
+    # No replica is left to take old rows over from, and no digest that would call the other file an old one.
+    assert not (target.vault / summary).exists() and not replica.replica_path(target.vault).exists()
+    assert not [file for digest in digests for folder in (target.vault, target.state) for file in holds(folder, digest)]
 
     # The run of the plan accepts this copy, and no total or summary of the collection is left to keep a value.
     record = cell_remove_local.recorded(folders, done.removal, KEY)
