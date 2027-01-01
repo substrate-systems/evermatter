@@ -327,7 +327,7 @@ def main(argv: list[str]) -> int:
         description="Send the saves of a command to the save core, or keep them in the service. A running service "
         "follows from its next save on, without a restart. `evermatter status` shows who made the saves, and names each save that "
         "its check found wrong: `evermatter save-core request SAVE` prints what that save was asked for and the earlier text of its "
-        "pages, and `evermatter save-core seen SAVE` closes what stands against it now and drops the text that was kept for it. "
+        "pages, and `evermatter save-core seen SAVE` closes what stands against it now, and its kept text goes once the save is 30 days old. "
         "It also lets a save go whose checks never end and so keep the save core from saving. In a vault without an access rule, "
         "and without a page that was deleted under one and is not restored, an assistant shows the same with the reference of the "
         "save. It also prepares the closing where the service has a public address (EVERMATTER_BASE_URL), and the owner then "

@@ -6,10 +6,13 @@ invented.
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import json
 import os
 import stat
+import subprocess
+import sys
 import threading
 import time
 from itertools import pairwise
@@ -200,6 +203,61 @@ def test_one_reply_says_that_python_saves_and_how_that_ends(stored, writer, monk
     assert save_findings.said(stored, WHO) == ((), ())
     told = save_check.status(stored)
     assert (told["given_up"], told["differences"], told["python_saves_until_seen"]) == ([], [], [token])
+
+
+CLOSES = """
+import sys
+from pathlib import Path
+from evermatter import save_findings
+print("ready", flush=True)
+sys.stdin.readline()
+save_findings.close(Path(sys.argv[1]), [sys.argv[2]])
+"""
+
+
+def test_a_save_closed_in_another_process_stays_closed(stored, writer, monkeypatch):  # noqa: F811
+    """Catches the service and the command line closing two saves at once, where the one that writes last opens the other's
+    finding again after its kept text is gone."""
+    (ours, _path), (theirs, _other) = (edited(stored, writer, number, lines=(FIRST, HEMP)) for number in range(2))
+    checked(stored)
+    assert {*save_findings._open(stored)} == {ours, theirs}
+    read_seen = save_findings._seen
+    other = subprocess.Popen([sys.executable, "-c", CLOSES, str(stored), theirs], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             text=True)
+    try:
+        assert other.stdout.readline() == "ready\n"
+
+        def read_then_wait(root):
+            before = read_seen(root)
+            if other.stdin and not other.stdin.closed:
+                other.stdin.write("\n")
+                other.stdin.close()
+                with contextlib.suppress(subprocess.TimeoutExpired):  # it waits for this one to end, as it should
+                    other.wait(5)
+            return before
+
+        # Only the closing reads what is closed after it knows what is open, so the other one comes between its read and its write.
+        finding = save_findings._open(stored)
+        monkeypatch.setattr(save_findings, "_open", lambda *_args, **_more: finding)
+        monkeypatch.setattr(save_findings, "_seen", read_then_wait)
+        save_findings.close(stored, [ours])
+        monkeypatch.undo()
+        assert other.wait(120) == 0
+    finally:
+        other.kill()
+        other.wait()
+        other.stdout.close()
+    assert save_findings._open(stored) == {}
+
+
+def test_a_check_that_runs_during_a_closing_keeps_no_text_for_it(stored, writer):  # noqa: F811
+    """Catches a text that stays for good, because a check had read the finding of it before its owner closed it."""
+    (token, _path), (other, _other) = (edited(stored, writer, number, lines=(FIRST, HEMP)) for number in range(2))
+    checked(stored)
+    read_before = save_check._read(stored)
+    save_findings.close(stored, [token])
+    save_check._write(stored, read_before)
+    assert save_findings.held(stored) == [other]
 
 
 @pytest.mark.parametrize("has_links", [True, False], ids=["a second name", "a copy"])
@@ -659,7 +717,7 @@ def test_the_person_hears_that_this_kind_of_save_stays_in_the_older_way(stored, 
     assert says not in second["for_the_person"]
     save_route.switch(["edit_note"], "off")
     link = parse_qs(urlsplit(second["prepared"]["confirm_url"]).query)["link"][0]
-    assert says in save_findings_review.confirm(stored, link)["user_summary"]
+    assert ("This kind of save", f"Stays {says}") in save_findings_review.confirm(stored, link)["facts"]
 
 
 def test_a_closing_of_what_was_seen_leaves_a_later_finding_and_its_text(stored, writer):  # noqa: F811

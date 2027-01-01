@@ -846,14 +846,14 @@ def _summary(
         found and f"Read each page or row and compare it with what was asked. {save_findings.read_by_name(is_in_apps=beside.is_in_apps)}. Where it is right, change "
                   "nothing. Only where text of the earlier version was lost, edit_note with the action revert puts it back from the history of the page, and where the history itself "
                   f"is wrong ({EARLIER_UNKEPT}), that reply has it. The earlier values of a row are in the history of its collection. "
-                  f"Once a difference needs nothing more, close it: {save_findings.close_by(is_in_apps=beside.is_in_apps)}. That drops the text that is kept for it.",
+                  f"Once a difference needs nothing more, close it: {save_findings.close_by(is_in_apps=beside.is_in_apps)}. Its kept text then goes once the save is 30 days old.",
         # A damaged record can have lost a finding, so this comes before the texts that no finding names.
         record["dropped"] and f"{record['dropped']} damaged entries of the record of the checks were left out.",
         record["begun_again"] and f"The record of the checks could not be read and began again on {record['begun_again'][:10]}. Every "
                                   "save of this release that the store holds was taken again.",
         loose and f"What the save {loose} was asked for and its earlier text are still kept, but no finding stands against it: its "
                   "finding was closed or was lost with a damaged record. Look at the text first and compare the page with it. "
-                  f"{save_findings.read_by_name(is_in_apps=beside.is_in_apps)}. Then drop that text: {save_findings.close_by(is_in_apps=beside.is_in_apps)}.",
+                  f"{save_findings.read_by_name(is_in_apps=beside.is_in_apps)}. Then let that text go: {save_findings.close_by(is_in_apps=beside.is_in_apps)}.",
         record["withdrawn"] and "The service turned the save core off for " + ", ".join(
             f"{command} ({at[:10]})" for command, at in sorted(record["withdrawn"].items())) + " after such a check.",
         record["owed"] and f"The switch of {', '.join(record['owed'])} could not be turned off yet. The service tries again every minute.",

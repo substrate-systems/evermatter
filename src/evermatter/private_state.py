@@ -21,6 +21,11 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+if os.name == "nt":  # pragma: no cover - exercised on Windows deployments
+    import msvcrt
+else:
+    import fcntl
+
 
 class NotOwnerOnly(OSError):
     """The owner or the rights of a private file admit another account. `repair` is the command, run beside the file."""
@@ -189,6 +194,29 @@ def write_record(
             os.link(temporary, path)
         else:
             os.replace(temporary, path)
+
+
+@contextmanager
+def mutex(path: Path) -> Iterator[None]:
+    """Hold the lock file `path` against every other process and thread; the OS releases a dead holder."""
+    with path.open("a+b") as handle:
+        if os.name == "nt":  # pragma: no cover - exercised on Windows deployments
+            handle.seek(0)
+            if not handle.read(1):
+                handle.write(b"\0")
+                handle.flush()
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if os.name == "nt":  # pragma: no cover - exercised on Windows deployments
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 def sync_directory(store: Path) -> None:

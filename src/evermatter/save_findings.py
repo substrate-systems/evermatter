@@ -29,7 +29,8 @@ import os
 import shutil
 import threading
 import time
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Iterator
+from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -168,9 +169,15 @@ def _held(vault: Path) -> Path:
 
 def hold(vault: Path, found: list[dict[str, Any]]) -> None:
     """Keep the journal of each save in ``found`` until its finding is closed. It is on the disk when this returns, so the
-    finding is written after it."""
-    for token in dict.fromkeys(each["token"] for each in found):
-        _hold(vault, token)
+    finding is written after it. What the owner closed meanwhile is kept no more (`close`)."""
+    if not found:
+        return
+    try:
+        with _closing(vault):
+            for token in dict.fromkeys(each["token"] for each in not_seen(vault, found)):
+                _hold(vault, token)
+    except OSError:  # as in `_hold`
+        log.warning("no journal could be kept for a finding", exc_info=True)
 
 
 def _hold(vault: Path, token: str) -> None:
@@ -262,11 +269,19 @@ def known(vault: Path, found: list[dict[str, Any]]) -> set[tuple[str, str | None
     return _names(found) | _seen(vault)
 
 
+@contextmanager
+def _closing(vault: Path) -> Iterator[None]:
+    """Hold what the owner has closed as it is. The service and the owner's command line can each close a save at once, and a
+    check can be keeping its journal meanwhile."""
+    with private_state.mutex(private_state.store(vault, save_audit.STORE_DIRNAME) / f"{SEEN_STEM}.lock"):
+        yield
+
+
 def close(vault: Path, tokens: Collection[str], *, only: Collection[tuple[str, str | None, str]] | None = None) -> None:
     """Keep that the owner has seen what stands now against these saves, and drop the journals that were kept for it. With
     ``only`` the owner has seen no more than that: what else stands stays open, and so does the journal of its save. Nothing
     is closed and nothing dropped where the record of the checks cannot say what stands (`Unreadable`)."""
-    with _LOCK:  # two threads of the service can close two saves at once
+    with _closing(vault):
         findings = _open(vault, is_strict=True)
         now = {name for token in tokens for name in _names(findings.get(token, ()))}
         kept = _seen(vault) | (now if only is None else now & {*only})
@@ -497,11 +512,14 @@ def steps(findings: list[dict[str, Any]], earlier: Collection[str], text_is: str
     place = "row" if is_row else "page" if any(pages) else "page or the row that the request is about"
     moved = [f"The save names the page as it was: {quoted([old])} is now {quoted([new])}, so use the new name."
              for old, new in sorted(now.renamed.items())] if now else []
+    beside = sorted({now.name(page) if now else page for each in findings for page in each.get("beside", ())
+                     if not now or page not in now.gone})
+    also = f"The same save wrote {quoted(beside)}, so look there too." if beside else None
     if now and now.gone:
         moved.append(f"Change nothing at {quoted(sorted(now.gone))}: what this save wrote may not be there any more, and another page "
                      "can lie in its place.")
         if now.gone >= (pages - {None} or {*now.where}):
-            return [*moved, "Tell the person in plain words what was asked, and save it again only where they want it."]
+            return [*moved, *filter(None, [also]), "Tell the person in plain words what was asked, and save it again only where they want it."]
     does = [f"Read the {place} as it is now and compare it with what was asked. When it is right, change nothing."]
     if all(is_of_scopes(cls) or cls == SCOPE_UNMADE for cls in classes):
         if any(map(is_of_scopes, classes)):
@@ -519,9 +537,8 @@ def steps(findings: list[dict[str, Any]], earlier: Collection[str], text_is: str
         elif not any(pages) or pages & {*earlier}:
             does.append("Only when text of the earlier version was lost, put that version back with edit_note, action revert, and save again "
                         "what was asked. read_page, part history, shows the versions.")
-    if beside := sorted({now.name(page) if now else page for each in findings for page in each.get("beside", ())
-                         if not now or page not in now.gone}):
-        does.append(f"The same save wrote {quoted(beside)}, so look there too.")
+    if also:
+        does.append(also)
     if CHECKS_HOLD in classes:
         does.append("Evermatter makes every save in its older way until a check comes to its end or the owner closes this.")
     return [*moved, *does, "Tell the person in plain words what you found and did."]

@@ -177,6 +177,15 @@ def _dismissal_form(review: dict[str, Any], txn_id: str, csrf_token: str) -> HTM
 
 def review_result(result: dict[str, Any]) -> HTMLResponse:
     title = "Decision complete"
+    if "facts" in result:  # the closing of a finding (`save_findings_review.confirm`)
+        facts = "".join(f"<dt>{escape(label)}</dt><dd>{escape(value)}</dd>" for label, value in result["facts"])
+        content = f"""
+    <main class="container">
+      <h1>{escape(result["user_summary"])}</h1>
+      <dl style="text-align: left; overflow-wrap: anywhere">{facts}</dl>
+    </main>
+    """
+        return _page(title, content, status_code=200)
     if not result.get("left"):
         return page(title, result["user_summary"], status_code=200)
     entries = "".join(

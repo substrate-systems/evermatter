@@ -352,14 +352,17 @@ def test_the_owner_closes_a_wrong_save_at_the_page_after_seeing_what_was_asked(v
         ("Saved", save_findings.made_at(token)),
         ("Found", 'Evermatter stored the page "Knowledge Base/Notes/Dams & <b>dykes</b>.md" other than asked'),
         ("You confirm", "You looked, and nothing more needs to be put right"),
-        ("Removed for good", "The kept request and earlier text"),
+        ("Request and earlier text", "Removed once the save is 30 days old"),
         ("Changes to pages", "None"),
         ("Reason", "The page is <i>right</i> now."),
     ]
     head = unescape(preview.text[:preview.text.index("</head>")])
     assert 'http-equiv="Content-Security-Policy"' in head and "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'" in head
     completed = browser.post(CONFIRM_PATH, data=form.fields)
-    assert completed.status_code == 200 and "Closed." in completed.text and _open_classes(vault) == []
+    assert completed.status_code == 200 and "<h1>Closed</h1>" in completed.text and _open_classes(vault) == []
+    # Its own journal still has the text, so neither page says that the text is gone.
+    assert _facts(completed.text) == [("Request and earlier text", "Removed once the save is 30 days old")]
+    assert save_findings.request(vault, token)["request"] and save_findings.held(vault) == []
     assert browser.post(CONFIRM_PATH, data=form.fields).status_code >= 400
 
 
@@ -404,4 +407,18 @@ def test_the_page_shows_what_is_different_about_a_save(vault, browser, left):
     }
     assert {*expected[left]} <= {*facts}, facts
     assert not {fact for other in expected if other != left for fact in expected[other]} & {*facts}
-    assert {("Removed for good", "The kept request and earlier text"), ("Changes to pages", "None"), ("Reason", "It is done.")} <= {*facts}
+    assert {("Changes to pages", "None"), ("Reason", "It is done.")} <= {*facts}
+    assert (("Request and earlier text", "Removed once the save is 30 days old") in facts) is (left != "a later finding")
+
+
+def test_the_page_says_that_the_text_goes_at_once_where_no_other_copy_stands(vault, browser):
+    """Catches a page that promises a date for a text that its closing removes."""
+    token, ref = _wrong_save(vault)
+    (save_audit.journals_of(vault) / f"{token}.jsonl").unlink()
+    preview = _preview(browser, _begin(browser, _prepare(vault, ref, "dismiss", why="It is done.")))
+    assert ("Request and earlier text", "Removed at once") in _facts(preview.text)
+    form = _Form()
+    form.feed(preview.text)
+    completed = browser.post(CONFIRM_PATH, data=form.fields)
+    assert _facts(completed.text) == [("Request and earlier text", "Removed")]
+    assert save_findings.request(vault, token)["request"] is None

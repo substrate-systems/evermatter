@@ -1472,7 +1472,7 @@ The status SHALL keep every finding until the owner closes it, and it SHALL coun
 
 - **GIVEN** a service with a public address, a vault without any rule, and a wrong save that the person has put right
 - **WHEN** the assistant dismisses its reference, and the person confirms at the link
-- **THEN** the finding is closed at the confirmation and not before, and the kept text is gone
+- **THEN** the finding is closed at the confirmation and not before, and the journal kept for it is gone
 
 #### Scenario: A check finds more between the two steps
 
@@ -1488,18 +1488,34 @@ The status SHALL keep every finding until the owner closes it, and it SHALL coun
 
 ### Requirement: The confirmation page shows what the closing does
 
-The confirmation page of a finding SHALL show its facts as labels and values, without an explaining sentence. They are what the check found, what the person confirms, the reason, that the kept request and earlier text are removed for good, that no page changes, a kind of save that stays in the older way, a later finding that stays open, and a request that cannot be read any more. The hold of checks that never end and a kept text without a finding SHALL have values of their own.
+The confirmation page of a finding SHALL show its facts as labels and values, without an explaining sentence. They are what the check found, what the person confirms, the reason, when the kept request and earlier text go, that no page changes, a kind of save that stays in the older way, a later finding that stays open, and a request that cannot be read any more. The hold of checks that never end and a kept text without a finding SHALL have values of their own.
 
 #### Scenario: The person looks before confirming
 
 - **GIVEN** a wrong save whose page is right now
 - **WHEN** the owner opens the link and signs in
-- **THEN** labelled values have the page, the reason, what is removed for good, and that no page changes
+- **THEN** labelled values have the page, the reason, when the kept text goes, and that no page changes
 - **AND** the request and the earlier text open below them as plain text
+
+### Requirement: The closing says truly when the kept text goes
+
+A closing SHALL end what was kept for the finding alone. The save's own journal, which holds the same request and earlier text, SHALL end by its age, as the journal of every save. Before and after the confirmation the page SHALL say so, and it SHALL call the text removed only where no journal of that save stands any more. While a later finding stays open, it SHALL NOT say that the text goes. A check that runs during the closing SHALL NOT keep the journal again for a finding that is closed.
+
+#### Scenario: A save of this week is closed
+
+- **GIVEN** a wrong save whose own journal still stands
+- **WHEN** the owner opens the page and confirms
+- **THEN** both pages say that the text goes once the save has the age at which every journal ends, and not that it is removed now
+
+#### Scenario: A check keeps its journals during the closing
+
+- **GIVEN** a check that read the finding before the owner closed it
+- **WHEN** that check writes its record after the closing
+- **THEN** no journal is kept for the closed finding
 
 ### Requirement: The closing says that the kind of save stays in the older way
 
-The closing of a finding SHALL NOT switch the command of its save on again. While that command is off after the finding, the page SHALL show before the confirmation that this kind of save stays in the older way until the owner switches it on again on the machine. The reply that confirms the closing SHALL say it too, unless it has to say that a later finding stays open or that the kept text could not be removed.
+The closing of a finding SHALL NOT switch the command of its save on again. While that command is off after the finding, the page SHALL show before the confirmation that this kind of save stays in the older way until the owner switches it on again on the machine. The page that confirms the closing SHALL say it too, and it SHALL have labels and values as well.
 
 #### Scenario: The command is off when the finding is closed
 
