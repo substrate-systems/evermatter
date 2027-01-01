@@ -1833,6 +1833,18 @@ def reconcile(
     return ReconcileDelta(drifted=drifted, changed=changed, deleted=deleted)
 
 
+def unseen(vault_root: Path, paths: Iterable[Path]) -> list[Path]:
+    """The `paths` that the live map of the vault's files does not hold yet; all of them while there is no live map."""
+    try:
+        root = vault_root.resolve()
+    except OSError:
+        root = vault_root
+    with _lock:
+        key = _key(vault_root, "vault")
+        held = _maps.get(key, {}) if key in _live else {}
+        return [path for path in paths if str(_canonicalize_event_path(vault_root, root, Path(path))) not in held]
+
+
 def triple(vault_root: Path, scope: str, *, bound_wait: bool = False) -> tuple[int, int, str] | None:
     """The derived `(count, max_mtime_ns, digest)` when live, else None.
 

@@ -107,7 +107,7 @@ def test_a_recall_that_the_door_answered_from_older_rows_gets_its_builds(served,
     and a worker that builds again for every such recall although a build runs or came through."""
     older = _save_with_no_build(served, monkeypatch)
     asked, schedule = [], working_set_runtime.schedule_after_write
-    monkeypatch.setattr(working_set_runtime, "schedule_after_write", lambda root: asked.append(root) or schedule(root))
+    monkeypatch.setattr(working_set_runtime, "schedule_after_write", lambda root, **how: asked.append(root) or schedule(root, **how))
 
     def asks(state: str) -> int:
         asked.clear()

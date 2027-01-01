@@ -1665,27 +1665,27 @@ def _owe(family: tuple[Any, ...], asker: _Asker, freshness_key: str, *, newest: 
             due.move_to_end(family)
 
 
-def follow_index_build(root: Path) -> None:
+def follow_index_build(root: Path, *, soon: bool = False) -> None:
     """Bring the catalogue and the owner maps of a vault to the activation index build that just landed.
 
     A committed write schedules that build (`working_set_runtime.schedule_after_write`), so the recall after
     it finds them current. The pass rebuilds only the maps that build changed: one whose index generation or
     catalogue token moved. A write that moved only the freshness key rebuilds none; the next request of that
-    family serves its map `stale` and asks for it as before.
+    family serves its map `stale` and asks for it as before. `soon` hands on the short gap of that build.
     """
     root = Path(root).absolute()
-    context_catalogue.follow_index_build(root)
+    context_catalogue.follow_index_build(root, soon=soon)
     with _OWNER_MAPS_LOCK:
         if not _DUE.get(root) and not any(family[0] == root for family in _ASKERS):
             return
         _FOLLOW.add(root)
-    _schedule_pass(root)
+    _schedule_pass(root, soon=soon)
 
 
-def _schedule_pass(root: Path, *, cold: bool = False) -> None:
+def _schedule_pass(root: Path, *, cold: bool = False, soon: bool = False) -> None:
     """One owner-map job per vault in its one build slot: requests and index builds share its label and its gap."""
     working_set_runtime._schedule_build(  # noqa: SLF001 - the vault's one build slot
-        root, job=lambda: _owner_map_pass(root), label="owner map", cold=cold
+        root, job=lambda: _owner_map_pass(root), label="owner map", cold=cold, soon=soon
     )
 
 
@@ -1699,6 +1699,10 @@ def _owner_map_pass(root: Path) -> None:
         askers = [
             (family, asker) for family, asker in reversed(_ASKERS.items()) if family[0] == root and family not in owed
         ] if follow else []
+    if follow:
+        # A request owed its map at the key it read, mostly before this index build, which then reads as behind: the
+        # pass would skip, and the index would be built once more only to record the older key. The index's own serves.
+        due = [(family, (asker, "")) for family, (asker, _key) in due]
     due += [(family, (asker, "")) for family, asker in _changed_by_build(root, askers)]
     if not due:
         return
