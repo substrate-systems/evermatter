@@ -6,6 +6,9 @@ Each command is one step of a run. A run keeps its state in a private folder, an
 it has finished. No step prints a word of the account.
 
     plan CELL_ID --request FILE       list what goes, and fetch both parts of the plan
+    accept RUN_ID --case FILE --recipient AGE
+                                      write the case that the account holder approved
+    read-back RUN_ID --file FILE      prove that the operator's store holds the cases as they are now
     stop RUN_ID                       stop the cell; from here on its volume is the way back
     keep RUN_ID                       take a stopped backup, for the case that the disk is lost
     apply RUN_ID --request FILE       write the clean copy to a new volume and prove it
@@ -18,8 +21,14 @@ it has finished. No step prints a word of the account.
     list-points RUN_ID                list the older restore points of the cell
     retire-points RUN_ID              remove exactly those
     destroy RUN_ID                    destroy the old volume and every other volume of the run
+    close RUN_ID --versions FILE --uploads FILE
+                                      say what is left of the older backups and by when it ends; close when nothing is
     back RUN_ID                       before `open`: start the cell on its old volume again
     status RUN_ID                     say how far the run is and which copies it still has
+
+Each step that changes the case writes the exported cases to `cases.age` in the folder of the run. Copy that file to the
+operator's store outside the cluster and give what the store then holds to `read-back`. No step but `back` starts before
+that, because a recovery of the control database would otherwise forget the removal.
 
 The control database is reached through the environment that psql reads (PGHOST, PGUSER and so on), as its owner.
 """
@@ -29,6 +38,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime as dt
+import hashlib
 import json
 import os
 import re
@@ -44,7 +54,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "cellctl/src"), str(HERE.parent / "key-custodian/src")]
 
-import cloud_restore_manifests as restore  # noqa: E402 -- the path above makes it importable
+import cloud_removal_cases as cases  # noqa: E402 -- the path above makes it importable
+import cloud_restore_manifests as restore  # noqa: E402
 from cellctl import item_removal, manifests  # noqa: E402
 from cellctl.manifests import CellManifestSpec  # noqa: E402
 
@@ -83,6 +94,11 @@ class Run:
     kept_point: str = ""
     clean_point: str = ""
     older: list[str] = field(default_factory=list)
+    case: str = ""
+    recipient: str = ""
+    clean_at: str = ""
+    exported: str = ""  # the digest of the exported cases that the operator's store must hold
+    read_back: str = ""
 
     @property
     def folder(self) -> Path:
@@ -135,22 +151,75 @@ class Cluster:
                      json.dumps(patch))
 
 
-def sql(statement: str, **values: str) -> str:
-    """One statement as the owner of the control database. Values are variables of psql, never part of the text."""
-    result = subprocess.run(
-        ["psql", "-X", "-At", "-v", "ON_ERROR_STOP=1", *(f"--set={name}={value}" for name, value in values.items())],
-        input=statement, text=True, capture_output=True, check=False, timeout=60)
-    if result.returncode:
-        raise Stop("the control database refused a statement: " + (result.stderr.strip().splitlines() or [""])[-1])
-    return result.stdout.strip()
-
-
 def until(found: Callable[[], bool], what: str, seconds: int, pause: float = 5) -> None:
     end = time.monotonic() + seconds
     while not found():
         if time.monotonic() > end:
             raise Stop(f"{what} did not happen in {seconds} s")
         time.sleep(pause)
+
+
+# --- the case --------------------------------------------------------------
+
+
+#: The columns that a step may set, with their types. The names below are fixed text, and every value is a variable.
+_COLUMNS = {"rolled_back_at": "timestamptz", "live_removed_at": "timestamptz", "expires_on": "date",
+            "expiry_missed_on": "date", "closed_at": "timestamptz", "clean_snapshot_id": "text",
+            "clean_snapshot_at": "timestamptz"}
+_CASE = {"case_id": "uuid", "tenant_id": "uuid", "requester_id": "uuid", "item_id": "uuid", "requested_at": "timestamptz",
+         "approved_at": "timestamptz"}
+
+
+def now() -> str:
+    return dt.datetime.now(dt.UTC).isoformat()
+
+
+def export(run: Run) -> None:
+    out = run.folder / "cases.age"
+    cases.export(run.recipient, out)
+    run.exported = hashlib.sha256(out.read_bytes()).hexdigest()
+    print(f"copy {out} to the operator's store, and give what the store holds to read-back")
+
+
+def mark(run: Run, state: str, **values: str) -> None:
+    """Write how far the case is, and export it. The row refuses a state that lacks its times."""
+    sets = "".join(f", {name} = (:'{name}')::{_COLUMNS[name]}" for name in values)
+    if state == "closed":
+        sets += ", request_digest = NULL, expires_on = COALESCE(expires_on, current_date)"
+    done = cases.sql(f"UPDATE exomem_cloud_removal_cases SET state = :'state'{sets} WHERE case_id = (:'case')::uuid "
+                     "AND state NOT IN ('rolled_back', 'undone', 'closed') RETURNING state;",
+                     state=state, case=run.case, **values)
+    if done.splitlines()[:1] != [state]:
+        raise Stop("the case did not take its new state")
+    export(run)
+
+
+def accept(_cluster: Cluster, run: Run, case: str, recipient: str) -> None:
+    """The account holder approved the plan and the wait is over. The case is there before anything of the cell changes."""
+    given = json.loads(case)
+    if given.keys() != {*_CASE, "request_digest", "wait_ends_at"}:
+        raise Stop("the case file has other fields than the runbook names")
+    if cases.moment(given["wait_ends_at"]) > dt.datetime.now(dt.UTC):
+        raise Stop(f"the wait of this case ends at {given['wait_ends_at']}")
+    if not re.fullmatch(r"[0-9a-f]{64}", given["request_digest"]):
+        raise Stop("the digest of the request is not a SHA-256")
+    columns = ", ".join(_CASE)
+    typed = ", ".join(f"(:'{name}')::{kind}" for name, kind in _CASE.items())
+    cases.sql(f"INSERT INTO exomem_cloud_removal_cases (cell_id, reason_code, state, accepted_at, request_digest, {columns}) "
+              f"VALUES (:'cell', 'owner_request', 'accepted', now(), decode(:'digest', 'hex'), {typed}) "
+              "ON CONFLICT (case_id) DO NOTHING;",
+              cell=run.cell, digest=given["request_digest"], **{name: given[name] for name in _CASE})
+    run.case, run.recipient = given["case_id"], recipient
+    export(run)
+
+
+def read_back(run: Run, file: Path) -> None:
+    if hashlib.sha256(file.read_bytes()).hexdigest() != run.exported:
+        raise Stop("the store holds another file than the last export")
+    if file.resolve().is_relative_to(run.folder.resolve()):
+        raise Stop("read the file back from the store, not from the folder of the run")
+    run.read_back = run.exported
+    run.save()
 
 
 # --- volumes ---------------------------------------------------------------
@@ -211,7 +280,7 @@ def serve_from(cluster: Cluster, run: Run, volume: str, other: str) -> None:
           "the cell's claim on the volume", 300)
     # cellctl records the volume that it finds under a row without one.
     gone = handle_of(cluster, other)
-    sql("UPDATE exomem_cloud_cells SET volume_id = NULL WHERE cell_id = :'cell' AND volume_id = :'gone';",
+    cases.sql("UPDATE exomem_cloud_cells SET volume_id = NULL WHERE cell_id = :'cell' AND volume_id = :'gone';",
         cell=run.cell, gone=gone)
 
 
@@ -313,7 +382,7 @@ def wait_ready(cluster: Cluster, run: Run, seconds: int) -> None:
 
 def hold(run: Run, active: bool) -> None:
     """While the flag is set, cellctl leaves the cell alone."""
-    changed = sql("UPDATE exomem_cloud_cells SET removal_active = (:'active')::boolean WHERE cell_id = :'cell' "
+    changed = cases.sql("UPDATE exomem_cloud_cells SET removal_active = (:'active')::boolean WHERE cell_id = :'cell' "
                   "RETURNING removal_active;", cell=run.cell, active=str(active).lower())
     if changed.splitlines()[:1] != ["t" if active else "f"]:
         raise Stop("the row of the cell did not take the flag")
@@ -336,7 +405,7 @@ def open_routes(cluster: Cluster, run: Run) -> None:
 
 
 def point_backup_at(run: Run, point: str) -> None:
-    sql("UPDATE exomem_cloud_cells SET last_backup_snapshot = :'point' WHERE cell_id = :'cell';", cell=run.cell,
+    cases.sql("UPDATE exomem_cloud_cells SET last_backup_snapshot = :'point' WHERE cell_id = :'cell';", cell=run.cell,
         point=point)
 
 
@@ -473,7 +542,9 @@ def apply(cluster: Cluster, run: Run, request: str) -> None:
 
 
 def clean_backup(cluster: Cluster, run: Run) -> None:
+    started = now()  # before the time that the snapshot records, and the cell makes no backup in between
     run.clean_point = back_up(cluster, run, item_removal.name_of("clean", run.run))
+    run.clean_at = started
 
 
 def swap(cluster: Cluster, run: Run) -> None:
@@ -493,11 +564,17 @@ def verify(cluster: Cluster, run: Run) -> None:
 
 
 def open_cell(cluster: Cluster, run: Run) -> None:
-    """The pointer goes first, so that no recovery from now on can bring the item back."""
-    point_backup_at(run, run.clean_point)
-    cluster.patch("pv", run.new_volume, {"spec": {"persistentVolumeReclaimPolicy": run.volume_policy}})
+    """The case and the pointer go first, so that no recovery from now on can bring the item back."""
+    if run.done != "opening":
+        mark(run, "retiring", clean_snapshot_id=run.clean_point, clean_snapshot_at=run.clean_at)
+        point_backup_at(run, run.clean_point)
+        cluster.patch("pv", run.new_volume, {"spec": {"persistentVolumeReclaimPolicy": run.volume_policy}})
+    # From here on the owner can save on the new volume, so a step that stops halfway has no way back either.
+    run.done = "opening"
+    run.save()
     open_routes(cluster, run)
     hold(run, False)
+    mark(run, "retiring", live_removed_at=now())
 
 
 def check_backup(cluster: Cluster, run: Run) -> None:
@@ -547,7 +624,23 @@ def destroy(cluster: Cluster, run: Run) -> None:
     destroy_volume(cluster, run.old_volume)
     for part in ("owner.age", "operator.json"):
         (run.folder / part).unlink(missing_ok=True)
+    mark(run, "live_removed")
     print(f"check that the provider no longer lists the volume {handle or '(already gone)'}")
+
+
+def close(cluster: Cluster, run: Run, versions: str, uploads: str) -> None:
+    """Say when the last older copy ends, and close the case once none is left."""
+    if left := leftovers(cluster, run):
+        raise Stop(f"the run still has {', '.join(left)}")
+    count, day = cases.expiry(json.loads(versions), json.loads(uploads), cases.moment(run.clean_at))
+    if day is not None:
+        known = cases.sql("SELECT expires_on FROM exomem_cloud_removal_cases WHERE case_id = (:'case')::uuid;", case=run.case)
+        missed = {"expiry_missed_on": known} if known and known < dt.datetime.now(dt.UTC).date().isoformat() else {}
+        mark(run, "awaiting_expiry", expires_on=day.isoformat(), **missed)
+        print(f"left={count} ends_by={day}{' MISSED ' + known if missed else ''}")
+        raise Waits
+    mark(run, "closed", closed_at=now())
+    print("left=0; the case is closed")
 
 
 def back(cluster: Cluster, run: Run) -> None:
@@ -565,9 +658,14 @@ def back(cluster: Cluster, run: Run) -> None:
     wait_ready(cluster, run, 1800)
     cluster.patch("pv", run.old_volume, {"spec": {"persistentVolumeReclaimPolicy": run.volume_policy}})
     hold(run, False)
+    mark(run, "rolled_back", rolled_back_at=now())
     for claim in (clean, item_removal.name_of("scratch", run.run)):
         destroy_claim(cluster, run, claim)
     destroy_volume(cluster, run.new_volume)
+
+
+class Waits(Exception):
+    """The step did its work and has to run again on a later day."""
 
 
 @dataclass(frozen=True)
@@ -579,58 +677,65 @@ class Step:
 
 #: Each step, the states that it may start from, and the state that it leaves. A step that stopped can run again.
 STEPS = {
-    "stop": Step(stop, ("planned",), "stopped"),
+    "accept": Step(accept, ("planned",), "accepted"),
+    "stop": Step(stop, ("accepted",), "stopped"),
     "keep": Step(keep, ("stopped",), "kept"),
     "apply": Step(apply, ("kept",), "applied"),
     "clean-backup": Step(clean_backup, ("applied",), "backed-up"),
     "swap": Step(swap, ("backed-up",), "swapped"),
     "start": Step(start, ("swapped",), "started"),
     "verify": Step(verify, ("started",), "verified"),
-    "open": Step(open_cell, ("verified",), "open"),
+    "open": Step(open_cell, ("verified", "opening"), "open"),
     "check-backup": Step(check_backup, ("open",), "checked"),
     "list-points": Step(list_points, ("checked", "listed"), "listed"),
     "retire-points": Step(retire_points, ("listed",), "retired"),
     "destroy": Step(destroy, ("retired",), "destroyed"),
+    "close": Step(close, ("destroyed", "waiting"), "closed"),
     "back": Step(back, ("stopped", "kept", "applied", "backed-up", "swapped", "started", "verified"), "back"),
 }
-#: The steps that the operator gives the request to, because its answers can change between two of them.
-WITH_REQUEST = ("plan", "apply")
+#: The files that the operator gives to a step, by the name of the option.
+FILES = {"plan": ("request",), "apply": ("request",), "accept": ("case",), "close": ("versions", "uploads")}
 
 
 def take(cluster: Cluster, run: Run, name: str, **more: str) -> None:
     step = STEPS[name]
     if run.done not in step.after:
         raise Stop(f"{name} follows {' or '.join(step.after)}, and the run is at {run.done}")
+    if name != "back" and run.read_back != run.exported:
+        raise Stop("the operator's store has not shown the last export yet; run read-back")
     try:
         step.do(cluster, run, **more)
         run.done = step.done
+    except Waits:
+        run.done = "waiting"
     finally:
         run.save()
-    print(f"run={run.run} step={name} done")
+    print(f"run={run.run} step={name} at={run.done}")
 
 
-def status(cluster: Cluster, run: Run) -> None:
-    print(f"run={run.run} at={run.done}")
-    for what in ("scratch", "clean", RESTORED):
-        if cluster.get("pvc", item_removal.name_of(what, run.run), run.namespace):
-            print(f"left: claim {what}")
-    for what, volume in (("old", run.old_volume), ("new", run.new_volume)):
-        if volume and cluster.get("pv", volume):
-            print(f"left: {what} volume {volume}")
-    for part in ("owner.age", "operator.json"):
-        if (run.folder / part).exists():
-            print(f"left: {run.folder / part}")
+def leftovers(cluster: Cluster, run: Run) -> list[str]:
+    """Each copy of the run that is still there, apart from the volume that the cell serves from."""
+    left = [f"claim {what}" for what in ("scratch", "clean", RESTORED)
+            if cluster.get("pvc", item_removal.name_of(what, run.run), run.namespace)]
+    serving = volume_of(cluster, run, CELL_CLAIM)
+    left += [f"volume {volume}" for volume in (run.old_volume, run.new_volume)
+             if volume and volume != serving and cluster.get("pv", volume)]
+    return left + [f"file {part}" for part in ("owner.age", "operator.json") if (run.folder / part).exists()]
 
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--kubeconfig", default="/etc/rancher/k3s/k3s.yaml")
     steps = parser.add_subparsers(dest="step", required=True)
-    for name in ("plan", *STEPS, "status"):
+    for name in ("plan", *STEPS, "read-back", "status"):
         command = steps.add_parser(name)
         command.add_argument("cell" if name == "plan" else "run")
-        if name in WITH_REQUEST:
-            command.add_argument("--request", type=Path, required=True)
+        for option in FILES.get(name, ()):
+            command.add_argument(f"--{option}", type=Path, required=True)
+        if name == "accept":
+            command.add_argument("--recipient", required=True, help="the operator's public age key")
+        if name == "read-back":
+            command.add_argument("--file", type=Path, required=True)
     args = parser.parse_args(argv)
     os.umask(0o077)
     if shutil.which("kubectl") is None:  # the node has only `k3s kubectl`
@@ -641,8 +746,10 @@ def main(argv: list[str]) -> int:
         shim.chmod(0o700)
         os.environ["PATH"] = f"{tools}:{os.environ['PATH']}"
     cluster = Cluster(args.kubeconfig)
-    more = {"request": args.request.read_text(encoding="utf-8")} if args.step in WITH_REQUEST else {}
     try:
+        more = {option: getattr(args, option).read_text(encoding="utf-8") for option in FILES.get(args.step, ())}
+        if args.step == "accept":
+            more["recipient"] = args.recipient
         if args.step == "plan":
             run = begin(cluster, args.cell)
             print(f"run={run.run}")
@@ -650,10 +757,14 @@ def main(argv: list[str]) -> int:
             run.done = "planned"
             run.save()
         elif args.step == "status":
-            status(cluster, load(args.run))
+            run = load(args.run)
+            print(f"run={run.run} at={run.done} exported={'read back' if run.read_back == run.exported else 'not read back'}")
+            print("\n".join(f"left: {each}" for each in leftovers(cluster, run)))
+        elif args.step == "read-back":
+            read_back(load(args.run), args.file)
         else:
             take(cluster, load(args.run), args.step, **more)
-    except (Stop, ValueError, RuntimeError, OSError) as error:
+    except (Stop, cases.Refused, ValueError, RuntimeError, OSError) as error:
         print(f"{args.step}: {error}; stop", file=sys.stderr)
         return 1
     return 0

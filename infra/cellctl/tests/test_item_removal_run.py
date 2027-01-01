@@ -85,10 +85,16 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(tool, "until", lambda found, what, seconds, pause=5: found() or pytest.fail(what))
 
     def sql(statement, **values):
-        statements.append((statement.split(" SET ")[1].split(" ")[0], values))
-        return "t" if values.get("active") == "true" else "f"
+        if statement.startswith("SELECT"):
+            return ""
+        statements.append(("case" if "removal_cases" in statement else statement.split(" SET ")[1].split(" ")[0], values))
+        return values.get("state") or ("t" if values.get("active") == "true" else "f")
 
-    monkeypatch.setattr(tool, "sql", sql)
+    def export(_recipient, out):
+        out.write_text(json.dumps(statements))
+
+    monkeypatch.setattr(tool.cases, "sql", sql)
+    monkeypatch.setattr(tool.cases, "export", export)
     restore = tool.restore
     monkeypatch.setattr(restore, "_read_cell_namespace", lambda *_: (NAMESPACE, {}))
     monkeypatch.setattr(restore, "runtime_of", lambda _set: (IMAGE, {}))
@@ -108,12 +114,26 @@ def world(tmp_path, monkeypatch):
     return cluster, run, statements
 
 
+CASE = {"case_id": "c", "tenant_id": "t", "requester_id": "r", "item_id": "i", "requested_at": "2027-01-01T00:00:00Z",
+        "approved_at": "2027-01-02T00:00:00Z", "request_digest": "4" * 64, "wait_ends_at": "2027-01-02T00:00:00Z"}
+EMPTY = {"versions": "{}", "uploads": "{}"}
+
+
 def go(cluster, run, *names):
+    given = {"apply": {"request": "{}"}, "accept": {"case": json.dumps(CASE), "recipient": "age1"}, "close": EMPTY}
     for name in names:
-        tool.take(cluster, run, name, **({"request": "{}"} if name in tool.WITH_REQUEST else {}))
+        tool.take(cluster, run, name, **given.get(name, {}))
+        if run.exported != run.read_back:
+            stored = tool.STATE / "store.age"
+            stored.write_bytes((run.folder / "cases.age").read_bytes())
+            tool.read_back(run, stored)
 
 
-TO_VERIFIED = ("stop", "keep", "apply", "clean-backup", "swap", "start", "verify")
+def states(statements) -> list[str]:
+    return [values["state"] for name, values in statements if name == "case" and "state" in values]
+
+
+TO_VERIFIED = ("accept", "stop", "keep", "apply", "clean-backup", "swap", "start", "verify")
 
 
 def routed(cluster) -> bool:
@@ -133,15 +153,18 @@ def test_a_whole_run_leaves_the_cell_on_the_clean_volume_alone(world):
     assert {"volume-old", run.new_volume} <= left(cluster, "pv"), "the way back is there until the routes open"
     go(cluster, run, "open")
     assert routed(cluster) and cluster.get("pvc", "cell-data")["spec"]["volumeName"] == run.new_volume
-    pointer, flag = [each for each in statements if each[0] != "volume_id"][-2:]
-    assert pointer == ("last_backup_snapshot", {"cell": CELL, "point": POINT["clean"]}) and flag[1]["active"] == "false"
+    names = [name for name, _values in statements]
+    assert names[-4:] == ["case", "last_backup_snapshot", "removal_active", "case"], "the case comes before the routes"
+    assert statements[-3][1]["point"] == POINT["clean"] and statements[-2][1]["active"] == "false"
     go(cluster, run, "check-backup", "list-points", "retire-points", "destroy")
     assert left(cluster, "pv") == {run.new_volume} and left(cluster, "pvc") == {"cell-data"}
     assert not left(cluster, "job") and run.older == [POINT["old"], POINT["kept"]]
+    go(cluster, run, "close")
+    assert states(statements) == ["retiring", "retiring", "live_removed", "closed"] and run.done == "closed"
     assert cluster.ran == ["cell-backup", "apply", "cell-backup", "verify", "cell-restore", "restored", "older", "prune"]
 
 
-@pytest.mark.parametrize("steps", range(1, len(TO_VERIFIED) + 1))
+@pytest.mark.parametrize("steps", range(2, len(TO_VERIFIED) + 1))
 def test_every_step_before_the_opening_has_a_way_back(world, steps):
     """Defect: a run that stopped leaves the cell on a half-made volume, or a copy of the account behind."""
     cluster, run, statements = world
@@ -150,7 +173,8 @@ def test_every_step_before_the_opening_has_a_way_back(world, steps):
     assert left(cluster, "pv") == {"volume-old"} and left(cluster, "pvc") == {"cell-data"}
     assert cluster.objects["pv", "volume-old"]["spec"]["persistentVolumeReclaimPolicy"] == "Delete", "as it was"
     assert cluster.objects["statefulset", "cell"]["spec"]["replicas"] == 1
-    assert statements[-1] == ("removal_active", {"cell": CELL, "active": "false"})
+    assert states(statements) == ["rolled_back"]
+    assert [values["active"] for name, values in statements if name == "removal_active"] == ["true", "false"]
     assert all(values.get("point") != POINT["clean"] for _name, values in statements)
 
 
@@ -192,3 +216,56 @@ def test_a_cell_on_a_nodes_own_disk_is_refused_unless_it_is_disposable(world, mo
     monkeypatch.setattr(tool.restore, "_read_cell_namespace",
                         lambda *_: (NAMESPACE, {"annotations": {tool.DISPOSABLE: "true"}}))
     assert tool.begin(cluster, CELL).done == "new"
+
+
+def test_nothing_starts_before_the_store_has_shown_the_case(world, tmp_path):
+    """Defect: a recovery of the control database forgets the case, and an older backup brings the item back."""
+    cluster, run, _statements = world
+    tool.take(cluster, run, "accept", case=json.dumps(CASE), recipient="age1")
+    with pytest.raises(tool.Stop):
+        tool.take(cluster, run, "stop")
+    with pytest.raises(tool.Stop):
+        tool.read_back(run, run.folder / "cases.age")
+    other = tmp_path / "other.age"
+    other.write_text("an older export")
+    with pytest.raises(tool.Stop):
+        tool.read_back(run, other)
+    assert cluster.objects["statefulset", "cell"]["spec"]["replicas"] == 1
+
+
+def test_a_run_waits_for_the_end_of_the_wait(world):
+    cluster, run, statements = world
+    with pytest.raises(tool.Stop):
+        tool.take(cluster, run, "accept", case=json.dumps({**CASE, "wait_ends_at": "2999-01-01T00:00:00Z"}), recipient="age1")
+    assert not statements and run.done == "planned"
+
+
+def test_a_step_that_stopped_while_the_routes_opened_goes_on_and_not_back(world, monkeypatch):
+    cluster, run, _statements = world
+    go(cluster, run, *TO_VERIFIED)
+    with monkeypatch.context() as broken:
+        broken.setattr(tool, "hold", lambda *_: (_ for _ in ()).throw(tool.Stop("no database")))
+        with pytest.raises(tool.Stop):
+            go(cluster, run, "open")
+    assert run.done == "opening"
+    with pytest.raises(tool.Stop):
+        go(cluster, run, "back")
+    stored = tool.STATE / "store.age"
+    stored.write_bytes((run.folder / "cases.age").read_bytes())
+    tool.read_back(run, stored)
+    go(cluster, run, "open")
+    assert run.done == "open" and routed(cluster)
+
+
+def test_a_case_stays_open_while_an_older_copy_or_a_copy_of_the_run_is_left(world):
+    cluster, run, statements = world
+    go(cluster, run, *TO_VERIFIED, "open", "check-backup", "list-points", "retire-points", "destroy")
+    (run.folder / "owner.age").write_text("x")
+    with pytest.raises(tool.Stop):
+        go(cluster, run, "close")
+    (run.folder / "owner.age").unlink()
+    old = {"Key": "pack", "LastModified": "2027-01-01T00:00:00Z", "IsLatest": False}
+    marker = {"Key": "pack", "LastModified": "2027-01-03T00:00:00Z", "IsLatest": True}
+    tool.take(cluster, run, "close", versions=json.dumps({"Versions": [old], "DeleteMarkers": [marker]}), uploads="{}")
+    assert run.done == "waiting" and states(statements)[-1] == "awaiting_expiry"
+    assert statements[-1][1]["expires_on"] == "2027-02-06"
