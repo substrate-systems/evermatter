@@ -1107,7 +1107,6 @@ def test_a_search_for_someone_names_the_entities_that_python_names(vault_root, e
     engine_client.reopen_store(1)
     monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path / "log"))
     monkeypatch.delenv("EVERMATTER_DISABLE_QUERY_LOG", raising=False)
-    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)  # a page is cited by what the corpus holds
     monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1})
     log = tmp_path / "log" / "queries.jsonl"
 
@@ -1123,6 +1122,7 @@ def test_a_search_for_someone_names_the_entities_that_python_names(vault_root, e
             card = await filed(vault_root, "contacts.json", [{"name": "Marta Vane", "post": "harbor"}])
             await settled(vault_root, [*PEOPLE, card])
             # Until the service has its corpus, Python says that it cannot count what cites a page. The engine counts at once.
+            monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
             await asyncio.to_thread(semantic_contract.build_corpus_context, vault_root)
 
             async def named() -> None:
@@ -1154,6 +1154,7 @@ def test_a_search_for_someone_names_the_entities_that_python_names(vault_root, e
             assert gated or {kind for kind in ("exact_name", "fuzzy_name", "graph") if kind not in shown} == set(), shown
 
             # A statement speaks for nobody, so beside statements the names alone tell who is meant.
+            monkeypatch.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")  # as during the other writes of this test
             facts = f"{FOLDER}/Crew facts.md"
             await asyncio.to_thread(save, vault_root, facts, file_page(
                 211, "Crew facts", "- [fact] A colleague runs the crane for Marta Vane\n- [fact] The harbor firm pays", type="insight"))
