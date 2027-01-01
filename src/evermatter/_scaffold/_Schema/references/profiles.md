@@ -77,6 +77,10 @@ A session is served the profiles of its working subject at its start, whatever i
 - The vault's `budgets.profile_subject_domains_max` caps the working subject's domains, apart from the
   domains that the turn selects. Its default is 2, and 0 turns them off.
 
+On a later turn, recall serves every profile that the turn may concern, each with all its lines, so a turn can
+bring one that does not fit. Use those that do. `omitted` names the profiles that came close, each with its page:
+read one when it fits. A line that was too long for the reply says so, and the page holds it whole.
+
 ## Seed a profile
 
 1. Read the profile pages that exist for the domain and its parents.
