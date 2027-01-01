@@ -52,7 +52,7 @@ from . import (
 )
 from .cell_remove_carry import Code, Folders, Names, Place, Removal
 from .cell_remove_listing import Entry, Owner
-from .cell_remove_phrases import Found, Phrases, holds_words, words
+from .cell_remove_phrases import Found, Phrases, decoded, holds_words, strings, words
 from .cell_remove_set import (
     Index,
     ItemSet,
@@ -312,37 +312,6 @@ class _Hit:
     names: tuple[str, ...]
 
 
-def _decoded(text: str) -> Any:
-    """The JSON value in a text, or the text itself. A file with a JSON value on each line counts as one list."""
-    if text.lstrip()[:1] not in ("{", "[", '"'):
-        return text
-    try:
-        return json.loads(text)
-    except (ValueError, RecursionError):
-        pass
-    try:
-        return [json.loads(line) for line in text.splitlines() if line.strip()]
-    except (ValueError, RecursionError):
-        return text
-
-
-def _strings(value: Any) -> Iterator[str]:
-    """Every string in a value, with the strings of a JSON text inside a string."""
-    waiting = [value]
-    while waiting:
-        each = waiting.pop()
-        if isinstance(each, Mapping):
-            waiting += [*each.keys(), *each.values()]
-        elif isinstance(each, list | tuple):
-            waiting += each
-        elif isinstance(each, str):
-            inner = _decoded(each)
-            if inner is each:
-                yield each
-            else:
-                waiting.append(inner)
-
-
 def _plain_strings(value: Any) -> Iterator[str]:
     """Every string in the value of a field, as it is written."""
     if isinstance(value, str):
@@ -394,7 +363,8 @@ class _Search:
             (path for path in (index.by_id.get(identity, []) if identity else [note])
              if path in index.pages and not index.pages[path].trashed), None)
         #: A path that another page or file has now would name that one.
-        self.earlier = frozenset(path for path in item.earlier_paths if path not in self.cell.sizes)
+        logged = cell_remove_carry.earlier_paths(self.cell.folders, item.paths())
+        self.earlier = frozenset(path for path in {*item.earlier_paths, *logged} if path not in self.cell.sizes)
         self.owned = {plain(path) for path in self.ours | self.earlier}
         self.phrases, self.unsearched = self._phrases()
         self.sizes: dict[int, set[str]] = {}
@@ -651,9 +621,9 @@ class _Search:
         hit = self._look([text])
         if "\\" not in text.partition("\n---")[0]:
             return hit
-        inner = self._look(_strings(fields))
+        inner = self._look(strings(fields))
         new = inner.found is not None and (hit.found is None or inner.found.phrases - hit.found.phrases)
-        found = self._look([text, *_strings(fields)]).found if new else hit.found
+        found = self._look([text, *strings(fields)]).found if new else hit.found
         return _Hit(found, tuple(dict.fromkeys((*hit.names, *inner.names))))
 
     def _compare_file(self, path: str, stored: str, hit: _Hit) -> None:
@@ -689,7 +659,7 @@ class _Search:
         place, entry = Place(Tree.VAULT, path), self._json(path)
         if entry is None:
             return
-        hit = self._look(_strings(entry))
+        hit = self._look(strings(entry))
         self._mention(place, hit.names)
         if hit.found is None:
             return
@@ -698,7 +668,7 @@ class _Search:
         day = f"{name[:4]}-{name[4:6]}-{name[6:8]}" if registry_history.VERSION_RE.match(name) else self._changed_on(path)
         content, identity = _sha256(self.cell.body(path)), path
         if page is not None and page == self.note:
-            content, identity = _sha256("\n".join(line for text in _strings(entry) for line in self._lines_in(text))), page
+            content, identity = _sha256("\n".join(line for text in strings(entry) for line in self._lines_in(text))), page
         self._add(PlaceKind.HISTORY, [place], self._title_of(page) if page else name, hit, identity=[identity],
                   content=content, known_by=day, goes=(place,), page=page)
 
@@ -755,7 +725,7 @@ class _Search:
             sums.append([path.removeprefix(run), self.cell.sha256(path)])
             if value is None:
                 continue
-            for text in _strings(value):
+            for text in strings(value):
                 texts.append(text)
                 if text.startswith("---"):
                     fields = fields_of(text.encode("utf-8", "replace"))
@@ -917,7 +887,7 @@ class _Search:
             ):
                 self.item_state.add(place)
                 return
-        hit = self._look(text for value in texts for text in _strings(value))
+        hit = self._look(text for value in texts for text in strings(value))
         if state_families.holds_answers(place.tree, place.path) and (hit.found or hit.names):
             self.answers.add(place)
             return
@@ -933,7 +903,7 @@ class _Search:
         if stored or size <= _WHOLE:
             body = self.cell.body(place.path) if stored else path.read_bytes()
             try:
-                return () if not body else (_decoded(body.decode("utf-8")),) if b"\x00" not in body else None
+                return () if not body else (decoded(body.decode("utf-8")),) if b"\x00" not in body else None
             except UnicodeDecodeError:
                 return None
         with path.open("rb") as stream:
@@ -942,7 +912,7 @@ class _Search:
             return None
         if head.lstrip()[:1] in (b"{", b"["):
             try:
-                return (_decoded(path.read_text(encoding="utf-8")),)
+                return (decoded(path.read_text(encoding="utf-8")),)
             except UnicodeDecodeError:
                 return None
         return _Pieces(path)
@@ -968,13 +938,13 @@ class _Search:
         return identity in self.item.identities if identity is not None else plain(value) in self.owned
 
     def _rows(self, place: Place) -> None:
-        """Every row of a database that a carry copies."""
+        """Every row of a database that a carry copies. One that a person sent is copied as one file, whole."""
         root = dict(self.cell.folders.trees())[place.tree]
-        in_vault = place.tree is Tree.VAULT
-        about_one = not in_vault and state_families.is_about_one(place.tree, place.path)
-        answers = not in_vault and state_families.holds_answers(place.tree, place.path)
+        of_service = state_families.is_database(place.tree, place.path)
+        about_one = of_service and state_families.is_about_one(place.tree, place.path)
+        answers = of_service and state_families.holds_answers(place.tree, place.path)
         emptied = {collection: derived_rows.tables_prefix(collection) for collection, *_ in self.collections}
-        records = in_vault or place == _STORE or place.path == derived_rows.FILENAME
+        records = place.tree is Tree.VAULT or place == _STORE or place.path == derived_rows.FILENAME
         for row, values in cell_remove_carry.rows_that_stay(root, place, self._base()):
             if place == _STORE and row.table in ("store_pages", "store_held"):  # nosemgrep: ep-word-membership -- store schema
                 continue
@@ -985,7 +955,7 @@ class _Search:
             if answers and (hit.found or hit.names):
                 self.answers.add(row)
                 continue
-            self._mention(Place(place.tree, place.path) if in_vault else row, hit.names)
+            self._mention(row if of_service else Place(place.tree, place.path), hit.names)
             if hit.found is None or values.get("collection_id") in emptied or row.table.startswith(tuple(emptied.values())):
                 # The rows of a collection that imported the item have one line, and it is about the whole collection.
                 continue
@@ -1004,7 +974,7 @@ class _Search:
                     self.unread[Place(row.tree, row.path, row.table)] = None
                     continue
             if isinstance(value, str) and value:
-                yield from _strings(value)
+                yield from strings(value)
 
     def _row_title(self, row: Place, values: Mapping[str, object]) -> str:
         """The collection page and the key of a Records row, or the name of the table."""
@@ -1087,7 +1057,7 @@ class _Search:
             elif (values := self._texts(place, path, size, False)) is None:
                 self.unread[place] = None
             else:
-                texts += [text for value in values for text in _strings(value)]
+                texts += [text for value in values for text in strings(value)]
         hit = self._look(texts)
         places = (save.place, *save.rows, *(Place(Tree.STATE, file) for file in files))
         for place in places:
@@ -1177,7 +1147,7 @@ def _machine_lines(entry: str) -> Iterator[str]:
     """The strings of the JSON lines in a log entry, where an escape can hide a word."""
     for line in entry.splitlines() if "\\" in entry else ():
         if line.startswith("{"):
-            yield from _strings(line)
+            yield from strings(line)
 
 
 def _lines_with(text: str, found: Found) -> list[str]:

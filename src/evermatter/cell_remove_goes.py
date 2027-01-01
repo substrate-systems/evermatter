@@ -18,7 +18,7 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 from types import MappingProxyType
 
-from . import cell_remove_carry, cell_remove_listing, voice_profiles
+from . import cell_remove_carry, cell_remove_listing, state_families, voice_profiles
 from .cell_remove_carry import Code, Examined, Folders, Place, Removal
 from .cell_remove_places import (
     EarlierRestore,
@@ -124,8 +124,9 @@ def removal(folders: Folders, findings: Findings, goes: Collection[str] = ()) ->
     stays |= {place for each in findings.occurrences() for place in each.places}
     return Removal(
         pages=frozenset(pages), names=findings.earlier_names, identities=findings.item.identities, going=going,
-        # The carry takes a database inside the vault as one file.
-        stays=frozenset(Place(place.tree, place.path) if place.tree is Tree.VAULT else place for place in stays) - going,
+        # The carry takes a database that the service did not write as one file.
+        stays=frozenset(place if state_families.is_database(place.tree, place.path) else Place(place.tree, place.path)
+                        for place in stays) - going,
         changed=MappingProxyType({place: body for place, body in changed.items()
                                   if place.tree is not Tree.VAULT or place.path not in pages}),
     )

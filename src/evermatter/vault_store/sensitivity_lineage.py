@@ -1069,7 +1069,7 @@ def classes_to_carry(
     from . import derivation
 
     if not owner_tables_present(source):
-        return []
+        raise CarryUnsettled("the store has not derived which sensitivity class each page carries")
     with _owner_lineage_inputs(root):
         digest = claim_rules(root).digest()
     if (not _resolvable(source, digest) or derivation.queued(source)

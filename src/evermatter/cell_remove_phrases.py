@@ -11,12 +11,16 @@ A text is read in one pass. The phrases of the item are in memory, and nothing e
 
 from __future__ import annotations
 
+import html
+import json
 import re
 import unicodedata
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from itertools import islice
+from typing import Any
+from urllib.parse import unquote, unquote_plus
 
 from . import text_scripts, unicode_forms
 
@@ -26,6 +30,8 @@ _WORD_COUNT = 3
 #: A phrase has at least this many words, because one word counts at most three.
 _HEAD = SHORTEST_COUNT // _WORD_COUNT
 _ASCII_WORD = re.compile(r"[a-z0-9]+")
+_JSON_ESCAPE = re.compile(r"\\(u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|.)", re.DOTALL)
+_PERCENT = re.compile(r"%[0-9a-fA-F]{2}")
 #: The apostrophes that stand inside a word, which writers and programs exchange for each other.
 _APOSTROPHE = re.compile("(?<=\\w)['\u2019\u02bc](?=\\w)")
 
@@ -167,3 +173,63 @@ def holds_words(text: str, wanted: Sequence[str]) -> bool:
     return any(
         word == first and found[at:at + length] == list(wanted) for at, word in enumerate(found)
     )
+
+
+def decoded(text: str) -> Any:
+    """The JSON value in a text, or the text itself. A file with a JSON value on each line counts as one list."""
+    if text.lstrip()[:1] not in ("{", "[", '"'):
+        return text
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError):
+        pass
+    try:
+        return [json.loads(line) for line in text.splitlines() if line.strip()]
+    except (ValueError, RecursionError):
+        return text
+
+
+def strings(value: Any) -> Iterator[str]:
+    """Every string in a value, with the strings of a JSON text inside a string."""
+    waiting = [value]
+    while waiting:
+        each = waiting.pop()
+        if isinstance(each, Mapping):
+            waiting += [*each.keys(), *each.values()]
+        elif isinstance(each, list | tuple):
+            waiting += each
+        elif isinstance(each, str):
+            inner = decoded(each)
+            if inner is each:
+                yield each
+            else:
+                waiting.append(inner)
+
+
+def _unescaped(text: str) -> str:
+    """`text` without the escapes of a JSON or YAML string. A line break and the like end a word, as in the text."""
+    def plain(match: re.Match[str]) -> str:
+        mark = match[1]
+        return chr(int(mark[1:], 16)) if len(mark) > 1 else " " if mark in "nrtbf" else mark
+
+    # An escaped character outside the first plane is two escapes, which are one character only together.
+    return _JSON_ESCAPE.sub(plain, text).encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
+
+def readings(text: str) -> Iterator[str]:
+    """`text` as it stands, and as a program reads it: JSON, an address and HTML can each hide a name or a word, also
+    one inside the other. A piece that was cut out of such a text is read in the same way."""
+    waiting, seen = [text], set()
+    while waiting:
+        each = waiting.pop()
+        if each in seen:
+            continue
+        seen.add(each)
+        yield each
+        waiting += strings(each)
+        if "\\" in each:
+            waiting.append(_unescaped(each))
+        if _PERCENT.search(each):
+            waiting += [unquote(each), unquote_plus(each)]
+        if "&" in each:
+            waiting.append(html.unescape(each))

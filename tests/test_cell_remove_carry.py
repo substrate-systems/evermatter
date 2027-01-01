@@ -8,14 +8,16 @@ state, because each of them must stop the run before it writes anything.
 
 from __future__ import annotations
 
+import html
 import json
 import os
 import sqlite3
 import sys
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, quote_plus
 
 import _cell_remove
 import pytest
@@ -44,6 +46,7 @@ from _cell_remove import (
     raw,
     settled,
     stored,
+    unrelated_state,
 )
 from test_collection_store_writer import CID
 from test_managed_collections_migration import coordinator_url  # noqa: F401
@@ -64,6 +67,7 @@ from evermatter import (
     cell_remove_carry,
     compiled_history,
     face_store,
+    lexstore,
     reserved_paths,
     state_families,
     state_migration,
@@ -73,10 +77,11 @@ from evermatter import (
 )
 from evermatter import vault as vault_module
 from evermatter.cell_remove_carry import CarryRefused, Code, Folders, Place, Removal
+from evermatter.cell_remove_phrases import Phrases
 from evermatter.collection_store import connection, schema
 from evermatter.governance.principal import request_scope
 from evermatter.record_memory import record_memory
-from evermatter.state_families import Tree
+from evermatter.state_families import Fate, Tree
 from evermatter.vault_store import (
     derivation,
     migrate,
@@ -318,6 +323,56 @@ def test_a_page_that_gives_up_its_citation_gets_its_new_bytes_in_the_file_and_th
     assert (root / SUMMARY).read_bytes() == body
 
 
+@contextmanager
+def watched(monkeypatch, folder: Path, texts: tuple[str, ...]) -> Iterator[list[str]]:
+    """What of `texts` reached a file below `folder` at any moment of a carry, with a page cache too small for the log."""
+    opening, seen, looks = cell_remove_carry._open_beside, [], []
+
+    def look() -> int:
+        looks.append(1)
+        for file in folder.rglob("*"):
+            if file.is_file():
+                body = file.read_bytes()
+                seen.extend(f"{file.name}: {text}" for text in texts if text.encode() in body)
+        return 0
+
+    def opened_small(path: Path, source: Path) -> sqlite3.Connection:
+        conn = opening(path, source)
+        if path.is_relative_to(folder):
+            conn.execute("PRAGMA main.cache_size = 10")
+            conn.set_progress_handler(look, 20_000)
+        return conn
+
+    with monkeypatch.context() as patched:
+        patched.setattr(cell_remove_carry, "_open_beside", opened_small)
+        yield seen
+    look()
+    assert len(looks) > 10, "the copy must be seen while it is made"
+
+
+def test_no_byte_of_the_item_reaches_the_new_disk_at_any_moment(cell, tmp_path, monkeypatch):
+    """Defect: a copy that first writes the old value and then changes it, so that a free page, a page that left the
+    cache early or a journal on the new disk still holds the item."""
+    why, digest, old_text = "a reason that tells of the ankle", "ab" * 32, "The visit went well."
+    with closing(sqlite3.connect(cell.folders.state / cell_remove_carry.STORE_FILENAME)) as store, store:
+        store.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000) "
+            "INSERT INTO store_audit(revision, path, operation, origin, sha256, reason, at) "
+            "SELECT a.revision, a.path, 'write', a.origin, ?, ?, a.at FROM n, "
+            "(SELECT * FROM store_audit WHERE path = ? ORDER BY seq DESC LIMIT 1) a", (digest, why, SCAN))
+    at_rest(cell.root)
+    body = note(f"title: Visit Summary\ntype: note\nexomem_id: {SUMMARY_ID}\n", "The visit took place.\n")
+    removal = answered(cell.folders, replace(ITEM, changed={Place(Tree.VAULT, SUMMARY): body}))
+    target = fresh(tmp_path)
+    assert holds(cell.folders.state, why) and holds(cell.folders.state, old_text)
+
+    with watched(monkeypatch, tmp_path / "new", (why, digest, PHRASE, old_text)) as seen:
+        did = cell_remove_carry.carry(cell.folders, target, removal, KEY)
+
+    assert not seen
+    assert did.redacted > 20000
+
+
 def test_a_row_of_a_history_and_a_changed_original_refuse(cell, tmp_path):
     """Defect: a carry that cuts a hash-chained history, or that gives an original new bytes and keeps its digest."""
     removal = answered(cell.folders, ITEM)
@@ -329,6 +384,32 @@ def test_a_row_of_a_history_and_a_changed_original_refuse(cell, tmp_path):
     assert row in stopped.value.blockers[Code.HISTORY_ROW]
     assert Place(Tree.VAULT, DIAGRAM) in stopped.value.blockers[Code.CANNOT_CHANGE]
     assert not fresh(tmp_path).vault.exists() and not fresh(tmp_path).state.exists()
+
+
+def _other_schema(store: Path) -> None:
+    with closing(sqlite3.connect(store)) as conn, conn:
+        conn.execute("UPDATE store_meta SET value = '14' WHERE key = ?", (schema.META_SCHEMA_VERSION,))
+
+
+def _cut_short(store: Path) -> None:
+    body = bytearray(store.read_bytes())
+    body[100:8192] = b"\xff" * 8092
+    store.write_bytes(body)
+
+
+@pytest.mark.parametrize(("spoil", "code"), [(_other_schema, Code.STORE_SCHEMA), (_cut_short, Code.UNREADABLE)])
+def test_an_old_and_a_damaged_store_each_say_what_to_do(cell, spoil, code):
+    """Defect: the run ends in an error of SQLite, which tells the operator nothing."""
+    spoil(cell.folders.state / cell_remove_carry.STORE_FILENAME)
+    store = Place(Tree.STATE, cell_remove_carry.STORE_FILENAME)
+    assert cell_remove_carry.examine(cell.folders, ITEM).blockers == {code: [store]}
+
+
+def test_a_store_without_its_lineage_tables_waits(cell):
+    """Defect: the classes that other pages have through the item are lost, because nobody said that they are missing."""
+    with closing(sqlite3.connect(cell.folders.state / cell_remove_carry.STORE_FILENAME)) as conn, conn:
+        conn.execute("DROP TABLE sensitivity_support")
+    assert Code.WORK_WAITS in cell_remove_carry.examine(cell.folders, ITEM).blockers
 
 
 def test_a_store_with_an_unknown_table_or_work_left_refuses(cell, monkeypatch):
@@ -391,6 +472,53 @@ def test_every_file_and_table_of_a_store_cell_has_an_answer(cell, tmp_path):
     assert before["store_audit"] == after["store_audit"]
 
 
+def _content(tree: Tree, root: Path, name: str) -> object:
+    """A file as it is, or every row of a database of the service."""
+    if not state_families.is_database(tree, name):
+        return (root / name).read_bytes(), (root / name).stat().st_mtime_ns
+    with closing(raw(root / name)) as conn:
+        kinds = dict(conn.execute("SELECT name, wr FROM pragma_table_list WHERE schema = 'main' AND type = 'table'"))
+        empty = {*schema.DERIVED_INDEX_TABLES, "item_reference_state", "item_date_state"}
+        return {table: set(conn.execute(f'SELECT {"" if without else "rowid, "}* FROM "{table}"'))
+                for table, without in kinds.items() if table not in empty and not table.startswith("sqlite_schema")}
+
+
+def test_a_file_mode_account_arrives_whole_and_its_readers_answer(vault, tmp_path):  # noqa: F811
+    """Defect: a page, a file, a row or a setting of an account without the store is lost or changed on the way, or the
+    service cannot read the copy."""
+    root = vault
+    unrelated_state(root)
+
+    def read_now() -> tuple[list, set[str]]:
+        with request_scope(OWNER):
+            rows = record_memory(root, "query", collection=CID)["rows"]
+        return rows, {path for path, _score in lexstore.search_bm25(root, "lighthouse", 5, scope="kb", repair=True)}
+
+    rows, found = read_now()
+    assert rows and {ALPHA, BETA} <= found, "the account must hold them for this check to mean anything"
+    faces = face_store.read_setting(root)
+    source = at_rest(root)
+    assert not cell_remove_carry.examine(source, Removal(pages=frozenset())).blockers
+
+    old, did = carried(Cell(root, source, 0), tmp_path, Removal(pages=frozenset({BETA})))
+
+    new = Folders(vault=root, state=source.state)
+    for (tree, before), (_tree, after) in zip(old.trees(), new.trees(), strict=True):
+        kept = {place.path for place in did.carried if place.tree is tree}
+        assert {file.relative_to(after).as_posix() for file in after.rglob("*") if file.is_file()} == kept
+        for name in kept:
+            assert _content(tree, after, name) == _content(tree, before, name), name
+        lost = {file.relative_to(before).as_posix() for file in before.rglob("*") if file.is_file()} - kept
+        assert {name for name in lost if state_families.fate(tree, state_families.database_name(name)) is Fate.CARRIED
+                and name == state_families.database_name(name)} == ({BETA} if tree is Tree.VAULT else set())
+    assert any(state_families.is_database(place.tree, place.path) for place in did.carried)
+
+    build_indexes(root)
+    again, found_now = read_now()
+    assert again == rows and found_now == found - {BETA}
+    assert face_store.read_setting(root) == faces
+
+
 # ------------------------------------------------------------------------------------------ refusals, on hand-made state
 
 GONE = Removal(pages=frozenset({CAFE}))
@@ -426,7 +554,11 @@ NAMED = "Notes/Café visit.md"
 @pytest.mark.parametrize("text", [
     NAMED, json.dumps({"path": NAMED}), quote(NAMED), NAMED.upper(), unicode_forms.normalize("NFD", NAMED),
     "[[Notes/Café visit]]", "[[Notes/Café visit|the visit]]",
-], ids=["plain", "json", "address", "upper case", "decomposed", "link", "link with a label"])
+    json.dumps({"saved": json.dumps({"path": NAMED})}), quote(NAMED, safe=""), quote_plus(NAMED),
+    json.dumps({"from": f"https://example.org/?page={quote(NAMED, safe='')}"}),
+    html.escape(NAMED).replace("é", "&eacute;"), NAMED.replace("é", "\\xE9"),
+], ids=["plain", "json", "address", "upper case", "decomposed", "link", "link with a label", "json in json",
+        "address of one part", "address of a form", "address in json", "html", "yaml"])
 def test_a_row_that_names_the_item_stops_the_carry_until_the_caller_answers(small, tmp_path, text):
     """Defect: a mention in another spelling is carried in silence, or a listed answer is ignored."""
     queue(small, "INSERT INTO intake(arguments) VALUES (?)", f"before {text} after")
@@ -457,6 +589,53 @@ def test_a_mention_across_two_pieces_of_a_large_file_is_found(small, tmp_path, m
     (small.state / ".due-state-emission.json").write_text(json.dumps({"shown": {NAMED: "2026-01-01"}}))
     assert refusal(small, fresh(tmp_path), GONE) == {
         Code.NAMES_ITEM: (Place(Tree.STATE, ".due-state-emission.json"),)}
+
+
+@pytest.mark.parametrize("written", [
+    lambda text: text, lambda text: json.dumps({"note": text.replace(" ", "\n")}),
+    lambda text: json.dumps(json.dumps({"note": text.replace(" ", "\n")})), quote_plus,
+], ids=["plain", "json", "json in json", "address"])
+def test_a_row_with_words_of_the_item_stops_the_carry(small, tmp_path, written):
+    """Defect: a copied passage is carried because a line break of JSON is glued to the next word."""
+    passage = "The bill was high and the coffee was cold on that day."
+    queue(small, "INSERT INTO intake(arguments) VALUES (?)", written(f"Someone wrote: {passage} And left."))
+    quoted = replace(GONE, phrases=Phrases([passage]))
+    assert refusal(small, fresh(tmp_path), quoted) == {Code.NAMES_ITEM: (Place(Tree.STATE, QUEUE, "intake", "[5]"),)}
+
+
+def _sent(folder: Path, *texts: str) -> Path:
+    """A SQLite file that a person sent, in WAL mode and with a deleted row in a free page."""
+    folder.mkdir(parents=True)
+    file = folder / "library.sqlite"
+    with closing(sqlite3.connect(file)) as conn:
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("PRAGMA secure_delete = OFF")
+        conn.execute("CREATE TABLE books(title TEXT)")
+        conn.executemany("INSERT INTO books VALUES (?)", [("x" * 9000,), *((text,) for text in texts)])
+        conn.execute("DELETE FROM books WHERE rowid = 1")
+        conn.commit()
+    return file
+
+
+def test_a_database_that_a_person_sent_keeps_every_byte(small, tmp_path):
+    """Defect: the carry takes any file that looks like SQLite for its own and writes it anew, so a file that a person
+    sent has another digest than the one that the save recorded, or a damaged one stops the run for good."""
+    waiting, filed = _sent(small.state / "held-uploads/one"), _sent(small.vault / "Knowledge Base/Evidence")
+    half = waiting.with_name("half.sqlite")
+    half.write_bytes(waiting.read_bytes()[:5000])
+    target = fresh(tmp_path)
+    did = cell_remove_carry.carry(small, target, GONE, KEY)
+    for file in (waiting, half):
+        assert (target.state / file.relative_to(small.state)).read_bytes() == file.read_bytes()
+    assert (target.vault / filed.relative_to(small.vault)).read_bytes() == filed.read_bytes()
+    assert did.unsearched == [Place(Tree.STATE, "held-uploads/one/half.sqlite")], "nobody read the rows of the half file"
+
+
+def test_a_database_that_a_person_sent_and_that_names_the_item_stops_the_carry(small, tmp_path):
+    """Defect: a file that is copied byte for byte is carried with the item's name in a row."""
+    _sent(small.state / "held-uploads/one", f"{'a long text ' * 900}{NAMED}")
+    assert refusal(small, fresh(tmp_path), GONE) == {
+        Code.NAMES_ITEM: (Place(Tree.STATE, "held-uploads/one/library.sqlite"),)}
 
 
 def test_a_row_that_something_else_needs_is_not_dropped(small, tmp_path):

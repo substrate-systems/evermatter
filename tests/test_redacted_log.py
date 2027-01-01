@@ -77,13 +77,28 @@ def test_rows_from_before_a_rollback_get_a_token_even_where_a_page_stays_now(log
 
 def test_a_log_without_the_item_and_an_empty_one_give_nothing(log):
     """Defect: a helper that needs a row to start from."""
-    assert redact(log) == {} and redacted_log.earlier_names(log, {ITEM}) == set()
+    assert redact(log) == {} and redacted_log.earlier_names(log, {ITEM}, {STAYING}) == set()
     say(log, ("migrate", None), ("write", STAYING))
-    assert redact(log) == {} and redacted_log.earlier_names(log, {ITEM}) == set()
+    assert redact(log) == {} and redacted_log.earlier_names(log, {ITEM}, {STAYING}) == set()
 
 
 def test_the_names_before_each_move_are_known_and_no_name_of_another_page(log):
     """Defect: a mention under an old path is missed, or the old path of a page that stays is taken for the item's."""
     say(log, ("migrate", None), ("write", "a.md"), ("move", "a.md"), ("move", EARLIER, "a.md"), ("move", EARLIER),
         ("move", ITEM, EARLIER), ("move", "b.md"), ("move", STAYING, "b.md"))
-    assert redacted_log.earlier_names(log, {ITEM}) == {"a.md", EARLIER}
+    assert redacted_log.earlier_names(log, {ITEM}, {STAYING}) == {"a.md", EARLIER}
+
+
+def test_a_page_that_was_moved_deleted_and_restored_has_the_same_names_for_the_search_and_the_log(log):
+    """Defect: the log's rows of an old path are redacted, and a mention of that path elsewhere is carried unseen."""
+    say(log, ("migrate", None), ("write", EARLIER), ("move", EARLIER), ("move", ITEM, EARLIER), ("delete", ITEM),
+        ("write", ITEM), ("write", STAYING))
+    assert redacted_log.earlier_names(log, {ITEM}, {STAYING}) == {EARLIER}
+    assert set(redact(log)) == {2, 3, 4, 5, 6}
+
+
+def test_a_deleted_page_at_an_old_path_of_the_item_leaves_no_row_with_that_path(log):
+    """Defect: a row of a page that nobody can tell from the item keeps the item's old path."""
+    say(log, ("migrate", None), ("write", EARLIER), ("delete", EARLIER), ("write", EARLIER), ("move", EARLIER),
+        ("move", ITEM, EARLIER))
+    assert set(redact(log)) == {2, 3, 4, 5, 6}

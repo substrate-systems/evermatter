@@ -125,17 +125,19 @@ def _removed_lives(log: _Log, paths: Iterable[str]) -> set[Life]:
     return found
 
 
-def earlier_names(conn: sqlite3.Connection, paths: Collection[str]) -> set[str]:
-    """The paths that the item had before its moves, as the log tells them."""
-    log = _Log(conn, ())
-    found: set[Life] = set()
-    waiting = [max(lives, key=lambda life: life[1]) for path in paths if (lives := log.lives(path))]
-    while waiting:
-        life = waiting.pop()
-        if life not in found:
-            found.add(life)
-            waiting.extend(log.came_from(life))
-    return {path for path, _ in found} - set(paths)
+def _names(log: _Log, paths: Iterable[str]) -> set[str]:
+    """Every path at which the log knows the item. What lived at one of them and is no page that stays counts as the
+    item, since the log cannot show that it was another page, and so do the paths that it had before and after."""
+    found = set(paths)
+    while more := {path for path, _life in _removed_lives(log, found)} - found:
+        found |= more
+    return found
+
+
+def earlier_names(conn: sqlite3.Connection, paths: Collection[str], staying: Collection[str]) -> set[str]:
+    """The other paths of the item, as the log tells them. `redactions` replaces exactly these and `paths`, so the two
+    cannot disagree about a page that was moved, deleted and restored."""
+    return _names(_Log(conn, staying), paths) - set(paths)
 
 
 def redactions(
@@ -143,13 +145,13 @@ def redactions(
 ) -> dict[int, tuple[str, str | None]]:
     """The rows to redact, by sequence, with the path and the earlier path that each one gets.
 
-    `paths` are the item's paths, today's and earlier ones. `staying` holds the paths of every page and file that the
+    `paths` are the item's paths today. The log tells the earlier ones. `staying` holds the paths of every page and file that the
     store keeps. A row at one of `paths` stays as it is when it belongs to a page that stays, such as one that moved
     away before the item took its path. A row from before the last migration or rollback cannot show that, so it gets a
     token, and no reader of a page's bytes uses such a row (`write.RESETS_EVERY_LIFE`).
     """
     log = _Log(conn, staying)
-    lives = _removed_lives(log, paths)
+    lives = _removed_lives(log, _names(log, paths))
     redacted: dict[int, tuple[str, str | None]] = {}
     for path, life in lives:
         for entry in log.entries(path):

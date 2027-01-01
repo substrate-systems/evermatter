@@ -56,6 +56,8 @@ class StateFamily:
     #: The two traits of `reserved_paths.InternalStateDescriptor` that the removal of an item reads.
     answers: bool = False
     about_one: bool = False
+    #: The databases that the service keeps inside a folder of this family. Any other file there is a plain file.
+    databases: tuple[str, ...] = ()
 
     def covers(self, tree: Tree, name: str) -> bool:
         return self.tree is tree and any(
@@ -74,14 +76,19 @@ def database_name(name: str) -> str:
     return name
 
 
+#: How the name of a database of the service ends. The name alone decides nothing: a registry must declare it.
+_DATABASE_ENDINGS = (".sqlite", ".db")
+
+
 def _built_again(family: str, owner: str, why: str, *names: str, tree: Tree = Tree.STATE) -> StateFamily:
     return StateFamily(family, owner, tree, names, True, why)
 
 
 def _kept(
     family: str, owner: str, why: str, *names: str, tree: Tree = Tree.STATE, answers: bool = False, about_one: bool = False,
+    databases: tuple[str, ...] = (),
 ) -> StateFamily:
-    return StateFamily(family, owner, tree, names, False, why, answers=answers, about_one=about_one)
+    return StateFamily(family, owner, tree, names, False, why, answers=answers, about_one=about_one, databases=databases)
 
 
 def _stops(family: str, owner: str, why: str, *names: str) -> StateFamily:
@@ -99,7 +106,6 @@ _FAMILIES: tuple[StateFamily, ...] = (
            ".exomem-vault-store-migration-*", ".exomem-collection-migration-*"),
     _stops("store-copy", "operator", "a copy of the store that no code makes", "collections.sqlite.*"),
     # ------------------------------------------------------------------------------------- derived from what is carried
-    _built_again("locks", "filelock", "a lock file is empty, and the program that takes the lock makes it again", "*.lock"),
     _built_again("working-set", "working_set_index",
                  "its module: every row is derived from the vault, and deleting the file costs a rebuild",
                  ".working-set.sqlite"),
@@ -165,7 +171,7 @@ _FAMILIES: tuple[StateFamily, ...] = (
     _kept("held-exports", "vault_store.held",
           "a person's own edit, written here before the stored page won; no other copy exists", "held-exports/"),
     _kept("rename-records", "rename_journal", "renames that are not committed yet, each named by its file",
-          "import-renames/", "outside-renames/"),
+          "import-renames/", "outside-renames/", databases=("outside-renames/pending.sqlite",)),
     _kept("pointer-writes", "pointer_write", "the proof of each link change, which a repeated call reads",
           "pointer-writes/", "pointer-write-operations/"),
     _kept("identity-rewrite", "identity_rewrite", "the undo of an identity rewrite reads this record alone",
@@ -188,7 +194,8 @@ _FAMILIES: tuple[StateFamily, ...] = (
     _kept("records-asked", "records_disposition", "a question that was asked once is not asked again", "records-asked.json"),
     _kept("client-copies", "client_tool_lists", "what each connected app was last given; only that moment could tell",
           "client-skill-copies/", "client-tool-lists/"),
-    _kept("public-page-spending", "public_pages", "what paid reads have cost this month", "public-page-spending/"),
+    _kept("public-page-spending", "public_pages", "what paid reads have cost this month", "public-page-spending/",
+          databases=("public-page-spending/credits.sqlite",)),
     _kept("audit-counts", "audit_counts", "dated counts; an earlier day cannot be counted again", "audit-counts.json"),
     _kept("retirement-generation", "source_custody", "a counter that must never go back", ".source-retirement-generation"),
     _kept("state-migration", "state_migration", "which files were moved out of the vault, and what reads them",
@@ -203,11 +210,14 @@ _FAMILIES: tuple[StateFamily, ...] = (
           ".cache/exomem/metrics-snapshot.json", tree=Tree.HOST),
     _kept("host-custody", "governance.authorization_custody",
           "the account's sign-in and sharing authority, with the vocabulary decisions beside it",
-          ".local/state/*/standalone-host-control-v1/", tree=Tree.HOST),
+          ".local/state/*/standalone-host-control-v1/", tree=Tree.HOST,
+          databases=(".local/state/*/standalone-host-control-v1/*.sqlite",)),
     _kept("cell-traffic", "cell_traffic", "requests for each past hour; an earlier hour cannot be counted again",
           ".local/state/*/state/cell-traffic.json", tree=Tree.HOST),
     _kept("cell-store-record", "cell_store", "what cell-init did to the store, so that it does it once",
           "store-record.json", "store-creation.json", tree=Tree.INIT),
+    # It comes last: in a folder that holds files of a person, a name like this one can be theirs.
+    _built_again("locks", "filelock", "a lock file is empty, and the program that takes the lock makes it again", "*.lock"),
 )
 
 
@@ -220,6 +230,21 @@ def family_of(tree: Tree, name: str) -> StateFamily | None:
     """The first family here that covers a file."""
     found = database_name(name)
     return next((family for family in _FAMILIES if family.covers(tree, found)), None)
+
+
+def is_database(tree: Tree, name: str) -> bool:
+    """Whether a registry declares a file as a database that the service writes, so that a copy takes it row by row.
+
+    Every other file is copied byte for byte, whatever its first bytes are: a person can send a SQLite file, and it can
+    have any name. A folder of files declares its own databases one by one (`StateFamily.databases`).
+    """
+    descriptor = _descriptor(tree, name)
+    if descriptor is not None:
+        return name.casefold() in descriptor.exact and name.casefold().endswith(_DATABASE_ENDINGS)
+    family = family_of(tree, name)
+    return family is not None and any(
+        fnmatchcase(name, known) for known in (*family.names, *family.databases) if known.endswith(_DATABASE_ENDINGS)
+    )
 
 
 def _descriptor(tree: Tree, name: str) -> reserved_paths.InternalStateDescriptor | None:

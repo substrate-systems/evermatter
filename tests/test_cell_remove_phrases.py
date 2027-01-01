@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from evermatter import unicode_forms
-from evermatter.cell_remove_phrases import Phrases, holds_words, shown, words
+from evermatter.cell_remove_phrases import Phrases, holds_words, readings, shown, words
 
 TEXT = "Nine grey boats lay in the harbour before the evening tide turned to the north."
 #: Twelve and twenty-four characters of a script that writes no spaces between words.
@@ -83,3 +83,16 @@ def test_a_title_is_found_as_whole_words():
     assert holds_words("About the Tide Plan of May", words("Tide Plan"))
     assert not holds_words("About the tide planner", words("Tide Plan"))
     assert not holds_words("anything", [])
+
+
+@pytest.mark.parametrize("hidden", [
+    'x{"a": "one\\ntwo"}', "one%20two", "one+two%21", "one&nbsp;two", '"{\\"a\\": \\"one\\\\ntwo\\"}"', "one\\x20two",
+], ids=["a cut out piece of json", "an address", "a form", "html", "json in json", "yaml"])
+def test_every_way_to_write_a_text_gives_its_words(hidden):
+    """Defect: a program's escapes glue two words together, and a copied passage is not found."""
+    assert any(holds_words(text, ["one", "two"]) for text in readings(hidden))
+
+
+def test_a_text_without_escapes_has_one_reading():
+    """Defect: a plain text is read many times, so a search takes a multiple of its time."""
+    assert list(readings("The bill was high, 20% more & rising.")) == ["The bill was high, 20% more & rising."]

@@ -129,6 +129,25 @@ def fragment(root: Path) -> Path:
     return generated_fragment_store.canonical_root(root) / "other-source" / "head.json"
 
 
+def unrelated_state(root: Path) -> None:
+    """A grant, a face setting and a held save, which have nothing to do with any item."""
+    with closing(governance_store.open_connection(root)) as grants, grants:
+        grants.execute(
+            "INSERT INTO governance_session_grants (grant_id, authorization_session, audience, purpose, ceiling, paths, "
+            "fingerprints, token_jti, status, prepared_event_id, created_at, expires_at, revoked_at, "
+            "membership_manifest, policy_fingerprint) VALUES ('grant-1', 'session-1', 'external', 'review', 6, ?, '[]', "
+            "'token-1', 'active', NULL, 1.0, 2.0, NULL, '[]', 'policy-1')", (json.dumps([TIDES]),),
+        )
+    with closing(face_store.connect_index(root)) as faces:
+        face_store.record_opt_in(faces, at="2026-01-05T10:00:00+00:00", surface="test")
+    with write_intake._write(root, create=True) as held:
+        held.execute(
+            "INSERT INTO intake (id, command, arguments, principal, surface, state, accepted_at, updated_at, "
+            "next_attempt_at, error_code) VALUES ('held-1', 'create_note', ?, 'principal:owner', 'mcp', 'queued', 1.0, "
+            "1.0, 1.0, 'WRITER_BUSY')", (json.dumps({"title": "Harbour plan", "content": "Count the boats."}),),
+        )
+
+
 @pytest.fixture(params=[HEALTH], ids=["a known class"])
 def label(request) -> str:
     return request.param
@@ -163,21 +182,7 @@ def cell(vault, label) -> Cell:
         commit(bound, {SCAN: scan_page(f"{label}\n{moved_from(FIRST_SCAN)}", text=f"{PHRASE} It heals.")})
         settled(root, bound)
 
-    with closing(governance_store.open_connection(root)) as grants, grants:
-        grants.execute(
-            "INSERT INTO governance_session_grants (grant_id, authorization_session, audience, purpose, ceiling, paths, "
-            "fingerprints, token_jti, status, prepared_event_id, created_at, expires_at, revoked_at, "
-            "membership_manifest, policy_fingerprint) VALUES ('grant-1', 'session-1', 'external', 'review', 6, ?, '[]', "
-            "'token-1', 'active', NULL, 1.0, 2.0, NULL, '[]', 'policy-1')", (json.dumps([TIDES]),),
-        )
-    with closing(face_store.connect_index(root)) as faces:
-        face_store.record_opt_in(faces, at="2026-01-05T10:00:00+00:00", surface="test")
-    with write_intake._write(root, create=True) as held:
-        held.execute(
-            "INSERT INTO intake (id, command, arguments, principal, surface, state, accepted_at, updated_at, "
-            "next_attempt_at, error_code) VALUES ('held-1', 'create_note', ?, 'principal:owner', 'mcp', 'queued', 1.0, "
-            "1.0, 1.0, 'WRITER_BUSY')", (json.dumps({"title": "Harbour plan", "content": "Count the boats."}),),
-        )
+    unrelated_state(root)
     return Cell(root, at_rest(root), followed)
 
 

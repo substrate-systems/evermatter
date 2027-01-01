@@ -9,8 +9,10 @@ refusal, so nothing of the item is carried unseen, and nothing else is dropped u
 searched: the body of a page or file of the owner, and a sealed bundle, which nobody can look into. The plan searches
 the first (task 3), and the caller lists both kinds by path.
 
-Databases are copied row by row, because a free page of the old file can still hold a deleted row. Derived tables of
-the store start empty, and the first owner pass of the new cell fills them.
+Databases of the service are copied row by row, because a free page of the old file can still hold a deleted row. Each
+value is written once, in its final form, so no byte of the item ever reaches the new disk. Every other file is copied
+byte for byte, a database that a person sent too. Derived tables of the store start empty, and the first owner pass of
+the new cell fills them.
 """
 
 from __future__ import annotations
@@ -22,13 +24,12 @@ import re
 import shutil
 import sqlite3
 import stat
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType
-from urllib.parse import quote
 
 from . import (
     cloud_import,
@@ -39,14 +40,18 @@ from . import (
     trash_metadata,
     unicode_forms,
 )
+from .cell_remove_phrases import Phrases, readings
 from .cli_ops import OpError
-from .collection_store import schema
+from .collection_store import schema, table_copy
 from .collection_store.connection import STORE_FILENAME
+from .collection_store.table_copy import quoted as _quoted
 from .state_families import Fate, Tree
 from .vault_store import mode, redacted_log, sensitivity_lineage, store_guard
 
 _SQLITE_MAGIC = b"SQLite format 3\x00"
 _CHUNK = 8 * 1024 * 1024
+#: Room for a phrase of eight words with every character escaped.
+_PHRASE_BYTES = 8 * 1024
 #: The page's own text in the store, which the plan searches together with the file.
 # nosemgrep: ep-word-set -- column names that the store schema fixes.
 _PAGE_TEXT = frozenset({("store_pages", "body"), ("store_pages", "frontmatter_json")})
@@ -87,8 +92,10 @@ class Removal:
 
     #: The vault path of every file that goes: pages, sidecars, exclusive originals, history entries, Trash copies.
     pages: frozenset[str]
-    #: Other text that names the item: earlier paths, and the phrases that the plan searched.
+    #: Other text that names the item, such as earlier paths. A longer one is found by its phrases too.
     names: frozenset[str] = frozenset()
+    #: The phrases of the item's own text, as the plan searched them.
+    phrases: Phrases | None = None
     #: The ids of the item's pages.
     identities: frozenset[str] = frozenset()
     #: Other files and rows that go.
@@ -163,6 +170,8 @@ class Examined:
     gone: list[Place] = field(default_factory=list)
     #: The carried places that name the item and that the caller answered with "stays".
     named: list[Place] = field(default_factory=list)
+    #: Carried files that look like a database and whose rows nobody can read. Only their raw bytes were searched.
+    unsearched: list[Place] = field(default_factory=list)
     #: The rows of the change log that get a token.
     redacted: int = 0
     #: How many names of the item the store keeps, so that what still refers to it keeps its sensitivity classes.
@@ -179,62 +188,55 @@ class Examined:
 class Names:
     """Finds the item's paths, ids, digests and phrases in text, however a program wrote them."""
 
-    def __init__(self, paths: Iterable[str], texts: Iterable[str]) -> None:
-        forms: set[str] = set()
+    def __init__(self, paths: Iterable[str], texts: Iterable[str], phrases: Phrases | None = None) -> None:
+        texts = [text for text in texts if text.strip()]
+        self._phrases = [each for each in (phrases, Phrases(texts)) if each is not None and len(each)]
+        forms: set[str] = set(map(_folded, texts))
         for path in paths:
             below = _below_managed_root(path)
-            forms |= _written(below)
+            forms.add(_folded(below))
             bare, dot, _ = below.rpartition(".")
             # A lookup key and a link leave out the ending. Without a folder the name alone could be any word.
             if dot and "/" in bare:
-                forms |= {form + "\x00" for form in _written(bare)}
-        for text in texts:
-            if text.strip():
-                forms |= _written(text)
-        self._longest = max(map(len, forms), default=0)
+                forms.add(_folded(bare) + "\x00")
+        #: A passage of this many bytes holds each name and each phrase whole, also where a program escaped it twice.
+        self.reach = 12 * max(map(len, forms), default=0) + (_PHRASE_BYTES if self._phrases else 0)
         pattern = "|".join(
-            re.escape(form[:-1]) + r"(?=[\"'#|\\\]),>\x00\n\r]|$)" if form.endswith("\x00") else re.escape(form)
+            re.escape(form[:-1]) + r"(?=[\"'#|\\\]),>&<\x00\n\r]|$)" if form.endswith("\x00") else re.escape(form)
             for form in sorted(forms, key=lambda form: (-len(form), form))
         )
         self._pattern = re.compile(pattern) if pattern else None
 
     def found_in(self, value: object) -> bool:
-        if self._pattern is None:
-            return False
         if isinstance(value, bytes):
             value = value.decode("utf-8", "ignore")
-        return isinstance(value, str) and self._pattern.search(_folded(value)) is not None
+        if not isinstance(value, str) or self._pattern is None and not self._phrases:
+            return False
+        return any(
+            self._pattern is not None and self._pattern.search(_folded(text)) is not None
+            or any(phrases.find(text) for phrases in self._phrases)
+            for text in readings(value)
+        )
 
     def matches(self, text: str) -> tuple[str, ...]:
-        """The names of the item that `text` holds, each once, as they are compared."""
+        """The names of the item that `text` holds, each once, as they are compared. A phrase is no name."""
         if self._pattern is None:
             return ()
-        return tuple(dict.fromkeys(match[0] for match in self._pattern.finditer(_folded(text))))
+        return tuple(dict.fromkeys(match[0] for each in readings(text) for match in self._pattern.finditer(_folded(each))))
 
     def found_in_file(self, path: Path) -> bool:
-        """Read in pieces that overlap by more than the longest form, so no form is cut in both pieces."""
-        overlap = self._longest * 8
+        """Read in pieces that overlap by more than the longest name or phrase, so none is cut in both pieces."""
         with path.open("rb") as stream:
             before = b""
             while piece := stream.read(_CHUNK):
                 if self.found_in(before + piece):
                     return True
-                before = (before + piece)[-overlap:] if overlap else b""
+                before = (before + piece)[-self.reach:] if self.reach else b""
         return False
 
 
 def _folded(text: str) -> str:
     return (text if text.isascii() else unicode_forms.normalize("NFKC", text)).casefold()
-
-
-def _written(text: str) -> set[str]:
-    """The folded spellings of one name: plain, as JSON escapes it, and as an address quotes it."""
-    found = {_folded(text)}
-    for form in ("NFC", "NFD", "NFKC"):
-        for spelled in (unicode_forms.normalize(form, text), unicode_forms.normalize(form, text).casefold()):
-            found |= {json.dumps(spelled)[1:-1].casefold(), json.dumps(spelled, ensure_ascii=False)[1:-1].casefold(),
-                      quote(spelled).casefold()}
-    return {form for form in found if form}
 
 
 def _below_managed_root(path: str) -> str:
@@ -243,10 +245,6 @@ def _below_managed_root(path: str) -> str:
 
 
 # ------------------------------------------------------------------------------------------------------------ databases
-
-
-def _quoted(name: str) -> str:
-    return '"' + name.replace('"', '""') + '"'
 
 
 def _text(value: str) -> str:
@@ -297,33 +295,16 @@ class _Source:
         return [name for name in self.tables if name not in self.virtual and not self.derived(name)]
 
     def columns(self, table: str) -> list[tuple[str, str, int]]:
-        """The stored columns. SQLite fills a generated one itself."""
-        return self._conn.execute(
-            "SELECT name, type, pk FROM pragma_table_xinfo(?, 'live') WHERE hidden = 0 ORDER BY cid", (table,)
-        ).fetchall()
-
-    def _without_rowid(self, table: str) -> bool:
-        return bool(self._conn.execute(
-            "SELECT wr FROM pragma_table_list WHERE schema = 'live' AND name = ?", (table,)
-        ).fetchone()[0])
+        return table_copy.columns(self._conn, table)
 
     def row_key(self, table: str) -> str:
         """The SQL of a row's key as a JSON list: its row id, or its primary key when it has no row id."""
-        if not self._without_rowid(table):
+        if not table_copy.without_rowid(self._conn, table):
             return "json_array(rowid)"
         keyed = sorted((pk, name) for name, _type, pk in self.columns(table) if pk)
         parts = (f"CASE typeof({_quoted(name)}) WHEN 'blob' THEN hex({_quoted(name)}) ELSE {_quoted(name)} END"
                  for _pk, name in keyed)
         return f"json_array({', '.join(parts)})"
-
-    def inserted(self, table: str) -> str:
-        """The columns to copy, with the row id where no column holds it already."""
-        columns = self.columns(table)
-        names = [_quoted(name) for name, _type, _pk in columns]
-        keyed = [each for each in columns if each[2]]
-        if not self._without_rowid(table) and not (len(keyed) == 1 and keyed[0][1].upper() == "INTEGER"):
-            names.insert(0, "rowid")
-        return ", ".join(names)
 
     def dropped(self, table: str) -> str:
         """The SQL that is 1 for a row that goes, and 0 for every other row, also where a column is null."""
@@ -393,8 +374,10 @@ def _open_beside(path: Path, source: Path) -> sqlite3.Connection:
             for pragma in ("encoding", "page_size", "auto_vacuum"):  # nosemgrep: ep-word-set -- SQLite's own names.
                 conn.execute(f"PRAGMA main.{pragma} = {_text(str(old.execute(f'PRAGMA {pragma}').fetchone()[0]))}")
         conn.execute("ATTACH DATABASE ? AS live", (at_rest(source),))
-        # A temporary table names what goes, so it never reaches a disk.
+        # A temporary table names what goes, so neither it nor a sort ever reaches a disk.
         conn.execute("PRAGMA temp_store = MEMORY")
+        # No value of the item is written, so nothing of it is ever deleted here. This is a second protection.
+        conn.execute("PRAGMA main.secure_delete = ON")
         return conn
     except BaseException:
         conn.close()
@@ -407,8 +390,7 @@ def rows_that_stay(root: Path, place: Place, removal: Removal) -> Iterator[tuple
     store, redacted = place == Place(Tree.STATE, STORE_FILENAME), frozenset()
     if store:
         with closing(sqlite3.connect(at_rest(root / place.path), uri=True)) as live:
-            if live.execute("SELECT 1 FROM sqlite_master WHERE name = 'store_audit'").fetchone():
-                redacted = frozenset(f"[{seq}]" for seq in _redactions(live, removal, b"examine"))
+            redacted = frozenset(f"[{seq}]" for seq in _redactions(live, removal, b"examine"))
     with closing(_open_beside(Path(":memory:"), root / place.path)) as conn:
         source = _Source(conn, place, removal, store=store)
         for table in source.copied():
@@ -442,6 +424,8 @@ class _Survey:
     #: The folders that were empty already, so that an empty folder of the owner stays.
     empty: list[tuple[Tree, str]] = field(default_factory=list)
     links: list[tuple[Place, str]] = field(default_factory=list)
+    #: Whether the store has another schema or cannot be read, so that nothing else here may ask it.
+    store_unread: bool = False
     redacted: dict[int, tuple[str, str | None]] = field(default_factory=dict)
     classes: list[sensitivity_lineage.CarriedClasses] = field(default_factory=list)
 
@@ -492,12 +476,18 @@ def _survey_tree(survey: _Survey, tree: Tree, root: Path, removal: Removal, with
             examined.block(Code.LINK, place)
         elif fate is None:
             examined.block(Code.UNKNOWN_FILE, place)
-        elif tree is not Tree.VAULT and state_families.database_name(name) != name:
+        elif (owner := state_families.database_name(name)) != name and state_families.is_database(tree, owner):
             # A log that holds something is not in the database yet. An empty one and the shared memory hold nothing.
             if not name.endswith("-shm") and entry.stat(follow_symlinks=False).st_size:
                 examined.block(Code.LOG_WAITS, place)
         else:
-            database = tree is not Tree.VAULT and is_database(path)
+            database = state_families.is_database(tree, name)
+            if database and not is_database(path):
+                # An empty file is a database that nothing was written to yet.
+                if entry.stat(follow_symlinks=False).st_size:
+                    examined.block(Code.UNREADABLE, place)
+                    continue
+                database = False
             survey.files.append(_File(place, path, database, database and place == Place(Tree.STATE, STORE_FILENAME)))
             examined.carried.append(place)
 
@@ -531,23 +521,50 @@ def searched(place: Place) -> bool:
 
 def _names_of(source: Folders, survey: _Survey, removal: Removal) -> Names:
     texts = {*removal.names, *removal.identities, *_exclusive_digests(source, survey, removal)}
-    staying = {file.place.path for file in survey.files if file.place.tree is Tree.VAULT}
-    store = next((file.path for file in survey.files if file.store), None)
-    if store is not None:
-        with closing(sqlite3.connect(at_rest(store), uri=True)) as conn:
-            # Another page can live today at a path that the item once had, so that path would name the other page.
-            staying |= _stored_paths(conn) - removal.pages
-            texts |= redacted_log.earlier_names(conn, removal.pages) - staying
+    if any(file.store for file in survey.files):
+        # Another page can live today at a path that the item once had, so that path would name the other page.
+        texts |= earlier_paths(source, removal.pages, removal.names) - {
+            file.place.path for file in survey.files if file.place.tree is Tree.VAULT}
     paths = {name for name in texts if "/" in name and name.endswith(".md")}
-    return Names(removal.pages | paths, texts - paths)
+    return Names(removal.pages | paths, texts - paths, removal.phrases)
+
+
+def earlier_paths(source: Folders, pages: Collection[str], names: Iterable[str] = ()) -> set[str]:
+    """The other paths by which the change log knows the item, without those where the store has a page today. The
+    log's rows of each of them get a token (`_redactions`)."""
+    store = source.state / STORE_FILENAME
+    if not store.is_file() or not is_database(store):
+        return set()
+    with closing(sqlite3.connect(at_rest(store), uri=True)) as conn:
+        staying = _stored_paths(conn) - set(pages)
+        return redacted_log.earlier_names(conn, {*pages, *names}, staying) - staying
 
 
 def _redactions(conn: sqlite3.Connection, removal: Removal, key: bytes) -> dict[int, tuple[str, str | None]]:
     """The rows of the change log that get a token."""
-    return redacted_log.redactions(
-        conn, {*removal.pages, *removal.names, *redacted_log.earlier_names(conn, removal.pages)},
-        _stored_paths(conn) - removal.pages, key,
-    )
+    return redacted_log.redactions(conn, {*removal.pages, *removal.names}, _stored_paths(conn) - removal.pages, key)
+
+
+def _check_store(survey: _Survey) -> None:
+    """Refuse a store that is damaged or has another schema, before anything asks it for the item."""
+    file = next((each for each in survey.files if each.store), None)
+    if file is None:
+        return
+    try:
+        with closing(sqlite3.connect(at_rest(file.path), uri=True)) as live:
+            tables = {name for (name,) in live.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            version = live.execute(
+                "SELECT value FROM store_meta WHERE key = ?", (schema.META_SCHEMA_VERSION,)
+            ).fetchone() if "store_meta" in tables else None
+            if version is not None and str(version[0]) == str(schema.SCHEMA_VERSION) and set(schema.TABLES) <= tables:
+                _stored_paths(live)
+                return
+            code = Code.STORE_SCHEMA
+    except (OSError, sqlite3.Error):
+        code = Code.UNREADABLE
+    survey.examined.block(code, file.place)
+    survey.files.remove(file)
+    survey.store_unread = True
 
 
 def _stored_paths(conn: sqlite3.Connection) -> set[str]:
@@ -566,10 +583,6 @@ def _examine_database(
                 unknown = store_guard.unclassified(live)
                 if unknown:
                     examined.block(Code.UNKNOWN_TABLE, *(source.place(table, "") for table in unknown))
-                    return []
-                version = live.execute("SELECT value FROM store_meta WHERE key = ?", (schema.META_SCHEMA_VERSION,)).fetchone()
-                if version is None or int(version[0]) != schema.SCHEMA_VERSION:
-                    examined.block(Code.STORE_SCHEMA, file.place)
                     return []
                 if live.execute("SELECT EXISTS(SELECT 1 FROM store_derivation_queue)").fetchone()[0]:
                     examined.block(Code.WORK_WAITS, source.place("store_derivation_queue", ""))
@@ -623,7 +636,7 @@ def _check_changes(source: Folders, survey: _Survey, removal: Removal, names: Na
             )
         except OpError:
             related = True
-        if file.database or related or (place.tree is Tree.VAULT and is_database(file.path)):
+        if related or is_database(file.path):
             examined.block(Code.CANNOT_CHANGE, place)
         if searched(place) and names.found_in(body):
             naming.append(place)
@@ -644,15 +657,14 @@ def _survey(source: Folders, removal: Removal, key: bytes) -> _Survey:
             _survey_tree(survey, tree, root, removal, source.state.resolve() if tree is Tree.HOST else None)
         except OSError as error:
             raise CarryRefused({Code.UNREADABLE: [Place(tree, _inside(root, error.filename))]}) from error
+    _check_store(survey)
     names = _names_of(source, survey, removal)
     naming = _check_changes(source, survey, removal, names)
     for file in survey.files:
         try:
             if file.database:
                 naming.extend(_examine_database(survey, file, source.vault, removal, names, key))
-            elif file.place not in removal.changed and searched(file.place) and (
-                names.found_in_file(file.path) or file.place.tree is Tree.VAULT and _database_names(file.path, names)
-            ):
+            elif file.place not in removal.changed and searched(file.place) and _file_names(examined, file, names):
                 naming.append(file.place)
         except (OSError, sqlite3.Error):
             examined.block(Code.UNREADABLE, file.place)
@@ -669,19 +681,35 @@ def _survey(source: Folders, removal: Removal, key: bytes) -> _Survey:
     return survey
 
 
-def _database_names(path: Path, names: Names) -> bool:
-    """Whether a row of a database inside the vault names the item. A long value has gaps in the file's own bytes."""
-    if not is_database(path):
+def _file_names(examined: Examined, file: _File, names: Names) -> bool:
+    """Whether a file that is copied byte for byte names the item.
+
+    A long value of a SQLite file has gaps in the file's own bytes, so its rows are read too. A person can have sent a
+    damaged or a half file, or one that needs a module which is not here. That is no reason to stop the run, so such a
+    file is named in `Examined.unsearched`.
+    """
+    if names.found_in_file(file.path):
+        return True
+    if not is_database(file.path):
         return False
-    with closing(sqlite3.connect(at_rest(path), uri=True)) as conn:
-        tables = [name for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND sql IS NOT NULL")]
-        return any(
-            names.found_in(value) for table in tables for row in conn.execute(f"SELECT * FROM {_quoted(table)}") for value in row
-        )
+    try:
+        with closing(sqlite3.connect(at_rest(file.path), uri=True)) as conn:
+            conn.text_factory = lambda raw: raw.decode("utf-8", "replace")
+            tables = [name for (name,) in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND sql IS NOT NULL")]
+            return any(
+                names.found_in(value) for table in tables for row in conn.execute(f"SELECT * FROM {_quoted(table)}")
+                for value in row
+            )
+    except sqlite3.Error:
+        examined.unsearched.append(file.place)
+        return False
 
 
 def _check_listed(source: Folders, survey: _Survey, removal: Removal) -> None:
     """Refuse a listed page, file or database that does not exist: the list was made for other state."""
+    if survey.store_unread:
+        return
     gone = {place for place in survey.examined.gone if not place.table}
     missing = {place for place in removal.going if not place.table} - gone
     pages = removal.pages - {place.path for place in gone if place.tree is Tree.VAULT}
@@ -808,8 +836,11 @@ def _write(old: Path, new: Path, body: bytes) -> None:
     os.chmod(new, stat.S_IMODE(old.stat().st_mode))
 
 
-def _fill(conn: sqlite3.Connection, source: _Source, tables: Iterable[str], rows: Callable[[], None]) -> set[str]:
-    """Make `tables`, copy the rows that stay, let the caller finish them with `rows`, then make indexes, views and
+def _fill(
+    conn: sqlite3.Connection, source: _Source, tables: Iterable[str],
+    values: Mapping[str, Mapping[str, str]] = MappingProxyType({}),
+) -> set[str]:
+    """Make `tables`, copy the rows that stay, with `values` in place of the old ones, then make indexes, views and
     triggers, so that no trigger fires on the copy. Return the names of the objects that the old file's store mode owns."""
     made = set(tables)
     for name, sql in source.tables.items():
@@ -817,15 +848,8 @@ def _fill(conn: sqlite3.Connection, source: _Source, tables: Iterable[str], rows
             conn.execute(sql)
     copied = [name for name in source.copied() if name in made]
     for table in copied:
-        listed = source.inserted(table)
-        conn.execute(f"INSERT INTO main.{_quoted(table)}({listed}) SELECT {listed} FROM live.{_quoted(table)} "
-                     f"WHERE NOT {source.dropped(table)}")
-    if conn.execute("SELECT 1 FROM main.sqlite_master WHERE name = 'sqlite_sequence'").fetchone():
-        # A counter outlives the rows that it numbered, so a counter made from the rows would use an id twice.
-        conn.execute("DELETE FROM main.sqlite_sequence")
-        conn.executemany("INSERT INTO main.sqlite_sequence(name, seq) SELECT name, seq FROM live.sqlite_sequence "
-                         "WHERE name = ?", [(name,) for name in copied])
-    rows()
+        table_copy.copy_rows(conn, table, values=values.get(table, {}), where=f"NOT {source.dropped(table)}")
+    table_copy.copy_counters(conn, copied)
     owned = {name for (name,) in conn.execute("SELECT name FROM live.store_mode_objects")} if source.store else set()
     for kind in ("index", "view", "trigger"):  # nosemgrep: ep-word-set -- SQLite's schema kinds, in build order.
         for name, owner, sql in conn.execute(
@@ -859,7 +883,7 @@ def _carry_database(file: _File, new: Path, removal: Removal) -> None:
     with closing(_open_beside(_fresh(file, new), file.path)) as conn:
         source = _Source(conn, file.place, removal, store=False)
         conn.execute("BEGIN")
-        _fill(conn, source, source.tables, lambda: None)
+        _fill(conn, source, source.tables)
         conn.execute("COMMIT")
         _finish_database(conn, file)
     _keep_file_facts(file, new)
@@ -891,8 +915,9 @@ def _carry_store(
         # The store's own schema keeps its derived tables, empty. The owners of store mode make theirs again below.
         copied = set(source.copied())
         tables = [name for name in source.tables if name in schema.TABLES or name in copied]
+        values = _new_values(conn, target.vault, removal, survey.redacted)
         conn.execute("BEGIN")
-        owned = _fill(conn, source, tables, lambda: _edit_store(conn, target.vault, removal, survey.redacted))
+        owned = _fill(conn, source, tables, values)
         row = conn.execute("SELECT revision FROM main.store_mode WHERE id = 1 AND mode = ?", (mode.STORE_MODE,)).fetchone()
         if row is not None:
             _restart_owners(conn, int(row[0]), owned, survey.classes, lambda path: redacted_log.token(key, path, 0))
@@ -901,31 +926,36 @@ def _carry_store(
     _keep_file_facts(file, new)
 
 
-def _edit_store(
+def _new_values(
     conn: sqlite3.Connection, vault: Path, removal: Removal, redacted: Mapping[int, tuple[str, str | None]],
-) -> None:
-    """Write the tokens and the changed pages, before the triggers that forbid a change of the log exist."""
+) -> dict[str, dict[str, str]]:
+    """The SQL of each store column that gets another value: the tokens in the log, and the pages with new bytes.
+
+    The values stand in temporary tables, which are in memory. So the copy takes them in its one insert, and the old
+    value never reaches the new disk, not even in a page that a later write uses again.
+    """
     from .vault_store.write import frontmatter_json
 
-    conn.executemany(
-        "UPDATE main.store_audit SET path = ?, from_path = ?, sha256 = NULL, reason = ? WHERE seq = ?",
-        [(path, earlier, redacted_log.REASON, seq) for seq, (path, earlier) in redacted.items()],
-    )
-    # An index of rows starts to fill again from the first row, as in a restored copy (`collection_store.snapshot`).
-    conn.execute("UPDATE main.item_reference_state SET built_through = 0, ready = 0")
-    conn.execute("UPDATE main.item_date_state SET built_through = 0, ready = 0")
-    for place, body in removal.changed.items():
-        if place.tree is not Tree.VAULT:
-            continue
-        digest, written = hashlib.sha256(body).hexdigest(), (vault / place.path).stat().st_mtime_ns
-        conn.execute(
-            "UPDATE main.store_pages SET body = ?, sha256 = ?, size = ?, frontmatter_json = ?, mtime_ns = ? WHERE path = ?",
-            (body, digest, len(body), frontmatter_json(body), written, place.path),
-        )
-        conn.execute(
-            "UPDATE main.store_manifest SET sha256 = ?, canonical_sha256 = NULL, size = ?, mtime_ns = ? WHERE path = ?",
-            (digest, len(body), written, place.path),
-        )
+    conn.execute("CREATE TEMP TABLE new_log(key INTEGER PRIMARY KEY, path TEXT, from_path TEXT, sha256 TEXT, reason TEXT)")
+    conn.executemany("INSERT INTO temp.new_log VALUES (?, ?, ?, NULL, ?)", [
+        (seq, path, earlier, redacted_log.REASON) for seq, (path, earlier) in redacted.items()])
+    conn.execute("CREATE TEMP TABLE new_page(key TEXT PRIMARY KEY, body, sha256, canonical_sha256, size, frontmatter_json, "
+                 "mtime_ns) WITHOUT ROWID")
+    conn.executemany("INSERT INTO temp.new_page VALUES (?, ?, ?, NULL, ?, ?, ?)", [
+        (place.path, body, hashlib.sha256(body).hexdigest(), len(body), frontmatter_json(body),
+         (vault / place.path).stat().st_mtime_ns)
+        for place, body in removal.changed.items() if place.tree is Tree.VAULT])
+
+    def taken(table: str, key: str, new: str, *columns: str) -> dict[str, str]:
+        row = f"live.{_quoted(table)}"
+        return {column: f"CASE WHEN {row}.{key} IN (SELECT key FROM temp.{new}) THEN (SELECT each.{column} FROM temp.{new} "
+                        f"AS each WHERE each.key = {row}.{key}) ELSE {row}.{column} END" for column in columns}
+
+    return {
+        "store_audit": taken("store_audit", "seq", "new_log", "path", "from_path", "sha256", "reason"),
+        "store_pages": taken("store_pages", "path", "new_page", "body", "sha256", "size", "frontmatter_json", "mtime_ns"),
+        "store_manifest": taken("store_manifest", "path", "new_page", "sha256", "canonical_sha256", "size", "mtime_ns"),
+    }
 
 
 def _restart_owners(
