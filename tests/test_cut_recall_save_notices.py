@@ -7,7 +7,6 @@ make-room-in-cut-recalls, "A cut recall tells of saves in one sentence"). The ri
 
 from __future__ import annotations
 
-import json
 import sqlite3
 import time
 from pathlib import Path
@@ -44,7 +43,6 @@ from evermatter import (
     write_intake,
     write_intake_access,
     write_intake_notice,
-    write_intake_recall,
     write_intake_settle,
     writer_lease,
 )
@@ -245,20 +243,24 @@ def _both_unread(vault: Path, who, monkeypatch) -> None:
 #: The one line of the notice and what the block's state is, beside three old failures and then alone. None stands for a
 #: reply without the field.
 _UNREAD_LINE = write_intake_notice.UNKNOWN_LINE
-_SAY = f"Say so; details: {ROUTE}"
-_LOOK = f"Look before you call one saved or send it again: {ROUTE}"
-_FOUR = (f"4 saves failed in 7 days. {_SAY}", "ready")
-_ONE = (f"1 save failed in 7 days. {_SAY}", "ready")
+_ASKED = f"Tell only if this chat sent it, or if asked: {ROUTE}"
+_LOOK = f"Tell the person, and check before calling one saved or sending it again: {ROUTE}"
+_MIXED = ("Tell of the unconfirmed, and check before calling one saved or sending it again; "
+          f"of the others only if this chat sent them, or if asked: {ROUTE}")
+_FOUR = (f"4 saves failed. {_ASKED}", "ready")
+_ONE = (f"1 save failed. {_ASKED}", "ready")
 STATES = {
     "a failure inside its window": (_fresh, _FOUR, _ONE),
     "a new failure of another sign-in": (_fresh_elsewhere, _FOUR, _ONE),
     "the same for a restricted login": (_fresh_elsewhere_restricted, _FOUR, _ONE),
     "an unconfirmed save past the window": (
-        _unconfirmed, (f"1 save not confirmed, 3 failed in 7 days. {_LOOK}", "ready"),
+        _unconfirmed, (f"1 save not confirmed, 3 failed. {_MIXED}", "ready"),
         (f"1 save not confirmed. {_LOOK}", "ready")),
-    "a landed save whose follow-up failed": (_landed, _FOUR, _ONE),
+    "a landed save whose follow-up failed": (
+        _landed, (f"3 saves failed, 1 done but its follow-up failed. {_ASKED}", "ready"),
+        (f"1 save done but its follow-up failed. {_ASKED}", "ready")),
     "a queued save that waits": (
-        _waiting, (f"3 saves failed in 7 days, 1 still queued. {_SAY}", "ready"), (None, "ready")),
+        _waiting, (f"3 saves failed, 1 still queued. {_ASKED}", "ready"), (None, "ready")),
     "the block unread": (_block_unread, (_sentence(3), "unknown"), (None, "unknown")),
     "the notice unread": (_notice_unread, (_UNREAD_LINE, "ready"), (_UNREAD_LINE, None)),
     "both unread": (_both_unread, (_UNREAD_LINE, "unknown"), (_UNREAD_LINE, "unknown")),
@@ -286,37 +288,40 @@ def test_every_state_of_saves_takes_one_line_in_a_cut_recall(
     assert (reply.get("unsettled_writes", {}).get("state") == "unknown") == (block == "unknown")
 
 
-def _in_one_of_the_whole_forms(server, vault: Path, who, monkeypatch) -> dict[str, Any]:  # noqa: F811
-    """A cut recall of `who`, whose notices stand in one of the forms of "Save notices give way to a recall's answer"."""
-    read, seen = write_intake_recall.read, []
-
-    def keep(*args, **kwargs):
-        found = read(*args, **kwargs)
-        # Worded here, inside the call: each surface spells the review's call for itself.
-        seen.append([json.loads(json.dumps(found[0]._add({}, level, released=True)))  # noqa: SLF001
-                     for level in write_intake_recall.LEVELS])
-        return found
-
-    monkeypatch.setattr(write_intake_recall, "read", keep)
-    reply = _recall(server, vault, who, fits._packet())  # noqa: SLF001
-    told = {key: reply[key] for key in (write_intake_notice.NOTICE_KEY, "unsettled_writes") if key in reply}
-    assert "omitted" in reply and "in 7 days" not in str(reply)
-    assert told in seen[-1]
-    return reply
-
-
 @pytest.mark.parametrize("beside", (True, False), ids=("beside old failures", "alone"))
-def test_a_full_cap_keeps_both_notices(
+def test_a_full_cap_takes_the_sentence_and_its_own_line(
     server, vault: Path, managers, drainer, signed_logins, monkeypatch, beside: bool,  # noqa: F811
 ) -> None:
-    """New saves are refused then, so the reply keeps the longer words."""
+    """Catches long notices that stay for a full cap, and a sentence that hides that new saves are refused."""
     who = _login("login-a")
     _old_failures(vault, who, 3 if beside else 0)
     _full(vault, who, monkeypatch)
 
-    reply = _in_one_of_the_whole_forms(server, vault, who, monkeypatch)
+    reply = _recall(server, vault, who, fits._packet())  # noqa: SLF001
 
-    assert reply["save_notice"].startswith("3 saves failed; " if beside else write_intake_notice.FULL_LINE)
+    full = write_intake_notice.FULL_LINE
+    assert "omitted" in reply
+    assert reply["save_notice"] == (f"{_sentence(3)}\n{full}" if beside else full)
+
+
+@pytest.mark.parametrize(("failed", "unknown", "said"), (
+    (0, 7, "7 saves not confirmed. "), (5, 1, "1 save not confirmed, 5 failed. "),
+), ids=("more than the block lists", "behind newer failures"))
+def test_an_unconfirmed_save_that_the_block_does_not_list_is_not_called_failed(
+    server, vault: Path, managers, drainer, monkeypatch, failed: int, unknown: int, said: str,  # noqa: F811
+) -> None:
+    """Catches a count taken from the five listed saves: without a notice the block's sentence is the only one."""
+    who = local_owner_principal(surface="mcp")
+    _on_cloud(monkeypatch)
+    for n in range(unknown):
+        _keep_as(vault, who, f"Maybe lost {n}", unknown=True)
+    if failed:
+        _new_failures(vault, who, failed, "Fresh notes")
+
+    reply = _recall(server, vault, who, fits._packet())  # noqa: SLF001
+
+    assert "omitted" in reply and "save_notice" not in reply
+    assert reply["unsettled_writes"]["summary"].startswith(said)
 
 
 @pytest.mark.parametrize("beside", (True, False), ids=("beside old failures", "alone"))

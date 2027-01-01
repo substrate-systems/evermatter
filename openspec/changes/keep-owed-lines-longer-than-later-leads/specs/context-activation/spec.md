@@ -277,13 +277,18 @@ The fit SHALL take the steps in their order and SHALL stop at the first one afte
 
 ### Requirement: The first rows of a reached collection stay longer
 
-Where no row was found by its name, a cut reply SHALL keep the first two rows of each of its first two collections with rows, then one row of the first, until the third lead has gone. The rows keep the block's own order. A cut entry SHALL say that only its first rows stand, how many are left out and the call that reads them.
+Where no row was found by its name, a cut reply SHALL keep the first two rows of each of its first two collections with rows, then one row of the first, until the third lead has gone, and `subject_records` with them. Each shorter form of the rows SHALL be held by every longer one. A cut entry SHALL say before its own words that only its first rows stand, and how many are left out.
 
 #### Scenario: Rows beside a long agenda and stance
 
 - **WHEN** the words of the turn reach a collection with six rows, and the agenda and the stance leave no room for them all
 - **THEN** the reply holds the first rows of the collection before it holds the agenda's unmarked rows or a later lead
-- **AND** the entry says that only these rows are here and gives the call that reads the rest
+- **AND** the entry says that only these rows are here, in front of its own cautions and its call
+
+#### Scenario: A list of one row
+
+- **WHEN** a reached collection holds one row, before a collection with six, and the reply is cut
+- **THEN** the row stands as long as the first rows of any collection do
 
 ## MODIFIED Requirements
 
@@ -312,7 +317,7 @@ A reply that is too long SHALL give up its parts in the order of the scenario "T
   15. the turn's own `skills`;
   16. the text that explains every other rules block, which beside a rule becomes one sentence;
   17. `records`, but for the first rows that "The first rows of a reached collection stay longer" keeps;
-  18. `subject_records`;
+  18. `subject_records`, where no first rows of `records` are kept;
   19. `positions`;
   20. the leads after the third;
   21. the rows of `agenda` other than those for `today` and `overdue`, down to their counts; the count of the agreed follow-ups is the fallback for their rows, and goes before the other rows only where none of these rows stands;
@@ -320,7 +325,7 @@ A reply that is too long SHALL give up its parts in the order of the scenario "T
   23. what the rows of `agenda` for `today` and `overdue` say beside `title`, `state` and `id`, only as "The day's items shorten for an owed line" says;
   24. the owed stance lines beyond the first half;
   25. the third lead;
-  26. those first rows of `records`: two rows of each of two collections, then one row, then the block;
+  26. those first rows of `records`: two rows of each of two collections, then one row, then `subject_records`, then the block;
   27. the owed profile entries;
   28. the first half of the owed stance;
   29. the second lead;

@@ -223,8 +223,8 @@ def test_old_kept_saves_beside_an_older_receipt_are_counted_and_not_named(
             assert block["saves"] == [] and PAST in block["summary"]
             assert f"{4 + failed} earlier saves failed; " in block["summary"]
     if failed:
-        # The older receipt failed a moment ago, inside its window, so the cut reply's sentence asks the agent to say so.
-        assert cut["save_notice"].startswith("4 saves failed in 7 days. Say so; ")
+        # The older receipt failed a moment ago, inside its window, so the cut reply's sentence counts it with the rest.
+        assert cut["save_notice"].startswith("4 saves failed in 7 days. Tell only if this chat sent it, or if asked: ")
         assert not {"state", "saves", "summary"} & set(cut["unsettled_writes"])
     else:
         # One sentence stands for the words of both. The save over seven days old is in the block's number only.

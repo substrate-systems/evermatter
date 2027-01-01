@@ -292,16 +292,19 @@ class _Cutting:
         #: Whether the rows show one that the message names by its title.
         named = self.named_rows = "records" in self.forms and bool(_found_by_name(packet["records"]))
         #: The highest level of the rows that holds only a few of them; 0 where the packet has no such form.
-        self.few = 0 if named or "records" not in self.forms else len(_few_rows(packet["records"]))
+        self.few = 0 if named or "records" not in self.forms else _row_forms(packet["records"])[1]
         if self.few:
             # The first rows of a reached collection are what the turn asked about. The other rows go where the whole
             # block went, and these stay until the general lists, the agenda's unmarked rows, the agreed follow-ups, the
             # later leads and the second lead have gone.
-            place = self.steps.index(("records", _GONE))
-            self.steps[place] = ("records", self.few)
-            after = (_LEADS, 2) if (_LEADS, 2) in self.steps else None
-            place = self.steps.index(after) + 1 if after else len(self.steps)
-            self.steps[place:place] = [("records", 1), ("records", _GONE)]
+            self.steps[self.steps.index(("records", _GONE))] = ("records", self.few)
+            kept = [("records", 1), ("records", _GONE)]
+            # Sums are found rows too, and a heading of the rows can point at them: they stay as long as the first row.
+            if ("subject_records", _GONE) in self.steps:
+                self.steps.remove(("subject_records", _GONE))
+                kept.insert(1, ("subject_records", _GONE))
+            place = self.steps.index((_LEADS, 2)) + 1 if (_LEADS, 2) in self.steps else len(self.steps)
+            self.steps[place:place] = kept
         if named:
             # A row that the message names by its title is worth every owed line and every lead but the first, and
             # its call goes last of all.
@@ -759,40 +762,53 @@ def _forms(name: str, block: Any, rest: str) -> list[dict[str, Any]]:
         # field stays, an empty one too, because "none" and "not checked" must not look like a missing field.
         short = {key: value for key, value in block.items() if key != "about"}
         return [short, block] if short != block else [block]
-    if name == "records" and (few := _few_rows(block)):
-        entries = block["entries"]
-        # The short forms, then one collection more in each, up to the block itself.
-        return [*few, *({**block, "entries": entries[:count], "state": "partial",
-                         "omitted": block.get("omitted", 0) + len(entries) - count}
-                        for count in range(1, len(entries))), block]
+    if name == "records":
+        return _row_forms(block)[0]
     return []
 
 
-def _few_rows(block: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """The short forms of a block of rows, the shortest first: one row of the first collection that has rows, then the
-    first `_FEW` rows of the first `_FEW` such collections. A form that is no shorter than the block is left out, and a
-    block that no row stands in has none."""
-    entries = [entry for entry in block.get("entries", []) if entry.get("rows") and entry.get("collection")]
-    forms = []
-    for collections, rows in ((1, 1), (_FEW, _FEW)):
-        held = [_first_rows(entry, rows) for entry in entries[:collections]]
-        left = len(block.get("entries", [])) - len(held)
-        form = {"entries": held, "state": "partial", "omitted": block.get("omitted", 0) + left}
-        if held and form not in forms and text_chars(form) < text_chars(block):
+def _row_forms(block: Mapping[str, Any]) -> tuple[list[Mapping[str, Any]], int]:
+    """The forms of a block of rows, the shortest first and the block itself last, and the level up to which a reached
+    collection keeps its first rows. No forms for a block that no row stands in.
+
+    Each form holds all that the one before holds, so a reply that gets room back never loses a row for it: one row of
+    the first collection that has rows, then `_FEW` of it, then `_FEW` of each of the first `_FEW` such collections, then
+    one collection more in full, and what holds no row last.
+    """
+    entries = block.get("entries", [])
+    rowed = [place for place, entry in enumerate(entries) if entry.get("rows") and entry.get("collection")]
+    if not rowed:
+        return [], 0
+    rest = [place for place in range(len(entries)) if place not in rowed]
+    first = [[(rowed[0], 1)], [(rowed[0], _FEW)], [(place, _FEW) for place in rowed[:_FEW]]]
+    held: dict[int, int | None] = {}
+    forms: list[Mapping[str, Any]] = []
+    few = 0
+    for step, more in enumerate((*first, *([(place, None)] for place in (*rowed, *rest)))):
+        held.update(more)
+        kept = [entries[at] if rows is None else _first_rows(entries[at], rows) for at, rows in sorted(held.items())]
+        form = block if kept == entries else {
+            "entries": kept, "state": "partial", "omitted": block.get("omitted", 0) + len(entries) - len(kept)}
+        if not forms or form != forms[-1]:
             forms.append(form)
-    return forms
+        if step < len(first):
+            few = len(forms)
+        if form is block:
+            break
+    return forms, few
 
 
 def _first_rows(entry: Mapping[str, Any], count: int) -> Mapping[str, Any]:
-    """`entry` with the first `count` rows of its own order, and a summary that says so and how to read the rest."""
+    """`entry` with the first `count` rows of its own order, and before its own words that only these are here: so what
+    it says of the rows, its cautions and its call stand. The whole entry where that is no longer."""
     if len(entry["rows"]) <= count:
         return entry
-    title, ref = entry["collection"].get("title"), entry["collection"].get("ref")
-    call = capabilities.active_call_text("record_memory", {"action": "query", "collection": ref})
     left = (entry.get("left_out") or {}).get("rows", 0) + len(entry["rows"]) - count
-    return {**entry, "rows": entry["rows"][:count], "truncated": True,
-            "left_out": {**(entry.get("left_out") or {}), "rows": left},
-            "summary": f"{title}: only the first {count} of its rows are here. Read the rest with {call}."}
+    only = f"Cut to fit: only the first {count} of these rows {'is' if count == 1 else 'are'} here."
+    cut = {**entry, "rows": entry["rows"][:count], "truncated": True,
+           "left_out": {**(entry.get("left_out") or {}), "rows": left},
+           "summary": f"{only} {entry.get('summary', '')}".strip()}
+    return cut if text_chars(cut) < text_chars(entry) else entry
 
 
 def _found_by_name(block: Mapping[str, Any]) -> list[dict[str, Any]]:

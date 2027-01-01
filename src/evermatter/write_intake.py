@@ -4964,6 +4964,8 @@ class UnsettledFacts:
     landed: frozenset[str]
     #: The listed saves that are not confirmed and whose settle step asks the person first.
     read_first: frozenset[str]
+    #: Every save of the block that is not confirmed, listed or not.
+    unconfirmed: int = 0
 
 
 _KEPT_CHECK = ("A later save to the same place may already include this input. "
@@ -5192,6 +5194,11 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
             titles = " LEFT JOIN intake_titles AS title_row USING (seq)" if titled else ""
             split = failed_saves(conn, scopes, told_before)
             complete = split.complete
+            # The block lists a few saves; how many are not confirmed has its own counts, by scope.
+            unconfirmed = conn.execute(
+                f"SELECT COALESCE(SUM(n), 0) FROM intake_unknown_counts WHERE scope IN ({', '.join('?' for _scope in scopes)})",
+                scopes,
+            ).fetchone()[0] if write_intake_kept.ready(conn) else 0
             # The registration's age read runs only for a caller whose own scopes hold a save it could leave out.
             own_holds = conn.execute(
                 f"SELECT 1 FROM intake_receipt_counts WHERE scope IN ({', '.join('?' for _scope in scopes)}) "
@@ -5366,7 +5373,8 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
         _SPOKEN: spoken,
         _FACTS: UnsettledFacts(wording=wording, current=named_own + named_kept, past=past, cloud=cloud,
                                offers=can_gather and not cloud, retired=retired > 0, refusals=refusals,
-                               landed=frozenset(landed), read_first=frozenset(read_first)),
+                               landed=frozenset(landed), read_first=frozenset(read_first),
+                               unconfirmed=max(unconfirmed, sum(save.get("committed", False) is None for save in saves))),
         "saves": saves,
         "queued": own_queued,
         "failed": own_failed,

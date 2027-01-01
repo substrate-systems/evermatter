@@ -9050,7 +9050,9 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
             assert f"{lookup}(" in noticed["content"][0]["text"]
             recalled = await call({"turn": "What changed in the rollout plan?"}, tool="activate_context")
             assert not recalled["isError"], recalled.get("content")
-            assert [save["ref"] for save in recalled["structuredContent"]["unsettled_writes"]["saves"]] == [ref]
+            # This recall is cut, so one sentence counts the save; the review call holds its reference.
+            assert recalled["structuredContent"]["save_notice"].startswith("1 save not confirmed. ")
+            assert "saves" not in recalled["structuredContent"]["unsettled_writes"]
 
             listed = await settle_during_outage({"mode": "queued-write"}, tool="review_memory")
             # The list is withheld, and its refusal speaks of a read: nothing to check for a change.

@@ -456,28 +456,51 @@ def lines(counts: Counts) -> list[str]:
 _CLEARS = " and tells how to clear a save"
 
 
-def short_line(failed: int, unconfirmed: int = 0, queued: int = 0, *, past: bool = True) -> str:
+#: What a cut sentence on saves asks for, by what it counts.
+_LOOK = "Tell the person, and check before calling one saved or sending it again"
+_LOOK_MIXED = ("Tell of the unconfirmed, and check before calling one saved or sending it again; "
+               "of the others only if this chat sent them, or if asked")
+_ASKED = "Tell only if this chat sent it, or if asked"
+
+
+def short_line(failed: int, unconfirmed: int = 0, queued: int = 0, *, landed: int = 0, past: bool = True,
+               windowed: bool = False) -> str:
     """The one sentence on earlier saves in a recall that was cut.
 
     With `past`, every save that it counts is past its naming window, and it says in fewer words what the count line and
-    `PAST_IS_NOT_NEWS` say. Otherwise it counts the unconfirmed and the queued ones apart, says of the failed ones alone
-    that they failed in seven days, and says that no unconfirmed one is to be called saved or sent again before a look.
+    `PAST_IS_NOT_NEWS` say. Otherwise it counts apart the unconfirmed, the failed, those that `landed` with a failed
+    follow-up and the queued, and it says "in 7 days" only of a count that leaves out what is older (`windowed`). Only a
+    save that is not confirmed is every chat's to tell of.
     """
-    if past and not (unconfirmed or queued):
+    if past and not (unconfirmed or queued or landed):
         return (f"{failed} {'save' if failed == 1 else 'saves'} failed in 7 days, maybe in another chat. "
                 f"Tell only beside a save or if asked: {_review_route()}")
     counted: list[str] = []
-    for number, what in ((unconfirmed, "not confirmed"), (failed, "failed in 7 days"), (queued, "still queued")):
+    for number, what in ((unconfirmed, "not confirmed"), (failed, "failed in 7 days" if windowed else "failed"),
+                         (landed, "done but its follow-up failed"), (queued, "still queued")):
         if number:
             saves = "" if counted else f"{'save' if number == 1 else 'saves'} "
             counted.append(f"{number} {saves}{what}")
-    then = ("Look before you call one saved or send it again" if unconfirmed
-            else "Say so; details" if failed else "Details")
+    if unconfirmed:
+        then = _LOOK_MIXED if failed or landed else _LOOK
+    else:
+        then = _ASKED if failed or landed else "Details"
     return f"{', '.join(counted)}. {then}: {_review_route()}"
 
 
 _SHORT_LINE = re.compile(
     r"(\d+) saves? failed in 7 days, maybe in another chat\. Tell only beside a save or if asked: (.+)")
+_CUT_LINE = re.compile(
+    r"\d+ saves? (?:not confirmed|failed|done but|still queued)[^\n]*?\. "
+    rf"(?:{'|'.join(map(re.escape, (_LOOK, _LOOK_MIXED, _ASKED, 'Details')))}): [^\n]+")
+
+
+def is_cut_line(said: str | None) -> bool:
+    """Whether `said` is the sentence of a cut recall on saves that are not all past their window, with the line on a
+    full cap or without it."""
+    return bool(_CUT_LINE.fullmatch((said or "").removesuffix(f"\n{FULL_LINE}")))
+
+
 #: The same in the whole words of a recall: the notice's line, and the beginning of the block's summary.
 _PAST_LINE = re.compile(
     r"(\d+)(?: earlier)? saves? failed(?: in the last 7 days)?; (.+?) lists (?:it|them)"

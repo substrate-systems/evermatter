@@ -2,7 +2,7 @@
 
 ### Requirement: Save notices give way to a recall's answer
 
-A compact recall that fits SHALL carry both notices whole and say that the review tells how to clear saves. `save_notice` SHALL give a save's title with reference and refusal, the block each other title. A settle step SHALL stand once for all its saves. A cut one SHALL carry one sentence instead. Only while a cap is full does it keep both, and then, for a find or owed line, refusals, redeem calls, settle steps and last titles SHALL yield; counts and review route SHALL stay.
+A compact recall that fits SHALL carry both notices whole and say that the review tells how to clear saves. `save_notice` SHALL give a save's title with reference and refusal, the block each other title. A settle step SHALL stand once for all its saves. A cut one SHALL carry one sentence instead. Only partial coverage without a notice keeps the block whole; then, for a find or owed line, refusals, redeem calls, settle steps and last titles SHALL yield. Counts and review route SHALL stay.
 
 #### Scenario: Many new failures beside a question
 
@@ -21,7 +21,7 @@ A compact recall that fits SHALL carry both notices whole and say that the revie
 
 #### Scenario: Three kept saves whose refusals yielded
 
-- **WHEN** a cap is full, and a recall has room for the titles and redeem calls of three kept saves, and not for their refusals
+- **WHEN** a cut recall keeps its block whole, and has room for the titles and redeem calls of three kept saves, and not for their refusals
 - **THEN** each title stands beside the reference that its redeem call names
 
 #### Scenario: Several saves that are not confirmed
@@ -231,7 +231,7 @@ An owner command's reply object from the serving process SHALL carry `save_notic
 
 ### Requirement: A cut recall tells of saves in one sentence
 
-In a cut compact recall one sentence SHALL replace both notices, in `save_notice` or, without one, in `unsettled_writes`; the block keeps numbers and coverage. With only failures past their window it says their number and to mention them only beside a save or if asked. Otherwise it gives the unconfirmed and failed numbers apart, and no unconfirmed save is to be called saved or resent before a look. It names the review's call. An unknown state is said. A full cap keeps both notices.
+In a cut compact recall one sentence SHALL replace both notices, in `save_notice` or, without one, in `unsettled_writes`; the block keeps numbers. It counts unconfirmed saves apart from failed ones and names the review's call. Only an unconfirmed save is every chat's to tell of; the others only if this chat sent them, or if asked. A full cap adds its line. An unknown state is said. Partial coverage without a notice keeps the block whole.
 
 #### Scenario: Old failures beside a question
 
@@ -265,4 +265,27 @@ In a cut compact recall one sentence SHALL replace both notices, in `save_notice
 #### Scenario: A full cap
 
 - **WHEN** a cap refuses new saves and the reply is cut
-- **THEN** both notices stand in the forms of "Save notices give way to a recall's answer"
+- **THEN** the sentence on the counted saves stands with the line on the full cap, and no other words on saves
+
+#### Scenario: More unconfirmed saves than the block lists
+
+- **WHEN** a login without a notice has seven saves that are not confirmed and the reply is cut
+- **THEN** the sentence says seven not confirmed and none failed
+
+#### Scenario: The short sentence makes the reply fit
+
+- **WHEN** a reply is cut beside the whole notices, and nothing is cut beside the short sentence
+- **THEN** the reply holds the short sentence and names nothing in `omitted`
+- **AND** a reply that is not cut beside the whole notices keeps them
+
+#### Scenario: The last login check withholds the block
+
+- **WHEN** the final login check of a signed login cannot confirm the login
+- **THEN** `save_notice` still holds the sentence, without the number of queued saves, and the block says that earlier saves could not be checked
+- **AND** the reply stays within its size, because the room for that block was kept free
+
+#### Scenario: Two processes answer one recall
+
+- **WHEN** the short sentences of two processes give different numbers
+- **THEN** the comparison of their replies says that they differ
+- **AND** a short sentence beside whole notices leaves it undecided, where the whole notices count the saves another way

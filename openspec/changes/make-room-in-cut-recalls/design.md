@@ -18,9 +18,9 @@ Non-goals: new words for a state that asks the person or the agent to do somethi
 
 ## Decisions
 
-### 1. One sentence for old failures, and only for them
+### 1. One sentence in a cut reply
 
-Widened on 1 January 2027: every cut reply takes one sentence, also beside newer failures and unconfirmed saves. The longer notices took the room of rows that the turn had found. The sentence keeps the failed and unconfirmed numbers apart, says that no unconfirmed save is called saved or sent again before a look, and names the review, which holds each reason. A full cap still keeps both notices, because new saves are refused then. The text below is the reasoning for old failures, which still holds for them.
+Widened on 1 January 2027: every cut reply takes one sentence, also beside newer failures, unconfirmed saves and a full cap, whose own line stands with it. The longer notices took the room of rows that the turn had found. The sentence keeps apart the unconfirmed saves, the failed ones, those done with a failed follow-up and the queued ones. An unconfirmed save is every chat's to tell of, and is not called saved or sent again before a look; the rest only by the chat that sent them, or when asked. It names the review, which holds each reason. One case keeps the whole block: partial coverage without a notice, where nothing else gives the block's saves. The text below is the reasoning for old failures, which still holds for them.
 
 ```json
 {"save_notice": "4 saves failed in 7 days, maybe in another chat. Tell only beside a save or if asked: inspect_memory review.queued_write",
@@ -38,9 +38,9 @@ A failure past its window has no title, no reference and no refusal in today's t
 - **Where the last login check withholds the block**, the unknown block takes its place, and it is longer than the numbers. It adds nothing to `user_summary`. The fit keeps that room free for a login that has such a check. This is the price of a true reply: the sentence frees less room there.
 - **More room is not always a better reply.** The cut puts parts back in a fixed order, so a little more room can keep the rows of a full day, and a lead then has no place. `fitted_recall` therefore compares two replies by decision 3: the one that was cut beside the whole notices and the one that is cut beside the sentence. The better one goes out, with the sentence in either case.
 
-### 2. Every other state keeps its words
+### 2. Which replies still have the longer forms
 
-A failure inside its window, an unconfirmed save of any age, a landed save inside its window whose follow-up failed, a waiting queued save, a full kept cap, a failure that no login owns yet and a read that did not end keep today's texts and today's shorter forms. One short text for these too was tried on paper. It would drop the words that keep an unconfirmed save from being sent twice, and it would need new rules for each state.
+A reply that is not cut carries both notices whole. Of the cut ones, only partial coverage without a notice does, and there the shorter forms of decision 3 step in. One short text for every other state replaced them on 1 January 2027: the room went to notices while found rows were left out. What protects against a second copy stays in the sentence.
 
 ### 3. A wish makes a shorter form step in
 
@@ -72,7 +72,7 @@ The key becomes a step of its own in the order of the cut, after the owed profil
 
 ### 6. Comparing two processes
 
-The comparison reads each notice back into facts. The short sentence gets a reader of its own beside those of today's forms. Two short sentences with different counts differ. When one side is short and the other whole, the counts can prove a difference, and equal counts leave the pair undecided, because the size alone can cause it. The native read engine builds neither text and needs no change.
+The comparison reads each notice back into facts. The short sentence gets a reader of its own beside those of today's forms. Two short sentences with different counts differ. When one side is short and the other whole, the counts of old failures can prove a difference, and equal counts leave the pair undecided, because the size alone can cause it. A sentence that counts other saves beside whole notices is left undecided, because the two count them another way. The native read engine builds neither text and needs no change.
 
 ## Requirements that this shape touches or leaves
 

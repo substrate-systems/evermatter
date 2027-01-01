@@ -2200,12 +2200,10 @@ def fitted_recall(
     if room and (fitted is None or fitted.cut) and notices.takes_short():
         # One sentence in a cut reply: the notices take no room from what the turn reached.
         form = write_intake_recall.SHORT
-        choices = [fit(size_left - notices.room(form))]
-        if _lacks(choices[0]):
-            # More room can keep long rows and so cost a lead. Then what a longer form of the notices left room for is
-            # the better reply, and it fits beside the sentence too.
-            choices += [fit(size_left - notices.room(level)) for level in write_intake_recall.LEVELS[1:]] + [fitted]
-        fitted = min(choices, key=_lacks)
+        short = notices.room(form)
+        # What the whole notices left room for fits beside the sentence too. More room can keep long rows and so cost a
+        # lead, and then that one is the better reply.
+        fitted = min([fit(size_left - short), *([fitted] if short <= room else ())], key=_lacks)
     elif room and _lacks(fitted):
         # The notices give way to each find or standing line without room, and only as far as that lets the reply hold more.
         forms = {level: fit(size_left - notices.room(level)) for level in write_intake_recall.LEVELS[1:]}

@@ -320,8 +320,8 @@ def test_the_text_of_a_rules_block_without_a_rule_takes_no_room_of_an_owed_line(
 ORDER = (
     "unnamed", "empty rules' text", "owner_page", "related", "domain_registers", "skills list", "map", "learning",
     "vocabulary_delta", "episode_due", "long policy", "held profile", "relevant_due_refs", "own skills", "rules' text",
-    "records", "subject_records", "positions", "later leads", "follow-ups' count alone", "other agenda rows", "definitions",
-    "the day's dates", "rest of the stance", "third lead", "owed profiles", "durable", "first half of the stance", "second lead",
+    "positions", "later leads", "follow-ups' count alone", "other agenda rows", "definitions",
+    "the day's dates", "rest of the stance", "third lead", "subject_records", "records", "owed profiles", "durable", "first half of the stance", "second lead",
     "empty rules",
     "approaches", "first lead", "rules", "anchors", "ambiguity", "turn_slice",
 )
@@ -1573,14 +1573,66 @@ def test_a_full_reply_keeps_the_first_rows_of_a_reached_collection() -> None:
         assert shown[:1] == ["cup-0-0"], size
         if len(shown) < 6:
             entry = reply["records"]["entries"][0]
-            assert entry["state"] == "ready" and "Read the rest with" in entry["summary"], size
+            assert entry["state"] == "ready" and entry["summary"].startswith("Cut to fit: only the first"), size
             assert entry["left_out"]["rows"] == 6 - len(shown), size
 
 
-def test_the_short_forms_of_rows_hold_one_row_then_two_of_two_collections() -> None:
-    forms = recall_fit._few_rows(_tastings(5, 4, 3))
+def _ids_of(form: dict[str, Any]) -> set[str]:
+    return {row["id"] for entry in form["entries"] for row in entry.get("rows", ())}
 
-    assert [[len(entry["rows"]) for entry in form["entries"]] for form in forms] == [[1], [2, 2]]
-    assert [form["omitted"] for form in forms] == [2, 1]
-    assert recall_fit._few_rows({"entries": [{"summary": "Read it with a call.", "state": "header",
-                                              "collection": {"title": "Empty", "ref": "x"}}]}) == []
+
+def _heading(name: str) -> dict[str, Any]:
+    """A collection with no rows here: its sums stand elsewhere, or its store was busy."""
+    return {"summary": f"{name}: its store was busy. Read it with the call that this line gives, page by page.",
+            "reached_by": "words", "state": "header",
+            "collection": {"title": name, "ref": "evermatter://memory/" + "b" * 32}}
+
+
+#: Blocks of rows of the shapes in which a form can drop a row that a shorter form held.
+_SHAPES = {
+    "a heading before a list": {"entries": [_heading("Cellar"), *_tastings(6)["entries"]]},
+    "one row, then six": _tastings(1, 6),
+    "two lists of five": _tastings(5, 5),
+    "three lists": _tastings(5, 4, 3),
+    "one row": _tastings(1),
+    "one row and a heading": {"entries": [*_tastings(1)["entries"], _heading("Cellar")]},
+}
+
+
+@pytest.mark.parametrize("shape", _SHAPES)
+def test_each_form_of_rows_holds_every_row_of_the_form_before_it(shape: str) -> None:
+    block = _SHAPES[shape]
+
+    forms, few = recall_fit._row_forms(block)
+
+    assert forms[-1] is block and 1 <= few <= len(forms)
+    for less, more in pairwise(forms):
+        assert _ids_of(less) <= _ids_of(more), shape
+    assert len(_ids_of(forms[0])) == 1
+    # The protected forms end with two rows of each of the first two lists that have so many.
+    assert len(_ids_of(forms[few - 1])) == min(
+        4, sum(min(2, len(entry.get("rows", ()))) for entry in block["entries"]))
+
+
+def test_a_block_that_no_row_stands_in_has_no_short_form() -> None:
+    assert recall_fit._row_forms({"entries": [_heading("Empty")]}) == ([], 0)
+
+
+def test_a_cut_entry_says_that_rows_are_missing_and_keeps_its_own_words() -> None:
+    forms, _few = recall_fit._row_forms(_tastings(6))
+
+    entry = forms[0]["entries"][0]
+    assert entry["summary"] == "Cut to fit: only the first 1 of these rows is here. Tastings 0: 6 rows by date."
+    assert entry["left_out"]["rows"] == 5 and entry["truncated"] and entry["state"] == "ready"
+
+
+@pytest.mark.parametrize("shape", _SHAPES)
+def test_a_full_reply_keeps_the_first_rows_of_every_shape(shape: str) -> None:
+    """A reached list keeps its first row beside a full agenda, also a list of one row and a list behind a heading."""
+    packet = _packet(records=_SHAPES[shape], agenda=_agenda(today=5, overdue=4, waiting=6, next_days=8),
+                     stance=_stance(*(f"Keeps answers short, rule {n}." for n in range(12))))
+
+    for size, reply in _cuts(packet, range(3500, 8001, 250)):
+        assert _row_ids(reply)[:1] == ["cup-0-0"], size
+        if shape == "two lists of five" and size >= 6000:
+            assert {"cup-0-1", "cup-1-0", "cup-1-1"} <= set(_row_ids(reply)), size

@@ -714,8 +714,8 @@ def test_a_reply_that_cut_the_rows_does_not_say_it_holds_every_row(vault: Path, 
     assert "holds every row" not in " ".join(reply["limits"])
 
 
-def test_rows_shorten_by_whole_collections_and_the_block_counts_them(vault: Path, reply_text) -> None:
-    """A sum beside part of its rows misleads, and a count of 0 left out beside a dropped collection is wrong."""
+def test_rows_shorten_to_their_first_and_the_entry_counts_what_is_left(vault: Path, reply_text) -> None:
+    """A long list took its whole block with it, and part of a list that does not say so misleads."""
     packet = _packet()
     small = packet["records"]["entries"][0]
     large = copy.deepcopy(small)
@@ -725,7 +725,13 @@ def test_rows_shorten_by_whole_collections_and_the_block_counts_them(vault: Path
 
     reply = json.loads(reply_text(packet))
 
-    assert reply["records"]["entries"] == [small] and reply["records"]["omitted"] == 1
+    # Both lists stay, each with its first rows, and each entry says so.
+    for entry, whole in zip(reply["records"]["entries"], (small, large), strict=True):
+        shown = len(entry["rows"])
+        assert entry["collection"] == whole["collection"] and 2 <= shown < len(whole["rows"])
+        assert entry["rows"] == whole["rows"][:shown] and entry["truncated"]
+        assert entry["left_out"]["rows"] == len(whole["rows"]) - shown
+        assert entry["summary"].startswith(f"Cut to fit: only the first {shown} of these rows are here.")
     assert "records" in reply["omitted"]
 
 
@@ -773,7 +779,7 @@ def test_a_fitted_recall_holds_its_save_notice(
 
     assert len(text) + _line(vault) <= 2500
     notice = json.loads(text)["save_notice"]
-    assert notice.startswith("2 saves failed; ") and notice.endswith(write_intake_notice.FULL_LINE)
+    assert notice.startswith("2 saves failed") and notice.endswith(write_intake_notice.FULL_LINE)
 
 
 def test_an_update_notice_counts_as_told_only_when_the_reply_carries_it(
@@ -1061,11 +1067,29 @@ class _InOneForm:
         return False
 
 
+class _Ladder(_InOneForm):
+    """These notices in whichever of the longer forms the reply picks, which a cut recall still does where partial
+    coverage leaves it no notice."""
+
+    def __init__(self, notices: write_intake_recall.RecallNotices) -> None:
+        super().__init__(notices, write_intake_recall.WHOLE)
+
+    def room(self, level: int) -> int:
+        return self.notices.room(level)
+
+    def send(self, reply: dict[str, Any], level: int) -> dict[str, Any]:
+        return self.notices.send(reply, level)
+
+
+#: Asks `beside_saves` for `_Ladder`.
+LADDER = -1
+
+
 @pytest.fixture
 def beside_saves(vault: Path, reply_text, monkeypatch: pytest.MonkeyPatch):
     """The reply to a packet beside these notices, in the form that the reply takes or in the one that is asked for."""
     def call(packet: dict[str, Any], notices: write_intake_recall.RecallNotices, size: int, form: int | None = None) -> dict:
-        said = notices if form is None else _InOneForm(notices, form)
+        said = notices if form is None else _Ladder(notices) if form == LADDER else _InOneForm(notices, form)
         monkeypatch.setattr(write_intake_recall, "read", lambda _root, released, **_kwargs: (said, released))
         return json.loads(reply_text(packet, max_chars=size))
 
@@ -1119,7 +1143,7 @@ def test_a_wish_without_room_shortens_the_save_notices_and_costs_nothing_that_th
     before = _Kept._fields.index("wishes")
 
     for size in range(2600, 8000, 200):
-        held = _kept(beside_saves(packet, notices, size), half)
+        held = _kept(beside_saves(packet, notices, size, LADDER), half)
         whole, *shorter = (_kept(beside_saves(packet, notices, size, form), half) for form in write_intake_recall.LEVELS)
         assert held >= max(whole, *shorter), size
         gained += held[:before] == whole[:before] and held.wishes > whole.wishes
@@ -1134,7 +1158,7 @@ def test_a_larger_reply_keeps_the_first_lead_of_a_smaller_one(vault: Path, besid
     notices, half, best, crossed = _saves("Kiln glaze notes", "Shelf notes"), _half_of(packet, vault), -1, 0
 
     for size in range(2000, 3001, 50):
-        held = _kept(beside_saves(packet, notices, size), half)
+        held = _kept(beside_saves(packet, notices, size, LADDER), half)
         forms = [_kept(beside_saves(packet, notices, size, form), half) for form in write_intake_recall.LEVELS]
         assert held >= max(forms), size
         assert held.first_lead >= best, size
@@ -1217,8 +1241,10 @@ def test_an_owed_profile_decides_before_the_rows_of_the_day(
 
     for size in range(2600, 7000, 100):
         each = [_kept(beside_saves(packet, notices, size, form)) for form in forms]
-        # The one sentence leaves more room than any longer form, so the reply never holds less than one of them.
-        assert _kept(beside_saves(packet, notices, size)) >= max(each), size
+        # Beside old failures the one sentence leaves more room than any longer form, so the reply never holds less than
+        # one of them. The longer forms pick the best of themselves.
+        taken = None if saves.get("past") else LADDER
+        assert _kept(beside_saves(packet, notices, size, taken)) >= max(each), size
         decided += (each[poorer].first_lead, each[poorer].profiles, max(each).profiles) == (1, 0, 1)
 
     assert decided

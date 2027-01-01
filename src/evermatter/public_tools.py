@@ -321,10 +321,12 @@ def _not_a_record_key(written_by: str, queried_by: str) -> AfterValidator:
         from .collection_refs import ID_SLOT_RULE, is_record_key
 
         if is_record_key(value):
+            # A plan row has no record_id: that name is only a record row's.
+            other = ", not its record_id" if queried_by == "query_records" else ""
             raise PydanticCustomError(
                 "record_key",
                 "this looks like a record key or another memory id; pass the row `id` from the "
-                f"{written_by} reply, or the row's {ID_SLOT_RULE} from {queried_by}, not its record_id; nothing was saved",
+                f"{written_by} reply, or the row's {ID_SLOT_RULE} from {queried_by}{other}; nothing was saved",
             )
         return value
 
