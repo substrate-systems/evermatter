@@ -37,7 +37,14 @@ from test_sensitivity_lineage import (
     settle_once,
     withheld_from_external,
 )
-from test_sensitivity_lineage_trailing_paths import OUTSIDE, SCAN, finish_upgrade, move, named, record_scan
+from test_sensitivity_lineage_trailing_paths import (
+    OUTSIDE,
+    SCAN,
+    finish_upgrade,
+    move,
+    named,
+    record_scan,
+)
 from test_sensitivity_lineage_unindexed_bodies import not_indexed
 from test_vault_store_migration import build_indexes, migrate_apply, vault  # noqa: F401
 from test_vault_store_read_write import stored, writer  # noqa: F401
@@ -45,7 +52,16 @@ from test_vault_store_readers import EXTERNAL, restrict_external
 from test_vault_store_scope_sets import commit
 from test_vault_store_write_path import served  # noqa: F401
 
-from evermatter import commands, kbdir, layout, memory_refs, runtime_resources, semantic_units, sensitivity_classes, trash_metadata
+from evermatter import (
+    commands,
+    kbdir,
+    layout,
+    memory_refs,
+    runtime_resources,
+    semantic_units,
+    sensitivity_classes,
+    trash_metadata,
+)
 from evermatter import vault as vault_files
 from evermatter.governance import egress, store
 from evermatter.governance.principal import request_scope
