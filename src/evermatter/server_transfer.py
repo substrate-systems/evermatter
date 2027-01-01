@@ -1900,11 +1900,13 @@ def _upload_response(body: dict, *, status: int = 200, headers: dict[str, str] |
     outcome = body.get("outcome")
     if isinstance(outcome, str):
         plain = "".join(character for character in outcome if character.isprintable()).encode("utf-8")
-        # A long title cannot overflow a proxy's header budget. Dropping the header would make a saved send read
-        # "not known", so the sentence is cut at a character boundary and keeps its verdict, which leads it.
+        # A long title or refusal cannot overflow a proxy's header budget. Dropping the header would make a saved send
+        # read "not known", so the middle of the sentence gives way: its verdict leads it, and its way on ends it.
+        # The body holds the whole sentence.
         if len(plain) > _OUTCOME_HEADER_BYTES:
-            cut = plain[: _OUTCOME_HEADER_BYTES - len(_CUT_MARK)].decode("utf-8", "ignore")
-            plain = cut.encode("utf-8") + _CUT_MARK
+            half = (_OUTCOME_HEADER_BYTES - len(_CUT_MARK)) // 2
+            plain = _CUT_MARK.join(
+                end.decode("utf-8", "ignore").encode("utf-8") for end in (plain[:half], plain[-half:]))
         if plain:
             response.raw_headers.extend(
                 wire_headers.write_pairs([(upload_handoff.OUTCOME_HEADER.lower().encode("ascii"), plain)]))

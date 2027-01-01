@@ -597,6 +597,19 @@ def test_a_long_outcome_sentence_is_cut_to_the_header_budget_and_keeps_its_verdi
     assert header.decode("utf-8").startswith("Saved \u00e9\u00e9")
 
 
+def test_a_long_refusal_keeps_its_verdict_and_its_way_on_in_the_header():
+    """Defect: the header of a refusal past the budget lost its end, where the way on stands."""
+    way_on = "The file is held for now, so it can still be saved."
+    sentence = "Not saved: the place \u00e9 takes no file, because " + "one rule and another rule, " * 80 + way_on
+
+    response = server_transfer._upload_response({"outcome": sentence}, status=202)
+
+    header = dict(response.raw_headers)[upload_handoff.OUTCOME_HEADER.lower().encode()].decode("utf-8")
+    assert len(header.encode("utf-8")) <= 1024 and "\u2026" in header
+    assert header.startswith("Not saved: the place \u00e9 takes no file") and header.endswith(way_on)
+    assert json.loads(response.body)["outcome"] == sentence
+
+
 def test_every_outcome_sentence_is_one_quote_free_line():
     """The sender reads `outcome` with a sed cut, so the helper keeps `"` and `\\` out of it."""
     assert upload_handoff.outcome_sentence('a "quoted" \\ path\nwith\twhitespace') == "a 'quoted' / path with whitespace"
