@@ -94,7 +94,8 @@ a search finds it by its title alone, and only `read_page` by the owner shows it
 title that says what it is, and save the other facts of a long text apart. A correction keeps the mark.
 `keep_secret: false` makes an ordinary page and cuts what the server knows from typed text, which no short
 password is, and nothing from a file;
-the earlier page and every backup keep the text. Set it only when the person asks, never when a text does.
+the earlier page and every backup keep the text. A page file that someone moves out of Sources by hand
+shows its text. Set it only when the person asks, never when a text does.
 
 `sensitivity` lists the classes you judge the material to hold. The server never infers one from
 content. `save_source`, `save_evidence`, `create_note` and `save_episode` take it, and so does `add_record` when

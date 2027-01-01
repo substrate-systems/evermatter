@@ -282,6 +282,21 @@ def test_a_search_leads_to_the_page_and_shows_no_text_of_it(vault, mcp):
     ("title: Harbour locker\n", "title: Harbour locker: north pier\n"),
     ("title: Harbour locker\n", "title: Harbour locker\nupdated: 2027-02-31\n"),
     ("\n---\n", "\n"),
+    ("\n---\n", "\n--- \n"),
+    ("---\n", "\n---\n"),
+    ("---\n", " ---\n"),
+    ("---\n", "--- \n"),
+    ("---\n", "--\n"),
+    ("---\n", "----\n"),
+    ("---\n", ""),
+    ("---\n", "A line above.\n---\n"),
+    ("---\n", "---\ncolour: blue\n---\n---\n"),
+    ("\nkept_on_request: true", " kept_on_request: true"),
+    ("kept_on_request: true", " kept_on_request: true"),
+    ("kept_on_request: true", "kept_on_request:  'True'"),
+    ("kept_on_request: true", "'kept_on_request' : yes"),
+    ("kept_on_request: true", "kept_on_request: true\nkept_on_request: false"),
+    ("title: Harbour locker\n", "title: Harbour locker: north\n\"kept_on_request\": True\n"),
 ])
 def test_a_typing_error_in_the_front_matter_does_not_open_the_text(vault, mcp, before, after):
     # Failure caught: a reader took front matter that it could not read as empty, and the page lost its mark.

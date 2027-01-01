@@ -14,6 +14,7 @@
 - [x] 2.2 Every other command shows the title only, in Python and in Rust. The rule stands where a page's text enters a reply.
 - [x] 2.3 No reply but the owner's read helps to guess a short code: a marked page holds a random value, and no reply shows it.
 - [x] 2.4 Tests look for a card number, a short password and a long key in a search, a recall, a list, a fetch, a compilation proposal, the save's own reply, the call log, a waiting save, a failed save, a title and a restricted read.
+- [x] 2.5 One rule decides the mark for every reader of a page file, also a damaged one, and rows of an older release are derived again, marked pages first.
 
 ## 3. Proof
 

@@ -29,6 +29,10 @@ An agent can set the option without a request, also because a text that it reads
 
 `raw_protection` is the closest option today. It takes a whole Source out of search, but its text is still cut, so the person would still lose the number.
 
+An older release does not know the mark. It shows the kept text in a search and in every read, and hides only a key that its filter knows. So a memory that goes back to an older release, or that a second computer with an older release shares, shows every kept page there. After the next upgrade the pages that hold the mark are derived first.
+
+A person can damage the page file by hand. Each line that sets the mark counts, in every spelling of YAML, also when the front matter around it cannot be read. The page opens when the person removes the line, or moves the file out of Sources, Evidence and Trash by hand.
+
 The whole page leaves search, also the ordinary facts in the same text. The reply at the save says that a search finds the page by its title alone.
 
 The default is the operator's ruling: a voucher, a ticket or a booking is kept without a question, and a password, a card number or a login code only on request.

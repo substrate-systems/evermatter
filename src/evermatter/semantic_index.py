@@ -43,7 +43,9 @@ from .vocabulary import instances
 # v16 derives each skill page's type columns from `vault_skills.implied_type` when the page declares no `type`,
 # and its title columns and title link key from the skill's `name` when it has no frontmatter `title`.
 # v17 reads several categories on one unit, so a `[a, b]` line that was one category or plain text derives again.
-PARSER_VERSION = 17
+# v18 gives a page that keeps its text on request (`governance/kept_secrets.py`) no rows from that text, so the rows that
+# an older release made of it derive again.
+PARSER_VERSION = 18
 # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _GENERATION_SCHEMA = "exomem.semantic-unit.parent-generation.v5"
 _ACTIVE_PARENT_STATES: ContextVar[Mapping[str, SemanticParentIndexState] | None] = ContextVar(

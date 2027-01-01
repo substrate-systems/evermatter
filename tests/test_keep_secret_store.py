@@ -17,9 +17,9 @@ from test_vault_store_read_write import stored as stored
 from test_vault_store_read_write import writer as writer
 from test_vault_store_write_path import served as served
 
-from evermatter import commands
-from evermatter.governance import principal
-from evermatter.vault_store import targets, write
+from evermatter import commands, semantic_index
+from evermatter.governance import kept_secrets, principal
+from evermatter.vault_store import rederive, targets, write
 
 KEPT = "Knowledge Base/Sources/Notes/Harbour locker.md"
 NOTE = "Knowledge Base/Notes/Observations/Harbour plan.md"
@@ -46,6 +46,27 @@ def replies(root) -> dict[str, str]:
         embeds = commands.read_memory_stored(root, NOTE, expand_embeds=True)["embeds"]
         linked = targets.inbound_links(root, [PLAN])
     return {"embed": json.dumps(embeds, default=str), "links": repr(linked)}
+
+
+def test_rows_of_an_older_release_lose_the_text_in_the_first_batch_after_the_upgrade(served, writer, source_schema, monkeypatch):
+    # Failure caught: an older release knows no mark, and its rows gave the text to every reader after the upgrade.
+    with monkeypatch.context() as older:
+        older.setattr(semantic_index, "PARSER_VERSION", semantic_index.PARSER_VERSION - 1)
+        older.setattr(kept_secrets, "FIELD", "a_key_of_no_release")
+        with writer.handle.transaction() as tx:
+            tx.execute("UPDATE store_meta SET value = ? WHERE key = ?",
+                       (str(semantic_index.PARSER_VERSION), rederive.PARSER_VERSION))
+        store(writer, marked=True)
+        assert [name for name, reply in replies(served).items() if not shows(reply)] == []
+
+    monkeypatch.setattr(rederive, "BATCH_PAGES", 1)
+    assert rederive.settle(served, writer) == rederive.ADVANCED
+
+    assert not any(shows(reply) for reply in replies(served).values())
+    while rederive.settle(served, writer) == rederive.ADVANCED:
+        pass
+    assert not any(shows(reply) for reply in replies(served).values())
+    assert rederive.settle(served, writer) == rederive.IDLE
 
 
 @pytest.mark.parametrize("marked", [True, False])

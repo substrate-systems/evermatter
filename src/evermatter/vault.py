@@ -9757,11 +9757,11 @@ def frontmatter_line_break(text: str, match: re.Match[str]) -> str:
     return next((line_break for line_break in breaks if text.startswith(line_break, end)), "")
 
 
-def kept_mark(front: str) -> dict[str, Any]:
-    """What a reader keeps of front matter that it cannot read: the mark of a text that stays hidden, or nothing."""
+def with_kept_mark(frontmatter: Any, front: str | None, text: str) -> Any:
+    """Parsed front matter with the mark of a text that stays hidden, where the parse did not see it."""
     from .governance import kept_secrets
 
-    return kept_secrets.mark_of_unreadable(front) if kept_secrets.FIELD in front else {}
+    return kept_secrets.with_mark(frontmatter, front, text) if kept_secrets.FIELD in text else frontmatter
 
 
 def parse_frontmatter(
@@ -9793,7 +9793,7 @@ def parse_frontmatter(
         # These delimiters are the fixed frontmatter format, not a rule about prose meaning.
         if custody and opens_frontmatter_fence(text, custody=True):
             raise _unreadable_custody_frontmatter(text)
-        return kept_mark(text) if opens_frontmatter_fence(text) else {}, text, None
+        return with_kept_mark({}, None, text), text, None
     fm_text = m.group(1)
     body = m.group(2)
     # A CRLF page leaves the blank line after `---` at the head of the body,
@@ -9811,14 +9811,14 @@ def parse_frontmatter(
     except FrontmatterWorkLimit as error:
         if strict or reject_invalid_values:
             raise FrontmatterError("FRONTMATTER_WORK_LIMIT", str(error)) from error
-        fm = kept_mark(fm_text)
+        fm = {}
     except _DuplicateYamlKey as error:
         if strict:
             raise FrontmatterError(
                 "DUPLICATE_FRONTMATTER_KEY",
                 f"frontmatter contains a duplicate key{_frontmatter_line(error.args[1])}",
             ) from error
-        fm = kept_mark(fm_text)
+        fm = {}
     except bounded_yaml.YamlValueError:
         if strict or reject_invalid_values:
             # The value can be a credential, so the reason names only the kind.
@@ -9826,14 +9826,14 @@ def parse_frontmatter(
                 "INVALID_FRONTMATTER",
                 "frontmatter holds a value its YAML type cannot hold, such as an impossible date",
             ) from None
-        fm = kept_mark(fm_text)
+        fm = {}
     except yaml.YAMLError as error:
         if strict or reject_invalid_values:
             raise FrontmatterError(
                 "INVALID_FRONTMATTER",
                 f"frontmatter is not valid safe YAML{_frontmatter_line(getattr(error, 'problem_mark', None))}",
             ) from error
-        fm = kept_mark(fm_text)
+        fm = {}
     except RecursionError as error:
         # Depth depends on the caller's stack as well as the text, so a custody or strict caller must not read it
         # as malformed text: a custody caller would drop a retirement witness instead of failing.
@@ -9841,13 +9841,13 @@ def parse_frontmatter(
             raise
         if reject_invalid_values:
             raise FrontmatterError("INVALID_FRONTMATTER", "frontmatter nests deeper than the reader follows") from error
-        fm = kept_mark(fm_text)
+        fm = {}
     fm = fm or {}
     if not isinstance(fm, dict):
         if strict:
             raise FrontmatterError("INVALID_FRONTMATTER", "frontmatter root must be a mapping")
         fm = {}
-    return fm, body, fm_text
+    return with_kept_mark(fm, fm_text, text), body, fm_text
 
 
 def refused_header(text: str) -> str | None:

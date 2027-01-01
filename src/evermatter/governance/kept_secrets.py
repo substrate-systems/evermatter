@@ -17,6 +17,7 @@ from __future__ import annotations
 import contextlib
 import inspect
 import json
+import re
 import secrets
 from collections.abc import Mapping
 from pathlib import Path
@@ -85,14 +86,32 @@ def refuse_mark_in_evidence(stream: BinaryIO) -> str | None:
             "may set. Remove that line")
 
 
+#: A line that sets the mark, in any spelling that YAML takes, behind any indent, quote or stray character.
+_SETS_MARK = re.compile(  # nosemgrep: ep-word-regex -- YAML's own spellings of a true value for one fixed field
+    rf"^[^\w\n]*{FIELD}[\"']?\s*:\s*(?:!!bool\s+)?[\"']?(?:true|yes|on)\b", re.IGNORECASE | re.MULTILINE,
+)
+#: The line that `mark_line` writes. No other text holds one, so it counts wherever the page has it.
+_OWN_LINE = re.compile(rf"{FIELD}[\"']?\s*:\s*[\"']?true\b[\"']?\s*#\s*[0-9a-f]{{32}}\b", re.IGNORECASE)
+
+
 def holds_mark(frontmatter: object) -> bool:
-    """Whether a page's front matter carries the mark, before its folder is known."""
+    """Whether a page's front matter, as `with_mark` gives it, carries the mark, before its folder is known."""
     return isinstance(frontmatter, Mapping) and frontmatter.get(FIELD) is True
 
 
-def mark_of_unreadable(front: str) -> dict[str, bool]:
-    """The mark alone, when front matter that cannot be read holds its line. One typing error must not open the text."""
-    return {FIELD: True} if any(line.startswith(f"{FIELD}: true") for line in front.splitlines()) else {}
+def with_mark(frontmatter: Any, front: str | None, text: str) -> Any:
+    """A page's parsed front matter with the mark, when the page holds it in a form that the parse did not see.
+
+    One typing error must not open the text. `front` is the front matter block, or None when the page shows none: a
+    line above the fence, a space behind it or a missing dash is enough for that, and then each line of the page counts.
+    Inside the block every line that sets the mark counts, also when YAML reads it as a part of another value or a later
+    line says otherwise. The line that the server wrote counts anywhere. To drop the mark, a person removes the line.
+    """
+    if FIELD not in text or holds_mark(frontmatter):
+        return frontmatter
+    if _SETS_MARK.search(text if front is None else front) is None and _OWN_LINE.search(text) is None:
+        return frontmatter
+    return {**(frontmatter if isinstance(frontmatter, Mapping) else {}), FIELD: True}
 
 
 def marked(rel_path: str | Path, frontmatter: object) -> bool:
@@ -128,7 +147,7 @@ def marked_bytes(rel_path: str | Path, raw: bytes) -> bool:
     try:
         return marked(rel_path, vault.parse_frontmatter(text, custody=True)[0])
     except vault.FrontmatterError:
-        return text.startswith("---")
+        return text.startswith("---") or holds_mark(with_mark({}, None, text))
 
 
 def without_text(rel_path: str | Path, markdown: str) -> str:
@@ -141,7 +160,18 @@ def without_text(rel_path: str | Path, markdown: str) -> str:
     if (match := vault.frontmatter_match(markdown)) is None:
         markdown = vault.markdown_lf(markdown)
         match = vault.frontmatter_match(markdown)
-    return markdown[: match.start(2)] if match is not None else ""  # Nothing says where the front matter ends.
+    # A block that does not read as front matter may hold the text: a later `---` line of the text can have ended it.
+    return markdown[: match.start(2)] if match is not None and readable_block(match.group(1)) else ""
+
+
+def readable_block(front: str) -> bool:
+    """Whether a front matter block reads as one mapping, so that it holds no part of the page's text."""
+    from .. import vault
+
+    try:
+        return isinstance(vault.yaml_safe_load(front), dict)
+    except vault.FRONTMATTER_PARSE_ERRORS:
+        return False
 
 
 def version_salt(markdown: str, frontmatter: object) -> str | None:
@@ -154,9 +184,7 @@ def version_salt(markdown: str, frontmatter: object) -> str | None:
         return None
     from .. import vault
 
-    text = vault.markdown_lf(markdown)
-    block = match.group(1) if (match := vault.frontmatter_match(text)) else text
-    return "\n".join(line for line in block.split("\n") if line.startswith(f"{FIELD}:"))
+    return "\n".join(line for line in vault.markdown_lf(markdown).split("\n") if _SETS_MARK.match(line) or _OWN_LINE.search(line))
 
 
 # --------------------------------------------------------------------------- the save

@@ -39,7 +39,7 @@ from .. import (
     semantic_units,
     vault,
 )
-from ..governance import page_admission, policy, scope_sets
+from ..governance import kept_secrets, page_admission, policy, scope_sets
 from ..kbdir import managed_join
 from . import (
     block_names,
@@ -514,7 +514,8 @@ def settle(
             _create_owner_objects(tx, root)
         cursor = _resumed(tx, registry)
         target, found = (cursor["target"], cursor["after"]) if cursor else (target, "")
-        paths = [
+        first = _kept_pages_of_an_older_parser(tx, limit) if cursor is None and registry.parser_behind else []
+        paths = first or [
             row[0]
             for row in tx.execute(
                 f"{page_domain(tx, 'WHERE path > ?1')} ORDER BY path LIMIT ?2", (found, limit)
@@ -531,7 +532,9 @@ def settle(
         tx.execute("UPDATE store_mode SET revision = ? WHERE id = 1", (revision + 1,))
         _set(tx, BATCH_REVISION, str(revision + 1))
         # Only a batch that found fewer pages than its ceiling and derived them all reached the end.
-        if derived == len(paths) < limit:
+        if first:
+            outcome = ADVANCED  # The walk in path order has not begun, so there is no cursor to save.
+        elif derived == len(paths) < limit:
             _set(tx, REGISTRY_REVISION, str(target))
             overlay = tx.execute(
                 "SELECT value FROM store_meta WHERE key = ?", (OVERLAY_REVISION,)
@@ -595,6 +598,21 @@ def settle(
     else:
         resident_catalogue.remember(root, after, delta.catalogue)
     return outcome
+
+
+def _kept_pages_of_an_older_parser(tx: Connection, limit: int) -> list[str]:
+    """Pages that keep their text on request and whose rows an older parser made, so that a pass derives them first.
+
+    An older release knows no mark, so its rows hold the text, and a read through the pass would answer from them until
+    the walk reached the page. A page that is derived carries this parser's stamp and is not found again.
+    """
+    return [row[0] for row in tx.execute(
+        f"SELECT stored.path FROM store_pages AS stored JOIN {lexstore.lexical_source(tx, 'pages')} AS pages "
+        "ON pages.path = stored.path "
+        "WHERE instr(stored.frontmatter_json, ?) > 0 "
+        "AND json_extract(pages.structure_json, '$.parser_version') IS NOT ? ORDER BY stored.path LIMIT ?",
+        (kept_secrets.FIELD, semantic_index.PARSER_VERSION, limit),
+    )]
 
 
 def _resumed(conn: Connection, registry: Registry) -> dict | None:

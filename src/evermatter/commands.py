@@ -10934,6 +10934,10 @@ def read_memory_stored(
         out = _read_with_parser_notice(vault_root, out)
         if unit.status == "missing" and store_read.PARSER_PASS_LANE in out.get("degraded", ()):
             out["status"] = "unavailable"
+        from .governance import kept_secrets
+
+        if unit.status == "missing" and kept_secrets.marked(page.path, page.frontmatter):
+            out["note"] = kept_secrets.WITHHELD_NOTE  # Such a page has no statements, and that alone says nothing.
         return out
     path = _resolve_read_page(vault_root, path)
 

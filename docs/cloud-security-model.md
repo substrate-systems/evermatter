@@ -171,6 +171,8 @@ encrypted.
 - Older cells share one volume passphrase. Dedicated-host cells have no per-cell volume key. A Tang key server
   on a K3s server node unlocks their disks unattended.
 - Exports and export staging have only the storage provider's encryption.
+- A page that keeps a typed secret on request stands unencrypted in an export. An Evermatter release that is older than
+  this option shows its text in a search and in every read.
 
 **Changing.** `move-cloud-cells-to-local-storage` gives each local cell volume its own cell-derived key before
 cells move. `encrypt-cloud-pod-traffic` encrypts pod traffic between nodes.

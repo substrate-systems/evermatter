@@ -121,6 +121,20 @@ A correction of a marked page SHALL carry the mark to its successor and keep the
 - **WHEN** the same text is stored without the mark and the person now asks to keep it
 - **THEN** a marked page is made, and the stored page stays as it was
 
+### Requirement: Damage to the page file does not open the text
+
+Each line of a marked page's front matter that sets the mark SHALL count, in any spelling of YAML. It SHALL count also when the front matter cannot be read, or is no longer recognised as front matter. Rows that an older release made of a marked page SHALL be derived again before those of other pages.
+
+#### Scenario: A person damages the page by hand
+
+- **WHEN** a marked page gets a line above its front matter, loses a dash of the fence, or gets a second value for the mark
+- **THEN** every reader but the owner's read still shows its title alone
+
+#### Scenario: An upgrade after an older release
+
+- **WHEN** an older release has derived a marked page and this release then opens the memory
+- **THEN** the first batch of the pass derives that page, and no link, embed or search shows its text afterwards
+
 ### Requirement: The owner can drop the mark
 
 With `keep_secret: false` a correction of a marked page SHALL cut the known shapes and leave the mark out. The reply SHALL say that a short password or a login code is not cut, and that the earlier page keeps the whole text. A file sent with that value SHALL be stored as it came, and the reply SHALL say that any password, code or card number is still in it.
