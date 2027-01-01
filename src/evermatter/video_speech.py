@@ -36,7 +36,7 @@ EARLIER_CHARS = 500
 #: whether there is a transcript.
 ABOUT = ("`spoken` holds the transcript's lines that start in this window, and the last one before it, marked "
          "`before_window`: it may have ended before the window. Where a line holds `read_with`, that call gives its words, or the rest of them and what follows. "
-         "When not all lines fit, `spoken_next_sec` is the time from which the next read goes on. The times "
+         "When not all lines fit, `spoken_next_sec` is the time from which the next read goes on. `spoken_truncated` with neither of the two means that a part of the stored transcript is missing. The times "
          "are the transcript's own and can differ from the times of the pictures. Without `spoken`, this read found no line; people may still speak "
          "there. If the video has a page that you can open, that page shows the state of its transcript.")
 
