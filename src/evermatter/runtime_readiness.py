@@ -611,7 +611,8 @@ def build_runtime_readiness(
         # A Cloud cell's mode (a closed set) and cell-init's last outcome code (any code-shaped token; `cell_store`).
         payload["vault_store"] = {"mode": vault_store["mode"], "last_outcome": vault_store["last_outcome"]}
         payload["vault_store"].update(
-            {key: vault_store[key] for key in ("retry_after", "collections_in_files") if vault_store.get(key)}
+            {key: vault_store[key]
+             for key in ("retry_after", "collections_in_files", "collections", "collections_code") if vault_store.get(key)}
         )
     return payload
 

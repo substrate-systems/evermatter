@@ -3215,6 +3215,10 @@ def _collections_main(argv: list[str]) -> int:
                 result = admission.rollback_route(Path(args.vault))
             print(json.dumps(result, sort_keys=True))
         elif args.command == "migrate":
+            if not args.dry_run:
+                from .vault_store import default_migration
+
+                default_migration.require_own_settings(Path(args.vault).resolve())
             with library_scope():
                 result = admission.migrate_route(
                     Path(args.vault), step="dry-run" if args.dry_run else "prepare" if args.prepare else "apply")
@@ -3270,7 +3274,8 @@ def _collections_main(argv: list[str]) -> int:
             print(json.dumps(result, sort_keys=True))
     except (CollectionError, CollectionStoreError, OpError, OSError, writer_lease.LeaseSettingsRefused) as error:
         code, message = getattr(error, "code", type(error).__name__), str(error)
-        print(message if message.startswith(f"{code}:") else f"{code}: {message}", file=sys.stderr)
+        remedy = f" {error.remediation}" if code == "VAULT_STORE_SETTINGS_OF_ANOTHER_VAULT" else ""
+        print((message if message.startswith(f"{code}:") else f"{code}: {message}") + remedy, file=sys.stderr)
         return 1
     return 0
 
@@ -3452,6 +3457,16 @@ def _store_mode_main(argv: list[str]) -> int:
     ) as error:
         code, message = getattr(error, "code", type(error).__name__), str(error)
         print(message if message.startswith(f"{code}:") else f"{code}: {message}", file=sys.stderr)
+        if args.command == "migrate" and applying:
+            try:
+                held = default_migration.in_store(root)
+            except Exception:  # noqa: BLE001 - the move's own error still leads when its outcome is unreadable
+                pass
+            else:
+                count = held["collections"]
+                if not held["pages"] and count:
+                    subject = "1 collection is" if count == 1 else f"{count} collections are"
+                    print(f"{subject} already in the store. The pages are still in files.", file=sys.stderr)
         # An OpError carries what the owner changes next; a refusal without it leaves a dead end.
         remediation = getattr(error, "remediation", None)
         if remediation:
@@ -3459,7 +3474,11 @@ def _store_mode_main(argv: list[str]) -> int:
         details = getattr(error, "details", None)
         if details:
             print(json.dumps(details, sort_keys=True, default=str), file=sys.stderr)
+        if args.command == "migrate" and (notice := default_migration.unfinished_collections_notice(root)):
+            print(notice, file=sys.stderr)
         return 1
+    if args.command == "migrate" and not applying and (notice := default_migration.unfinished_collections_notice(root)):
+        print(notice, file=sys.stderr)
     return 0
 
 
@@ -4278,7 +4297,7 @@ def _init_main(argv: list[str]) -> int:
     from .collection_store import admission
     from .collection_store.connection import CollectionStoreError
     from .governance.principal import library_scope
-    from .vault_store import cli_fence
+    from .vault_store import cli_fence, default_migration
 
     vault = Path(args.vault or os.environ.get("EVERMATTER_VAULT_PATH") or ".").resolve()
     cli_fence.require("init", vault)
@@ -4287,6 +4306,8 @@ def _init_main(argv: list[str]) -> int:
             report = init_module.init_vault(vault, force=args.force, vault_layout=args.layout)
     except FileExistsError as e:
         print(f"evermatter init: {e}", file=sys.stderr)
+        if notice := default_migration.unfinished_collections_notice(vault):
+            print(notice, file=sys.stderr)
         return 1
     except OpError as error:
         print(f"evermatter init: {error.message}\n{error.remediation}", file=sys.stderr)
@@ -4305,10 +4326,16 @@ def _init_main(argv: list[str]) -> int:
             print("  Originals are stored once, however many filings share their bytes.")
         else:
             print(f"  {storage['action']}")
-    if (reason := report.get("store_mode_reason")) is not None:
+    unfinished = default_migration.unfinished_collections_notice(vault)
+    reason = report.get("store_mode_reason")
+    if reason is not None and unfinished:
+        print(f"  The pages are still in files. The move reported: {reason}")
+    elif reason is not None:
         print("  This vault is in "
               + ("store mode and ready to use. The move reported: " if report["store_mode"]
                  else "file mode and ready to use. It is not in store mode because: ") + reason)
+    if unfinished:
+        print(f"  {unfinished}")
     print("Next:")
     print("  1. Point Claude Code at this vault (see QUICKSTART.md).")
     print(
@@ -5693,8 +5720,13 @@ def _simple_maintain_main(argv: list[str]) -> int:
                 arm_connector_boundary=args.arm_connector_boundary,
             )
         except (OSError, RuntimeError, ValueError) as error:
+            refusal = {}
+            if args.migrate_store_default:
+                from .vault_store import default_migration
+
+                refusal = {"message": default_migration.journal_refusal(error), "journal_safe": True}
             if args.json:
-                print(json.dumps({"success": False, "error": {"message": str(error)}}))
+                print(json.dumps({"success": False, "error": {"message": str(error), **refusal}}))
             else:
                 print(f"Error: {error}", file=sys.stderr)
             return 1
@@ -5709,13 +5741,13 @@ def _simple_maintain_main(argv: list[str]) -> int:
                         _offline_vault_root(args.vault), why="managed upgrade to store mode"
                     )
             except Exception as error:  # noqa: BLE001 - the handoff needs the refusal's stable text
-                # The upgrade shows this text and nothing else, so it carries the remedy, as the plan's refusal does.
-                refusal = " ".join(filter(None, (
-                    str(error) or type(error).__name__, getattr(error, "remediation", None))))
+                # The service's journal gets no page name; the owner's own terminal gets the whole refusal and its remedy.
                 if args.json:
-                    print(json.dumps({"success": False, "error": {"message": refusal}}))
+                    reason = default_migration.journal_refusal(error)
+                    print(json.dumps({"success": False, "error": {"message": reason, "journal_safe": True}}))
                 else:
-                    print(f"Error: {refusal}", file=sys.stderr)
+                    remedy = getattr(error, "remediation", None)
+                    print("Error:", *filter(None, (str(error) or type(error).__name__, remedy)), file=sys.stderr)
                 return 1
         collections, unsafe = None, False
         if args.migrate_collections:

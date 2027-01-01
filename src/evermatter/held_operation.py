@@ -115,6 +115,11 @@ def _row(item: Any) -> dict[str, Any]:
             "size": item.file.size,
             **({"unreadable": item.file.unreadable} if item.file.unreadable else {}),
         },
+        # The file's hash and size leave out the relations block that Evermatter writes, so they can differ from the disk's.
+        # None where one of the two is missing or could not be read.
+        "file_text_matches_store": None
+        if item.store is None or item.file.sha256 is None
+        else item.file.sha256 == item.store.sha256,
         "store": None
         if item.store is None
         else {"revision": item.store.revision, "sha256": item.store.sha256},
@@ -163,7 +168,9 @@ def listing(vault_root: Path, limit: int | None = None) -> dict[str, Any]:
         if pages:
             parts.append(
                 f"{_count(pages, 'file', 'files')} {'needs' if pages == 1 else 'need'} a choice. "
-                "The disk version may be an outside change or an earlier save. Compare both versions. "
+                "The disk version may be an outside change or an earlier save. Compare both versions: "
+                "`file_text_matches_store` says whether a file's text is the stored page's, and the file's hash and "
+                "size leave out the relations block that Evermatter adds. "
                 f"Where available, {held.KEEP_MINE} replaces the stored page with the disk version, "
                 f"including a deletion. {held.KEEP_STORE} restores the stored version on disk."
             )

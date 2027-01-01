@@ -1914,3 +1914,25 @@ def test_adopt_local_preserves_a_replaced_replica_workspace(store, monkeypatch):
 
     assert "different identity" in result
     assert replacement.read_bytes() == b"foreign file with the same name"
+
+
+def test_adopt_local_keeps_a_copied_workspace_with_verified_stage_and_predecessor(store, monkeypatch):
+    root, writer = store
+    _, pending = _killed_at(root, writer, monkeypatch, "replica-aside", after=True)
+    raw = _metadata(writer)[schema.META_PENDING_REPLICA_PUBLICATION]
+    predecessor = _metadata(writer)[schema.META_LAST_PUBLISHED_REPLICA_SHA256]
+    workspace = replica.replica_path(root).parent / pending["workspace_leaf"]
+    original = workspace.rename(workspace.with_name("original-workspace"))
+    shutil.copytree(original, workspace)
+    assert workspace.stat().st_ino != original.stat().st_ino
+    files = {path.name: path.read_bytes() for path in workspace.iterdir()}
+    assert {hashlib.sha256(data).hexdigest() for data in files.values()} == {pending["sha256"], predecessor}
+    with writer.transaction() as conn:
+        conn.execute("DELETE FROM store_meta WHERE key=?", (schema.META_PENDING_REPLICA_PUBLICATION,))
+
+    result = replica.discard_abandoned_publication(
+        root, writer, raw, predecessor=predecessor, authority_check=lambda: True, deadline=time.monotonic() + 10,
+    )
+
+    assert "files match the recorded digests" in result
+    assert {path.name: path.read_bytes() for path in workspace.iterdir()} == files
