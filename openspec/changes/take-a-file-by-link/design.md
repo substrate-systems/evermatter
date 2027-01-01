@@ -119,7 +119,9 @@ Before this tab has sent a file, nothing waits for an end. A read without an ans
 
 The link keeps at most one file. A send that kept nothing leaves it usable, up to five sends, as the ticket does today. A send while another one runs takes no byte, and answers with the state of the first. A send after the file was kept answers `used`.
 
-The person can want a link to stop, for example when it went to the wrong chat. `cancel_uploads` therefore takes the status name of an upload that received nothing. It ends the link and the ticket together, and its answer says that the upload was ended before a file arrived. The page then answers `ended`. Only the login that opened the upload can end it. While a file is arriving the call ends nothing and asks for a new look shortly. A saved file is not taken back.
+The person can want a link to stop, for example when it went to the wrong chat. `cancel_uploads` therefore takes the status name of an upload that has no whole file. It ends the link and the ticket together, and its answer says that the upload was ended before a file arrived. The page then answers `ended`. Only the login that opened the upload can end it. While a file is arriving the call ends nothing and asks for a new look shortly. A saved file is not taken back.
+
+An upload in parts that was given up would read as arriving until 24 hours after its last part. The same call therefore ends it, while no part is being written, and frees its place. A part that is being written, and an upload whose bytes have all come, answer busy. So does an upload that a send has just claimed: its ticket is gone while its status still says that nothing came, which needs no state of its own.
 
 ### D7. What the page sends
 

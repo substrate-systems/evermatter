@@ -16,7 +16,7 @@
 - [x] 2.9 Put the order of ways and the refusal rule in the reply's steps, the upload guide and the skill reference.
 - [x] 2.10 Carry the `meaning` step of a picture in `uploads.status`, and say there that the file came by the link.
 - [x] 2.11 End a page's send after the longest time from its claim, and answer a send that broke off with 400.
-- [x] 2.12 Let `cancel_uploads` end an upload that received nothing, by its status name.
+- [x] 2.12 Let `cancel_uploads` end an upload that has no whole file, by its status name, also one in parts that was given up.
 - [x] 2.13 Drop what does not print from a picked file's name, cut a name that is too long for the disk, and keep the name out of the outcome when the agent gave no title.
 - [x] 2.14 Write one log line, without a secret, when a Cloud request brings a page token without the gateway's proof.
 - [x] 2.15 Give the listed edition of the plugin the link as its way for a file that it cannot send.

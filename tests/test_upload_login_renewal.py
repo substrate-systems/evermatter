@@ -10,11 +10,13 @@ import asyncio
 import hashlib
 import io
 import json
+import threading
 import time
 from contextlib import contextmanager
 
 import httpx
 import pytest
+from fastmcp import Client
 from fastmcp.server import dependencies
 from test_agent_upload_handoff import (  # noqa: F401 - the fixture is used by name
     _post,
@@ -33,6 +35,7 @@ from evermatter import (
     held_uploads,
     memory_settings,
     private_state,
+    server,
     upload_handoff,
     upload_sessions,
     write_intake_kept,
@@ -84,6 +87,17 @@ class _Login:
     def status(self, name):
         with self.calling():
             return commands.op_transfer_artifact(self.vault, operation="status", status=name)
+
+    def cancel(self, name):
+        """The outcome of `cancel_uploads` for one upload, called over MCP as an app calls it."""
+        async def call():
+            async with Client(server.build_server(require_auth=False)) as client:
+                return (await client.call_tool("cancel_uploads", {"uploads": [name]})).structured_content
+
+        with self.calling():
+            reply = asyncio.run(call())
+        (outcome,) = reply.get("result", reply)["uploads"]
+        return outcome
 
     def redeem(self, reference, lane="evidence"):
         """The bytes of the hold, which this redemption spends."""
@@ -476,6 +490,78 @@ def test_a_login_s_new_upload_replaces_its_abandoned_one_of_the_same_file(
         retried.until("committed")
     status = login.status(again["status"])
     assert (status["state"], status["receipt"]["hash"]) == ("saved", hashlib.sha256(data).hexdigest()), status
+
+
+@pytest.fixture
+def parts(upload_env, login, small_requests, monkeypatch):  # noqa: F811
+    """An open upload in parts of `login`, with its data and its status name."""
+    monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
+    data = bytes(range(150))
+    ticket = login.ticket(data, size_bytes=len(data), filename="recording.bin", destination=_DESTINATION)
+    with _listening(upload_env[-1]) as listener:
+        session = _Session(listener, ticket)
+        assert session.open().status_code == 201
+        yield session, data, ticket["status"]
+
+
+def test_the_login_ends_its_abandoned_upload_in_parts(upload_env, login, parts, monkeypatch):  # noqa: F811
+    """Defect: the answer was "busy, check shortly" until 24 hours after the last part, and the slot stayed taken."""
+    monkeypatch.setattr(upload_sessions, "MAX_LIVE_PER_BINDING", 1)
+    session, data, name = parts
+    session.send(data[:48])
+    other = _Login(upload_env)
+    login.renew()
+
+    assert other.cancel(name) == other.cancel("upload-" + "0" * 16)
+    assert session.read()["state"] == "receiving"
+    assert login.cancel(name) == {"index": 0, "state": "cancelled", "released_bytes": 48, "received": False}
+
+    status = login.status(name)
+    assert (status["state"], status["code"]) == ("failed", "UPLOAD_CANCELLED"), status
+    assert session.read()["code"] == "UPLOAD_SESSION_NOT_FOUND"
+    assert login.cancel(name)["state"] == "unavailable"
+    # Its slot is free for another file.
+    following = login.ticket(data[::-1], size_bytes=len(data), filename="other.bin", destination=_DESTINATION)
+    address = session.client.base_url
+    assert _Session((address.host, address.port), following, "other.bin").open().status_code == 201
+
+
+def test_a_part_that_is_being_written_ends_no_upload(login, parts):
+    session, data, name = parts
+    session.send(data[:48])
+    part = upload_sessions.Patch(upload_sessions.open_session(
+        login.vault, session.location.rsplit("/", 1)[1], session.secret[upload_sessions.SECRET_HEADER]), 48, None)
+    try:
+        busy = login.cancel(name)
+        part.write(data[48:])
+    finally:
+        part.close()
+
+    assert (busy["state"], busy["error"]["code"]) == ("failed", "HELD_UPLOAD_BUSY"), busy
+    # Every byte has come now, so the upload is being saved and no cancel takes it back.
+    assert login.cancel(name)["error"]["code"] == "HELD_UPLOAD_BUSY"
+
+
+def test_an_upload_whose_bytes_all_came_is_saved_and_not_ended(login, parts, monkeypatch):
+    session, data, name = parts
+    hold, saving, go_on = held_uploads.hold_verified_file, threading.Event(), threading.Event()
+
+    def slow(*args, **kwargs):
+        saving.set()
+        assert go_on.wait(60)
+        return hold(*args, **kwargs)
+
+    monkeypatch.setattr(held_uploads, "hold_verified_file", slow)
+    session.send(data)
+    try:
+        assert saving.wait(60)
+        busy = login.cancel(name)
+    finally:
+        go_on.set()
+    session.until("committed")
+
+    assert (busy["state"], busy["error"]["code"]) == ("failed", "HELD_UPLOAD_BUSY"), busy
+    assert login.status(name)["state"] == "saved"
 
 
 def test_the_save_that_keeps_an_expired_hold_is_named_to_the_renewed_login(upload_env, login, monkeypatch):  # noqa: F811

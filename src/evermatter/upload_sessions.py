@@ -139,6 +139,8 @@ FAILED = "failed"
 RETRYABLE = "retryable"
 SOURCE_RECEIPT_PENDING = "SOURCE_RECEIPT_PENDING"
 _LIVE = (RECEIVING, VERIFYING, COMMITTING, RETRYABLE)
+#: What the status of an upload says that its sender or its login ended.
+_CANCELLED_REASON = "the upload was cancelled before it finished, so nothing was kept"
 #: States a commit starts or resumes from.
 _COMMITTABLE = (VERIFYING, COMMITTING, RETRYABLE)
 
@@ -892,10 +894,35 @@ def supersedes(
 
 
 def _retire_superseded(vault_root: Path, replaces: Callable[[dict], bool]) -> bool:
-    """Retire every live session that `replaces` matches, with its bytes, slot and commit credit.
+    """Retire every live session that `replaces` matches; whether every match was retired."""
+    return not _retire_receiving(
+        vault_root, replaces, code="UPLOAD_SESSION_SUPERSEDED",
+        reason="a newer upload of the same file to the same place replaced this one, so nothing was kept from it")[1]
 
-    Whether every match was retired. One that a part holds, that a part completed since the scan, or whose
-    cleanup fails, stays.
+
+def withdraw_receiving(vault_root: Path, name: str, bindings: tuple[str, ...]) -> int | None:
+    """End this login's own upload in parts that still waits for bytes; the bytes it had, or None when there is none.
+
+    Only a session in state `receiving` ends, and under its own lock. An upload whose bytes all came is being saved,
+    and a part that is being written now keeps its session: both read `HELD_UPLOAD_BUSY`.
+    """
+    ended, stayed = _retire_receiving(
+        vault_root, lambda record: (record.get("state") == RECEIVING and held_uploads.owned_by(record, bindings)
+                                    and _ticket_status_name(record) == name),
+        code="UPLOAD_CANCELLED", reason=_CANCELLED_REASON)
+    if stayed:
+        raise held_uploads.HeldUploadError(
+            "HELD_UPLOAD_BUSY", "A part of this file is arriving now, so the upload cannot be ended yet. Try again shortly.")
+    return sum(int(record.get("durable_offset", 0)) for record in ended) if ended else None
+
+
+def _retire_receiving(
+    vault_root: Path, matches: Callable[[dict], bool], *, code: str, reason: str,
+) -> tuple[list[dict], bool]:
+    """Retire every live session that `matches`, with its bytes, slot and commit credit, and settle its status.
+
+    The retired records, and whether a match stayed: one that a part holds, that a part completed since the scan, or
+    whose cleanup fails.
     """
     from .cli_ops import OpError
 
@@ -904,13 +931,13 @@ def _retire_superseded(vault_root: Path, replaces: Callable[[dict], bool]) -> bo
     for existing_store in _existing_stores(vault_root):
         for meta in existing_store.glob("*.json"):
             record = _read_record_at(existing_store, meta.stem)
-            if not record or _expired(record, _now()) or not replaces(record):
+            if not record or _expired(record, _now()) or not matches(record):
                 continue
             try:
                 with _session_lock(existing_store, record["id"]):
                     # Re-read under the lock: a part may have completed it since the scan.
                     current = _read_record_at(existing_store, record["id"])
-                    if current is not None and not _expired(current, _now()) and replaces(current):
+                    if current is not None and not _expired(current, _now()) and matches(current):
                         _drop(existing_store, current["id"], vault_root)
                         retired.append(current)
                         continue
@@ -918,15 +945,13 @@ def _retire_superseded(vault_root: Path, replaces: Callable[[dict], bool]) -> bo
                 # A part is being written to it now, so its sender is still there: that session stays.
                 pass
             except (OpError, OSError, sqlite3.Error):
-                # The new open goes on and counts what remains; expiry retires the older session as before.
-                log.warning("a superseded upload session could not be retired", exc_info=True)
-            # Matched when the open's precheck counted its room as free, and not retired now.
+                # An open goes on and counts what remains; expiry retires the session as before.
+                log.warning("an upload session could not be retired", exc_info=True)
+            # Matched in the scan, when an open's precheck counted its room as free, and not retired now.
             stayed = True
     for record in retired:
-        _end_ticket_arrival(record, vault_root, state="failed", code="UPLOAD_SESSION_SUPERSEDED",
-                            reason="a newer upload of the same file to the same place replaced this one, "
-                                   "so nothing was kept from it")
-    return not stayed
+        _end_ticket_arrival(record, vault_root, state="failed", code=code, reason=reason)
+    return retired, stayed
 
 
 def _open_sessions(
@@ -1218,7 +1243,7 @@ def delete(session: Session) -> None:
     except Timeout as exc:
         raise committing from exc
     _end_ticket_arrival(current or session.record, session.vault_root, state="failed", code="UPLOAD_CANCELLED",
-                        reason="the upload was cancelled before it finished, so nothing was kept")
+                        reason=_CANCELLED_REASON)
 
 
 @contextmanager

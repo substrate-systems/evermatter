@@ -13252,9 +13252,11 @@ def op_transfer_artifact(
         ended = 0
         for index, reference in enumerate(uploads):
             try:
-                if not held_uploads.is_held_reference(reference) and upload_handoff.withdraw(vault_root, reference):
+                freed = (None if held_uploads.is_held_reference(reference)
+                         else upload_handoff.withdraw(vault_root, reference))
+                if freed is not None:
                     ended += 1
-                    outcomes.append({"index": index, "state": "cancelled", "released_bytes": 0, "received": False})
+                    outcomes.append({"index": index, "state": "cancelled", "released_bytes": freed, "received": False})
                     continue
                 released = held_uploads.cancel(vault_root, reference)
                 outcomes.append({"index": index, "state": "cancelled", "released_bytes": released})
@@ -13269,7 +13271,7 @@ def op_transfer_artifact(
         failed = sum(outcome["state"] == "failed" for outcome in outcomes)
         said = []
         if ended:
-            # Nothing had arrived, so the person hears what ended, not about a deleted file.
+            # No whole file had arrived, so the person hears what ended, not about a deleted file.
             said.append(("Ended 1 upload before a file arrived; it takes" if ended == 1 else
                          f"Ended {ended} uploads before a file arrived; they take") + " no file now, by a link or otherwise.")
         if ended < len(outcomes):

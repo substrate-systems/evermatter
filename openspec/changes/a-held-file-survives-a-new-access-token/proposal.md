@@ -28,7 +28,7 @@ An upload in parts already keeps its authority after its access token ended. Thi
 
 `held_uploads.py`, `upload_handoff.py`, `upload_sessions.py`, `server_transfer.py`, `auth_sessions.py`, `write_intake_pins.py`, `client_artifacts.py`, `memory_settings.py` and their tests.
 
-A login has room for four uploads in parts at once, and a renewal no longer gives it four more. An abandoned upload keeps its slot until 24 hours after its last part, unless the same file is sent to the same place again. That wait is left in three cases: the file is not sent again, it is sent under another name or to another place, or it is a chat export for the import, whose uploads each name their own hold. Only the sender that opened such an upload can end it earlier.
+A login has room for four uploads in parts at once, and a renewal no longer gives it four more. An abandoned upload keeps its slot until 24 hours after its last part, unless the same file is sent to the same place again. That wait is left in three cases: the file is not sent again, it is sent under another name or to another place, or it is a chat export for the import, whose uploads each name their own hold. The sender can end such an upload earlier, and so can its login, with `cancel_uploads` and the upload's status name.
 
 The stored records get one more field, a digest. An earlier release ignores it and applies its own rule, with one visible difference: it shows that digest to the login that owns the upload, in the answer to a status call. Evermatter Cloud records no second value, because its login does not change with an access token.
 

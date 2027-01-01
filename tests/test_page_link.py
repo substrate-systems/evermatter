@@ -615,6 +615,30 @@ def test_an_upload_whose_file_is_coming_is_not_ended(upload_env):  # noqa: F811
     assert _cancel(upload_env, name)["cancelled"] == 1
 
 
+def test_an_upload_that_a_send_has_just_claimed_is_busy(upload_env, monkeypatch):  # noqa: F811
+    # Failure caught: between the claim and the first status write the answer was "unavailable", and the file came.
+    reply, token = _open(upload_env)
+    update, heard = upload_handoff.update_status, []
+
+    def claimed(vault, name, **fields):
+        if fields.get("state") == "arriving":
+            heard.append(_cancel(upload_env, name))
+        return update(vault, name, **fields)
+
+    monkeypatch.setattr(upload_handoff, "update_status", claimed)
+
+    assert _page_send(upload_env, token) == _row("saved")
+    (outcome,) = heard[0]["uploads"]
+    assert (outcome["state"], outcome["error"]["code"]) == ("failed", "HELD_UPLOAD_BUSY")
+
+
+def test_an_upload_whose_time_is_over_is_not_called_busy(upload_env, monkeypatch):  # noqa: F811
+    reply, _ = _open(upload_env)
+
+    with _later(monkeypatch, 61):
+        assert _cancel(upload_env, _status_name(reply))["unavailable"] == 1
+
+
 def test_a_saved_file_is_not_called_ended(upload_env):  # noqa: F811
     reply, token = _open(upload_env)
     assert _page_send(upload_env, token) == _row("saved")

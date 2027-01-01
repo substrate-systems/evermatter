@@ -273,11 +273,12 @@ def _end_link(vault_root: Path, stored: Path, record: Mapping[str, Any], **field
         {**status, "ticket_expires": _now(), **fields} if status.get("state") == "not_received" else None))
 
 
-def withdraw(vault_root: Path, name: str) -> bool:
-    """End an upload of this login that has received nothing, with its ticket and its link; False when there is none.
+def withdraw(vault_root: Path, name: str) -> int | None:
+    """End an upload of this login that has no whole file, with its ticket and its link; None when there is none.
 
-    The ticket store's lock keeps every send from claiming the upload meanwhile. An upload whose send already runs is
-    busy, since its file may still be saved. An unknown upload and one of another login read alike.
+    The answer is the number of bytes that it had, which an upload in parts may have some of. The ticket store's lock
+    keeps every send from claiming the upload meanwhile. An upload whose send already runs is busy, since its file may
+    still be saved. An unknown upload and one of another login read alike.
     """
     bindings = held_uploads._bindings()
     busy = held_uploads.HeldUploadError(
@@ -285,7 +286,7 @@ def withdraw(vault_root: Path, name: str) -> bool:
     try:
         status = _read_ticket_status(vault_root, name)
         if not held_uploads.owned_by(status, bindings) or float(status["expires"]) <= _now():
-            return False
+            return None
         for folder in (STORE_DIRNAME, _SOURCE_TICKET_STORE):
             store = private_state.store(vault_root, folder)
             with FileLock(store / ".lock", timeout=_STATUS_LOCK_SECONDS):
@@ -293,14 +294,22 @@ def withdraw(vault_root: Path, name: str) -> bool:
                     record = json.loads(stored.read_text(encoding="utf-8"))
                     if held_uploads.owned_by(record, bindings) and float(record["expires"]) > _now():
                         _end_link(vault_root, stored, record, withdrawn=True)
-                        return True
-        if status.get("state") == "arriving" and upload_sessions.arrival_record(vault_root, name) is None:
+                        return 0
+        # No ticket is left, so its status says now whether a send took it.
+        status = _read_ticket_status(vault_root, name)
+        state = status.get("state")
+        if state == "arriving" and upload_sessions.arrival_record(vault_root, name) is None:
+            if (received := upload_sessions.withdraw_receiving(vault_root, name, bindings)) is not None:
+                return received
+            raise busy
+        # A send has claimed this upload a moment ago, and its `arriving` is not written yet.
+        if state == "not_received" and float(status.get("ticket_expires", 0)) > _now():
             raise busy
     except Timeout:
         raise busy from None
     except (OSError, ValueError, KeyError, TypeError, AttributeError, upload_sessions.SessionError):
         pass
-    return False
+    return None
 
 
 def note_page_refusal(vault_root: Path, token: str, code: str | None) -> None:

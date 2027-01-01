@@ -110,7 +110,7 @@ A link whose ticket has ended and that received nothing SHALL be counted apart f
 
 ### Requirement: An unused upload can be ended
 
-`cancel_uploads` SHALL take the status name of an upload that received no file, and SHALL end its link and its ticket together. Its answer SHALL say in one plain sentence that the upload was ended before a file arrived. Only the login that opened the upload SHALL be able to end it. While a file is arriving, the call SHALL end nothing and SHALL say so. It SHALL NOT call a saved file ended.
+`cancel_uploads` SHALL take the status name of an upload that received no whole file, and SHALL end its link and its ticket together. It SHALL end an upload in parts that still waits for bytes, and free its place, unless a part is being written at that moment. Its answer SHALL say in one plain sentence that the upload was ended before a file arrived. Only the login that opened the upload SHALL be able to end it. While a file is arriving, the call SHALL end nothing and SHALL say so. It SHALL NOT call a saved file ended.
 
 #### Scenario: The link went to the wrong chat
 
@@ -121,6 +121,17 @@ A link whose ticket has ended and that received nothing SHALL be counted apart f
 
 - **WHEN** the same call comes while a file is arriving by the link
 - **THEN** the send goes on, and the refusal tells the agent to read the status shortly
+
+#### Scenario: An upload in parts was given up
+
+- **WHEN** the login that opened an upload in parts passes its status name after the sender stopped between two parts
+- **THEN** the upload ends, its bytes are deleted, its place is free, and the status read says that it was cancelled
+- **AND** the same call of another login ends nothing and reads as an unknown upload
+
+#### Scenario: Every byte of the upload has come
+
+- **WHEN** the same call comes while the file of an upload in parts is being saved
+- **THEN** the save goes on, and the refusal tells the agent to read the status shortly
 
 ### Requirement: An answer to a page token shows nothing of the memory
 
