@@ -1678,7 +1678,11 @@ class _Job:
             if episodes is None:
                 return _failure_result(policy.classify(artifacts.SafeFetchError("SAFE_FETCH_FAILED", "not a feed", cause="not_expected")))
             return {"outcome": REFUSED, "reason": "this address is a feed, not an item; Evermatter files nothing from a feed",
-                    "fix": "call save_source again with the enclosure_url of the episode you want", "episodes": episodes}
+                    "fix": "call save_source again with the enclosure_url of the episode you want",
+                    "episodes": episodes[:policy.MAX_FEED_EPISODES],
+                    **({"episodes_not_listed": len(episodes) - policy.MAX_FEED_EPISODES,
+                        "how_to_get_one": "save the address of the audio file, which the episode's own page gives"}
+                       if len(episodes) > policy.MAX_FEED_EPISODES else {})}
         if row.route == "direct-http":
             signature = _signature(staged.path, row)
             if signature is None:

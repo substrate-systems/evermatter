@@ -416,7 +416,7 @@ The route's pack row SHALL name its default source kind: `webpage-snapshot` for 
 
 ### Requirement: A feed is answered with its episodes
 
-A response whose content type is an RSS or Atom feed SHALL take the `feed-list` route. The service SHALL parse it with `defusedxml`, SHALL file nothing from it, and SHALL refuse with at most five episodes, each with its title and enclosure URL.
+A response whose content type is an RSS or Atom feed SHALL take the `feed-list` route. The service SHALL parse it with `defusedxml`, SHALL file nothing from it, and SHALL refuse with at most five episodes, each with its title and enclosure URL. When the feed holds more, the answer SHALL give their number and how to save one of them.
 
 #### Scenario: A feed, then one episode
 - **WHEN** an agent saves a podcast feed URL

@@ -447,8 +447,6 @@ def feed_episodes(body: bytes) -> list[dict[str, str]] | None:
                 url = child.get("href")
         if url and url.startswith("https://"):
             episodes.append({"title": title[:200] or url, "enclosure_url": url})
-        if len(episodes) == MAX_FEED_EPISODES:
-            break
     return episodes
 
 
