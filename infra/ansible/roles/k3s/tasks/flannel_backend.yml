@@ -1,9 +1,10 @@
 ---
-# What the flannel backend needs, checked before a node's firewall or K3s
-# configuration changes (encrypt-cloud-pod-traffic D2 and D3). site.yml runs
-# this on every node before its first change, so a node that fails leaves no
-# other node's firewall on the new backend. inter_node.yml and validate.yml
-# import it again for the playbooks that enter the role elsewhere.
+# What the flannel backend needs, and what the run must not undo, checked
+# before a node's firewall or K3s configuration changes (encrypt-cloud-pod-traffic
+# D2 and D3). site.yml runs this on every node before its first change, so a
+# node that fails leaves no other node's firewall on the new backend.
+# inter_node.yml and validate.yml import it again for the playbooks that enter
+# the role elsewhere.
 
 # Prevents: a mistyped backend that leaves pod traffic on VXLAN, in the clear,
 # under a commit that reads as encrypted. Fires wrongly: never for a name in
@@ -16,6 +17,99 @@
     fail_msg: >-
       k3s_flannel_backend must be one of {{ k3s_flannel_backends | join(', ') }}.
       It is {{ k3s_flannel_backend | to_json }}.
+
+# Each read prints only what its guard needs, never the file: the role reads
+# no node file back to the controller (test_hosted_ansible_contract.py). Both
+# run in check mode too, so a --check run refuses as well. The deploy gate
+# (infra/scripts/verify_ansible_convergence.py) runs two real passes, and its
+# first pass stops here before it changes anything.
+- name: Read the flannel backend the node runs
+  ansible.builtin.command:
+    argv:
+      - "{{ k3s_flannel_python }}"
+      - -c
+      # Prints the backend Type, or nothing before the role installed the file.
+      # A file that does not parse fails the task: nothing then knows the backend.
+      - |
+        import json, os, sys
+        if os.path.exists(sys.argv[1]):
+            with open(sys.argv[1], encoding="utf-8") as conf:
+                print(json.load(conf)["Backend"]["Type"])
+      - "{{ k3s_flannel_conf_path }}"
+  register: k3s_flannel_type_running
+  changed_when: false
+  check_mode: false
+
+# Prevents: a run from a checkout older than the switch or the rollback, which
+# moves every firewall back to the other backend and restarts K3s on it outside
+# any window, so pod traffic silently changes encryption. Fires wrongly: on a
+# window's own run without the flag, which the window runbooks pass. A node with
+# no file yet, before the MTU rollout or before its first join, passes.
+- name: Refuse a run that would change the flannel backend outside a window
+  vars:
+    k3s_flannel_backend_running: >-
+      {{ k3s_flannel_backends | dict2items | selectattr('value.type', 'equalto', k3s_flannel_type_running.stdout)
+         | map(attribute='key') | first | default(k3s_flannel_type_running.stdout) }}
+  ansible.builtin.assert:
+    that:
+      - k3s_flannel_backend_running == k3s_flannel_backend or k3s_flannel_backend_change | bool
+    fail_msg: >-
+      {{ inventory_hostname }} runs the {{ k3s_flannel_backend_running }} flannel backend
+      ({{ k3s_flannel_conf_path }}), but this checkout requests {{ k3s_flannel_backend }}.
+      Nothing was changed. Run from a checkout at or after the commit that set
+      {{ k3s_flannel_backend_running }}, such as current main. Pass
+      --k3s-flannel-backend-change to infra/scripts/ansible_with_sops.sh only in the
+      operator window that changes the backend.
+  when: k3s_flannel_type_running.stdout | length > 0
+
+- name: Look for the K3s configuration the server runs
+  ansible.builtin.stat:
+    path: "{{ k3s_config_path }}"
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: k3s_config_running
+  when: k3s_node_role == 'server'
+
+# Counts lines, so its output carries none of the file, which holds the
+# cluster's secrets. The flag token is the kube-controller-manager option name;
+# templates/config.yaml.j2 is the file's only writer and writes it only in the
+# controller manager's arguments.
+- name: Count the certificate signing caps the server runs
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/grep
+      - --count
+      - --fixed-strings
+      - --
+      - cluster-signing-duration=
+      - "{{ k3s_config_path }}"
+  register: k3s_config_running_caps
+  changed_when: false
+  # grep exits 1 when it counts no line.
+  failed_when: k3s_config_running_caps.rc > 1
+  check_mode: false
+  when:
+    - k3s_node_role == 'server'
+    - k3s_config_running.stat.exists
+
+# Prevents: a run whose group variables lack the cap, which renders the server
+# configuration without it and restarts the server, so every certificate the
+# CSR API signs lives a year again and nothing reports it. Fires wrongly: on a
+# deliberate removal of the cap, which then needs its own reviewed change.
+- name: Refuse to drop the certificate signing cap the server runs
+  ansible.builtin.assert:
+    that:
+      - k3s_cluster_signing_duration | length > 0 or k3s_config_running_caps.stdout | int == 0
+    fail_msg: >-
+      {{ k3s_config_path }} on {{ inventory_hostname }} caps the certificates the CSR API
+      signs with cluster-signing-duration, but k3s_cluster_signing_duration is empty, so
+      this run would drop the cap. Nothing was changed. The cap lives in the maintained
+      inventory group variables, infra/ansible/group_vars/hosted_nodes.yml: copy them into
+      this checkout and run again.
+  when:
+    - k3s_node_role == 'server'
+    - k3s_config_running.stat.exists
 
 # Prevents: flannel and the private-link WireGuard binding one UDP port, where
 # the second to start fails, and K3s starting WireGuard with no flannel

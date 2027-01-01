@@ -146,6 +146,18 @@ from outside NetBird and a fresh managed connection still works.
 
 ## Converge the fleet
 
+Run the gate only from current `main`. A checkout from before the flannel
+backend and certificate cap guards carries no guard, and a run from it can
+rewrite every node's firewall.
+
+```bash
+git fetch origin && test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" && test -z "$(git status --porcelain)" && echo on-main
+```
+
+Expected result: `on-main`. If it prints nothing, stop, and update or replace
+the checkout first. Git ignores the maintained group variables, so they do not
+appear in the status.
+
 ```bash
 infra/scripts/validate.sh
 ```
@@ -157,14 +169,20 @@ link and Tang to the inventory, so a run over part of the fleet would remove
 the missing nodes' rules on every node it reaches. The shared control database
 is not in this inventory; substrate-infra converges it.
 
-A routine gate run restarts no K3s node for the flannel MTU: the k3s role
-leaves `k3s_flannel_mtu` unset, and then installs no flannel configuration. Its
-rollout is the reviewed commit that sets the value, merged and run in an
-operator window
-([cloud-dedicated-host.md](cloud-dedicated-host.md#roll-out-the-flannel-mtu)).
-Once the value is set, a gate run whose nodes already run at it changes
-nothing. Do not use the gate for the rollout itself: its output hides the
-MTU check's message.
+The flannel MTU and the flannel backend each change through a reviewed
+commit, merged and converged in an operator window
+([Roll out the flannel MTU](cloud-dedicated-host.md#roll-out-the-flannel-mtu),
+[Switch the flannel backend](cloud-dedicated-host.md#switch-the-flannel-backend)).
+A gate run on a node that does not yet run at the committed value stops and
+starts K3s there, before the window's own checks, and its output hides the
+role's message. So from that merge until the window's last step, do not run
+the gate. Once every node runs at the committed values, a gate run restarts
+no K3s node for them. A gate run from a checkout at or after the commit
+that added this paragraph stops before it changes anything in two cases: its
+flannel backend differs from the one a node runs, or its certificate cap is
+empty while the server runs one. An older checkout has no such guard. To fix
+a stopped run, run the gate from current `main`, with the maintained group
+variables copied in.
 
 ```bash
 set -euo pipefail

@@ -57,7 +57,7 @@ k3s_wireguard_mtu: 1420
 # that sets it, run in an operator window (docs/runbooks/cloud-dedicated-host.md).
 # Never unset it once set: a plain restart keeps flannel.1 at the old MTU. Undo
 # by setting the Cloud network's 1450, which is what flannel derives when unset.
-k3s_flannel_mtu: null
+k3s_flannel_mtu: 1400
 # The flannel backend that carries pod traffic between nodes
 # (encrypt-cloud-pod-traffic D1): vxlan sends it in the clear on the private
 # link, wireguard-native encrypts it. A change recreates the flannel device on
@@ -65,6 +65,14 @@ k3s_flannel_mtu: null
 # wireguard-native, run in an operator window (the same runbook). Roll back by
 # setting vxlan again with k3s_flannel_mtu kept.
 k3s_flannel_backend: vxlan
+# A run that would change a node's installed backend stops before it changes
+# anything (tasks/flannel_backend.yml), so a stale checkout cannot undo a switch.
+# Only an operator window that changes the backend sets it, with the
+# --k3s-flannel-backend-change flag of infra/scripts/ansible_with_sops.sh.
+k3s_flannel_backend_change: false
+# The interpreter that reads the node's flannel backend for that refusal: the
+# node's system Python, which Ansible itself needs there.
+k3s_flannel_python: /usr/bin/python3
 # Flannel's own WireGuard port. Not flannel's default 51820, which is
 # k3s_wireguard_port on a host that joins over the private-link WireGuard.
 k3s_flannel_wireguard_port: 51830
@@ -100,6 +108,9 @@ k3s_flannel_wireguard_modprobe: [/usr/sbin/modprobe, wireguard]
 # (group_vars/hosted_nodes.yml) sets 1h in the backend-switch window of
 # encrypt-cloud-pod-traffic (docs/runbooks/cloud-dedicated-host.md).
 k3s_cluster_signing_duration: ""
+# The server's K3s configuration. The cap guard in tasks/flannel_backend.yml
+# reads the file that tasks/server.yml writes.
+k3s_config_path: /etc/rancher/k3s/config.yaml
 # The pod network: K3s's own default. The server's cluster-cidr and the flannel
 # configuration both render it, and only with k3s_flannel_mtu, so that adding
 # it restarts no server outside the MTU rollout.

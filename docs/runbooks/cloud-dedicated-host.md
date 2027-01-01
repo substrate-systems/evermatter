@@ -136,10 +136,10 @@ first, as in [Roll out the flannel MTU](#roll-out-the-flannel-mtu).
 ## Roll out the flannel MTU
 
 Run this once per cluster, before the first dedicated join, in an operator
-window. The k3s role leaves `k3s_flannel_mtu` unset, and installs no flannel
-configuration while it is unset. The rollout is a reviewed commit that sets
-`k3s_flannel_mtu: 1400` in `infra/ansible/roles/k3s/defaults/main.yml`. 1400 is
-`k3s_vswitch_mtu`, the smallest dedicated link.
+window. The rollout is a reviewed commit that sets `k3s_flannel_mtu: 1400` in
+`infra/ansible/roles/k3s/defaults/main.yml`. 1400 is `k3s_vswitch_mtu`, the
+smallest dedicated link. Before that commit, the k3s role leaves
+`k3s_flannel_mtu` unset and installs no flannel configuration.
 
 A node's first `site.yml` run with the value installs the flannel
 configuration. It adds `flannel-conf` to the node's K3s configuration, and
@@ -150,7 +150,7 @@ pods keep running while K3s is stopped. The run fails unless `flannel.1` and
 VXLAN's 50 bytes.
 
 1. Check that every node's pod range is inside the role's `k3s_cluster_cidr`, `10.42.0.0/16`: `kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name} {.spec.podCIDR}{"\n"}{end}'`. If a range is outside it, stop: the role's value does not match the cluster.
-2. Do not start a platform deploy or a cell image release until the last step is done.
+2. Converge the fleet with the gate of [Converge the fleet](cloud-platform-deploy.md#converge-the-fleet) at current `main`, and wait for it to pass. The window's run then changes only the MTU. From then on, start no platform deploy or cell image release until the last step is done.
 3. Merge the reviewed commit only now: after the merge, every `site.yml` run, the deploy gate included, rolls the MTU out on each node it reaches.
 4. Converge the server, with the inventory and variables of [Add the host](#add-the-host): `infra/scripts/ansible_with_sops.sh --inventory infra/ansible/inventory.yml "${fleet_vars[@]}" -- --limit exomem-alpha`.
 5. If the cluster has agents, converge one canary agent, then each other agent, one at a time. End the same command with `-- --limit 'exomem-alpha,<agent>'`: an agent's run needs the server's facts from the same run, and the server reports no change.

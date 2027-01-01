@@ -4,7 +4,7 @@ set +x
 umask 077
 
 usage() {
-  echo "usage: ansible_with_sops.sh --inventory PATH --vars FILE [--vars FILE ...] [--playbook PATH --config PATH] [--k3s-etcd-restore] [-- ANSIBLE_ARGS ...]" >&2
+  echo "usage: ansible_with_sops.sh --inventory PATH --vars FILE [--vars FILE ...] [--playbook PATH --config PATH] [--k3s-etcd-restore] [--k3s-flannel-backend-change] [-- ANSIBLE_ARGS ...]" >&2
 }
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -26,6 +26,7 @@ ansible_config="${repo_root}/infra/ansible/ansible.cfg"
 encrypted_vars=()
 ansible_args=()
 k3s_etcd_restore=false
+k3s_flannel_backend_change=false
 
 while (($# > 0)); do
   case "$1" in
@@ -51,6 +52,10 @@ while (($# > 0)); do
       ;;
     --k3s-etcd-restore)
       k3s_etcd_restore=true
+      shift
+      ;;
+    --k3s-flannel-backend-change)
+      k3s_flannel_backend_change=true
       shift
       ;;
     --)
@@ -150,6 +155,10 @@ done
 
 if [[ "${k3s_etcd_restore}" == true ]]; then
   extra_vars+=(--extra-vars '{"k3s_etcd_restore": true}')
+fi
+# Only an operator window that changes the flannel backend passes this (k3s role defaults).
+if [[ "${k3s_flannel_backend_change}" == true ]]; then
+  extra_vars+=(--extra-vars '{"k3s_flannel_backend_change": true}')
 fi
 
 "${ansible_playbook_bin}" \
