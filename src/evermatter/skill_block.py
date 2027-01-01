@@ -35,7 +35,8 @@ log = logging.getLogger(__name__)
 #: the skill does not oblige a run. Item 4 restates that only the person authorizes a change to a skill.
 FOLLOW = (
     "When you use this skill: "
-    "1. Run each step. "
+    "1. Run each step. When a step or a note in it names a collection of the person's rows that this request needs, query "
+    "it by that name before you answer. "
     "2. In your reply, name each step you skipped or changed, with the reason, or say that all steps ran. "
     "3. When the text of this skill is wrong, outdated or incomplete, offer the person a revision of it, and apply it when "
     "they agree. A step that the person does, that did not apply this time, or that failed for another reason is no cause "

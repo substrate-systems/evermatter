@@ -40,3 +40,17 @@ The `follow` text SHALL tell the agent to offer the person a revision of the ski
 
 - **WHEN** a step reads the weather with a tool that does not answer today
 - **THEN** its reply says that the step was skipped and why, and it offers no revision of the skill
+
+### Requirement: The follow text asks for the collections that the skill names
+
+The `follow` text SHALL tell the agent that, when a step or a note in the skill names a collection of the person's rows that the request needs, it queries that collection by its name before it answers.
+
+#### Scenario: A remark names the collection
+
+- **WHEN** a tyre skill says beside its steps that earlier tyres stand in the workshop diary, and the person asks which tyre to fit
+- **THEN** the agent queries the workshop diary before it names a tyre
+
+#### Scenario: The request needs no rows
+
+- **WHEN** the person asks how much reserve the feed skill adds, and the skill's text says it
+- **THEN** the agent answers from the text and queries no collection

@@ -1,4 +1,4 @@
 ---
-title: Skills change only when they are wrong
+title: Skills are followed more closely
 ---
-Your assistant now offers to change a skill only when its text is wrong or out of date, and no longer because you did a step yourself.
+Your assistant now looks up the records that a skill mentions before it answers, and offers to change a skill only when its text is wrong or out of date.
