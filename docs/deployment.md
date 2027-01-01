@@ -2295,7 +2295,8 @@ config file: `video_scene_threshold`, `video_scene_hist_threshold` and
 `video_scene_frames: false`. The environment wins, and a change applies to videos processed
 after it. To upgrade already-indexed videos,
 run `evermatter backfill-media` — idempotent, and it replaces the
-old uniform CLIP rows with scene-aware ones.
+old uniform CLIP rows with scene-aware ones. A vault whose pages are in the store refuses that
+command and has no other way to give earlier videos their frames yet.
 
 **Semantic video segments** (`EVERMATTER_SEMANTIC_SEGMENTS`, on at home, off on Cloud unless set) make the
 moment the retrieval unit for audio/video. Transcripts render as one timed line
@@ -2310,7 +2311,9 @@ many lines, or too much text in them, to fit even so is not found by meaning; it
 words still find it. The worker re-embeds a video's sidecar once after its frame
 OCRs so segments see all signals (bounded, off the request path).
 Upgrade existing recordings with `evermatter backfill-media --retime` (opt-in —
-re-runs ASR; combine with `--rediarize` to gain both markers in one pass).
+re-runs ASR; combine with `--rediarize` to gain both markers in one pass). A vault whose pages
+are in the store refuses that command: there, `manage_memory` with `media.reprocess`
+transcribes one recording again, with times.
 
 **Install:** `uv sync --extra media --extra diarization`, then build the isolated
 sidecar with `pwsh -File scripts/setup-diarizer.ps1 -Prewarm` on Windows or

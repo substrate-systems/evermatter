@@ -12,6 +12,6 @@
 
 ## 2. Release
 
-- [ ] 2.1 Time the whole background job of a one-hour video on a computer without a graphics card: detection, text recognition, picture vectors, transcript and topic cut. If the two new parts take longer than the video itself, lower the limit of pictures or the number of windows.
+- [ ] 2.1 Time the whole background job of a one-hour video on a computer without a graphics card: detection, text recognition, picture vectors, transcript and topic cut. Record also how long a note that is saved during the cut waits for its vectors. If the two new parts take longer than the video itself, lower the limit of pictures or the number of windows.
 - [ ] 2.2 Measure the memory of the scene pass and of the topic cut in a Cloud cell. Switch them on there if the cell keeps its reserve.
-- [ ] 2.3 Give a vault in the store a way to bring both parts to earlier videos and recordings.
+- [ ] 2.3 Give a vault in the store a way to make the scene pictures of earlier videos, and to bring both parts to all earlier files in one run.
