@@ -1409,10 +1409,12 @@ one for it:
 1. Before the downgrade, run `evermatter lease status` with `EVERMATTER_VAULT_PATH` set. Note the database and the
    vault identifier.
 2. Close every chat and command that uses the vault, then install the older release.
-3. Run its coordinator with `EVERMATTER_LEASE_COORDINATOR_DB` set to that database, and set the variables of
-   "Single-host writer lease" above, with that vault identifier, for every process that opens the vault.
+3. Run its coordinator, `python -m evermatter.lease_coordinator`, with `EVERMATTER_LEASE_COORDINATOR_DB` set to that
+   database, and set the variables of "Single-host writer lease" above, with that vault identifier, for every process
+   that opens the vault.
 
-Pages, Records and Planning then work there, and a later release accepts the same settings. A rollback to files is no
+Pages, Records and Planning then work there through a running server, and a later release accepts the same settings.
+That release saves from one server at a time, and its one-off commands do not save to a vault in the store. A rollback to files is no
 way back to 0.267.0 for such a vault: its Records and Planning collections stay in the store.
 
 Migration refuses with `VAULT_STORE_SOURCE_ERASURE_IN_USE` while
