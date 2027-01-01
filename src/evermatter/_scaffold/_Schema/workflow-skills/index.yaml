@@ -65,3 +65,13 @@ skills:
       - find the video where
       - look inside this recording
       - what image/PDF/audio evidence do I have?
+  - name: evermatter-social-research
+    # The tool that this skill reads with. Where it is not served, the instructions and the Cloud plugins leave the
+    # skill out; an installed skills folder always holds it.
+    needs: read_public_page
+    standalone_authoring: true
+    purpose: Answer a question about public accounts, posts, comments or ads from what was read.
+    triggers:
+      - which of their posts did unusually well?
+      - what do people complain about in the comments?
+      - what is this competitor advertising?
