@@ -8,13 +8,14 @@ A change saved ahead of its day was served as the rule in force, and today's rul
 - A change whose `until` has passed no longer keeps the earlier unit replaced, unless a later unit replaced the change in turn.
 - A planned change that was itself replaced from an earlier day never holds, and the rule that it was to replace is served marked as not confirmed in force.
 - `as_of` and `until` are read on the owner's day, the server's where no time zone is set, and once for a request.
+- A replacement that is saved without a start, for a change that is still to come, is saved with today as its start.
 
 ## Capabilities
 
 ### Modified Capabilities
 
 - `context-activation`: when a unit replacement takes effect.
-- `semantic-write-contract`: a replacement may state when it ends.
+- `semantic-write-contract`: a replacement may state when it ends, and the replacement of a planned change states when it starts.
 
 ## Impact
 

@@ -7,7 +7,10 @@ at read, and an entity page's facet prose converts to addressable units in place
 
 from __future__ import annotations
 
+import re
 import time
+from datetime import UTC, date, datetime, timedelta, timezone
+from datetime import time as clock_time
 from pathlib import Path
 
 import pytest
@@ -21,6 +24,9 @@ from evermatter import (
     operation_entries,
     public_surface,
     public_tools,
+    record_currency,
+    temporal,
+    working_set_currency,
 )
 from evermatter import audit as audit_module
 from evermatter.governance.principal import owner_principal, request_scope
@@ -29,6 +35,7 @@ PAGE_ID = "00000000-0000-4000-8000-000000000091"
 PAGE = "Knowledge Base/Notes/Insights/supersede.md"
 ENTITY_PAGE = "Knowledge Base/Entities/Harbour Co-op.md"
 ENTITY_ID = "00000000-0000-4000-8000-000000000092"
+TODAY = "2026-11-20"
 
 
 def _page_source(body: str, *, type: str = "insight", extra: str = "") -> str:
@@ -536,6 +543,55 @@ def test_a_temporary_change_is_saved_with_its_end(tmp_path: Path) -> None:
 
     written = page.read_text(encoding="utf-8")
     assert "as_of: 2030-03-04" in written and "until: 2030-03-08" in written
+
+
+@pytest.mark.parametrize(("planned", "written"), [("2999-01-01", [TODAY]), ("2001-01-01", [])])
+def test_a_line_that_calls_off_a_planned_change_holds_from_the_day_it_is_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, planned: str, written: list[str],
+) -> None:
+    """Without a start, nothing on the page says later whether the planned change ever held."""
+    monkeypatch.setattr(working_set_currency, "owner_day", lambda _root: date.fromisoformat(TODAY))
+    page = _compact_entity_page(tmp_path)
+
+    with request_scope(owner_principal(surface="cli")):
+        change = {"note": ENTITY_PAGE, "category": "vendors", "kind": "claim"}
+        first = _call("add_observation", tmp_path, {
+            **change, "text": "Opens at ten.", "replaces": "claim-2", "as_of": planned,
+        })
+        _call("add_observation", tmp_path, {
+            **change, "text": "Opens at half past nine.", "replaces": first["unit"]["anchor"],
+        })
+
+    starts = re.findall(r"as_of: (\S+)", page.read_text(encoding="utf-8"))
+    assert starts == [planned, *written]
+
+
+def test_a_commit_after_midnight_writes_the_start_that_its_preview_had(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Half past eleven in the evening for the owner. The page's own `updated` day is the server's, and stays the same.
+    today, zone = date.today(), timezone(timedelta(hours=11, minutes=30))
+    clock = {"now": datetime.combine(today, clock_time(12), tzinfo=UTC)}
+    monkeypatch.setattr(temporal, "now", lambda: clock["now"])
+    monkeypatch.setattr(
+        record_currency, "owner_day",
+        lambda _root: record_currency.Day(clock["now"].astimezone(zone).date(), zone),
+    )
+    page = _compact_entity_page(tmp_path)
+
+    with request_scope(owner_principal(surface="cli")):
+        change = {"note": ENTITY_PAGE, "category": "vendors", "kind": "claim"}
+        first = _call("add_observation", tmp_path, {
+            **change, "text": "Opens at ten.", "replaces": "claim-2", "as_of": "2999-01-01",
+        })
+        _tool, leaf = _translate("add_observation", {
+            **change, "text": "Opens at half past nine.", "replaces": first["unit"]["anchor"],
+        })
+        preview = commands.op_observe_memory(tmp_path, **leaf, validate_only=True)
+        clock["now"] += timedelta(hours=1)
+        commands.op_observe_memory(tmp_path, **leaf, transition_token=preview["semantic"]["transition_token"])
+
+    assert re.findall(r"as_of: (\S+)", page.read_text(encoding="utf-8")) == ["2999-01-01", today.isoformat()]
 
 
 def test_a_reason_without_an_old_line_is_refused() -> None:
