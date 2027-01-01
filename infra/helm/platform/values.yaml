@@ -733,6 +733,10 @@ cloudGateway:
   # and dedicated complimentary sample account are verified. Ordinary Cloud
   # accounts do not require this separate reviewer authority.
   marketplaceReviewerAccessEnabled: false
+  # The calls that the gateway runs at once, for all customers together. One customer gets at most
+  # eight of them and one app four. A call that finds no free place waits for a moment. Each call
+  # may keep a 1 MiB body in memory, and the container has 512 MiB.
+  maxInflight: 16
   # automate-cloud-releases D5: while a cell refuses connections, as during its
   # upgrade, the gateway retries a request whose body fits the 1 MiB prepared
   # body, every intervalMs plus up to jitterMs, for budgetSeconds. It then
