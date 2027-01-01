@@ -2060,12 +2060,37 @@ def _link_line(body: str, match: Any) -> str:
     return body[start:end if end != -1 else len(body)]
 
 
+def _unit_words(body: str, at: int) -> str | None:
+    """The first paragraph of the unit whose `relations:` row stands at offset `at`: what its author says about the link.
+
+    None when no such row stands there; empty when the unit says nothing.
+    """
+    from . import markdown_regions, semantic_blocks
+
+    start = body.rfind("\n", 0, at) + 1
+    end = body.find("\n", at)
+    row = semantic_blocks.METADATA_ROW_RE.match(body[start:end if end != -1 else len(body)])
+    if row is None or semantic_blocks.normalize_label(row.group(1)) != "relations":
+        return None
+    number = len(body[:start].splitlines()) + 1
+    for block in semantic_blocks.scan_semantic_blocks(body):
+        if any(relation.line == number for relation in block.relations):
+            words: list[str] = []
+            for line in block.body.splitlines():
+                if not line.strip() or markdown_regions.heading_line(line) is not None:
+                    break
+                words.append(line)
+            return " ".join(" ".join(words).split())
+    return None
+
+
 def _connection_context(
     vault_root: Path, body: str, *, other_rel: str, resolver: Any,
     seen: Callable[[str], bool], sees_all: bool = False,
 ) -> str | None:
     """The body line holding a wikilink that resolves to `other_rel`, or None.
 
+    A unit's `relations:` row only names the link, so the unit's own first paragraph stands for it.
     A line that also links a page the caller may not see returns None: its
     prose could name that page, so the connection takes the target's lede.
     `seen` is the caller's catalogue view — the same one `by_path` gates with.
@@ -2101,7 +2126,10 @@ def _connection_context(
             elif not seen(candidate.path):
                 withheld = True
         if hit:
-            return None if withheld else line
+            words = None if withheld else _unit_words(body, match.start())
+            if words is None:
+                return None if withheld else line
+            return words if _links_released(vault_root, words, resolver=resolver, seen=seen, sees_all=sees_all) else None
     return None
 
 
