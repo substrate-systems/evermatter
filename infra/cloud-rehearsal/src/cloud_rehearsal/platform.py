@@ -103,7 +103,7 @@ class PlatformConfig:
     local_storage_coexistence: bool = False
     # Selects the local domain (design D1): new cells run on TopoLVM, their volume capped at this size.
     local_storage_cell_gib: int | None = None
-    operator_restore_abort: bool = False
+    operator_openings: bool = False  # the modes that mint a break-glass opening
     # The release mode's rollout settings (automate-cloud-releases D4, D5): cellctl's idle and force
     # minutes, and the gateway's hold budget. None leaves the chart's values, which are five and ten
     # minutes and a budget of 0, the value that turns the hold off.
@@ -231,7 +231,7 @@ def _render(stack: Stack, config: PlatformConfig) -> Platform:
         "templates/cellctl.yaml", "templates/cloud-gateway.yaml", "templates/cloud-storage-class.yaml",
         "templates/namespaces.yaml",
     )
-    if config.operator_restore_abort:
+    if config.operator_openings:
         show_only += ("templates/operator-access.yaml",)
     rendered = render_chart(
         stack, values,

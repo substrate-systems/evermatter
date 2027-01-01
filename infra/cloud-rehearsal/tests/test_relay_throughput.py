@@ -252,7 +252,8 @@ def test_executor_values_render_through_the_platform_chart_schema_and_egress_gua
 
 def test_relay_mode_setup_uses_tls_storage_and_a_versioned_bucket():
     """The protected readback refuses HTTP storage and the unversioned object's literal null version."""
-    args = SimpleNamespace(operator_restore_abort=False, owner_export=False, original_fixity=False, relay_throughput=True)
+    args = SimpleNamespace(operator_restore_abort=False, owner_export=False, original_fixity=False, relay_throughput=True,
+                           item_removal=False)
     shape = object_storage_shape(args, native_cli=False)
     assert shape.tls and shape.versioned
 

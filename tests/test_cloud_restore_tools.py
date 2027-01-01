@@ -548,7 +548,7 @@ def _offer_documents(
     statefulset = statefulset or {"spec": {"replicas": 1, "template": {"spec": {
         "containers": [{"name": "exomem", "image": IMAGE}]}}}}
     request = {"snapshot": SNAPSHOT, "path": "Knowledge Base/Evidence/Field/photo.bin", "kind": "file",
-               "sha256": "f" * 64}
+               "sha256": "f" * 64, "not_before": "1970-01-01T00:00:00+00:00"}
     return request, manifests.original_offer_documents(
         cell_id=CELL_ID, namespace=namespace, statefulset=statefulset, settings=_settings(manifests, ()), request=request,
         stored_key_id=stored_key_id,
