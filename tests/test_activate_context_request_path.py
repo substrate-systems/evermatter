@@ -473,7 +473,8 @@ def test_activation_returns_promptly_on_an_already_expired_budget(
     assert packet["request_budget"]["skipped"] == budget.skipped
     assert packet["request_budget"]["applied"] is True
     # Nothing was retrieved; the live capture policy, owed to a first request, is all the packet spends.
-    assert packet["budget"] == {"limit_chars": 6000, "used_chars": capture_carrier.size(packet["capture_policy"])}
+    assert packet["budget"] == {
+        "limit_chars": working_set.DEFAULT_BUDGET_CHARS, "used_chars": capture_carrier.size(packet["capture_policy"])}
 
 
 @pytest.mark.usefixtures("anchors_packet")  # tests the rollback packet; maps is the default
@@ -1489,6 +1490,8 @@ def test_nested_refresh_deferral_dispatches_once_after_an_exception_and_preserve
     # A real readiness abstention must flush its queued warm, too.
     index.reset()
     monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
+    # With time to wait, this recall would take the build with it and abstain from nothing.
+    monkeypatch.setattr(working_set_runtime, "first_turn_warm_wait_seconds", lambda: 0.0)
     try:
         cold = commands.op_activate_context(activation_vault, turn=TURN)
         assert cold["abstention"]["reason"] == "index_warming"

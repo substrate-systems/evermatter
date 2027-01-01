@@ -605,7 +605,8 @@ def test_a_recall_that_had_no_time_for_the_words_answers_for_them_when_the_door_
             (read_door._LEFT, marks), (read_door._AGAIN, again),
             (read_door.VOCABULARY_REPLAY, None if sample is None else read_door.vocabulary_replay(json.dumps(sample).encode())))]
         try:
-            return call("recall_context", {"turn": turn}), marks
+            # Room for both replies: one that was cut for the new words would differ in more than these.
+            return call("recall_context", {"turn": turn, "max_chars": 8000}), marks
         finally:
             for var, token in held:
                 var.reset(token)

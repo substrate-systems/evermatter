@@ -4979,6 +4979,10 @@ class UnsettledFacts:
     refusals: Mapping[str, str]
     #: The listed saves that landed and whose follow-up failed.
     landed: frozenset[str]
+    #: The listed saves that are not confirmed and whose settle step asks the person first.
+    read_first: frozenset[str]
+    #: Every save of the block that is not confirmed, listed or not.
+    unconfirmed: int = 0
 
 
 _KEPT_CHECK = ("A later save to the same place may already include this input. "
@@ -5207,6 +5211,11 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
             titles = " LEFT JOIN intake_titles AS title_row USING (seq)" if titled else ""
             split = failed_saves(conn, scopes, told_before)
             complete = split.complete
+            # The block lists a few saves; how many are not confirmed has its own counts, by scope.
+            unconfirmed = conn.execute(
+                f"SELECT COALESCE(SUM(n), 0) FROM intake_unknown_counts WHERE scope IN ({', '.join('?' for _scope in scopes)})",
+                scopes,
+            ).fetchone()[0] if write_intake_kept.ready(conn) else 0
             # The registration's age read runs only for a caller whose own scopes hold a save it could leave out.
             own_holds = conn.execute(
                 f"SELECT 1 FROM intake_receipt_counts WHERE scope IN ({', '.join('?' for _scope in scopes)}) "
@@ -5312,7 +5321,7 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
     from . import write_intake_pins
     from .write_intake_settle import shared_dismissal_allowed
 
-    saves, refusals, landed = [], {}, set()
+    saves, refusals, landed, read_first = [], {}, set(), set()
     # A counted save past its window offers the dismissal too: its reply has no name to offer it by.
     can_gather = gather_past
     for row in rows[:_UNSETTLED_LIMIT]:
@@ -5338,6 +5347,8 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
             # Every cell gives the same step, picked by the stored mark; no stored arguments are read (decision 7).
             save["committed"] = None
             save["next_step"] = unknown_step(row["title"], read_first=bool(row["read_first"]))
+            if row["read_first"]:
+                read_first.add(save["ref"])
         elif row["error_code"] == NOT_LANDED_CODE or (
             cloud and row["state"] == FAILED and row["custody"] and not row["commit_reached"]
             and row["error_code"] != write_intake_access.CONFIRMED_CLEANUP
@@ -5379,7 +5390,8 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
         _SPOKEN: spoken,
         _FACTS: UnsettledFacts(wording=wording, current=named_own + named_kept, past=past, cloud=cloud,
                                offers=can_gather and not cloud, retired=retired > 0, refusals=refusals,
-                               landed=frozenset(landed)),
+                               landed=frozenset(landed), read_first=frozenset(read_first),
+                               unconfirmed=max(unconfirmed, sum(save.get("committed", False) is None for save in saves))),
         "saves": saves,
         "queued": own_queued,
         "failed": own_failed,

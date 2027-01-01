@@ -8,6 +8,7 @@ tests/test_benchmark_capabilities.py
 tests/test_capture_carrier.py
 tests/test_capture_sweep_journey.py
 tests/test_cjk_readiness.py
+tests/test_cloud_kept_save.py
 tests/test_context_activation_audit.py
 tests/test_context_activation_continuity.py
 tests/test_context_activation_conversation_acceptance.py
@@ -22,9 +23,11 @@ tests/test_context_activation_real_compiler.py
 tests/test_context_activation_resolver_soundness.py
 tests/test_context_activation_turn_slice.py
 tests/test_continuation_checkpoint.py
+tests/test_cut_recall_save_notices.py
 tests/test_database_bootstrap_rotation_gate.py
 tests/test_dataset_identity_case_count.py
 tests/test_destination_cohesion_fixture.py
+tests/test_dismissal_guidance_places.py
 tests/test_distractor_template.py
 tests/test_due_state_emission_capture.py
 tests/test_epistemic_amendment_governance.py
@@ -52,6 +55,7 @@ tests/test_equivalence_selection.py
 tests/test_harness_capture_caching.py
 tests/test_hcp_backend_verifier.py
 tests/test_hook_activation_mode.py
+tests/test_hook_recall_bounds.py
 tests/test_hook_touched_repositories.py
 tests/test_hosted_ansible_secret_runner.py
 tests/test_hosted_bws_source.py
@@ -196,10 +200,15 @@ tests/test_protocol_schema_conformance.py
 tests/test_protocol_schema_drift.py
 tests/test_protocol_update_probe_matching.py
 tests/test_protocol_validity.py
+tests/test_read_door_judge_parts.py
+tests/test_read_door_recall.py
+tests/test_read_door_release_store.py
+tests/test_recall_delivery.py
 tests/test_recall_multilingual_embeddings.py
 tests/test_recall_multilingual_fixtures.py
 tests/test_recall_multilingual_lexical.py
 tests/test_recall_multilingual_twins_fixture.py
+tests/test_recall_reply_fits.py
 tests/test_records_contention_drill.py
 tests/test_records_recall_reconcile.py
 tests/test_release_acceptance.py

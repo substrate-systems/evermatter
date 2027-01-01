@@ -30,6 +30,7 @@ from test_read_page_parity import (  # noqa: E402
 from test_recall_parity import (  # noqa: E402, F401
     LEDGER,
     compact,
+    compiled_at,
     coordinator_url,
     engine_recall,
     ledger,
@@ -176,9 +177,9 @@ LAMP_TURNS = (
     "whale oil rule for the lantern",
     "Is there a spare lantern?",
     "lantern shed count of September",
-    {"turn": "How do I mix the lantern oil so that the paraffin does not leave soot?", "max_chars": 1500},
-    {"turn": "Who trims the wick of the lantern, and on which night is the beacon lit?", "max_chars": 800},
-    {"turn": SLED_TURN, "max_chars": 2600},
+    compiled_at("How do I mix the lantern oil so that the paraffin does not leave soot?", 1500),
+    compiled_at("Who trims the wick of the lantern, and on which night is the beacon lit?", 800),
+    compiled_at(SLED_TURN, 2600),
     # The agent's own line of what the turn is about finds pages beside it, and some that both find.
     {"turn": "What should be bought this week?", "conversation": {"focus": "Trimming the wick of a lantern"}},
     {"turn": "harbour beacon log", "conversation": {"focus": "Paraffin soot from cold lantern oil"}},
@@ -749,7 +750,7 @@ def test_a_lead_shows_the_rows_that_cite_its_page(
         # A whole recall has little room left for the rows that cite a lead.
         *({"turn": turn, "max_chars": 12_000}
           for turn in ("sextant repair", "barometer glass", "lantern oil mix", "harbour beacon log")), asked[0],
-        *({"turn": turn, "max_chars": room} for turn in asked for room in range(800, 2400, 80)), alone,
+        *(compiled_at(turn, room) for turn in asked for room in range(800, 2400, 80)), alone,
     ), carried={alone: "citations"})
     cited = [lead for packet in served for lead in packet["turn_slice"]["items"]]
     told = {(lead.get("cited_by_count"), len(lead.get("cited_by", ()))) for lead in cited}
@@ -798,7 +799,7 @@ def test_a_page_that_is_served_brings_what_keeps_going_wrong_with_it(
         "lantern oil mix",
         "How much beacon fuel did the night watch burn?",
         "What are the Cargo Sled constraints?",
-        *({"turn": "Who trims the wick of the lantern, and on which night is the beacon lit?", "max_chars": most}
+        *(compiled_at("Who trims the wick of the lantern, and on which night is the beacon lit?", most)
           for most in (900, 1200, 1500, 6000)),
     ))
     blocks = [packet.get("recurrence") for packet in served]

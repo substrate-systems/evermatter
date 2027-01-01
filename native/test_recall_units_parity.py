@@ -12,6 +12,7 @@ import sys
 import time
 import uuid
 from collections.abc import Iterator
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +28,7 @@ from test_recall_parity import (  # noqa: E402
     at_one_time,
     built_engine,  # noqa: F401
     call,
+    compiled_at,
     coordinator_url,  # noqa: F401
     difference,
     engine,  # noqa: F401
@@ -91,7 +93,7 @@ TURNS = (
     "slipway winter rules",
     {"turn": "What are the slipway winter rules?", "conversation": {"focus": "crate number 3"}},
     # The map leaves the turn's pages no room for a line, so nobody looks for their rules.
-    {"turn": "What are the slipway winter rules?", "max_chars": 500},
+    compiled_at("What are the slipway winter rules?", 500),
     "Thanks!",
 )
 
@@ -105,6 +107,8 @@ def test_the_stance_and_the_rules_in_force_are_python_s(vault_root, engine, tmp_
     [closed] = page("Closed habits", "type: insight\nstatus: active\nstance: true\n", "- [rule] A closed habit.\n").values()
     served = same_parts(vault_root, engine, tmp_path, packets, PAGES | {
         f"{folder}/closed-habits.md": closed,
+        # Room for some of the rules and not for all of them.
+        f"{SCHEMA}/activation-conventions.yaml": "schema_version: 1\nbudgets:\n  standing_rules_max_chars: 2400\n",
         "Knowledge Base/_access.yaml":
             f"readonly:\n  - {folder.partition('/')[2]}/\n  - {NOTES.partition('/')[2][:-2]}\n",
     }, TURNS)
@@ -118,6 +122,43 @@ def test_the_stance_and_the_rules_in_force_are_python_s(vault_root, engine, tmp_
     assert waxed and not any(item["shares_turn_terms"] for item in waxed), rules
     assert rules[-1]["state"] == "empty", rules[-1]
     assert rules[-2]["reason"] == "slice_unavailable", (served[-2]["turn_slice"], rules[-2])
+
+
+def changes(name: str, *dates: tuple[int, int]) -> str:
+    """A rule and the changes to it, each of which replaces the one before. Each has its start and its end in days from
+    today, and 0 where it states none."""
+    today, text = date.today(), ""
+    for at, days in enumerate(dates):
+        rows = [f"- id: {name}-{at}"]
+        rows += [f"- {row}: {today + timedelta(days)}" for row, days in zip(("as_of", "until"), days, strict=True) if days]
+        rows += [f"- relations: supersedes: [[#{name}-{at - 1}]]"] if at else []
+        text += "## Constraint\n" + "\n".join(rows) + f"\n\nThe {name} rope has colour {at}.\n\n"
+    return text
+
+
+#: A change that is to come, one that ended, a planned one that was replaced early and that replacement ended, and a
+#: planned one that was replaced by one that states no start.
+DATED = (
+    changes("bow", (0, 0), (5, 0)) + changes("stern", (0, 0), (-30, -10))
+    + changes("mast", (0, 0), (9, 0), (-5, 0)) + changes("keel", (0, 0), (-2, 0), (-5, 0))
+    + changes("deck", (0, 0), (9, 0), (-5, -3)) + changes("rail", (0, 0), (9, 0), (0, 0))
+)
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_a_change_with_dates_is_python_s(vault_root, engine, tmp_path, packets):  # noqa: F811
+    """Catches a change that is served as in force before its day, and an earlier rule that is served as settled after its
+    change ended or was replaced early."""
+    front = "type: insight\nstatus: active\nupdated: 2026-09-05\n"
+    served = same_parts(
+        vault_root, engine, tmp_path, packets,
+        page("Rope habits", f"{front}stance: true\n", DATED) | page("Mooring rope rules", front, DATED),
+        ("mooring rope rules", "What are the mooring rope rules?"),
+    )
+    for block in ("stance", "standing_rules"):
+        said = str([packet[block]["items"] for packet in served])
+        for mark in ("[Not in force before ", "a change to this ran from ", "was itself replaced from an earlier day"):
+            assert mark in said, (block, mark, said)
 
 
 PROFILES = "Knowledge Base/Notes/Profiles"
@@ -231,7 +272,7 @@ FIRINGS = (
     {"turn": "Which glaze firing schedule suits the kiln?", "conversation": {"focus": "celadon cones"}, "initiator": " "},
     {"turn": "Thanks!", "initiator": "studio-agent"},
     # No block names a next step, and the rules in force were not read: the step to search comes behind every block.
-    *({"turn": "Which glaze firing schedule suits the kiln this week?", "max_chars": size} for size in (500, 600, 800)),
+    *(compiled_at("Which glaze firing schedule suits the kiln this week?", size) for size in (500, 600, 800)),
 )
 
 

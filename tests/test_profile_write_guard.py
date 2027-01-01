@@ -488,6 +488,20 @@ def test_the_line_an_edit_rewords_is_not_listed_as_an_existing_one(pages: Path) 
     assert _listed(preview["semantic"]) == [COOP]
 
 
+@pytest.mark.parametrize("dates", ["- as_of: 2999-01-01\n", "- as_of: 2001-01-01\n- until: 2001-02-01\n"])
+def test_an_edit_lists_a_line_and_its_dated_change_as_the_page_has_them(pages: Path, dates: str) -> None:
+    """Recall marks such a line in front of its text. The preview compared the marked text with the page and lost it."""
+    dated = f"## Claim\n- id: later\n- category: rule\n{dates}- relations: supersedes: [[#finish]]\n\nTwo games at a time.\n"
+    _live(pages, PROFILE, f"- [rule] {FINISH} ^finish\n- [rule] Small text is fine.\n\n{dated}")
+
+    preview = _edit(
+        pages, PROFILE, validate_only=True, old_string="Small text is fine.", new_string="Large text.",
+    )["semantic"]
+
+    shown = [FINISH, "Two games at a time."] if "until" not in dates else [FINISH]
+    assert _listed(preview) == shown and preview["next_action"].startswith(SAME_CATEGORY)
+
+
 def test_a_replaced_body_lists_the_lines_it_keeps_beside_the_ones_that_are_new_in_it(pages: Path) -> None:
     _live(pages, PROFILE, LINES)
 

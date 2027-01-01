@@ -28,7 +28,7 @@ from test_read_door_serve import (  # noqa: F401 - the fixture is used by name
     ask,
     replaces_a_source,
 )
-from test_read_door_shadow import mcp, shadow  # noqa: F401 - the fixture is used by name
+from test_read_door_shadow import mcp, saves, shadow  # noqa: F401 - the fixture is used by name
 from test_recall_reply_fits import _packet as large_packet
 from test_recall_summary import _packet as summary_packet
 from test_service_ingress import _scope
@@ -71,6 +71,7 @@ from evermatter import (
     vocabulary_delta,
     working_set_runtime,
     write_intake_notice,
+    write_intake_recall,
     writer_lease,
 )
 from evermatter import vault as vault_module
@@ -292,13 +293,13 @@ def test_new_vocabulary_is_claimed_only_by_a_reply_that_carries_it(ask, connecto
     assert ask.attempts[-1].served and "vocabulary_delta" not in reply and len(claimed) == 2
 
 
-def test_a_recall_that_needs_more_room_is_the_workers(ask, connector, monkeypatch):  # noqa: F811
-    """Catches a refusal that the door words, and that no log and no count of the worker ever sees."""
+def test_a_recall_that_needs_more_room_than_asked_is_answered(ask, connector, monkeypatch):  # noqa: F811
+    """Catches a door that still refuses, or hands back, a recall asked for in less room than any answer takes."""
     monkeypatch.setattr(command_surface, "gateway_service_notice",
                         lambda: {"say": "Evermatter Cloud restarts tonight for an upgrade. " * 12})
-    connector(large_packet(), arguments={"max_chars": 500})
-    attempt = ask.attempts[-1]
-    assert not attempt.served and attempt.reason == "refused"
+    way, reply, _ = connector(large_packet(), arguments={"max_chars": 500})
+    assert way == "served" and ask.attempts[-1].served
+    assert "error" not in reply and "omitted" in reply
 
 
 def test_a_copy_of_a_recall_tells_and_counts_nothing(ask, recall, vault, monkeypatch):  # noqa: F811
@@ -794,6 +795,27 @@ def test_a_cut_explains_only_the_blocks_that_it_names(engine, named, again):
     assert right.verdict == "differs"
     found = settled(compare(mcp(cut), mcp(engine), ([], []), recall=True), moved=False, marked=True, again=again)
     assert found.verdict == "differs" and named in forbidding(found.verdict, found.classes)
+
+
+def test_a_reply_that_was_cut_beside_the_short_words_on_old_failures_still_tells_their_number():
+    """Catches a right engine that counts as wrong because only the worker's reply was cut and tells of old failures in one
+    sentence, and one that may give any number there. Without the proof of one fit, a cut explains nothing."""
+    old = lambda count, form: saves(past=count, form=form)  # noqa: E731
+    told = lambda reply: {name: reply[name] for name in ("save_notice", "unsettled_writes")}  # noqa: E731
+    cut = {name: value for name, value in packet(omitted=["map"]).items() if name != "map"}
+    # The save notices come after the fit, so its proof does not hold them.
+    fits = ([f"{read_door.FIT_BASIS}one:none", read_door.fit_result(cut), read_door.mark({"kind": read_door.FIT_CUT})],
+            [f"{read_door.FIT_BASIS}one:none", read_door.fit_result(packet())])
+    judged = lambda engine, marks: compare(  # noqa: E731
+        mcp(cut | told(old(3, write_intake_recall.SHORT))), mcp(engine), marks, recall=True)
+
+    for count, form, notice in ((3, write_intake_recall.WHOLE, "notice_unknown"), (2, write_intake_recall.WHOLE, "notice_differed"),
+                                (2, write_intake_recall.SHORT, "notice_differed"), (3, write_intake_recall.SHORT, None)):
+        engine = packet(**told(old(count, form)))
+        found = judged(engine, fits)
+        assert found.notice == notice and not forbidding(found.verdict, found.classes), found
+        unproved = judged(engine, ([], []))
+        assert "$.reply.map:extra" in forbidding(unproved.verdict, unproved.classes), unproved
 
 
 def test_a_page_that_the_cut_took_out_of_the_workers_own_reply_is_none_too_many():

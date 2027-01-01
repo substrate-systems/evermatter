@@ -15,5 +15,6 @@ def test_the_short_id_never_replaces_a_stored_id_or_row_id_field() -> None:
         _rows({}, {"id": "mine"}, {"id": "mine", "row_id": "also mine"}), profile="records"
     )["rows"]
     assert marked[0]["id"] == short
+    assert next(iter(marked[0])) == "id"  # before record_id, which no edit takes
     assert (marked[1]["id"], marked[1]["row_id"]) == ("mine", short)
     assert (marked[2]["id"], marked[2]["row_id"]) == ("mine", "also mine")

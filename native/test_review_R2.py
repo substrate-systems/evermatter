@@ -52,17 +52,15 @@ from test_search_parity import serving, settled  # noqa: E402
 
 from evermatter import (  # noqa: E402
     commands,
-    domain_profiles,
     due_state,
     init,
     kbdir,
-    positions,
     read_engine_client,
     read_engine_search_state,
     readiness,
     source_corrections,
-    stance,
     standing_rules,
+    working_set_currency,
 )
 from evermatter.collection_store import capability  # noqa: E402
 from evermatter.governance import principal  # noqa: E402
@@ -598,8 +596,8 @@ def test_a_rule_ends_when_the_day_turns_under_a_running_engine(engine, tmp_path,
             return dt.date.today() + dt.timedelta(days=2)
 
     async def two_days_on(client, root):
-        for module in (standing_rules, stance, positions, domain_profiles):
-            monkeypatch.setattr(module, "date", Later)
+        day = working_set_currency.owner_day
+        monkeypatch.setattr(working_set_currency, "owner_day", lambda root: day(root) + dt.timedelta(days=2))
         monkeypatch.setattr(read_engine_search_state, "datetime", types.SimpleNamespace(**{**vars(dt), "date": Later}))
         return []
 

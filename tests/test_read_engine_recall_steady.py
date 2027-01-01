@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import re
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -86,6 +87,23 @@ def test_a_frame_holds_what_the_vault_the_settings_and_the_surface_say_now(
     assert not lost, "a change did not reach the frame"
     monkeypatch.setattr(read_engine_recall_steady, "_basis", lambda _root, _pages: None)
     assert steady(built()) == kept[-1] == kept[-2]
+
+
+def test_the_day_of_a_frame_is_never_kept(store_vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a kept part that holds the day of the first recall, so that a dated line never starts or ends there."""
+    today = date(2026, 11, 20)
+    monkeypatch.setattr(working_set_currency, "owner_day", lambda _root: today)
+
+    def days() -> dict[str, str]:
+        with library_scope():
+            parts = read_engine_recall_state.recall_frame_state(store_vault, {"turn": "kiln firing"})["parts"]
+        return {name: part["session"]["today"] for name, part in parts.items() if "session" in (part or {})}
+
+    first = days()
+    assert first.keys() == {"stance", "standing_rules", "positions", "domain_profiles"}
+    assert set(first.values()) == {"2026-11-20"}
+    today = date(2026, 11, 21)
+    assert set(days().values()) == {"2026-11-21"}
 
 
 def test_the_words_of_a_turn_are_written_again_only_when_one_of_them_is_another(

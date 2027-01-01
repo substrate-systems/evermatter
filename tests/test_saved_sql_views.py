@@ -956,7 +956,7 @@ def test_a_ledger_that_drops_its_newest_rows_drops_the_units_only_they_served(st
     ledgers._ready(store, ledgers.LEDGER)
     ledgers.publish(store.root)
 
-    [entry] = _activate(store.root, turn=ledgers.TURN)["subject_records"]["entries"]
+    [entry] = _activate(store.root, turn=ledgers.TURN, max_chars=6000)["subject_records"]["entries"]
 
     assert entry["total"] == {"sum": 100, "rows": 10} and "newest" not in entry
     assert entry["units"] == {"amount": "h"} and "unresolved_units" not in entry

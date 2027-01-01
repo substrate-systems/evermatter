@@ -380,6 +380,7 @@ def test_each_arm_reports_recall_latency_and_the_packets_that_ran_out_of_budget(
     cases = [{"id": f"c{n}", "turn": "t", "decisive_refs": [target]} for n in range(5)]
     starved = [{"role": "task_context", "reason": "budget"}]
     failed = [{"role": "anchors", "reason": "lane_failed"}]
+    loading = [{"role": "task_context", "reason": "links_loading"}]
     capped = [{"role": "ambiguity", "reason": "lane_truncated"}]
     base_rows = [_row(f"c{n}", _packet(), [], recall_ms=10.0 * (n + 1)) for n in range(5)]
     base_rows[1] = _row("c1", _packet(missing=starved), [], recall_ms=20.0)
@@ -387,7 +388,7 @@ def test_each_arm_reports_recall_latency_and_the_packets_that_ran_out_of_budget(
     cand_rows = [
         _row("c0", _packet(missing=failed), [], recall_ms=15.0),
         _row("c1", _packet(missing=starved + failed), [], recall_ms=25.0),
-        _row("c2", _packet(), [], recall_ms=35.0),
+        _row("c2", _packet(missing=loading), [], recall_ms=35.0),
         _row("c3", None, [], recall_ok=False, recall_ms=900.0),
         _row("c4", _packet(), [], recall_ms=55.0),
     ]
@@ -397,13 +398,13 @@ def test_each_arm_reports_recall_latency_and_the_packets_that_ran_out_of_budget(
     base, cand = report["arms"]["base"], report["arms"]["cand"]
     # `lane_truncated` is a cap on a list, not a budget miss; five calls at 10..50 ms.
     assert base["recall_gaps"] == {
-        "reasons": ["budget", "lane_failed"],
+        "reasons": ["budget", "lane_failed", "links_loading"],
         "packets": 1,
         "case_ids": ["c1"],
     }
     assert (base["recall_latency"]["p50_ms"], base["recall_latency"]["p95_ms"]) == (30.0, 48.0)
     assert base["recall_latency"]["max_ms"] == 50.0
-    assert cand["recall_gaps"]["case_ids"] == ["c0", "c1"]
+    assert cand["recall_gaps"]["case_ids"] == ["c0", "c1", "c2"]
     # A failed call is counted by kind and has no latency, so it never reads as a 900 ms maximum.
     assert cand["recall_latency"]["errors"] == {"exception": 1}
     assert (cand["recall_latency"]["ok"], cand["recall_latency"]["max_ms"]) == (4, 55.0)

@@ -1860,6 +1860,17 @@ def transition_token_stamp(token: str | None) -> str | None:
     return stamp if type(stamp) is str and stamp else None
 
 
+def transition_token_made_at(token: str | None) -> dt.datetime | None:
+    """Return the instant at which a preview made this token. Its `stamp` can be a bare day, which gives no instant."""
+    if token is None:
+        return None
+    try:
+        value = _decode_existing_transition_token(token)
+    except SemanticWriteError:
+        return None
+    return dt.datetime.fromisoformat(value["history_at"].replace("Z", "+00:00"))
+
+
 def _reviewed_transition_delta(
     transition_token: str | None,
     now: dt.date | dt.datetime,

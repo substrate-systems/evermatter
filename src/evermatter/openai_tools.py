@@ -480,7 +480,7 @@ PASSTHROUGH_TEXTS: dict[str, tuple[str, dict[str, str | None]]] = {  # nosemgrep
         "user_summary says what was found and limits what was not checked. Open leads with read_page. Before you ask "
         "the person to choose, present a plan or stop, recall with that decision as the turn. Cite a standing decision "
         "that settles a routine choice, and always ask about money, production, irreversible or public steps.",
-        {"turn": "The request, not the conversation.", "max_chars": "500 to 8,000.",
+        {"turn": "The request, not the conversation.", "max_chars": "500 to 20,000.",
          "purpose": "Why you recall, when a sharing rule depends on it.",
          "continuity": "From your last recall, unchanged.", "anchor": "Reference of a subject already settled.",
          "client": "Your app's name.", "session": None, "workspace": "Project key or folder.",

@@ -283,7 +283,8 @@ def test_a_reader_is_told_at_once_of_a_collection_that_it_may_see(kept, monkeypa
 @pytest.mark.parametrize("caller", [OWNER, _external()], ids=["owner", "restricted"])
 @pytest.mark.parametrize("change", ["edited", "removed"])
 def test_a_state_is_not_said_again_once_its_row_changed(kept, monkeypatch, caller, change):
-    """The manifest stays as it was, so only the collection's rows tell that the state is old.
+    """The manifest stays as it was, so only the collection's rows tell that the state is old. The turn names
+    the collection, as another turn gets its line without a row.
 
     A recall quotes no row of a collection that the store holds, as each would cost a request of its own. There the
     case says that no row is quoted at all.
@@ -293,7 +294,7 @@ def test_a_state_is_not_said_again_once_its_row_changed(kept, monkeypatch, calle
         _reset_caches()
     kept.warm()
     quoted = not kept.live
-    assert (CRACKED in _state(_recall(kept.root, "", caller), CRANE)) == quoted, "control: the row is the state"
+    assert (CRACKED in _state(_recall(kept.root, CRANE_TITLE, caller), CRANE)) == quoted, "control: the row is the state"
     with monkeypatch.context() as held:
         _freeze(held)
         if change == "edited":
@@ -303,13 +304,13 @@ def test_a_state_is_not_said_again_once_its_row_changed(kept, monkeypatch, calle
 
         for files in kept.states_of_files():
             for _again in range(2):
-                packet = _recall(kept.root, "", caller)
+                packet = _recall(kept.root, CRANE_TITLE, caller)
                 assert CRACKED not in str(packet), files
                 if _served_map(packet, caller) and change == "edited":
                     assert (REPAIRED in _state(packet, CRANE)) == quoted, files
 
     kept.warm()
-    state = _state(_recall(kept.root, "", caller), CRANE)
+    state = _state(_recall(kept.root, CRANE_TITLE, caller), CRANE)
     assert CRACKED not in state and (REPAIRED in state) == (quoted and change == "edited")
 
 

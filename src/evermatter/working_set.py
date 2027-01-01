@@ -31,7 +31,8 @@ import posixpath
 import time
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import date
 from functools import partial
@@ -46,6 +47,7 @@ from . import (
     chance_band,
     context_intents,
     context_roles,
+    date_precision,
     entity_types,
     lifecycle_statuses,
     published_admission,
@@ -71,9 +73,16 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-DEFAULT_BUDGET_CHARS = 6000
+#: A safety net: replies are meant to be shorter than this, by what they hold.
+DEFAULT_BUDGET_CHARS = 20_000
 MIN_BUDGET_CHARS = 500
-MAX_BUDGET_CHARS = 8000
+#: The most a caller may ask for. Codex, the client with the smallest published ceiling for one tool reply, carries
+#: about twice as many bytes.
+MAX_BUDGET_CHARS = 20_000
+#: Where a recall that names no size stops carrying what its turn can do without: general lists give way above it.
+LISTS_BUDGET_CHARS = 6000
+#: The size of the packet that a session profile view is built in.
+PROFILE_BUDGET_CHARS = 8000
 #: The size a unit is designed to fit, and the ceiling past which it is not
 #: served as a unit at all. A unit is never cut short: a scoped claim ("for
 #: chronic X only") loses its meaning with its qualifier, so a unit that is
@@ -433,6 +442,43 @@ class LaneResult(NamedTuple):
     # Closed retrieval outcomes, not knowledge vocabulary.
     task_status: Literal["unavailable", "unsupported", "budget"] | None = None
     task_truncated: bool = False
+
+
+class _CutLater(NamedTuple):
+    """A packet that is compiled at the ceiling and cut to its caller's size afterwards (`recall_fit.fit`)."""
+
+    #: The size that the caller named, or None for none.
+    named: int | None
+
+
+#: Set while a packet that is cut later is compiled. Every other packet reaches its reader as it is compiled.
+_CUT_LATER: ContextVar[_CutLater | None] = ContextVar("evermatter_recall_cut_later", default=None)
+
+
+@contextmanager
+def named_size(chars: int | None):
+    """Compile a packet that is cut later to the size that its caller named, or None where it named none."""
+    token = _CUT_LATER.set(_CutLater(chars))
+    try:
+        yield
+    finally:
+        _CUT_LATER.reset(token)
+
+
+def cut_later() -> bool:
+    """Whether the packet that is compiled now is cut to its caller's size afterwards.
+
+    Only the connector's compact recall is. The REST door, the command line and a full reply get the packet as it is
+    compiled, and the prompt hook then shows a block whole or not at all, so their blocks keep the smaller bounds.
+    """
+    return _CUT_LATER.get() is not None
+
+
+def lists_size() -> int:
+    """The size that the general lists of a packet compiled at the ceiling are made for: the caller's own where it named
+    one, else the size that they give way at."""
+    cut = _CUT_LATER.get()
+    return LISTS_BUDGET_CHARS if cut is None or cut.named is None else cut.named
 
 
 def clamp_budget(value: object, *, minimum: int = MIN_BUDGET_CHARS) -> int:
@@ -1851,6 +1897,10 @@ def attach_task_links(
 
     `target_paths`, when given, receives each listed link's `target_ref` mapped to its page path.
 
+    The reason is `links_loading` when the graph cannot answer because its own start-up proof is still open, and
+    `lane_failed` for every other lookup that failed. No other part of the start, such as a model that still
+    loads, says anything about the graph.
+
     Links are read only for the leads that projection kept, and only with the time that projection left: a lead
     without its links still serves the turn, but a link lookup that ran first could spend the deadline that
     projection needed and drop every lead. No neighbour page becomes a candidate by itself.
@@ -1858,7 +1908,7 @@ def attach_task_links(
     A link carries `build_why`, not a `why`: the reason reads pages and the allowance serves about one link per
     lead, so the caller builds a link's reason only when it first tries the link (see `context_task._reasoned`).
     """
-    from . import find_types
+    from . import epistemic_graph, find_types
 
     def timed(build: Callable[[], str]) -> Callable[[], str]:
         def run() -> str:
@@ -1873,6 +1923,7 @@ def attach_task_links(
         return ["budget"]
     unread: set[str] = set()
     truncated: set[str] = set()
+    loading = False
     try:
         with find_types.timing_span(timings, "working_set.task_context_links"):
             links = read_connections(
@@ -1880,11 +1931,13 @@ def attach_task_links(
                 by_path=link_targets, visible=caller.visible, per_seed=TASK_LINKS_PER_CANDIDATE,
                 defer_why=True, purpose=caller.purpose, unread=unread, truncated=truncated,
             )
+        loading = (links is None and epistemic_graph.graph_enabled()
+                   and epistemic_graph.startup_source_proof_pending(vault_root))
     except Exception:  # noqa: BLE001 - an unavailable graph does not discard independent recall
         log.debug("task-context links unavailable", exc_info=True)
         links = None
     if links is None:
-        return ["lane_failed"]
+        return ["links_loading" if loading else "lane_failed"]
     for candidate in candidates:
         listed, omitted = links.get(candidate["source_ref"], ((), 0))
         if target_paths is not None:
@@ -2950,6 +3003,7 @@ def _unit_items(
                     **({"verdict": hit.verdict} if getattr(hit, "verdict", None) else {}),
                     **({key: getattr(hit, key) for key in semantic_units.GOVERNED_UNIT_METADATA_KEYS if getattr(hit, key, None)}),
                     "superseded_by": superseded_by,
+                    **{f"unit_{key}": value for key, value in date_precision.stated(hit).items() if key != "as_of_precision"},
                     "page_updated": str(getattr(hit, "parent_updated", "") or ""),
                     "supersedes_targets": list(supersedes),
                 },

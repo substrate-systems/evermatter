@@ -183,10 +183,13 @@ class _Item:
 
 def settings_for(vault_root: Path) -> _Settings | None:
     """The block's budgets from the activation conventions; None when the vault turns it off (a zero cap)."""
+    from . import working_set
+
     conventions = activation_conventions.load_conventions(vault_root).conventions
-    chars, collections, rows, deadline, scan = (
-        conventions.budget(name) for name in ("records_max_chars", "records_max_collections", "records_rows",
-                                              "records_deadline_ms", "records_scan_rows"))
+    chars = conventions.block_chars("records_max_chars", cut_later=working_set.cut_later())
+    collections, rows, deadline, scan = (
+        conventions.budget(name) for name in ("records_max_collections", "records_rows", "records_deadline_ms",
+                                              "records_scan_rows"))
     if None in (chars, collections, rows, deadline, scan) or not chars or not collections:
         return None
     return _Settings(int(chars), int(collections), int(rows), float(deadline) / 1000, int(scan))

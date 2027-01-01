@@ -77,6 +77,6 @@ def test_the_engine_gets_the_symbol_of_a_unit_that_the_vault_retired(tmp_path: P
         "attributes": {"symbol": "st", "quantity": "mass", "factor": "635029318/100000000", "offset": "0"},
     }}}), encoding="utf-8")
     shown = measurement_units.shown(tmp_path, {"weight": "stone"})["units"]["weight"]
-    ledger = read_engine_recall_day._digest(tmp_path)
+    ledger = read_engine_recall_day._digest(tmp_path, False)
     subject = read_engine_recall_day._subject_records(tmp_path, {"turn": "What about the loan?"})
     assert ledger["units"]["stone"] == subject["units"]["stone"] == shown == "st"

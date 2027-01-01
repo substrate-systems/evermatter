@@ -190,7 +190,7 @@ def test_a_reply_down_to_its_counts_drops_the_marks_and_the_rule(vault):  # noqa
 
     root, writer = vault
     plan(writer, 1, VOUCHER, window_end="2026-12-16")
-    short = recall_fit._agenda_counts(agenda.prepare(root, 6000))
+    short = recall_fit._agenda_less(agenda.prepare(root, 6000), recall_fit._AGENDA_COUNTS)
     assert short["counts"]["next_days"] == 1 and short["cut"] == {"rows": 1}
     assert "raise" not in json.dumps(short)
 

@@ -52,6 +52,8 @@ _ABSTAINED = {
 }
 
 _LIMIT_OUT_OF_TIME = "Memory ran out of time, so part of it was not searched."
+#: The links of a lead that this process has not loaded yet. Nothing of the search is short, and no read failed.
+_LIMIT_LINKS_LOADING = "Links between notes are still loading."
 _LIMIT_DID_NOT_FIT = "More leads matched than this reply could hold; ask again with a larger max_chars, or use search_memory."
 _LIMIT_UNAVAILABLE = "Part of memory could not be read this time (<blocks>)."
 _LIMIT_PROFILES_UNREAD = "This message's own topics were not checked for goals; only the goals of the project you are working in were looked up."
@@ -121,7 +123,7 @@ _UNAVAILABLE = "unavailable"
 _RULES_OFF = frozenset({"slice_off", "disabled"})  # nosemgrep: ep-word-set -- closed reasons the block declares.
 #: The gaps of one call. A later call may not have them, so the runtime keeps no packet with one either.
 _GAPS_OF_ONE_CALL = frozenset({  # nosemgrep: ep-word-set -- closed reasons the packet declares.
-    _LANE_FAILED, "task_lookup_unavailable", "task_lookup_budget"})
+    _LANE_FAILED, "task_lookup_unavailable", "task_lookup_budget", "links_loading"})
 #: The states of the text encoder that end by themselves.
 _ENCODER_LATE = frozenset({"warming", "busy"})  # nosemgrep: ep-word-set -- closed states the packet declares.
 #: The entry states of the `records` block (`records_rows`) that carry rows.
@@ -249,6 +251,8 @@ ITEM_KEEP = frozenset(
 METHOD_ITEM_KEEP = ITEM_KEEP | frozenset({"approval", "contract", "skill"})
 #: Item keys a block keeps beyond ITEM_KEEP: a rule's page, whether it shares the turn's words, and the rule it replaced.
 _BLOCK_ITEM_KEEP: Mapping[str, frozenset[str]] = {
+    # The next step can say that the check date of a served line has passed.
+    "stance": ITEM_KEEP | frozenset({"review_due"}),
     "standing_rules": ITEM_KEEP | frozenset({"page_ref", "shares_turn_terms", "replaced"}),
     # The route that put a profile in the block, with its floor and, for a caller who sees every line, its score.
     "domain_profiles": ITEM_KEEP | frozenset({"basis"}),
@@ -446,7 +450,8 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[fro
 
     fired = dict.fromkeys(
         ("out_of_time", "did_not_fit", "unavailable", "rules_off", "profiles_unread", "collections_unavailable", "stale",
-         "collections_reached", "planning_reached", "words_unshown", "words_unchecked", "incomplete_records"),
+         "collections_reached", "planning_reached", "words_unshown", "words_unchecked", "incomplete_records",
+         "links_loading"),
         False,
     )
     abstained = bool(packet.get("abstained"))
@@ -555,7 +560,9 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[fro
     )
 
     whole = [] if any(e.get("role") == "records" for e in entries) else _served_whole(packet)
+    fired["links_loading"] = "links_loading" in reasons
     sentences = {
+        "links_loading": _LIMIT_LINKS_LOADING,
         "out_of_time": _LIMIT_OUT_OF_TIME,
         "did_not_fit": _LIMIT_DID_NOT_FIT,
         "unavailable": (
@@ -673,7 +680,7 @@ def _user_summary(
     elif rows and "out_of_time" in fired:
         # A row in the first sentence would hide that the pages were not searched.
         summary = f"{_LIMIT_OUT_OF_TIME} {summary}"
-    elif limits:
+    elif limits and fired != {"links_loading"}:
         summary += " " + _SUMMARY_INCOMPLETE
     return summary + _agenda_line(packet)
 
@@ -828,6 +835,9 @@ def _compact_block(name: str, block: Any) -> dict[str, Any] | None:
             out["methods"] = {
                 "items": [_reduce_item(item, METHOD_ITEM_KEEP) for item in methods.get("items") or []]
             }
+    if name == "stance" and block.get("omitted"):
+        # How many lines the reply lacks: those that it holds do not show that there are more.
+        out["omitted"] = block["omitted"]
     return out
 
 

@@ -2127,9 +2127,10 @@ excludes all three. A map item omits `topics` when it has none, and omits
 
 The default MCP reply is then cut to `max_chars` as a whole, notices and escapes included. `omitted`
 names each block that the reply holds in part or not at all. The saving policy shortens to its lead
-sentence and never goes. When nothing that the recall found fits beside the status, the reply is the
-refusal `RECALL_NEEDS_ROOM` with a retry. `response_detail="full"`, REST and the CLI return the whole
-packet.
+sentence and never goes. A call that names no `max_chars` gets a reply that gives up its general lists
+above 6,000 characters and keeps what the turn needs up to 20,000. When no answer fits the size, the
+notices on earlier saves go first, and then the size doubles until an answer fits, up to 20,000.
+`response_detail="full"`, REST and the CLI return the whole packet.
 
 A client that holds the current map can send its `continuity` token back. When the map that the
 call would serve has the generation in that token, the `map` block has `unchanged: true` and no

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -221,6 +222,15 @@ class Basis:
     # Safe only because a Basis serves one principal for one operation; a long-lived or shared Basis would leak one caller's admission to another.
     _refused: dict[tuple[str, str | None], bool] = field(default_factory=dict, init=False, repr=False)
     _unavailable: bool = field(default=False, init=False, repr=False)
+    _today: date | None = field(default=None, init=False, repr=False)
+
+    def today(self) -> date:
+        """The owner's day, read once, so that one operation reads every unit on the same day."""
+        if self._today is None:
+            from . import working_set_currency
+
+            self._today = working_set_currency.owner_day(self.root)
+        return self._today
 
     def classify(
         self, value: object, *, path: str | None = None,

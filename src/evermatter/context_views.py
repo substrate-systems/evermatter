@@ -886,6 +886,7 @@ def _prepare(
     vault_root: Path, path: str, caller: CallerView | None, purpose: str | None = None,
     freshness_stamp: str = "", *, timings: find_types.FindTimings | None = None,
     fold: str = context_catalogue.FOLD_INLINE, keyed: bool = False,
+    warm_wait: Callable[[], float] | None = None,
 ) -> _Prepared:
     """Resolve the ref and bring the catalogue forward. Reads no entry.
 
@@ -922,6 +923,7 @@ def _prepare(
             root, freshness_stamp=freshness_stamp, visible=lag_visible,
             registry_visible=caller.projects_admitted, fold=fold,
             abstains_on_lag=caller.restricted,  # `_usable` answers warming for it while the catalogue lags unlisted
+            warm_wait=warm_wait,
         )
     return _Prepared(root, target, ref, key, registries, caller, state, catalogue, unlisted)
 
@@ -1137,7 +1139,7 @@ def _compile_profile(prepared: _Prepared) -> View:
         items=tuple(replace(item, title=_unlinked(item.title), why=egress.without_wikilinks(item.why),
                             text="" if item.level == "page" else egress.without_wikilinks(item.text)) for item in items),
         anchors=(), roles=roles, current_state=state, ambiguity=(), missing=missing,
-        max_chars=working_set.MAX_BUDGET_CHARS, generation={}, status="resolved",
+        max_chars=working_set.PROFILE_BUDGET_CHARS, generation={}, status="resolved",
         status_basis=basis, visible=visible,
     )
     missing = packet["missing"]
@@ -2022,6 +2024,7 @@ def activation_packet(
     standing_rules: Callable[[CallerView, Mapping[str, Any]], dict[str, Any]] | None = None,
     reached: Callable[[], Collection[str]] | None = None,
     repository: str | None = None, workspace: str | None = None, repositories: Sequence[str] = (),
+    warm_wait: Callable[[], float] | None = None,
 ) -> dict[str, Any]:
     """Serve the turn-independent map from the published catalogue for this caller.
 
@@ -2073,7 +2076,7 @@ def activation_packet(
                     native_skills=native_skills, known_skills=known_skills, known_stance=known_stance,
                     known_profiles=known_profiles, turn=turn, focus=focus, snapshot=snapshot, positions=positions,
                     standing_rules=standing_rules, reached=reached, repository=repository, workspace=workspace,
-                    repositories=repositories,
+                    repositories=repositories, warm_wait=warm_wait,
                 )
         return _activation_packet(
             vault_root, max_chars, purpose, generation, timings, turn_leads, known_generation,
@@ -2081,7 +2084,7 @@ def activation_packet(
             native_skills=native_skills, known_skills=known_skills, known_stance=known_stance,
             known_profiles=known_profiles, turn=turn, focus=focus, snapshot=snapshot, positions=positions,
             standing_rules=standing_rules, reached=reached, repository=repository, workspace=workspace,
-            repositories=repositories,
+            repositories=repositories, warm_wait=warm_wait,
         )
 
 
@@ -2114,6 +2117,7 @@ def _activation_packet(
     standing_rules: Callable[[CallerView, Mapping[str, Any]], dict[str, Any]] | None = None,
     reached: Callable[[], Collection[str]] | None = None,
     repository: str | None = None, workspace: str | None = None, repositories: Sequence[str] = (),
+    warm_wait: Callable[[], float] | None = None,
 ) -> dict[str, Any]:
     freshness_key = str(generation.get("freshness_key") or "")
     with find_types.timing_span(timings, "working_set.catalogue"):
@@ -2130,7 +2134,7 @@ def _activation_packet(
         prepared = _prepare(
             root, MAP_REF, caller, purpose, freshness_key, timings=timings,
             fold=context_catalogue.FOLD_DEFER if deferring else context_catalogue.FOLD_INLINE,
-            keyed=family is not None,
+            keyed=family is not None, warm_wait=warm_wait,
         )
     catalogue = prepared.catalogue
     completion_holds = ExitStack()
@@ -2198,7 +2202,7 @@ def _activation_packet(
             if not view.state_available:
                 block["state_available"] = False
         block["items"] = served_items(
-            root, view, rows, prepared.caller, block=block, limit=packet["budget"]["limit_chars"]
+            root, view, rows, prepared.caller, block=block, limit=packet["budget"]["limit_chars"], turn=turn
         )
         packet["map"] = block
         if stance_block is not None:
@@ -2319,7 +2323,7 @@ def _activation_packet(
             # Preserve the complete guarded slice; tasks use only its actual remainder.
             slice_block = _turn_slice(
                 prepared, leads_once, world=compiled.world, stale=compiled.view.stale,
-                limit=packet["budget"]["limit_chars"], reserve=reserve, timings=timings,
+                limit=packet["budget"]["limit_chars"], reserve=reserve, timings=timings, turn=turn,
             )
             if standing_rules is not None:
                 # Here, inside the hold that keeps discovery's reserve, so a deadline that cuts discovery still serves
@@ -2592,7 +2596,7 @@ def _slice_empty_description() -> str:
 
 def _turn_slice(
     prepared: _Prepared, turn_leads: Callable[[CallerView], TurnLeads], *, world: _World | None, stale: bool, limit: int,
-    reserve: int, timings: find_types.FindTimings | None,
+    reserve: int, timings: find_types.FindTimings | None, turn: str,
 ) -> dict[str, Any]:
     """The turn slice for this caller, in the `reserve` that the map left. It never raises and never touches the map."""
     state, chosen, overflow, evidence = UNAVAILABLE, [], 0, ()
@@ -2636,7 +2640,7 @@ def _turn_slice(
     ))
     view = View(SLICE_REF, READY, block["generation"], False, tuple(chosen), None, states)
     block["items"] = served_items(
-        prepared.root, view, chosen, prepared.caller, block=block, limit=limit, extras=shown
+        prepared.root, view, chosen, prepared.caller, block=block, limit=limit, extras=shown, turn=turn
     )
     return block
 
@@ -2864,6 +2868,49 @@ def _signed_state(
     return state, None
 
 
+#: The most words of a value that still reads as a name.
+_NAME_WORDS = 4
+
+
+def _list_states(
+    vault_root: Path, items: Sequence[dict[str, Any]], turn: str,
+) -> list[dict[str, Any] | None]:
+    """Per item, the state that `turn` gets on a list's line, or None where it gets none; other items keep theirs.
+
+    A list's line was built without the turn, so it carries the list's newest row. Where the turn names something that
+    stands in rows, the line shows those rows instead. Where it names only the list, the newest stays. On an ask about
+    something else a row would read as an answer to it, so the line carries none.
+    """
+    words = working_set_index.tokens_of(turn)
+
+    def says(value: str) -> bool:
+        name = working_set_index.tokens_of(value.removesuffix(working_set_state.GOES_ON))
+        if len(name) > _NAME_WORDS or sum(map(len, name)) < 3 or not any(c.isalpha() for word in name for c in word):
+            return False
+        return any(words[at:at + len(name)] == name for at in range(len(words) - len(name) + 1))
+
+    out: list[dict[str, Any] | None] = []
+    conventions = None
+    for item in items:
+        state = item.get("state")
+        if item.get("kind") != KIND_COLLECTION or (state or {}).get("source") != working_set_state.RECORDS:
+            out.append(state)
+            continue
+        if conventions is None:
+            from . import activation_conventions
+
+            conventions = activation_conventions.load_conventions(vault_root).conventions
+        found = working_set_state.named_rows(
+            vault_root, str(state["path"]), says=says,
+            state_fields=conventions.state_fields, date_fields=conventions.date_fields,
+        ) if words else None
+        if found is not None:
+            out.append(_served_state({**state, "statement": found[0], "as_of": found[1]}))
+        else:
+            out.append(state if says(str(item.get("title") or "")) else None)
+    return out
+
+
 def _served_state(entry: Mapping[str, Any]) -> dict[str, Any]:
     """A current state as a view serves it, its statement without wikilinks.
 
@@ -2993,7 +3040,7 @@ def _items(served: _Served) -> list[dict[str, Any]]:
 def served_items(
     vault_root: Path, view: View, rows: Sequence[Row | ProfileLine], caller: CallerView, *,
     continuation: str | None = None, block: Mapping[str, Any] | None = None, limit: int | None = None,
-    extras: Mapping[str, Mapping[str, Any]] | None = None,
+    extras: Mapping[str, Mapping[str, Any]] | None = None, turn: str | None = None,
 ) -> list[dict[str, Any]]:
     """The items `rows` are served as. The invocation that compiled them keeps them for the terminal guard.
 
@@ -3001,7 +3048,8 @@ def served_items(
     continuation the response carries) in the invocation's own store (`principal.invocation_served`),
     so nothing another invocation does can change or evict it, and it ends with the invocation. Outside
     any invocation nothing is kept, and the guard then serves no item. An activation map's record also
-    names each packet character `limit` that its block was budgeted for.
+    names each packet character `limit` that its block was budgeted for. Where a `turn` chose the rows, it
+    chooses what a list's line shows of the list (`_list_states`).
     """
     served = _Served(
         tuple(rows),
@@ -3012,6 +3060,12 @@ def served_items(
         frozenset() if limit is None else frozenset((limit,)),
         None if extras is None else copy.deepcopy({key: dict(value) for key, value in extras.items()}),
     )
+    if turn is not None and served.states is not None:
+        # Before the record is kept: the guard serves the record's items, not the caller's.
+        items = _items(served)
+        for row, item, state in zip(served.rows, items, _list_states(vault_root, items, turn), strict=True):
+            if "state" in item:
+                served.states[row.entry_id] = state
     store = principal_module.invocation_served()
     if store is not None and view.generation is not None:
         key = _served_key(vault_root, view.ref, caller, view.generation, continuation)

@@ -53,7 +53,7 @@ from . import (
 from .collection_store import derived_rows, index_migrations, row_ages
 from .query_engine import ir, sql_views, typed_rows, typed_sql, validation
 from .query_engine.errors import QueryError
-from .working_set_state import bounded_statement
+from .working_set_state import bounded_statement, without_open_link
 
 log = logging.getLogger(__name__)
 
@@ -64,7 +64,9 @@ LAST_CHANGE = "<last change>"
 COUNT_CAP = 10_000
 #: At most this many fields ride a row, and a value or a key is cut to these lengths (link-safe).
 MAX_FIELDS = 12
-VALUE_CHARS = 80
+VALUE_CHARS = 400
+#: The same in a packet that nobody cuts afterwards, whose reader shows a collection whole or not at all.
+UNCUT_VALUE_CHARS = 80
 KEY_CHARS = 120
 #: At most this many of the rows that the turn's words found are read, best first, and the names in the call that
 #: returns them hold at most this many characters, so that the call stays short enough to repeat in a reply.
@@ -556,18 +558,27 @@ def _row(collection_id: str, record: dict[str, Any], key_parts, shown, by_ref: b
     else:
         parts = tuple((name, record[name]) for name in key_parts if record.get(name) is not None)
         text = " · ".join(str(part) for _, part in parts)
-        key = bounded_statement(text, KEY_CHARS) if text else None
-    values = tuple((name, _value(record[name])) for name in shown if record.get(name) is not None)
+        # A key names the row to a later call, so it is cut plain, with no mark that it goes on.
+        key = without_open_link(text[:KEY_CHARS]) if text else None
+    chars = value_chars()
+    values = tuple((name, _value(record[name], chars)) for name in shown if record.get(name) is not None)
     return Row(key, ref, None, values, key_values=parts)
 
 
-def _value(value: Any) -> Any:
+def value_chars() -> int:
+    """The characters of one value in the packet that is compiled now (`working_set.cut_later`)."""
+    from . import working_set
+
+    return VALUE_CHARS if working_set.cut_later() else UNCUT_VALUE_CHARS
+
+
+def _value(value: Any, chars: int) -> Any:
     """A value as served: a string cut link-safe, a number or boolean as it is, anything else as compact JSON."""
     if isinstance(value, bool) or isinstance(value, int | float):
         return value
     if isinstance(value, str):
-        return bounded_statement(value, VALUE_CHARS)
-    return bounded_statement(json.dumps(value, ensure_ascii=False, separators=(",", ":")), VALUE_CHARS)
+        return bounded_statement(value, chars)
+    return bounded_statement(json.dumps(value, ensure_ascii=False, separators=(",", ":")), chars)
 
 
 def read_file(vault_root: Path, path: str, *, rows: int, scan_rows: int, seconds: float) -> Read | None:

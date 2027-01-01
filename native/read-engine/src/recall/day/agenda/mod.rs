@@ -31,8 +31,12 @@ pub struct Rules {
     pub zone: Zone,
     /// How many days after today `next_days` covers.
     pub horizon: i64,
-    /// The block takes at most one part in this many of the requested characters.
+    /// The block takes at most one part in this many of the requested characters, counted up to `most`. A packet
+    /// compiled at `ceiling` counts `lists` characters instead (`agenda._cap`).
     pub share: i64,
+    pub ceiling: i64,
+    pub lists: i64,
+    pub most: i64,
     pub kept: Kept,
     pub values: Values,
     pub texts: Texts,
@@ -70,7 +74,8 @@ pub fn admit(_: &Asked, sent: Option<&Value>) -> Result<Box<dyn Part>, Reason> {
 impl Part for Agenda {
     fn reserve(&self, recall: &Recall, draft: &mut Draft) -> Result<i64, Reason> {
         let reading = read::read(recall.reader, &self.rules, &self.day)?;
-        let block = fitted(&reading, &self.rules.texts, draft.limit / self.rules.share)?;
+        let chars = if draft.limit < self.rules.ceiling { draft.limit } else { self.rules.lists };
+        let block = fitted(&reading, &self.rules.texts, chars.min(self.rules.most) / self.rules.share)?;
         let reserve = size(&block);
         draft.hold(Prepared(block, reading.from));
         Ok(reserve)

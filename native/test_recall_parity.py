@@ -414,9 +414,30 @@ def recall_frame(root: Path, args: dict) -> dict:
     return frame
 
 
+def compiled_at(turn: str, chars: int) -> dict[str, Any]:
+    """A recall whose packet has no more room than this. The packet of a compact recall is compiled at the ceiling and cut
+    later, so no part of it meets a small size."""
+    return {"turn": turn, "max_chars": chars, "response_detail": "full"}
+
+
 def engine_recall(engine_client, root: Path, args: dict) -> read_engine_client.EngineReply:
-    """Ask the engine as the door will. The door hands a reply back when a commit landed before its proof, so the engine is
-    asked again then. A fault while no commit landed is the engine's."""
+    """Ask the engine what the connector asks it for this call of a client.
+
+    A compact recall is compiled at the ceiling, and the size that the caller named only sizes its general lists
+    (`command_surface`). The REST door and a full reply compile at the caller's own size."""
+    chars = args.get("max_chars")
+    compact = args.get("response_detail", "compact") == "compact" and effective_principal().surface != "rest"
+    if not compact or not (chars is None or type(chars) is int):
+        return engine_asked(engine_client, root, args)
+    with working_set.named_size(None if chars is None else working_set.clamp_budget(chars)):
+        return engine_asked(engine_client, root, {**args, "max_chars": working_set.MAX_BUDGET_CHARS})
+
+
+def engine_asked(engine_client, root: Path, args: dict) -> read_engine_client.EngineReply:
+    """Ask the engine as the door will, with these arguments as they are.
+
+    The door hands a reply back when a commit landed before its proof, so the engine is asked again then. A fault while no
+    commit landed is the engine's."""
     for attempt in range(4):
         answer, due_rows, before = read_engine_recall_day.answers(root, args.get("purpose")), [], read_door_search.commits(root)
 

@@ -19,6 +19,7 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from . import lifecycle_statuses, source_corrections
@@ -28,7 +29,7 @@ from .collection_store.preview import (
     canonical_read,
     selected_projection_writer,
 )
-from .working_set_index import normalize, terms_of
+from .working_set_index import normalize, terms_of, tokens_of
 
 log = logging.getLogger(__name__)
 
@@ -66,16 +67,25 @@ CANONICAL_CATEGORIES = ("fact", "config")
 CANONICAL_UNIT_LIMIT = 64
 
 
-def bounded_statement(text: str, limit: int = STATEMENT_MAX_CHARS) -> str:
-    """`text` cut to at most `limit` characters, never inside a `[[link]]`.
+#: What a shortened line ends with.
+GOES_ON = " …"
 
-    A cut inside a link leaves part of a page name with no closing brackets,
-    which the egress guard cannot read as a link any more, so a withheld page's
-    name would be served. The cut moves back to before the link instead.
+
+def bounded_statement(text: str, limit: int = STATEMENT_MAX_CHARS) -> str:
+    """`text` in at most `limit` characters, and a shortened line says that it goes on.
+
+    A cut line ends at its last whole sentence, else its last whole word, followed by ` …`, so it never reads as a
+    finished statement with its qualification gone. It is never cut inside a `[[link]]`: that leaves part of a page
+    name with no closing brackets, which the egress guard cannot read as a link any more, so a withheld page's name
+    would be served. The cut moves back to before the link instead.
     """
     if len(text) <= limit:
         return text
-    return without_open_link(text[:limit])
+    # A boundary early in the room would keep too little: below half of it, the line is cut where the room ends.
+    room, floor = limit - len(GOES_ON), limit // 2
+    end = next((at + 1 for at in range(room - 1, floor - 1, -1) if text[at] in ".!?" and text[at + 1].isspace()), 0)
+    end = end or next((at for at in range(room, floor - 1, -1) if text[at].isspace()), room)
+    return without_open_link(text[:end]).rstrip() + GOES_ON
 
 
 def without_open_link(text: str) -> str:
@@ -298,15 +308,19 @@ def current_state_for(
             continue
         if getattr(anchor, "kind", "") not in STATEFUL_KINDS:
             continue
+        entry = _from_records(
+            root,
+            anchor,
+            manifests,
+            purpose=purpose,
+            state_fields=state_fields,
+            date_fields=date_fields,
+        )
+        if entry is _UNSCOPED:
+            # An older state from the page or a neighbour would read as current beside newer rows.
+            continue
         entry = (
-            _from_records(
-                root,
-                anchor,
-                manifests,
-                purpose=purpose,
-                state_fields=state_fields,
-                date_fields=date_fields,
-            )
+            entry
             or _from_profile(root, anchor, state_fields=state_fields)
             or _from_neighbourhood(root, anchor, visible=visible, status_basis=status_basis)
         )
@@ -506,6 +520,110 @@ def _claiming_manifest(anchor: Any, manifests: Sequence[Any]) -> Any | None:
     return None
 
 
+#: Said before a row of a list that states no day.
+UNORDERED_ROW = "one row of the list"
+#: The rows that a turn names which a list's line shows, and how much of each.
+NAMED_ROWS = 5
+NAMED_ROW_CHARS = 400
+
+
+def _day_field(manifest: Any, date_fields: Sequence[str]) -> tuple[tuple[str, ...], str | None]:
+    """A list's fields, and the one that is its day."""
+    specs = getattr(getattr(manifest, "schema", None), "fields", {}) or {}
+    # The list's own schema says which field is its day; the usual names decide only when it does not say just one.
+    dated = [name for name, spec in specs.items() if getattr(spec, "type", "") in ("date", "datetime")]
+    return tuple(specs), dated[0] if len(dated) == 1 else next((name for name in date_fields if name in specs), None)
+
+
+def _governed_rows(
+    vault_root: Path, manifest: Any, date_column: str | None, limit: int, **narrowed: Any,
+) -> list[Mapping[str, Any]]:
+    """The newest released rows of one list."""
+    from . import record_governance
+
+    result = record_governance.query_collection(
+        vault_root,
+        manifest,
+        semantic_profile="records",
+        sort_by=date_column,
+        descending=True,
+        limit=limit,
+        # Bound the work: govern only the rows this lookup returns,
+        # never every record in the collection, and never build link
+        # governance's vault-wide candidate index to do it -- a bare
+        # title or memory-reference link then resolves exactly as it
+        # already does whenever that index is incomplete (withheld), so
+        # this can only withhold more than the ordinary eager path,
+        # never disclose more. See record_formats.query_collection's
+        # `late_link_projection` docstring for the exact contract.
+        late_link_projection=True,
+        **narrowed,
+    )
+    return [row for row in getattr(result, "rows", ()) or () if isinstance(row, Mapping)]
+
+
+def named_rows(
+    vault_root: Path, path: str, *, says: Callable[[str], bool],
+    state_fields: Sequence[str], date_fields: Sequence[str],
+) -> tuple[str, str] | None:
+    """The rows of the list at `path` that hold a name which `says` accepts: their statement, and the newest's day.
+
+    None where no row holds one, or the list cannot be read now. A state value names nothing.
+    """
+    from . import working_set
+
+    if _store_held_outside_a_bound_request(vault_root, path):
+        return None
+    manifest = _governing_manifest(vault_root, SimpleNamespace(path=path))
+    if manifest is None:
+        return None
+    fields, date_column = _day_field(manifest, date_fields)
+    try:
+        rows = _governed_rows(vault_root, manifest, date_column, _SUBJECT_ROWS)
+    except Exception:  # noqa: BLE001 - a refused or unreadable collection keeps the row it had
+        log.debug("current state: records query failed", exc_info=True)
+        return None
+    skipped = {*state_fields, date_column}
+    found = [
+        row for row in rows
+        if any(says(name) for field in fields if field not in skipped for name in _written_names(row.get(field)))
+    ]
+    if not found:
+        return None
+    lines = [_statement_from(row, fields, state_fields=(), limit=NAMED_ROW_CHARS) for row in found[:NAMED_ROWS]]
+
+    def statement(shown: int) -> str:
+        if len(found) == 1:
+            return lines[0] if date_column else f"{UNORDERED_ROW} · {lines[0]}"
+        head = f"{len(found)} rows of this list name it"
+        if len(rows) >= _SUBJECT_ROWS:
+            head = f"{head}, counted in {_SUBJECT_ROWS} rows only"
+        if len(found) > shown:
+            head = f"{head}, {shown} of them shown"
+        return f"{head}: " + " | ".join(f"({number}) {line}" for number, line in enumerate(lines[:shown], 1))
+
+    said = statement(len(lines))
+    if not working_set.cut_later():
+        # Nobody cuts this packet afterwards, so the line keeps the length of every other state: the newest rows that fit
+        # it whole, or the start of the newest one.
+        said = next((text for shown in range(len(lines), 0, -1) if len(text := statement(shown)) <= STATEMENT_MAX_CHARS),
+                    bounded_statement(statement(1)))
+    return said, str(found[0].get(date_column) or "") if date_column else ""
+
+
+def _written_names(value: Any) -> list[str]:
+    """A row's value as it is written, and a link by the names it shows."""
+    if isinstance(value, (list, tuple)):
+        return [name for item in value for name in _written_names(item)]
+    if not isinstance(value, str):
+        return []
+    text = value.strip()
+    if text.startswith("[[") and text.endswith("]]"):
+        target, _, label = text[2:-2].partition("|")
+        return [label, target.partition("#")[0].rsplit("/", 1)[-1].removesuffix(".md")]
+    return [text]
+
+
 def _from_records(
     vault_root: Path,
     anchor: Any,
@@ -524,41 +642,49 @@ def _from_records(
         return None
     if _store_held_outside_a_bound_request(vault_root, str(manifest.path)):
         return None
-    from . import record_governance
-
-    fields = tuple(getattr(getattr(manifest, "schema", None), "fields", {}) or ())
-    date_column = next((name for name in date_fields if name in fields), None)
+    fields, date_column = _day_field(manifest, date_fields)
+    own = str(manifest.path) == str(getattr(anchor, "path", "") or "")
     try:
-        result = record_governance.query_collection(
-            vault_root,
-            manifest,
-            semantic_profile="records",
-            sort_by=date_column,
-            descending=True,
-            limit=1,
-            # Bound the work: govern only the one row this lookup returns,
-            # never every record in the collection, and never build link
-            # governance's vault-wide candidate index to do it -- a bare
-            # title or memory-reference link then resolves exactly as it
-            # already does whenever that index is incomplete (withheld), so
-            # this can only withhold more than the ordinary eager path,
-            # never disclose more. See record_formats.query_collection's
-            # `late_link_projection` docstring for the exact contract.
-            late_link_projection=True,
-        )
+        # One unfiltered read: a filter would leave the bounded link projection for the eager one.
+        rows = _governed_rows(vault_root, manifest, date_column, 1 if own else _SUBJECT_ROWS)
     except Exception:  # noqa: BLE001 - a refused or unreadable collection falls through
         log.debug("current state: records query failed", exc_info=True)
         return None
     del purpose  # the release plane decides disclosure; purpose rides the principal
-    rows = list(getattr(result, "rows", ()) or ())
+    if not own:
+        # A list that claims a thing holds rows about other things too: only a row whose subject is this
+        # one says anything about it. A name elsewhere in a row shows that the list speaks of the thing
+        # without saying how, and a list longer than the rows read may hold the thing's row further back.
+        wanted, ref = _spellings(anchor), getattr(anchor, "ref", "")
+        field = _tie_field(manifest, date_column, date_fields)
+        tied: list[Mapping[str, Any]] = []
+        for candidate in rows if field else ():
+            value = candidate.get(field)
+            if value in (None, "", []):
+                return _UNSCOPED  # a withheld or empty subject may be this thing's: nothing older passes it
+            if _names_thing(value, wanted, ref):
+                tied = [candidate]
+                break
+        if not tied and (
+            len(rows) >= _SUBJECT_ROWS
+            or any(_names_thing(value, wanted, ref) for row in rows for value in row.values())
+        ):
+            return _UNSCOPED
+        rows = tied
     if not rows:
         return None
     row = rows[0]
-    if not isinstance(row, Mapping):
-        return None
     statement = _statement_from(row, fields, state_fields=state_fields)
     if not statement:
         return None
+    if own and (field := _tie_field(manifest, date_column, date_fields)):
+        # A collection's newest row is about one of its things: say which, so nobody reads its state as another's.
+        whose = _statement_from(row, [field], state_fields=())
+        if whose and whose not in statement.split(" · "):
+            statement = bounded_statement(f"{whose} · {statement}")
+    if not date_column:
+        # Without a day the rows have no order, so the one read is neither the newest nor the current one.
+        statement = bounded_statement(f"{UNORDERED_ROW} · {statement}")
     return {
         "anchor": _anchor_ref(anchor),
         "source": RECORDS,
@@ -568,8 +694,64 @@ def _from_records(
     }
 
 
+#: The spellings of one thing that a row is matched against, and the newest rows of a claimed list that are read for them.
+_SUBJECT_NAMES = 4
+_SUBJECT_ROWS = 100
+#: A claimed list speaks of the thing and no row can be tied to it: no other source may then pass for its current state.
+_UNSCOPED: dict[str, Any] = {}
+
+
+def _subject_keys(manifest: Any, date_column: str | None, date_fields: Sequence[str]) -> list[str]:
+    """The fields that the collection declares as naming what a row is about.
+
+    The link field of its `subject` summary says it outright: a row may cite another page in another field.
+    Without one, its natural-key fields and its presentation title field. A date names no subject, and a field
+    that the collection declares for none of these may name anything else.
+    """
+    presentation = getattr(manifest, "item_presentation", None)
+    summed = getattr(manifest, "subject", None)
+    declared = [summed.field] if summed is not None else [
+        *(getattr(getattr(manifest, "schema", None), "natural_key", ()) or ()),
+        *([presentation.title.field] if presentation is not None else []),
+    ]
+    return [key for key in dict.fromkeys(declared) if key not in date_fields and key != date_column]
+
+
+def _tie_field(manifest: Any, date_column: str | None, date_fields: Sequence[str]) -> str | None:
+    """The one field that the collection declares as saying whose a row is, or None.
+
+    The link of its `subject` summary, else its presentation title, else a natural key of one field besides
+    a date. A key of more fields identifies the row, and any of them may name a thing the row only mentions.
+    """
+    summed = getattr(manifest, "subject", None)
+    presentation = getattr(manifest, "item_presentation", None)
+    field = summed.field if summed is not None else presentation.title.field if presentation is not None else None
+    if field is None:
+        keys = _subject_keys(manifest, date_column, date_fields)
+        field = keys[0] if len(keys) == 1 else None
+    return field if field not in date_fields and field != date_column else None
+
+
+def _spellings(anchor: Any) -> set[tuple[str, ...]]:
+    aliases = sorted(getattr(anchor, "exact_alias_phrases", ()) or ())
+    names = [name for name in (getattr(anchor, "title", ""), *aliases) if name][:_SUBJECT_NAMES]
+    return {tuple(tokens_of(str(name))) for name in names} - {()}
+
+
+def _names_thing(value: Any, wanted: set[tuple[str, ...]], ref: str) -> bool:
+    """Whether a row's value is one of the thing's names, a link to its page or its reference."""
+    if isinstance(value, (list, tuple)):
+        return any(_names_thing(item, wanted, ref) for item in value)
+    if not isinstance(value, str):
+        return False
+    if ref and value.strip() == ref:
+        return True
+    return any(tuple(tokens_of(spelling)) in wanted for spelling in _written_names(value))
+
+
 def _statement_from(
-    row: Mapping[str, Any], fields: Sequence[str], *, state_fields: Sequence[str] = _STATE_FIELDS
+    row: Mapping[str, Any], fields: Sequence[str], *, state_fields: Sequence[str] = _STATE_FIELDS,
+    limit: int = STATEMENT_MAX_CHARS,
 ) -> str:
     """Render the authored values, never a sentence the server invented."""
     for name in state_fields:
@@ -583,7 +765,7 @@ def _statement_from(
         and isinstance(row[name], (str, int, float))
         and str(row[name]).strip()
     ]
-    return bounded_statement(" · ".join(parts))
+    return bounded_statement(" · ".join(parts), limit)
 
 
 def _from_profile(

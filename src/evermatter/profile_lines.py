@@ -16,7 +16,6 @@ import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +36,7 @@ from . import (
     unit_corrections,
     vocabulary_resolution,
     working_set,
+    working_set_currency,
 )
 from .governance import egress
 
@@ -264,13 +264,15 @@ def _read(
             live.append(page.path)
         return True
 
+    today = working_set_currency.owner_day(root)
+    # The caller compares each line with the text of a page, so no line carries a mark of its dates.
     admitted = session_units.admit(
         root, context_views.CallerView.current(root), paths, accepts, lambda _unit: True, keep_unproven=True,
-        text_of=session_units.authored_text,
+        text_of=session_units.authored_text, today=today, marked=False,
     )
     kept = None if after is None else set(map(_key, after.units)) - ({_key(about)} if about else set())
     items = [
-        item for item, _review_due in session_units.current(admitted.items, admitted.basis, today=date.today()).items
+        item for item, _review_due in session_units.current(admitted.items, admitted.basis, today=today).items
         if kept is None or (item.categories, item.text) in kept
     ]
     checked = admitted.replacements == session_units.REPLACEMENTS_CHECKED

@@ -4132,7 +4132,7 @@ def _frontmatter_metadata(path: str, frontmatter: dict[str, Any]) -> dict[str, s
 def _released_life_dates(
     vault_root: Path, path: str, released: Mapping[str, Any], original: Mapping[str, Any],
 ) -> _LifeDateRead:
-    from . import life_dates, page_fields
+    from . import life_dates, page_fields, record_currency
     from .vocabulary.registry import RegistryError
 
     if page_fields.SHIPPED_LIFE_DATE_FIELDS.isdisjoint(released) or not (
@@ -4142,7 +4142,7 @@ def _released_life_dates(
     fields = page_fields.life_date_fields(vault_root)
     if not any(field in released for field in fields.values()):
         return {}
-    today = life_dates.owner_day(vault_root)
+    today = record_currency.owner_day(vault_root).today
     try:
         dates = life_dates.check_page(vault_root, path, released, fields, today)
     except life_dates.LifeDateError as error:
@@ -8956,7 +8956,7 @@ def _lost_a_section(node: Any) -> bool:
     if isinstance(node, Mapping):
         if (
             node.get("state") == "unavailable"
-            or node.get("reason") in ("unavailable", "lane_failed")
+            or node.get("reason") in ("unavailable", "lane_failed", "links_loading")
             or node.get("state_available") is False
         ):
             return True
@@ -8967,7 +8967,7 @@ def _lost_a_section(node: Any) -> bool:
 def op_activate_context(
     vault_root: Path,
     turn: str = "",
-    max_chars: int = working_set_module.DEFAULT_BUDGET_CHARS,
+    max_chars: int | None = None,
     purpose: str | None = None,
     continuity: str | None = None,
     anchor: str | None = None,
@@ -8988,7 +8988,7 @@ def op_activate_context(
 
     Args:
         turn: The current request to find context for, not the conversation.
-        max_chars: Text to return, 500 to 8,000 characters.
+        max_chars: Limit, 500 or more; unset, the reply grows as needed.
         purpose: Why you recall, when the user's sharing rules depend on it.
         continuity: Your last recall's continuity value, unchanged; omit in a new conversation.
         anchor: Ref of a subject already settled here, to keep recall on it.
@@ -10250,6 +10250,7 @@ def _op_activate_context_body(
                         reached=lambda: reach.paths,
                         packet_limit=working_set_module.clamp_budget(max_chars),
                         spent_after=reserved_chars,
+                        warm_wait=warm_left,
                     )
                 # Optional slice work must not stop the built map reaching its final authorization check.
                 with find_types.timing_span(timings, "working_set.guard"):

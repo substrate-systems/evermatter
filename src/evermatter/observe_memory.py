@@ -531,7 +531,14 @@ def observe_memory(
             normalized_verdict = None
             normalized_check_by = None
             normalized_as_of = _canonical_date(as_of, "as_of") if as_of else None
-            normalized_until = None
+            # A replacement with an end is a temporary change: the earlier line is served again after it.
+            normalized_until = _canonical_date(until, "until") if until else None
+            _require_date_order(normalized_as_of, normalized_until)
+            if normalized_as_of is None and resolved.unit is not None and resolved.unit.as_of:
+                # It calls off a change that is still to come. Without a start, nothing would say so once that day is past.
+                start = (today or _start_day(vault_root, transition_token)).isoformat()
+                if resolved.unit.as_of > start <= (normalized_until or start):
+                    normalized_as_of = start
             preserved_metadata: tuple[tuple[str, str], ...] = ()
             target_anchor = _generated_anchor(
                 selected_kind,
@@ -552,6 +559,7 @@ def observe_memory(
                 relations=normalized_relations,
                 anchor=target_anchor,
                 as_of=normalized_as_of,
+                until=normalized_until,
             )
             after_body = semantic_units.apply_splices(body, resolved.edits)
             after_body = _append_rich(after_body, rendered)
@@ -2551,10 +2559,10 @@ def _require_edit_request(
                 "Provide the missing fields shown in the retry call.",
                 details={"retry_with": {"content": "<text>"}},
             )
-        if any(value is not None for value in (verdict, check_by, until, id)):
+        if any(value is not None for value in (verdict, check_by, id)):
             raise ObserveMemoryError(
                 "INVALID_OBSERVE_INPUT",
-                "supersede takes no verdict, check_by, until, or id",
+                "supersede takes no verdict, check_by, or id",
             )
     if op == "assess":
         if verdict is None and check_by is None and relations is None:
@@ -2844,6 +2852,17 @@ def _require_date_order(as_of: str | None, until: str | None) -> None:
     """Refuse an `until` before its `as_of`; both are canonical ISO dates or None."""
     if as_of and until and dt.date.fromisoformat(until) < dt.date.fromisoformat(as_of):
         raise ObserveMemoryError("INVALID_SEMANTIC_DATE_ORDER", "until must be on or after as_of")
+
+
+def _start_day(vault_root: Path, transition_token: str | None) -> dt.date:
+    """The owner's day on which a write is made. A commit takes the day of its preview, so that both write the same."""
+    previewed = semantic_writes.transition_token_made_at(transition_token)
+    if previewed is None:
+        return working_set_currency.owner_day(vault_root)
+    from . import record_currency
+
+    day = record_currency.owner_day(vault_root)
+    return previewed.astimezone(day.zone if day.known else None).date()
 
 
 def one_line_refusal(

@@ -188,12 +188,7 @@ impl States<'_> {
         if length(text) <= self.rules.statement_chars {
             return unlinked(text);
         }
-        let cut: String = text.chars().take(self.rules.statement_chars as usize).collect();
-        let kept = match cut.rfind("[[") {
-            Some(open) if !cut[open..].contains("]]") => cut[..open].trim_end_matches(crate::search::query::space),
-            _ => &cut,
-        };
-        unlinked(kept)
+        unlinked(&crate::recall::text::bounded_statement(text, self.rules.statement_chars as usize))
     }
 }
 
