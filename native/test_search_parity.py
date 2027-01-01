@@ -550,6 +550,8 @@ KEPT_SEARCHES = (
     ({"query": "kilnwork"}, None),
     ({"query": "velnari"}, None),
     ({"query": "sandwork"}, None),
+    # Most words of this query are in no page, and the whole title of one page stands in it.
+    ({"query": "who painted that ferry times board during last winter"}, None),
     ({"query": "brickwork"}, None),
     ({"query": "stoneware"}, None),
     ({"query": "mortar crumbling"}, None),

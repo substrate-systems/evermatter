@@ -1304,6 +1304,7 @@ def _retain_projected_bm25_hits(
         for hit in lane_hits.get(lane, ())
     }
     query_groups = find_policy.query_word_stem_groups(query)
+    query_stems = bm25.tokenize(query, query=True)
     retained: list[projected_retrieval.ProjectedLexicalHit] = []
     for hit in bm25_hits:
         if hit.item_identity in corroborated:
@@ -1317,9 +1318,11 @@ def _retain_projected_bm25_hits(
             query_groups,
         )
         # Same per-candidate contract as the public seam: a strict word
-        # majority plus at least one content word, whether or not the
-        # semantic lanes produced other hits for this query.
-        if 2 * present > total and content_present > 0:
+        # majority plus at least one content word, or the whole title in the
+        # query, whether or not the semantic lanes produced other hits for it.
+        if (2 * present > total and content_present > 0) or find_policy.title_in_query(
+            hit.search_fields.get("title", ""), query_stems
+        ):
             retained.append(hit)
     return tuple(retained)
 

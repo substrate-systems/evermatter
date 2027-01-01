@@ -165,6 +165,18 @@ impl Query {
         2 * present > self.words.len() && self.content_held(page, function) > 0
     }
 
+    /// `find_policy.title_in_query`: the whole title stands in the query, word after word, and says more than grammar.
+    pub fn names(&self, title: &str, function: &HashSet<String>) -> Result<bool, Reason> {
+        let title: Vec<String> = match words::question_units(title, true) {
+            Ok(units) => units.into_iter().flat_map(|unit| unit.stems).collect(),
+            // A query with a word of such a script was refused before, so this one does not hold the title.
+            Err(Reason::QuestionStemmer) => return Ok(false),
+            Err(reason) => return Err(reason),
+        };
+        let tells = title.iter().any(|stem| !function.contains(stem));
+        Ok(tells && self.stems.windows(title.len()).any(|words| words == title))
+    }
+
     /// How many words of the query carry more than grammar.
     pub fn content_words(&self, function: &HashSet<String>) -> usize {
         self.words.iter().filter(|word| word.content(function)).count()
@@ -276,6 +288,17 @@ mod tests {
         assert!(!query.supported(&set(&["where", "is", "the"]), &function));
         assert!(!query.supported(&set(&["the", "harbor"]), &function));
         assert!(query.supported(&set(&["is", "the", "harbor"]), &function));
+    }
+
+    /// Half a title, a title of grammar alone and a page without a title must not count as named.
+    #[test]
+    fn a_query_names_a_page_by_its_whole_title() {
+        let query = Query::parse("who still has the harbor-lamp from winter", 15, 0).unwrap();
+        let function = ["who", "has", "the", "from"].map(str::to_owned).into();
+        for (title, named) in [("harbor lamp", true), ("lamp harbor", false), ("harbor lamp rota", false),
+                               ("who", false), ("", false), ("\u{43f}\u{430}\u{440}\u{43e}\u{43c}", false)] {
+            assert_eq!(query.names(title, &function), Ok(named), "{title}");
+        }
     }
 }
 

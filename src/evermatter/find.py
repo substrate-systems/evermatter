@@ -8930,10 +8930,14 @@ def _find_semantic(
     # two-word queries, partially-matched exact-marker compounds, and
     # function-word-only overlap against long prose; interrogative phrasing
     # ("How many…", "What is…") whose question words never appear in stored
-    # text no longer hides the page BM25 ranked first.
+    # text no longer hides the page BM25 ranked first. A page whose whole title
+    # stands in the query is retained too, however many other words the query has.
     # Loop-invariant: tokenize/classify the query's words once per query,
     # not once per candidate page.
     coverage_query_words = _query_word_stem_groups(query_norm)
+    from . import bm25
+
+    query_stems = bm25.tokenize(query_norm, query=True)
 
     # Resolve fused paths back to ParsedPage, filter, build hits in fused order.
     # BM25-only candidates must still satisfy the word-majority gate above —
@@ -8969,7 +8973,9 @@ def _find_semantic(
         present, total, content_present = find_policy.stem_word_coverage(
             page.stem_set, coverage_query_words
         )
-        return 2 * present > total and content_present > 0
+        return (2 * present > total and content_present > 0) or find_policy.title_in_query(
+            page.title_norm, query_stems
+        )
 
     def _needs_corroboration(path: str) -> bool:
         return (
@@ -9104,7 +9110,8 @@ def _find_semantic(
                 # the keyword scan. Try stem match before dropping — recovers
                 # morphology ("regulation" matching a "regulator" page). The
                 # per-candidate gate above requires a strict majority of the
-                # query's words anchored by at least one content word, so
+                # query's words anchored by at least one content word, or the
+                # page's whole title in the query, so
                 # BM25's own top-ranked evidence survives interrogative
                 # phrasing without function-word overlap alone retaining junk.
                 if not _supported_stems(page):

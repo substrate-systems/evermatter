@@ -149,6 +149,22 @@ def stem_word_coverage(
     return present, len(word_stem_groups), content_present
 
 
+def title_in_query(title: str, query_stems: list[str]) -> bool:
+    """Whether the whole title stands in the query, word after word, and says more than grammar.
+
+    `query_stems` are the query-side stems of the query, in order (`bm25.tokenize`).
+    """
+
+    from . import bm25
+
+    words = bm25.tokenize(title, query=True)
+    if all(word in _function_word_stems() for word in words):
+        return False
+    return any(
+        query_stems[at : at + len(words)] == words for at in range(len(query_stems) - len(words) + 1)
+    )
+
+
 def type_multiplier(
     page_type: str | None,
     config: RankingConfig = DEFAULT_RANKING,

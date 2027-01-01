@@ -792,6 +792,21 @@ def test_projected_bm25_gate_keeps_majority_hit_with_live_vector_lane():
     assert [hit.item_identity for hit in retained] == [target.item_identity]
 
 
+def test_a_whole_title_in_a_longer_query_keeps_a_projected_page() -> None:
+    """A reader with a limited view finds a page by its whole title, as the owner does."""
+    query = "please tell me who printed that field check for our visitors"
+    named, half = (
+        _variant(f"Knowledge Base/{name}.md", digit * 64, "Dry rope.", fields={"title": title})
+        for name, digit, title in (("named", "7", "Field check"), ("half", "8", "Field check of spring"))
+    )
+
+    retained = projection_runtime._retain_projected_bm25_hits(
+        {"bm25": (_lexical_hit(named), _lexical_hit(half))}, query
+    )
+
+    assert [hit.item_identity for hit in retained] == [named.item_identity]
+
+
 def test_hybrid_retention_reads_cjk_runs_and_accent_folded_words(tmp_path):
     tower = _variant("Knowledge Base/tower.md", "5" * 64, "東京タワーの高さは三百メートル")
     weather = _variant("Knowledge Base/weather.md", "6" * 64, "東京の天気")

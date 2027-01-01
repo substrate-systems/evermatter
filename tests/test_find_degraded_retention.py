@@ -28,6 +28,7 @@ from pathlib import Path
 
 import pytest
 
+from evermatter import bm25, find_policy
 from evermatter import embeddings as embeddings_module
 from evermatter import find as find_module
 from evermatter.kbdir import kb_dirname
@@ -209,6 +210,25 @@ def test_live_lanes_still_veto_half_and_function_word_majorities(
     for query in FUNCTION_WORD_QUERIES:
         hits = find_module.find(degraded_vault, query=query)
         assert all(hit.path.endswith("kernel-upgrade.md") for hit in hits), query
+
+
+def test_a_whole_title_in_a_longer_query_finds_its_page(degraded_vault: Path) -> None:
+    """Only two words of it are in the page, its whole title. Half a title, or the two words apart, find nothing."""
+    found = find_module.find(degraded_vault, query="please tell me who printed that field check for our visitors")
+    assert [hit.path for hit in found] == [f"{kb_dirname()}/{DRIFT_PAGE}"]
+    for query in (
+        "please tell me who printed that kernel upgrade for our visitors",
+        "please check who printed that field map for our visitors",
+    ):
+        assert find_module.find(degraded_vault, query=query) == [], query
+
+
+def test_a_title_of_grammar_alone_names_no_page() -> None:
+    """A page called "What We Do" would else answer every question that has those words."""
+    stems = bm25.tokenize("tell me what we do about the field check", query=True)
+    assert find_policy.title_in_query("field check", stems)
+    for title in ("what we do", "", "field check about"):
+        assert not find_policy.title_in_query(title, stems), title
 
 
 def test_exactly_half_coverage_is_vetoed(degraded_vault: Path) -> None:
