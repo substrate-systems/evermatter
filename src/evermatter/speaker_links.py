@@ -27,6 +27,9 @@ from .vault import parse_frontmatter, read_guarded_text
 
 log = logging.getLogger(__name__)
 
+#: The part of a search that a reply names as not ready when a link could not lead to its page yet.
+NAMES_COMPONENT = "speaker_names"
+
 
 class LinkRefused(ValueError):
     """The page cannot be a profile's person; `code` names the cause for the command that reports it."""
@@ -103,8 +106,16 @@ def linked_page(vault_root: Path, ref: str, *, visible: Callable[[str], bool] | 
     return LinkedPage(path=path, title=title, aliases=tuple(item for item in listed if isinstance(item, str)))
 
 
-def with_linked_names(vault_root: Path, speakers: Sequence[str]) -> list[str]:
-    """`speakers` and each profile name whose linked page has one of them as its title or an alias."""
+def with_linked_names(
+    vault_root: Path, speakers: Sequence[str], *, not_ready: list[str] | None = None,
+) -> list[str]:
+    """`speakers` and each profile name whose linked page has one of them as its title or an alias.
+
+    While the index of memory ids catches up, a link can lead to no page yet. The names found so far are then the
+    answer, and `not_ready` gets `NAMES_COMPONENT`, so that the reply can say so.
+    """
+    from .find import RetrievalIndexWarming
+
     out = list(speakers)
     try:
         links = voice_profiles.entities(voice_profiles.voice_profiles_path(vault_root), vault_root=vault_root)
@@ -118,7 +129,12 @@ def with_linked_names(vault_root: Path, speakers: Sequence[str]) -> list[str]:
     for name, ref in links.items():
         if identity_key(name) in known:
             continue
-        page = linked_page(vault_root, ref, visible=visible)
+        try:
+            page = linked_page(vault_root, ref, visible=visible)
+        except RetrievalIndexWarming:
+            if not_ready is not None and NAMES_COMPONENT not in not_ready:
+                not_ready.append(NAMES_COMPONENT)
+            break
         if page is not None and wanted & {identity_key(text) for text in (page.title, *page.aliases)}:
             out.append(name)
             known.add(identity_key(name))
