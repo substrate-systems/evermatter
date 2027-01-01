@@ -239,7 +239,8 @@ def test_a_value_the_link_record_refuses_is_left_out_alone(row) -> None:
 def test_the_first_part_of_a_very_long_description_is_kept() -> None:
     """Defect: the notes of a long show were left out whole, and the reply of a shorter one ended after a few lines."""
     kept = media_text._details(details(description="See https://tides.example/a " * 1_000)).description
-    assert 19_900 < len(kept) <= 20_000 and kept.endswith("https://tides.example/a …")
+    assert 19_900 < len(kept) <= 20_000 and kept.endswith(" …")
+    assert set(kept.split()) == {"See", "https://tides.example/a", "…"}  # no part of an address
     assert media_text.reply_details(media_text._details(details(description="word " * 3_000)))["description"] == "word " * 3_000
     assert media_text._details(details(description="x" * 20_000)).description == "x" * 20_000
 
