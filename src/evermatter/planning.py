@@ -805,7 +805,7 @@ def write_first_collection(vault_root: Path) -> Path:
     example = collections.manifest_authoring_contract()["examples"]["planning_work"]["manifest_text"]
     # A plan that names nobody is the person's own here. A list made later from the example leaves that to its owner.
     example = example.replace("title: Intended work", "title: Inbox", 1).replace(
-        "\n---\n\n", "\nfollow_up:\n  vault_owner_default: true\n---\n\n", 1,
+        "\nfollow_up: {", "\nfollow_up: {vault_owner_default: true, ", 1,
     )
     text, _ = collections.assign_missing_id(example)
     manifest = collections.parse_manifest_bytes(root, relative, text.encode("utf-8"))

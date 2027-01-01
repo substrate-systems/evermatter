@@ -102,4 +102,4 @@ def test_only_the_first_list_says_that_its_plans_are_the_owners(tmp_path: Path) 
 
     assert first.title == "Inbox"
     assert first.follow_up is not None and first.follow_up.vault_owner_default
-    assert "follow_up" not in example
+    assert "vault_owner_default" not in example
