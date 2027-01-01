@@ -125,6 +125,8 @@ spec:
               value: "true"
             {{- end }}
             {{- end }}
+            - name: {{ include "exomem.settingPrefix" $ }}GATEWAY_MAX_INFLIGHT
+              value: {{ .Values.cloudGateway.maxInflight | quote }}
             - name: {{ include "exomem.settingPrefix" $ }}MARKETPLACE_REVIEWER_ACCESS_ENABLED
               value: {{ .Values.cloudGateway.marketplaceReviewerAccessEnabled | toString | quote }}
             {{- if .Values.cloudGateway.transferTools.enabled }}

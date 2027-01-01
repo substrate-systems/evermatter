@@ -732,6 +732,12 @@
       "properties": {
         "enabled": {"type": "boolean"},
         "marketplaceReviewerAccessEnabled": {"type": "boolean"},
+        "maxInflight": {
+          "type": "integer",
+          "minimum": 16,
+          "maximum": 64,
+          "description": "Calls that the gateway runs at once, for all customers together. One customer gets at most eight."
+        },
         "hold": {
           "type": "object",
           "additionalProperties": false,
