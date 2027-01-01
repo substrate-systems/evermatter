@@ -16,7 +16,6 @@ import argparse
 import asyncio
 import contextlib
 import dataclasses
-import functools
 import json
 import logging
 import os
@@ -29,15 +28,11 @@ import time
 from collections import Counter, OrderedDict, deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-from . import __version__, read_door
+from . import __version__, read_door, read_door_verdict
 from .read_engine_supervisor import STOP_SECONDS
-
-if TYPE_CHECKING:
-    from .read_door_shadow import Shadow
 
 log = logging.getLogger(__name__)
 
@@ -88,26 +83,18 @@ class Served:
     notice: bool = False
 
 
-class Door:
+class Door(read_door_verdict.Withdrawals):
     """What this process knows about itself: whether it is ready, and what it did with each request."""
 
     def __init__(self) -> None:
+        super().__init__()
         self.link: Any = None
         self.routes: read_door.Routes | None = None
         #: The requests this door wants copies of. None without a command in the shadow.
         self.shadowed: read_door.Routes | None = None
-        #: Where it keeps what became of each comparison. None until the door is warm.
-        self.shadow: Shadow | None = None
         #: The replies that wait for their comparison, by the id of their copy: a served one until the worker was asked, and
         #: one that the worker answered from an earlier map until it was asked without that map.
         self._held: OrderedDict[str, Served] = OrderedDict()
-        #: The commands that this release's door leaves to the worker: where a served reply was wrong, and since when.
-        #: The shadow's store keeps them for the next door, once it is there and takes them. One that an earlier
-        #: ``release`` left to the worker runs in the shadow here, although its switch says on (``_held_over``).
-        self.withdrawn: dict[str, dict[str, Any]] = {}
-        self._unkept: set[str] = set()
-        #: Held while one of them is written or taken out, so that both places say the same.
-        self._deciding = threading.Lock()
         #: Whether the ingress said with its last offer that it compares served replies (``read_door.COMPARES_HEADER``).
         self._compares = True
         self.waiting: str | None = "starting"
@@ -121,7 +108,6 @@ class Door:
         #: What became of the engine's listing of the vault's folders at the start (``read_door_serve.prime``), or since
         #: then (``rehearse_again``).
         self.listing: str | None = None
-        self._lock = threading.Lock()
         self._windows: list[float] = []
         self._passes: Counter[str] = Counter()
         self._served = 0
@@ -151,10 +137,10 @@ class Door:
                     if self.waiting != UNREADABLE:
                         log.warning("the read door cannot read what it gave back to the worker: %s", error)
                     raise read_door_serve.Pass(UNREADABLE) from error
-                held_over = _held_over(withdrawn)
+                held_over = read_door_verdict.held_over(withdrawn)
                 routes = read_door_serve.routes(held_over)
                 shadowed = read_door_serve.shadowed(held_over) if held_over or read_door.commands_in("shadow") else None
-                unproven = {command: why for command, why in _unproven(shadow).items() if command not in held_over}
+                unproven = {command: why for command, why in read_door_verdict.unproven(shadow).items() if command not in held_over}
                 break
             except read_door_serve.Pass as reason:
                 self.waiting = reason.reason
@@ -205,53 +191,13 @@ class Door:
             attempt.reason = reason
         return taken
 
-    def withdraw(self, command: str, classes: list[str]) -> bool:
-        """Leave every read of the command to the worker for the rest of this release, or until ``serve_again``. The next
-        release begins with it in the shadow. A door starts again without anybody's doing, so its end changes nothing
-        here. No read tries whether the engine is right again: what it says about one page says nothing about the others.
-        The result says whether the next door will know it: this one stops at once either way."""
-        since = datetime.now(UTC).isoformat(timespec="seconds")
-        with self._lock:
-            held_over = command in _held_over(self.withdrawn)
-            new = held_over or command not in self.withdrawn
-            if new:
-                self.withdrawn[command] = {"classes": classes, "since": since}
-                self._unkept.add(command)
-            if held_over:
-                self._route()
-        if new:
-            log.warning("event=read_door_withdrew command=%s classes=%s since=%s", command, json.dumps(classes), since)
-        try:
-            self._keep_withdrawn()
-        except Exception:  # noqa: BLE001 - this door knows it all the same, and each status tries to keep it again
-            log.warning("the read door could not keep that it gave %s back", command, exc_info=True)
-        return command not in self._unkept
-
     def _route(self) -> None:
         """Ask for the requests anew, once a command is held over no longer. The caller holds the lock."""
         from . import read_door_serve
 
         if self.routes is not None:
-            held_over = _held_over(self.withdrawn)
+            held_over = read_door_verdict.held_over(self.withdrawn)
             self.routes, self.shadowed = read_door_serve.routes(held_over), read_door_serve.shadowed(held_over)
-
-    def _prove(self) -> None:
-        """Serve a command that an earlier release gave back, once this release's own comparisons let it return. Its reads
-        run in the shadow until then."""
-        with self._lock:
-            held_over = _held_over(self.withdrawn)
-        for command in held_over:
-            if not self.shadow.against_return(command):
-                self.serve_again(command, because="its_own_comparisons")
-
-    def _keep_withdrawn(self) -> None:
-        """Write what the store does not have yet, for the next door."""
-        with self._deciding:
-            with self._lock:
-                unkept = {command: self.withdrawn[command] for command in self._unkept}
-            for command, gone in unkept.items():
-                self.shadow.withdraw(command, gone["since"], gone["classes"])
-                self._unkept.discard(command)
 
     def decide(self, asked: list[str]) -> int:
         """What the service's owner posts, at once and without a restart: ``withdraw <command>`` leaves a command that is
@@ -267,32 +213,6 @@ class Door:
             case [command]:
                 return self.serve_again(command)
         return 404
-
-    def serve_again(self, command: str, because: str = read_door.OWNER) -> int:
-        """Serve a withdrawn command again, as its owner asks, or as ``_prove`` found for one of an earlier release. The
-        HTTP status for that: 404 when it is not withdrawn, and 503 when nothing changed, because the store is not open
-        yet or does not take it."""
-        if self.shadow is None:
-            return 503
-        with self._deciding:
-            gone = self.withdrawn.get(command)
-            if gone is None or because != read_door.OWNER and "release" not in gone:
-                return 404
-            try:
-                self.shadow.serve_again(command)
-            except Exception:  # noqa: BLE001 - the next door would leave it to the worker, so this one does too
-                if because == read_door.OWNER:  # each status tries the other, so the log would never end
-                    log.warning("the read door could not take back that it gave %s back", command, exc_info=True)
-                return 503
-            with self._lock:
-                if self.withdrawn.get(command) is not gone:
-                    return 503  # given back anew meanwhile, which the store hears of next
-                self._unkept.discard(command)
-                del self.withdrawn[command]
-                if "release" in gone:
-                    self._route()
-        log.warning("event=read_door_serves_again command=%s because=%s", command, because)
-        return 200
 
     def close(self) -> None:
         """Take no request from now on."""
@@ -348,7 +268,7 @@ class Door:
             self._prove()
         counted = {} if self.shadow is None else self.shadow.summary()
         handed_back = [] if self.shadow is None else self.shadow.handed_back()
-        unproven = {} if self.shadow is None else _unproven(self.shadow)
+        unproven = {} if self.shadow is None else read_door_verdict.unproven(self.shadow)
         returning = {} if self.shadow is None else {
             command: self.shadow.against_return(command) for command in read_door.commands_in("on")}
         with self._lock:
@@ -383,17 +303,6 @@ class Door:
                     for phase, values in sorted(self._timings.items())
                 },
             }
-
-
-def _held_over(withdrawn: dict[str, dict[str, Any]]) -> list[str]:
-    """Those that an earlier release gave back to the worker."""
-    return [command for command, gone in withdrawn.items() if "release" in gone]
-
-
-def _unproven(shadow: Shadow) -> dict[str, list[str]]:
-    """The commands that are on although the comparisons in this release forbid that, and why."""
-    against = {command: shadow.against(command) for command in read_door.commands_in("on")}
-    return {command: reasons for command, reasons in against.items() if reasons}
 
 
 def _share(values: deque[float], share: float) -> float:
@@ -565,7 +474,7 @@ class Gate:
         wrong may be right by now. Such a read counts as not compared (``read_door_shadow.FIRST_REPLY_GONE``). Two that
         differ still count.
         """
-        from . import media_brakes, read_door_serve, read_door_shadow, reply_judge
+        from . import media_brakes, read_door_serve, read_door_shadow
 
         sampled = read_door_shadow.SAMPLED in more
         first = next((word for word in more if word != read_door_shadow.SAMPLED), None)
@@ -641,44 +550,17 @@ class Gate:
             never_let_in = earlier is not None and any(
                 f"$.status.{status}:value" in earlier.classes for status in read_door.NOT_LET_IN)
             ended_since = refused and first is not None and not never_let_in
-            confirmed = first is not None and attempt.served and bool(wrong) and not moved and not ended_since
-            if confirmed:  # before anything that can fail here, but for the first row, which may excuse a refusal
-                DOOR.withdraw(command, wrong)
-            if first is not None and not refused:
-                earlier = DOOR.shadow.compared(first)
-            doubted = sampled and earlier is not None and bool(
-                read_door_shadow.forbidding(earlier.verdict, earlier.classes))
-            if (doubted and not confirmed and not ended_since and attempt.served
-                    and reply_judge.GOVERNANCE in wrong and not compared.let_go):
-                confirmed = True
-                DOOR.withdraw(command, wrong)
-            gone = (earlier is not None and held is None and compared is not None and compared.verdict == "same"
-                    and read_door_shadow.WORKER_BEHIND in (earlier.verdict, *earlier.classes))
+            # Without a decision the first row stands: that the read was not compared, or that the served reply was wrong.
+            decision, doubted = None, False
+            if first is not None:
+                decision, doubted = read_door_verdict.second_word(
+                    compared, marks, wrong, served=attempt.served, sampled=sampled, moved=moved, kept=held is not None,
+                    first=(lambda: earlier) if refused else (lambda: DOOR.shadow.compared(first)),
+                    withdraw=lambda classes: DOOR.withdraw(command, classes), ended_since=ended_since)
             ended = (refused and never_let_in
                      and bool(newer) and newer[0].get("status") in read_door.NOT_LET_IN)
-            # Without a decision the first row stands: that the read was not compared, or that the served reply was wrong.
-            decision = None
             if ended:
                 decision = read_door_shadow.Compared(read_door_shadow.LOGIN_ENDED, (login,))
-            elif gone:
-                decision = read_door_shadow.Compared(read_door_shadow.FIRST_REPLY_GONE, earlier.classes)
-            elif earlier is not None and compared is not None and not ended_since and (confirmed or not doubted):
-                # A first reply that was wrong stands as it is, unless the second one confirms it.
-                if compared.verdict in ("differs", read_door_shadow.ONLY_THE_DOOR):
-                    # Preserve a first blocking class even when the second reply fails differently.
-                    prior = read_door_shadow.forbidding(earlier.verdict, earlier.classes)
-                    decision = dataclasses.replace(compared, classes=tuple(dict.fromkeys([*prior, *compared.classes])))
-                elif (held is not None and earlier.verdict == read_door_shadow.TITLES_UNKNOWN and not moved
-                      and compared.verdict == "same" and marks is not None
-                      and read_door.mark({"kind": read_door.COLD_TITLES}) not in marks[0]):
-                    # Only a warm Python answer at the same store can vouch for the original titles and pictures.
-                    decision = read_door_shadow.Compared(read_door.COLD_TITLES, earlier.classes)
-                elif (held is not None and earlier.verdict in (
-                    read_door_shadow.WORKER_BEHIND, read_door_shadow.WORKER_CUT,
-                    read_door_shadow.WORKER_WARMING, read_door_shadow.TOLD_APART,
-                ) and compared.verdict == "same" and not moved):
-                    # The complete worker reply has verified the original engine packet.
-                    decision = compared
             if first is not None or attempt.served or attempt.owners and (let_in or worker is None):
                 asked_for, digest = read_door_shadow.named(command, arguments)
                 answered = read_door_shadow.SAMPLED if sampled else None
@@ -699,13 +581,9 @@ class Gate:
                 log.warning("event=read_door_served_another_reply command=%s classes=%s", command, json.dumps(wrong))
             if first is not None:
                 return False
-            if behind or compared is not None and not moved and compared.verdict in (
-                read_door_shadow.TITLES_UNKNOWN, read_door_shadow.WORKER_CUT,
-                read_door_shadow.WORKER_WARMING, read_door_shadow.TOLD_APART,
-            ):
+            if read_door_verdict.waits_for_python(compared, behind=behind, moved=moved):
                 DOOR.hold(copy, Served(attempt, reply, before, took, uneven))
-            return bool(wrong) or compared is not None and (
-                read_door_shadow.asks_again(compared) or moved and reply_judge.GOVERNANCE in compared.classes)
+            return read_door_verdict.asked_twice(compared, wrong, moved=moved)
 
         try:
             repeat = await asyncio.to_thread(settle)
@@ -746,77 +624,9 @@ class Gate:
         """The judge's verdict on this door's reply, or on what it kept back when it handed the read back; or why there
         was nothing to compare with. And the marks of what both reads leave to record. ``moved`` says that something
         changed between the two reads, which may yet explain a difference."""
-        from . import read_door_shadow, reply_judge
-        from .read_door_shadow import Answer, Compared, compare, forbidding, handed_back
-
-        if attempt.release_faults:
-            return Compared(read_door_shadow.ONLY_THE_DOOR, (reply_judge.GOVERNANCE, *attempt.release_faults),
-                            independent_release=True), None
-        # A failed oracle cannot erase the door's own evidence on search and recall.
-        if attempt.kept_back and attempt.release_paths and (
-            worker is None or not worker.whole or worker.size > read_door.REPLY_BYTES or worker.status != 200
-        ):
-            return Compared(read_door_shadow.ONLY_THE_DOOR,
-                            (reply_judge.GOVERNANCE, *dict.fromkeys(attempt.kept_back.values())),
-                            independent_release=True), None
-        if worker is None or not worker.whole:
-            return Compared("worker_unfinished"), None
-        if worker.size > read_door.REPLY_BYTES:
-            return Compared("worker_reply_too_large"), None
-        if worker.status in read_door.NOT_LET_IN:
-            # The door released a read to a caller whom the worker refused.
-            return Compared("differs", (reply_judge.GOVERNANCE, f"$.status.{worker.status}:value")), None
-        if worker.status != 200:
-            # Over REST a refusal has a status of its own, and says its code in the envelope.
-            try:
-                refused = Answer.read(worker.body, rest=True).refused if rest else None
-            except ValueError:
-                refused = None
-            if refused is None:
-                return Compared("worker_failed"), None
-        if not recall and DOOR.link is not None:
-            left = DOOR.link.marks(copy)
-        ours = [mark for intent in (attempt.intents if attempt.noted is None else attempt.noted) if intent["kind"] != "call"
-                for mark in read_door.log_marks(
-                    {name: value for name, value in intent.items() if name not in ("request_id", "client")})]
-        ours.extend(attempt.fit_marks)
-        if attempt.cut_short:
-            ours.append(read_door.mark({"kind": read_door.CUT_SEARCH}))
-        marks = None if left is None else (left, ours)
-        try:
-            if not attempt.served:
-                return handed_back(worker.body, left, attempt.kept_back, rest=rest,
-                                   independent=read_door.command_of(attempt.command) in ("ask_memory", read_door.RECALL)), marks
-            body = Gate._body(reply)
-            # All three processes share a monotonic clock. For a held reply use its original duration.
-            epoch = time.time() - time.monotonic()
-            end, start = epoch + worker.ended, epoch + attempt.started
-            judged = functools.partial(
-                compare, worker.body, body, marks, attempt.kept_back,
-                observed=((end - worker.ms / 1000, end), (start, start + took / 1000)),
-                recall=read_door.command_of(attempt.command) == read_door.RECALL, rest=rest,
-                release_paths=attempt.release_paths if read_door.command_of(attempt.command)
-                in ("ask_memory", read_door.RECALL) else None,
-                lets_go=attempt.lets_go)
-            found = judged()
-            # The receipts come last, because the row of the engine's reply may have to be waited for. Beside a difference
-            # that forbids a switch and that no change explains, they cannot make the verdict any other.
-            if not recall or not moved and forbidding(found.verdict, found.classes):
-                return found, marks
-            from . import served_context, vault
-
-            root = vault.resolve_vault()
-            receipt_issues = []
-            for side, raw, expected in (("engine", body, attempt), ("worker", worker.body, None)):
-                packet = Answer.read(raw, rest=rest).result
-                if (isinstance(packet, dict) and "served_context_id" in packet
-                        and (expected is not None or left is not None and read_door.RECEIPT_UNWRITTEN not in left)
-                        and not served_context.comparison_receipt(
-                            root, packet["served_context_id"], left or [], attempt=expected)):
-                    receipt_issues.append(f"$.reply.served_context_id:{side}_unverified")
-            return judged(receipt_issues=tuple(receipt_issues)) if receipt_issues else found, marks
-        except ValueError:
-            return Compared("unreadable"), marks
+        return read_door_verdict.judged(
+            attempt, Gate._body(reply), worker, took, rest=rest, recall=recall, moved=moved,
+            left=lambda: left if recall or DOOR.link is None else DOOR.link.marks(copy))
 
 
 def _exit_with_the_manager() -> None:
