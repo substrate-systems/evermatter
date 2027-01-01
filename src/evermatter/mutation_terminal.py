@@ -138,6 +138,8 @@ _PLAN_RECEIPT_FIELDS = (
     "coerced",
     # Only a write that added the plan's window fields carries this: the owner reviews the schema change.
     "added_fields",
+    # Only an add that kept its day without a planning value that did not fit: what was left out, and what it needs.
+    "planning_left_out",
 )
 
 #: The closed mutation state machine. A client may branch on exactly these values and
@@ -3152,6 +3154,8 @@ def project_terminal(
             # The person hears of the schema change that the write made to their plan, not only the agent.
             # Plain words, since the agent repeats this to the person; Planning fixes these fields.
             compact["user_summary"] += f". This plan now has {added}"
+        if valid_planning_receipt(leaf) and isinstance(left_out := leaf.get("planning_left_out"), str):
+            compact["user_summary"] += f". {left_out}"
     flagged = _identity_findings(artifact_receipt)
     if flagged and "user_summary" in compact:
         compact["user_summary"] += f". {flagged[0][1]}"

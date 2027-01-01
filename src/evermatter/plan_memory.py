@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Literal, Never
@@ -137,10 +137,12 @@ def plan_memory(
         if action in {"add", "update", "triage"}:
             from .collection_store import record_inputs
 
+            values, left_out = _with_fitting_state(vault_root, action, values)
             values, added = _with_own_fields(vault_root, action, values)
             with record_inputs.guards_rebound() if guards else nullcontext():
                 written = _write(vault_root, action, values)
-            return {**written, "added_fields": list(added)} if added else written
+            return {**written, **({"added_fields": list(added)} if added else {}),
+                    **({"planning_left_out": left_out} if left_out else {})}
         if action == "inspect" and collection is None:
             from .record_governance import inventory_collections
 
@@ -324,6 +326,39 @@ def _current_manifest(
     manifest = record_governance.resolve_collection_for_mutation(vault_root, collection)
     planning.require_planning_profile(manifest, action)
     return manifest, records.manifest_text(vault_root, manifest)
+
+
+def _with_fitting_state(
+    vault_root: Path, action: str, values: dict[str, Any]
+) -> tuple[dict[str, Any], str | None]:
+    """An add with a day, without the status, commitment or horizon that alone would refuse it, and what the reply says.
+
+    The busy intake judges the same item (`value_refusal`), so a save that lands here is never refused there. A
+    curation step writes through `_write` and never comes here: its preview and its apply refuse the item as sent.
+    """
+    if action != "add" or not planning.leaves_state_out(values.get("item")):
+        return values, None
+    try:
+        manifest, text = _current_manifest(vault_root, values.get("collection"), action)
+    except CollectionError:
+        return values, None  # The write itself refuses what cannot be read, in its own words.
+    item, left_out = _fitting_item(vault_root, manifest, values["item"], values.get("body"), lambda: text)
+    return ({**values, "item": item}, left_out) if left_out else (values, None)
+
+
+def _fitting_item(
+    vault_root: Path, manifest: structured_collections.CollectionManifest, item: Mapping[str, Any], body: Any,
+    manifest_text: Callable[[], str],
+) -> tuple[Mapping[str, Any], str | None]:
+    """`planning.without_unfit_state` under the manifest that the add gives its plan (`_with_own_fields`)."""
+    if added := planning.fields_to_add(manifest, item):
+        if _undeclared(manifest, item, added):
+            return item, None
+        try:
+            _, manifest = _declared(vault_root, manifest, manifest_text(), added)
+        except (_LayoutRefused, CollectionError):
+            return item, None  # `_with_own_fields` refuses it, naming the fields.
+    return planning.without_unfit_state(vault_root, manifest, item, body=body)
 
 
 def _with_own_fields(
@@ -546,12 +581,19 @@ def value_refusal(
     if item_id is not None and (not snapshot_checks or type(item_id) is not str):
         return None
     root = Path(vault_root)
+    sent = values
     by_declaration = False
+
+    def without_unfit(
+        manifest: structured_collections.CollectionManifest, manifest_text: Callable[[], str],
+    ) -> Mapping[str, Any]:
+        """An add's item as the commit takes it (`_with_fitting_state`), so nothing that it leaves out refuses here."""
+        return _fitting_item(root, manifest, sent, arguments.get("body"), manifest_text)[0]
 
     def decide(
         selector: str, manifest: structured_collections.CollectionManifest,
     ) -> CollectionError | OpError | None:
-        nonlocal by_declaration
+        nonlocal by_declaration, values, arguments
         writer = preview.selected_writer(root, manifest)
         if snapshot_checks and action != "triage" and (refused := planning.deferral_refusal(manifest, values)):
             planning.require_planning_profile(manifest, action)
@@ -572,6 +614,8 @@ def value_refusal(
                     body=arguments.get("body"))
                 by_declaration = refused is not None  # The changes and the manifest decide it, whatever else is open.
                 return refused
+            if planning.leaves_state_out(values):
+                values = without_unfit(manifest, lambda: records.manifest_text(root, manifest))
             refused = planning.file_add_value_refusal(
                 root, manifest, values, why=arguments.get("why"), body=arguments.get("body"),
                 plan_id=arguments.get("plan_id"),
@@ -586,6 +630,9 @@ def value_refusal(
             by_declaration = refused is not None
             return refused
         planning.require_planning_profile(manifest, action)
+        if action == "add" and planning.leaves_state_out(values):
+            values = without_unfit(manifest, lambda: writer.manifest_text(manifest.collection_id)[1])
+            arguments = {**arguments, "item": values}
         if added := planning.fields_to_add(manifest, values):
             # The write declares these fields before its row, so its values are judged under that manifest;
             # the writer's own check below would read them as undeclared.

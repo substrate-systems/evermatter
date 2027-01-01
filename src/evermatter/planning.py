@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import itertools
 import json
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -103,6 +104,10 @@ def default_dated(schema: collections.ItemSchema) -> collections.DatedDeclaratio
         starts=WINDOW_START, ends=WINDOW_END if WINDOW_END in schema.fields else None
     )
 
+
+#: What an add with a day may leave out (`without_unfit_state`), the value that says least about the promise first: of
+#: two equally small sets, the one that comes first in this order goes.
+_STATE_FIELDS = ("horizon", STATUS_FIELD, COMMITMENT_FIELD)
 
 #: The one type of both window fields: `_date` reads them as calendar dates, so a plan that lacks them gains this.
 WINDOW_FIELD_TYPE = "date"
@@ -228,6 +233,93 @@ def require_valid_item(
         refusal = records.supplied_value_refusal(manifest, changed)
     if refusal is not None:
         raise refusal
+
+
+def without_unfit_state(
+    vault_root: Path, manifest: collections.CollectionManifest, item: Mapping[str, Any], *, body: str | None = None,
+) -> tuple[Mapping[str, Any], str | None]:
+    """An add's item without the planning values that alone refuse it, and the sentence that says so, or None.
+
+    It applies to an item with a day (`_names_a_day`) whose every other value is right under ``manifest``, which holds
+    the fields that the add declares. The day is then kept as a plain item with a day, and no promise is lost for a
+    horizon that nobody named. What to leave out comes from the commit's own checks (`_new_item_refusal`): the smallest
+    set of `_STATE_FIELDS` without which they pass, and of two equal sets the one that comes first in that order.
+
+    The item comes back as it was sent, for the commit to refuse, where no such set exists, where the vault's own
+    values cannot be read, and for an area, which carries no such values. So does one with a status that the registry
+    does not class as open: without it, something finished would be stored as still to do.
+    """
+    if not leaves_state_out(item) or _is_area(item) or not _names_a_day(manifest, item):
+        return item, None
+    if _new_item_refusal(vault_root, manifest, item, body) is None:
+        return item, None
+    planning_values = PlanningValues(vault_root)
+    supplied = [name for name in _STATE_FIELDS if name in item]
+    refused: dict[str, str] = {}
+    for name in supplied:
+        if (refusal := _governed_refusal(planning_values, item, None, name)) is not None:
+            if refusal.code != "INVALID_PLAN":
+                return item, None
+            refused[name] = refusal.reason
+    if STATUS_FIELD in item and planning_values.planning_class(item[STATUS_FIELD]) != "open":
+        supplied.remove(STATUS_FIELD)
+    for size in range(1, len(supplied) + 1):
+        for left_out in itertools.combinations(supplied, size):
+            kept = {name: value for name, value in item.items() if name not in left_out}
+            if _new_item_refusal(vault_root, manifest, kept, body) is None:
+                return kept, _left_out_text(planning_values, item, left_out, refused)
+    return item, None
+
+
+def leaves_state_out(item: object) -> bool:
+    """Whether an add's item names a value that `without_unfit_state` may leave out, so that no other add reads the plan."""
+    return isinstance(item, Mapping) and any(name in item for name in _STATE_FIELDS)
+
+
+def _names_a_day(manifest: collections.CollectionManifest, item: Mapping[str, Any]) -> bool:
+    """Whether an item sets a window date or a date that its plan declares in `dated`, such as a due day."""
+    dated = manifest.dated
+    names = WINDOW_FIELDS if dated is None else (*WINDOW_FIELDS, dated.starts, dated.ends, dated.due)
+    return any(name is not None and item.get(name) is not None for name in names)
+
+
+def _new_item_refusal(
+    vault_root: Path, manifest: collections.CollectionManifest, item: Mapping[str, Any], body: str | None,
+) -> CollectionError | None:
+    """What refuses an add for its own values, the parent that it lacks included; no other item of the plan is read."""
+    try:
+        if body is not None:
+            _validate_public_text(body, "body")
+        values, _ = _checked_new_item(vault_root, manifest, item)
+        records.validate_new_row(manifest, values, body=body)
+    except CollectionError as refusal:
+        return refusal
+    return _lacking_parent_refusal(PlanningValues(vault_root), values)
+
+
+def _left_out_text(
+    planning_values: PlanningValues, item: Mapping[str, Any], left_out: Sequence[str], refused: Mapping[str, str],
+) -> str:
+    """What the reply of an add says of the values it left out: which, and what the commit's rules ask for them."""
+    values = {name: value for name, value in _with_defaults(item).items() if name not in refused}
+    needs = _status_needs(planning_values, values, {}, None)
+    reason = "; ".join(needs or refused.values())
+    outside = (name for name in planning_values.values("horizon") if not _in_inbox({"horizon": name}))
+    if any(
+        not _status_needs(planning_values, placed, {}, None)
+        and _lacking_parent_refusal(planning_values, placed) is not None
+        for placed in ({**values, "horizon": name} for name in outside)
+    ):
+        reason = f"{reason}, and a parent item" if needs else (
+            f"{reason}; outside the inbox the item also needs a parent item" if reason
+            else f"{'it needs' if len(left_out) == 1 else 'they need'} a parent item")
+    named = " and ".join(", ".join(_shown(name, item[name]) for name in item if name in left_out).rsplit(", ", 1))
+    return f"Saved with its day. {named} {'was' if len(left_out) == 1 else 'were'} left out: {reason}"
+
+
+def _shown(name: str, value: Any) -> str:
+    """A left-out value in the person's sentence, or its field's name where the value is no short word."""
+    return f"'{value}'" if type(value) is str and value.isprintable() and 0 < len(value) <= 64 else f"the {name}"
 
 
 def _checked_new_item(
@@ -667,12 +759,18 @@ def new_item_parent_refusal(
         values, _ = _checked_new_item(vault_root, manifest, supplied)
     except CollectionError:
         return None
+    if values.get("area") is not None:
+        return None
+    return _lacking_parent_refusal(PlanningValues(vault_root), values)
+
+
+def _lacking_parent_refusal(planning_values: PlanningValues, values: Mapping[str, Any]) -> CollectionError | None:
+    """The refusal of a new committed active item outside the inbox that names no parent and whose kind takes one."""
     if (
         _is_area(values) or not _committed(values) or _in_inbox(values) or values["lifecycle"] != "active"
-        or values.get("parent") is not None or values.get("area") is not None
+        or values.get("parent") is not None
     ):
         return None
-    planning_values = PlanningValues(vault_root)
     try:
         definition = planning_values.find("kind", values["kind"])
     except Unavailable:
