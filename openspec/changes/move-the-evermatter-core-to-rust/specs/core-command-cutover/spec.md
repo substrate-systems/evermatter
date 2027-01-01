@@ -931,3 +931,41 @@ Search, recall, writes and unsupported requests SHALL stay in Python.
 
 - **WHEN** the worker prepares a large vault after a start and an offered read arrives
 - **THEN** the preparation gives way to the read, as it does for a command that Python serves
+
+### Requirement: A Cloud cell compares both programs on the owner's own reads
+
+A cell SHALL compare the engine's reply with Python's on the owner's verified reads of a command in shadow, and on a sample
+of the replies that it serves natively. The rules of the personal service's door SHALL judge them. No caller SHALL wait for
+a comparison. The readiness reply SHALL say for each command how many pairs were compared, equal and different, what
+forbids a switch, and since when and why the command is withdrawn.
+
+#### Scenario: A command in the shadow
+
+- **WHEN** the owner reads a page and the command is in shadow
+- **THEN** the caller has Python's whole reply before the engine is asked, with the same login, for the same read
+- **AND** a request that arrives while one is compared is counted as not compared and is not queued
+- **AND** a read by anybody else leaves neither a row nor a count
+
+#### Scenario: A served reply is wrong
+
+- **WHEN** Python's answer shows that a sampled native reply was wrong, and a second read of both confirms it
+- **THEN** Python answers every read of that command for the rest of the release, also after a restart
+- **AND** the engine answers nobody while the worker cannot read which commands were given back
+- **AND** the next release compares the command in shadow before it serves it again
+
+#### Scenario: Something changes between the two reads
+
+- **WHEN** a save or a change of an access rule lies between the two reads of a pair
+- **THEN** both programs are asked once more before the difference counts
+- **AND** neither is asked once the login of that request has ended
+
+#### Scenario: What a comparison keeps
+
+- **WHEN** a pair is compared and the cell's setting for the words of a request is absent
+- **THEN** the store holds a digest of the request, and neither the store nor the log holds a word of the request or of a reply
+- **AND** once no command is compared any more the rows are deleted, and the counts and the withdrawn commands stay
+
+#### Scenario: The cell is busy, short of memory or about to stop
+
+- **WHEN** the worker serves other requests, is short of memory, loses the engine or stops
+- **THEN** it ends or leaves out the comparison, counts why, and serves every caller as it would without one

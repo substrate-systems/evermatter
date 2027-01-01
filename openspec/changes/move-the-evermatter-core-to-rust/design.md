@@ -370,7 +370,7 @@ This route needs no second copy of the models. The child receives no service cre
 The worker offers page reads and row queries after Cloud authentication. It keeps the verified origin and principal throughout D10's release checks.
 The process switch alone serves nothing natively. Each command follows its own switch,
 `EVERMATTER_READ_DOOR_READ_MEMORY` or `EVERMATTER_READ_DOOR_RECORD_MEMORY`, default `off`.
-In `shadow` Python answers, and nothing is compared until the comparison inside a cell exists. No cell goes to `on` before that.
+In `shadow` Python answers, and both programs are compared (below). No cell goes to `on` before its own comparisons allow it.
 Only `on` may release a native reply. A rollback can withdraw either command independently.
 The gate and the pending-custody mark live beside the private socket. A lost mark never proves that custody is settled.
 It reads pending writes directly from the store queue. A restricted caller, a bearer without a verified origin,
@@ -383,6 +383,19 @@ An engine failure leaves a capable worker ready, so that a restart never cuts of
 The HTTP lifespan stops the child and drains the worker on shutdown.
 Setting `off`, omitting the setting or starting an image without the binary keeps the cell on Python.
 No choice changes the store format or enrols a vault in store mode.
+
+**The comparison in a cell.** One set of rules judges a pair of replies: that of the door (D10). It stands in one module that the door and the cell both use.
+- *In `shadow`* the caller gets Python's reply. Once its last byte has left, the engine answers the same request on a thread of its own, with the verified origin and principal of that request.
+- *In `on`* the engine's reply is served. About some of them Python is asked afterwards. The pause after a sample is fifty times as long as the sample took, as at the door. A wrong reply is asked of both once more, and a second wrong one gives the command back to Python for the rest of the release. The store keeps that for the next worker, whose engine answers nobody before it has read it. An earlier release's withdrawal puts the command in the shadow until this release's own comparisons let it return.
+- *What counts.* A change of the store or of a rule between the two reads repeats both once. A difference that stands counts with its classes. No command of a cell carries the notice of failed saves, and the worker itself has verified the caller, so the door's rules for those two cases have no use here.
+- *Who is compared.* The owner alone, with a login that the gateway proved. Both asks check again that the cell still serves that login. Another reader's request leaves no row and no count.
+- *Load.* One pair at a time. A request that comes meanwhile is counted (`slots`), and so is one whose pair found no moment without another request within a second (`busy`). Short memory rests the comparisons of both commands for a minute, and three late replies of the engine in a row rest those of their command. Of the engine's two places, a comparison takes the one that it leaves to long reads, so a served read finds the other one free.
+- *What is kept.* `.read-door-shadow.sqlite` in the cell's state folder holds a digest of each compared request and the classes of a difference. It holds no word of a request and no value of a reply. A digest hides nothing from somebody who can read the volume and test a guess, but that person has the vault too. `EVERMATTER_CLOUD_READ_COMPARISON_WORDS=on` keeps the text of a request whose replies differed. Its default is off, and a start without it takes the texts out of the file.
+- *Its end.* Once no command is compared any more, the rows are deleted, and the file is written anew. This happens at the next start with both commands or the engine `off`, and at once when the last compared command is given back. The counts and the withdrawn commands stay.
+- *What the readiness reply adds.* For each command: its mode now, how many pairs were compared, equal and different, the reasons why others were not, what still forbids a switch, and since when and why it is withdrawn. A question gets the last reckoning and asks for the next one, at most every five seconds.
+- *At a stop* no comparison begins. One that runs ends at the next step of its read, writes no further row and counts as stopped.
+
+The other choice was a comparison inside the request, which would make every caller wait for both programs. A second process would have to hold the login of a request after its end.
 
 ## Risks / Trade-offs
 
