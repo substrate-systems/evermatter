@@ -230,6 +230,8 @@ def test_an_authored_contradiction_from_remember_reaches_the_graph(tmp_path: Pat
     if not epistemic_graph.graph_enabled():
         pytest.skip("graph index disabled")
     (tmp_path / "Knowledge Base").mkdir()
+    # A folder without any page counts as not connected, and takes no save.
+    (tmp_path / "Knowledge Base/index.md").write_text("# Knowledge Base\n", encoding="utf-8")
     first = commands.op_remember(
         tmp_path,
         content="# Cap first\n\n## Claim\n\nThe cap is 25 sessions.\n",
