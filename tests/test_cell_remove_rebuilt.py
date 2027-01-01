@@ -114,6 +114,18 @@ def test_a_group_of_faces_keeps_no_share_of_a_face_that_goes(pictured, tmp_path)
             assert face_store.pack_vector(vector(at)) not in raw and face_store.pack_vector(vector(at, 2)) not in raw
 
 
+def test_a_picture_that_another_page_files_too_keeps_its_faces(pictured, tmp_path):
+    """Defect: the picture stays for its other page, and its faces and their names are gone."""
+    put(pictured, "Evidence/Same Picture.md", 32, bound(pictured, "Sources/letter.png", b"\x89PNG one"), "Filed again.")
+    target = fresh(tmp_path)
+    cell_remove_carry.carry(pictured, target, cell_remove_goes.settle(pictured, find(pictured), CODE).removal, KEY)
+    assert (target.vault / PICTURE).is_file() and not (target.vault / "Knowledge Base/Sources/Clinic Letter.md").exists()
+    for name, table in ((INDEX, "faces"), (INDEX, "groups"), (INDEX, "exclusions"), (PEOPLE, "groups"), (PEOPLE, "group_people")):
+        with closing(sqlite3.connect(pictured.state / name)) as old, closing(sqlite3.connect(target.state / name)) as new:
+            rows = [conn.execute(f"SELECT * FROM {table} ORDER BY 1").fetchall() for conn in (old, new)]
+        assert rows[0] and rows[0] == rows[1], table
+
+
 def test_an_account_without_a_face_of_the_item_keeps_its_groups(pictured, tmp_path):
     with closing(sqlite3.connect(pictured.state / INDEX)) as index, index:
         index.execute("DELETE FROM faces WHERE page = ?", (PICTURE,))

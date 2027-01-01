@@ -21,6 +21,7 @@ from _cell_remove import (  # noqa: F401 -- fixtures
     cell,
     fresh,
     label,
+    number,
     opened,
     put,
     put_file,
@@ -105,6 +106,18 @@ def test_an_approved_plan_gives_a_proven_copy_twice(folders, tmp_path, scratch):
 
     assert cell_remove_local.verify(target, scratch).files == first.files
     assert on(scratch) == [cell_remove_local.RECORD], "the check of the restored backup needs the record"
+
+
+def test_a_recording_loses_the_copied_words_and_nothing_else(folders, tmp_path, scratch):  # noqa: F811
+    """Defect: the run also changes another line of the recording, or keeps the removed words as an earlier version."""
+    head = f"---\ntitle: Visit\ntype: source\nexomem_id: {number(61)}\n"
+    body = "---\n\nMy own line.\n\n## Extracted text\n\n"
+    recording = put_file(folders, "Sources/Visit.md",
+                         f'{head}text_from: "[[Sources/Clinic Letter]]"\n{body}{WORDS}\n')
+    target = fresh(tmp_path)
+    proven(folders, target, cell_remove_goes.settle(folders, find(folders), CODE).removal, scratch)
+    assert (target.vault / recording).read_text() == f"{head}{body}\n"
+    assert set(every_byte(target.vault)) == set(every_byte(folders.vault)) - {LETTER}, "no version of any page is written"
 
 
 def test_a_restore_of_the_clean_backup_must_be_the_proven_copy(folders, tmp_path, scratch):  # noqa: F811

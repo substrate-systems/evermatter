@@ -479,6 +479,20 @@ def test_a_line_shows_the_place_that_holds_the_most(folders):
     assert cell_remove_goes.settle(folders, smaller, CODE).goes == goes, "a smaller group adds nothing to the list"
 
 
+def test_a_new_member_opens_its_group_again(folders):
+    """Defect: the answer for a group also covers a place that came later, and its owner never saw it."""
+    def copy(at: int) -> None:
+        put_in_trash(folders, f"Mail {at}.md", f"Knowledge Base/Notes/Mail {at}.md", 20 + at, text=f"Mail {at}: {QUOTE}.")
+
+    copy(0)
+    copy(1)
+    (before,) = find(folders).lines
+    copy(2)
+    (after,) = find(folders).lines
+    assert after.id != before.id
+    assert {each.id for each in before.members} < {each.id for each in after.members}, "each single answer still counts"
+
+
 def test_a_page_and_its_earlier_versions_are_one_line(folders):
     """Defect: each kept version of a page asks the question of its page again."""
     page = put(folders, "Notes/Edited.md", 4, "", f"Now: {QUOTE}.")
