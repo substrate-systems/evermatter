@@ -15,7 +15,7 @@ A link belongs to an upload that is saved as the file arrives:
 - `save_source` and `save_evidence` with `upload`;
 - an Evidence upload with a destination (`upload_files`), and each file of such a batch, as today.
 
-The file of a person's phone has no path that the assistant knows. So `upload.path` becomes optional: `"upload": {}` opens the upload for a file that only the person can reach. Its reply holds the link and the `status` step, and no send step, because there is no path to send from. Where the cell can give no link, because its gateway sends no pass, the call opens nothing. Its answer then gives the Home link, so no upload waits that nothing can send.
+The file of a person's phone has no path that the assistant knows. So `upload.path` becomes optional: `"upload": {}` opens the upload for a file that only the person can reach. Its reply holds the link and the `status` step, and no send step, because there is no path to send from. Where the cell can give no link, because its gateway sends no pass or has no upload route for this cell, the call opens nothing. Its answer then gives the Home link, so no upload waits that nothing can send. The texts about sending name a link by the same two conditions.
 
 An upload whose file only waits for a later call has no link: after the person's send the assistant would have to find and name the file. A file in parts has none either. For several files to one save the assistant makes one call for each.
 
@@ -49,7 +49,7 @@ Today the claim deletes the ticket's record. The page's record therefore stands 
 
 ### D4. What an answer says
 
-Each answer to a page token is JSON with `state`, `text`, `again` (whether this link takes another send) and, for `too_large`, `max_bytes`. The page shows `text` as plain text.
+Each answer to a page token is JSON with `state`, `text` and `again` (whether this link takes another send). `max_bytes` is the most that the link takes. It is in each answer after which the page can show the form: `ready`, `too_large`, and `not_saved` with `again` true. So the page refuses a larger file without sending it. The page shows `text` as plain text.
 
 | `state` | HTTP | `again` | `text` |
 |---|---|---|---|
@@ -66,7 +66,11 @@ Each answer to a page token is JSON with `state`, `text`, `again` (whether this 
 | `too_large` | 413 | true | Not saved: the file is larger than {limit}. Ask the assistant how to add a larger file. |
 | `busy` | 503 with `Retry-After` | true | Not saved: Evermatter cannot save right now. Try again here in a minute. |
 
-`used` and `busy` are answers to a send only. A read of a used link gives the state of its file instead. A read that cannot be answered now gives `unknown`, on both halves, so a page never denies a file that it asks about. A read answers with HTTP 200, and `ended` with 410. The page and the gateway judge by `state`, not by the HTTP code.
+`{limit}` is a whole number, rounded down: of MB from 1,000,000 bytes, of KB from 1,000 bytes, and of bytes below that, with a comma between thousands. The contract file holds the rule and examples, so both halves write one limit alike.
+
+`used` and `busy` are answers to a send only. A read of a used link gives the state of its file instead. A read that cannot be answered now gives `unknown`, on both halves, so a page never denies a file that it asks about. A read answers with HTTP 200, and `ended` with 410. An `unknown` that found nothing out, because the server cannot look now, comes with 503. The page takes that one as no answer (D5). An `unknown` with 200 speaks of a file that was sent, maybe from another tab. Everything else the page and the gateway judge by `state`, not by the HTTP code.
+
+A send that broke off answers 400, never 408. A browser may send a request again by itself after a 408, and that second send would count.
 
 Each stored state of an upload has one row:
 
@@ -94,7 +98,7 @@ Today `arriving` covers the whole time until the save settles. The server adds t
 | no room for the file now | there is no room for it right now |
 | every other refusal | Evermatter did not take this file |
 
-No refusal text of today is passed on. Some of them name a tool, the number of files that a login holds, or a stored page. A broken connection is recorded as `TOO_LARGE` today. It gets a code of its own, and the upload stays usable. Both halves end a send that brings no byte for 60 seconds, so a phone that lost its network does not hold the upload.
+No refusal text of today is passed on. Some of them name a tool, the number of files that a login holds, or a stored page. A broken connection is recorded as `TOO_LARGE` today. It gets a code of its own, and the upload stays usable. Both halves end a send that brings no byte for 60 seconds, so a phone that lost its network does not hold the upload. Both halves also end a send after 15 minutes in all, which the cell counts from the claim. A sender that brings a byte now and then does not hold the upload longer. Such an end is the same as a broken connection: nothing is kept.
 
 **The gateway's own answers** use the same form:
 
@@ -107,11 +111,15 @@ No refusal text of today is passed on. Some of them name a tool, the number of f
 
 `GET /upload/send/status` with the page token answers from the same tables. It changes nothing and spends nothing. It works for an hour after the link stops taking a file.
 
-After a lost answer, and after every answer `unknown`, the page reads the status after 2, 5, 10, 20 and 40 seconds, and then each minute while the state is `arriving`, for as long as one send may take: 15 minutes, the gateway's limit today. The contract file holds that number, and the cell ends an old `arriving` by it. Before any send, an `unknown` shows "This page cannot reach Evermatter right now. It tries again by itself." instead of the sentence about the save. When the state is still `saving` or `unknown` after that, it shows the contract file's sentence "Whether it was saved is not known yet. Ask the assistant to check."
+After a lost answer, and after every answer `unknown`, the page reads the status after 2, 5, 10, 20 and 40 seconds, and then each minute while the state is `arriving`, for as long as one send may take: 15 minutes, the gateway's limit today. The contract file holds that number, and the cell ends an old `arriving` by it. When the state is still `saving` or `unknown` after that, it shows the contract file's sentence "Whether it was saved is not known yet. Ask the assistant to check."
+
+Before this tab has sent a file, nothing waits for an end. A read without an answer then shows "Evermatter can't be reached right now. This page tries again by itself." The page reads again at the same times, and after them once a minute without an end. The form comes when a read says `ready`.
 
 ### D6. A second send
 
 The link keeps at most one file. A send that kept nothing leaves it usable, up to five sends, as the ticket does today. A send while another one runs takes no byte, and answers with the state of the first. A send after the file was kept answers `used`.
+
+The person can want a link to stop, for example when it went to the wrong chat. `cancel_uploads` therefore takes the status name of an upload that received nothing. It ends the link and the ticket together, and its answer says that the upload was ended before a file arrived. The page then answers `ended`. Only the login that opened the upload can end it. While a file is arriving the call ends nothing and asks for a new look shortly. A saved file is not taken back.
 
 ### D7. What the page sends
 
@@ -126,15 +134,17 @@ The link keeps at most one file. A send that kept nothing leaves it usable, up t
 
 The cell takes a status read only with the new purpose, and a send only with `upload`. So no proof that travels on a read can spend an upload.
 
-The person may pick a file with another name or type than the assistant expected, such as a photo in another format. The stored original keeps the picked file's name and its real type. The title, kind, reason and destination stay the assistant's. Today an upload bound to a save refuses another file name. That check stays for the ticket in the reply and does not apply to a page token.
+The person may pick a file with another name or type than the assistant expected, such as a photo in another format. The stored original keeps the picked file's name and its real type. The title, kind, reason and destination stay the assistant's. Characters of the name that do not print are dropped, such as the sign that turns the writing direction, because they can hide the real type. A name that is too long for the disk is cut, and keeps its extension. When the assistant gave no title, the outcome of the status read says only that the file came by the link. The file's name then stands in the receipt alone: a stranger with the link could write a sentence in it. Today an upload bound to a save refuses another file name. That check stays for the ticket in the reply and does not apply to a page token.
 
 ### D8. The page on a phone
 
-A phone can unload the page while the camera or the file list is open. The page takes the token out of the address at once, as today, and keeps it in the tab's session storage until the state is `saved`, `used` or `ended`. A new token in the address replaces the stored one, also when only the part after `#` changes and the browser does not load the page again. Without storage the page works until it is reloaded, and then says that the link must be opened again from the chat.
+A phone can unload the page while the camera or the file list is open. The page takes the token out of the address at once, as today. It keeps the token in the tab's session storage while the link takes a file or the answer may still change, and removes it at every other end, also at a `not_saved` that takes no other send. A new token in the address replaces the stored one, also when only the part after `#` changes and the browser does not load the page again. The page then forgets the chosen file and starts again, so a file that was picked for one link never goes to another. Without storage the page works until it is reloaded, and then says that the link must be opened again from the chat.
 
 Some chat apps open a link in a browser of their own, where the file list may not open. The page has a "Copy link" button, and a sentence that says to open the link in the phone's browser when no file can be picked.
 
 The page shows the picked file's name before the send. It names the limit, and it refuses a larger file without sending it.
+
+Both pages send `Cross-Origin-Opener-Policy: same-origin`, so a page that opened this one holds no reference to its window. The contract file holds the rules and the headers that both pages keep.
 
 ### D9. How long, and how many
 
@@ -148,6 +158,8 @@ The order in the reply stays: a file that the app holds goes in `files`; a shell
 
 A link that the assistant only offers keeps nothing. So a reply that has a link holds it, and its step asks the assistant to give it to the person in the same answer. A reply without one names the single call that returns it, for the same lane: `save_source` or `save_evidence` with an empty `upload`. A shell that finds no connection to Evermatter is the same case: the skill then points to the link that the reply already holds.
 
+The edition of the plugin that Claude's directory lists has no uploader and runs no command. So it goes the same way: an empty `upload`, the link to the person, and Home where the reply has no link. It never passes a path and never calls `upload_files`.
+
 After the send the assistant reads `uploads.status`, which keeps its full receipt and says that the file came by the link. For a picture, the read carries the same `meaning` step that the sender's answer has.
 
 A send that the client or the person refused stays refused. The assistant offers no link for it by itself. It says at most that the person can add the file, and how.
@@ -155,16 +167,18 @@ A send that the client or the person refused stays refused. The assistant offers
 ## Risks
 
 - A link is a bearer secret. Who holds it can add one file to the memory and read nothing of it. It works once, for an hour at most, and ends with the login.
-- A stranger with the link can use it up, or save a wrong file under the assistant's title. The assistant sees the saved file's name in the status read, and the person can remove it.
+- A stranger with the link can use it up, or save a wrong file under the assistant's title. The assistant sees the saved file's name in the receipt of the status read, and the person can remove the file. `cancel_uploads` ends a link that got no file.
 - A model can copy a long link wrongly. The page then says that the link has ended. The pass is limited to 320 characters for this reason, and the outcome check counts such links.
 - Whether the browser inside each chat app opens the camera and the file list is not tested yet. The "Copy link" button is the way out.
 - A file above the size of one request has no way by link. The page names the limit, and the assistant names what takes a larger file. On Cloud that is the person's Home page, which files a file of any size that the server has room for, so no text gives a number for it. There the assistant's title, kind and reason are lost. On a personal server only an app with a shell and the skill sends such a file, so the goal is not reached there.
+- After a rollback to a release without the link, the older server reads only the end of the whole record, so a ticket that is still open then lives 60 minutes instead of 15.
 
 ## Rollout
 
 1. The server: page secret, answers, status read, the personal page. On a personal server this is live with the release.
-2. The gateway and its page, with the pass switched on for a canary cell.
-3. The gateway sends the pass to every cell. There is no switch in the server.
+2. The chart's routes for `GET /upload/send` and `GET /upload/send/status`. They are live before the gateway sends its first pass. Without them the edge answers 404, and a person would hold a link that opens nothing. Until the gateway has its page, it answers these paths with 404 itself.
+3. The gateway and its page, with the pass switched on for a canary cell.
+4. The gateway sends the pass to every cell. There is no switch in the server.
 
 Undo on Cloud: the gateway stops sending the pass, and replies give the Home link again. The gateway keeps opening passes until the last one has ended, so a link that was given out still works.
 

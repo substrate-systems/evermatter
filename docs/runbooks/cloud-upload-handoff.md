@@ -54,7 +54,7 @@ list into both consumers, so the two lists cannot differ:
 | cellctl | `CELLCTL_UPLOAD_CELL_IDS` with the same list. `CELLCTL_UPLOAD_PUBLIC_KEY` from the public-key Secret, whenever the gateway holds the signing key: `cloudGateway.artifactTransportEnabled` is true or the list is not empty. |
 | Selected cell | `EVERMATTER_CLOUD_UPLOAD_PUBLIC_KEY`: the PEM public half of the gateway's Ed25519 artifact signing pair. cellctl sets it only on listed cells, and it is the switch that registers the upload and download routes. |
 | Every cell | `EVERMATTER_CLOUD_PROOF_PUBLIC_KEY`: the same PEM public key. cellctl sets it on every cell whenever it holds `CELLCTL_UPLOAD_PUBLIC_KEY`. The cell verifies the gateway's request proofs with it, and registers no route for it. |
-| Ingress | One route for `POST /upload` and one for `GET /download` on the gateway host. Each adds only the trusted-ingress header and sets no body limit or buffering, so the Traefik edge stays a pass-through for large bodies. |
+| Ingress | One route for `POST /upload`, one for `GET /download`, and one for the page of a link, `GET /upload/send` and `GET /upload/send/status`, on the gateway host. The page's route is live before a gateway sends its first pass, or a link opens nothing. Each adds only the trusted-ingress header and sets no body limit or buffering, so the Traefik edge stays a pass-through for large bodies. |
 
 The cell reads the public half from `artifactBroker.publicKeySecretName` /
 `publicKeySecretKey`, the Secret that the artifact broker also uses. The private
