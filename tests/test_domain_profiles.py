@@ -8,6 +8,7 @@ would loop the resolver, and a block that would spend the turn's allowance or le
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import sqlite3
@@ -322,9 +323,9 @@ def _basis(packet: dict) -> dict[str, dict]:
 
 
 def _cost(packet: dict, *domains: str) -> int:
-    """What the named domains' lines occupy in the block's budget, as the hook renders them."""
+    """What the named domains' lines occupy in the block's budget: as the hook renders them, without the page."""
     return sum(
-        len(domain_profiles.item_line(entry["label"], line)) + 1
+        domain_profiles._printed_chars(entry["label"], line) + 1
         for entry in packet["domain_profiles"]["profiles"] if entry["domain"] in domains for line in entry["lines"]
     )
 
@@ -411,6 +412,7 @@ def test_an_unresolved_topic_supplies_nothing_and_never_becomes_global(profiles_
 
 def test_a_vault_keeps_the_most_domains_its_limit_names_and_their_ancestors(profiles_vault) -> None:
     named = {"games", "music", "cooking"}
+    _set_budgets(profiles_vault, profile_domains_max=2)
     two = set(_served(_activate(profiles_vault, THREE_TURN)))
     _set_budgets(profiles_vault, profile_domains_max=3)
 
@@ -418,6 +420,67 @@ def test_a_vault_keeps_the_most_domains_its_limit_names_and_their_ancestors(prof
 
     assert len(named & two) == 2 and "media" in two
     assert named <= three and "media" in three
+
+
+SOUNDTRACK_TURN = "I love the soundtrack of Lantern Hollow, what else should I listen to?"
+
+
+def _over_mcp(monkeypatch, **arguments) -> dict:
+    """`recall_context` as a chat app calls it: no hook, and the connector's default reply."""
+    from evermatter import server as server_module
+
+    monkeypatch.setattr(server_module, "load_dotenv", lambda *_args, **_kwargs: None)
+    monkeypatch.setenv("EVERMATTER_DISABLE_FILE_WATCHER", "1")
+    server = server_module.build_server(require_auth=False)
+    with principal.request_scope(principal.owner_principal(surface="mcp")):
+        payload = asyncio.run(server.call_tool("recall_context", arguments, run_middleware=False)).structured_content
+    return payload["result"] if set(payload) == {"result"} else payload
+
+
+def test_a_question_between_two_subjects_brings_both_profiles_whole_on_the_default_reply(semantic_vault, monkeypatch) -> None:
+    """Defects: the music profile lay under the floor and nothing named it, and a served profile was cut to a few lines
+    because each line spent much of a small budget on its own reference."""
+    aims = [f"Hear record {number} whole, on the good speakers, before you judge what it does with silence" for number in range(40)]
+    _profile(semantic_vault, "music", ["music"], _rule("music") + "".join(
+        f"- [{'goal' if number % 2 else 'preference'}] {aim} ^aim{number}\n" for number, aim in enumerate(aims)
+    ))
+    _refresh(semantic_vault)
+    _plant_profile_chunks(semantic_vault, {"games": 0.8, "music": 0.46, "cooking": 0.4, "media": 0.1})
+
+    first = _over_mcp(monkeypatch, turn=SOUNDTRACK_TURN)
+
+    block = first["domain_profiles"]
+    entries = {entry["domain"]: entry for entry in block["profiles"]}
+    assert {"games", "music"} <= set(entries), block
+    [music] = entries["music"]["lines"]
+    assert music["ref"] and [line.partition("] ")[::2] for line in music["lines"][1:]] == [
+        (f"[{'goal' if number % 2 else 'preference'}", aim) for number, aim in enumerate(aims)
+    ]
+    assert json.dumps(entries["music"]).count(music["ref"]) == 1
+    [close] = [entry for entry in block["omitted"] if entry["domain"] == "cooking"]
+    assert close["ref"] and close["basis"]["score"] < close["basis"]["floor"] and RULE["cooking"] not in json.dumps(first)
+    assert domain_profiles.NOTE_OMITTED in block["note"]
+
+    again = _over_mcp(monkeypatch, turn=SOUNDTRACK_TURN, continuity=first["continuity"])
+    assert aims[0] not in json.dumps(again)
+
+
+def test_over_the_ceiling_the_longest_lines_are_cut_and_the_newest_line_stays(profiles_vault) -> None:
+    newest = "Ask before you start a second campaign"
+    _profile(profiles_vault, "games", ["games"], _rule("games") + "".join(
+        f"- [goal] Campaign {number} {'goes on with the same crew ' * 60}to the end ^c{number}\n" for number in range(2)
+    ) + f"- [preference] {newest} ^newest\n")
+    _refresh(profiles_vault)
+    _set_budgets(profiles_vault, domain_profile_max_chars=1500)
+
+    block = _activate(profiles_vault, GAMES_TURN)["domain_profiles"]
+
+    lines = next(entry["lines"] for entry in block["profiles"] if entry["domain"] == "games")
+    assert [bool(line.get("shortened")) for line in lines] == [False, True, True, False]
+    assert lines[0]["text"] == RULE["games"] and lines[-1]["text"] == newest
+    assert all(line["text"].endswith("\u2026") for line in lines[1:3])
+    assert sum(domain_profiles._printed_chars("Games", line) + 1 for line in lines) <= 1500
+    assert domain_profiles.NOTE_CUT in block["note"]
 
 
 def test_over_budget_keeps_the_strongest_and_lists_the_rest_to_read_on_demand(profiles_vault) -> None:
@@ -493,24 +556,25 @@ def test_profiles_serve_each_pages_meaning_when_the_same_key_names_different_rul
         )
         block = domain_profiles.compile_block(vault, caller, reading=reading)
         assert len(block["profiles"]) == 2, block
-        lines = {p["domain"]: p["lines"][0] for p in block["profiles"]}
+        assert all(line["ref"].partition("#")[0] for entry in block["profiles"] for line in entry["lines"])
+        page_of = {p["domain"]: p["lines"][0]["ref"].partition("#")[0] for p in block["profiles"]}
         assert {d["definition"]: d["refs"] for d in block["category_definitions"]} == {
-            "Minutes per turn": [lines["games"]["ref"]], "Episodes per week": [lines["media"]["ref"]],
+            "Minutes per turn": [page_of["games"]], "Episodes per week": [page_of["media"]],
         }
         rendered = hook._format_domain_profiles_block(block)
-        assert f"pace: Minutes per turn [{lines['games']['ref']}]" in rendered
+        assert f"pace: Minutes per turn [{page_of['games']}]" in rendered
         known = {p["domain"]: p["generation"] for p in block["profiles"]}
         define(SCOPE, "Seconds per turn")
         refreshed = domain_profiles.compile_block(vault, caller, reading=reading, known_generations=known)
         assert [(d["definition"], d["refs"]) for d in refreshed["category_definitions"]] == [
-            ("Seconds per turn", [lines["games"]["ref"]]),
+            ("Seconds per turn", [page_of["games"]]),
         ]
 
     with principal.request_scope(private_instances("limited")), principal.invocation_scope():
         public = domain_profiles.compile_block(vault, context_views.CallerView.current(vault), reading=reading)
         assert [p["domain"] for p in public["profiles"]] == ["media"]
         assert public["category_definitions"] == [
-            {"category": "pace", "definition": "Episodes per week", "refs": [lines["media"]["ref"]]},
+            {"category": "pace", "definition": "Episodes per week", "refs": [page_of["media"]]},
         ]
 
 
@@ -853,7 +917,7 @@ def test_a_turn_that_names_no_profile_word_but_means_the_games_profile_selects_i
     assert packet["domain_profiles"]["selection"] == "semantic"
     assert _served(packet) == {"games": [RULE["games"]], "media": [RULE["media"]]}
     assert _basis(packet) == {
-        "games": {"route": "semantic", "score": 0.8, "floor": 0.5}, "media": {"route": "ancestor", "of": "games"},
+        "games": {"route": "semantic", "score": 0.8, "floor": 0.45}, "media": {"route": "ancestor", "of": "games"},
     }
 
 
@@ -939,7 +1003,7 @@ def test_a_profile_the_turn_is_about_is_not_pushed_out_by_pages_that_only_share_
     packet = _activate(semantic_vault, f"{PARAPHRASE_TURN} with analogue slow")
 
     assert _served(packet) == {"games": [RULE["games"]], "media": [RULE["media"]]}
-    assert _basis(packet)["games"] == {"route": "semantic", "score": 0.8, "floor": 0.5}
+    assert _basis(packet)["games"] == {"route": "semantic", "score": 0.8, "floor": 0.45}
     assert packet["domain_profiles"]["omitted"] == []
 
 
@@ -994,7 +1058,7 @@ def test_a_page_not_yet_embedded_keeps_the_keyword_rule_beside_a_page_the_vector
     assert packet["domain_profiles"]["selection"] == "semantic"
     assert sorted(_served(packet)) == ["cooking", "games", "media"]
     games, cooking = _basis(packet)["games"], _basis(packet)["cooking"]
-    assert games == {"route": "semantic", "score": 0.8, "floor": 0.5}
+    assert games == {"route": "semantic", "score": 0.8, "floor": 0.45}
     assert (cooking["route"], cooking["floor"]) == ("lexical", SMALL_VAULT_LIMITS["profile_lexical_floor"])
     assert cooking["score"] >= cooking["floor"]
 
@@ -1002,6 +1066,7 @@ def test_a_page_not_yet_embedded_keeps_the_keyword_rule_beside_a_page_the_vector
 def test_a_selected_profile_that_the_domain_cap_cuts_is_listed_with_its_basis(semantic_vault) -> None:
     """Defect: a profile the turn was about vanished at `profile_domains_max` and left no trace, so the agent never
     learned that it could read it. None of the three selected domains is an ancestor of another."""
+    _set_budgets(semantic_vault, profile_domains_max=2)
     _plant_profile_chunks(semantic_vault, {"games": 0.9, "music": 0.8, "cooking": 0.6})
 
     packet = _activate(semantic_vault, PARAPHRASE_TURN)
@@ -1009,7 +1074,7 @@ def test_a_selected_profile_that_the_domain_cap_cuts_is_listed_with_its_basis(se
     assert list(_served(packet)) == ["games", "music", "media"]
     assert packet["domain_profiles"]["omitted"] == [{
         "domain": "cooking", "label": "Cooking", "ref": f"{PROFILES}/cooking.md",
-        "basis": {"route": "semantic", "score": 0.6, "floor": 0.5},
+        "basis": {"route": "semantic", "score": 0.6, "floor": 0.45},
     }]
     assert packet["domain_profiles"]["state"] == "ready"
     compact = recall_summary.project(packet)["domain_profiles"]
@@ -1019,6 +1084,7 @@ def test_a_selected_profile_that_the_domain_cap_cuts_is_listed_with_its_basis(se
 def test_a_cut_profile_that_is_served_as_an_ancestor_is_not_listed_again(semantic_vault) -> None:
     """Defect: the cut domain `media` is also the parent of both kept domains, so listing it as omitted would tell the
     agent to read on demand a profile that the block already serves."""
+    _set_budgets(semantic_vault, profile_domains_max=2)
     _plant_profile_chunks(semantic_vault, {"games": 0.9, "music": 0.8, "media": 0.7})
 
     packet = _activate(semantic_vault, PARAPHRASE_TURN)
@@ -1238,7 +1304,7 @@ def test_the_hook_renders_each_served_profile_line_whole_beside_an_unchanged_wor
     on_lines = on_text.splitlines()
     rendered = [line for line in on_lines if line.startswith("- profile ")]
     assert rendered == [
-        domain_profiles.item_line(entry["label"], line)
+        domain_profiles.item_line(entry["label"], {**line, "ref": line["ref"].partition("#")[0]})
         for entry in on["domain_profiles"]["profiles"] for line in entry["lines"]
     ] and len(rendered) == 2
     assert [line for line in on_lines if not line.startswith("- profile")] == off_text.splitlines()

@@ -218,7 +218,7 @@ def test_a_profile_that_the_packet_only_names_stays_named(monkeypatch, capsys) -
 
     _service(monkeypatch, profile=_reply(_product(GOALS[:1], live=3, omitted=2)), packet=answer)
 
-    assert f"profile Lantern: not shown; read it with read_page [{PAGE}]" in _session_start(monkeypatch, capsys)
+    assert f"profile Lantern: not shown; where it fits this turn, read it with read_page [{PAGE}]" in _session_start(monkeypatch, capsys)
 
 
 def test_a_profile_printed_before_this_start_hides_nothing(monkeypatch, capsys) -> None:

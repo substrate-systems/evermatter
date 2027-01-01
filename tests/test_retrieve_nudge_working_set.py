@@ -1075,6 +1075,27 @@ def test_a_pasted_picture_leaves_room_for_the_lines_that_follow_the_context(
     assert max(sizes) <= hook.HOOK_CONTEXT_MAX_CHARS - hook._HOOK_CONTEXT_EXTRAS_CHARS
 
 
+def test_profiles_longer_than_the_clients_limit_keep_the_rest_of_the_turns_context(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path, working_set_mode: None,
+) -> None:
+    """Defect: once the turn's profiles were longer than the client takes, the agent got neither them nor the rest."""
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "balanced")
+    packet = _shaped_packet("map", None)
+    packet["domain_profiles"] = {"state": "ready", "about": "- profiles: standing goals", "profiles": [{
+        "domain": "games", "label": "Games", "page": "Tactical games",
+        "lines": [{"category": "goal", "text": f"Finish campaign {number} {'with the same crew ' * 12}",
+                   "ref": f"evermatter://memory/games#c{number}"} for number in range(60)],
+    }]}
+    _serve(monkeypatch, packet)
+
+    context = _context(_run(monkeypatch, capsys, _event(), tmp_path / "home"))
+
+    shown = [line for line in context.splitlines() if line.startswith("- profile Games: [goal] ")]
+    assert len(context) <= hook.HOOK_CONTEXT_MAX_CHARS and hook._CONTEXT_READ_DIRECTION not in context
+    assert len(shown) > 20 and "- map:" in context
+    assert f"{len(shown)} of 60 lines are shown here; read_page has the other {60 - len(shown)}" in context
+
+
 def test_a_malformed_response_is_not_usable(monkeypatch: pytest.MonkeyPatch) -> None:
     assert hook._parse_packet({"success": True, "data": [1, 2]}) is None
     assert hook._parse_packet({"success": False, "data": {}}) is None
