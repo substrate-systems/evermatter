@@ -22,6 +22,7 @@ from evermatter import client_artifacts, commands, extraction_parts, preserve
 from evermatter import find as find_module
 from evermatter.cli_ops import OpError
 from evermatter.governance import raw_protection
+from evermatter.governance.principal import owner_principal, request_scope
 from evermatter.vault import parse_frontmatter
 
 FORMER_LIMIT = 100_000
@@ -103,7 +104,8 @@ def test_a_long_transcription_of_a_saved_link_is_kept_whole_and_found(vault: Pat
 def test_the_parts_of_an_owner_only_source_carry_the_owner_only_mark(vault: Path, lease) -> None:  # noqa: F811
     """A video saved with a login is owner-only, and so is every page that holds a piece of its text."""
     text = _spoken()
-    page = _save_source(lease, vault, "long-owner-only", text, link=LINK, raw_protection=True)
+    with request_scope(owner_principal(surface="mcp")):
+        page = _save_source(lease, vault, "long-owner-only", text, link=LINK, raw_protection=True)
 
     for part in _assert_whole(vault, page, text):
         assert raw_protection.marked(part.relative_to(vault).as_posix()), part
@@ -111,7 +113,7 @@ def test_the_parts_of_an_owner_only_source_carry_the_owner_only_mark(vault: Path
 
 def test_a_short_transcription_of_a_source_stays_on_its_page(vault: Path, lease) -> None:  # noqa: F811
     """What worked before: one page, and no folder of parts."""
-    page = _save_source(lease, vault, "short", f"We close with the {LAST}.")
+    page = _save_source(lease, vault, "short", f"We close with the {LAST}.", link=LINK)
 
     content = page.read_text(encoding="utf-8")
     assert LAST in content and "extraction_parts" not in parse_frontmatter(content)[0]
