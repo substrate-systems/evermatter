@@ -287,9 +287,13 @@ NEVER_LISTED = GROUPED_ONLY - set(public_surface().listed_names(commands.PRODUCT
 
 def _sends_to_a_grouped_command(text: str) -> set[str]:
     """The grouped commands that `text` sends an agent to, after the two places that spell a kept text on its way out."""
+    def named(said: str) -> set[str]:
+        return {name for found in SENT_TO.findall(said) for name in found} & NEVER_LISTED
+
+    if not named(text):
+        return set()
     with capabilities.active_surface(capabilities.for_agent(server_rest.surface())):
-        text = semantic_authoring._placement_rule(graph_sync.spelled_remedy(text), capabilities.current_tool_shape())
-    return {name for found in SENT_TO.findall(text) for name in found} & NEVER_LISTED
+        return named(semantic_authoring._placement_rule(graph_sync.spelled_remedy(text), capabilities.current_tool_shape()))
 
 
 def test_no_text_of_the_service_sends_its_reader_to_a_grouped_command_by_hand() -> None:
