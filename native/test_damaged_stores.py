@@ -141,7 +141,7 @@ SQL_DAMAGE = {
             f"UPDATE store_meta SET value = '{version}' WHERE key = 'schema_version';"
             f"UPDATE alembic_version SET version_num = '{version}'"
         )
-        for age, version in (("newer", schema.SCHEMA_VERSION + 1), ("older", schema.SCHEMA_VERSION - 1))
+        for age, version in (("newer", max(schema.SCHEMA_VERSION, 26) + 1), ("older", schema.SCHEMA_VERSION - 1))
     },
     "missing_schema": "DELETE FROM store_meta WHERE key = 'schema_version'",
     "non_numeric_schema": "UPDATE store_meta SET value = 'broken' WHERE key = 'schema_version'",
@@ -153,7 +153,7 @@ CUTS = {"empty_file": 0, "cut_magic": 12, "cut_header": 80, "cut_first_page": 51
 OTHER_DAMAGE = ("bad_magic", "bad_encoding_header", "locked", "uncommitted_wal", "unreadable")
 CASES = ("healthy", *SQL_DAMAGE, *CUTS, *OTHER_DAMAGE)
 STORE_ERRORS = {
-    "newer_schema", "older_schema", "missing_schema", "non_numeric_schema", "conflicting_revision",
+    "conflicting_revision",
     "empty_revision_table", "missing_commit", "negative_commit", "non_numeric_commit",
     "missing_mode", "cut_last_page",
 }
@@ -285,6 +285,8 @@ def test_damaged_store_reads_match_python_or_hand_back(
                                 assert process.poll() is None, (case, op, process.returncode)
                                 if case == "healthy":
                                     assert reply.revision is not None, (op, reply)
+                                if case in ("newer_schema", "older_schema", "missing_schema", "non_numeric_schema"):
+                                    assert reply.reason == "store_schema", (op, reply)
                                 if case in STORE_ERRORS or (
                                     op == "search" and case in ("missing_collections", "missing_collection_manifests")
                                 ):

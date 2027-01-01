@@ -703,7 +703,7 @@ pub fn serve(
     resident: &Arc<Resident>,
 ) -> Result<Reply, Reason> {
     let ranked = match admitted {
-        Admitted::Refused(error) => return Ok(refusal::reply(request, error, window.revision)),
+        Admitted::Refused(error) => return Ok(refusal::reply(request, error, window.commit_seq)),
         Admitted::Listed(listed) => return list(request, listed, window),
         Admitted::Counted(counted) => {
             return category_counts::serve(request, &counted.read, &counted.search, &counted.counting, window)
@@ -772,7 +772,7 @@ fn rank(request: &Request, admitted: &Ranked, window: &mut Window, resident: &Ar
         return Err(Reason::DatasetValues);
     }
     read::recall_settled(window, state, &control)?;
-    let revision = window.revision;
+    let revision = window.commit_seq;
     window.read(Path::new(STORE_FILE))?;
     let window = &*window;
     let conn = window.opened(Path::new(STORE_FILE))?;
@@ -920,7 +920,7 @@ fn list(request: &Request, listed: &Listed, window: &mut Window) -> Result<Reply
     let Listed { read: state, search, asked } = listed;
     let control = window.control();
     read::recall_settled(window, state, &control)?;
-    let revision = window.revision;
+    let revision = window.commit_seq;
     window.read(Path::new(STORE_FILE))?;
     let conn = window.opened(Path::new(STORE_FILE))?;
     let reader = Reader { conn, control: &control, state };

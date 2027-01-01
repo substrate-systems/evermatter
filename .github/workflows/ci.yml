@@ -1081,7 +1081,7 @@ jobs:
       - name: Validate unpacked build artifacts
         run: python scripts/validate-public-artifacts.py dist
 
-  # The engine is built and linted once here. The jobs of `read-engine-tests` test this build.
+  # The engine is built and linted once here. The jobs of `read-engine-tests` and `engine-saves` test this build.
   # The full run at the release PR's base already built the engine at that tree.
   read-engine-build:
     needs: scope
@@ -1120,12 +1120,19 @@ jobs:
           uv run --no-project --script native/check_wheel.py native/read-engine native-target/packages/evermatter_core-*.whl
       - name: Build the engine with its test clock
         run: cargo build --locked --manifest-path native/read-engine/Cargo.toml
+      # `engine-saves` runs the plans that no service commits with the tests' own program.
+      - name: Collect the tests' own program
+        run: |
+          tests=$(cargo test --no-run --locked --message-format=json --manifest-path native/read-engine/Cargo.toml \
+            | jq -r 'select(.executable and .profile.test) | .executable')
+          cp "$tests" native-target/debug/evermatter-read-tests
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: read-engine
           path: |
             native-target/packages/evermatter_core-*.whl
             native-target/debug/evermatter-read
+            native-target/debug/evermatter-read-tests
           if-no-files-found: error
           retention-days: 7  # a later rerun of one part takes the same build
 
@@ -1186,6 +1193,173 @@ jobs:
         if: matrix.part == 'recalls'
         timeout-minutes: 30
         run: PYTHONPATH=benchmarks .venv/bin/python -m read_conformance --compare benchmarks/read_conformance/baseline.json
+
+  # The saves of the engine against Python's own, of every command that it carries. The comparison is long, so it has a job
+  # of its own, which takes the engine that `read-engine-build` made and runs wherever that job makes one.
+  engine-saves:
+    needs: [scope, read-engine-build]
+    name: engine saves (${{ matrix.part }})
+    if: needs.scope.outputs.native == 'true' && needs.scope.outputs.release != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [served, written, revised, filed, histories, planned, linked, edited, rows, door, moves, files]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with: *setup-uv-inputs
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: read-engine
+          path: native-target
+      - name: Install the package and name the engine
+        run: |
+          uv sync --frozen
+          uv pip install --python .venv/bin/python --target "$RUNNER_TEMP/engine" --no-deps --no-index native-target/packages/evermatter_core-*.whl
+          chmod +x native-target/debug/evermatter-read-tests  # an artifact keeps no file mode
+          echo "EVERMATTER_READ_ENGINE_BINARY=$RUNNER_TEMP/engine/bin/evermatter-read" >> "$GITHUB_ENV"
+          echo "EVERMATTER_SAVE_TEST_BINARY=$PWD/native-target/debug/evermatter-read-tests" >> "$GITHUB_ENV"
+          echo "PYTHONPATH=$PWD/src:$PWD/benchmarks:$PWD/tests:$PWD/native" >> "$GITHUB_ENV"
+      # What each command stores and answers in the real service. The new notes and the edits take longest, so each has
+      # a job for itself, with a worker for each layout. A test that no other line names runs in `served`.
+      - name: Compare the saves in the service
+        if: matrix.part == 'served' || matrix.part == 'written' || matrix.part == 'revised' || matrix.part == 'filed'
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          part() { .venv/bin/python -m pytest -q -p conftest -n 4 --dist worksteal "$@" 2>&1; }
+          export -f part
+          sed -n "s/^$PART: //p" > "$RUNNER_TEMP/lines" <<'PARTS'
+          served: native/test_served_saves.py -k 'not create_note and not edit_note and not memory_file'
+          written: native/test_served_saves.py -k create_note
+          revised: native/test_served_saves.py -k edit_note
+          filed: native/test_served_saves.py -k memory_file
+          filed: native/test_note_append.py native/test_observation_twins.py native/test_observation_save_audit.py native/test_saves_right_after.py
+          PARTS
+          test -s "$RUNNER_TEMP/lines"
+          xargs -d '\n' -I {} bash -c 'part {}' < "$RUNNER_TEMP/lines"
+      # Many saves in a row on one vault, and the saves of a run on a copy of a store of any size. A history cannot be
+      # split, so the layouts stand side by side.
+      - name: Compare long histories, and saves on a copy of a store
+        if: matrix.part == 'histories'
+        run: |
+          printf '%s\0' 'native/test_save_histories.py -k root' 'native/test_save_histories.py -k nested' native/test_saves_on_a_copy.py |
+            xargs -0 -P 3 -I {} sh -c '.venv/bin/python -m pytest -q -p conftest {} 2>&1'
+      # The notes that the engine plans, call by call. The tests of a line share the calls that they recorded, so each line
+      # is one process. The longest lines of a part come first, and the parts take about the same time.
+      - name: Compare the planned notes
+        if: matrix.part == 'planned' || matrix.part == 'linked' || matrix.part == 'edited'
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          # The real service sends no save to the core on the SQLite of this machine.
+          LD_PRELOAD=$(PATH="$PWD/.venv/bin:$PATH" bash native/shared_store_sqlite.sh "$RUNNER_TEMP")
+          export LD_PRELOAD
+          part() {
+            said=$(.venv/bin/python -m pytest -q -p conftest --timeout=3000 "$@" 2>&1)
+            code=$?
+            printf '%s\n' "== $*" "$said"
+            return "$code"
+          }
+          export -f part
+          sed -n "s/^$PART: //p" > "$RUNNER_TEMP/lines" <<'PARTS'
+          planned: native/test_note_plans.py -k 'nested and not edit_note'
+          planned: native/test_note_plans.py -k 'not nested and not edit_note'
+          planned: native/test_note_typed.py -k nested
+          planned: native/test_note_typed.py -k 'not nested'
+          planned: native/test_note_plans.py -k 'nested and edit_note'
+          planned: native/test_note_plans.py -k 'not nested and edit_note'
+          planned: native/test_note_fields.py -k nested
+          planned: native/test_note_fields.py -k 'not nested'
+          planned: native/test_shadowed_relation.py native/test_observation_page_kinds.py
+          planned: native/test_note_edit_shapes.py
+          linked: native/test_note_links.py native/test_note_supersede.py native/test_note_routing.py native/test_save_sensitivity.py
+          linked: native/test_note_own_relations.py -k nested
+          linked: native/test_note_own_relations.py -k 'not nested'
+          linked: native/test_note_entity_links.py -k nested
+          linked: native/test_note_entity_links.py -k 'not nested'
+          edited: native/test_note_small_edits.py
+          edited: native/test_named_pages.py -k nested
+          edited: native/test_named_pages.py -k 'not nested'
+          edited: native/test_note_revert.py
+          edited: native/test_note_own_categories.py -k nested
+          edited: native/test_note_own_categories.py -k 'not nested'
+          edited: native/test_note_relation_hunt.py
+          edited: native/test_new_note_hunt.py
+          edited: native/test_note_chains.py
+          PARTS
+          test -s "$RUNNER_TEMP/lines"
+          xargs -d '\n' -P 4 -I {} bash -c 'part {}' < "$RUNNER_TEMP/lines"
+      # The rows and plans of the engine, with Python's verifier over the histories that both wrote, the rows that it derives
+      # from a vault, the credentials that it gives back, the door to it, what a search or a recall straight after a save
+      # tells, one call over crashes, saved once, the transaction with a kill at each step, breaks planted in the transaction, and the states of the
+      # store, among them another writer at each step, that a transaction meets. Then the decisions on review items: the
+      # same file and reply as Python's, or a refusal.
+      - name: Compare the rows and the door, and save once over crashes
+        if: matrix.part == 'rows' || matrix.part == 'door'
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          # The real service sends no save to the core on the SQLite of this machine.
+          LD_PRELOAD=$(PATH="$PWD/.venv/bin:$PATH" bash native/shared_store_sqlite.sh "$RUNNER_TEMP")
+          export LD_PRELOAD
+          sed -n "s/^$PART: //p" > "$RUNNER_TEMP/lines" <<'PARTS'
+          rows: native/test_save_chain.py native/test_save_commit.py native/test_record_documents.py
+          rows: native/test_record_shape_history.py native/test_record_child_tables.py native/test_record_create.py
+          rows: native/test_record_control_rows.py native/test_record_fields.py native/test_record_links.py
+          rows: native/test_record_long_history.py native/test_record_overtaken.py native/test_record_drawn_saves.py
+          rows: native/test_record_save_calls.py native/test_record_total_calls.py native/test_record_totals.py
+          rows: native/test_record_saves.py native/test_record_save_history.py native/test_derive_rows.py
+          rows: native/test_save_commit_hostile.py
+          door: native/test_save_route.py native/test_save_once.py native/test_save_withdrawal.py
+          door: native/test_save_targets.py native/test_save_manifest_claims.py native/test_note_save_faults.py
+          door: native/test_read_after_a_save.py native/test_secret_forms.py native/test_observation_save_faults.py
+          door: native/test_schema_saves.py native/test_schema_binding.py native/test_review_state_parity.py
+          door: native/test_review_state_generated.py native/test_review_state_writers.py native/test_review_state_races.py
+          door: native/test_review_state_faults.py native/test_review_advisory_family.py native/test_review_due_entry.py
+          door: native/test_review_lists_generated.py native/test_photo_saves.py
+          PARTS
+          test -s "$RUNNER_TEMP/lines"
+          xargs .venv/bin/python -m pytest -q -p conftest -n 4 --dist worksteal --timeout=600 < "$RUNNER_TEMP/lines"
+      - name: Settle a save that a dying service left
+        if: matrix.part == 'door'
+        run: |
+          LD_PRELOAD=$(PATH="$PWD/.venv/bin:$PATH" bash native/shared_store_sqlite.sh "$RUNNER_TEMP")
+          export LD_PRELOAD
+          .venv/bin/python -m pytest -q tests/test_store_save_settling.py \
+            -k 'service_that_dies_serving_a_cancelled_save or retry_that_settles_a_save'
+      # The files beside a media store go through the real age.
+      - name: Restore the age release archive
+        if: matrix.part == 'files'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with: *age-archive-cache
+      - name: Install age encryption tools
+        if: matrix.part == 'files'
+        timeout-minutes: 5
+        run: scripts/ci-install-age.sh
+      # The pages that go into the bin and come back, that move and that get a class, the new Entities and the exported packs.
+      - name: Compare the bin, the moves, the classes, the new Entities and the exports
+        if: matrix.part == 'moves'
+        run: |
+          .venv/bin/python -m pytest -q -p conftest -n 4 --dist worksteal native/test_lifecycle_saves.py \
+              native/test_move_saves.py native/test_note_classify.py native/test_save_bin.py native/test_save_move.py \
+              native/test_note_hub.py native/test_pack_export.py
+      # The sources, the evidence and their files, with random hunts, and saves of files that race.
+      - name: Compare the sources, the evidence and their files
+        if: matrix.part == 'files'
+        run: |
+          # The real service sends no save to the core on the SQLite of this machine.
+          LD_PRELOAD=$(PATH="$PWD/.venv/bin:$PATH" bash native/shared_store_sqlite.sh "$RUNNER_TEMP")
+          export LD_PRELOAD
+          .venv/bin/python -m pytest -q -p conftest -n 4 --dist worksteal --timeout=900 native/test_source_saves.py \
+              native/test_source_file_saves.py native/test_evidence_saves.py native/test_save_original.py \
+              native/test_source_save_hunt.py native/test_source_upload_hunt.py native/test_evidence_save_hunt.py native/test_file_save_races.py \
+              native/test_evidence_file_saves.py native/test_numbered_names.py \
+              native/test_files_beside_a_store.py native/test_file_batches.py
 
   capabilities:
     needs: scope
@@ -1508,6 +1682,7 @@ jobs:
       - docker
       - specs
       - build
+      - engine-saves
       - read-engine-build
       - read-engine-tests
       - capabilities
@@ -1522,7 +1697,7 @@ jobs:
         run: |
           failures=$(jq -r --argjson full_ci "$FULL_CI" --argjson engine_ci "$ENGINE_CI" '
             to_entries[]
-            | (.key | IN("read-engine-build", "read-engine-tests")) as $engine
+            | (.key | IN("read-engine-build", "read-engine-tests", "engine-saves")) as $engine
             | select(.value.result != "success" and ($full_ci or ($engine_ci and $engine) or .value.result != "skipped"))
             | "CI dependency \(.key) returned \(.value.result)"
           ' <<< "$RESULTS")

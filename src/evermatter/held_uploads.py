@@ -38,7 +38,7 @@ import shutil
 import stat
 import tempfile
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass
@@ -108,6 +108,7 @@ class Redeemed:
     filename: str
     key: str = ""
     record: dict | None = None
+    batch: bool = False
 
 
 def is_held_reference(value: object) -> bool:
@@ -532,6 +533,8 @@ def _hold(
         key = _key(secret)
         if (store / f"{key}{_CANCELLING_SUFFIX}").exists():
             raise _unavailable()  # A committed cancellation still owns this payload identity.
+        if any(store.glob(f"{key}.claimed-batch-*")):
+            raise _unavailable()  # A batch may still clean up this identity.
         part = store / f"{key}.{secrets.token_hex(8)}.part"
         try:
             if verified is not None and _linked(verified, part):
@@ -669,6 +672,20 @@ def live(vault_root: Path, reference: object) -> dict | None:
 
     A status read checks the hold this way, so a read never sweeps, claims or extends a hold.
     """
+    found = _live(vault_root, reference)
+    try:
+        return None if found is None else _handle(found.record, _reference_secret(reference), found.key)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def peek(vault_root: Path, reference: object, *, lane: str) -> Redeemed | None:
+    """What `redeem` would claim of a live hold for ``lane``. Nothing is claimed, and the bytes are not checked."""
+    found = _live(vault_root, reference)
+    return found if found is not None and found.record.get("lane") == lane else None
+
+
+def _live(vault_root: Path, reference: object) -> Redeemed | None:
     secret = reference[len(HELD_SCHEME):] if is_held_reference(reference) else ""
     bindings = _bindings()
     if not bindings or _SECRET.fullmatch(secret) is None:
@@ -679,9 +696,10 @@ def live(vault_root: Path, reference: object) -> dict | None:
         record = json.loads((store / f"{key}.json").read_text(encoding="utf-8"))
         owned = any(hmac.compare_digest(str(record["binding"]).encode("utf-8"), binding.encode("utf-8"))
                     for binding in bindings)
-        if not owned or float(record["expires"]) <= _now() or not (store / f"{key}.bin").is_file():
+        payload = store / f"{key}.bin"
+        if not owned or float(record["expires"]) <= _now() or not payload.is_file():
             return None
-        return _handle(record, secret, key)
+        return _redeemed(payload, record, key, int(record["size"]), str(record["sha256"]))
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
@@ -827,6 +845,7 @@ def redeem(
     *,
     lane: str | None,
     admit: Callable[[int], None] | None = None,
+    batch_part: str | None = None,
 ) -> Redeemed:
     """Claim one hold for the verified session through a command of `lane`.
 
@@ -841,8 +860,11 @@ def redeem(
     key = _key(secret)
     meta_path = store / f"{key}.json"
     payload = store / f"{key}.bin"
+    batch_path = None if batch_part is None else _batch_path(store, key, batch_part)
     with FileLock(store / ".lock"):
         _sweep(store, _now())
+        if batch_path is not None and batch_path.is_file():
+            payload = batch_path
         try:
             record = json.loads(meta_path.read_text(encoding="utf-8"))
             bound = str(record["binding"])
@@ -892,21 +914,34 @@ def redeem(
             raise HeldUploadError(
                 "HELD_UPLOAD_CHANGED", "the held bytes no longer match what was held"
             )
-        claimed = store / f"{key}.claimed-{secrets.token_hex(8)}"
+        claimed = batch_path or store / f"{key}.claimed-{secrets.token_hex(8)}"
         try:
-            os.rename(payload, claimed)  # exactly one redemption wins
+            if payload != claimed:
+                os.rename(payload, claimed)  # exactly one redemption wins
         except OSError:
             raise _unavailable() from None
-        _remove(meta_path)
-        return Redeemed(
-            path=claimed,
-            size=size,
-            sha256=digest.hexdigest(),
-            content_type=record.get("content_type") or None,
-            filename=str(record.get("filename") or ""),
-            key=key,
-            record=record,
-        )
+        if batch_path is None:
+            _remove(meta_path)
+        else:
+            private_state.sync_directory(store)
+        return _redeemed(claimed, record, key, size, digest.hexdigest(), batch=batch_path is not None)
+
+
+def _redeemed(path: Path, record: dict, key: str, size: int, sha256: str, *, batch: bool = False) -> Redeemed:
+    return Redeemed(path=path, size=size, sha256=sha256, content_type=record.get("content_type") or None,
+                    filename=str(record.get("filename") or ""), key=key, record=record, batch=batch)
+
+
+def _batch_path(store: Path, key: str, batch_part: str) -> Path:
+    return store / f"{key}.claimed-batch-{hashlib.sha256(batch_part.encode()).hexdigest()}"
+
+
+def of_batch(
+    vault_root: Path, reference: str, *, batch_part: str, size: int, sha256: str, content_type: str | None, filename: str,
+) -> Redeemed:
+    """The hold of a file that an earlier attempt of the batch stored. Its bytes and its record may be gone already."""
+    store, key = _store(vault_root), _key(_reference_secret(reference))
+    return Redeemed(_batch_path(store, key, batch_part), size, sha256, content_type, filename, key, batch=True)
 
 
 def restore(vault_root: Path, redeemed: Redeemed) -> bool:
@@ -927,6 +962,9 @@ def restore(vault_root: Path, redeemed: Redeemed) -> bool:
                 raise OSError("hold expired")
             payload = store / f"{redeemed.key}.bin"
             os.rename(redeemed.path, payload)
+            if redeemed.batch:
+                private_state.sync_directory(store)
+                return True
             try:
                 _write_record(store, redeemed.key, record)
             except BaseException:
@@ -936,3 +974,28 @@ def restore(vault_root: Path, redeemed: Redeemed) -> bool:
         _remove(redeemed.path)
         return False
     return True
+
+
+def restore_batch(vault_root: Path, batch_parts: Iterable[str]) -> None:
+    """Put the holds of these files of a dead batch back, so that their session can send them again.
+
+    A hold's record stayed while its batch had it, so the lane, binding and expiry are unchanged. An expired hold has
+    no record any more, and its bytes go with the next clean-up.
+    """
+    store = _store(vault_root)
+    with FileLock(store / ".lock"):
+        for part in batch_parts:
+            for claimed in store.glob(_batch_path(store, "*", part).name):
+                key = claimed.name.partition(".")[0]
+                if (store / f"{key}.json").is_file():
+                    os.rename(claimed, store / f"{key}.bin")
+        private_state.sync_directory(store)
+
+
+def spend_batch(redeemed: Redeemed) -> None:
+    """Spend the hold of a stored file of a batch. A retry answers such a file from the store (`of_batch`)."""
+    store = redeemed.path.parent
+    with FileLock(store / ".lock"):
+        if redeemed.path.exists():
+            _remove(store / f"{redeemed.key}.json", redeemed.path)
+            private_state.sync_directory(store)

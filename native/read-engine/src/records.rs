@@ -9,7 +9,7 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, Row, Statement};
 use serde::de::IgnoredAny;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use crate::calendar::{self, Day};
 use crate::cells::{Fault, Memo};
@@ -19,7 +19,7 @@ use crate::json::J;
 use crate::links::{self, Links, Targets};
 use crate::list;
 use crate::page::{self, Fill};
-use crate::protocol::{unported, Reason, Record, Reply, Request, Status};
+use crate::protocol::{unported, Digests, Reason, Record, Reply, Request, Status};
 use crate::read;
 use crate::rows::Stored;
 use crate::sha256;
@@ -227,6 +227,40 @@ enum Work {
     List,
 }
 
+impl State {
+    /// The frame's state, for a caller to whom every row of every collection is released.
+    pub(crate) fn released(state: &Map<String, Value>, digests: &Digests) -> Result<State, Reason> {
+        let state: State = state
+            .get("records")
+            .cloned()
+            .and_then(|value| serde_json::from_value(value).ok())
+            .ok_or(Reason::BadFrame)?;
+        if state.pending_saves > 0 {
+            return Err(Reason::SavesPending);
+        }
+        if !state.store_mode {
+            return Err(Reason::FileMode);
+        }
+        if !state.released || digests.governance.is_none() {
+            return Err(Reason::Governance);
+        }
+        Ok(state)
+    }
+
+    /// The collection that `raw` names, for a save into it, and how the writer hears it named: a title has become the
+    /// path by then (`collection_refs.resolve_collection`).
+    pub(crate) fn named(
+        &self, conn: &Connection, control: &Control, raw: &str, type_name: &'static str,
+    ) -> Result<(Collection, String), Reason> {
+        let today = calendar::iso_date(&self.day.today).ok_or(Reason::BadFrame)?;
+        let query = Query { conn, control, memo: Memo::default(), links: Links::default(), state: self, today, type_name };
+        let name = name(raw, &self.ref_prefix)?;
+        let (found, _) = query.stored(&name)?;
+        let selector = if matches!(name, Name::Title(_)) { found.path.clone() } else { raw.to_owned() };
+        Ok((found, selector))
+    }
+}
+
 impl Work {
     /// The title that names the collection, of a call that is right in everything else: Python finds what is wrong with
     /// another argument first.
@@ -245,21 +279,7 @@ impl Work {
 /// The decisions that read no store.
 pub fn admit(request: &Request) -> Result<Admitted, Reason> {
     read::owner(request)?;
-    let state: State = request
-        .state
-        .get("records")
-        .cloned()
-        .and_then(|value| serde_json::from_value(value).ok())
-        .ok_or(Reason::BadFrame)?;
-    if state.pending_saves > 0 {
-        return Err(Reason::SavesPending);
-    }
-    if !state.store_mode {
-        return Err(Reason::FileMode);
-    }
-    if !state.released || request.digests.governance.is_none() {
-        return Err(Reason::Governance);
-    }
+    let state = State::released(&request.state, &request.digests)?;
     let mut args: Args = serde_json::from_value(request.args.clone()).map_err(|_| Reason::ArgsUnported)?;
     let today = calendar::iso_date(&state.day.today).ok_or(Reason::BadFrame)?;
     // Python refuses an argument that no query has, whatever it holds.
@@ -314,7 +334,7 @@ pub fn admit(request: &Request) -> Result<Admitted, Reason> {
 /// A field's declared type (`structured_collections._SUPPORTED_FIELD_TYPES`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Kind {
+pub(crate) enum Kind {
     String,
     Integer,
     Number,
@@ -331,18 +351,18 @@ enum Kind {
 /// collection; one that no owner's reply reads is ignored.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Spec {
+pub(crate) struct Spec {
     #[serde(rename = "type")]
-    kind: Kind,
+    pub(crate) kind: Kind,
     #[serde(default)]
-    required: bool,
+    pub(crate) required: bool,
     #[serde(rename = "enum")]
     choices: Option<Vec<Value>>,
-    items: Option<Box<Spec>>,
-    properties: Option<BTreeMap<String, Spec>>,
-    references: Option<Value>,
+    pub(crate) items: Option<Box<Spec>>,
+    pub(crate) properties: Option<BTreeMap<String, Spec>>,
+    pub(crate) references: Option<Reference>,
     /// The key of its unit in the measurement-units registry. Only a number at the top of a row has one.
-    unit: Option<String>,
+    pub(crate) unit: Option<String>,
     #[serde(rename = "units")]
     _units: Option<IgnoredAny>,
     #[serde(rename = "link_kind")]
@@ -358,16 +378,30 @@ struct Spec {
     #[serde(rename = "description")]
     _description: Option<IgnoredAny>,
     /// Both ask the store for an index, which the published projection names.
-    #[serde(rename = "filterable")]
-    _filterable: Option<IgnoredAny>,
-    #[serde(rename = "sortable")]
-    _sortable: Option<IgnoredAny>,
+    filterable: Option<IgnoredAny>,
+    sortable: Option<IgnoredAny>,
+}
+
+/// The rows that a field names (`structured_collections.FieldReference`). An option that this build does not know may
+/// forbid a save that says nothing of the field, so it refuses the collection as an unknown key of the field does.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Reference {
+    #[serde(rename = "collection")]
+    _collection: IgnoredAny,
+    #[serde(rename = "key")]
+    _key: Option<IgnoredAny>,
 }
 
 impl Spec {
+    /// Whether the field asks for an index of its own.
+    pub(crate) fn is_indexed(&self) -> bool {
+        self.filterable.is_some() || self.sortable.is_some()
+    }
+
     /// Whether a value of the field, or one inside it, is a link that Python projects
     /// (`record_governance._LinkProjector.carries_links`).
-    fn links(&self) -> bool {
+    pub(crate) fn links(&self) -> bool {
         self.kind == Kind::Link
             || self.items.as_deref().is_some_and(Spec::links)
             || self.properties.iter().flatten().any(|(_, spec)| spec.links())
@@ -420,7 +454,7 @@ impl Spec {
     }
 
     /// `structured_collections._validate_field_value`. A value that fails it withholds Python's whole reply.
-    fn admits(&self, value: &J) -> bool {
+    pub(crate) fn admits(&self, value: &J) -> bool {
         let typed = match (self.kind, value) {
             (_, J::Null) => return true,
             (Kind::String | Kind::Link, J::Str(_)) | (Kind::Integer, J::Int(_)) => true,
@@ -453,7 +487,7 @@ impl Spec {
 }
 
 /// A request value as Python holds it, or none for a number whose digits JSON parsing may have lost.
-fn from_value(value: &Value) -> Option<J> {
+pub(crate) fn from_value(value: &Value) -> Option<J> {
     Some(match value {
         Value::Null => J::Null,
         Value::Bool(value) => J::Bool(*value),
@@ -496,7 +530,7 @@ struct Schema {
 /// Where the rows of a collection have their files, which decides their order and the source that each one names
 /// (`governance.input_order`, `reader.row_source`).
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Kept {
+pub(crate) enum Kept {
     /// None has a file: the manifest is the source of all.
     Summary,
     /// Each row has its own file.
@@ -506,24 +540,25 @@ enum Kept {
 }
 
 /// One collection as the reply needs it.
-struct Collection {
-    id: String,
-    path: String,
+pub(crate) struct Collection {
+    pub(crate) id: String,
+    pub(crate) path: String,
     /// `storage.source`: the folder of the rows' files, or the file of a log.
-    source: String,
-    kept: Kept,
-    manifest_hash: String,
+    pub(crate) source: String,
+    pub(crate) kept: Kept,
+    pub(crate) manifest_hash: String,
     /// `tokens.container_hash`: the token that names this state of a collection. The owner, who sees each of its rows,
     /// gets it beside any policy, and a write compares it (`governance.visible_snapshot`).
-    snapshot: String,
-    revision: i64,
-    natural_key: Vec<String>,
+    pub(crate) snapshot: String,
+    pub(crate) revision: i64,
+    pub(crate) natural_key: Vec<String>,
     /// The declared fields, in the manifest's order.
-    fields: Vec<(String, Spec)>,
+    pub(crate) fields: Vec<(String, Spec)>,
     /// The fields that a browse leaves out, in the manifest's order.
     long_text: Vec<String>,
+    /// The child tables that a query shows. Empty in a collection that a save found (`State::named`).
     tables: Vec<Table>,
-    stored: Stored,
+    pub(crate) stored: Stored,
 }
 
 impl Collection {
@@ -757,6 +792,8 @@ struct Query<'a> {
     links: Links,
     state: &'a State,
     today: Day,
+    /// The type of the collections that it finds (`_collection_types`).
+    type_name: &'static str,
 }
 
 /// What the store says of a row beside its values.
@@ -808,17 +845,17 @@ impl Query<'_> {
             .map_err(|error| self.failed(error))
     }
 
-    /// The one records collection that carries the title, if any (`collection_refs.resolve_collection`).
+    /// The one collection of the type that carries the title, if any (`collection_refs.resolve_collection`).
     fn titled(&self, key: &str) -> Result<Option<String>, Reason> {
         let mut statement = self
             .conn
             .prepare(
                 "SELECT c.collection_id,m.manifest_text FROM collections c JOIN collection_manifests m \
                  ON m.collection_id=c.collection_id AND m.manifest_version=c.manifest_version \
-                 WHERE c.type_name='records'",
+                 WHERE c.type_name=?",
             )
             .map_err(|error| self.failed(error))?;
-        let mut rows = statement.query([]).map_err(|error| self.failed(error))?;
+        let mut rows = statement.query([self.type_name]).map_err(|error| self.failed(error))?;
         let mut found = None;
         while let Some(row) = rows.next().map_err(|error| self.failed(error))? {
             let title = row
@@ -839,8 +876,21 @@ impl Query<'_> {
         if self.state.file_titles.iter().any(|title| title == key) { Err(Reason::NameUnresolved) } else { Ok(found) }
     }
 
-    /// The collection that the caller names (`writer._collection`).
+    /// The collection that a query names, with its child tables. A save asks `stored` alone: it keeps the rows inside a
+    /// field as the value that they are.
     fn collection(&self, name: &Name) -> Result<Collection, Reason> {
+        let (mut found, manifest) = self.stored(name)?;
+        let required = |name: &str| {
+            let spec = found.field(name)?;
+            (spec.kind == Kind::Array).then_some(spec.required)
+        };
+        found.tables = tables(&manifest, self.control, required)
+            .ok_or_else(|| self.control.refusal(Reason::CollectionShape))?;
+        Ok(found)
+    }
+
+    /// The collection that the caller names, and its manifest (`writer._collection`).
+    fn stored(&self, name: &Name) -> Result<(Collection, String), Reason> {
         if self.exists(PENDING_CREATE, [])? {
             return Err(Reason::StoreClosed);
         }
@@ -854,11 +904,11 @@ impl Query<'_> {
             .query_row(
                 &format!(
                     "SELECT c.collection_id,c.manifest_path,c.generation,c.audit_head,m.manifest_hash,m.manifest_text,\
-                     m.schema_json,c.encoding,c.source_path,c.layout,c.view_mode,c.type_name='records' AND NOT c.derived \
+                     m.schema_json,c.encoding,c.source_path,c.layout,c.view_mode,c.type_name=?2 AND NOT c.derived \
                      FROM collections c JOIN collection_manifests m \
-                     ON m.collection_id=c.collection_id AND m.manifest_version=c.manifest_version WHERE c.{by}=?"
+                     ON m.collection_id=c.collection_id AND m.manifest_version=c.manifest_version WHERE c.{by}=?1"
                 ),
-                [name],
+                [name.as_str(), self.type_name],
                 |row| {
                     Ok((
                         (row.get::<_, String>(0)?, row.get::<_, String>(1)?),
@@ -899,12 +949,6 @@ impl Query<'_> {
         if fields.iter().any(|(name, _)| name.contains('.') || SYSTEM.contains(&name.as_str())) {
             return Err(Reason::CollectionShape);
         }
-        let required = |name: &str| {
-            let (_, spec) = fields.iter().find(|(field, _)| field == name)?;
-            (spec.kind == Kind::Array).then_some(spec.required)
-        };
-        let tables = tables(&manifest, self.control, required)
-            .ok_or_else(|| self.control.refusal(Reason::CollectionShape))?;
         let kept = match (layout.as_str(), view_mode.as_str()) {
             ("markdown-items", "summary") => Some(Kept::Summary),
             ("markdown-items", "items") => Some(Kept::Files),
@@ -923,7 +967,7 @@ impl Query<'_> {
             .ok_or(Reason::CollectionShape)?;
         let snapshot =
             token(&["exomem-collection-generation:v1", &id, &generation.to_string(), audit_head.as_deref().unwrap_or("")]);
-        Ok(Collection {
+        let found = Collection {
             id,
             path,
             source,
@@ -934,9 +978,10 @@ impl Query<'_> {
             natural_key,
             fields,
             long_text,
-            tables,
+            tables: Vec::new(),
             stored,
-        })
+        };
+        Ok((found, manifest))
     }
 
     /// The collection that a title is looked up in. One with a child table goes back to Python.
@@ -1732,6 +1777,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
                 links: Links::default(),
                 state: &admitted.state,
                 today: admitted.today,
+                type_name: "records",
             };
             let found = match work {
                 Work::Query { args, collection } => page_of(&query, args, collection).and_then(|found| {
@@ -1760,7 +1806,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         reply,
         records,
         intents: Vec::new(),
-        revision: window.revision,
+        revision: window.commit_seq,
         timings: Default::default(),
     })
 }

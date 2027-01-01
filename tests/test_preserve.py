@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from memory_measurement import run_in_fresh_process
 
-from evermatter import extraction_parts, file_watcher
+from evermatter import due_state, due_state_queue, extraction_parts, file_watcher
 from evermatter import preserve as preserve_module
 from evermatter import vault as vault_module
 from evermatter.governance import catalog_publication, companions
@@ -24,6 +24,20 @@ _PRESERVED_NOTES_SENTINEL = "<!-- exomem:sidecar-preserved-notes -->"
 
 def _read(p: Path) -> str:
     return p.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("queued", [True, False], ids=["a queue applies it", "no queue"])
+def test_the_page_of_a_kept_file_is_due_from_the_save_on(vault: Path, monkeypatch, queued: bool) -> None:
+    """Catches a save that leaves its new Source out of the due items until the next whole count, one that the count of
+    saves misses, and one that saves the whole projection for each file where no queue takes the item."""
+    before = due_state.reconcile(vault)
+    monkeypatch.setattr(due_state_queue, "serves", lambda _root: queued)
+    kept = preserve_module.preserve(vault, scope="Rental", category="letters", filename="2026-05-25-key.txt",
+                                    content="The key is under the mat.", today=TODAY)
+    after = due_state.load(vault)
+    new = set(after["categories"]["unprocessed_source"]) - set(before["categories"]["unprocessed_source"])
+    assert new == ({kept.sidecar_path} if queued else set())
+    assert after["emission"]["writes"] == before["emission"]["writes"] + queued
 
 
 def test_preserve_text_artifact_writes_file(vault: Path) -> None:

@@ -73,24 +73,29 @@ _LIKELY_TESTS = {"shard": 0, "splits": 1, "selection": "likely tests"}
 #: and the package build never includes them (pyproject wheel and sdist inputs).
 _DOCS_TREES = ("docs", "openspec")
 # A change here can alter the native read engine, the frame it reads by, the files it shares with the worker, what it is
-# scored against, the door that serves its replies, the modules that decide what a read may show, or this list itself,
-# so it builds the engine. The workflow and the modules that only supply a value of the frame are left out: they change
-# in too many pull requests for a Rust build in each. Full on main and before a release builds the engine after any
+# scored against, the door that serves its replies, the route of its saves with the history, tokens and times that Python
+# stores and verifies for a collection, which it writes too, the modules that decide what a read may show, or this list
+# itself, so it builds the engine. The workflow and the modules that only supply a value of the frame are left out: they
+# change in too many pull requests for a Rust build in each. Full on main and before a release builds the engine after any
 # change.
 # `test_a_change_to_what_the_engine_embeds_or_its_frame_is_built_from_builds_the_engine` and
 # `test_a_change_to_an_access_rule_that_the_engines_tests_use_builds_the_engine` name a path that is missing.
 NATIVE_PATHS = (
-    "native/", "benchmarks/read_conformance/", "scripts/ci_change_scope.py",
+    "native/", "benchmarks/read_conformance/", "benchmarks/write_conformance/", "scripts/ci_change_scope.py",
     "src/evermatter/read_door", "src/evermatter/read_engine", "src/evermatter/read_gate.py", "src/evermatter/reply_",
+    "src/evermatter/save_", "src/evermatter/collection_store/history.py", "src/evermatter/collection_store/timeline.py",
+    "src/evermatter/collection_store/tokens.py", "src/evermatter/collection_store/writer.py",
     # Decides what a read may show.
     "src/evermatter/access.py", "src/evermatter/governance/", "src/evermatter/collection_store/governance.py",
     "src/evermatter/collection_store/ownership.py", "src/evermatter/find_corpus.py", "src/evermatter/provenance.py",
     "src/evermatter/published_admission.py", "src/evermatter/record_governance.py", "src/evermatter/reserved_paths.py",
-    "src/evermatter/source_corrections.py", "src/evermatter/vault_store/ownership.py",
+    "src/evermatter/sensitivity_classes.py", "src/evermatter/source_corrections.py",
+    "src/evermatter/vault_store/ownership.py", "src/evermatter/vault_store/sensitivity_lineage.py",
     # Carries the frame, or a value or file of it.
     "src/evermatter/collection_store/connection.py", "src/evermatter/collection_store/title_lookup.py",
-    "src/evermatter/deferred_index.py", "src/evermatter/kbdir.py", "src/evermatter/record_formats.py",
-    "src/evermatter/row_name_index.py", "src/evermatter/runtime_state.py", "src/evermatter/session_emission.py",
+    "src/evermatter/deferred_index.py", "src/evermatter/kbdir.py", "src/evermatter/originals.py",
+    "src/evermatter/record_formats.py", "src/evermatter/row_name_index.py", "src/evermatter/runtime_state.py",
+    "src/evermatter/session_emission.py", "src/evermatter/approvals_frame.py", "src/evermatter/procedure_approval.py", "src/evermatter/review_state.py",
     "src/evermatter/vocabulary/packs/core/note-types.yaml", "src/evermatter/vocabulary/packs/core/recall-grammar.json",
     "tests/fixtures/row_name_spellings.json", "tests/fixtures/row_names.json",
     # The two readers of links in a preview, and the cases that both must read alike.

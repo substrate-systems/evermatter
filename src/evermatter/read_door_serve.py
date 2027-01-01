@@ -263,6 +263,7 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
         read_door_release,
         read_door_search,
         recall_summary,
+        save_rebuild,
         source_corrections,
     )
     from .collection_store import ownership
@@ -334,6 +335,9 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
                     attempt.kept_back = {read_door.mark({"kind": read_door.WITHHELD, "path": path}): "withheld $.records[]"
                                          for path in refused or replaced}
                     raise Pass("withheld" if refused else "released_in_part" if withheld else "links_to_replaced")
+                if asks is not None and save_rebuild.notice(root) is not None:
+                    # Only Python's search and recall say that a rebuild is open. A records reply says it at its release.
+                    raise Pass("saves_rebuilding")
                 if recall:
                     read_door_recall.told_once(attempt, root, answer, arguments.get("session"))
                 reply = read_door_search.packed(root, answer, shown or [], arguments, before) if search else answer.reply

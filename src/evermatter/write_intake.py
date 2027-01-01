@@ -971,6 +971,21 @@ def busy_wait_cap(*, initial_attempt: bool = False) -> float | None:
     return deadline
 
 
+@contextmanager
+def uncapped() -> Iterator[None]:
+    """Let the calls inside wait past the cap of `busy_wait_cap`.
+
+    For the step that says how the caller's save ended. The save spent the cap before it, and a refusal here would
+    read as a save that never began.
+    """
+    cap = _WAIT_CAP.set(None)
+    try:
+        with save_answer.unbounded():
+            yield
+    finally:
+        _WAIT_CAP.reset(cap)
+
+
 def intake_replay_running() -> bool:
     """Whether this call is the intake's own replay of a queued save, whose caller was answered at queueing."""
     return _REPLAY.get() is not None
@@ -4719,6 +4734,8 @@ class ReceiptDelivery:
     #: The reply's save notice names failed saves; this is the notice without the names, which the
     #: transport puts in its place when its final login check cannot release them.
     notice_without_names: str | None = None
+    #: What to do once when the names do not leave (`write_intake_notice.names_withheld`).
+    on_names_withheld: Callable[[], None] | None = None
     #: The receipt (intake id, title, whether the save may have run) that this request wrote for its own save. A
     #: refusal of the login check that follows names it, so the sender can read the receipt once the login can be checked.
     accepted_save: tuple[str, str | None, bool] | None = None
@@ -5951,9 +5968,10 @@ def withhold_receipt_counts(result: Any, delivery: ReceiptDelivery | None = None
     notice = result.get(write_intake_notice.NOTICE_KEY)
     if notice is not None and delivery is not None:
         if delivery.notice_without_names is not None:
-            write_intake_notice.log_names_withheld("receipt_counts_unavailable")
+            write_intake_notice.names_withheld(delivery, "receipt_counts_unavailable")
             notice = delivery.notice_without_names
-        kept[write_intake_notice.NOTICE_KEY] = notice
+        if notice:
+            kept[write_intake_notice.NOTICE_KEY] = notice
     return {**kept, "write_intake": {"state": "unknown"}}
 
 

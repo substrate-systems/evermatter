@@ -60,6 +60,16 @@ class SourceReplay:
 class BorrowedSource:
     files: Mapping[int, StagedArtifact]
     refusals: list[dict | None]
+    #: Puts the file at a position, with a title of its own, to the save core. Gives the core's leaf result once the file
+    #: is stored and has its outcome in ``refusals``, or None where this process saves it. None where no core is asked.
+    part: Callable[[int, str | None], dict[str, Any] | None] | None = None
+
+
+def saved_by_core(root: Path, index: int, title: str | None) -> dict[str, Any] | None:
+    """What `BorrowedSource.part` of this call answers for the file at ``index``."""
+    borrowed = current_source_attempt(root)
+    part = borrowed.part if isinstance(borrowed, BorrowedSource) else None
+    return None if part is None else part(index, title)
 
 
 _SOURCE_ATTEMPT: contextvars.ContextVar[tuple[Path, Mapping[str, Any] | BorrowedSource] | None] = contextvars.ContextVar(
@@ -404,21 +414,38 @@ def preparation_lock(store: Path, key: str, *, timeout: float = 0.25) -> FileLoc
 
 
 @contextmanager
-def borrow_source(root: Path, files: list[Mapping[str, object]]) -> Iterator[BorrowedSource]:
-    """Borrow inputs for a producer-off lookup or an ordinary inline save."""
+def borrow_source(
+    root: Path, files: list[Mapping[str, object]], *, slots: threading.BoundedSemaphore = _BORROWED_SOURCE_SLOTS,
+    lane: str = "source",
+    batch_key: str | None = None,
+    settled: Mapping[int, StagedArtifact] | None = None,
+) -> Iterator[BorrowedSource]:
+    """Borrow inputs for a producer-off lookup or an ordinary inline save.
+
+    ``slots`` bounds how many are borrowed at once. A caller that borrows for longer brings its own. ``lane`` is the
+    lane that a held upload has to be held for. A pending batch keeps its holds for the same key's retry. ``settled``
+    holds the files that an earlier attempt of that batch stored.
+    """
+    from . import save_settle
     from .client_artifacts import _release_staged
 
-    if not _BORROWED_SOURCE_SLOTS.acquire(blocking=False):
+    if not slots.acquire(blocking=False):
         raise OpError("QUEUED_WRITE_STATUS_UNAVAILABLE", "the service is verifying earlier originals",
                       "Retry shortly using the same request.", details={"status": "retryable", "committed": None})
     try:
-        staged, refusals = stage_source_inputs(root, files)
+        staged, refusals = stage_source_inputs(
+            root, files, lane=lane, **({"batch_key": batch_key, "settled": settled} if batch_key else {}))
+        release = True
         try:
             yield BorrowedSource(staged, refusals)
+        except save_settle.Pending:
+            release = batch_key is None
+            raise
         finally:
-            _release_staged(root, staged, refusals)
+            if release:
+                _release_staged(root, staged, refusals, **({"release_batch": True} if batch_key else {}))
     finally:
-        _BORROWED_SOURCE_SLOTS.release()
+        slots.release()
 
 
 @contextmanager

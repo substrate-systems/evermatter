@@ -24,17 +24,16 @@ use crate::protocol::{FileIdentity, Reason, StoreRef};
 /// The worker's collection store, which holds the store identity (`connection.STORE_FILENAME` in Python).
 /// The integration test reads that constant and fails when the two disagree.
 pub const STORE_FILE: &str = "collections.sqlite";
-
-/// The version of the store that the engine reads (`collection_store.schema.SCHEMA_VERSION` in Python). A store with another
-/// number is read by Python. `tests/test_read_engine_store_version.py` fails when the two disagree.
-const SCHEMA_VERSION: i64 = 25;
-
+/// The stores that this engine reads and writes, each a `schema.SCHEMA_VERSION` as a text. A test looks for Python's own.
+/// A store with another number may hold what the engine does not know, so Python answers there. From 26 on the store keeps
+/// the history of each collection's shape (`record::keeps_shapes`).
+pub const STORE_SCHEMAS: [&str; 2] = ["25", "26"];
 /// The table of the custody mark file that holds a row once the worker has seen custody
 /// (`session_emission.CUSTODY_TABLE`).
 const CUSTODY_TABLE: &str = "custody";
 
 /// SQLite calls the progress handler about every this many virtual machine steps; each call reads the clock.
-const PROGRESS_STEPS: i32 = 1000;
+pub const PROGRESS_STEPS: i32 = 1000;
 
 /// What a window's work checks: its own deadline, whether a `close` cancelled it, and whether the peer
 /// that asked has hung up.
@@ -80,7 +79,6 @@ impl Control {
     }
 
     /// A control with a deadline alone.
-    #[cfg(test)]
     pub fn until(deadline: Instant) -> Control {
         Control::new(deadline, None, None)
     }
@@ -178,6 +176,7 @@ struct GateState {
     open: bool,
     store_id: Option<String>,
     instance_id: Option<String>,
+    fencing_token: Option<i64>,
 }
 
 fn gate_state(path: &Path) -> Option<GateState> {
@@ -187,6 +186,11 @@ fn gate_state(path: &Path) -> Option<GateState> {
 /// The engine's own shared hold on the worker's gate for one window (design D12, D2a point 3). It never waits:
 /// a transition that holds the gate, or has announced itself, leaves the window to Python.
 fn hold_gate(store: &StoreRef) -> Result<File, Reason> {
+    hold_gate_under(store, None)
+}
+
+/// The same hold for a save, which also needs the worker that granted it to be the store's writer still.
+pub fn hold_gate_under(store: &StoreRef, fencing_token: Option<i64>) -> Result<File, Reason> {
     let lock = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)
@@ -204,6 +208,9 @@ fn hold_gate(store: &StoreRef) -> Result<File, Reason> {
         || state.instance_id.as_deref() != Some(store.instance_id.as_str())
     {
         return Err(Reason::IdentityMismatch);
+    }
+    if fencing_token.is_some() && state.fencing_token != fencing_token {
+        return Err(Reason::StoreClosed);
     }
     Ok(lock)
 }
@@ -351,14 +358,26 @@ impl Store {
     }
 
     /// Begin a request's window. Nothing is read when the store or its gate is closed or its identity
-    /// differs. `door` is the connection that asked: the window stops once its peer hangs up.
+    /// differs. `door` is the connection that asked: the window stops once its peer hangs up. Without one, no request
+    /// waits for the window.
     pub fn begin(
         self: &Arc<Store>,
         store: &StoreRef,
         deadline: Instant,
         door: Option<RawFd>,
     ) -> Result<Window, Reason> {
-        let control = Arc::new(Control::new(deadline, door, door.is_none().then(|| store.gate.state.clone())));
+        let gate = door.is_none().then(|| store.gate.state.clone());
+        self.window(store, Control::new(deadline, door, gate))
+    }
+
+    /// Begin the window in which a save is decided. It goes on when its door hangs up, for the store says what came of
+    /// the save. It is as short as a read's, so it does not look at the gate again either.
+    pub fn begin_save(self: &Arc<Store>, store: &StoreRef, deadline: Instant) -> Result<Window, Reason> {
+        self.window(store, Control::until(deadline))
+    }
+
+    fn window(self: &Arc<Store>, store: &StoreRef, control: Control) -> Result<Window, Reason> {
+        let control = Arc::new(control);
         let (key, generation) = {
             let mut state = self.lock();
             if state.open.is_none() {
@@ -379,7 +398,7 @@ impl Store {
             files: store.files.clone(),
             held: Vec::new(),
             _gate: None,
-            revision: None,
+            commit_seq: None,
         };
         if let Some(stop) = window.control.stop_reason() {
             return Err(stop);
@@ -391,12 +410,18 @@ impl Store {
             }
         }
         let main = window.read(Path::new(STORE_FILE))?;
-        let (store_id, instance_id, revision) =
+        let (store_id, instance_id, commit_seq, schema, is_whole) =
             read_identity(main).map_err(|error| window.failure(&error))?;
         if store_id != store.store_id || instance_id != store.instance_id {
             return Err(Reason::IdentityMismatch);
         }
-        window.revision = revision;
+        if !schema.is_some_and(|schema| STORE_SCHEMAS.contains(&schema.as_str())) {
+            return Err(Reason::StoreSchema);
+        }
+        if !is_whole {
+            return Err(Reason::StoreError);
+        }
+        window.commit_seq = commit_seq;
         Ok(window)
     }
 
@@ -432,22 +457,27 @@ impl Store {
     }
 }
 
-fn read_identity(connection: &Connection) -> rusqlite::Result<(String, String, Option<i64>)> {
+/// The store's two ids, how many commits it counts, the number of its schema, and whether its migrations ended there.
+type Identity = (String, String, Option<i64>, Option<String>, bool);
+
+fn read_identity(connection: &Connection) -> rusqlite::Result<Identity> {
     connection.query_row(
         "SELECT (SELECT value FROM store_meta WHERE key = 'store_id'), \
                 (SELECT value FROM store_meta WHERE key = 'instance_id'), \
-                (SELECT value FROM store_meta WHERE key = 'commit_seq') \
-         WHERE (SELECT value FROM store_meta WHERE key = 'schema_version') = ?1 \
-           AND (SELECT count(*) FROM alembic_version) = 1 \
-           AND (SELECT version_num FROM alembic_version) = ?1 \
-           AND EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'store_mode' AND type = 'table')",
-        [SCHEMA_VERSION.to_string()],
+                (SELECT value FROM store_meta WHERE key = 'commit_seq'), \
+                (SELECT value FROM store_meta WHERE key = 'schema_version'), \
+                (SELECT count(*) FROM alembic_version) = 1 \
+                AND (SELECT version_num FROM alembic_version) IS (SELECT value FROM store_meta WHERE key = 'schema_version') \
+                AND EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'store_mode' AND type = 'table')",
+        [],
         |row| {
             Ok((
                 row.get::<_, Option<String>>(0)?.unwrap_or_default(),
                 row.get::<_, Option<String>>(1)?.unwrap_or_default(),
                 Some(row.get::<_, String>(2)?.parse::<i64>().ok().filter(|seq| *seq >= 0)
                     .ok_or(rusqlite::Error::InvalidQuery)?),
+                row.get(3)?,
+                row.get(4)?,
             ))
         },
     )
@@ -485,8 +515,9 @@ pub struct Window {
     held: Vec<(PathBuf, Pooled)>,
     /// The engine's shared hold on the worker's gate, freed when the window drops.
     _gate: Option<File>,
-    /// The store's `commit_seq` at the window's snapshot.
-    pub revision: Option<i64>,
+    /// How many commits the store counts at the window's snapshot, which a read's reply names as its `revision`. A save
+    /// compares its pages and relations with another number, `store_mode.revision`.
+    pub commit_seq: Option<i64>,
 }
 
 impl Window {
@@ -738,7 +769,7 @@ mod tests {
             .store
             .begin(&store_ref(&fixture, "i-1"), soon(), None)
             .unwrap();
-        assert_eq!(window.revision, Some(7));
+        assert_eq!(window.commit_seq, Some(7));
         assert_eq!(fixture.store.snapshot().active_windows, 1);
         drop(window);
         let after = fixture.store.snapshot();
@@ -748,19 +779,20 @@ mod tests {
     #[test]
     fn a_window_refuses_unrecognised_schema_and_commit_metadata() {
         let cases = [
-            ("store_meta", "schema_version", "26"),
-            ("store_meta", "schema_version", "24"),
-            ("store_meta", "schema_version", "unknown"),
-            ("store_meta", "commit_seq", "-1"),
-            ("store_meta", "commit_seq", "1junk"),
+            // The migrations ended at 25, so a store that says 26 is between the two.
+            ("schema_version", "26", Reason::StoreError),
+            ("schema_version", "24", Reason::StoreSchema),
+            ("schema_version", "unknown", Reason::StoreSchema),
+            ("commit_seq", "-1", Reason::StoreError),
+            ("commit_seq", "1junk", Reason::StoreError),
         ];
-        for (table, key, value) in cases {
+        for (key, value, reason) in cases {
             let fixture = fixture("metadata");
             let writer = Connection::open(fixture.dir.join(STORE_FILE)).unwrap();
-            writer.execute(&format!("UPDATE {table} SET value = ? WHERE key = ?"), [value, key]).unwrap();
+            writer.execute("UPDATE store_meta SET value = ? WHERE key = ?", [value, key]).unwrap();
             assert_eq!(
                 fixture.store.begin(&store_ref(&fixture, "i-1"), soon(), None).err(),
-                Some(Reason::StoreError),
+                Some(reason),
                 "{key} = {value}",
             );
         }
