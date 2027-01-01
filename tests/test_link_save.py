@@ -696,6 +696,17 @@ def test_a_read_only_vault_names_the_vault_that_takes_the_save_instead(site, ser
     assert "Home vault at https://home.example/mcp takes saves instead" in err + out
 
 
+def test_a_long_refusal_of_the_service_keeps_its_way_on():
+    """Defect this prevents: the refusal was cut at 400 characters, and the way on stands at its end."""
+    way_on = "Save it with save_evidence and a scope."
+    long = "This place takes no such file. " + "One more rule. " * 60 + way_on
+
+    for refusal in ({"code": "INVALID_PRESERVE", "message": long}, long):
+        assert way_on.rstrip(".") in str(link_save._Refused("the save", refusal))
+    # A text without a structured refusal can be a fault's, so it keeps its bound.
+    assert len(link_save._Refused("the save", text=long).reason) <= 400
+
+
 def test_a_refusal_prints_one_line_with_no_terminal_control():
     """Defect this prevents: a reply from another service cleared the screen or printed a fake second line."""
     refusal = {

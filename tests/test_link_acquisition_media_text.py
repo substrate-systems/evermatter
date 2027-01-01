@@ -1489,3 +1489,13 @@ def test_a_link_with_no_video_id_never_starts_the_resolver(saves, video):
     reply = saves.save("https://www.youtube.com/channel/UCinvented?x=--exec")
 
     assert reply["outcome"] == "saved_link_only" and video.all_starts() == []
+
+
+def test_a_refusal_of_the_comments_file_by_the_store_stays_whole():
+    """Defect: the refusal was cut at 300 characters, and the way on stands at its end."""
+    refusal = "This place takes no such file. " + "One more rule. " * 60 + "Save it under another category."
+
+    with pytest.raises(link_comments._End) as ended:
+        link_comments._Job._page_of_reply(object(), {"files": [{"state": "failed", "error": refusal}]}, False)
+
+    assert ended.value.result["diagnostics"]["file"] == refusal
