@@ -4261,7 +4261,7 @@ def prevalidated_attempt(
 def _translate(error: Exception) -> Exception:
     if isinstance(error, RelationReviewError):
         return error
-    if isinstance(error, OpError) and error.code in {"MUTATION_WARMING", "MUTATION_BUSY"}:
+    if isinstance(error, OpError) and error.code in {"MUTATION_WARMING", "MUTATION_BUSY", "COLLECTION_STORE_BUSY"}:
         # Preserve the pre-commit retry contract.  Converting this to a
         # RelationReviewError would discard retryable/committed/retry_after_ms
         # and make a bounded corpus join look like semantic validation failed.

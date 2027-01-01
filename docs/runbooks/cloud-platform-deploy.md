@@ -1440,8 +1440,22 @@ To stop the automation, delete `EXOMEM_DEPLOY_TOKEN` from the environment. The w
 
 ### Create new cells in the vault store
 
-A new cell starts in the vault store when its image is in `cellctl.storeCreationImages`. The list is empty by default, and
-new cells then start on files. Name only images that hold the creation record: an older image starts the cell on files.
+Two values in `cellctl` let a new cell start in the vault store. Each needs `cellctl.storeBackupChecks: true`:
+
+- `storeCreationAllImages: true` lets every image create a store. A release then needs no change here, and the list has no
+  effect. Set it once the fleet image, the last good image and every pin of a new cell hold the creation record. A
+  cellctl image from before this value ignores it. Leave at least one digest in the list: such a cellctl then lets a new
+  cell wait, and does not start it on files.
+- `storeCreationImages` names single image digests, for a trial. A new cell on another image waits with
+  `STORE_CREATION_IMAGE_REQUIRED`, also after a release changes the fleet image.
+
+An image from before the creation record starts the cell on files. The cell is then not ready, and its row reports
+`STORE_CREATION_WRONG_MODE`.
+
+By default, `storeCreationAllImages` is `false` and the list is empty, and new cells start on files. To turn creation off
+again, set both values back. A new cell whose first pod does not exist yet then starts on files, and a cell that reports
+`STORE_CREATION_WRONG_MODE` becomes ready on files. Neither gets a new grant later. A new cell whose first pod exists and
+has not finished its first start waits until creation is on again. Cells already in the store stay there.
 
 cell-init records the creation in `/data/cell-init/store-creation.json` on the cell's volume, outside the backup. A killed
 creation finishes at the next start.
