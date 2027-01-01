@@ -881,7 +881,7 @@ def test_searches_over_files_links_and_collections_match_python(vault_root, engi
                     wrong[shape] = str(error)[:1500]
             assert not wrong, "\n\n".join(f"{shape}: {error}" for shape, error in wrong.items())
             wanted = {"media_type", "cited_by", "superseded_by", "label", "capture_date_source", "pictures",
-                      "pictures_truncated", "passage", "signals", *MOMENTS}
+                      "pictures_truncated", "pictures_note", "passage", "signals", *MOMENTS}
             assert wanted <= fields, "the searches reach every field that a file or a link adds"
             assert orders['{"query": "winch oiled spring"}'][:2] == [False, True], "a page, then a dataset"
             for shown in ("\n\u2026\n", "rendering truncated", "accounts.4: 1000.0", "cargo.1: slate tiles", "vessel: Cutter Dunlin"):

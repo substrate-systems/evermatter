@@ -29,6 +29,8 @@ pub struct Pictures {
     pointers: usize,
     /// How many links of a note are read.
     links: usize,
+    /// `picture_pointers.MORE`: what a hit says when its note links more than the search showed or looked at.
+    pub more: String,
 }
 
 /// A picture that a hit shows: its page and what the hit says about it.
@@ -43,6 +45,8 @@ pub struct Pointed {
     pub pictures: Vec<Pointer>,
     /// The note links more pictures than the search shows.
     pub more: bool,
+    /// The note links more pages than the search looks at.
+    pub cut: bool,
 }
 
 impl Pictures {
@@ -63,7 +67,9 @@ impl Pictures {
                 if *attributed {
                     return Err(Reason::PageUnported);
                 }
-                for linked in self.linked(reader, links, path, page)? {
+                let (found, cut) = self.linked(reader, links, path, page)?;
+                pointed.cut = cut;
+                for linked in found {
                     if free == 0 {
                         pointed.more = true;
                         break;
@@ -79,8 +85,8 @@ impl Pictures {
         Ok(attached)
     }
 
-    /// The pictures among the pages that a note links, in its order.
-    fn linked(&self, reader: &Reader, links: &Links, owner: &str, page: &Page) -> Result<Vec<String>, Reason> {
+    /// The pictures among the pages that a note links, in its order, and whether it links more than are looked at.
+    fn linked(&self, reader: &Reader, links: &Links, owner: &str, page: &Page) -> Result<(Vec<String>, bool), Reason> {
         let mut targets: Vec<&str> = Vec::new();
         for target in &page.links {
             let target = target.split('#').next().unwrap_or(target).trim_matches(space);
@@ -97,7 +103,7 @@ impl Pictures {
                 }
             }
         }
-        Ok(found)
+        Ok((found, targets.len() > self.links))
     }
 
     fn held(&self, reader: &Reader, path: &str) -> Result<bool, Reason> {

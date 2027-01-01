@@ -531,6 +531,7 @@ def test_propose_is_deterministic_private_and_persists_exact_membership(vault: P
     # A proposal that would restrict these pages cannot leak their current
     # titles, excerpts, or paths through its preview.
     preview = str(proposal["membership_preview"])
+    assert "No page is named here" in proposal["membership_preview"]["note"]
     assert "kill-switch" not in preview
     assert "retry-with" not in preview
 
@@ -4246,3 +4247,23 @@ def test_non_owner_inspection_remains_available_when_a_grant_raises_the_default(
 
     assert explained["effective_ceiling"] == 3
     assert simulated["evaluated_count"] == 1
+
+
+def test_a_preview_of_open_pages_names_them_and_says_where_the_others_are() -> None:
+    """Five of many pages were named, and nothing said that there were more."""
+    from evermatter.governance.tool import _membership_preview
+
+    def preview(names: list[str]) -> dict:
+        return _membership_preview([{"path": name} for name in names], names)
+
+    few = [f"Knowledge Base/Notes/{number:03}.md" for number in range(60)]
+    assert preview(few) == {"count": 60, "samples": few}
+
+    many = [*few, *(f"Knowledge Base/Sources/{folder:02}/{number}.md" for folder in range(70) for number in range(2))]
+    shown = preview(many)
+    rest = shown["not_named"]
+    assert (shown["count"], len(shown["samples"]), rest["count"]) == (200, 100, 100)
+    assert rest["by_folder"] == {"Knowledge Base/Sources/" + f"{folder:02}": 2 for folder in range(20, 70)}
+
+    wide = preview([*few, *(f"Knowledge Base/Sources/{folder:03}/a.md" for folder in range(200))])["not_named"]
+    assert wide["by_folder"] == {"Knowledge Base/Sources": 160} and "browse_memory" in wide["read"]

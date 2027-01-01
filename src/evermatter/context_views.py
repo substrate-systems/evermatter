@@ -107,6 +107,8 @@ PROFILE_SECTIONS = ("current_state", "units", "pointers")
 # The two reasons a profile marker may give: the working-set contract's truncation and disclosure notices.
 MISSING_TRUNCATED = "lane_truncated"
 MISSING_WITHHELD = "withheld"
+# Members past a topic profile's own bounds. The marker carries their number and the domain map that lists them all.
+MISSING_NOT_READ = "not_read"
 # The two profile kinds are the closed ref shapes above.
 PROFILE_ANCHOR = "anchor_profile"
 PROFILE_TOPIC = "topic_profile"
@@ -1084,10 +1086,18 @@ def _compile_profile(prepared: _Prepared) -> View:
         members = _ordered(row for row in world.rows if prepared.key in row.topics)
     anchor_rows = [row for row in members if row.kind in (KIND_ANCHOR, KIND_COLLECTION)]
     notes: list[Row] = []
+    not_read: tuple[dict[str, Any], ...] = ()
     if prepared.target.kind == PROFILE_TOPIC:
         # Members were filtered and ordered before either resource bound applies.
-        anchor_rows = [row for row in anchor_rows if _carryable(row)][:PROFILE_MAX_ANCHORS]
-        notes = [row for row in members if row.kind == context_catalogue.KIND_NOTE][:PROFILE_MAX_NOTES]
+        # So the counts tell of no member that the caller may not see.
+        anchor_rows = [row for row in anchor_rows if _carryable(row)]
+        notes = [row for row in members if row.kind == context_catalogue.KIND_NOTE]
+        not_read = tuple(
+            {"role": role, "reason": MISSING_NOT_READ, "count": len(rows) - most, "read": topic_ref(prepared.key)}
+            for role, rows, most in (("anchors", anchor_rows, PROFILE_MAX_ANCHORS), ("notes", notes, PROFILE_MAX_NOTES))
+            if len(rows) > most
+        )
+        anchor_rows, notes = anchor_rows[:PROFILE_MAX_ANCHORS], notes[:PROFILE_MAX_NOTES]
     stale = _lagging(prepared)
     if stale:
         moved, unread = _rows_now(prepared, (*anchor_rows, *notes))
@@ -1164,7 +1174,7 @@ def _compile_profile(prepared: _Prepared) -> View:
         )
         return _abstention(prepared, INDEX_WARMING)
     return View(prepared.ref, READY, generation, stale, rows,
-                missing=tuple(entry for entry in missing if entry.get("reason") == MISSING_TRUNCATED))
+                missing=(*(entry for entry in missing if entry.get("reason") == MISSING_TRUNCATED), *not_read))
 
 
 # --------------------------------------------------------------------------- #
@@ -3058,14 +3068,19 @@ def profile_markers(vault_root: Path, missing: Iterable[Mapping[str, Any]]) -> l
     """The markers a profile serves: each role from a closed set, never text that a page or a caller wrote.
 
     A withheld marker names a profile section, and a truncation marker names a lane of the vault's
-    role registry. Any other marker is dropped, and a kept one carries only its role and reason.
+    role registry. A marker of members that were not read also carries their number and the domain map that lists
+    them. Any other marker is dropped, and a kept one carries nothing else.
     """
     roles = {
         MISSING_TRUNCATED: frozenset(context_roles.load_roles(vault_root).roles),
         MISSING_WITHHELD: frozenset(PROFILE_SECTIONS),
+        MISSING_NOT_READ: frozenset(("anchors", "notes")),
     }
     return [
-        {"role": entry["role"], "reason": entry["reason"]}
+        {
+            "role": entry["role"], "reason": entry["reason"],
+            **({"count": entry["count"], "read": entry["read"]} if entry["reason"] == MISSING_NOT_READ else {}),
+        }
         for entry in missing
         if isinstance(entry.get("reason"), str) and isinstance(entry.get("role"), str)
         and entry["role"] in roles.get(entry["reason"], ())

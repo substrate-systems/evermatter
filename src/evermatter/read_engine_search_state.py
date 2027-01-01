@@ -661,6 +661,7 @@ def _pictures() -> dict[str, Any]:
         "months": list(calendar.month_abbr)[1:],
         "pointers": picture_pointers.SEARCH_BUDGET.pointers,
         "links": picture_pointers.SEARCH_BUDGET.links,
+        "more": picture_pointers.MORE,
     }
 
 

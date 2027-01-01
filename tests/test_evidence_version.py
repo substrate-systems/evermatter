@@ -144,3 +144,14 @@ def test_invalid_explicit_scalar_has_the_binding_failure_contract(scalar: str) -
 
     with pytest.raises(ValueError, match="EVIDENCE_VERSION_INVALID"):
         evidence_version(f"---\ncapture: {scalar}\n---\n\nRetained evidence.\n")
+
+
+def test_a_read_gives_as_much_of_a_page_as_the_caller_asks_for(vault: Path) -> None:
+    """A cap above 12,000 characters was lowered to that in silence."""
+    _write(vault, body="word " * 5_000)
+    whole = commands.op_get(vault, path=_REL)["body"]
+
+    read = commands.op_get(vault, path=_REL, max_body_chars=40_000)
+
+    assert read["body"] == whole and read["body_truncated"] is False
+    assert len(commands.op_get(vault, path=_REL, max_body_chars=20_000)["body"]) > 19_000

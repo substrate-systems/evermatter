@@ -17,6 +17,7 @@ import secrets
 import sqlite3
 import time
 import uuid
+from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -1033,6 +1034,35 @@ def _compared_audiences(
     )
 
 
+#: How many pages a preview names, and how many folders it counts the others in. More would make the reply run away.
+_PREVIEW_PAGES = 100
+_PREVIEW_FOLDERS = 50
+
+
+def _membership_preview(manifest: list[dict[str, str]], names: list[str]) -> dict[str, Any]:
+    """Which pages a proposal concerns: their number, their names where every one of them stays open, and where the
+    others are. A page that a rule may close is never named, so the reply says that it names none and where to look."""
+    preview: dict[str, Any] = {"count": len(manifest), "samples": names[:_PREVIEW_PAGES]}
+    rest = names[_PREVIEW_PAGES:]
+    if manifest and not names:
+        preview["note"] = (
+            "No page is named here, because a rule may keep some of them closed. The scopes of these rules say which "
+            "folders and pages they cover."
+        )
+    elif rest:
+        depth = max(name.count("/") for name in rest)
+        while True:
+            folders = Counter("/".join(name.split("/")[:-1][:depth]) for name in rest)
+            if len(folders) <= _PREVIEW_FOLDERS or depth <= 1:
+                break
+            depth -= 1
+        preview["not_named"] = {
+            "count": len(rest), "by_folder": dict(sorted(folders.items())),
+            "read": "browse_memory(mode=\"list\", path=<folder>) lists the pages of a folder",
+        }
+    return preview
+
+
 def _proposal_analysis(
     vault_root: Path,
     current: policy_module.Policy,
@@ -1109,10 +1139,10 @@ def _proposal_analysis(
     direction = classify_transition_direction(before, after)
     if current.release_grants != prospective.release_grants:
         direction = "widening"
-    samples = [str(row["path"]) for row in manifest[:5]] if all_open else []
+    names = [str(row["path"]) for row in manifest] if all_open else []
     return (
         consequences,
-        samples,
+        names,
         direction,
         sorted(rule_ids),
         all_open,
@@ -1255,11 +1285,11 @@ def _proposal(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
     if not policy_module.DISCLOSURE_MIN <= target_ceiling <= policy_module.DISCLOSURE_MAX:
         raise GovernanceError("INVALID_GOVERNANCE_PROPOSAL", "target ceiling is invalid")
     if recovery is None:
-        consequences, samples, direction, overlaps, _all_open, derived_ceiling, unnamed_audience_ceiling = _proposal_analysis(
+        consequences, names, direction, overlaps, _all_open, derived_ceiling, unnamed_audience_ceiling = _proposal_analysis(
             vault_root, current_policy, prospective, manifest)
     else:
         # Continuity proves unchanged bytes, not measured disclosure consequences.
-        consequences, samples, direction, overlaps, _all_open = {"membership": "unevaluated"}, [], "widening", [], False
+        consequences, names, direction, overlaps, _all_open = {"membership": "unevaluated"}, [], "widening", [], False
         derived_ceiling = unnamed_audience_ceiling = None
     hint_diagnostics: list[str] = []
     if recovery is not None:
@@ -1373,7 +1403,7 @@ def _proposal(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
     return {
         "interpretation": intent,
         "canonical_yaml": documents,
-        "membership_preview": ({"count": len(manifest), "samples": samples} if recovery is None
+        "membership_preview": (_membership_preview(manifest, names) if recovery is None
                                else {"state": "unevaluated", "count": None, "samples": []}),
         "consequences": {
             **consequences,

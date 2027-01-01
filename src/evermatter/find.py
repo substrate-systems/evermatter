@@ -7832,8 +7832,6 @@ def _listed_sources(vault_root: Path, page: ParsedPage) -> list[str]:
 
 #: The step that places a note's cited recording after it; `budget.skipped` names it on a deadline skip.
 _CITED_RECORDING_STAGE = "cited_recording"
-#: How many compiled hits the step reads, in order: the top of a reply, where a note's evidence helps (D3).
-_CITED_RECORDING_NOTES = 3
 
 
 def _speech_pages(
@@ -7859,16 +7857,13 @@ def _place_cited_recording(
     `recordings` are the paths of the recordings chosen for the notes, best score against the query first.
     `recording` gives a path's hit, or None when it has no timed passage; it is asked only for a path that
     the note cites. `listed` gives a compiled hit's source links and None for any other hit.
-    The notes are the first three compiled hits
-    before the last returned hit: after the last of `limit` hits a recording is cut, and with fewer
-    hits every ranked recording is already among them.
+    The notes are all compiled hits before the last returned hit: after the last of `limit` hits a recording is
+    cut, and with fewer hits every ranked recording is already among them.
     """
     from . import transcript_passages
 
     returned = min(limit, len(hits))
-    notes = [(at, links) for at, hit in enumerate(hits[: returned - 1]) if (links := listed(hit)) is not None][
-        :_CITED_RECORDING_NOTES
-    ]
+    notes = [(at, links) for at, hit in enumerate(hits[: returned - 1]) if (links := listed(hit)) is not None]
     shown = False
     for at, links in notes:
         for path in recordings:

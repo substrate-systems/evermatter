@@ -456,3 +456,19 @@ def test_a_whole_line_passage_holds_the_matched_line_past_the_window() -> None:
 
     assert result["passage"]["text"].split("\n") == ["[0:30] [Speaker A]: abertura curta", long_line]
     assert result["transcript_ts"] == 120.0
+
+
+def test_a_note_below_the_first_three_still_shows_its_recording() -> None:
+    """Only the first three notes were checked, so the recording of the fourth stayed away in silence."""
+    def found(path: str) -> find_module.Hit:
+        return find_module.Hit(path=path, type=None, scope=None, title=path, updated="", excerpt="")
+
+    hits = [found(path) for path in (*DISTRACTORS, NOTE, *BACKGROUND[:2])]
+    recording = found(RECORDING)
+
+    placed, outcome, placement = find_module._place_cited_recording(  # noqa: SLF001
+        hits, [RECORDING], lambda path: recording, limit=10, listed=lambda hit: [RECORDING] if hit.path == NOTE else [],
+    )
+
+    assert (outcome, placement) == ("inserted", (NOTE, RECORDING))
+    assert [hit.path for hit in placed][4:6] == [NOTE, RECORDING]

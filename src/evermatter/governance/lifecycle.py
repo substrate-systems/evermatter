@@ -776,7 +776,9 @@ def begin_deletion(vault_root: Path, *, source_rel: str, trash_rel: str) -> Life
     if governed and len(manifest) > receipts.MAX_OUTCOMES:
         raise LifecycleError(
             "GOVERNED_BATCH_LIMIT",
-            f"governed deletion has {len(manifest)} items; receipt limit is {receipts.MAX_OUTCOMES}",
+            f"this folder holds {len(manifest)} items under a privacy rule, and one deletion can take at most "
+            f"{receipts.MAX_OUTCOMES}, so nothing was deleted. Delete its subfolders, or its files, in separate calls "
+            f"of at most {receipts.MAX_OUTCOMES} items each",
         )
     if governed:
         _validated_operational_directory(
@@ -1706,7 +1708,11 @@ def begin_recovery(
             tombstone_path,
         )
     if len(manifest) > receipts.MAX_OUTCOMES:
-        raise LifecycleError("GOVERNED_BATCH_LIMIT", "governed recovery exceeds the receipt item limit")
+        raise LifecycleError(
+            "GOVERNED_BATCH_LIMIT",
+            f"this deletion holds {len(manifest)} items under a privacy rule, and one recovery can take at most "
+            f"{receipts.MAX_OUTCOMES}, so nothing was restored",
+        )
     _validated_operational_directory(
         vault_root, _tombstone_root(vault_root), create=True
     )

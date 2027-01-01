@@ -4299,7 +4299,8 @@ def op_fetch(
 
     Returns:
         {"id", "title", "text", "url", "metadata"}. `text` is the markdown body;
-        it ends with `[truncated]` when the body exceeded the effective cap.
+        it ends with `[truncated]` when the body exceeded the effective cap, and
+        `metadata.text_note` then gives its full length and the call that reads it all.
     """
     id = _resolve_memory_identifier(vault_root, id)
     try:
@@ -4345,6 +4346,11 @@ def op_fetch(
     metadata = _frontmatter_metadata(page.path, released_frontmatter)
     metadata.update(_string_metadata(
         truncated=truncated, readings_note=None if served is None else media_readings.LEFT_OUT,
+        # The text of this reply is counted, never the stored page, so the number tells of nothing that was held back.
+        text_note=None if not truncated else (
+            f"This is the start of a text of {len(body_for_text if served is None else served)} characters. "
+            f"read_memory(path={json.dumps(page.path, ensure_ascii=False)}) gives all of it."
+        ),
     ))
     query_log.log_get_call(
         read_path=page.path,
@@ -5426,7 +5432,7 @@ def op_get(
             L1-L5 this flag is identical to false; at L0 the read is missing.
         max_body_chars: Optional cap for the returned `body`. Use this when a
             client wants bounded content instead of an arbitrary full-page read.
-            Values above 12000 are capped server-side; negative values are rejected.
+            Negative values are rejected.
         follow_corrections: Follow a Source's immutable correction chain. False reads its exact historical page.
 
     Returns:
@@ -5572,7 +5578,6 @@ def _get_page(
     if changes is not None and isinstance(out.get("history"), list):
         out.update(_history_fields(out["path"], changes, out["history"], restricted=restricted))
     if max_body_chars is not None and not frontmatter_only and "body" in out:
-        max_body_chars = min(max_body_chars, 12000)
         body = str(out.get("body", ""))
         if len(body) > max_body_chars:
             marker = "\n\n[truncated]"

@@ -28,10 +28,14 @@ class Budget(NamedTuple):
 
 #: A result page shares its pointers among its note hits in rank order. Under a policy each pointer
 #: costs a full release decision, and every one costs the agent context, so the bound holds everywhere.
-SEARCH_BUDGET = Budget(pointers=3, links=20)
+#: A pointer more is a page read, so a hit shows few and says that the page has the others; its links cost a lookup each.
+SEARCH_BUDGET = Budget(pointers=3, links=200)
 #: A read is of the one note the caller asked for, and each pointer is small.
 READ_BUDGET = Budget(pointers=12, links=200)
 
+#: What a hit says when its page links more than the search showed or looked at. It gives no number, because a picture that
+#: was not decided can be one that the reader may not see.
+MORE = "This page can link more pictures than a search shows. Read the page to see them."
 #: What a read says when it could not tell which pictures a note links, so the agent does not take none for known.
 NOT_READY = (
     "linked pictures were not all checked because the index is not ready, so this list may be short or empty; "
@@ -82,7 +86,10 @@ def attach(vault_root: Path, hits: Sequence[Any], *, purpose: str | None = None)
         page = find_corpus.CACHE.resident(root, hit.path, hit.snapshot_hash) or find_corpus.CACHE.get(root / hit.path, root)
         if page is None or (hit.snapshot_hash and page.snapshot_hash != hit.snapshot_hash):
             continue
-        if links := _released_links(root, page.body, page.rel_path, SEARCH_BUDGET)[0]:
+        links, cut = _released_links(root, page.body, page.rel_path, SEARCH_BUDGET)
+        if cut:
+            hit.pictures_note = MORE
+        if links:
             linking.append((hit, page.rel_path, links))
     if not linking:
         return
@@ -103,6 +110,8 @@ def attach(vault_root: Path, hits: Sequence[Any], *, purpose: str | None = None)
     for (hit, _resolved_links), found in zip(resolved_by_hit, kept, strict=True):
         hit.pictures = found.pictures or None
         hit.pictures_truncated = found.truncated
+        if found.truncated:
+            hit.pictures_note = MORE
 
 
 def for_note(vault_root: Path, note: str, body: str, *, purpose: str | None = None) -> Pointed:

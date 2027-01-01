@@ -1599,7 +1599,7 @@ impl Run<'_> {
             if !search.recordings.note(held.page.page_type.as_deref())? {
                 continue;
             }
-            if at + 1 < returned && notes.len() < semantic::NOTES {
+            if at + 1 < returned {
                 shown.push((at, notes.len()));
             }
             notes.push(semantic::listed_recordings(&links, pages, &search.recordings, &held.path, self.eligible)?);
@@ -1961,6 +1961,9 @@ impl Run<'_> {
             }
             if pointed.more {
                 hit.push(("pictures_truncated".to_owned(), J::Bool(true)));
+            }
+            if pointed.more || pointed.cut {
+                hit.push(("pictures_note".to_owned(), J::str(&search.pictures.more)));
             }
             if let Some(at) = seen {
                 hit.push(("clip_match_at".to_owned(), J::Str(timed::shown(*at))));

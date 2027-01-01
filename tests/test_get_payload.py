@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from granted_writer import grant_writer
 
-from evermatter import commands, mutation_lock, writer_lease
+from evermatter import commands, mutation_lock, page_log, writer_lease
 from evermatter.governance import authorization_custody, egress, policy
 from evermatter.governance.principal import RequestPrincipal, request_scope
 from evermatter.vault import content_hash
@@ -497,9 +497,9 @@ def test_below_l6_projection_redacts_forward_reverse_and_wire_provenance(
         ),
     )
     monkeypatch.setattr(
-        commands.vault,
-        "read_log_entries",
-        lambda *_args, **_kwargs: [{"path": private_rel, "reason": "private"}],
+        commands.page_log_module,
+        "read",
+        lambda *_args, **_kwargs: page_log.Changes([{"path": private_rel, "reason": "private"}], None, None, False),
     )
     monkeypatch.setattr(
         commands,

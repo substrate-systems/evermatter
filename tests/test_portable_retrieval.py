@@ -71,6 +71,11 @@ def test_fetch_returns_bounded_document_text(vault: Path) -> None:
     assert len(out["text"]) <= 600
     assert out["text"].endswith("[truncated]")
     assert out["metadata"]["truncated"] == "true"
+    whole = commands.op_read_memory(vault, path=rel.as_posix())["body"]
+    assert out["metadata"]["text_note"] == (
+        f"This is the start of a text of {len(whole)} characters. "
+        f'read_memory(path="{rel.as_posix()}") gives all of it.'
+    )
     assert out["metadata"]["path"] == rel.as_posix()
     assert "frontmatter" not in out
     assert "content_hash" not in out

@@ -240,6 +240,21 @@ def test_a_note_past_the_pointer_budget_says_its_pictures_were_cut(vault, warm_m
 
     assert sum(len(hit.get("pictures") or []) for hit in notes) == 3
     assert [hit.get("pictures_truncated", False) for hit in notes] == [False, True]
+    assert [hit.get("pictures_note") for hit in notes] == [None, picture_pointers.MORE]
+
+
+def test_a_picture_far_down_a_long_list_of_links_shows_and_a_longer_list_says_so(vault, warm_managed_cell):
+    """A search looked at the first 20 links of a note and never said that the others were not looked at."""
+    photo = _photo(vault, "20240714_180233.jpg", album="Summer trip", collection_path="Day 2/20240714_180233.jpg")
+    links = lambda count: " ".join(f"[[Berth {number}]]" for number in range(count))  # noqa: E731
+    near = _note(vault, "Harbour walk", f"Harbour walk. {links(60)}\n\n![[20240714_180233.jpg]]")
+    far = _note(vault, "Harbour walk index", f"Harbour walk. {links(picture_pointers.SEARCH_BUDGET.links)}\n\n![[20240714_180233.jpg]]")
+    _ready_for_pointers(vault, warm_managed_cell)
+
+    hits = {hit["path"]: hit for hit in _search(vault, "harbour walk")}
+
+    assert [picture["path"] for picture in hits[near]["pictures"]] == [photo] and "pictures_note" not in hits[near]
+    assert "pictures" not in hits[far] and hits[far]["pictures_note"] == picture_pointers.MORE
 
 
 def test_a_withheld_picture_is_not_pointed_at_and_the_note_keeps_its_excerpt(vault, warm_managed_cell):

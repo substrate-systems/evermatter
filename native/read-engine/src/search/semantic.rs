@@ -55,9 +55,6 @@ pub struct Recordings {
     least_rows: usize,
 }
 
-/// `find._CITED_RECORDING_NOTES`: a recording follows one of the first notes before the last hit.
-pub const NOTES: usize = 3;
-
 impl Recordings {
     /// Whether Python looks for a recording among the sources of a page of this type.
     pub fn note(&self, page_type: Option<&str>) -> Result<bool, Reason> {

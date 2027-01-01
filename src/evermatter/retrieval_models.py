@@ -127,6 +127,8 @@ class PageHit(TypedDict):
     pictures: NotRequired[list[dict[str, str]]]
     # True when the result page's three pointers ran out before this note's linked pictures did.
     pictures_truncated: NotRequired[bool]
+    # How to see the pictures that this note links and the search left out.
+    pictures_note: NotRequired[str]
     clip_match_at: NotRequired[str]
     scene_frame: NotRequired[str]
     scene_match_at: NotRequired[str]

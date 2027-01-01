@@ -641,3 +641,28 @@ def test_a_forged_missing_marker_never_reaches_the_wire(vault: Path) -> None:
         ]}
         guarded = egress.postfilter("read_memory", forged, vault, request_kwargs={"path": ref})
     assert guarded == response
+
+
+def test_a_topic_profile_says_how_many_notes_it_did_not_read_and_where_they_are(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Notes past the bound left the profile without a word. The number never counts a note the caller may not see."""
+    _seed_profile(vault)
+    for number in range(3):
+        _page(vault, f"berth-{number}", f"topics: [harbour]\nupdated: 2026-05-0{number + 1}\n")
+    _built(vault)
+    lexstore.ensure_fresh(vault)
+    _withhold(vault, f"{INSIGHTS}/berth-0.md", ceiling=0)
+    monkeypatch.setattr(cv, "PROFILE_MAX_NOTES", 1)
+    ref = cv.topic_profile_ref("harbour")
+
+    def unread(caller=None) -> list[dict]:
+        _cold()
+        return [entry for entry in _ask(vault, ref, caller)["missing"] if entry["reason"] == "not_read"]
+
+    (owner,), (guest,) = unread(), unread(_external())
+
+    assert (owner["role"], owner["read"]) == ("notes", cv.topic_ref("harbour"))
+    assert guest == {**owner, "count": owner["count"] - 1}
+    listed = [item["ref"] for item in _items(_pages(vault, owner["read"]))]
+    assert {f"{INSIGHTS}/berth-{number}.md" for number in range(3)} <= set(listed)

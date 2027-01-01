@@ -486,6 +486,7 @@ class Hit:
     pictures: list[dict[str, str]] | None = None
     #: True when the result page's pointer budget ran out before this note's linked pictures did.
     pictures_truncated: bool = False
+    pictures_note: str | None = None
     clip_frame_ts: float | None = None
     scene_frame: str | None = field(default=None, metadata={"lent": LENT_FRAME})
     scene_frame_ts: float | None = field(default=None, metadata={"lent": LENT_FRAME})
@@ -608,6 +609,8 @@ class Hit:
             out["pictures"] = [dict(pointer) for pointer in self.pictures]
         if self.pictures_truncated:
             out["pictures_truncated"] = True
+        if self.pictures_note:
+            out["pictures_note"] = self.pictures_note
         if self.clip_frame_ts is not None:
             out["clip_match_at"] = _format_timestamp(self.clip_frame_ts)
         if self.scene_frame:
@@ -692,6 +695,8 @@ class Hit:
             out["pictures"] = [dict(pointer) for pointer in self.pictures]
         if self.pictures_truncated:
             out["pictures_truncated"] = True
+        if self.pictures_note:
+            out["pictures_note"] = self.pictures_note
         if self.clip_frame_ts is not None:
             out["clip_match_at"] = _format_timestamp(self.clip_frame_ts)
         if self.scene_frame:

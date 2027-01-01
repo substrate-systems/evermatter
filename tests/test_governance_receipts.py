@@ -2631,6 +2631,9 @@ def test_governed_directory_over_receipt_bound_refuses_before_any_evidence_or_mo
         )
 
     assert error.value.code == "GOVERNED_BATCH_LIMIT"
+    told = str(error.value)
+    assert f"holds {receipts.MAX_OUTCOMES + 1} items" in told and "nothing was deleted" in told
+    assert f"separate calls of at most {receipts.MAX_OUTCOMES} items" in told
     assert root.exists()
     assert _receipt_records(vault) == []
     assert not (

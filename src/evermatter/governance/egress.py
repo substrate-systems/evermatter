@@ -1113,6 +1113,7 @@ _HIT_FIELDS: frozenset[str] = frozenset(
         "label",
         "pictures",
         "pictures_truncated",
+        "pictures_note",
         "clip_match_at",
         "scene_frame",
         "scene_match_at",
