@@ -459,7 +459,8 @@
             "description": "Markdown with a `## Observations` section of `- [category] text` lines. Write each person or thing that it names as [[Name]]; for one with no page, use find_entity, then create_entity."
           },
           "type": {
-            "type": "string"
+            "type": "string",
+            "description": "Needs: research-note: project; experiment: fields.domain, fields.started, fields.duration; production-log: fields.medium."
           },
           "project": {
             "type": "string"
@@ -1803,7 +1804,8 @@
                 "type": "string"
               },
               "aggregate": {
-                "type": "string"
+                "type": "string",
+                "description": "count, group:<column> or <func>:<column>."
               },
               "date_from": {
                 "type": "string"
@@ -2154,7 +2156,8 @@
                 "type": "string"
               },
               "aggregate": {
-                "type": "string"
+                "type": "string",
+                "description": "count, group:<column> or <func>:<column>."
               },
               "view": {
                 "type": "string"

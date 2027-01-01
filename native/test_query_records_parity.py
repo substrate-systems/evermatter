@@ -1843,6 +1843,9 @@ def test_an_aggregate_is_pythons_value_over_the_same_rows(ask, monkeypatch):
             {"filters": [ketch, {"column": "vessel", "value": "Gannet"}], "options": {"aggregate": "count"}},
             {"sort_by": "tons", "descending": True, "limit": 2, "options": {"aggregate": "distinct:rig"}},
             {"options": {"aggregate": "count", "date_from": "2000-01-01", "date_column": "built"}},
+            # An object is read as the string that it means before either of them sees the call.
+            {"filters": [ketch], "options": {"aggregate": {"group_by": ["note"], "count": True}}},
+            {"options": {"aggregate": {"op": "sum", "column": "tons"}}},
         ):
             await asker.compare({"collection": CID, **args}, args)
         for args in (

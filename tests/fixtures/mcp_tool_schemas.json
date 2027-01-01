@@ -262,7 +262,8 @@
           "type": "string"
         },
         "type": {
-          "type": "string"
+          "type": "string",
+          "description": "Needs: research-note: project; experiment: fields.domain, fields.started, fields.duration; production-log: fields.medium."
         },
         "project": {
           "type": "string",
@@ -272,8 +273,7 @@
           "items": {
             "type": "string"
           },
-          "type": "array",
-          "description": "The note's project keys; a new one registers itself."
+          "type": "array"
         },
         "sources": {
           "items": {
@@ -291,15 +291,15 @@
         "domain": {
           "maxLength": 80,
           "type": "string",
-          "description": "The subject domain, an open key such as meals; it joins the page's topics."
+          "description": "Subject key such as meals; joins the page's topics."
         },
         "fields": {
           "type": "object",
-          "description": "Type-specific metadata, such as severity or hypothesis. A skill takes only title, content and summary (what it does, when to use it)."
+          "description": "Type-specific metadata, such as severity. A skill takes only title, content and summary (what it does, when to use it)."
         },
         "unlinked_reason": {
           "type": "string",
-          "description": "Why no link leads to an existing page; not added to the note."
+          "description": "Not added to the note."
         },
         "vocabulary_decision": {
           "additionalProperties": false,
@@ -1104,8 +1104,7 @@
     "inputSchema": {
       "properties": {
         "collection": {
-          "type": "string",
-          "description": "Omit to list plan collections."
+          "type": "string"
         },
         "filters": {
           "items": {
@@ -1163,7 +1162,7 @@
         },
         "options": {
           "type": "object",
-          "description": "Rare settings: lifecycle, hierarchy_mode, aggregate, view, output_format."
+          "description": "Rare settings: lifecycle, hierarchy_mode, aggregate (count, group:<column>, <func>:<column>), view, output_format."
         }
       },
       "type": "object"
@@ -1220,7 +1219,7 @@
             "type": "string"
           },
           "type": "array",
-          "description": "Columns to return; rows keep their id."
+          "description": "Rows keep their id."
         },
         "sort_by": {
           "type": "string"
@@ -1233,7 +1232,7 @@
         },
         "more": {
           "type": "string",
-          "description": "Continuation token. Resend the same query with it."
+          "description": "Resend the same query with it."
         },
         "timeline": {
           "type": "object",
@@ -1241,7 +1240,7 @@
         },
         "options": {
           "type": "object",
-          "description": "Options: detail (\"full\"), aggregate, date_from, date_to, view, output_format, query (typed v1)."
+          "description": "detail (\"full\"), aggregate (count, group:<column>, <func>:<column>), date_from, date_to, view, output_format, query (typed v1)."
         }
       },
       "type": "object"
@@ -1816,7 +1815,7 @@
         },
         "options": {
           "type": "object",
-          "description": "Rare settings: mode, rerank, scope, relations, categories, widen_categories, kinds, list_categories, pending_write_refs."
+          "description": "Rare settings: mode, rerank, scope (kb|vault|kb-only), relations, categories, widen_categories, kinds, list_categories, pending_write_refs."
         },
         "deep": {
           "type": "boolean",
