@@ -34,7 +34,7 @@ The text of a saved page ends with a section of the service that begins with a f
 
 **Which address.** The widest that `srcset` names, for the element or its `picture` parent, else the one that a lazy loader keeps in `data-src` or `data-srcset`, else `src`, made absolute against the page. An address in `srcset` can itself hold commas, so the list is read by the rule of the HTML standard. A width above 4,096 pixels is passed over when a smaller one is offered, so that the named file stays one that can be kept. An address that is not `https` or has more than 2,048 characters cannot be saved by link. Its picture is named by its words alone, and gets no line when it has none.
 
-**Bounds.** At most 50 lines, and 300 characters for the words of each.
+**Bounds.** At most 500 lines, and 2,000 characters for the words of each. Both only stop a page that would fill the Source with pictures. An article has far fewer, and a description of a chart is shorter. What is left out first are the pictures without words, and the first line says that more were found.
 
 **The page's text comes first.** The bound on supplied text is checked for the main text alone. The section is cut to the lines that still fit, and the first line of the text gives the number that it then names. When no line fits, both are left out. The section never costs a page its text.
 

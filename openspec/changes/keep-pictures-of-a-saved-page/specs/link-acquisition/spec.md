@@ -2,7 +2,7 @@
 
 ### Requirement: A saved page names its pictures
 
-The text of a saved web page SHALL end with a section that names the pictures found in the page's main part, each with its caption or alternative text, and its address. The section SHALL come from the HTML that the save fetched, with no further request. Pictures with words SHALL come first, and a picture without words SHALL be named by its address. The section SHALL hold at most 50 pictures. The site's words SHALL stay plain text on one line.
+The text of a saved web page SHALL end with a section that names the pictures found in the page's main part, each with its caption or alternative text, and its address. The section SHALL come from the HTML that the save fetched, with no further request. Pictures with words SHALL come first, and a picture without words SHALL be named by its address. The section SHALL hold at most 500 pictures. The site's words SHALL stay plain text on one line.
 
 #### Scenario: A page with a chart
 - **WHEN** a person saves an article whose main part holds a chart with a caption
@@ -43,8 +43,8 @@ A text with the section SHALL begin with one line that says how many pictures ar
 - **THEN** that first part says how many pictures are named and where they stand
 
 #### Scenario: More pictures than the section names
-- **WHEN** a page has 51 pictures at addresses that can be saved
-- **THEN** the first line says that 50 pictures are named, and that more were found
+- **WHEN** a page has 501 pictures at addresses that can be saved
+- **THEN** the first line says that 500 pictures are named, and that more were found
 
 ### Requirement: The section claims no completeness
 
