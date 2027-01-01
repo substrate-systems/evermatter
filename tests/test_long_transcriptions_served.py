@@ -35,7 +35,7 @@ from evermatter.public_surface import public_surface
 
 LIMIT = client_artifacts.MAX_TRANSCRIPTION_CHARS
 SAVES = {
-    "save_source": {"title": "A long talk", "source_kind": "other"},
+    "save_source": {"title": "A long talk", "source_kind": "session"},
     "save_evidence": {"scope": "Orchard", "category": "Talks"},
 }
 both_saves = pytest.mark.parametrize("tool", sorted(SAVES))

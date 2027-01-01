@@ -254,9 +254,11 @@ def test_an_unknown_end_is_given_up_after_the_contracts_reads(lost):
 
 @needs_node
 def test_a_long_arrival_is_followed_for_as_long_as_one_send_may_take():
-    page = _run([ARRIVING] * 80)
+    reads = [0, 2, 5, 10, 20, 40, *range(100, 3600, 60)]
 
-    assert _times(page) == [0, 2, 5, 10, 20, 40, *range(100, 3600, 60)]
+    page = _run([ARRIVING] * len(reads))
+
+    assert _times(page) == reads
     assert page["out"] == WORDS["give_up"]
 
 
