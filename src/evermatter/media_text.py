@@ -43,10 +43,8 @@ _INHERITED = (
 #: The comments that a read asks for when the owner set no limit: what one read brings well inside its time limit.
 DEFAULT_MAX_COMMENTS = 1_000
 _MAX_COMMENTS_READ = 100_000
-#: A description over this is a site's hostile or broken value, not a video's: it is left out like any value that fails its check.
+#: A description over this is a site's hostile or broken value, or the notes of a very long show: its first part is kept.
 _MAX_DESCRIPTION_CHARS = 20_000
-#: What a reply gives of a description; the Source holds the rest.
-REPLY_DESCRIPTION_CHARS = 2_000
 
 
 class ReadFailed(Exception):
@@ -306,10 +304,13 @@ def _details(raw: object) -> Details:
             if title := link_values.line(chapter.get("title"), link_values.MAX_CHAPTER_CHARS):
                 chapters.append((start, title))
     description = raw.get("description")
+    if isinstance(description, str) and len(description) > _MAX_DESCRIPTION_CHARS:
+        from .preserve import cut_between_words
+
+        description = f"{cut_between_words(description, _MAX_DESCRIPTION_CHARS - 2)} …"
     return Details(
         title=link_values.line(raw.get("title")), uploader=link_values.line(raw.get("uploader")), published=_date(raw.get("published")),
-        description=description if isinstance(description, str) and description.strip()
-        and len(description) <= _MAX_DESCRIPTION_CHARS else None,
+        description=description if isinstance(description, str) and description.strip() else None,
         duration=link_values.seconds(raw.get("duration")), availability=link_values.line(raw.get("availability"), 32),
         chapters=tuple(chapters[:link_values.MAX_CHAPTERS]), comment_count=_whole(raw.get("comment_count"), 2**40),
     )
@@ -412,11 +413,6 @@ def reply_details(details: Details) -> dict[str, Any]:
     reply: dict[str, Any] = {key: value for key, value in shown.items() if value}
     if details.description:
         reply["description"] = details.description
-        if len(details.description) > REPLY_DESCRIPTION_CHARS:
-            from .preserve import cut_between_words
-
-            reply["description"] = cut_between_words(details.description, REPLY_DESCRIPTION_CHARS)
-            reply["description_cut"] = True
     return reply
 
 

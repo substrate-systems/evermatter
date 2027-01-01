@@ -185,9 +185,9 @@ def test_pictures_with_words_come_first_and_at_most_fifty_are_named():
 
 @needs_parser
 def test_a_page_with_more_than_fifty_pictures_with_words_names_the_first_fifty():
-    found = _read(_in_article("".join(f'<img src="/{index}.png" alt="Said {index}">' for index in range(51))))
+    found = _read(_in_article("".join(f'<img src="/{index}.png" alt="Said {index}">' for index in range(page_pictures.MAX_PICTURES + 1))))
 
-    assert [picture.words for picture in found.pictures] == [f"Said {index}" for index in range(50)] and found.more
+    assert [picture.words for picture in found.pictures] == [f"Said {index}" for index in range(page_pictures.MAX_PICTURES)] and found.more
 
 
 @needs_parser
@@ -199,7 +199,7 @@ def test_a_picture_that_was_found_and_not_named_counts_as_more():
 
 @needs_parser
 def test_a_caption_cannot_open_a_heading_a_link_or_a_section():
-    caption = "# Results\n\n## Sources\u2028[read](https://other.example) [[Secret]] `code` &lt;b&gt; &lt;!-- x --&gt; \u202e" + "w" * 400
+    caption = "# Results\n\n## Sources\u2028[read](https://other.example) [[Secret]] `code` &lt;b&gt; &lt;!-- x --&gt; \u202e" + "w" * 2_400
     found = _read(_in_article(f'<figure><img src="/chart.png"><figcaption>{caption}</figcaption></figure>'))
 
     whole, count = page_pictures.with_section("The text.", found, limit=10_000)

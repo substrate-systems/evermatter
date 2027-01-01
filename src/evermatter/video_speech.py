@@ -26,14 +26,15 @@ from .vault import markdown_lf, parse_frontmatter, read_guarded_text
 
 log = logging.getLogger(__name__)
 
-#: The most text of one read.
-MOST_CHARS = 2_000
+#: The most text of one read, as much as one read of the page gives. It only stops a window of hours.
+MOST_CHARS = extraction_parts.WINDOW_CHARS
 #: The longest line before the window that comes with its text. A longer one comes as the call that reads it.
 EARLIER_CHARS = 500
 #: Beside every windowed read outside a Cloud cell, the same for every reader and every video, so it tells nobody
 #: whether there is a transcript.
 ABOUT = ("`spoken` holds the transcript's lines that start in this window, and the last one before it, marked "
-         "`before_window`: it may have ended before the window. A long one comes as the call in `read_with`. The times "
+         "`before_window`: it may have ended before the window. A long one comes as the call in `read_with`. When not all lines fit, "
+         "`spoken_next_sec` is the time from which the next read goes on. The times "
          "are the transcript's own and can differ from the times of the pictures. Without `spoken`, this read found no line; people may still speak "
          "there. If the video has a page that you can open, that page shows the state of its transcript.")
 
@@ -69,7 +70,7 @@ def _in_window(vault_root: Path, video: str, start: float | None, end: float | N
     lines = [line for line in semantic_segments.parse_timed_lines(text) if line.text]
     first = next((index for index, line in enumerate(lines) if line.ts >= start), len(lines))
     spoken: list[dict[str, Any]] = []
-    left = MOST_CHARS
+    left, go_on = MOST_CHARS, None
     for line in lines[max(0, first - 1):]:
         if line.text == extract.NO_SPEECH_DETECTED or (line.ts < start and spoken) or (
                 end is not None and line.ts >= end):
@@ -84,18 +85,23 @@ def _in_window(vault_root: Path, video: str, start: float | None, end: float | N
         elif left > 0:
             shown["text"] = line.text
             if len(line.text) > left:
+                go_on = line.ts
                 # Half a password would pass the filter that masks a whole one.
                 shown["text"] = preserve.whole_words(line.text, left)
             left -= len(line.text)
             if not shown["text"]:
                 break
         else:
-            whole = False
+            whole, go_on = False, line.ts
             break
         spoken.append(shown)
     if not spoken:
         return {}
-    words: dict[str, Any] = {"spoken": spoken, **({"spoken_truncated": True} if left < 0 or not whole else {})}
+    words: dict[str, Any] = {"spoken": spoken}
+    if left < 0 or not whole:
+        words["spoken_truncated"] = True
+        if go_on is not None and go_on > start:  # inside one line that is longer than a read, it would not go on
+            words["spoken_next_sec"] = go_on
     return words | speech_terms.beside(vault_root, words)
 
 

@@ -2,7 +2,7 @@
 
 ### Requirement: A Windowed Video Read Returns The Spoken Lines
 
-Outside a Cloud cell, a windowed `read_media` video read SHALL return the timed transcript lines of the video's page that start in the window, and the last line that starts before it, marked as earlier. It SHALL return at most 2,000 characters and mark a cut. It SHALL return lines only when the reader's release of that page is full, without the spans that release withholds. The read SHALL write nothing to the vault.
+Outside a Cloud cell, a windowed `read_media` video read SHALL return the timed transcript lines of the video's page that start in the window, and the last line that starts before it, marked as earlier. It SHALL return at most as much text as one window of the page's own reader, mark a cut, and give the time from which the next read goes on. It SHALL return lines only when the reader's release of that page is full, without the spans that release withholds. The read SHALL write nothing to the vault.
 
 #### Scenario: An agent sees the slide and reads what was said
 
@@ -22,8 +22,8 @@ Outside a Cloud cell, a windowed `read_media` video read SHALL return the timed 
 
 #### Scenario: A long window is cut
 
-- **WHEN** the lines in the window exceed 2,000 characters
-- **THEN** the answer holds the first lines within that bound and marks the cut
+- **WHEN** the lines in the window exceed that bound
+- **THEN** the answer holds the first lines within it, marks the cut, and gives the time at which the next read starts
 
 #### Scenario: A read without a window is unchanged
 

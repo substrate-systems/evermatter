@@ -99,11 +99,27 @@ def test_without_a_line_the_answer_claims_nothing(vault: Path) -> None:
 
 
 def test_a_long_window_is_cut_and_says_so(vault: Path) -> None:
-    _saved(vault, "\n".join(f"[0:{second:02}] " + f"w{second} " * 40 for second in range(59)))
+    # Each line holds the same words of its own, and the page's reader would give no more of them in one read.
+    _saved(vault, "\n".join(f"[0:{second:02}] " + f"w{second} " * 400 for second in range(59)))
     reply = video_speech.in_window(vault, VIDEO, 0.0, 59.0)
     assert reply["spoken_truncated"] is True
-    assert 1_990 <= sum(len(line["text"]) for line in reply["spoken"]) <= video_speech.MOST_CHARS
-    assert reply["spoken"][-1]["text"].split()[-1] == f"w{len(reply['spoken']) - 1}"
+    assert video_speech.MOST_CHARS - 10 <= sum(len(line["text"]) for line in reply["spoken"]) <= video_speech.MOST_CHARS
+    last = reply["spoken"][-1]
+    assert last["text"].split()[-1] == f"w{len(reply['spoken']) - 1}"
+    # The next read goes on at the line that was cut, until nothing is left out.
+    assert reply["spoken_next_sec"] == last["timestamp_sec"] > 0
+    heard = {line["timestamp_sec"] for line in reply["spoken"]}
+    while (at := reply.get("spoken_next_sec")) is not None:
+        reply = video_speech.in_window(vault, VIDEO, at, 59.0)
+        heard |= {line["timestamp_sec"] for line in reply["spoken"]}
+    assert heard == {float(second) for second in range(59)} and "spoken_truncated" not in reply
+
+
+def test_a_minute_of_fast_speech_comes_whole(vault: Path) -> None:
+    """Defect: the words beside the pictures ended after about two minutes of talk, and nothing said how to go on."""
+    _saved(vault, "\n".join(f"[{second // 60}:{second % 60:02}] " + "word " * 15 for second in range(0, 600, 5)))
+    reply = video_speech.in_window(vault, VIDEO, 0.0, 600.0)
+    assert len(reply["spoken"]) == 120 and "spoken_truncated" not in reply
 
 
 def test_a_moment_late_in_a_transcript_with_part_pages_is_found(vault: Path) -> None:
@@ -123,9 +139,9 @@ def test_many_short_lines_across_part_pages_are_marked_as_cut(vault: Path) -> No
         f"[{n // 3600}:{n % 3600 // 60:02}:{n % 60:02}] [Speaker A]: Yeah, I think so." for n in range(0, 36_000, 2)))
     last = semantic_segments.parse_timed_lines(preserve.extracted_text(page.read_text(encoding="utf-8")))[-1].ts
     for start in (600.0, last - 100.0):
-        reply = video_speech.in_window(vault, VIDEO, start, start + 300.0)
+        reply = video_speech.in_window(vault, VIDEO, start, start + 3_600.0)
         said = sum(len(line["text"]) for line in reply["spoken"])
-        assert 1_980 <= said <= video_speech.MOST_CHARS and reply["spoken_truncated"] is True
+        assert video_speech.MOST_CHARS - 20 <= said <= video_speech.MOST_CHARS and reply["spoken_truncated"] is True
         short = video_speech.in_window(vault, VIDEO, start, start + 180.0)
         assert len(short["spoken"]) == 91 and "spoken_truncated" not in short
 

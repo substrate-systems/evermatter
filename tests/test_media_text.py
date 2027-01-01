@@ -227,7 +227,7 @@ def test_a_value_the_link_record_refuses_is_left_out_alone(row) -> None:
     notes: list[str] = []
     long_description = "x" * 1_200_000
 
-    # `_details` already drops a description far under the record's limit, so this value reaches the record directly.
+    # `_details` already cuts a description far under the record's limit, so this value reaches the record directly.
     record = media_text.link_record(row, "abcdefghijk", ADDRESS, dataclasses.replace(
         media_text._details(details()), description=long_description), notes)
 
@@ -236,8 +236,11 @@ def test_a_value_the_link_record_refuses_is_left_out_alone(row) -> None:
     assert any("description" in note for note in notes)
 
 
-def test_a_description_past_the_service_limit_is_left_out_before_it_is_filed_or_shown() -> None:
-    assert media_text._details(details(description="x" * 20_001)).description is None
+def test_the_first_part_of_a_very_long_description_is_kept() -> None:
+    """Defect: the notes of a long show were left out whole, and the reply of a shorter one ended after a few lines."""
+    kept = media_text._details(details(description="See https://tides.example/a " * 1_000)).description
+    assert 19_900 < len(kept) <= 20_000 and kept.endswith("https://tides.example/a …")
+    assert media_text.reply_details(media_text._details(details(description="word " * 3_000)))["description"] == "word " * 3_000
     assert media_text._details(details(description="x" * 20_000)).description == "x" * 20_000
 
 

@@ -18,9 +18,10 @@ from .vocabulary.bootstrap import one_line
 
 #: The fixed line that begins the section.
 HEADING = "Pictures on this page"
-#: The most pictures that one page names, and the most characters of a picture's words.
-MAX_PICTURES = 50
-MAX_WORDS_CHARS = 300
+#: The most pictures that one page names, and the most characters of a picture's words. Both only stop a page that
+#: would fill the Source with pictures: an article has far fewer, and a long description of a chart is shorter.
+MAX_PICTURES = 500
+MAX_WORDS_CHARS = 2_000
 #: A picture without a caption that states a shorter side is an icon or a tracking pixel.
 MIN_SIDE = 100
 #: A wider file is passed over when a smaller one is offered, so that the named file stays one that can be kept.
@@ -202,8 +203,8 @@ def _walk(body: Any) -> _Walk:
             sources.pop()
         elif tag == "figcaption":
             figure, pieces = captions.pop()
-            if figure is not None and len(figure.caption) < MAX_WORDS_CHARS:
-                figure.caption = _plain(f"{figure.caption} {''.join(pieces)}")
+            if figure is not None and len(figure.caption) < MAX_WORDS_CHARS and (said := _plain("".join(pieces))):
+                figure.caption = _plain(f"{figure.caption} {said}")
         if element is not body:
             text(element.tail)
     return walk
@@ -351,11 +352,13 @@ def with_section(text: str, found: Found, *, limit: int, before: str = "") -> tu
     result is `before` and `text` alone, and 0.
     """
     lines = [_line(picture) for picture in found.pictures]
+    length = sum(len(line) + 1 for line in lines)
     for count in range(len(lines), 0, -1):
-        first = _first_line(count, found.more or count < len(lines))
-        whole = "\n\n".join(part for part in (before, first, text, HEADING, "\n".join(lines[:count])) if part)
-        if len(whole) <= limit:
-            return whole, count
+        # The lengths alone decide, so that only the section that fits is put together.
+        parts = [part for part in (before, _first_line(count, found.more or count < len(lines)), text, HEADING) if part]
+        if sum(len(part) + 2 for part in parts) + length - 1 <= limit:
+            return "\n\n".join((*parts, "\n".join(lines[:count]))), count
+        length -= len(lines[count - 1]) + 1
     return "\n\n".join(part for part in (before, text) if part), 0
 
 
