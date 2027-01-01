@@ -31,6 +31,7 @@ from test_cell_remove_places import (  # noqa: F401 -- `folders` is a fixture.
     folders,
 )
 from test_cell_remove_set import bound
+from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import vault  # noqa: F401
 
 from evermatter import (

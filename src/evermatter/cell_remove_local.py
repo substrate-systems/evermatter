@@ -463,7 +463,8 @@ def _check_restarted(source: Folders, target: Folders, faults: _Faults) -> None:
 
 def _check_joins(folders: Folders, faults: _Faults) -> None:
     """Each page and original of the store has its line in the manifest and its file, and each line has one of them. Equal
-    counts could hide a wrong pair."""
+    counts could hide a wrong pair. A line of `identities` can name a part of a collection, which has no page; the sums of
+    the rows and the search for names prove that table."""
     store = folders.state / _STORE.path
     if not store.is_file() or not store.stat().st_size:
         return
@@ -483,7 +484,6 @@ def _check_joins(folders: Folders, faults: _Faults) -> None:
             if hashlib.sha256(body).hexdigest() != digest or len(body) != size:
                 broken("store_pages", [path])
         binaries = dict(conn.execute("SELECT path, sha256 FROM store_binaries"))
-        broken("identities", (path for (path,) in conn.execute("SELECT path FROM identities") if path not in pages))
     broken("store_pages", (path for path, revision in pages.items()
                            if path not in held and manifest.get(path, ("", None))[1] != revision))
     broken("store_binaries", (path for path, digest in binaries.items()
@@ -503,17 +503,16 @@ def _check_faces(source: Folders, target: Folders, removal: Removal, faults: _Fa
     if not gone:
         return
     nothing = Removal(pages=frozenset())
-    removed = {blob(values["vector"]) for place, values in cell_remove_carry.rows_that_stay(source.state, _INDEX, nothing)
-               if place in gone}
+    removed, staying = set(), set()
+    for place, values in cell_remove_carry.rows_that_stay(source.state, _INDEX, nothing):
+        if place.table == "faces":
+            (removed if place in gone else staying).add(blob(values["vector"]))
     nobody = np.zeros(len(next(iter(removed), b"")) // 4, dtype=np.float64), 0
     groups: dict[object, tuple[np.ndarray, int]] = {}
-    staying = set()
     for place, values in cell_remove_carry.rows_that_stay(target.state, _INDEX, nothing):
         if place.table == "faces":
-            vector = blob(values["vector"])
-            staying.add(vector)
             total, count = groups.get(values["group_id"], nobody)
-            groups[values["group_id"]] = total + face_store.unpack_vector(vector), count + 1
+            groups[values["group_id"]] = total + face_store.unpack_vector(blob(values["vector"])), count + 1
     touched = {place.row for place in removal.rows if place.table == "groups"}
     for database in (_INDEX, _PEOPLE):
         path = target.state / database.path
