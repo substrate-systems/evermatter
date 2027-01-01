@@ -169,7 +169,8 @@ on request.
 
 ## Relevant due advice
 
-Activation may carry one `relevant_due_refs` candidate tied to released current material. Recent
+Activation may carry `relevant_due_refs`: what is due on released current material, the longest overdue
+first. `relevant_due_more` counts what it does not list and names the call that shows it. Recent
 context, upkeep, ambiguous candidates and partial-only anchors never produce one, and its absence
 does not mean nothing is due. Judge whether it matters to the current work before you raise it in
 the user's language. Raise at most one due item per client conversation. A transport session,

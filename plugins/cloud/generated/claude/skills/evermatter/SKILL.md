@@ -322,7 +322,7 @@ applied for you. Use the packet and current conversation first.
 Separate a missing subject from a missing fact about a known subject. When neither
 the turn nor relevant held context identifies the subject, ask for clarification
 before giving subject-specific advice. Do not use unrelated search hits to choose it.
-An optional `relevant_due_refs` candidate names due work on released current material.
+`relevant_due_refs` names the due work on released current material, the longest overdue first; `relevant_due_more` counts the rest.
 Judge semantic relevance; raise at most one due item per maintained client conversation.
 Remember any due mention through continuation, compaction, hooks, MCP, REST and OAuth renewal; receipt alone is not a mention.
 Read `inspect_memory(operation="review.item_context", arguments={"ref": ...})` before deciding.
