@@ -406,7 +406,7 @@ Save durable conclusions on your own: decisions, solved problems, diagnosed fail
 ## Codex CLI
 
 `evermatter setup` now wires Codex the same way it wires Claude Code — MCP
-registration, all ten skills, and hooks — so the usual answer is simply:
+registration, all eleven skills, and hooks — so the usual answer is simply:
 
 ```bash
 evermatter setup
