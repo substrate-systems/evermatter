@@ -229,7 +229,7 @@ def test_a_page_read_through_the_door_is_the_workers_reply(service):
         "path": ("served", ask(page=page["path"])),
         "id": ("served", ask(page=page["id"], part="text")),
         "title": ("served", ask(page="Retry policy")),
-        "a name that nothing holds": ("refused", ask(page="None")),
+        "a name that nothing holds": ("name_unresolved", ask(page="None")),
         "an id that nothing holds": ("refused", ask(page="evermatter://memory/12345678-90ab-4def-9234-567890abcdef")),
         "a body over the ingress's limit": ("", ask(page="x" * BODY_BYTES)),
         "REST": ("", lambda: service.post_rest("read_memory", {"path": page["path"]})),

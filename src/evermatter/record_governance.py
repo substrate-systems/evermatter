@@ -3392,16 +3392,18 @@ def _record_candidate(root: Path, writer, cid: str, manifest: collections.Collec
 
 @canonical_read
 def require_current_title_candidates(
-    vault_root: Path, paths: Sequence[str], *, selector: str, profile: str,
+    vault_root: Path, titles: Mapping[str, str], *, profile: str, fewest: int = 2,
 ) -> tuple[tuple[str, str | None, str], ...]:
-    """Record visible title candidates and name the exact manifests the receipt covers."""
+    """Record visible title candidates and name the exact manifests the receipt covers.
+
+    `titles` maps each manifest path to the title it was found under, which it must still carry.
+    """
     root = Path(vault_root)
-    key = vault.title_key(selector)
     bound = bound_writer(root)
     candidates = []
     with authorization_pass(root), bound.read_snapshot() if bound is not None else nullcontext():
         try:
-            for path in paths:
+            for path, title in titles.items():
                 request_budget.checkpoint()
                 if not _authorize(root, path, receipt=True):
                     # Path authorization refuses an unfinished collection's files, and `selected_writer` answers it
@@ -3420,12 +3422,13 @@ def require_current_title_candidates(
                         break
                     manifest = writer._operation.field_manifest(cid)
                     _record_candidate(root, writer, cid, manifest)
-                if manifest.path != path or manifest.semantic_profile != profile or vault.title_key(manifest.title) != key:
+                if (manifest.path != path or manifest.semantic_profile != profile
+                        or vault.title_key(manifest.title) != vault.title_key(title)):
                     break
                 candidates.append((path, None if writer is None else manifest.collection_id,
                                    manifest.manifest_version.hash))
             else:
-                if len(paths) > 1:
+                if len(titles) >= fewest:
                     return tuple(candidates)
         except collections.CollectionError:
             pass

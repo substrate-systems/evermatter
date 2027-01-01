@@ -12,6 +12,7 @@ from . import (
     capabilities,
     collection_refs,
     operation_entries,
+    page_names,
     planning,
     record_formats,
     record_governance,
@@ -149,10 +150,10 @@ def plan_memory(
 
         selected, result = preview.dispatch(vault_root, "planning", action, values)
         if selected:
-            return structured_collections.note_assigned_id(result, action, assigned_id)
+            return page_names.with_read_as(structured_collections.note_assigned_id(result, action, assigned_id))
         if action == "inspect":
             assert collection is not None
-            return planning.inspect(vault_root, collection)
+            return page_names.with_read_as(planning.inspect(vault_root, collection))
         if action == "validate":
             assert manifest_text is not None
             return structured_collections.note_assigned_id(
@@ -179,14 +180,14 @@ def plan_memory(
             assert collection is not None and plan_id is not None
             from . import record_history
 
-            return record_history.read(
+            return page_names.with_read_as(record_history.read(
                 vault_root,
                 collection,
                 item_key=plan_id,
                 semantic_profile="planning",
                 limit=limit,
                 continuation=continuation,
-            )
+            ))
         if action == "query" and plan_id is not None:
             from . import record_governance
 
@@ -201,7 +202,7 @@ def plan_memory(
             )
         if action == "query":
             assert collection is not None
-            return planning.query(
+            return page_names.with_read_as(planning.query(
                 vault_root,
                 collection,
                 view=view,
@@ -223,7 +224,7 @@ def plan_memory(
                 include_agent_history=(
                     False if include_agent_history is None else include_agent_history
                 ),
-            )
+            ))
         if action == "revise":
             assert collection is not None and manifest_text is not None
             assert expected_manifest_hash is not None and expected_container_hash is not None
