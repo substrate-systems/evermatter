@@ -7,6 +7,7 @@ the take-over of a state directory must never do.
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import shutil
 import sqlite3
@@ -242,6 +243,14 @@ def test_a_renamed_folder_with_a_page_that_a_person_edited_opens(renamed):
     availability.require_servable(vault)
 
     assert mode.state(vault) == mode.STORE_MODE and not state.exists()
+
+
+def test_a_copy_whose_replica_is_a_hard_link_is_refused(renamed):
+    """Defect: a copy that shares its files with the folder it came from ended the start in a plain error."""
+    vault, _state = renamed
+    os.link(next(vault.rglob("collections.sqlite")), vault.with_name("shared.sqlite"))
+
+    assert "older copy" in _refused(vault)
 
 
 def test_a_folder_that_still_holds_the_vault_keeps_its_state(renamed):

@@ -238,7 +238,7 @@ The coordinator database SHALL record the folder that the vault was last opened 
 
 - **WHEN** a person renames the folder and edits a page or adds one before opening the vault
 - **THEN** it opens, and it takes the edits in as any edit by hand
-- **AND** a page put back to an earlier saved version is refused as an older copy is, and the refusal says how to open the folder
+- **AND** an edited log page, or a page put back to an earlier saved version, is refused as an older copy is, and the refusal says how to open the folder
 
 ### Requirement: The vault's folder and its store agree without a server
 

@@ -28,6 +28,7 @@ from pathlib import Path
 from .. import embedded_lease, state_migration, state_paths
 from .. import vault as vault_module
 from ..collection_store import connection, replica, runtime, schema
+from ..vault_portability import PortabilityError
 from . import marker, mode, ownership
 
 log = logging.getLogger(__name__)
@@ -171,15 +172,23 @@ def _holds_last_saves(source: Path, root: Path, *, pages: bool) -> bool:
             for key in (schema.META_LAST_PUBLISHED_REPLICA_SHA256, schema.META_PENDING_REPLICA_PUBLICATION))
         if pages:
             for path, sha256 in store.execute(
+                    # Also a version that a kill left in place unrecorded, and a hand edit that waits for the person.
                     "SELECT path, sha256 FROM store_pages WHERE path = ?1 "
-                    "UNION ALL SELECT path, sha256 FROM store_manifest WHERE path = ?1", (log_page,)):
+                    "UNION ALL SELECT path, sha256 FROM store_manifest WHERE path = ?1 "
+                    "UNION ALL SELECT path, sha256 FROM store_held WHERE path = ?1 "
+                    "UNION ALL SELECT a.path, a.sha256 FROM store_audit a JOIN store_manifest m ON m.path = a.path "
+                    "WHERE a.path = ?1 AND a.revision > m.revision", (log_page,)):
                 written.setdefault(path, set()).add(sha256)
             for path, sha256 in store.execute(_EARLIER_VERSIONS):
                 if ownership.classify(path) is ownership.Ownership.PAGE:
                     earlier.setdefault(path, set()).add(sha256)
-    installed = replica.installed_digests(published, None if pending is None else json.loads(pending))
-    if published is not None and runtime.installed_replica_sha256(root) not in installed:
-        return False
+    if published is not None:
+        try:
+            installed = runtime.installed_replica_sha256(root)
+        except PortabilityError:  # a hard link, as in a copy that shares its files with the folder it came from
+            return False
+        if installed not in replica.installed_digests(published, None if pending is None else json.loads(pending)):
+            return False
     return (all(_digest(root / path) in {None, *hashes} for path, hashes in written.items())
             and not any(_digest(root / path) in hashes for path, hashes in earlier.items()))
 
@@ -228,6 +237,6 @@ def older_copy(last: Path, state: Path, order: marker.Order) -> connection.Colle
         f"vault was last open in {last}, which does not hold it now. Connect the disk that the folder is on, or bring "
         "the folder back from the trash, and open the vault there. Put no other copy in that place, because its old "
         f"pages would replace the newer ones. Until then the newest pages stay saved in {state}. If this is that "
-        "folder under a new name, and you put an earlier version of a page back by hand, give the folder its old name, "
-        "open the vault once, and then rename the folder again. To go on with this folder without the newer pages, run "
+        "folder under a new name, and you changed log.md or put an earlier version of a page back by hand, give the "
+        "folder its old name, open the vault once, and then rename the folder again. To go on with this folder without the newer pages, run "
         f"`evermatter store-mode release --apply --claim {claim} --why REASON`.")
