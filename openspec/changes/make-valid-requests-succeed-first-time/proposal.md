@@ -20,8 +20,8 @@ Three gaps let this return after each repair:
 ## What Does Not Change
 
 - A save's reply states its outcome as `mutation-terminal-contract` says. Saves with an unknown outcome stay with `settle-unknown-save-outcomes`.
-- Labels of saves, recall limits, date filters and retries keep their own changes. `save-a-label-in-any-spelling` decides how a label is read, and the same definition of a typing slip holds here.
-- Argument names and SQL text match exactly, as `make-agent-calls-hard-to-misuse` and `governed-sql-queries` say.
+- Labels of saves, recall limits, date filters and retries keep their own changes. How a label is read is not decided here. The definition of a typing slip in this change holds for query columns only.
+- A near spelling of an argument name is refused and SQL text matches exactly, as `make-agent-calls-hard-to-misuse` and `governed-sql-queries` say. A tool may still declare a second name for a field, as `read_page` does with `path` and `ref` for `page`.
 - A privacy class is never read from a near spelling here. `sensitivity-classification` decides what an unknown class does.
 
 ## Impact

@@ -45,14 +45,14 @@ When an agent misuses Evermatter output or tells the user too much, fix Evermatt
 
 The `request-success` specification holds the contract for query columns, counting and closure. A review answers each question for the diff. "No" is a finding.
 
-- Does each new refusal have one of these reasons: it protects an unseen change, privacy, a permission, a limit of the service or damaged data; the person must decide; only the caller knows the missing fact; the input has two meanings; the named thing does not exist or the operation cannot apply to it?
+- Does each new refusal have one of these reasons: it protects an unseen change, privacy, a permission, a limit on the work that a request may cost or damaged data; the person must decide; only the caller knows the missing fact; the input has two meanings; the named thing does not exist or the operation cannot apply to it?
 - Does the diff add no refusal of a save for its label alone?
-- Does the diff add no refusal of a read for its size?
+- Does a read whose answer is too large return what fits and name the rest, instead of refusing?
 - Does each new reading of an input have one meaning, never a weaker privacy class, a date, a verdict or a person, with a test for two meanings beside it?
 - Does each new reply to a save say done, not done, accepted or not known, and never done when it is in doubt?
 - Does the repair cover the cause in each tool and field that has it, with a test that fails without the repair?
 
-A merge does not close a kind of failure. Seven days of use without a new case do, and the first new case opens it again.
+A merge does not close a kind of failure. It closes when the repair is released, a test fails without it, and seven days of use hold requests of that sort and no new case. Seven quiet days without such a request close nothing. The first new case opens it again.
 
 ## Editing the skill scaffold (hand-authored — keep it generic)
 
