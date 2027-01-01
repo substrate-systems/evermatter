@@ -2553,7 +2553,7 @@ A client then points at `http://127.0.0.1:8764/mcp` with
   `EVERMATTER_UPLOAD_SESSION_MAX_BYTES`), not the
   public `EVERMATTER_UPLOAD_MAX_BYTES` (default 100 MB, Cloudflare's edge cap). A held
   file stays within what `save_evidence` can fetch, which on this server is
-  the session maximum below. The held files of one local session together stay
+  the session maximum below. The held files of one local login together stay
   within that same cap, so one file of the largest size always fits. The
   listener refuses a hold that does not fit in free disk with
   `HELD_UPLOAD_NO_SPACE`.
