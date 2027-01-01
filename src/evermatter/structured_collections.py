@@ -594,7 +594,8 @@ def manifest_authoring_contract(*, store: bool = False) -> dict[str, Any]:
                 "enum field that a row shows, closed_states lists the state values that close a row, and label "
                 "names a field that titles it. Recall's agenda lists the rows that start, end or fall due "
                 "today or in the next seven days. A Planning collection with a window_start field needs no "
-                "declaration. A Records collection joins the agenda only when it declares this"
+                "declaration, and a write that sets last_day names it as due in a plan that names none. A Records "
+                "collection joins the agenda only when it declares this"
             ),
         },
         FOLLOW_UP_KEY: {
@@ -929,11 +930,14 @@ item_schema:
       type: string
     owner:
       type: string
+    last_day:
+      type: date
     deferred_until:
       type: date
     deferral_note:
       type: string
 follow_up: {{owner: owner, deferred_until: deferred_until, deferral_note: deferral_note}}
+dated: {{due: last_day}}
 ---
 
 {"The store holds one row per intended item and publishes a bounded summary page." if store else "One ordinary Markdown file per intended outcome, initiative or work item."}

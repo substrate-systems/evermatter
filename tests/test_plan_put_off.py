@@ -28,7 +28,7 @@ from test_collection_store_writer import CID, manifest_path, manifest_text
 from test_plan_window_fields import PLAN, add, create_plan
 from test_planning_mutation import _manifest as planning_manifest
 
-from evermatter import automatic_collection, planning, records, structured_collections, write_intake
+from evermatter import agenda, automatic_collection, planning, records, structured_collections, write_intake
 from evermatter.cli_ops import OpError
 from evermatter.plan_memory import plan_memory
 
@@ -187,17 +187,19 @@ def test_a_plan_that_holds_the_field_but_does_not_name_it_gains_the_declaration(
     ({"deferred_until": "2026-12-11"}, False),
     ({"deferred_until": "2026-12-18", "window_end": "2026-12-24"}, False),
 ])
-def test_a_put_off_past_the_last_day_names_that_day(service, changes, warned):
+def test_a_put_off_past_the_last_day_names_that_day(service, monkeypatch, changes, warned):
     """The item ends on the 11th; a person who says "next Friday" may not have that in mind."""
     root = service.root
+    monkeypatch.setattr(agenda, "_now", lambda: NOW)
     row = served_plan(root, of_the_example())
 
     summary = put_off(root, row, **changes)["user_summary"]
 
-    assert ("That is after its last day, 2026-12-11, so nothing reminds you before it ends" in summary) is warned
+    assert ("2026-12-18 is after its last day, 2026-12-11, so nothing reminds you before it ends" in summary) is warned
 
 
-def test_a_new_item_put_off_past_its_last_day_names_that_day(file_vault):
+def test_a_new_item_put_off_past_its_last_day_names_that_day(file_vault, monkeypatch):
+    monkeypatch.setattr(agenda, "_now", lambda: NOW)
     create_plan(file_vault)
     reply = call(file_vault, "plan_memory", action="add", collection=PLAN, why=WHY, item={
         "title": "Use the voucher", "window_end": "2026-12-11", "deferred_until": "2026-12-18"})
@@ -285,7 +287,7 @@ def test_the_remedy_of_a_refusal_that_cannot_add_the_field_is_a_valid_revision(f
 def test_the_declaration_is_added_without_moving_other_content():
     text = planning_manifest().replace("lifecycle: active\n", "lifecycle: active  # mine\nfollow_up:\n  owner: area\n", 1)
 
-    revised = automatic_collection.with_follow_up(text, {"deferred_until": "deferred_until"})
+    revised = automatic_collection.with_roles(text, "follow_up", {"deferred_until": "deferred_until"})
 
     assert revised == text.replace("follow_up:\n  owner: area\n",
                                    "follow_up: {owner: area, deferred_until: deferred_until}\n")
