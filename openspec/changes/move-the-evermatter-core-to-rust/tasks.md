@@ -146,7 +146,7 @@ Each task closes when its piece's own change archives. That change holds the pie
   - Run both commands in shadow in the first cells and read `read_engine` on their health-only port. Before a command is set to `on`, a person reads its warnings, `if_on_ms` and `late_if_on`.
   - Before `record_memory` is `on` in any cell, measure it at saturation with overlapping queries and saves, and measure there what a native try costs when Python answers in the end.
 - [x] C5 Compare both programs inside a cell, in the shadow and for a sample of the served replies. Give a command back when a served reply is confirmed wrong, and say the counts on the health-only port.
-- [ ] C6 Start the engine in the container test, with a read-only root and no capabilities. Lower its memory limit there, and see it end alone while the container serves on. Tick this once that test has passed in CI.
+- [x] C6 Start the engine in the container test, with a read-only root and no capabilities. Lower its memory limit there, and see it end alone while the container serves on.
 
 ## 6. Closure
 
