@@ -36,7 +36,7 @@ from . import (
 from .governance import connector_boundary
 from .governance.principal import effective_principal
 from .held_fs import vault_name_key
-from .kbdir import is_in_managed_root, is_managed_root_name, managed_join, managed_root_rel, managed_split
+from .kbdir import is_managed_root_name, managed_join, managed_root_rel, managed_split
 
 MANIFEST_NAME = "exomem-manifest.json"
 MANIFEST_SCHEMA_VERSION = 1
@@ -109,15 +109,21 @@ def _is_graph_commit_receipt(path: str, _parts: tuple[str, ...]) -> bool:
     ) is not None
 
 
-def _is_owned_content(path: str, parts: tuple[str, ...]) -> bool:
-    """A page, or a file in a folder of the managed root, with no hidden name on its path.
+# The program's own folders at the root of a vault. They are fixed file locations, not words that a person wrote.
+_PROGRAM_FOLDERS = frozenset({"logs", "runtime-logs", "models", "secrets", "credentials"})
 
-    The program keeps its keys, models and credentials outside the managed root or under a hidden
-    name. So a folder that the owner calls Models or a presentation that ends in `.key` is theirs.
+
+def _is_owned_content(path: str, parts: tuple[str, ...]) -> bool:
+    """A page anywhere, or a file in a folder that is not the program's, with no hidden name on its path.
+
+    The program keeps its keys, models, logs and unfinished files at the root, in its own folders there or
+    under a hidden name. So a folder inside Evidence that the owner calls Models, or a presentation that ends in
+    `.key`, is theirs. Only the path decides, because a later check of the archive may run in a process that
+    has bound no layout or another one.
     """
     if any(part.startswith(".") for part in parts):
         return False
-    return path.casefold().endswith(".md") or (len(parts) > 1 and is_in_managed_root(path))
+    return path.casefold().endswith(".md") or (len(parts) > 1 and parts[0].casefold() not in _PROGRAM_FOLDERS)
 
 
 def _is_provider_log(path: str, parts: tuple[str, ...]) -> bool:
@@ -157,10 +163,11 @@ def _is_secret_or_credential(path: str, parts: tuple[str, ...]) -> bool:
 def _is_temporary_or_lock(path: str, parts: tuple[str, ...]) -> bool:
     basename = parts[-1].casefold() if parts else ""
     return (
-        basename.endswith((".tmp", ".partial", ".lock", ".lck", ".swp", "~"))
-        or (basename.endswith(".bak") and not _is_owned_content(path, parts))
+        (not _is_owned_content(path, parts)
+         and (basename.endswith((".tmp", ".partial", ".lock", ".lck", ".swp", ".bak", "~"))
+              or basename in {"lock", "mutation.guard"}))
         or basename.startswith(".~")
-        or basename in {"lock", "mutation.guard", ".ds_store", "thumbs.db"}
+        or basename in {".ds_store", "thumbs.db"}
     )
 
 
