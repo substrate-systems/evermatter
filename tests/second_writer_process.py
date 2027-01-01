@@ -414,7 +414,7 @@ def _become_the_engine(
     """
     from write_conformance import planned
 
-    from evermatter import mutation_lock, save_protocol, save_route, writer_lease
+    from evermatter import mutation_lock, save_protocol, save_route, write_intake, writer_lease
     from evermatter.collection_store import connection
     from evermatter.vault_store import write
 
@@ -445,6 +445,7 @@ def _become_the_engine(
         row = {"tool": call[0], "args": call[1], "given": vars(given),
                "state": row_state(vault, call[1], plans="plans" in save_route._PORTED[call[0]])}
         with closing(connection.open_reader(store_file(vault), governed=False)) as conn:
+            write_intake.mark_replay_reached_commit()  # as `save_route` does before it asks the core
             # The frame has to hold a plan of a page too. With a ``row`` the engine reads nothing of it.
             unread = write.StoreChange(write.Origin.GOVERNED, "governed write: a row", puts=(write.PagePut("Insights/Unread.md", b"Unread.\n"),))
             become(conn, unread, row=row, again=True)
