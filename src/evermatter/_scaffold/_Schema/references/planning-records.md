@@ -116,8 +116,10 @@ commitment and horizon, the inbox included: `status="completed", changes={"lifec
 collection contract before you choose fields. A Records outcome alone never changes Planning. Never infer a
 completion or a horizon change from elapsed time: a stated outcome is evidence, and the clock is not.
 
-**Dates the agenda reads.** `recall_context` carries the owner's agenda: what is dated today, what is waiting on
-someone, what is overdue, what comes in the next seven days, and up to three agreed follow-ups with no date. A vault that keeps its plans and records in files
+**Dates the agenda reads.** The owner's agenda holds what is dated today, what is waiting on
+someone, what is overdue, what comes in the next seven days, and up to three agreed follow-ups with no date. The first
+`recall_context` reply of a conversation reminds of what is due or marked. Later replies hold only the items that the
+message reached, and counts when it reached nothing. `recall_context` with `response_detail="full"` and no `turn` lists the whole agenda. A vault that keeps its plans and records in files
 has no agenda: read them with `query_plan_items` and `query_records`. The agenda reads these:
 
 - A plan's `window_start` and `window_end` (a single day sets both) and its deadline. A deadline goes in the plan's

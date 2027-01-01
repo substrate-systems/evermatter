@@ -14,10 +14,12 @@ from typing import Any
 import pytest
 from test_recall_reply_fits import _packet, _saves, _skill, _token, beside_saves, reply_text  # noqa: F401 - fixtures
 from test_recall_reply_fits_real import agenda_recall, agenda_store  # noqa: F401 - fixtures
+from test_rest_api import _client
 
 from evermatter import (
     context_catalogue,
     metrics,
+    read_door,
     read_next_action,
     recall_choice,
     recall_fit,
@@ -355,10 +357,19 @@ def test_the_reason_that_an_engine_sends_outranks_the_place_of_a_part() -> None:
 # -- the other doors ------------------------------------------------------------------------------------------------
 
 
-def test_the_rest_door_chooses_as_the_connector_does(vault: Path) -> None:
+def test_the_rest_door_chooses_as_the_connector_does(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A hook reads through REST and replaces the whole block where it is too long, so the choice happens there too."""
     packet = _vault_packet("Blue glaze drying times")
-    chosen = recall_choice.for_call(packet, {"turn": HOBBY, "continuity": _token()}, vault)
+    monkeypatch.setattr(read_door, "command_dispatcher", lambda: lambda *_args, **_kwargs: copy.deepcopy(packet))
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="service-key")
+
+    def call(**body: Any) -> dict[str, Any]:
+        answer = client.post("/api/activate_context", json=body, headers={"Authorization": "Bearer service-key"})
+        assert answer.status_code == 200, answer.text
+        return answer.json()["data"]
+
+    chosen = call(turn=HOBBY, continuity=_token())
     assert "map" not in chosen and "agenda" not in chosen and _skills(chosen) == {"glaze-drying"}
     # A session start has no turn, and holds every list.
-    assert recall_choice.for_call(packet, {"turn": "", "continuity": None}, vault) is packet
+    listed = call(turn="")
+    assert all(listed[name] == packet[name] for name in ("map", "agenda", "skills"))
