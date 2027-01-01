@@ -68,6 +68,17 @@ def _open(env, **kwargs) -> tuple[dict, str]:
     return reply, _token(reply)
 
 
+@pytest.fixture(params=["source", "evidence"])
+def open_link(request, upload_env, source_schema):  # noqa: F811
+    """Opens a link on each lane, for the tests that hold one state of the contract's tables."""
+    def opened(**kwargs) -> tuple[dict, str]:
+        if request.param == "evidence":
+            return _open(upload_env, **kwargs)
+        reply = _save_source(upload_env, source_schema, upload=kwargs.pop("upload", {}), **kwargs)
+        return reply, _token(reply)
+    return opened
+
+
 def _call(env, request):
     async def run():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=env[-1]),
@@ -174,8 +185,8 @@ def test_a_new_file_and_an_earlier_copy_get_one_answer(upload_env):  # noqa: F81
     assert states == ["stored", "already_stored"]
 
 
-def test_either_secret_spends_the_one_upload(upload_env):  # noqa: F811
-    by_ticket, by_link = (_open(upload_env, upload={"path": "/data/photo.jpg"}) for _ in range(2))
+def test_either_secret_spends_the_one_upload(upload_env, open_link):  # noqa: F811
+    by_ticket, by_link = (open_link(upload={"path": "/data/photo.jpg"}) for _ in range(2))
 
     assert _send(upload_env, _ticket(by_ticket[0]), b"sent by the agent", "photo.jpg").status_code == 201
     assert _page_send(upload_env, by_ticket[1]) == _row("used")
@@ -188,8 +199,8 @@ def test_either_secret_spends_the_one_upload(upload_env):  # noqa: F811
     assert not _stored(upload_env[0], b"sent by the agent again")
 
 
-def test_the_link_outlives_the_ticket_and_its_read_outlives_the_link(upload_env, monkeypatch):  # noqa: F811
-    used, unused = (_open(upload_env, upload={"path": "/data/photo.jpg"}) for _ in range(2))
+def test_the_link_outlives_the_ticket_and_its_read_outlives_the_link(upload_env, open_link, monkeypatch):  # noqa: F811
+    used, unused = (open_link(upload={"path": "/data/photo.jpg"}) for _ in range(2))
 
     with _later(monkeypatch, 16):
         refused = _send(upload_env, _ticket(used[0]), PHOTO, "photo.jpg")
@@ -254,16 +265,16 @@ def test_another_file_than_the_digest_names_keeps_nothing_and_leaves_the_link(up
     (b"", {}, upload_page.UPLOAD_EMPTY), (PHOTO, {"lane": "evidence"}, "INVALID_UPLOAD"),
     (PHOTO, {"sha256": "0" * 64}, "INVALID_UPLOAD"),
 ], ids=["empty", "a-lane", "a-digest"])
-def test_a_form_that_the_link_does_not_take_keeps_nothing(upload_env, data, fields, code):  # noqa: F811
-    _, token = _open(upload_env)
+def test_a_form_that_the_link_does_not_take_keeps_nothing(upload_env, open_link, data, fields, code):  # noqa: F811
+    _, token = open_link()
 
     assert _page_send(upload_env, token, data, **fields) == _row("not_saved", again=True, code=code, http=400)
     assert _read(upload_env, token) == _row("not_saved", on="read", again=True, code=code)
     assert _page_send(upload_env, token) == _row("saved")
 
 
-def test_the_fifth_send_that_keeps_nothing_ends_the_link(upload_env):  # noqa: F811
-    reply, token = _open(upload_env)
+def test_the_fifth_send_that_keeps_nothing_ends_the_link(upload_env, open_link):  # noqa: F811
+    reply, token = open_link()
     assert upload_handoff.MAX_SENDS == upload_page.CONTRACT["sends_that_keep_nothing"]
     empty = {"code": upload_page.UPLOAD_EMPTY, "http": 400}
 
@@ -275,9 +286,9 @@ def test_the_fifth_send_that_keeps_nothing_ends_the_link(upload_env):  # noqa: F
     assert _status(upload_env, _status_name(reply))["state"] == "refused"
 
 
-def test_a_file_over_the_limit_hears_the_limit_and_leaves_the_link(upload_env, monkeypatch):  # noqa: F811
+def test_a_file_over_the_limit_hears_the_limit_and_leaves_the_link(upload_env, open_link, monkeypatch):  # noqa: F811
     monkeypatch.setattr(upload_handoff, "ticket_limit", lambda max_bytes=None: 100)
-    _, token = _open(upload_env)
+    _, token = open_link()
 
     # The length says it before a byte is read, and a body without a length is cut while it streams.
     declared = _raw_send(upload_env, token, [], length=100 + 2_000_000)
@@ -290,9 +301,9 @@ def test_a_file_over_the_limit_hears_the_limit_and_leaves_the_link(upload_env, m
 
 
 @pytest.mark.parametrize("ending", ["disconnect", "silence"])
-def test_a_send_that_breaks_off_leaves_the_link_usable(upload_env, monkeypatch, ending):  # noqa: F811
+def test_a_send_that_breaks_off_leaves_the_link_usable(upload_env, open_link, monkeypatch, ending):  # noqa: F811
     monkeypatch.setattr(upload_page, "SILENT_SECONDS", 0.05)
-    _, token = _open(upload_env)
+    _, token = open_link()
     messages = [{"type": "http.request", "body": CUT, "more_body": True}]
     if ending == "disconnect":
         messages.append({"type": "http.disconnect"})
@@ -317,8 +328,8 @@ def test_a_ticket_send_that_breaks_off_says_so_and_stays_usable(upload_env):  # 
     assert _send(upload_env, _ticket(reply), PHOTO, "photo.jpg").status_code == 201
 
 
-def test_a_second_send_and_a_read_hear_the_running_send(upload_env):  # noqa: F811
-    reply, token = _open(upload_env)
+def test_a_second_send_and_a_read_hear_the_running_send(upload_env, open_link):  # noqa: F811
+    reply, token = open_link()
     heard: dict[str, tuple] = {}
 
     whole = httpx.Request("POST", "https://capture.example/upload", **_form(token, PHOTO, "photo.jpg"))
@@ -344,8 +355,8 @@ def test_a_second_send_and_a_read_hear_the_running_send(upload_env):  # noqa: F8
     assert not _stored(upload_env[0], b"a second file")
 
 
-def test_a_read_says_that_the_file_is_being_saved_once_its_last_byte_came(upload_env, monkeypatch):  # noqa: F811
-    _, token = _open(upload_env)
+def test_a_read_says_that_the_file_is_being_saved_once_its_last_byte_came(upload_env, open_link, monkeypatch):  # noqa: F811
+    _, token = open_link()
     heard = []
     hold = held_uploads.hold
 
@@ -360,8 +371,8 @@ def test_a_read_says_that_the_file_is_being_saved_once_its_last_byte_came(upload
     assert [(answer.http, answer.body()) for answer in heard] == [_row("saving", on="read"), _row("saving")]
 
 
-def test_an_arrival_older_than_the_longest_send_reads_unknown(upload_env, monkeypatch):  # noqa: F811
-    reply, token = _open(upload_env)
+def test_an_arrival_older_than_the_longest_send_reads_unknown(upload_env, open_link, monkeypatch):  # noqa: F811
+    reply, token = open_link()
     upload_handoff.update_status(upload_env[0], _status_name(reply), state="arriving")
 
     assert _read(upload_env, token) == _row("arriving", on="read")
@@ -369,8 +380,8 @@ def test_an_arrival_older_than_the_longest_send_reads_unknown(upload_env, monkey
         assert _read(upload_env, token) == _row("unknown", on="read")
 
 
-def test_an_error_after_the_claim_never_denies_the_file(upload_env, monkeypatch):  # noqa: F811
-    _, token = _open(upload_env)
+def test_an_error_after_the_claim_never_denies_the_file(upload_env, open_link, monkeypatch):  # noqa: F811
+    _, token = open_link()
     monkeypatch.setattr(held_uploads, "hold", lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("broke")))
 
     assert _page_send(upload_env, token) == _row("unknown")
@@ -387,8 +398,8 @@ def test_a_page_record_that_cannot_be_read_denies_nothing(upload_env):  # noqa: 
     assert _page_send(upload_env, token) == _row("unknown")
 
 
-def test_a_server_that_takes_no_writes_asks_for_another_try(upload_env, monkeypatch):  # noqa: F811
-    used, unused = _open(upload_env)[1], _open(upload_env)[1]
+def test_a_server_that_takes_no_writes_asks_for_another_try(upload_env, open_link, monkeypatch):  # noqa: F811
+    used, unused = open_link()[1], open_link()[1]
     assert _page_send(upload_env, used) == _row("saved")
     with monkeypatch.context() as patch:
         patch.setattr(serving_vault, "frozen", lambda _root: True)
@@ -400,9 +411,9 @@ def test_a_server_that_takes_no_writes_asks_for_another_try(upload_env, monkeypa
     assert _page_send(upload_env, unused, b"another picture") == _row("saved")
 
 
-def test_an_ended_login_ends_an_open_link_and_no_kept_file(upload_env):  # noqa: F811
+def test_an_ended_login_ends_an_open_link_and_no_kept_file(upload_env, open_link):  # noqa: F811
     _, _, authority, bearer, _ = upload_env
-    used, unused = _open(upload_env)[1], _open(upload_env)[1]
+    used, unused = open_link()[1], open_link()[1]
     assert _page_send(upload_env, used) == _row("saved")
 
     asyncio.run(authority.revoke_bearer(bearer, reason="test"))
@@ -413,8 +424,8 @@ def test_an_ended_login_ends_an_open_link_and_no_kept_file(upload_env):  # noqa:
     assert not _stored(upload_env[0], b"another picture")
 
 
-def test_a_login_that_cannot_be_checked_denies_nothing(upload_env, monkeypatch):  # noqa: F811
-    _, token = _open(upload_env)
+def test_a_login_that_cannot_be_checked_denies_nothing(upload_env, open_link, monkeypatch):  # noqa: F811
+    _, token = open_link()
     with monkeypatch.context() as patch:
         async def unreadable(*_args, **_kwargs):
             return auth_sessions.OriginLogin.UNREADABLE
