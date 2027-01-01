@@ -33,6 +33,12 @@ The account holder SHALL name the item, the recipients and the answers in a note
 - **WHEN** a place has other content than in the earlier plan
 - **THEN** it has a new line id, and no earlier answer counts for it
 
+#### Scenario: Two pages have the item's reference
+
+- **WHEN** the reference of the request opens two pages
+- **THEN** the plan stops and names both, and it goes on when the request note says which one is the item
+- **AND** the other page stays with its reference
+
 #### Scenario: A group gains a place
 
 - **WHEN** a new copy shares the phrases of a group that the owner answered
@@ -162,7 +168,7 @@ The Job SHALL support one live note, Source or evidence file in either storage m
 
 ### Requirement: One definition decides what copied text is
 
-A searched phrase SHALL be a run of eight words of the item's text after normalisation, or of 24 characters where a script writes no spaces. A shorter text of four words or more SHALL be one phrase. The plan and the last message SHALL say what this search does not find.
+A searched phrase SHALL be a run of eight words of the item's text after normalisation, or of 24 characters where a script writes no spaces. In a text that mixes both, a word SHALL count as three such characters. A shorter text of four words or more SHALL be one phrase. The plan and the last message SHALL say what this search does not find.
 
 #### Scenario: A page repeats the thought in other words
 
@@ -182,6 +188,11 @@ The plan SHALL list every place outside the item that holds a searched phrase, w
 
 - **WHEN** the owner says that the words on that page are their own
 - **THEN** the page and its history stay, and the plan and the message name the place
+
+#### Scenario: Many messages of a thread quote parts of the item
+
+- **WHEN** one place holds all the phrases that another place of its kind holds
+- **THEN** both are one group with one answer, and the line shows every word that matches in either
 
 #### Scenario: The owner pasted a quote into an older page
 
