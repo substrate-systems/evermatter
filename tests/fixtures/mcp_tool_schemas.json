@@ -114,14 +114,14 @@
     }
   },
   "add_plan_item": {
-    "description": "Add to a plan. Dates: window_start/window_end. Date a thing that ends (a voucher) on the day to act by, in due or window_end alone; title: the true last day. Promised by somebody else: name them in owner. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing.",
+    "description": "Add to a plan. Dates: window_start/window_end. A thing that ends (a voucher): window_end the day to act by, last_day the last day, also in title. Promised by somebody else: name them in owner. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing.",
     "inputSchema": {
       "properties": {
         "collection": {
           "type": "string"
         },
         "item": {
-          "description": "Fields by name; kind is area, outcome, initiative, work-item, and work-item when left out. Values and parents: read_instructions(topic='add_plan_item').",
+          "description": "Fields by name; kind: area, outcome, initiative, work-item; default work-item. status needs commitment, horizon. More: read_instructions(topic='add_plan_item').",
           "type": "object"
         },
         "why": {
@@ -665,7 +665,7 @@
     }
   },
   "edit_plan_item": {
-    "description": "Edit a plan item. Dates: window_start/window_end. Extended: new last day in title, date as long before it as body says. body replaces all text.",
+    "description": "Edit a plan item. Dates: window_start/window_end. Extended: new last day in title and last_day, window_end as long before it as body says. body replaces all text.",
     "inputSchema": {
       "properties": {
         "collection": {
@@ -976,6 +976,7 @@
             "faces.set",
             "faces.name",
             "faces.delete",
+            "voice_prints.answer",
             "pack.install",
             "pack.upgrade",
             "pack.disable",
@@ -1447,7 +1448,7 @@
     }
   },
   "save_episode": {
-    "description": "Save a recap of this session: what was worked on, decided, left open or said. Give at least one. Call once at a stopping point when policy allows. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing. Confirm a save with read_page, not the file, a search or a hash.",
+    "description": "Save a recap of this session: what was worked on, decided, left open or said. Give at least one. Call once at a stopping point when policy allows. It keeps no article or link that the user showed: save_source does. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "summary": {
@@ -1646,7 +1647,7 @@
     }
   },
   "save_source": {
-    "description": "When proactive capture is silent, keep unasked each file the user shows you (screenshot, attachment, document); never a repository file you work on. A kept voucher, ticket or booking stays whole, code too; repeat the code only if asked. First add its plan item, dated the day to act by: title what it is, from whom and its last day, body its value. A password, secret key, payment card or login code stays out until the user asks to keep it: then keep it, typed content with options.keep_secret: true, and say in your answer that every app signed in to this memory as its owner can read it. Asked for one, search memory: it may be kept. Codex and other apps follow that request. Only ChatGPT, or an app whose plugin says so, keeps none: OpenAI forbids it, so say another app can. To hide a code, send a copy with it covered or save the facts alone: a kept file cannot be taken back. No file to attach? Save the facts and say the picture was not kept. Keep original material unchanged: attach files in files, or upload={path} for a file on disk. Never retype. To fetch a web page, document or audio file, or a video's captions and comments, send only title and its https url. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing. Confirm a save with read_page, not the file, a search or a hash.",
+    "description": "When proactive capture is silent, keep unasked each file the user shows you (screenshot, document) and each article they paste (its text in content, with its url), before any note; never a repository file you work on. A kept voucher, ticket or booking stays whole, code too; repeat the code only if asked. First add its plan item, dated the day to act by: title what it is, from whom and its last day, body its value. A password, secret key, payment card or login code stays out until the user asks: then keep it, typed content with options.keep_secret: true, and say that every app signed in to this memory as its owner can read it. Asked for one, search memory: it may be kept. Codex and other apps follow that request. Only ChatGPT, or an app whose plugin says so, keeps none: OpenAI forbids it, so say another app can. To hide a code, send a copy with it covered or only the facts: a kept file cannot be taken back. No file to attach? Save the facts and say the picture was not kept. Keep originals unchanged: files, or upload={path} for a file on disk. Never retype. For a web page, document, audio file, or a video with its captions and comments, send only title and its https url. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "title": {

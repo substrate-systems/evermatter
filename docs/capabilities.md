@@ -8,12 +8,12 @@ Run `uv run python scripts/generate-capabilities.py --check` to verify it is cur
 
 ## Summary
 
-- Product commands: 57
-- Tier 1 commands: 52
+- Product commands: 58
+- Tier 1 commands: 53
 - Tier 2 commands: 5
-- Public MCP tools: 41
-- REST commands: 52
-- CLI commands: 50
+- Public MCP tools: 42
+- REST commands: 53
+- CLI commands: 51
 - Hand-registered MCP tools: none
 
 ## Hosted Cell Capability Boundary

@@ -390,6 +390,9 @@ _PASSAGES: dict[str, tuple[tuple[str, str] | tuple[str, str, bool], ...]] = {  #
          "takes `preview`, send\n`preview=true` first: it shows the change and writes nothing."),
         ("`inspect_memory(operation=\"connections.inbound_links\", arguments={\"target\": \"<page>\"})`",
          "`find_linked_pages(show=\"linking_here\", page=\"<page>\")`"),
+        _whole("| List what was kept and changed on a day |",
+               "| List what was kept and changed on a day | none: another connected app can list it | Say so, and look up "
+               "a thing that the person names with `search_memory` |"),
         _whole("| See how a vault or folder is organized, also outside the managed root |", ""),
         ("| `files.folders` (paged), `files.list` |", "| `list_pages(folder=\"<folder>\")` |"),
         _whole("| Write a file that no typed tool writes, such as an owner skill |",

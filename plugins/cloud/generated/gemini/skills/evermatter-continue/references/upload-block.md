@@ -15,9 +15,9 @@ A skill that looks for `send.shell` is out of date: the plugin needs an update.
 ## Set up once
 
 1. Make a private folder: `mkdir -p "$HOME/.evermatter" && chmod 700 "$HOME/.evermatter"`
-2. Copy the block below, exactly as it stands, into `$HOME/.evermatter/upload-block-3e33a3def74b.sh`. When
+2. Copy the block below, exactly as it stands, into `$HOME/.evermatter/upload-block-8ee05bec5343.sh`. When
    this file is on your disk, copy it with your shell from this file's own path, so that no file tool has to ask:
-   `sed -n '/^```sh upload-block$/,/^```$/{//!p;}' '/path/of/this/upload-block.md' > "$HOME/.evermatter/upload-block-3e33a3def74b.sh"`.
+   `sed -n '/^```sh upload-block$/,/^```$/{//!p;}' '/path/of/this/upload-block.md' > "$HOME/.evermatter/upload-block-8ee05bec5343.sh"`.
    Otherwise write it with your file tool.
 3. Run the command under "Run it" with the values of the reply. To fetch a file, run the command under
    "Fetch a saved file".
@@ -36,10 +36,10 @@ lane you asked for and the file's name. Never take the lane from the reply.
 
 Check every value that you copy from the reply before you run anything. Do not run the command when `url`,
 `ticket` or any other copied value holds a quote, a space or a character other than letters, digits and
-`-._:/[]`. Ask for a new reply instead.
+`-._:/[]`. Copy it again. When the reply itself holds such a value, ask for a new reply instead.
 
 ```sh
-( f="$HOME/.evermatter/upload-block-3e33a3def74b.sh"; s=$(tr -d '\r' <"$f"); h=$(printf '%s\n' "$s" | { sha256sum || shasum -a 256; } 2>/dev/null); case $h in '') echo "Not kept this time: this sandbox has no sha256sum or shasum."; exit 2 ;; 3e33a3def74b6025cdc6efd2565be55d3fab522c1fa21465aeb0b31fca85d0b9*) T='TICKET' sh -c "$s" evermatter 'URL' '/absolute/path/of/the/file' ;; *) echo "Upload block mismatch."; exit 5 ;; esac )
+( f="$HOME/.evermatter/upload-block-8ee05bec5343.sh"; s=$(tr -d '\r' <"$f"); h=$(printf '%s\n' "$s" | { sha256sum || shasum -a 256; } 2>/dev/null); case $h in '') echo "Not kept this time: this sandbox has no sha256sum or shasum."; exit 2 ;; 8ee05bec5343ec0a9dcd2ad4a75b1913d7fbe36386e697d15d2598b6d645c98f*) T='TICKET' sh -c "$s" evermatter 'URL' '/absolute/path/of/the/file' ;; *) echo "Upload block mismatch."; exit 5 ;; esac )
 ```
 
 - `URL` and `TICKET` are the reply's `send.url` and `send.ticket`. The ticket sits in the `T=` word, so the
@@ -69,7 +69,7 @@ repeat that sentence.
 | 0 | The server took the file. Read the `outcome`: a request that answers 202 holds or keeps the file without saving it. |
 | 1 | The file is not kept, or the server refused it, or whether it was saved is not known yet. |
 | 2 | The block stopped before any byte moved: a value, the file, the private folder or a tool failed its check. |
-| 3 | `curl` could not reach Evermatter. For a `send.url` on this computer, follow the step below. Else say so and try again later. |
+| 3 | `curl` could not reach Evermatter. For a `send.url` on this computer, follow the step below. Else say so and try again later. When it fails every time, tell the person that the block does not read their `curl` settings file: a proxy or certificate that stands only there has to be set in the environment, as `https_proxy` or `CURL_CA_BUNDLE`. |
 | 4 | The server refused every route this upload has. Tell the person that this server cannot take a file this large yet. |
 | 5 | The run command found that the block differs from this text. Copy it again, once. |
 
@@ -77,16 +77,21 @@ repeat that sentence.
   make. A ticket that `upload_files` issued with no `size_bytes` keeps the default one-request limit, and the
   refusal then says to ask `upload_files` again with the file's `size_bytes` and name, which gets a ticket for parts.
   Exit 4 is only for a server that refused every route the upload has.
-- On exit 1 with "Whether it was saved is not known yet.", read `inspect_memory` with `operation` `uploads.status`
-  and the `status` name from the reply's `diagnostics`.
-- On exit 3 with a `send.url` on this computer (`127.0.0.1` or `[::1]`), read that same status and go by it: a file
-  that arrived is told by its `state`, and an upload that has ended needs the save called again. Only when no file has
-  arrived does this app's sandbox block the address. Then run the same command once outside the sandbox, if the app
-  lets the person allow that. Else say that the file is not kept, do not say to try again later, and save what you
-  could read of it.
-- When the server at such an address says that the upload was already used, read that status and compare its
-  `hash`, which a saved file has in its `receipt`, with your file's. When they differ, tell the person that another
-  program on this computer used the upload.
+- When the block says that a value was not copied exactly or that Evermatter refused this send, or the answer's
+  `reason` begins with "no usable upload handoff", compare your `URL` and `TICKET` with the reply, character for
+  character, before you follow the `outcome`. If they differ, run the command once more with exact copies: a wrong
+  copy does not use up the upload. If they were exact, or the second run is refused too, follow the `outcome`, or ask
+  for a new upload. Never repeat more than once.
+- On exit 1 with "Whether it was saved is not known yet." or "it may have been saved", read `inspect_memory` with
+  `operation` `uploads.status` and the `status` name from the reply's `diagnostics`. When it says that no file has
+  arrived, compare your copies in the same way.
+- Before you say that the file is kept because that status says so, compare its `hash`, or the `hash` in its
+  `receipt`, with your file's SHA-256. When they differ, tell the person that your file is not kept and that something
+  else used the upload, and call the save again. With no `hash` there, say that you cannot tell.
+- On exit 3 with a `send.url` on this computer (`127.0.0.1` or `[::1]`), read that same status first and go by it: an
+  `expired` upload needs the save called again. Only when no file has arrived does this app's sandbox block the
+  address. Then run the same command once outside the sandbox, if the app lets the person allow that. Else say that
+  the file is not kept, do not say to try again later, and save what you could read of it.
 - Run the same command again with the same values to resume a send that was cut. The block keeps a private record
   of the session and sends only what the server does not hold. It works after the ticket has expired. The block
   deletes the record when the server settles the upload.
@@ -98,7 +103,7 @@ Each file of a `download_files` reply from Evermatter Cloud can hold `fetch` bes
 network and `curl`, run this command for each file with `fetch` that you need, one file after another:
 
 ```sh
-( f="$HOME/.evermatter/upload-block-3e33a3def74b.sh"; s=$(tr -d '\r' <"$f"); h=$(printf '%s\n' "$s" | { sha256sum || shasum -a 256; } 2>/dev/null); case $h in '') echo "Not kept this time: this sandbox has no sha256sum or shasum."; exit 2 ;; 3e33a3def74b6025cdc6efd2565be55d3fab522c1fa21465aeb0b31fca85d0b9*) T='TICKET' sh -c "$s" evermatter 'URL' 'sha256:SHA256' ;; *) echo "Upload block mismatch."; exit 5 ;; esac )
+( f="$HOME/.evermatter/upload-block-8ee05bec5343.sh"; s=$(tr -d '\r' <"$f"); h=$(printf '%s\n' "$s" | { sha256sum || shasum -a 256; } 2>/dev/null); case $h in '') echo "Not kept this time: this sandbox has no sha256sum or shasum."; exit 2 ;; 8ee05bec5343ec0a9dcd2ad4a75b1913d7fbe36386e697d15d2598b6d645c98f*) T='TICKET' sh -c "$s" evermatter 'URL' 'sha256:SHA256' ;; *) echo "Upload block mismatch."; exit 5 ;; esac )
 ```
 
 - `URL` and `TICKET` are that file's `fetch.url` and `fetch.ticket`, and `SHA256` is its `artifact.sha256`, exactly as
@@ -460,10 +465,12 @@ download() {
 case $f in sha256:*) f=${f#sha256:}; download ;; esac
 
 # Each value that came from the server or the agent is checked before any byte moves, and reaches the shell only as
-# one quoted word. The address ends in /upload.
-case $u in *[!]A-Za-z0-9._:/[-]*) not_kept 'the upload address was not valid' ;; esac
-case $u in */upload) ;; *) not_kept 'the upload address was not valid' ;; esac
-host_ok || not_kept 'the upload address was not valid'
+# one quoted word. The address ends in /upload. An assistant copies both values by hand, so a wrong shape can be a copy
+# with a mistake.
+bad='the address or the ticket was not copied exactly. Copy both again from the same reply, character for character, and run the command once more'
+case $u in *[!]A-Za-z0-9._:/[-]*) not_kept "$bad" ;; esac
+case $u in */upload) ;; *) not_kept "$bad" ;; esac
+host_ok || not_kept "$bad"
 # The ticket has one of four closed formats: a prefix, then a nonce of lowercase hexadecimal digits, which a Cloud
 # ticket precedes with its capsule and a colon. A ticket for parts only has its own prefix.
 cloud=
@@ -473,18 +480,18 @@ case $t in
   "$TICKET_PERSONAL_PARTS"*) r=${t#"$TICKET_PERSONAL_PARTS"}; parts_only=1 ;;
   "$TICKET_CLOUD"*) r=${t#"$TICKET_CLOUD"}; cloud=1 ;;
   "$TICKET_CLOUD_PARTS"*) r=${t#"$TICKET_CLOUD_PARTS"}; cloud=1; parts_only=1 ;;
-  *) not_kept 'the upload address was not valid' ;;
+  *) not_kept "$bad" ;;
 esac
-case $r in *[!0-9a-f:]*) not_kept 'the upload address was not valid' ;; esac
-[ "${#t}" -le "$MAX_TICKET" ] && [ "${#r}" -gt 0 ] || not_kept 'the upload address was not valid'
+case $r in *[!0-9a-f:]*) not_kept "$bad" ;; esac
+[ "${#t}" -le "$MAX_TICKET" ] && [ "${#r}" -gt 0 ] || not_kept "$bad"
 n=${r##*:}
-[ "${#n}" -eq "$NONCE" ] || not_kept 'the upload address was not valid'
+[ "${#n}" -eq "$NONCE" ] || not_kept "$bad"
 if [ -n "$cloud" ]; then
   cap=${r%:*}
-  case $cap in ''|*:*) not_kept 'the upload address was not valid' ;; esac
-  [ $((${#cap} % 2)) -eq 0 ] || not_kept 'the upload address was not valid'
+  case $cap in ''|*:*) not_kept "$bad" ;; esac
+  [ $((${#cap} % 2)) -eq 0 ] || not_kept "$bad"
 elif [ "$n" != "$r" ]; then
-  not_kept 'the upload address was not valid'
+  not_kept "$bad"
 fi
 case $lane in *[!a-z_-]*) not_kept 'the upload lane was not valid' ;; esac
 command -v curl >/dev/null 2>&1 || not_kept 'this sandbox has no curl'

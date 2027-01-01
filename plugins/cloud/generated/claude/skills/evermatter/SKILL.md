@@ -277,9 +277,8 @@ disposition; it is what the next session on any client sees first.
 
 At `balanced` or `maximal`:
 
-Follow the live recall policy: at `balanced`, recall before a job for the person
-too, and skip general questions; at
-`maximal`, recall before every substantive turn. Connection alone does not
+Follow the live recall policy: at `balanced`, recall before a job too, and skip
+general questions; at `maximal`, recall before every substantive turn. Connection alone does not
 authorize sending context or saving it.
 
 Before a substantive turn with no prior context, call `recall_context` with the request. Follow `next_action` when present.
@@ -287,9 +286,9 @@ Before a substantive turn with no prior context, call `recall_context` with the 
 If activation returns a map, read it as an index of what exists. Pull by ref
 with `read_page` or use `search_memory` before answering; cite the refs you use.
 A map whose entries are mostly unfiled lacks topic declarations: declare them on
-topic carriers, as the routing row above says.
+topic carriers, as the routing row says.
 
-When discussing context evidence, distinguish composed records from actual receipt, opening, citation or use; read [context learning](references/context-learning.md) for audit details.
+In context evidence, distinguish composed records from actual receipt, opening, citation or use; read [context learning](references/context-learning.md).
 
 A later turn that brings a new question, claim or decision gets its own lookup
 before you answer, even about the same person and in the same thread: the user
