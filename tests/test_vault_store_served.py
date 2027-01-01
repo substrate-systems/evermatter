@@ -4522,7 +4522,7 @@ def test_a_hop_from_a_thread_that_holds_the_boundary_fails_at_once_by_name(store
 
 
 def test_a_busy_boundary_leaves_bookkeeping_for_the_next_pass_and_logs_no_error(
-    stored, service, caplog
+    stored, service, caplog, monkeypatch
 ):
     """A served projector or importer that fails its pass, logs an error, or loses the intent when
     another holder keeps the vault boundary."""
@@ -4530,6 +4530,7 @@ def test_a_busy_boundary_leaves_bookkeeping_for_the_next_pass_and_logs_no_error(
     call(stored, "manage_memory_file", operation="create", path=created, content="Waiting.\n")
     edited = b"---\ntitle: Alpha\ntype: note\n---\n# Alpha\n\nEdited while the boundary was held.\n"
     caplog.set_level("WARNING")
+    monkeypatch.setattr(projector, "BUSY_WAIT_SECONDS", 0.2)
 
     with held_elsewhere(stored):
         (stored / ALPHA).write_bytes(edited)

@@ -15,8 +15,8 @@ does not resolve holds.
 
 Every manifest, queue and hold write runs as store-thread work, one short transaction each, inside
 the vault mutation guard that the store thread takes for it (``store_thread_runner``). The
-projector thread holds no mutation boundary while it waits for the store thread. A busy boundary
-leaves the intent queued for the next pass.
+projector thread holds no mutation boundary while it waits for the store thread. At a busy boundary
+it asks again, a bounded time, and then leaves the intent queued for the next pass.
 """
 
 from __future__ import annotations
@@ -48,6 +48,11 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 POLL_SECONDS = 1.0
+#: How long one step of a pass waits out a busy vault boundary, and how long it pauses between two asks.
+#: Saves that overlap leave the boundary free for short moments only, which a poll as rare as the one
+#: above misses. Each ask waits for nothing, so a writer that waits still goes first.
+BUSY_WAIT_SECONDS = 5.0
+BUSY_POLL_SECONDS = 0.05
 #: Intents listed per query. A listing carries no bodies, so this bounds only the rows in memory.
 LISTING_PAGE = 128
 STOP_TIMEOUT_SECONDS = 15.0
@@ -186,8 +191,8 @@ class Deferred(Exception):
 class BoundaryBusy(Exception):
     """Another holder has the vault's mutation boundary, an interactive writer waits for it, or
     foreground requests kept the store thread for the mutation timeout, so the store thread did not
-    run the bookkeeping. For background work this is ordinary contention: the caller leaves its
-    intent queued, or its path to the next sweep, and logs no error."""
+    run the bookkeeping. For background work this is ordinary contention: the caller asks again
+    later or leaves its work queued, and logs no error."""
 
 
 class HopUnderBoundary(RuntimeError):
@@ -393,8 +398,8 @@ class PassReport:
     #: Delete intents that removed nothing, because no file of Evermatter's was at the path.
     dropped: int = 0
     deferred: dict[str, str] = field(default_factory=dict)
-    #: The pass stopped at a busy vault boundary (``BoundaryBusy``); what it had not recorded stays
-    #: queued, and the next pass retries it.
+    #: The pass stopped at a vault boundary that stayed busy (``BoundaryBusy``); what it had not
+    #: recorded stays queued, and the next pass retries it.
     busy: bool = False
 
     @property
@@ -432,7 +437,7 @@ class Projector:
         relation_files: RelationFileProjection | None = None, destination: Managed | None = None,
     ) -> None:
         self._root = Path(vault_root)
-        self._run = run or store_thread_runner(self._root, operation="vault_store_projection")
+        self._run_once = run or store_thread_runner(self._root, operation="vault_store_projection")
         self._relation_files = relation_files
         self._destination = destination
         self._poll_seconds = POLL_SECONDS if poll_seconds is None else poll_seconds
@@ -465,7 +470,7 @@ class Projector:
 
         With ``drain`` seconds, the thread first works through the queue: it runs passes back to
         back while each settles something, and stops after the intent in hand once a pass
-        settles nothing, finds the boundary busy or fails, or ``drain`` seconds have passed. What is
+        settles nothing, fails or meets a boundary that stays busy, or ``drain`` seconds have passed. What is
         left stays queued, and the next start projects it. A clean service stop drains
         (``DRAIN_ON_STOP_SECONDS``), so the files match the store and an offline rollback can run.
         """
@@ -570,6 +575,32 @@ class Projector:
                     cursor = (batch[-1].queued_at, batch[-1].path)
         return report
 
+    def _run(self, work: Callable[[CollectionWriter], None]) -> None:
+        """Run ``work`` on the store thread; at a busy boundary, ask again in the next free moment.
+
+        ``work`` may find a newer commit or file than its caller read, as it may after any wait for
+        the store thread: a change to a file compares that file again, and a record settles no
+        revision later than the one that it was made for. A busy answer from within ``work`` is
+        raised, since part of it ran, and so is one after ``BUSY_WAIT_SECONDS`` or a stop.
+        """
+        began = False
+
+        def once(writer: CollectionWriter) -> None:
+            nonlocal began
+            began = True
+            work(writer)
+
+        deadline: float | None = None
+        while True:
+            try:
+                return self._run_once(once)
+            except BoundaryBusy:
+                now = time.monotonic()
+                deadline = now + BUSY_WAIT_SECONDS if deadline is None else deadline
+                if began or now >= deadline or self._stopping():
+                    raise
+            self._stop.wait(BUSY_POLL_SECONDS)
+
     def _with_authority(
         self, effect: Callable[[Callable[[], None]], _Done],
         *, after: Callable[[CollectionWriter, _Done], None] | None = None,
@@ -582,8 +613,8 @@ class Projector:
         check needs, so no cooperative hand-back can fall between them. The coordinator can still
         revoke the grant while bytes are staged, so ``effect`` gets the check and calls it before
         each of those steps, as the collection publisher checks before every one of its own. A
-        busy boundary or a refusal leaves the record queued and ends the pass, as a record's own
-        refusal does.
+        boundary that stays busy or a refusal leaves the record queued and ends the pass, as a
+        record's own refusal does.
         """
         done: list[_Done] = []
 
