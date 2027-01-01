@@ -11,9 +11,13 @@ and for an attached speech result (`speech_attach`).
 """
 from __future__ import annotations
 
+import bisect
 import logging
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from difflib import SequenceMatcher
+
+from . import text_scripts, unicode_forms
 
 log = logging.getLogger(__name__)
 
@@ -54,6 +58,153 @@ def assign_spans(
 ) -> list[str | None]:
     """Assign a label to each (start, end) span by max overlap."""
     return [assign_span(s, e, turns) for (s, e) in spans]
+
+
+@dataclass(frozen=True)
+class Part:
+    """A piece of a split line, shaped like the ASR segment it came from."""
+
+    text: str
+    start: float
+    end: float
+    track: str | None = None
+    language: str | None = None
+
+
+@dataclass(frozen=True)
+class Splits:
+    segments: list = field(default_factory=list)
+    #: Lines split at a turn boundary, and lines that stayed whole although another speaker's turn crossed them.
+    split: int = 0
+    left_whole: int = 0
+
+
+#: Decodes the parts `(start, end, track, language)` alone, one text per part, or None when the engine cannot.
+PartDecoder = Callable[[list[tuple[float, float, str | None, str | None]]], list[str] | None]
+
+
+def _pieces(start: float, end: float, turns: Sequence[Turn], speaker_of: Callable[[Turn], str]) -> list[list]:
+    """The line cut at every turn edge inside it, each piece with the speaker of the turn that covers it most."""
+    cuts = sorted({start, end, *(edge for t in turns for edge in (t.start, t.end) if start < edge < end)})
+    pieces: list[list] = []
+    for a, b in zip(cuts, cuts[1:], strict=False):
+        covering = [t for t in turns if t.start <= a and t.end >= b]
+        # Where turns overlap, the earliest-starting turn keeps the piece, as `assign_span` breaks its ties.
+        speaker = speaker_of(min(covering, key=lambda t: t.start)) if covering else None
+        if pieces and pieces[-1][2] == speaker:
+            pieces[-1][1] = b
+        else:
+            pieces.append([a, b, speaker])
+    return pieces
+
+
+def _parts(pieces: list[list], shortest: float) -> list[list]:
+    """Join each piece of no turn, and each piece shorter than `shortest`, to its longer neighbour.
+
+    A part is decoded alone, and the engine answers a fraction of a second with a stock phrase that nobody said.
+    So what counts is the length of each part, never the sum of a speaker's pieces in the line.
+    """
+    parts = [list(piece) for piece in pieces]
+    while len(parts) > 1:
+        at = min(range(len(parts)), key=lambda i: (parts[i][2] is not None, parts[i][1] - parts[i][0]))
+        start, end, speaker = parts[at]
+        if speaker is not None and end - start >= shortest:
+            break
+        into = max((i for i in (at - 1, at + 1) if 0 <= i < len(parts)), key=lambda i: parts[i][1] - parts[i][0])
+        parts[into][:2] = min(start, parts[into][0]), max(end, parts[into][1])
+        del parts[at]
+        joined = parts[:1]
+        for part in parts[1:]:  # the two neighbours of the joined piece can be one speaker
+            if part[2] == joined[-1][2]:
+                joined[-1][1] = part[1]
+            else:
+                joined.append(part)
+        parts = joined
+    return parts
+
+
+def _units(text: str) -> list[str]:
+    """The words of a text without case and punctuation; each character of a script without spaces counts as one."""
+    plain = unicode_forms.normalize("NFKC", text).casefold()
+    spaced = "".join(
+        f" {c} " if text_scripts.is_scriptio_continua(c) else c if c.isalnum() else "" if c in "'\u2019" else " " for c in plain)
+    return spaced.split()
+
+
+def _loses_a_word(line: str, parts: Sequence[str]) -> bool:
+    """Whether the parts say less than the line at some place. A word that they give as another word is no loss."""
+    changes = SequenceMatcher(None, _units(line), [unit for part in parts for unit in _units(part)], autojunk=False)
+    return any(ended - began > stop - start for _change, began, ended, start, stop in changes.get_opcodes())
+
+
+def split_lines(
+    segments: Sequence[object],
+    turns: Sequence[Turn],
+    *,
+    speaker_of: Callable[[Turn], str],
+    min_split_seconds: float,
+    decode_parts: PartDecoder | None,
+    language: str | None = None,
+    unread: str | None = None,
+) -> Splits:
+    """Split each line at the turn edges into parts of at least `min_split_seconds`, one speaker each.
+
+    Each part takes the words whose midpoint it holds where the engine returned word timings, else the
+    text of the part decoded again alone (`decode_parts`) in the line's language. A line whose part
+    gives no text, or whose parts together lack a word of it, or whose engine cannot decode parts, stays whole:
+    a second decode can miss a word at a part's edge, and guessing which words a speaker said would put words in
+    the wrong mouth. A shorter overlap leaves the line whole without counting it. So does a
+    line whose text is `unread`, the mark for speech that the engine did not read.
+    """
+    # Turns sorted by start per track: a line looks only at the turns that can reach it, not at every turn.
+    by_track: dict[str | None, tuple[list[float], list[Turn], float]] = {}
+    for track in {t.track for t in turns}:
+        ordered = sorted((t for t in turns if t.track == track), key=lambda t: t.start)
+        longest = max(t.end - t.start for t in ordered)
+        by_track[track] = ([t.start for t in ordered], ordered, longest)
+    plans: list[tuple[object, list[list] | None]] = []
+    for seg in segments:
+        start = float(getattr(seg, "start", 0.0) or 0.0)
+        end = float(getattr(seg, "end", start) or start)
+        starts, ordered, longest = by_track.get(getattr(seg, "track", None), ([], [], 0.0))
+        near = ordered[bisect.bisect_left(starts, start - longest) : bisect.bisect_left(starts, end)]
+        pieces = _pieces(start, end, near, speaker_of)
+        text = str(getattr(seg, "text", "")).strip()
+        parts = _parts(pieces, min_split_seconds) if text and text != unread else []
+        plans.append((seg, parts if len(parts) > 1 else None))
+    wanted = [
+        (a, b, getattr(seg, "track", None), getattr(seg, "language", None) or language)
+        for seg, parts in plans
+        if parts is not None and not getattr(seg, "words", None)
+        for a, b, _speaker in parts
+    ]
+    decoded = iter(decode_parts(wanted) or ()) if wanted and decode_parts is not None else iter(())
+    out: list = []
+    split = whole = 0
+    for seg, parts in plans:
+        if parts is None:
+            out.append(seg)
+            continue
+        words = getattr(seg, "words", None)
+        if words:
+            # Each word goes to the part that holds its midpoint; one before the first part or after the last
+            # goes to the nearest part, so no word is lost.
+            bins: list[list[str]] = [[] for _ in parts]
+            edges = [a for a, _b, _speaker in parts[1:]]
+            for w in words:
+                bins[bisect.bisect_right(edges, (float(w.start) + float(w.end)) / 2)].append(str(w.word))
+            texts = ["".join(chunk).strip() for chunk in bins]
+        else:
+            texts = [next(decoded, "").strip() for _ in parts]
+        if not all(texts) or _loses_a_word(str(getattr(seg, "text", "")), texts):
+            out.append(seg)
+            whole += 1
+            continue
+        track = getattr(seg, "track", None)
+        lang = getattr(seg, "language", None) or language
+        out.extend(Part(text, a, b, track, lang) for (a, b, _speaker), text in zip(parts, texts, strict=True))
+        split += 1
+    return Splits(out, split, whole)
 
 
 def _letters(index: int) -> str:
