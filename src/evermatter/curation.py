@@ -17,7 +17,6 @@ import re
 import stat
 import sys
 import threading
-import unicodedata
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from contextvars import ContextVar
@@ -35,6 +34,7 @@ from . import (
     private_state,
     state_paths,
     trash_metadata,
+    unicode_forms,
     vault,
 )
 from .collection_profiles import PLANNING_PROFILE, RECORDS_PROFILE
@@ -803,7 +803,7 @@ PROTECTED_TREES: Final = frozenset(
 def _folded_segment(part: str) -> str:
     """One path segment as a filesystem may match it: NFKC, casefolded, and
     without the trailing dots and spaces Windows drops."""
-    return unicodedata.normalize("NFKC", part).casefold().strip().rstrip(". ")
+    return unicode_forms.normalize("NFKC", part).casefold().strip().rstrip(". ")
 
 
 def _confined_path(path: Any, field: str) -> str:
