@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from evermatter import semantic_index, server
+from evermatter import observe_memory, semantic_index, server
 from evermatter.governance import egress, membership, policy
 from evermatter.governance import principal as principal_module
 
@@ -226,6 +226,24 @@ def test_a_page_released_in_full_serves_the_unit(
     assert data["status"] == "found"
     assert "SENTINEL-UNIT-7" in data["unit"]["content"]
     assert "SENTINEL-CONTEXT-9" in data["parent_context"]["markdown"]
+
+
+def test_a_short_unit_id_names_nothing_for_a_caller_that_is_never_given_one(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _unit_refs(vault)
+    state = semantic_index.current_parent_index_state(vault, UNIT_PAGE)
+    unit = next(unit for unit in state.document.units if unit.unit_ref)
+    _govern(vault, audience=CF_AUDIENCE, ceiling=egress.LEVEL_FULL)
+    client = _rest_client(monkeypatch)
+    short = observe_memory.unit_id(unit)
+    unknown = "aaaaaaa.aaaa"
+
+    real = _rest_read(client, short, CF_HEADERS)
+    absent = _rest_read(client, unknown, CF_HEADERS)
+
+    assert json.loads(real[1])["data"]["status"] == "missing"
+    assert (real[0], real[1].replace(short, unknown)) == absent
 
 
 # ---------------------------------------------------------------------------

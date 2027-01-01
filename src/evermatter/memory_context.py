@@ -12,6 +12,7 @@ from . import (
     get_page,
     memory_refs,
     note_types,
+    semantic_unit_read,
     source_corrections,
     vault,
 )
@@ -61,6 +62,7 @@ def assemble_context(
     if unit_controls:
         if path:
             path = _canonical_path(vault_root, path, keep)
+        unit_ref = semantic_unit_read.full_unit_ref_on_page(vault_root, path, unit_ref)
         seed_keep = egress.unit_seed_parent_filter(vault_root)
         if unit_ref is not None and path:
             _validate_unit_parent_path(

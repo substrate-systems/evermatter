@@ -320,6 +320,11 @@ def test_the_units_of_a_page_read_as_python_shows_them(vault_root, engine, monke
             assert (await same("fingerprint", page=HARBOUR, options={"unit_ref": f"{ref}#unit-{fingerprint}"}))["status"] == "found"
             for address in ("", "words", ref, f"{ref}#", f"{ref}#unit-0", f"evermatter://memory/{identity(2)}#opens"):
                 await same(f"address {address!r}", page=HARBOUR, options={"unit_ref": address})
+            # The short id that a listing gives, also with another version, and one that no unit has.
+            short = closes["listed"]["id"]
+            for status, asked in (("found", short), ("found", f"{short[:-4]}aaaa"), ("missing", "aaaaaaa.aaaa"),
+                                  ("missing", short.upper())):
+                assert (await same(f"short id {asked}", page=HARBOUR, options={"unit_ref": asked}))["status"] == status
             # Python shows the one unit, not the list that `part` names.
             one = await same("both", page=HARBOUR, part="units", options={"unit_ref": f"{ref}#closes"})
             assert one["status"] == "found" and "units" not in one

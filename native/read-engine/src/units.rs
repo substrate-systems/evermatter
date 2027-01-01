@@ -639,6 +639,17 @@ impl<'a> Units<'a> {
         Ok([path.as_str(), stem, leaf, below].contains(&page.as_str()))
     }
 
+    /// `semantic_unit_read.full_unit_ref`: the address of the one unit that a short id names, by the half that lasts.
+    fn by_short_id(&self, asked: &str) -> Option<&str> {
+        let head = crate::read::is_short_id(asked).then(|| &asked[..crate::read::HEAD_CHARS])?;
+        let mut named = self
+            .units
+            .iter()
+            .filter_map(|unit| unit.reference.as_deref())
+            .filter(|reference| crate::read::part_head(&stored(reference)) == head);
+        named.next().filter(|_| named.next().is_none())
+    }
+
     /// `semantic_units._resolve_exact_unit`.
     fn found(&self, asked: &str) -> Found {
         let asked = stored(asked);
@@ -665,6 +676,7 @@ impl<'a> Units<'a> {
     pub(crate) fn one(
         &self, reader: &Reader, asked: &str, frontmatter: &Y,
     ) -> Result<(Vec<(String, J)>, bool, Vec<Record>), Reason> {
+        let asked = self.by_short_id(asked).unwrap_or(asked);
         let (mut links, mut named) = (None, Vec::new());
         let mut fields = vec![("unit_ref", J::str(asked)), ("parent", self.parent(frontmatter)?)];
         let status = match self.found(asked) {

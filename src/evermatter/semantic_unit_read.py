@@ -7,8 +7,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import lifecycle_statuses, semantic_index, semantic_units, vault
+from . import lifecycle_statuses, page_ids, semantic_index, semantic_units, vault
 from .get_page import GetResult
+from .governance import egress
 
 PARENT_CONTEXT_MAX_CHARS = 2400
 
@@ -90,6 +91,34 @@ class SemanticUnitReadResponse:
         return out
 
 
+def full_unit_ref(vault_root: Path, document: semantic_units.SemanticUnitDocument, unit_ref: str) -> str:
+    """The `unit_ref` of the one unit of `document` that a short id names; any other reference as given.
+
+    A read has no version to guard, so the half of the id that lasts is enough, as with a page's short id.
+    A principal that sees a released view is never given unit ids, so a short id names nothing for it.
+    """
+    if not page_ids.is_page_id(unit_ref) or egress.caller_restricted(vault_root):
+        return unit_ref
+    head = unit_ref.partition(".")[0]
+    named = [unit.unit_ref for unit in document.units if unit.unit_ref and page_ids.part_head(unit.unit_ref) == head]
+    return named[0] if len(named) == 1 else unit_ref
+
+
+def full_unit_ref_on_page(vault_root: Path, path: str | None, unit_ref: str | None) -> str | None:
+    """`full_unit_ref` for a caller that holds the page's path alone, as the graph around a unit does."""
+    if not page_ids.is_page_id(unit_ref):
+        return unit_ref
+    if not path:
+        raise ValueError(
+            f"INVALID_CONTEXT: unit id {unit_ref} names a unit of one page; give that page as `path` too"
+        )
+    try:
+        document = semantic_index.selected_parent_index_state(vault_root, path).document
+    except (OSError, ValueError, vault.VaultPathError):
+        return unit_ref  # The graph answers for a page that is gone or withheld.
+    return full_unit_ref(vault_root, document, unit_ref)
+
+
 def read_semantic_unit(
     vault_root: Path,
     *,
@@ -127,7 +156,10 @@ def read_semantic_unit(
         source=page.content,
     )
     parsed_frontmatter, body, _ = vault.parse_frontmatter(page.content)
-    resolution = state.document.resolve_unit(unit_ref) if resolve is None else resolve(state.document)
+    if resolve is None:
+        resolution = state.document.resolve_unit(full_unit_ref(vault_root, state.document, unit_ref))
+    else:
+        resolution = resolve(state.document)
     parent = _parent_citation(
         page,
         state.document.parent_ref,
@@ -139,7 +171,7 @@ def read_semantic_unit(
         for start, end in withheld_spans
     ):
         resolution = semantic_units.SemanticUnitResolution(
-            status="missing", unit_ref=resolution.unit_ref
+            status="missing", unit_ref=unit_ref
         )
     if resolution.unit is None:
         return SemanticUnitReadResponse(

@@ -9,11 +9,13 @@ import pytest
 
 from evermatter import (
     commands,
+    context_refs,
     embeddings,
     epistemic_graph,
     freshness,
     memory_context,
     memory_refs,
+    observe_memory,
     semantic_index,
     semantic_language_registry,
 )
@@ -606,6 +608,56 @@ def test_product_context_rejects_unit_ref_with_conflicting_path(tmp_path: Path) 
             unit_ref=compact.unit_ref,
             depth=0,
         )
+
+
+def test_context_seeds_from_the_short_id_of_a_unit_of_the_given_page(tmp_path: Path) -> None:
+    _source, compact, _rich = _unit_context_fixture(tmp_path)
+    short = observe_memory.unit_id(compact)
+
+    product = commands.op_connect_memory(
+        tmp_path, operation="context", path=_SOURCE, unit_ref=short, depth=0
+    )
+    graph = commands.op_graph_context(tmp_path, path=_SOURCE, unit_ref=short, depth=0)
+    elsewhere = commands.op_graph_context(tmp_path, path=_TARGET, unit_ref=short, depth=0)
+
+    assert product["graph"]["unit_status"] == graph["unit_status"] == "found"
+    assert product["seed"]["unit_ref"] == compact.unit_ref
+    assert compact.unit_ref in _seed_refs(product["graph"])
+    assert compact.unit_ref in _seed_refs(graph)
+    assert elsewhere["unit_status"] == "missing"
+
+
+def test_a_short_unit_id_without_its_page_says_what_to_add(tmp_path: Path) -> None:
+    _source, compact, _rich = _unit_context_fixture(tmp_path)
+    short = observe_memory.unit_id(compact)
+
+    with pytest.raises(ValueError, match="INVALID_CONTEXT.*give that page as `path`"):
+        commands.op_connect_memory(tmp_path, operation="context", unit_ref=short)
+
+
+def test_context_seeds_from_a_unit_of_a_page_without_an_id(tmp_path: Path) -> None:
+    _unit_context_fixture(tmp_path)
+    rel = "Knowledge Base/Notes/Insights/Unit page öhne id.md"
+    source = _write(tmp_path, rel, "---\ntype: insight\n---\n# Plain\n\n- [config] The plain claim ^plain\n")
+    [unit] = semantic_index.build_parent_index_state(tmp_path, source).document.units
+    _rebuild_with_live_checkpoint(tmp_path)
+
+    by_ref = commands.op_graph_context(tmp_path, unit_ref=unit.unit_ref, depth=0)
+    by_id = commands.op_connect_memory(
+        tmp_path, operation="context", path=rel, unit_ref=observe_memory.unit_id(unit), depth=0
+    )
+
+    assert memory_refs.ref_from_markdown(source.read_text(encoding="utf-8")) is None
+    assert by_ref["unit_status"] == by_id["graph"]["unit_status"] == "found"
+    assert _seed_refs(by_ref) == [unit.unit_ref]
+    assert by_id["seed"]["unit_ref"] == unit.unit_ref
+
+
+def test_a_page_with_an_id_does_not_answer_to_a_unit_ref_of_its_path(tmp_path: Path) -> None:
+    _source, compact, _rich = _unit_context_fixture(tmp_path)
+    by_path = f"{context_refs.vault_ref(_SOURCE)}#{compact.anchor}"
+
+    assert commands.op_graph_context(tmp_path, unit_ref=by_path, depth=0)["unit_status"] == "missing"
 
 
 def test_graph_context_unit_filters_work_with_embeddings_disabled(

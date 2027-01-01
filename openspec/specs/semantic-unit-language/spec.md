@@ -254,6 +254,16 @@ The system SHALL normalize compact observations and recognized rich semantic blo
 ### Requirement: Semantic Unit Identity And Anchors
 A unit reference SHALL combine its parent identity with an anchor or an anonymous fingerprint. Only a stable `exomem_id` makes a rich `id` or compact Obsidian anchor durable. Anonymous signatures SHALL use form, the authored primary key, the trimmed NFKC-normalized raw primary label, kind, content, tags, context, metadata and relations. Multiple categories SHALL add all authored canonical keys in order. Identical signatures SHALL use source order.
 
+A unit read and a graph context that also name the page SHALL accept the short id that the page's unit list gives, when its lasting half names one unit of that page, and SHALL answer as they do for that unit's reference. A short id SHALL name nothing for a caller that the unit list is withheld from. A graph context with a short id and no page SHALL be refused with a message that asks for the page. A graph context SHALL resolve the path-fallback unit reference of a page without `exomem_id`.
+
+#### Scenario: A short unit id opens the unit of its page
+- **WHEN** a caller reads a page with the short id of one of its units
+- **THEN** the answer is the one that the unit's full reference gives
+
+#### Scenario: A short unit id of another page is missing
+- **WHEN** the short id names no unit of the given page
+- **THEN** the unit status is `missing` and no other unit is shown
+
 #### Scenario: An implicit rich category has no raw label
 - **WHEN** a rich unit omits `category`
 - **THEN** its primary category key also supplies the raw label for its signature

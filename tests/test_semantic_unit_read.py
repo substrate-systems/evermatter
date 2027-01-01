@@ -101,6 +101,38 @@ def test_read_memory_resolves_a_unit_ref_that_another_release_handed_out(vault: 
     assert out["unit"]["unit_ref"] == unit_ref
 
 
+@pytest.mark.parametrize("line", ["Session TTL is 30 minutes ^session-ttl", "Session TTL is 30 minutes"])
+def test_read_memory_resolves_the_short_id_that_the_page_lists(vault: Path, line: str) -> None:
+    _write_page(vault, f"- [config] {line}\n- [config] Another setting ^another\n")
+    listed = commands.op_read_memory(vault, path=_REL, units=True)["units"][0]
+    assert page_ids.is_page_id(listed["id"])
+
+    short = commands.op_read_memory(vault, path=_REL, unit_ref=listed["id"], include_history=True)
+    full = commands.op_read_memory(vault, path=_REL, unit_ref=listed["unit_ref"], include_history=True)
+
+    assert short["status"] == "found"
+    assert short["unit"]["content"] == "Session TTL is 30 minutes"
+    assert short == full
+
+
+def test_a_short_id_reads_the_named_unit_after_an_edit_and_no_unit_of_another_page(vault: Path) -> None:
+    _write_page(vault, "- [config] Session TTL is 30 minutes ^session-ttl\n")
+    earlier = commands.op_read_memory(vault, path=_REL, units=True)["units"][0]["id"]
+    _write_page(vault, "- [config] Session TTL is 45 minutes ^session-ttl\n")
+    other = vault / "Knowledge Base/Notes/Insights/other-unit-read.md"
+    other.write_text("---\ntype: insight\ntitle: Other\n---\n\n- [config] Kept ^kept\n", encoding="utf-8")
+
+    edited = commands.op_read_memory(vault, path=_REL, unit_ref=earlier)
+    elsewhere = commands.op_read_memory(
+        vault, path="Knowledge Base/Notes/Insights/other-unit-read.md", unit_ref=earlier
+    )
+
+    assert edited["status"] == "found"
+    assert edited["unit"]["content"] == "Session TTL is 45 minutes"
+    assert elsewhere["status"] == "missing"
+    assert elsewhere["unit_ref"] == earlier
+
+
 def test_read_memory_reports_stale_anonymous_unit_without_nearest_match(
     vault: Path,
 ) -> None:

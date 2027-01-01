@@ -4542,6 +4542,8 @@ def op_graph_context(
             # A corrected Source is answered by its replacement; one that nobody may read stays a page without seeds.
             with suppress(source_corrections.SourceCorrectionUnavailable):
                 path = source_corrections.speaking_path(vault_root, path)
+    with principal_module.declared_purpose_scope(purpose):
+        unit_ref = semantic_unit_read_module.full_unit_ref_on_page(vault_root, path, unit_ref)
     with governed_reads(vault_root, purpose=purpose) as restricted_store:
         context = epistemic_graph_module.graph_context(
             vault_root,
@@ -10956,7 +10958,7 @@ def read_memory_stored(
             from . import compiled_history
 
             out["revision_history"] = compiled_history.read(
-                vault_root, path=page.path, unit_ref=unit_ref, limit=history_limit,
+                vault_root, path=page.path, unit_ref=unit.unit_ref, limit=history_limit,
                 continuation=history_continuation,
             )
         out = _read_with_parser_notice(vault_root, out)

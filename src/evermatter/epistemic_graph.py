@@ -32,6 +32,7 @@ from datetime import date
 from operator import itemgetter
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, TypeVar
+from urllib.parse import unquote
 
 from . import (
     access,
@@ -18006,8 +18007,9 @@ def _current_page_unit(
         return unanswered("missing", "missing_parent")
     except (OSError, UnicodeError):
         return unanswered("missing", "parent_unavailable")
+    # A page without an id names its units by its path.
     if parent_ref is not None and (
-        context_refs.stored(memory_refs.ref_from_markdown(source))
+        context_refs.stored(memory_refs.ref_from_markdown(source) or context_refs.vault_ref(rel))
         != context_refs.stored(parent_ref)
     ):
         return unanswered("missing", "parent_ref_mismatch")
@@ -18802,6 +18804,18 @@ class GraphView:
     def _unit_parent_rows(self, parent_ref: str) -> sqlite3.Cursor:
         from .governance import trusted_views
 
+        named = context_refs.parse_ref(parent_ref, context_refs.VAULT)
+        if named is not None:
+            # A page without an id has no parent row: its units carry its path. Only a page that the graph holds
+            # answers, so the path that a caller names is never opened for being named.
+            conn, nodes = self.conn, trusted_views.source(self.conn, "graph_nodes")
+            if self.released is not None:
+                from .vault_store import governed_views
+
+                conn, nodes = governed_views.ready(self.conn), "released_nodes"
+            return conn.execute(
+                f"SELECT path FROM {nodes} WHERE node_key = ?", (_file_key(unquote(named)),),  # noqa: S608
+            )
         source = trusted_views.source(self.conn, "graph_parent_refs")
         if self.released is None:
             return self.conn.execute(
