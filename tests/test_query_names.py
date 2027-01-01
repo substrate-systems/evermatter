@@ -112,12 +112,11 @@ def test_the_id_of_a_row_filters_and_needs_no_column():
     assert read({"columns": ["id"]}).query == {"columns": ["record_id"]}
 
 
-def test_an_older_id_and_an_id_written_as_its_two_parts_find_the_row():
-    for value in ("abcdefg.zzzz", '{"record_id": "key-1", "item_version": "v1"}'):
-        asked = []
-        query_names.read(manifest(), {"filters": [{"column": "id", "value": value}]},
-                         keys_of=lambda ids: asked.extend(ids) or {})
-        assert len(asked) == 1 and page_ids.is_page_id(asked[0])
+@pytest.mark.parametrize("value", ["abcdefg.zzzz", '{"record_id": "key-1", "item_version": "v1"}'])
+def test_an_older_id_and_an_id_written_as_its_two_parts_are_looked_up(value):
+    asked = []
+    query_names.read(manifest(), {"filters": [{"column": "id", "value": value}]}, keys_of=lambda ids: asked.extend(ids) or {})
+    assert len(asked) == 1 and page_ids.is_page_id(asked[0])
 
 
 def test_an_id_that_no_readable_row_has_is_named():

@@ -601,8 +601,22 @@ def test_a_row_is_found_by_its_id_and_shows_what_stands_beside_every_row_where_i
             {"filters": [{"column": "item_version", "value": rows[0]["item_version"]}]},
         ):
             assert await asker.agree({"collection": CID, **args}) == "args_unported", args
-        for args in ({"columns": ["child_index"]}, {"columns": ["berth"]}, {"filters": [{"column": "berth", "value": "north"}]}):
+        for args in ({"columns": ["child_index"]}, {"columns": ["jetty"]}, {"filters": [{"column": "jetty", "value": "north"}]}):
             assert await asker.refusal({"collection": CID, **args}) == "INVALID_RECORD_QUERY_FIELD", args
+
+    ask(scenario)
+
+
+def test_a_field_named_as_a_rows_id_keeps_its_name_where_the_row_leaves_it_out(ask):
+    """A row's own id under the name of an empty field reads as the value of that field."""
+    async def scenario(client, asker):
+        tagged = HARBOR.replace("    tons: {type: number}", "    tons: {type: number}\n    id: {type: string}")
+        await collection(client, WORKS, tagged, [{"vessel": "Dunlin", "id": "Hull mark", "tons": 2}, {"vessel": "Brent", "tons": 1}])
+        for args in ({}, {"columns": ["vessel"]}, {"sort_by": "tons"}, {"filters": [{"column": "id", "op": "missing"}]}):
+            found = await asker.compare({"collection": CID, **args}, args)
+            assert all(row["row_id"] and row.get("id") in (None, "Hull mark") for row in found["rows"]), found
+        latest = await asker.compare({"collection": CID, "options": {"aggregate": "latest:vessel"}}, "latest")
+        assert latest["aggregate"]["row"]["row_id"], latest
 
     ask(scenario)
 
@@ -2093,7 +2107,7 @@ def test_what_is_wrong_with_a_query_is_said_in_pythons_words(ask):
             assert await asker.refusal({"collection": name}) == "INVALID_COLLECTION_PATH", name
         works = {"collection": "Harbor works"}
         for args in (
-            {"columns": ["sails"]}, {"columns": ["vessel", "Sail area", "sails"]}, {"sort_by": "sails"},
+            {"columns": ["sails"]}, {"columns": ["Sail area", "sails"]}, {"sort_by": "sails"},
             {"filters": [{"column": "sails.fore", "value": 1}], "columns": ["area"]}, {"columns": ["s" * 80]},
             {"options": {"date_column": "sails", "date_from": "2030-01-01"}}, {"options": {"aggregate": "sum: sails "}},
             {"options": {"aggregate": "median:sails"}}, {"columns": ["sails"], "more": "c1.junk"},
@@ -2103,6 +2117,15 @@ def test_what_is_wrong_with_a_query_is_said_in_pythons_words(ask):
             {"options": {"date_column": "sails", "date_from": "2030-01-01", "aggregate": "sum:masts"}},
         ):
             assert await asker.refusal({**works, **args}) == "INVALID_RECORD_QUERY_FIELD", args
+        # Python answers through a near name, or without a column that only adds to the rows. The engine refuses by
+        # name, and no caller sees its refusal: Python reads the call again.
+        for args, note in (
+            ({"columns": ["berth"]}, "Column 'berth' was read as 'berths'."),
+            ({"columns": ["vessel", "Sail area", "sails"]}, "There is no column 'Sail area' or 'sails' that you can read"),
+        ):
+            oracle, served = await asker.both({**works, **args})
+            assert len(oracle["rows"]) == 2 and oracle["column_note"].startswith(note), (args, oracle)
+            assert served.reply["error"]["code"] == "INVALID_RECORD_QUERY_FIELD", args
         # It looks at the columns before it reads a filter, a date or a limit.
         for fault in (
             {"filters": [{"column": "tons", "op": "near", "value": 1}]}, {"filters": [{"column": "tons", "op": "in", "value": 1}]},
