@@ -27,7 +27,7 @@ A Cloud export SHALL write each original that shared storage holds at the path t
 
 ### Requirement: An export keeps every shared object that something else refers to
 
-A Cloud export SHALL also keep an object at its storage path when any file in the archive holds its checksum, unless that file is a live page that got its name or that files another original. It SHALL keep an object at its storage path alone when its bytes do not match its checksum, when no page names it, or when its extra names would pass a limit of the archive. Names SHALL NOT make an export fail. The planned size that the pause reports SHALL leave room for a second copy of each shared object, up to the limit of an export.
+A Cloud export SHALL also keep an object at its storage path when any file in the archive holds its checksum, unless that file is a live page that got its name or that files another original. It SHALL keep an object at its storage path alone when its bytes do not match its checksum, when no page names it, or when its extra names would pass a limit of the archive. Names SHALL NOT make an export fail.
 
 #### Scenario: One of two copies is in Trash
 
@@ -44,3 +44,12 @@ A Cloud export SHALL also keep an object at its storage path when any file in th
 
 - **WHEN** a page names its original at a path that another file, a folder or the archive's path rules exclude
 - **THEN** the archive contains the object at its storage path, and the export completes
+
+### Requirement: The planned size of an export leaves room for names
+
+The pause of a Cloud export SHALL report a planned size that holds a second copy of each shared object, up to the limit of an export.
+
+#### Scenario: Two pages file the same large recording
+
+- **WHEN** two live pages file one large recording, and the pack may write no more than the planned size
+- **THEN** the archive contains the recording under both names
