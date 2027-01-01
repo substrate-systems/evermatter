@@ -2,18 +2,13 @@
 
 ### Requirement: A person can send one file from a page
 
-The reply to an upload of one file that is saved as it arrives SHALL include a `page` link: for `save_source` and `save_evidence` with `upload`, and for an Evidence upload with a destination. The link SHALL open `/upload/send`, on the origin of the upload's endpoint, with a page token in the URL fragment. An upload whose file goes in parts SHALL have no link, and its reply SHALL say that the file is too large for one. The page SHALL tell the person to cover any card number, security code or password before sending.
+The reply to an upload of one file that is saved as it arrives SHALL include a `page` link: for `save_source` and `save_evidence` with `upload`, and for an Evidence upload with a destination. The link SHALL open `/upload/send`, on the origin of the upload's endpoint, with a page token in the URL fragment. The page SHALL tell the person to cover any card number, security code or password before sending.
 
 #### Scenario: A client with no shell keeps the file
 
 - **WHEN** an agent calls `save_source` with `upload` and no `path`, and gives the person the page link
 - **THEN** the person picks the file on the page, and the page shows "Saved. You can close this page."
 - **AND** the Source has the title, the kind and the reason of the agent's call
-
-#### Scenario: A file that goes in parts has no page
-
-- **WHEN** an app asks for a ticket for a file that the server takes in parts
-- **THEN** the reply holds no `page`, and a step says that the file is too large for a link and names what takes it
 
 ### Requirement: The send page holds no secret
 
@@ -43,6 +38,15 @@ After a byte of a send was relayed, the gateway SHALL answer with the cell's ans
 
 - **WHEN** the cell saves the file and the login ended during the send
 - **THEN** the page says that the file is saved
+
+### Requirement: A file in parts has no link
+
+An upload whose file goes in parts SHALL have no link, and its reply SHALL say that the file is too large for one.
+
+#### Scenario: A file that goes in parts has no page
+
+- **WHEN** an app asks for a ticket for a file that the server takes in parts
+- **THEN** the reply holds no `page`, and a step says that the file is too large for a link and names what takes it
 
 ### Requirement: A save opens an upload for a file without a path
 
@@ -79,7 +83,7 @@ A page token SHALL open the same upload as the ticket in the reply, and a claim 
 
 ### Requirement: The server writes the words of the page
 
-The server SHALL give the text for each state of an upload, and the personal page and the Cloud page SHALL show that text unchanged. The states SHALL be `ready`, `arriving`, `saving`, `saved`, `not_saved`, `held`, `unknown`, `used`, `ended`, `too_large` and `busy`. A text SHALL say "saved" only when the save committed. A reason SHALL come from a closed list, and SHALL name no tool, count or stored page. One contract file SHALL hold the tables and every sentence of a page, and both the server and the gateway SHALL be tested against it.
+The server SHALL give the text for each state of an upload, and the personal page and the Cloud page SHALL show that text unchanged. The states SHALL be `ready`, `arriving`, `saving`, `saved`, `not_saved`, `held`, `unknown`, `used`, `ended`, `too_large` and `busy`. A text SHALL say "saved" only when the save committed. One contract file SHALL hold the tables and every sentence of a page, and both the server and the gateway SHALL be tested against it.
 
 #### Scenario: The save is refused
 
@@ -95,6 +99,15 @@ The server SHALL give the text for each state of an upload, and the personal pag
 
 - **WHEN** the file arrived and its save waits, is held or was kept for a later try
 - **THEN** the text says that the file arrived, is not saved yet, and that the person tells the assistant
+
+### Requirement: A refusal on the page tells nothing of the memory
+
+The reason in a page's text SHALL come from a closed list, and SHALL name no tool, count, title or stored page.
+
+#### Scenario: The server refuses for a reason of its own
+
+- **WHEN** a save is refused because of a rule about the memory
+- **THEN** the text says "Evermatter did not take this file" and names no rule
 
 ### Requirement: The page reads what became of its file
 
