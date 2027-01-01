@@ -886,6 +886,7 @@ def _prepare(
     vault_root: Path, path: str, caller: CallerView | None, purpose: str | None = None,
     freshness_stamp: str = "", *, timings: find_types.FindTimings | None = None,
     fold: str = context_catalogue.FOLD_INLINE, keyed: bool = False,
+    warm_wait: Callable[[], float] | None = None,
 ) -> _Prepared:
     """Resolve the ref and bring the catalogue forward. Reads no entry.
 
@@ -922,6 +923,7 @@ def _prepare(
             root, freshness_stamp=freshness_stamp, visible=lag_visible,
             registry_visible=caller.projects_admitted, fold=fold,
             abstains_on_lag=caller.restricted,  # `_usable` answers warming for it while the catalogue lags unlisted
+            warm_wait=warm_wait,
         )
     return _Prepared(root, target, ref, key, registries, caller, state, catalogue, unlisted)
 
@@ -2022,6 +2024,7 @@ def activation_packet(
     standing_rules: Callable[[CallerView, Mapping[str, Any]], dict[str, Any]] | None = None,
     reached: Callable[[], Collection[str]] | None = None,
     repository: str | None = None, workspace: str | None = None, repositories: Sequence[str] = (),
+    warm_wait: Callable[[], float] | None = None,
 ) -> dict[str, Any]:
     """Serve the turn-independent map from the published catalogue for this caller.
 
@@ -2073,7 +2076,7 @@ def activation_packet(
                     native_skills=native_skills, known_skills=known_skills, known_stance=known_stance,
                     known_profiles=known_profiles, turn=turn, focus=focus, snapshot=snapshot, positions=positions,
                     standing_rules=standing_rules, reached=reached, repository=repository, workspace=workspace,
-                    repositories=repositories,
+                    repositories=repositories, warm_wait=warm_wait,
                 )
         return _activation_packet(
             vault_root, max_chars, purpose, generation, timings, turn_leads, known_generation,
@@ -2081,7 +2084,7 @@ def activation_packet(
             native_skills=native_skills, known_skills=known_skills, known_stance=known_stance,
             known_profiles=known_profiles, turn=turn, focus=focus, snapshot=snapshot, positions=positions,
             standing_rules=standing_rules, reached=reached, repository=repository, workspace=workspace,
-            repositories=repositories,
+            repositories=repositories, warm_wait=warm_wait,
         )
 
 
@@ -2114,6 +2117,7 @@ def _activation_packet(
     standing_rules: Callable[[CallerView, Mapping[str, Any]], dict[str, Any]] | None = None,
     reached: Callable[[], Collection[str]] | None = None,
     repository: str | None = None, workspace: str | None = None, repositories: Sequence[str] = (),
+    warm_wait: Callable[[], float] | None = None,
 ) -> dict[str, Any]:
     freshness_key = str(generation.get("freshness_key") or "")
     with find_types.timing_span(timings, "working_set.catalogue"):
@@ -2130,7 +2134,7 @@ def _activation_packet(
         prepared = _prepare(
             root, MAP_REF, caller, purpose, freshness_key, timings=timings,
             fold=context_catalogue.FOLD_DEFER if deferring else context_catalogue.FOLD_INLINE,
-            keyed=family is not None,
+            keyed=family is not None, warm_wait=warm_wait,
         )
     catalogue = prepared.catalogue
     completion_holds = ExitStack()

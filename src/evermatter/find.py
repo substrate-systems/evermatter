@@ -1616,11 +1616,36 @@ def _released_to_words(
         return pending.releasing(view.page_hashes)
 
 
+def _await_warm_catalogue(warming: RetrievalIndexWarming) -> bool:
+    """Wait for a catalogue that is still warming, as long as this request may; True when it is ready to read.
+
+    A request without a time budget waits for nothing, and neither does a refusal of any other kind.
+    """
+    from . import foreground_priority, readiness, working_set_runtime
+
+    if warming.status != "warming" or warming.site != "catalog_proof_incomplete":
+        return False
+    seconds = working_set_runtime.first_turn_warm_wait_seconds()
+    if seconds <= 0:
+        return False
+    with foreground_priority.outside_foreground():
+        return readiness.wait("retrieval_catalog", seconds)
+
+
 def _with_catalog_scope(function):
     request_signature = inspect_signature(function)
 
     @wraps(function)
     def scoped(vault_root: Path, *args, **kwargs):
+        try:
+            return once(vault_root, *args, **kwargs)
+        except RetrievalIndexWarming as warming:
+            # A search soon after a start waits for the catalogue inside its own time, then reads again.
+            if not _await_warm_catalogue(warming):
+                raise
+        return once(vault_root, *args, **kwargs)
+
+    def once(vault_root: Path, *args, **kwargs):
         from . import lexstore, readiness, state_paths
         from .vault_store import read as store_read
 

@@ -2187,6 +2187,7 @@ def ensure_unlisted(
     registry_visible: bool = True,
     fold: str = FOLD_INLINE,
     abstains_on_lag: bool = False,
+    warm_wait: Callable[[], float] | None = None,
 ) -> tuple[str, ContextCatalogue | None, bool]:
     """`ensure`, naming only the lag that has no list: `(state, catalogue, unlisted)`.
 
@@ -2208,6 +2209,9 @@ def ensure_unlisted(
     then answers unlisted with no fold and no scheduling, apart from the edges
     that a rebuild owes. The scheduled pass itself passes `background`.
 
+    `warm_wait` gives the seconds a recall may wait for the first build of a managed
+    catalogue before it answers warming.
+
     `abstains_on_lag` says the reader answers warming while the catalogue is
     behind by unlisted work, so a background build scheduled for that lag
     starts without waiting out its gap. When its request holds back the index
@@ -2221,7 +2225,7 @@ def ensure_unlisted(
     # Anchors are mirrored from the activation index, so it is built and current first.
     state, index, index_stale = working_set_runtime.ensure_index(
         root, freshness_stamp=freshness_stamp, visible=visible, registry_visible=registry_visible,
-        abstains_on_lag=abstains_on_lag,
+        abstains_on_lag=abstains_on_lag, warm_wait=warm_wait,
     )
     if state != READY or index is None:
         return state, None, False
@@ -2230,7 +2234,11 @@ def ensure_unlisted(
         return UNAVAILABLE, None, False
     if not catalogue.built():
         if _managed() and fold != FOLD_BACKGROUND:
-            _schedule(root, freshness_stamp, "not_built", cold=True)
+            if working_set_runtime.build_and_wait(
+                root, lambda: _schedule(root, freshness_stamp, "not_built", cold=True), catalogue.built,
+                warm_wait() if warm_wait is not None else 0.0,
+            ):
+                return READY, catalogue, index_stale
             build_record.note_warming(
                 build_record.WAITING_ON_CONTEXT_CATALOGUE, working_set_runtime.background_build_state(root)
             )

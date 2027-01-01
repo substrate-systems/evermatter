@@ -1843,6 +1843,13 @@ def task_candidates(
     return ordered, [dict(pair) for pair in dict.fromkeys(tuple(item.items()) for item in missing)], link_targets
 
 
+def _links_loading(vault_root: Path) -> bool:
+    """Whether the graph of links is not read yet because this process is still starting."""
+    from . import epistemic_graph, readiness
+
+    return epistemic_graph.startup_source_proof_pending(vault_root) or readiness.warming_info() is not None
+
+
 def attach_task_links(
     vault_root: Path, candidates: Sequence[dict[str, Any]], *, link_targets: Mapping[str, Any], caller: Any,
     timings: Any = None, target_paths: dict[str, str] | None = None,
@@ -1884,7 +1891,7 @@ def attach_task_links(
         log.debug("task-context links unavailable", exc_info=True)
         links = None
     if links is None:
-        return ["lane_failed"]
+        return ["links_loading" if _links_loading(vault_root) else "lane_failed"]
     for candidate in candidates:
         listed, omitted = links.get(candidate["source_ref"], ((), 0))
         if target_paths is not None:

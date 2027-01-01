@@ -213,7 +213,8 @@ def test_an_index_with_no_anchors_builds_without_waiting_out_the_window(
 
     asked = time.monotonic()
     state, _index, _stale = working_set_runtime.ensure_index(vault, warm_wait=lambda: 10.0)
-    assert state == "index_warming"
+    # The request waits for the build, which a build held for the window would not have met.
+    assert state == "ready"
     working_set_runtime.join_builds(vault)
     assert time.monotonic() - asked < 15
     assert working_set_index.WorkingSetIndex(vault).anchors()
