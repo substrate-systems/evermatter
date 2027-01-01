@@ -75,6 +75,15 @@ def _sentinel(root):
     path.write_text("# Invented schema\n")
 
 
+def test_an_unfinished_upload_at_the_root_stays_out_of_the_operator_archive(tmp_path) -> None:
+    (tmp_path / "_UploadStage").mkdir()
+    (tmp_path / "_UploadStage" / ("0" * 32 + ".part")).write_bytes(b"half an upload")
+    (tmp_path / "Notes").mkdir()
+    (tmp_path / "Notes" / "kept.md").write_text("kept")
+
+    assert operator.archive_members(tmp_path) == [Path("."), Path("Notes"), Path("Notes/kept.md")]
+
+
 def test_operator_absence_requires_a_complete_file_only_source(tmp_path):
     original = tmp_path / "original"
     _sentinel(original)

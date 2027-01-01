@@ -344,9 +344,11 @@ def _remove_backref(source: str, wikilink: str) -> str:
     # An appended item stands in double quotes, so a name with a quote mark is escaped there.
     written = header_links.written_forms(wikilink)
     escaped = "(?:" + "|".join(map(re.escape, written)) + ")"
+    # Keep unmatched whitespace in one piece. A later line start inside
+    # that run would try the same text after the whitespace.
     updated = re.sub(
-        rf'(?m)^\s*-\s*["\']?{escaped}["\']?\s*\n?',
-        "",
+        rf'(?m)^\s*+-\s*["\']?{escaped}["\']?\s*|(?P<blank>^\s++)',
+        lambda match: match["blank"] or "",
         source,
     )
     inline = re.search(r"(?m)^(ingested_into:\s*)\[([^\n]*)\]\s*$", updated)

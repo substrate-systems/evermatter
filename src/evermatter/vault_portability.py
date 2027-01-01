@@ -36,9 +36,20 @@ from . import (
 from .governance import connector_boundary
 from .governance.principal import effective_principal
 from .held_fs import vault_name_key
-from .kbdir import is_managed_root_name, managed_join, managed_root_rel, managed_split
+from .kbdir import (
+    Layout,
+    Managed,
+    is_managed_root_name,
+    managed_join,
+    managed_root_rel,
+    managed_split,
+)
 
 MANIFEST_NAME = "exomem-manifest.json"
+# The archive's own bytes beside its members: the manifest's fixed fields, and per member its manifest
+# record and ZIP headers (local, central, ZIP64 and data descriptor), which grow with the path.
+ARCHIVE_BASE_BYTES = 64 * 1024
+MEMBER_OVERHEAD_BYTES = 512
 MANIFEST_SCHEMA_VERSION = 1
 # V2 is mandatory when protection must survive an older V1 reader.
 ARMED_MANIFEST_SCHEMA_VERSION = 2
@@ -93,8 +104,16 @@ class _ClassificationRule:
     matcher: Callable[[str, tuple[str, ...]], bool]
 
 
+def _state_member(state_relative: str) -> str:
+    """The archive path of a file from the external state folder: under the wrapper folder, in every layout.
+
+    `state_migration.scan_vault_state` takes the state out of the vault after a restore, and it reads no other place.
+    """
+    return managed_join(state_relative, layout=Layout.NESTED)
+
+
 def _is_review_state(path: str, _parts: tuple[str, ...]) -> bool:
-    return path == managed_join(".review-state.json")
+    return path == _state_member(".review-state.json")
 
 
 def _is_graph_commit_receipt(path: str, _parts: tuple[str, ...]) -> bool:
@@ -103,31 +122,28 @@ def _is_graph_commit_receipt(path: str, _parts: tuple[str, ...]) -> bool:
     Anchoring avoids allowing a similarly named directory to override the
     normal secret and unregistered-hidden-state fail-closed rules.
     """
-    return re.fullmatch(
-        re.escape(managed_join(".graph-commit-receipts/")) + r"[0-9a-f]{24}\.json",
-        path,
-    ) is not None
+    return re.fullmatch(re.escape(_state_member(".graph-commit-receipts/")) + r"[0-9a-f]{24}\.json", path) is not None
 
 
-# nosemgrep: ep-word-set -- folder names at the root of a vault that an export reserves: a closed set that this code defines.
-_RESERVED_FOLDERS = frozenset({"logs", "runtime-logs", "models", "secrets", "credentials"})
+# A setting can point the service's log folder into a vault. An export keeps these two names at the root out.
+_LOG_FOLDERS = frozenset({"logs", "runtime-logs"})
 
 
 def _is_owned_content(path: str, parts: tuple[str, ...]) -> bool:
-    """A page anywhere, or a file in a folder that is not reserved at the root, with no hidden name on its path.
+    """A page anywhere, or a file in a folder other than the log folders at the root, with no hidden name on its path.
 
-    The name rules for keys, models, logs and unfinished files hold at the root of a vault, in the reserved folders
-    there and under a hidden name. So a folder inside Evidence that the owner calls Models, or a presentation that ends in
-    `.key`, is theirs. Only the path decides, because a later check of the archive may run in a process that
-    has bound no layout or another one.
+    The name rules for keys, models, logs and unfinished files hold for files at the root of a vault and for hidden
+    names. So a folder that the owner calls Models, or a presentation that ends in `.key` in a folder, is theirs.
+    Only the path decides, because a later check of the archive may run in a process that has bound no layout or
+    another one.
     """
     if any(part.startswith(".") for part in parts):
         return False
-    return path.casefold().endswith(".md") or (len(parts) > 1 and parts[0].casefold() not in _RESERVED_FOLDERS)
+    return path.casefold().endswith(".md") or (len(parts) > 1 and parts[0].casefold() not in _LOG_FOLDERS)
 
 
 def _is_provider_log(path: str, parts: tuple[str, ...]) -> bool:
-    return (bool(parts) and parts[0].casefold() in {"logs", ".logs", "runtime-logs"}
+    return (bool(parts) and parts[0].casefold() in _LOG_FOLDERS | {".logs"}
             and not _is_owned_content(path, parts))
 
 
@@ -724,6 +740,14 @@ def _reject_unsafe_entry(source: Path, message: str) -> None:
         _fail("UNSAFE_SOURCE_ENTRY", message)
 
 
+def is_unfinished_upload(relative: str) -> bool:
+    """Whether the path is in the upload stage at the root of the vault, which a new archive leaves out.
+
+    This is no classification rule: such a rule would also refuse an archive of an earlier release that holds one.
+    """
+    return relative.partition("/")[0].casefold() == reserved_paths.UPLOAD_STAGE_DIRNAME.casefold()
+
+
 def iter_archive_members(vault_root: Path, drained: Any = None) -> Iterator[ArchiveMember]:
     """Every file that the classification puts in the archive, in walk order, unread.
 
@@ -766,10 +790,7 @@ def _iter_live_members(vault_root: Path) -> Iterator[ArchiveMember]:
             if normalized != relative:
                 _refuse_unnormalized_name(vault_root)
             classification = classify_artifact(normalized)
-            # Unfinished uploads at the root of the vault have no rule of their own. A rule would also refuse
-            # an archive of an earlier release that holds one, so only the walk leaves them out.
-            unfinished = normalized.partition("/")[0].casefold() == reserved_paths.UPLOAD_STAGE_DIRNAME.casefold()
-            if unfinished or classification.artifact_class is ArtifactClass.DISPOSABLE_RUNTIME:
+            if is_unfinished_upload(normalized) or classification.artifact_class is ArtifactClass.DISPOSABLE_RUNTIME:
                 # Still reject links and unsupported entries in excluded locations.
                 _reject_unsafe_entry(source, "vault exports accept regular files only")
                 continue
@@ -801,9 +822,7 @@ def _iter_live_members(vault_root: Path) -> Iterator[ArchiveMember]:
             for name in file_names:
                 source = current_path / name
                 state_relative = source.relative_to(state_dir).as_posix()
-                logical = _normalized_relative_path(
-                    managed_join(state_relative)
-                )
+                logical = _normalized_relative_path(_state_member(state_relative))
                 classification = classify_artifact(logical)
                 if classification.artifact_class is not ArtifactClass.PORTABLE_DERIVED:
                     source_stat = _safe_lstat(source)
@@ -1180,6 +1199,20 @@ def export_compatible_vault(
                            artifact_prefix="exomem-compatible-export")
 
 
+def _bind_layout(vault_root: Path) -> None:
+    """Bind the vault's own layout before a check reads a file at the managed root.
+
+    A script outside the service has bound none. It would then look for the connector protection of a vault whose
+    root is the managed root in the wrapper folder, find none, and export the vault as an unprotected one.
+    """
+    from . import layout
+
+    try:
+        layout.bind(vault_root)
+    except layout.LayoutError as error:
+        raise PortabilityError("INVALID_VAULT_STRUCTURE", "the vault's layout record is missing or cannot be read") from error
+
+
 def _publish_export(
     vault_root: Path | str,
     artifact_root: Path | str,
@@ -1198,6 +1231,7 @@ def _publish_export(
     effective_limits = limits or PortabilityLimits()
     _validate_limits(effective_limits)
     source_root = Path(vault_root).absolute()
+    _bind_layout(source_root)
     # Whole-vault export includes private contributors. A limited connector
     # loses this operation; explicit maintenance ingress retains export authority.
     if not connector_boundary.unrestricted(source_root, effective_principal()):
@@ -1295,6 +1329,7 @@ def prepare_quiesced_export(vault_root: Path) -> dict | None:
 
     The Cloud export's pause runs these on the live vault, because its pack reads only staged copies.
     """
+    _bind_layout(vault_root)
     if not connector_boundary.unrestricted(vault_root, effective_principal()):
         _fail("EXPORT_UNAVAILABLE", "whole-vault export is unavailable")
     armed_requirement = connector_boundary.read_requirement(vault_root)
@@ -1317,6 +1352,7 @@ def stream_quiesced_vault(
     effective_limits = limits or PortabilityLimits()
     _validate_limits(effective_limits)
     source_root = Path(vault_root).absolute()
+    _bind_layout(source_root)
     with drained_store(source_root, scratch or Path(tempfile.gettempdir())) as drained:
         return _stream_drained(source_root, sink, drained, context=context, limits=effective_limits)
 
@@ -1386,11 +1422,60 @@ def stream_planned_archive(
         check_member_limits(len(snapshots) + 1, member.size, total_bytes, effective_limits)
         snapshots.append(_SourceSnapshot(_normalized_relative_path(member.path), Path(), member.size, member.sha256,
                                          classify_artifact(member.path).artifact_class.value, None, member.write))
-    snapshots.sort(key=lambda snapshot: snapshot.path)
-    check_path_collisions(snapshot.path for snapshot in snapshots)
-    manifest = _build_manifest(snapshots, context, __version__, armed_requirement)
-    _write_export_archive(sink, snapshots, manifest)
+    # Names add records to the manifest. A vault whose manifest they would push over its limit leaves without them.
+    for candidate in (_with_original_names(snapshots, effective_limits), snapshots):
+        candidate.sort(key=lambda snapshot: snapshot.path)
+        check_path_collisions(snapshot.path for snapshot in candidate)
+        manifest = _build_manifest(candidate, context, __version__, armed_requirement)
+        if len(_canonical_json(manifest)) <= effective_limits.max_manifest_bytes:
+            break
+    _write_export_archive(sink, candidate, manifest)
     return manifest
+
+
+def planned_member_bytes(path_bytes: int, size: int) -> int:
+    """An upper bound of what one member adds to an archive: its bytes, manifest record and ZIP headers."""
+    return size + MEMBER_OVERHEAD_BYTES + 3 * path_bytes
+
+
+def planned_archive_bytes(paths_and_sizes: Iterable[tuple[str, int]]) -> int:
+    """An upper bound of the archive's size: the members' bytes plus the ZIP and manifest bytes around them."""
+    return ARCHIVE_BASE_BYTES + sum(planned_member_bytes(len(path.encode("utf-8")), size) for path, size in paths_and_sizes)
+
+
+def _with_original_names(snapshots: list[_SourceSnapshot], limits: PortabilityLimits) -> list[_SourceSnapshot]:
+    """Put each original of shared storage at the paths that its pages name, as `export_names.named` decides."""
+    from . import export_names
+
+    def allowed(path: str) -> bool:
+        top = path.split("/", 1)[0]
+        # An older release checks the archive with no layout bound, and reads a folder with this name as the managed root.
+        if is_managed_root_name(top, key=vault_name_key, layout=Layout.NESTED) != is_managed_root_name(top, key=vault_name_key):
+            return False
+        try:
+            return (vault_name_key(path) != vault_name_key(MANIFEST_NAME) and len(path.encode("utf-8")) <= limits.max_path_bytes
+                    and _normalized_relative_path(path) == path
+                    and classify_artifact(path).artifact_class is ArtifactClass.CANONICAL)
+        except (PortabilityError, ValueError):  # No archive can hold this path.
+            return False
+
+    planned = planned_archive_bytes((snapshot.path, snapshot.size) for snapshot in snapshots)
+    # The limit of a Cloud export is its planned size, which already spends the headers.
+    spare_bytes = limits.max_total_bytes - planned
+    # The documented restore takes the default limit. Names must not take an archive over it that fits without them.
+    restorable = PortabilityLimits().max_total_bytes - sum(snapshot.size for snapshot in snapshots)
+    if restorable >= 0:
+        spare_bytes = min(spare_bytes, restorable)
+    names = export_names.named(
+        [export_names.Member(snapshot.path, snapshot.source_path, snapshot.size, snapshot.sha256)
+         for snapshot in snapshots if snapshot.write is None],
+        others=[snapshot.path for snapshot in snapshots if snapshot.write is not None], allowed=allowed,
+        spare_files=limits.max_files - len(snapshots),
+        spare_bytes=spare_bytes,
+        cost=lambda path, size: planned_member_bytes(len(path.encode("utf-8")), size),
+    )
+    return [replace(snapshot, path=path, classification=classify_artifact(path).artifact_class.value)
+            for snapshot in snapshots for path in names.get(snapshot.path, (snapshot.path,))]
 
 
 def _json_no_duplicates(raw: bytes) -> Any:
@@ -1800,8 +1885,12 @@ def verify_export_stream(
             except (OSError, RuntimeError, zipfile.BadZipFile):
                 _fail("INVALID_ARCHIVE", "manifest cannot be read safely")
             manifest = _require_manifest_shape(_json_no_duplicates(manifest_raw))
-            records = _validate_manifest_records(manifest, entries)
-            boundary_entry = entries.get(connector_boundary.requirement_relative_path())
+            recorded = entries.get(_LAYOUT_RECORD)
+            if recorded is not None and recorded.file_size > effective_limits.max_manifest_bytes:
+                _fail("INVALID_ARCHIVE", "the layout record exceeds the parser bound")
+            with _archive_layout(None if recorded is None else archive.read(recorded)):
+                records = _validate_manifest_records(manifest, entries)
+                boundary_entry = entries.get(connector_boundary.requirement_relative_path())
             if manifest["schema_version"] == ARMED_MANIFEST_SCHEMA_VERSION:
                 if boundary_entry is None or boundary_entry.file_size > effective_limits.max_manifest_bytes:
                     _fail("INVALID_MANIFEST", "armed artifact is missing or exceeds the parser bound")
@@ -1843,14 +1932,54 @@ def verify_export_stream(
     )
 
 
+#: Where a vault whose root is the managed root records that layout.
+_LAYOUT_RECORD = f"_Schema/{reserved_paths.LAYOUT_RECORD_NAME}"
+
+
+def _layout_record(*roots: Path) -> bytes | None:
+    """The layout record of the first of `roots` that has one."""
+    for root in roots:
+        try:
+            return (root / _LAYOUT_RECORD).read_bytes()
+        except OSError:
+            continue
+    return None
+
+
+@contextmanager
+def _archive_layout(record: bytes | None) -> Iterator[None]:
+    """Read an archive's paths by the layout that the archive records, not by the one that this process has bound.
+
+    A restore script has bound none, and the same name means the program's state in one layout and the owner's file
+    in the other. The record alone decides: an archive without a readable one is read as `nested`, as before.
+    """
+    from . import kbdir, layout
+
+    managed = Managed(Layout.NESTED)
+    if record is not None:
+        try:
+            parsed = layout._parse_record(record.decode("utf-8", errors="replace"), _LAYOUT_RECORD, Path())
+        except layout.LayoutError:
+            pass
+        else:
+            if parsed.layout is Layout.ROOT:
+                managed = Managed(Layout.ROOT, parsed.unmanaged)
+    before = kbdir.bound()
+    kbdir.bind(managed)
+    try:
+        yield
+    finally:
+        kbdir.bind(before)
+
+
 def _verify_required_scaffold(records: Iterable[Mapping[str, Any]]) -> None:
     paths = {str(record["path"]) for record in records}
     # The schema is accepted at either location: `<managed root>/_Schema/` for an
     # archive taken before #488, `.exomem/schema/` for one taken after.
-    if not any(managed_split(path) is not None for path in paths) or not any(
-        path.startswith(managed_join("_Schema/")) or path.startswith(".exomem/schema/")
-        for path in paths
-    ):
+    # A vault whose root is the managed root holds the record of that layout.
+    managed = _LAYOUT_RECORD in paths or any(
+        managed_split(path) is not None for path in paths)
+    if not managed or not any(path.startswith((managed_join("_Schema/", layout=Layout.NESTED), "_Schema/", ".exomem/schema/")) for path in paths):
         _fail("INVALID_VAULT_STRUCTURE", "archive does not contain the required vault scaffold")
 
 
@@ -2154,36 +2283,37 @@ def prepare_restore(
     temporary = Path(tempfile.mkdtemp(prefix=f".{destination.name}-", dir=destination.parent))
     try:
         _extract_verified_archive(verified.archive_path, records, temporary)
-        _verify_staged_files(temporary, verified.manifest)
-        from . import structured_collections as collections
-        from .collection_store import authority, chain, connection, ownership
+        with _archive_layout(_layout_record(temporary)):
+            _verify_staged_files(temporary, verified.manifest)
+            from . import structured_collections as collections
+            from .collection_store import authority, chain, connection, ownership
 
-        try:
-            raw_marker = authority.read_marker(temporary)
-            marker = None if raw_marker is None else authority.parse_marker(temporary, raw_marker)
-            with checked_collection_replica(temporary) as verified_replica:
-                if verified_replica is not None:
-                    marker, _ = ownership.declarations(temporary, verified_replica.connection)
-        except (connection.CollectionStoreError, sqlite3.Error, chain.StoreChainError,
-                collections.CollectionError, ValueError):
-            _fail("INVALID_ARCHIVE", "collection store structure is invalid")
-        for record in records:
-            relative = record["path"]
-            # The manifest filename and storage strategy are fixed by structured-collections.
-            if PurePosixPath(relative).name != "_collection.md" or (
-                    marker is not None and authority.selected_entry(temporary, marker, relative) is not None):
-                continue
             try:
-                collection = collections.parse_manifest_bytes(temporary, relative, (temporary / relative).read_bytes())
-            except collections.CollectionError:
-                continue  # Preserve invalid manifests too; a restore does not repair their contracts.
-            if collection.storage.strategy == "markdown-items":
-                # ZIP files carry no empty directories. Their declared source is canonical;
-                # recreating it keeps an empty file collection writable after restore.
+                raw_marker = authority.read_marker(temporary)
+                marker = None if raw_marker is None else authority.parse_marker(temporary, raw_marker)
+                with checked_collection_replica(temporary) as verified_replica:
+                    if verified_replica is not None:
+                        marker, _ = ownership.declarations(temporary, verified_replica.connection)
+            except (connection.CollectionStoreError, sqlite3.Error, chain.StoreChainError,
+                    collections.CollectionError, ValueError):
+                _fail("INVALID_ARCHIVE", "collection store structure is invalid")
+            for record in records:
+                relative = record["path"]
+                # The manifest filename and storage strategy are fixed by structured-collections.
+                if PurePosixPath(relative).name != "_collection.md" or (
+                        marker is not None and authority.selected_entry(temporary, marker, relative) is not None):
+                    continue
                 try:
-                    (temporary / collection.storage.source).mkdir(parents=True, exist_ok=True)
-                except (FileExistsError, NotADirectoryError):
-                    pass  # Preserve conflicting canonical files; restore does not repair the collection.
+                    collection = collections.parse_manifest_bytes(temporary, relative, (temporary / relative).read_bytes())
+                except collections.CollectionError:
+                    continue  # Preserve invalid manifests too; a restore does not repair their contracts.
+                if collection.storage.strategy == "markdown-items":
+                    # ZIP files carry no empty directories. Their declared source is canonical;
+                    # recreating it keeps an empty file collection writable after restore.
+                    try:
+                        (temporary / collection.storage.source).mkdir(parents=True, exist_ok=True)
+                    except (FileExistsError, NotADirectoryError):
+                        pass  # Preserve conflicting canonical files; restore does not repair the collection.
         if os.path.lexists(destination):
             _fail("STAGING_ROOT_EXISTS", "restore staging root was claimed concurrently")
         os.rename(temporary, destination)
@@ -2340,6 +2470,16 @@ def publish_prepared_restore(
     rebuild_derived: Callable[[Path], None] | None = None,
 ) -> PublishedRestore:
     """Publish under the destination writer boundary and its durable restore link."""
+    # A failed attempt may have left the tree at either place.
+    with _archive_layout(_layout_record(prepared.staging_root, Path(live_root))):
+        return _publish_under_boundary(prepared, live_root, publish=publish, rebuild_derived=rebuild_derived)
+
+
+def _publish_under_boundary(
+    prepared: PreparedRestore, live_root: Path | str, *,
+    publish: Callable[[Path, Path], None] | None,
+    rebuild_derived: Callable[[Path], None] | None,
+) -> PublishedRestore:
     if prepared.manifest.get("schema_version") != ARMED_MANIFEST_SCHEMA_VERSION:
         return _publish_prepared_restore(prepared, live_root, publish=publish,
                                          rebuild_derived=rebuild_derived)

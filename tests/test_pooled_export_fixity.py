@@ -100,7 +100,8 @@ def _pause_and_pack(vault: Path, staging: Path, media_mode: str | None) -> tuple
 def test_an_export_of_a_pooled_archive_ships_one_copy_and_plans_no_store_fetch(
         vault: Path, selected_store, tmp_path_factory, monkeypatch):  # noqa: F811
     """A pooled original that a media store also holds is counted as evicted, so a retained export is refused as
-    unreachable, or a served one plans a store fetch and ships a second copy of bytes the pool already ships."""
+    unreachable, or a served one plans a store fetch and ships a second copy of bytes the pool already ships.
+    The one copy has the name that its page gives it, so that its owner can open it."""
     path = _stored(vault, "cached", 300)
     data = path.read_bytes()
     digest = _pool(vault, monkeypatch, path)
@@ -113,9 +114,9 @@ def test_an_export_of_a_pooled_archive_ships_one_copy_and_plans_no_store_fetch(
     with archive:
         names = archive.namelist()
         assert (paused.evicted, paused.evicted_bytes) == (0, 0)
-        assert logical not in names
-        assert archive.read(shared) == data
-        assert [name for name in names if archive.read(name) == data] == [shared]
+        assert shared not in names
+        assert archive.read(logical) == data
+        assert [name for name in names if archive.read(name) == data] == [logical]
         assert originals.sidecar_path(path).relative_to(vault).as_posix() in names
 
 

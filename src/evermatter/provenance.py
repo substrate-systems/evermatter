@@ -80,13 +80,12 @@ MAX_ORIGIN_BINDINGS = 32
 #: The word that opens a carrier. Text without it holds none.
 ORIGIN_MARK = "exomem-origin"
 _ORIGIN_HASH_RE = re.compile(r"[0-9a-f]{64}")
-_ORIGIN_COMMENT_RE = re.compile(r"<!--(?P<body>.*?)(?P<end>-->|\Z)", re.DOTALL)
 # A reserved opener is found directly, never through another comment's span:
 # a stray `<!--` earlier on the page must not swallow the carrier after it.
 _ORIGIN_OPENER_RE = re.compile(r"<!--(?=\s*exomem-origin(?:[:\s]|-->|\Z))", re.IGNORECASE)
 # Withholding fails closed: any reserved opener, in code or escaped or not.
 _WITHHELD_OPENER_RE = re.compile(r"<!--(?=\s*exomem-origin)", re.IGNORECASE)
-_ORIGIN_PAYLOAD_RE = re.compile(r"^\s*exomem-origin:v1\s+(.+?)\s*$", re.DOTALL)
+_ORIGIN_PAYLOAD_RE = re.compile(r"^\s*+exomem-origin:v1\s+(\S(?:.*\S)?|.)\s*+\Z", re.DOTALL)
 
 
 # Not frozen: contextlib assigns __traceback__ when an exception leaves a generator context manager.
@@ -563,26 +562,35 @@ def parse_origin(
         return OriginDocument("absent")
     if not may_have_origin(content):
         return OriginDocument("absent")
-    from .markdown_regions import code_spans, outside
+    from .markdown_regions import _escaped, code_spans
 
     blocks = []
-    code = code_spans(content)
+    closer = 0
+    code = iter(code_spans(content))
+    eof = (len(content), len(content))
+    code_start, code_end = next(code, eof)
     for opener in _ORIGIN_OPENER_RE.finditer(content):
-        if outside(content, opener.start(), code):
-            # Every opener outside code or an escape is a carrier, even one
-            # inside an earlier comment; each runs to its own first `-->`.
-            blocks.append(_ORIGIN_COMMENT_RE.match(content, opener.start()))
-    spans = _merged(match.span() for match in blocks)
+        start = opener.start()
+        while code_end <= start:
+            code_start, code_end = next(code, eof)
+        if start >= code_start or _escaped(content, start):
+            continue
+        # Nested openers can share a closer. Search again only once it
+        # falls before the next body, and remember a search that reached EOF.
+        if 0 <= closer < opener.end():
+            closer = content.find("-->", opener.end())
+        blocks.append((start, len(content) if closer < 0 else closer + 3))
+    spans = _merged(blocks)
     if not blocks:
         return OriginDocument("absent")
     try:
         if len(blocks) != 1:
             raise _origin_invalid("multiple designated origin blocks")
-        block = blocks[0]
-        match = _ORIGIN_PAYLOAD_RE.fullmatch(block.group("body"))
-        if not block.group("end") or match is None:
+        start, end = blocks[0]
+        match = None if closer < 0 else _ORIGIN_PAYLOAD_RE.fullmatch(content[start + 4:closer])
+        if match is None:
             raise _origin_invalid("origin block is malformed or unsupported")
-        if len(block.group().encode("utf-8")) > MAX_ORIGIN_BYTES:
+        if len(content[start:end].encode("utf-8")) > MAX_ORIGIN_BYTES:
             raise OriginError("ORIGIN_METADATA_TOO_LARGE", "origin metadata exceeds its byte cap")
         payload = json.loads(match.group(1), object_pairs_hook=_origin_object)
         payload = _origin_payload(payload, authoring=authoring)
@@ -710,8 +718,9 @@ def in_carrier(content: str) -> Callable[[int, int], bool]:
     return lambda start, end: any(low < end and start < high for low, high in spans)
 
 
-# A key:value token inside a comment. Value runs to the next whitespace.
-_TAG_RE = re.compile(r"([A-Za-z][\w-]*)\s*:\s*([^\s]+)")
+# A key:value token inside a comment. A bare key is skipped as a whole,
+# since starting at a later letter would read the same missing colon or value.
+_TAG_RE = re.compile(r"([A-Za-z][\w-]*+)(?:\s*+:\s*+(\S++))?")
 
 
 @dataclass
@@ -760,18 +769,21 @@ def _scan_body(
 
     regions = scan_markdown(body)
     comments_by_line: dict[int, list[str]] = {}
+    lineno, previous_end = 1, 0
     for start, end in regions.comment_spans:
         comment = body[start:end]
         if "\n" in comment or "\r" in comment or not comment.endswith("-->"):
             continue
-        lineno = body.count("\n", 0, start) + 1
+        lineno += body.count("\n", previous_end, start)
+        previous_end = end
         comments_by_line.setdefault(lineno, []).append(comment)
     findings: list[ProvenanceFinding] = []
     for lineno, line in enumerate(body.split("\n"), start=1):
         tags: dict[str, str] = {}
         for comment in comments_by_line.get(lineno, ()):
             for tm in _TAG_RE.finditer(comment.removeprefix("<!--").removesuffix("-->")):
-                tags[tm.group(1)] = tm.group(2)  # last-wins on duplicate keys
+                if tm[2] is not None:
+                    tags[tm[1]] = tm[2]  # last-wins on duplicate keys
         if not tags:
             continue
         if key_f is not None:

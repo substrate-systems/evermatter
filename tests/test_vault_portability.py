@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import stat
 import struct
 import warnings
@@ -12,8 +13,19 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
+from conftest import initialize_vault_state_offline
 
-from evermatter import __version__, reserved_paths, state_migration, state_paths
+from evermatter import (
+    __version__,
+    init,
+    kbdir,
+    layout,
+    original_pool,
+    reserved_paths,
+    review_state,
+    state_migration,
+    state_paths,
+)
 from evermatter import vault_portability as portability
 
 CREATED_AT = "2026-07-12T12:00:00+00:00"
@@ -186,7 +198,7 @@ def _raw_zip(
         ("Evidence/boats/models/hull.pdf", "canonical"),
         ("Evidence/credentials/passport.pdf", "canonical"),
         ("Evidence/boats/files/kitchen.lock", "canonical"),
-        ("credentials/token.json", "disposable-runtime"),
+        ("credentials/passport.pdf", "canonical"),
         # An archive of an earlier release can hold an unfinished upload, and must still restore.
         ("_UploadStage/0123456789abcdef0123456789abcdef.part", "canonical"),
         ("Knowledge Base/Entities/Models/Ship.md", "canonical"),
@@ -198,8 +210,9 @@ def _raw_zip(
         ("Knowledge Base/Evidence/work/master-key.txt", "canonical"),
         ("Models/Ship.md", "canonical"),
         ("logs/Trip.md", "canonical"),
-        ("models/encoder.bin", "disposable-runtime"),
-        ("secrets/token.txt", "disposable-runtime"),
+        ("models/hull.pdf", "canonical"),
+        ("secrets/recipe.txt", "canonical"),
+        ("token.key", "disposable-runtime"),
         ("Knowledge Base/.models/readme.md", "disposable-runtime"),
         ("Knowledge Base/Evidence/.secrets/token.md", "disposable-runtime"),
     ],
@@ -700,6 +713,80 @@ def test_archive_verification_enforces_configured_resource_limits(tmp_path: Path
         )
 
     assert _error_code(exc) == "RESOURCE_LIMIT_EXCEEDED"
+
+
+@pytest.mark.parametrize(("vault_layout", "decided"), [(kbdir.Layout.NESTED, True), (kbdir.Layout.ROOT, True),
+                                                      (kbdir.Layout.ROOT, False)])
+def test_a_new_vault_of_each_layout_exports_and_restores_in_a_process_that_bound_none(
+    tmp_path, vault_layout, decided
+) -> None:
+    """The documented script runs outside the service, so nothing has resolved the vault before it."""
+    vault = tmp_path / "source"
+    init.init_vault(vault, vault_layout=vault_layout)
+    base = vault if vault_layout is kbdir.Layout.ROOT else vault / "Knowledge Base"
+    _write(base / "Evidence/Case/talk.key", b"presentation")
+    first, second = (review_state.item_id(f"evermatter://memory/{name}") for name in ("harbour", "lighthouse"))
+    if decided:
+        review_state.ReviewStateStore(vault).apply(first, "a" * 64, action="dismiss")
+    kbdir.unbind()
+
+    exported = portability.export_quiesced_vault(vault, tmp_path / "artifacts", context=_context())
+    kbdir.unbind()
+    prepared = portability.prepare_restore(
+        exported.archive_path, tmp_path / "staging",
+        context=_context(operation_id="operation-restore-001", lifecycle_state="restore-staging"))
+    result = portability.publish_prepared_restore(prepared, tmp_path / "restored")
+
+    assert result.state == "published"
+    restored = tmp_path / "restored"
+    assert (restored / base.relative_to(vault) / "Evidence/Case/talk.key").read_bytes() == b"presentation"
+    assert layout.of(restored) is vault_layout
+    # The documented steps move the state out of the vault, and the next export takes it from there again.
+    initialize_vault_state_offline(restored, source="restore test")
+    decisions = review_state.ReviewStateStore(restored)
+    assert decisions.effective_state(first, "a" * 64)[0] == ("dismissed" if decided else "open")
+    decisions.apply(second, "b" * 64, action="dismiss")
+    portability.export_quiesced_vault(restored, tmp_path / "again", context=_context())
+
+
+@pytest.mark.parametrize("vault_layout", [kbdir.Layout.NESTED, kbdir.Layout.ROOT])
+def test_a_restore_of_each_layout_records_shared_storage_before_a_service_starts(tmp_path, vault_layout) -> None:
+    """A release without shared storage then refuses the restored vault, and never serves pages without their originals."""
+    vault = tmp_path / "source"
+    init.init_vault(vault, vault_layout=vault_layout)
+    base = vault if vault_layout is kbdir.Layout.ROOT else vault / "Knowledge Base"
+    _write(base / "_Originals" / original_pool._MARKER_NAME, original_pool._MARKER_BYTES)
+    kbdir.unbind()
+
+    exported = portability.export_quiesced_vault(vault, tmp_path / "artifacts", context=_context())
+    kbdir.unbind()
+    prepared = portability.prepare_restore(
+        exported.archive_path, tmp_path / "staging",
+        context=_context(operation_id="operation-restore-001", lifecycle_state="restore-staging"))
+    restored = portability.publish_prepared_restore(prepared, tmp_path / "restored").live_root
+
+    assert state_migration.SHARED_ORIGINALS_COMPATIBILITY_ID in state_migration.recorded_descriptor_ids(restored)
+
+
+@pytest.mark.parametrize("export", [portability.export_quiesced_vault, portability.export_compatible_vault])
+def test_a_root_vault_that_holds_a_copied_wrapper_folder_restores_in_a_process_that_bound_no_layout(tmp_path, export) -> None:
+    """The names that the program keeps in a nested vault are the owner's files in this one, for the export and the restore."""
+    vault = tmp_path / "source"
+    init.init_vault(tmp_path / "older", vault_layout=kbdir.Layout.NESTED)
+    init.init_vault(vault, vault_layout=kbdir.Layout.ROOT)
+    shutil.copytree(tmp_path / "older" / "Knowledge Base", vault / "Knowledge Base")
+    copied = "Knowledge Base/_Governance/README.md"
+    kbdir.unbind()
+
+    exported = export(vault, tmp_path / "artifacts", context=_context())
+    kbdir.unbind()
+    prepared = portability.prepare_restore(
+        exported.archive_path, tmp_path / "staging",
+        context=_context(operation_id="operation-restore-001", lifecycle_state="restore-staging"))
+    portability.publish_prepared_restore(prepared, tmp_path / "restored")
+
+    assert (tmp_path / "restored" / copied).read_bytes() == (vault / copied).read_bytes()
+    assert kbdir.bound().layout is kbdir.Layout.NESTED  # A restore leaves the process's own layout alone.
 
 
 def test_restore_round_trip_publishes_before_rebuild_and_preserves_canonical_bytes(

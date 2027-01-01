@@ -2805,6 +2805,10 @@ Three kinds of copy exist:
 - A backup copy is an export or another copy of the archive. A whole-archive
   export carries the canonical copies as they are. A compatibility export
   carries an ordinary file at each filing's path instead.
+  A Cloud export carries an ordinary file at the path of each live filing. It
+  also carries the canonical copy when another file in the archive, such as a
+  page in Trash, still refers to those bytes. Restore such an export with the
+  release that wrote it or a later one.
 
 ### Uploads and what they reveal
 
@@ -2922,6 +2926,18 @@ ordinary file at its filing's path. The export reads the source archive and
 changes nothing in it. Evermatter 0.182.0 is the declared release without shared
 storage: its own restore reads a compatibility export byte for byte.
 
+Every release up to 0.267.0, so also Evermatter 0.182.0, refuses the whole export
+with `DISALLOWED_ARTIFACT` when a page or file has a name that it keeps for
+itself. The same holds when such a release restores a Cloud export, in which
+originals have their own names. These names are any folder called
+`Models`, `Secrets` or `Credentials`, a folder called `Logs` or `Runtime-logs`
+at the top of the archive, and a file that ends in `.key`, `.pem`, `.p12`,
+`.pfx`, `.jwk`, `.tmp`, `.partial`, `.lock`, `.lck`, `.swp`, `.bak` or `~`.
+The same holds for a file called `lock`, `mutation.guard`, `oauth-token`,
+`session-token`, `encryption-key`, `master-key` or `service-credential`; the
+last five also with `.json`, `.yaml`, `.yml` or `.txt` after the name.
+Before you export for such a release, rename or move such folders and files.
+
 The export does these things:
 
 - It checks each original against its page's digest and size, and each page
@@ -2996,7 +3012,8 @@ To restore an export:
 1. Stop the Evermatter service that will serve the restored archive.
 2. Choose a new restore folder whose path does not exist yet.
 3. In the service's environment, run the script below with the Python interpreter of the Evermatter installation.
-4. If the script prints `published`, point the service at the restore folder, then start it.
+4. If the script prints `published`, point the service at the restore folder, then start it. If the start refuses and
+   names a migration command, run that command, then start the service again.
 5. If the script prints a code, run step 3 again with a new staging folder and a new restore folder.
 
 ```python
