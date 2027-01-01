@@ -763,7 +763,7 @@ def test_a_refresh_finds_a_collection_by_its_short_name(engine, tmp_path, monkey
 
 @ONE
 def test_a_vault_with_a_collection_lists_the_same_pages_for_a_title(engine, tmp_path, monkeypatch, packets, coordinator_url):  # noqa: F811
-    """Seven notes are titled "Tallow press", and the reply has room for three. In a vault that holds a collection, Python
+    """Seven notes are titled "Tallow press", and the reply lists them by rank. In a vault that holds a collection, Python
     counts the words of other pages than in one without. The engine did not, and showed other notes in another order."""
     bodies = {
         "Insights/tallow-press": "It stands in the yard and was bought from a chandler who had no room for it.",
@@ -780,7 +780,7 @@ def test_a_vault_with_a_collection_lists_the_same_pages_for_a_title(engine, tmp_
     packet, reply = told(engine, tmp_path, monkeypatch, packets, coordinator_url, pages, {"turn": "the tallow press"},
                          (collection("Candle deliveries"),))
     paths = [item["path"] for item in packet["turn_slice"]["items"]]
-    assert len(paths) == 3
+    assert len(paths) == 7
     assert [item["path"] for item in reply["turn_slice"]["items"]] == paths
 
 
@@ -829,7 +829,7 @@ SUBJECTS = ("kelvane throughput", "quillon vantry", "tarnmoor lattice", "brasken
     # The subjects of one list, of which one has two pages: it is listed, and the others are carried.
     (f"Compare {SUBJECTS[0]}, {SUBJECTS[1]}, {SUBJECTS[2]} and {SUBJECTS[3]}.", {1: 2}, 5, False),
     # More subjects than searches of their own, and more pages than one list shows.
-    (" ".join(f"What did we decide about the {one}?" for one in SUBJECTS), dict.fromkeys(range(5), 4), 12, True),
+    (" ".join(f"What did we decide about the {one}?" for one in SUBJECTS), dict.fromkeys(range(7), 2), 16, True),
 ], ids=["list", "many"])
 def test_a_turn_that_names_many_subjects_loses_none(engine, tmp_path, monkeypatch, packets, coordinator_url, turn, copies, named, more):  # noqa: F811
     """A turn names many subjects. The engine joined their words into few searches, listed the pages of the last ones only,
