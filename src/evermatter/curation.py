@@ -3271,43 +3271,64 @@ def _without_neighbours(item: Mapping[str, Any]) -> Mapping[str, Any]:
     return {**item, "prepared": {key: value for key, value in prepared.items() if key != "renames"}}
 
 
+#: The arguments of a step that name pages as a link does, by path, title or reference. A facet is one when its
+#: registry declares it, and a unit's relations sit in its observation. Every other page argument is a checked path.
+# nosemgrep: ep-word-set -- the writers' own argument names, fixed by their schemas.
+_LINK_ARGUMENTS: Final[Mapping[str, tuple[str, ...]]] = {
+    "create-note": ("sources", "bridge_of"),
+    "supersede": ("sources", "bridge_of"),
+    "create-entity": ("relations", "connections"),
+}
+
+
 def _links_by_view(
     root: Path, plan: Mapping[str, Any], step: Mapping[str, Any], item: Mapping[str, Any]
 ) -> tuple[Mapping[str, Any], Mapping[str, Any]]:
-    """A step and its binding with each link of the entity that it creates as a restricted caller reads it in a page:
-    its relations, connections, link facets and the links it leaves out.
+    """A step and its binding with each link that an argument names as a restricted caller reads it in a page: the
+    sources and bridged pages of a note, the relations of a unit, and the relations, connections, link facets and links
+    left out of an entity. Links inside text are marked where the reply leaves.
 
     The plan was sealed from its author's view, and holds a target as plain text or as a title too. The options of a
     link left out come from the page it names, so they go with its name.
     """
     from .governance import egress
 
-    if step["kind"] != "create-entity":
-        return step, item
-    args, prepared = dict(step["args"]), item.get("prepared") or {}
-    relations, connections, facets = (args.get(name) or () for name in ("relations", "connections", "facets"))
+    kind, args, prepared = step["kind"], step["args"], item.get("prepared") or {}
+    linked = {name: args[name] for name in _LINK_ARGUMENTS.get(kind, ()) if args.get(name)}
+    nested: dict[str, dict[str, Any]] = {}
+    if kind == "create-entity" and args.get("facets"):
+        nested["facets"] = _link_facets(root, plan, args)
+    elif kind == OBSERVE_UNIT_STEP_KIND and args["observation"].get("relations"):
+        nested["observation"] = {"relations": args["observation"]["relations"]}
     left_out = prepared.get("relations_left_out") or ()
-    link_facets = _link_facets(root, plan, args) if facets else {}
-    named = [*(row["target"] for row in (*relations, *left_out)), *connections]
-    for value in link_facets.values():
-        named.extend(value if isinstance(value, list) else [value])
-    # The entity writer passes over an empty connection, so a plan can hold one.
-    targets = list(dict.fromkeys(text for text in named if isinstance(text, str) and text.strip()))
+
+    def named(value: Any) -> Iterator[str]:
+        if isinstance(value, Mapping):
+            yield from named(value.get("target"))
+        elif isinstance(value, (list, tuple)):
+            for entry in value:
+                yield from named(entry)
+        # The writers pass over an empty link, so a plan can hold one.
+        elif isinstance(value, str) and value.strip():
+            yield value
+
+    values = [*linked.values(), *(value for fields in nested.values() for value in fields.values()), left_out]
+    targets = list(dict.fromkeys(named(values)))
     if not targets:
         return step, item
     shown = dict(zip(targets, egress.link_targets_by_view(root, str(item["path"]), targets), strict=True))
 
     def view(value: Any) -> Any:
-        if isinstance(value, list):
+        if isinstance(value, Mapping):
+            return {**value, "target": view(value["target"])} if "target" in value else value
+        if isinstance(value, (list, tuple)):
             return [view(entry) for entry in value]
         return shown.get(value, value) if isinstance(value, str) else value
 
-    if relations:
-        args["relations"] = [{**row, "target": view(row["target"])} for row in relations]
-    if connections:
-        args["connections"] = view(list(connections))
-    if link_facets:
-        args["facets"] = {**facets, **{name: view(value) for name, value in link_facets.items()}}
+    def viewed(fields: Mapping[str, Any]) -> dict[str, Any]:
+        return {name: view(value) for name, value in fields.items()}
+
+    args = {**args, **viewed(linked), **{name: {**args[name], **viewed(fields)} for name, fields in nested.items()}}
     if left_out:
         marker = egress.UNAVAILABLE_REFERENCE
         item = {**item, "prepared": {**prepared, "relations_left_out": [
@@ -3320,16 +3341,15 @@ def _leaf_by_view(root: Path, path: str, leaf: Mapping[str, Any]) -> Mapping[str
     """The reply of a step's writer as a restricted caller reads it.
 
     The step wrote the words of the plan's author, not of this caller. So a warning about a link that resolves to no
-    page this caller may see names the marker, the two advisories that list the names of such links stay out, also of
-    the block that the call carries after its batch, and a link left out shows as the page shows it.
+    page this caller may see names the marker, the two advisories that list the names of such links stay out, and a
+    link left out shows as the page shows it. `_advance` drops the names that a step leaves for the end of the call.
     """
-    from . import capture_sweep, due_state, relation_barrier
+    from . import capture_sweep, relation_barrier
     from .governance import egress
     from .vault import is_unresolved_link_warning, unresolved_link_warning
 
     if not egress.caller_restricted(root):
         return leaf
-    due_state.take_batch_referents(root)
     marker = egress.UNAVAILABLE_REFERENCE
 
     def view(value: Any) -> Any:
@@ -6391,9 +6411,11 @@ def _advance(
     """
     import time
 
-    from . import request_budget, writer_lease
+    from . import due_state, request_budget, writer_lease
     from .cli_ops import OpError
+    from .governance import egress
 
+    restricted = egress.caller_restricted(vault_root)
     budget = _call_budget()
     manager = writer_lease.active_manager()
     outer_hold = manager.holds_mutation_boundary(vault_root)
@@ -6415,6 +6437,11 @@ def _advance(
                 raise
             stop = error
             break
+        finally:
+            if restricted:
+                # A step can commit and then raise, and a batch goes on after an error that its caller answers. The
+                # names it links with no page are words of the plan's author, which no reply lists for this caller.
+                due_state.take_batch_referents(vault_root)
         if not result.get("mutated"):
             # Resuming a completed run only reads its result.
             break
@@ -6436,8 +6463,6 @@ def _advance(
     ):
         # The run renamed pages and ended, so the vault-wide name-drift row counts a set that
         # changed.
-        from . import due_state
-
         due_state.schedule_name_drift_refresh(vault_root)
     if stop is not None:
         # The stopped step's receipt, if any, changed the run's phase; the steps before it stay committed.

@@ -1837,13 +1837,13 @@ def test_the_findings_of_a_review_error_below_a_refusal_are_told_by_the_same_vie
     assert shown == owned.replace("[[Quiet Ledger]]", marker).replace("[[Dusk Book]]", marker)
 
 
-def _closed_by_path(root):
-    """The linked pages as files. The place of a page that is not made yet is judged by its path, so the scope names the
+def _closed_by_path(root, *also, files=True):
+    """The linked pages, as files unless a store holds them. The place of a page that is not made yet is judged by its path, so the scope names the
     closed page by its path."""
-    for rel, text in _LINKED_PAGES.items():
+    for rel, text in _LINKED_PAGES.items() if files else ():
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_bytes(text.encode())
-    restrict_external(root, f'paths: ["{_LEDGER.partition("/")[2]}"]')
+    restrict_external(root, f"paths: {json.dumps([rel.partition('/')[2] for rel in (_LEDGER, *also)])}")
 
 
 def test_a_stored_plan_shows_the_links_of_an_entity_that_it_creates_as_a_page_shows_them(vault):  # noqa: F811
@@ -1923,36 +1923,50 @@ def test_a_stored_plan_shows_the_link_facets_that_the_registry_declares_as_a_pag
         assert shown[1]["operator"] == "Open Chart" and preview_as(owner)["actions"] == steps
 
 
+def _crew_writer(root, tmp_path, monkeypatch, *, files=True):
+    """The linked pages, a restricted caller that may record people, and a call that applies, for one caller, a plan
+    that the owner wrote."""
+    from granted_writer import grant_writer
+
+    _closed_by_path(root, files=files)
+    people = "Knowledge Base/Entities/People"
+    (root / people).mkdir(parents=True, exist_ok=True)
+    guest = grant_writer(root, tmp_path, monkeypatch, writable_paths=["Notes/**", "Entities/**"], capture_paths=[people],
+                         protected=["01ARZ3NDEKTSV4RRFFQ69G5FAV"], assign_public_vocabulary=True)("external")
+
+    def applied_by(caller, names, **args):
+        steps = [{"step_id": f"entity-{number}", "kind": "create-entity", "args": {
+            "registry_scope": "public", "entity_type": "person", "name": name, **args}}
+            for number, name in enumerate(names)]
+        with request_scope(owner_principal(surface="mcp")):
+            sealed = _dispatched(root, "maintain_memory", mode="curation", curation_action="propose", plan={
+                "version": 1, "title": "Record the crew", "steps": steps}, response_detail="full")["diagnostics"]
+        with request_scope(caller):
+            return _dispatched(
+                root, "maintain_memory", mode="curation", curation_action="apply", run_id=sealed["run_id"],
+                plan_id=sealed["plan_id"], expected_plan_fingerprint=sealed["plan_fingerprint"], why="Approved.",
+                response_detail="full")
+
+    def saved(name):
+        page = f"{people}/{name}.md"
+        return (root / page).exists() if files else stored_body(root, page) is not None
+
+    return guest, applied_by, saved
+
+
 @pytest.mark.parametrize(("link", "prose"), [("[[Quiet Ledger]]", "Dusk Book"), ("Dusk Book", "Quiet Ledger")])
 def test_the_reply_to_a_plan_that_another_caller_wrote_shows_its_links_as_the_page_does(
         vault, tmp_path, monkeypatch, link, prose):  # noqa: F811
-    from granted_writer import grant_writer
-
     from evermatter import capture_sweep
 
     # The advisory about a name that two pages link needs a current link index, which this vault does not keep.
     monkeypatch.setattr(capture_sweep, "entity_candidate", lambda *_a, **_k: {"identities": [{"name": prose}]})
-    _closed_by_path(vault)
-    people = "Knowledge Base/Entities/People"
-    (vault / people).mkdir(parents=True, exist_ok=True)
-    guest = grant_writer(vault, tmp_path, monkeypatch, writable_paths=["Notes/**", "Entities/**"], capture_paths=[people],
-                         protected=["01ARZ3NDEKTSV4RRFFQ69G5FAV"], assign_public_vocabulary=True)("external")
-
-    def applied_by(caller, name):
-        steps = [{"step_id": "entity", "kind": "create-entity", "args": {
-            "registry_scope": "public", "entity_type": "person", "name": name, "summary": f"Works at [[{prose}]].",
-            "relations": [{"kind": "relates_to", "target": target} for target in (link, "[[Open Chart]]")]}}]
-        with request_scope(owner_principal(surface="mcp")):
-            sealed = curation.propose(vault, {"version": 1, "title": "Record the crew", "steps": steps})
-        with request_scope(caller):
-            return _dispatched(
-                vault, "maintain_memory", mode="curation", curation_action="apply", run_id=sealed["run_id"],
-                plan_id=sealed["plan_id"], expected_plan_fingerprint=sealed["plan_fingerprint"], why="Approved.",
-                response_detail="full")
-
-    owned, shown = applied_by(owner_principal(surface="mcp"), "Cy Dock"), applied_by(guest, "Bo Dock")
+    guest, applied_by, saved = _crew_writer(vault, tmp_path, monkeypatch)
+    args = {"summary": f"Works at [[{prose}]].",
+            "relations": [{"kind": "relates_to", "target": target} for target in (link, "[[Open Chart]]")]}
+    owned, shown = applied_by(owner_principal(surface="mcp"), ["Cy Dock"], **args), applied_by(guest, ["Bo Dock"], **args)
     assert [word for word in _CLOSED_WORDS if word in json.dumps(owned)]
-    assert shown["phase"] == "completed" and (vault / people / "Bo Dock.md").exists()
+    assert shown["phase"] == "completed" and saved("Bo Dock")
     assert not [word for word in _CLOSED_WORDS if word in json.dumps(shown)]
     leaf, marker = shown["diagnostics"]["step"]["leaf_result"], egress.UNAVAILABLE_REFERENCE
     # The writer orders the links that it leaves out by their identities, which differ from page to page.
@@ -1962,6 +1976,103 @@ def test_the_reply_to_a_plan_that_another_caller_wrote_shows_its_links_as_the_pa
     assert set(leaf["warnings"]) == {f"wikilink {marker!r} does not resolve to any file in the vault"}
     # The names of links without a page are the author's words, so no advisory lists them for this caller.
     assert "undeclared_referents" not in shown and "entity_candidate" in json.dumps(owned)
+
+
+@pytest.fixture
+def crew_writer(request, tmp_path, monkeypatch):
+    """`_crew_writer` in file mode, or with the service's own store thread."""
+    if getattr(request, "param", "file") == "file":
+        root = request.getfixturevalue("vault")
+        yield root, *_crew_writer(root, tmp_path, monkeypatch)
+        return
+    from evermatter.collection_store.writer import CollectionWriter
+
+    root = request.getfixturevalue("stored")
+    with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as handle:
+        _record_linked_pages(root, CollectionWriter(root, handle))
+    made = _crew_writer(root, tmp_path, monkeypatch, files=False)
+    with store_thread(root):
+        yield root, *made
+
+
+@pytest.mark.parametrize(("crew_writer", "ending"), [
+    ("file", "recovered"), ("service", "recovered"), ("file", "stopped"), ("file", "raised"),
+], indirect=["crew_writer"])
+def test_a_step_that_saves_and_then_raises_leaves_no_names_for_the_end_of_the_call(crew_writer, monkeypatch, ending):
+    from evermatter import due_state
+
+    vault, guest, applied_by, saved = crew_writer  # noqa: F811
+    summary, owner = "At [[Dusk Book]] and [[Night Shoal]].", owner_principal(surface="mcp")
+    link = commands.op_link
+    names = ["Bo Dock", "Di Dock"] if ending == "stopped" else ["Bo Dock"]
+
+    def saves_then_raises(*args, **fields):
+        link(*args, **fields)
+        raise ValueError("GOVERNANCE_CATALOG_PUBLICATION_UNCERTAIN: canonical bytes committed")
+
+    def settles_late(barrier):
+        if barrier == "after-leaf-witness" and saved(names[-1]):
+            raise curation.CurationRunBusy("CURATION_RUN_BUSY", "Another call finishes this step.")
+
+    if ending == "recovered":
+        monkeypatch.setattr(commands, "op_link", saves_then_raises)
+        owned, shown = applied_by(owner, ["Cy Dock"], summary=summary), applied_by(guest, names, summary=summary)
+        assert "Night Shoal" in json.dumps(owned["undeclared_referents"])
+        assert '"recovered-committed"' in json.dumps(shown) and shown["phase"] == "completed"
+    elif ending == "stopped":
+        monkeypatch.setattr(curation, "_fault_barrier", settles_late)
+        shown = applied_by(guest, names, summary=summary)
+        assert shown["diagnostics"]["stopped"]["code"] == "CURATION_RUN_BUSY"
+    else:
+        monkeypatch.setattr(curation, "_fault_barrier", settles_late)
+        with due_state.batch_scope(vault):
+            with pytest.raises(Exception, match="MUTATION_COMMITTED"):
+                applied_by(guest, names, summary=summary)
+        shown = due_state.take_batch_referents(vault)
+        assert shown == []
+    assert all(map(saved, names))
+    assert not [word for word in (*_CLOSED_WORDS, "Night Shoal") if word in json.dumps(shown)]
+
+
+_MINUTES = "Knowledge Base/Sources/Articles/dusk-minutes.md"
+
+
+def test_a_stored_plan_shows_the_pages_that_a_note_or_a_unit_names_as_a_page_shows_them(vault):  # noqa: F811
+    _closed_by_path(vault, _MINUTES)
+    for rel, title, number in ((_MINUTES, "Dusk Minutes", 201), (_MINUTES.replace("dusk", "day"), "Day Minutes", 202)):
+        (vault / rel).parent.mkdir(parents=True, exist_ok=True)
+        (vault / rel).write_text(f"---\ntitle: {title}\ntype: source\nsource_type: article\ncaptured: 2026-07-14\n"
+                                 f"exomem_id: 00000000-0000-4000-8000-000000000{number}\n---\n\n# {title}\n\nRead aloud.\n")
+    chart, text = "Knowledge Base/Notes/Observations/open-chart.md", "## Observations\n\n- [finding] The tide turns at noon. ^noon\n"
+    reviewed = {"content": text, "relation_disposition": "reviewed_none", "relation_review_reason": "It stands alone."}
+    sources = ["Dusk Minutes", "[[Dusk Minutes]]", "Day Minutes"]
+    bridge = {"bridge_of": ["Quiet Ledger", "Open Chart"], "bridge_scope": "the-quay", "bridge_review": "2099-01-01"}
+    correction = _correction(vault, "pier", "The pier floods at noon.")["steps"][0]
+    correction["args"]["observation"]["target_fingerprints"] = {}
+    correction["args"]["observation"]["relations"] = [
+        {"kind": "depends_on", "target": target} for target in ("Dusk Book", "Open Chart")]
+    plans = [
+        [{"step_id": "note", "kind": "create-note", "args": {
+            "title": "Noon", "sources": sources, **reviewed, **bridge}}],
+        [{"step_id": "next", "kind": "supersede", "args": {
+            "old_path": chart, "title": "Noon Chart", "sources": sources, "reason": "Newer.", **reviewed}}],
+        [correction],
+    ]
+    owner, marker = owner_principal(surface="mcp"), egress.UNAVAILABLE_REFERENCE
+    replies = []
+    for steps in plans:
+        with request_scope(owner):
+            run_id = curation.propose(vault, {"version": 1, "title": "Record noon", "steps": steps}, allow_records=True)["run_id"]
+        for caller in (owner, EXTERNAL):
+            with request_scope(caller):
+                replies.append(_dispatched(
+                    vault, "maintain_memory", mode="curation", curation_action="preview", run_id=run_id))
+        assert replies[-2]["actions"] == steps
+        assert not [word for word in _CLOSED_WORDS if word in json.dumps(replies[-1])]
+    note, successor, unit = (reply["actions"][0]["args"] for reply in replies[1::2])
+    assert note["sources"] == successor["sources"] == [marker, marker, "Day Minutes"]
+    assert note["bridge_of"] == [marker, "Open Chart"]
+    assert [row["target"] for row in unit["observation"]["relations"]] == [marker, "Open Chart"]
 
 
 def test_each_field_of_a_relation_fact_is_marked_or_names_no_page():
