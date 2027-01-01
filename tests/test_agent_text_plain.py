@@ -118,6 +118,9 @@ def _tool_allowed(name: str, wire: public_tools.WireTool, commands) -> set[str]:
     allowed = set(_schema_terms(public_surface._tool_schema(wire)))
     for route in wire.routes:
         allowed.update(public_surface._params(route.command))
+        if route.bag:
+            # A rare argument of the command travels in the tool's bag, so it is named through it.
+            allowed.update(f"{route.bag}.{argument}" for argument in public_surface._params(route.command))
     allowed.update(public_tools.TOOLS)
     allowed.update(public_surface.DOORS.values())
     allowed.update(public_surface.PASSTHROUGH_COMMANDS.values())

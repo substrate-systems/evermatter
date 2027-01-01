@@ -311,12 +311,12 @@ def test_chatgpt_still_saves_an_ordinary_source(vault, mcp):
     assert shows((vault / saved).read_text(encoding="utf-8")) == [SHORT]
 
 
-def test_the_reply_and_the_receipt_of_a_waiting_save_show_no_secret(vault, managers, drainer):
+def test_the_reply_and_the_receipt_of_a_waiting_save_show_no_secret(vault, source_schema, managers, drainer):
     _writer, holder = managers
     arguments = {"title": f"Locker {CARD}", "source_kind": "note", "content": TEXT, "keep_secret": True}
 
     with _Hold(holder, vault):
-        queued = _send(_command("capture_source"), vault, arguments)
+        queued = _send(_command("capture_source"), vault, arguments, injected=(source_schema,))
         waiting = _read_past_busy(vault, queued["queued_write"]["ref"])["queued_write"]
         listed = _queue_listing(vault)
     landed = _wait_for_state(vault, queued["queued_write"]["ref"], "applied")
