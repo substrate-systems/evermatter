@@ -72,7 +72,7 @@ A save that needs `index.md`, `log.md` or `Sources/index.md` and finds it missin
 
 ### Requirement: Nothing is built in a folder that lost its content
 
-On file storage, a save SHALL build a missing page only while the folder holds the shipped file that marks a vault and one of the vault's own pages: a listing or the list of projects. Otherwise, a save that needs the page, and any save in a folder without pages, SHALL be refused with `VAULT_NOT_CONNECTED`, write nothing there and keep its input. Settings files and a system's own files SHALL NOT count as pages.
+On file storage, a save SHALL build a missing page only while the folder holds the shipped file that marks a vault and one of its listings. Otherwise, a save that needs the page, and any save of a page in a folder without pages, SHALL be refused with `VAULT_NOT_CONNECTED`, write nothing there and keep its input. Settings files, the list of projects and a system's own files SHALL NOT count as pages.
 
 #### Scenario: The drive goes away while the service runs
 
@@ -115,7 +115,7 @@ The reply of a write that builds a listing again SHALL say that the listing was 
 
 ### Requirement: A missing list of projects is not replaced in silence
 
-A save that names a project and finds `_Schema/project-keys.yaml` missing SHALL put back the newest readable copy from Evermatter's trash, with the project's folder as that copy names it. Without such a copy it SHALL start a new list. The save SHALL go on in both cases, and the reply SHALL ask the owner to check the folder names in the list.
+A save that names a project and finds `_Schema/project-keys.yaml` missing SHALL put back the newest readable copy from Evermatter's trash, with the project's folder as that copy names it. Without such a copy it SHALL start a new list. In a folder that is known to be a vault the save SHALL go on in both cases, and the reply SHALL ask the owner to check the folder names in the list.
 
 #### Scenario: No copy in the trash
 

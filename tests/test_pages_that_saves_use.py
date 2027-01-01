@@ -491,13 +491,15 @@ def test_a_save_writes_nothing_in_a_folder_that_lost_its_content_and_keeps_the_t
     assert list((new_vault / KB / "Sources").rglob("*harbour-first.md"))
 
 
-@pytest.mark.parametrize("stray", ["desktop.ini", "_Schema/contracts/workflow/Software Delivery.md", ".exomem"])
+@pytest.mark.parametrize("stray", ["desktop.ini", "_Schema/contracts/workflow/Software Delivery.md", ".exomem", "the schema folders"])
 def test_files_that_prove_no_content_open_no_emptied_folder(new_vault, monkeypatch, stray):
     """A system's own file, a settings file and the shipped files can all be there while the vault's pages are not."""
     mcp = _mcp(monkeypatch)
     away = _disconnect(new_vault, ("Knowledge Base",))
-    if stray == ".exomem":
-        shutil.copytree(away / stray, new_vault / stray)
+    if stray in {".exomem", "the schema folders"}:
+        shutil.copytree(away / ".exomem", new_vault / ".exomem")
+        if stray == "the schema folders":
+            shutil.copytree(away / KB / "_Schema", new_vault / KB / "_Schema")
     else:
         (new_vault / KB / stray).parent.mkdir(parents=True, exist_ok=True)
         (new_vault / KB / stray).write_text("Left behind.\n", encoding="utf-8")
@@ -590,10 +592,12 @@ def test_the_single_store_keeps_the_text_when_its_folder_lost_its_content(store_
     assert "harbour-first" in entries and "harbour-second" in entries
 
 
-@pytest.mark.parametrize("left", [(), ("Knowledge Base",), ("Knowledge Base/Sources", ".exomem")])
+@pytest.mark.parametrize("left", [(), ("Knowledge Base",), ("Knowledge Base/Sources", ".exomem"), ("Knowledge Base/_Schema",)])
 def test_a_start_writes_nothing_in_a_folder_that_lost_its_content(new_vault, left):
     """The state record alone proves only that a vault was here."""
-    _disconnect(new_vault, left)
+    away = _disconnect(new_vault, left)
+    if (new_vault / KEYS).parent.is_dir():
+        shutil.copy(away / KEYS, new_vault / KEYS)
     before = sorted(new_vault.rglob("*"))
 
     server_runtime._restore_shipped_schema()

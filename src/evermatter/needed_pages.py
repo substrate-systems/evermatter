@@ -94,13 +94,13 @@ def _shipped_files(vault_root: Path) -> set[str]:
     return {relative_posix(folder / name, vault_root) for folder in folders for name in names}
 
 
-def own_page_is_here(vault_root: Path) -> bool:
-    """Whether the folder holds one of the vault's own pages that saves use: a list, or the list of projects.
+def a_list_is_here(vault_root: Path) -> bool:
+    """Whether the folder holds one of the lists that saves read: the only proof that the vault's content is there.
 
-    Only these prove that the vault's content is there. Shipped files are the same in every vault, and a sync can
-    bring them first or leave them behind, so they do not count.
+    Shipped files and the settings, the list of projects included, are in every vault from its first day, and a sync
+    can bring their folders first or leave them behind. So they do not count.
     """
-    return any((vault_root / rel).is_file() for rel in (*_listings(), _project_list(vault_root)))
+    return any((vault_root / rel).is_file() for rel in _listings())
 
 
 class VaultNotConnected(PathGuardError):
@@ -160,14 +160,14 @@ def require_vault_here(vault_root: Path) -> None:
 
     An unmounted drive or an unfinished sync leaves an empty folder at the vault's path, or one with the shipped files
     alone. A page built there would start a second vault beside the real one. So the folder has to pass as a vault and
-    hold one of the vault's own pages. In the single store the store holds the pages, so it decides.
+    hold one of its lists. In the single store the store holds the pages, so it decides.
     """
     from . import vault
     from .vault_store import mode
 
     if mode.store_mode_active(vault_root):
         return
-    if not vault._is_vault(vault_root) or not own_page_is_here(vault_root):
+    if not vault._is_vault(vault_root) or not a_list_is_here(vault_root):
         raise VaultNotConnected(VAULT_NOT_CONNECTED, _NOT_CONNECTED)
 
 

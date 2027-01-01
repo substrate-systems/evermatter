@@ -2,7 +2,7 @@
 
 ### Requirement: A start puts missing shipped files back in a known vault
 
-Before a service start checks its folder, it SHALL put back the missing shipped schema files that it could not go on without. It SHALL do so only when this machine has a completed state record for the folder and the folder holds one of the vault's own lists: `index.md`, `log.md`, `Sources/index.md` or the list of projects. It SHALL change no file that is there, and SHALL name the files in the service log. Otherwise the start SHALL go on to its ordinary check.
+Before a service start checks its folder, it SHALL put back the missing shipped schema files that it could not go on without. It SHALL do so only when this machine has a completed state record for the folder and the folder holds one of its lists: `index.md`, `log.md` or `Sources/index.md`. It SHALL change no file that is there, and SHALL name the files in the service log. Otherwise the start SHALL go on to its ordinary check.
 
 #### Scenario: The shipped folder was removed
 
@@ -12,7 +12,7 @@ Before a service start checks its folder, it SHALL put back the missing shipped 
 
 #### Scenario: A folder that lost its content
 
-- **WHEN** this machine has a completed state record for the folder, but only an empty `Knowledge Base` folder is left in it
+- **WHEN** this machine has a completed state record for the folder, but only an empty `Knowledge Base` folder, or one with the settings alone, is left in it
 - **THEN** the start writes nothing in it and is refused as before
 
 #### Scenario: A folder that is no vault

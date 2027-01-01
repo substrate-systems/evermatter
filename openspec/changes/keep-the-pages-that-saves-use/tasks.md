@@ -14,7 +14,7 @@
 
 ## 3. Starts and set-up
 
-- [x] 3.1 A start puts missing shipped files back when the state record and one of the vault's own pages are there.
+- [x] 3.1 A start puts missing shipped files back when the state record and one of its lists are there.
 - [x] 3.2 `init --force` keeps the owner's files in `_Schema/`.
 
 ## 4. An unexpected error
