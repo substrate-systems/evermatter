@@ -309,10 +309,18 @@ def place_row_id(row: dict[str, Any], found: str, *, declared: Container[str] = 
     """Put a row's id under the first of `ROW_ID_SLOTS` that neither the row nor a ``declared`` field holds.
 
     ``declared`` names the collection's fields where a row can leave one out, as a version-1 row does.
+    The id comes first, before the row's key: an agent that edits the row takes the first value that looks like an id.
     """
     slot = next((name for name in page_ids.ROW_ID_SLOTS if name not in row and name not in declared), None)
     if slot is not None:
-        row[slot] = found
+        _put_first(row, slot, found)
+
+
+def _put_first(reply: dict[str, Any], name: str, value: object) -> None:
+    rest = dict(reply)
+    reply.clear()
+    reply[name] = value
+    reply.update(rest)
 
 
 def mark_receipt(receipt: dict[str, Any], key: object, version: object) -> None:
@@ -324,7 +332,7 @@ def mark_receipt(receipt: dict[str, Any], key: object, version: object) -> None:
     commits no single row names none.
     """
     if isinstance(key, str) and isinstance(version, str):
-        receipt[page_ids.ROW_ID_SLOTS[0]] = page_ids.part_id(key, version)
+        _put_first(receipt, page_ids.ROW_ID_SLOTS[0], page_ids.part_id(key, version))
 
 
 def id_head(item_id: str) -> str:
