@@ -6,7 +6,6 @@ import datetime as dt
 import hashlib
 import json
 import re
-import unicodedata
 from bisect import bisect_left
 from collections import Counter
 from collections.abc import Callable, Mapping
@@ -42,6 +41,7 @@ from . import (
     semantic_writes,
     session_units,
     temporal,
+    unicode_forms,
     unit_edges,
     unit_references,
     vault,
@@ -2998,7 +2998,7 @@ def _canonical_tags(values: list[str]) -> tuple[str, ...]:
     tags: list[str] = []
     seen: set[str] = set()
     for raw in values:
-        tag = unicodedata.normalize("NFKC", str(raw).strip()).casefold()
+        tag = unicode_forms.normalize("NFKC", str(raw).strip()).casefold()
         valid = bool(
             _TAG_RE.fullmatch(tag)
             and (tag[0].isalpha() or tag[0].isdigit())

@@ -15,7 +15,6 @@ import sqlite3
 import stat
 import threading
 import time
-import unicodedata
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -52,6 +51,7 @@ from . import (
     semantic_authoring,
     semantic_language_registry,
     semantic_units,
+    unicode_forms,
     vault,
     vault_skills,
 )
@@ -7828,7 +7828,7 @@ def _dependency_fold(key: str) -> str:
     A superset of each resolver match: a title matches NFC and lower-cased (`vault.title_key`),
     a path or a stem as written, so a link typed decomposed reaches the title it resolves to.
     """
-    return unicodedata.normalize("NFC", key).casefold()
+    return unicode_forms.normalize("NFC", key).casefold()
 
 
 def _dependency_key(raw_target: str) -> str:

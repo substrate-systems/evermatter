@@ -14,13 +14,20 @@ import logging
 import os
 import sqlite3
 import time
-import unicodedata
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 
-from .. import find_corpus, find_types, ocr_facts, recall_space, reserved_paths, vault
+from .. import (
+    find_corpus,
+    find_types,
+    ocr_facts,
+    recall_space,
+    reserved_paths,
+    unicode_forms,
+    vault,
+)
 from . import (
     authorization_custody,
     membership,
@@ -639,7 +646,7 @@ def _normalize_markdown_mutations(
             raise CatalogPublicationError(
                 "catalog publication mutation is not canonical Markdown"
             )
-        alias = unicodedata.normalize("NFC", relative).casefold()
+        alias = unicode_forms.normalize("NFC", relative).casefold()
         if alias in aliases:
             raise CatalogPublicationError(
                 "catalog publication Markdown targets collide"
@@ -679,7 +686,7 @@ def _normalize_catalog_removals(
             raise CatalogPublicationError(
                 "catalog removal lacks an exact predecessor binding"
             )
-        alias = unicodedata.normalize("NFC", relative).casefold()
+        alias = unicode_forms.normalize("NFC", relative).casefold()
         if alias in aliases:
             raise CatalogPublicationError("catalog publication removal targets collide")
         aliases.add(alias)
@@ -701,7 +708,7 @@ def _validate_catalog_content_paths(content_paths: tuple[str, ...]) -> None:
             raise CatalogPublicationError(
                 "non-Markdown content publication is not available"
             )
-        alias = unicodedata.normalize("NFC", candidate.as_posix()).casefold()
+        alias = unicode_forms.normalize("NFC", candidate.as_posix()).casefold()
         if alias in aliases:
             raise CatalogPublicationError("catalog publication content paths collide")
         aliases.add(alias)
@@ -1783,7 +1790,7 @@ def _prepare_markdown_batch(
         normalized = _normalize_markdown_mutations(root, mutations)
     normalized_removals = _normalize_catalog_removals(root, removals)
     membership_aliases = [
-        unicodedata.normalize("NFC", relative).casefold()
+        unicode_forms.normalize("NFC", relative).casefold()
         for relative, _mutation in (*normalized_removals, *normalized)
     ]
     if len(membership_aliases) != len(set(membership_aliases)):

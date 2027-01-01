@@ -57,6 +57,7 @@ from . import (
     request_side,
     save_answer,
     sidecar_store,
+    unicode_forms,
     write_advice,
 )
 from . import capabilities as capabilities_module
@@ -6393,7 +6394,7 @@ def _receipt_tag(key: str) -> str:
 def _nfc(value: Any) -> Any:
     """Normalise every string in an argument tree, so one text composed two ways is one request."""
     if isinstance(value, str):
-        return unicodedata.normalize("NFC", value)
+        return unicode_forms.normalize("NFC", value)
     if isinstance(value, Mapping):
         return {_nfc(key): _nfc(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
