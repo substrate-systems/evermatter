@@ -2,7 +2,7 @@
 
 ## Why
 
-Evermatter gives an agent two rules for the same moment. The capture check says to replace at once what the person corrects. The served envelope and the skill say that every supersession needs the person's confirmation first. The contract for capture already files such a correction under unasked saving, so the envelope is the text that disagrees. An agent that follows the second rule asks "shall I replace it?" right after the person said that the old line is wrong. An agent that stops there leaves the wrong line as the current answer.
+Evermatter gives an agent two rules for the same moment. The capture check said to replace at once what the person corrects. The served envelope and the skill say that every supersession needs the person's confirmation first. The contract for capture already files such a correction under unasked saving, so the envelope is the text that disagrees. An agent that follows the second rule asks "shall I replace it?" right after the person said that the old line is wrong. An agent that stops there leaves the wrong line as the current answer.
 
 Four texts also still send a correction of one claim to `edit_note`, which overwrites. `add_observation` with `replaces` does it without an overwrite, and the supersession reference already teaches it.
 

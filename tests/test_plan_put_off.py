@@ -124,6 +124,8 @@ def test_a_day_in_a_field_that_the_plan_does_not_read_is_saved_and_the_reply_say
     assert row_of(root)["deferred_until"] == "2026-12-18" and marked_on(root) == [*range(11, 20)]
     for changes in ({"later": "2026-12-18", "deferred_until": "2026-12-19"}, {"deferred_until": None}):
         assert "not put off" not in put_off(root, row_of(root), **changes)["user_summary"]
+    cleared = put_off(root, row_of(root), later=None, deferred_until="2026-12-20")["user_summary"]
+    assert "The item is not put off yet: this plan keeps that day in later" in cleared
 
 
 def test_a_put_off_that_a_busy_store_queues_gives_the_plan_its_field_when_it_is_saved(service, monkeypatch):

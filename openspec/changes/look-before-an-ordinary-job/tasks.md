@@ -1,6 +1,6 @@
 ## 1. Change
 
-- [x] 1.1 Add the clause to the server's instructions within their limit, and to the recall text of `balanced` and `maximal`, and let the retrieval reminder skip no job.
+- [x] 1.1 Add the clause to the server's instructions within their limit, and to the recall text of `balanced`, and let the retrieval reminder skip no job.
 - [ ] 1.2 With the sentence as it ships, play ordinary jobs, passing remarks and general questions on the old and the new text.
 
 ## 2. After the release
