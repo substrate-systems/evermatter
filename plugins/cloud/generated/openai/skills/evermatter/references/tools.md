@@ -56,12 +56,13 @@ A held upload works on a personal server and on Evermatter Cloud.
 1. Choose the lane by what the file is for: `source` for material to reason from, `evidence` for proof.
 2. Read the file's SHA-256, exact size in bytes, and name without its folder.
 3. Call `upload_files` with `expected_sha256`, `size_bytes`, `filename`, and the lane from step 1.
-   For proof, include `scope` and `category` to save on arrival and skip step 6.
+   For proof, include `scope` and `category`, always both, to save on arrival and skip step 6. The lane `source`
+   takes neither.
    If the service refuses the file name, retry without `size_bytes` or `filename`. A ticket with no `size_bytes`
    keeps the default one-request limit: for a larger file, give `size_bytes` and the name again.
    For several files, call once with `uploads`: up to eight items, each with `filename`, `size_bytes` and
-   `expected_sha256`. Give no top-level `filename` or `size_bytes` with it. Lane, `scope` and `category`
-   apply to all. The reply lists one ticket per file in `tickets`, in the order given, or issues none
+   `expected_sha256`. Give no top-level `filename` or `size_bytes` with it. Lane, `scope`, `category` and a
+   `description` beside `uploads` apply to all; an item's own `description` wins. The reply lists one ticket per file in `tickets`, in the order given, or issues none
    and says why, such as too little room for the files together.
 4. The reply's `send.ticket` is a secret: never print it or put it in a message. It works for one
    send within fifteen minutes; a file sent in parts resumes from the block's private record after that.

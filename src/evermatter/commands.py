@@ -13116,7 +13116,7 @@ def _download_outcome(handoffs: list[dict]) -> str:
 
 
 def op_transfer_artifact(
-    vault_root: Path, operation: str = "upload", lane: str = "evidence",
+    vault_root: Path, operation: str = "upload", lane: str | None = None,
     artifact: str | None = None, expected_sha256: str | None = None,
     hold: bool = False, artifacts: list[str] | None = None,
     uploads: list[str] | None = None,
@@ -13147,7 +13147,7 @@ def op_transfer_artifact(
         import_identity: Durable external ID for a held Source upload.
         size_bytes: Exact file size for admission; give the filename too.
         filename: Name of the file to upload with the declared size.
-        lane: Upload target: source (raw) or evidence (proof); token-bound.
+        lane: Upload target: source (raw) or evidence (proof, the default); token-bound.
             Ignored for downloads.
         uploads: Cancellation only: held-upload references or `upload-` names owned by this login.
         scope: Evidence upload only: with category, the send saves the file there on arrival.
@@ -13155,7 +13155,8 @@ def op_transfer_artifact(
         description: One caption. Evidence with scope and category saves it with the file; other uploads keep none.
         status: Status read only: the `upload-` name a destination ticket's reply carried.
         batch: Upload only: up to 8 files, each {filename, size_bytes, expected_sha256, description}, one ticket
-            each. Lane, scope and category are shared; give no top-level filename, size_bytes or digest with it.
+            each. Lane, scope, category and description are shared, and a file's own description wins; give no
+            top-level filename, size_bytes or digest with it.
     """
     from . import cloud_cell
     from .cli_ops import OpError
@@ -13178,19 +13179,22 @@ def op_transfer_artifact(
 
     if status is not None:
         raise ValueError(f"INVALID_MODE: `status` belongs to uploads.status; remove it for {operation}")
+    lane_given = lane is not None
+    if lane is None:
+        lane = "evidence"
 
     if batch is not None:
         stray = next(
             (name for name, value in (
                 ("artifact", artifact), ("artifacts", artifacts), ("uploads", uploads),
                 ("expected_sha256", expected_sha256), ("import_identity", import_identity),
-                ("size_bytes", size_bytes), ("filename", filename), ("description", description),
+                ("size_bytes", size_bytes), ("filename", filename),
             ) if value is not None),
             None,
         )
         if operation != "upload" or stray is not None:
             raise ValueError(
-                "INVALID_MODE: `batch` takes only an upload's lane, scope and category"
+                "INVALID_MODE: `batch` takes only an upload's lane, scope, category and description"
                 + ("" if stray is None else f"; remove `{stray}` and give it inside each item of `batch`")
             )
 
@@ -13201,19 +13205,20 @@ def op_transfer_artifact(
         raise ValueError("INVALID_IMPORT_IDENTITY: use a held Source upload with expected_sha256")
 
     if (size_bytes is not None or filename is not None) and (
-        operation != "upload" or (expected_sha256 is None and scope is None)
+        operation != "upload" or (expected_sha256 is None and scope is None and category is None)
         or artifact is not None or artifacts is not None or uploads is not None
     ):
         raise ValueError("INVALID_MODE: declare the file on a held upload or an Evidence upload with scope and category")
     held_only = hold
     destination = None
     if scope is not None or category is not None:
-        given = next(name for name, value in (("scope", scope), ("category", category)) if value is not None)
-        if operation != "upload" or lane != "evidence" or scope is None or category is None:
-            raise ValueError(
-                f"INVALID_MODE: `{given}` belongs to an evidence upload that saves on arrival; "
-                "remove it, or pass both scope and category with lane evidence"
-            )
+        from . import upload_handoff
+
+        place = [name for name, value in (("scope", scope), ("category", category)) if value is not None]
+        if operation != "upload":
+            raise ValueError(f"INVALID_MODE: `{place[0]}` belongs to an upload; remove it for {operation}")
+        if (refusal := upload_handoff.place_refusal(lane, place)) is not None:
+            raise ValueError(f"INVALID_MODE: {refusal}")
         for name, value in (("artifact", artifact), ("artifacts", artifacts), ("uploads", uploads),
                             ("import_identity", import_identity)):
             if value is not None:
@@ -13228,8 +13233,9 @@ def op_transfer_artifact(
     if batch is not None:
         from . import upload_handoff
 
-        return upload_handoff.prepare_batch(
-            vault_root, batch, lane=lane, scope=scope, category=category, held_only=hold)
+        reply = upload_handoff.prepare_batch(
+            vault_root, batch, lane=lane, scope=scope, category=category, description=description, held_only=hold)
+        return upload_handoff.say_evidence_by_place(reply) if destination is not None and not lane_given else reply
     if operation == "cancel":
         from . import held_uploads, upload_handoff
 
@@ -13330,10 +13336,11 @@ def op_transfer_artifact(
         from . import upload_handoff
 
         # A ticket that saves on arrival is the held route with its destination fixed now; the digest is optional.
-        return upload_handoff.prepare_upload(
+        reply = upload_handoff.prepare_upload(
             vault_root, lane=lane, expected_sha256=expected_sha256, destination=destination,
             size_bytes=size_bytes, filename=filename,
         )
+        return reply if lane_given else upload_handoff.say_evidence_by_place(reply)
     if cloud_cell.cloud_mode_enabled() and not hold:
         # A Cloud cell has the gateway's held-upload receiver and its proved exact-original download: no credential route.
         if operation != "download" or not artifact:
