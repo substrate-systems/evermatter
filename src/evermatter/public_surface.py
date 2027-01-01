@@ -24,7 +24,7 @@ from difflib import get_close_matches
 from pathlib import Path
 from typing import Any
 
-from . import operation_entries, wire_refusal
+from . import file_routes, operation_entries, wire_refusal
 from .operation_entries import Effect, Rendering
 from .public_tools import TOOLS, Context, Refusal, WireTool
 from .write_intake_settle import SETTLE_CALL, dismissal_help
@@ -663,7 +663,7 @@ def _door_call(
 
 _IMPORT_GUIDE = (
     "Send a folder to a personal server as one archive, in three steps, from a client that can run a shell command or has a networked sandbox. "
-    "A client with neither cannot: tell the person to stage the folder with the skill's import steps. Evermatter Cloud refuses lane `import`; its folders go through the skill's Cloud import steps. "
+    "A client with neither cannot: tell the person to stage the folder with the skill's import steps. Evermatter Cloud refuses lane `import`; its folders go through the skill's Cloud import steps or the person's Home page. "
     "1. From the folder's parent, pack the folder as one tar or zip archive, and take its SHA-256, "
     "exact size in bytes and file name. "
     "2. Call upload_files with lane `import`, that expected_sha256, `size_bytes` and `filename`, then send the archive "
@@ -683,7 +683,10 @@ _FILE_GUIDE = (
     "skill's upload block, giving it the reply's `send.url` and `send.ticket` and the file's path. The block sends the file, "
     "in parts when it is large, and the file is saved on arrival with the call's arguments. It prints the server's answer: "
     "repeat that answer's `outcome` to the person. A skill that expects a command in the reply is out of date: the plugin needs an update. "
-    "If your client blocks the shell before the block runs, answer only: 'I couldn't save the file because this client blocked the upload.' "
+    "With no shell or no such skill, read_instructions topic `upload-block` says what keeps the file instead. "
+    "If your client blocks the shell before the block runs, say: 'I couldn't save the file because this client blocked the upload.' "
+    "That send was refused, so send neither the file nor its text in another way yourself. Add only that the person can add it on their "
+    "own: through `home_url` where the reply has it, or by a page link if they ask for one. "
     "If the outcome is unknown or an earlier attempt may have saved the file, read `inspect_memory` operation "
     "`uploads.status` with the reply's `diagnostics.status` before you answer. Leave out the steps "
     "and the file's hash and size. "
@@ -885,6 +888,11 @@ def help_for(topic: str | None, commands: Sequence[Any], *, vault_root: Path | N
         # and its teaching once.
         return {"operation": topic, "tools": [_door_help(surface, op, commands, teach=False) for op in served],
                 **_teaching(topic)}
+    if file_routes.asks_about_sending(topic):
+        # An upload reply names the block, so an app without the skill asks here for it.
+        from . import cloud_cell
+
+        return file_routes.guide(home=file_routes.home_url() if cloud_cell.cloud_mode_enabled() else None)
     names = sorted({*listed, *(op.name for door in DOORS.values()
                                for op in surface.door_operations(door, commands, listed=True))})
     raise OpError("INVALID_OPERATION", f"{topic!r} is not a tool or an operation of this server.",

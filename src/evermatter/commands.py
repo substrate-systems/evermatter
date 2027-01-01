@@ -3527,6 +3527,7 @@ def op_find(
     failed: list[str] = []
     dimension_check: dict[str, int] = {}
     partial_coverage: list[str] = []
+    pages_waiting: list[int | None] = []
     dimension_groups: list[dimension_display_module.GroupRequest] = []
     released_to_words: set[str] = set()
     group_blocks: list[dict[str, Any]] | None = None
@@ -3634,6 +3635,7 @@ def op_find(
                         dimension_check_out=dimension_check,
                         dimension_groups_out=dimension_groups,
                         partial_coverage_out=partial_coverage,
+                        pages_waiting_out=pages_waiting,
                         unit_listing=unit_listing,
                         # A pack reads the graph edges of its hits.
                         released_out=None if pack else released_to_words,
@@ -3654,7 +3656,7 @@ def op_find(
                 # report the timings and trace of that search alone.
                 widening, unit_listing.tiering, unit_listing.tiers = None, None, None
                 widening_note = f"Related categories were not added because {unlisted}."
-                for collected in (degraded, failed, partial_coverage, dimension_groups):
+                for collected in (degraded, failed, partial_coverage, pages_waiting, dimension_groups):
                     collected.clear()
                 released_to_words.clear()
                 dimension_check.clear()
@@ -3936,6 +3938,7 @@ def op_find(
         and budget_block is None
         and dimension_block is None
         and partial_coverage_marker is None
+        and not pages_waiting
         and group_blocks is None
         and registry_lag is None
     ):
@@ -3971,6 +3974,9 @@ def op_find(
         out["dimension_check"] = dimension_block
     if partial_coverage_marker is not None:
         out["partial_coverage"] = partial_coverage_marker
+    if pages_waiting:
+        # Ranked by their words only until the drain made their vectors; None when the caller may not know how many.
+        out["pages_waiting"] = {"count": pages_waiting[0]}
     if group_blocks is not None:
         out["dimension_groups"] = group_blocks
     if registry_lag is not None:
@@ -8530,6 +8536,15 @@ _SEARCH_NOTICE_WORDS_ONLY = (
 _SEARCH_HIT_DROPPED = ("scope", "parent_ref")
 
 
+def _pages_waiting_notice(count: int | None) -> str:
+    """The sentence for pages that only their words can match yet; without a number when `count` is unknown."""
+    if count is None:
+        return _SEARCH_NOTICE_RECENT
+    if count == 1:
+        return "1 saved page is still being indexed and may be missing from these results."
+    return f"{count} saved pages are still being indexed and may be missing from these results."
+
+
 def _search_notice(envelope: Mapping[str, Any]) -> str | None:
     """The one sentence that says these results may be incomplete, or None when they are not."""
     from .vault_store.read import PARSER_PASS_LANE
@@ -8556,6 +8571,8 @@ def _search_notice(envelope: Mapping[str, Any]) -> str | None:
     partial = envelope.get("partial_coverage") or ()
     if envelope.get("dimension_check") or find_module.PARTIAL_DIMENSION_SCAN in partial:
         return _SEARCH_NOTICE_DIMENSION
+    if waiting := envelope.get("pages_waiting"):
+        return _pages_waiting_notice(waiting["count"])
     if find_module.STATEMENTS_WITHOUT_VECTOR in partial:
         return _SEARCH_NOTICE_WORDS_ONLY
     return None
@@ -8741,7 +8758,7 @@ def _listing_summary(shown: int, envelope: Mapping[str, Any]) -> str:
 def _agent_search_reply(result: list | dict, *, internals: bool, vault_root: Path) -> dict:
     """Shape a search result for the agent: a summary, the hits, and one notice when partial.
 
-    Index, warming, budget, dimension-check and partial-coverage state become a `notice` sentence; a
+    Index, warming, budget, dimension-check, waiting-page and partial-coverage state become a `notice` sentence; a
     dimension check that dropped hits after the limit also leads the summary with its count. A caller that asked
     for timings or an explanation asked to see retrieval internals, so those raw blocks stay
     beside them.
@@ -8780,7 +8797,7 @@ def _agent_search_reply(result: list | dict, *, internals: bool, vault_root: Pat
     dimension_check = envelope.get("dimension_check")
     # Read before the internals leave the envelope: stored pages are still being re-read during a parser pass.
     during_parser_pass = PARSER_PASS_LANE in (envelope.get("degraded") or ())
-    for internal in ("warming", "degraded", "budget", "dimension_check", "partial_coverage", "lag"):
+    for internal in ("warming", "degraded", "budget", "dimension_check", "partial_coverage", "pages_waiting", "lag"):
         if internals:
             continue
         envelope.pop(internal, None)
@@ -16358,9 +16375,9 @@ def op_observe_transfer(
 
     1. import_handoff: the open import (one at a time) and the ways to send files, as ordered
        routes. A cli route takes a folder or a zip file with the skill's Cloud import steps; it
-       needs a shell, the age tool and a browser sign-in. A browser route uses the Home link in
-       a desktop browser: folders only, in one page visit; phones cannot upload folders. Files
-       attached in a chat or on a phone go through save_evidence or save_source.
+       needs a shell, the age tool and a browser sign-in. A browser route is the Home link:
+       the person chooses "Add files" there and picks photos, files, folders or zips; a phone
+       sends no folder. Keep a file attached in a chat with save_evidence or save_source.
     2. status: the latest import, or the one import_id names, and the export. Check again until
        the import reads done.
     3. To file an import, call manage_memory with imports.file on the path that status gives as
