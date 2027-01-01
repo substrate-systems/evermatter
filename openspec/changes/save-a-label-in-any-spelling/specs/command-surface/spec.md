@@ -69,13 +69,13 @@ A word that differs from one entry of its vocabulary only in case, spaces, hyphe
 
 ### Requirement: Another form of a person's own word is never taken in silence
 
-The plural, the singular or the joined form of a word that a vault added SHALL NOT be read as that word without a remark. In a list that takes new words, such as source kinds and subjects, it SHALL stay a word of its own, and the reply SHALL name the near one. In a list that takes no new word, such as note types and verdicts, it SHALL be read as that entry, and the reply SHALL say so.
+The plural, the singular or the joined form of a word that a vault added SHALL be read as that word when it names no other entry, and the reply SHALL say from which word it was read. For a source kind, the reply SHALL also name the call that changes it. This SHALL NOT hold for a sensitivity class.
 
-#### Scenario: Customs beside a person's own custom
+#### Scenario: Screenshots beside a person's own kind screenshot
 
-- **WHEN** a vault has its own subject `custom` and a source is saved with the subject `customs`
-- **THEN** the source is saved with the subject `customs`
-- **AND** the reply names `custom` as the near subject
+- **WHEN** a vault has its own source kind `screenshot` and a source is saved with the kind `screenshots`
+- **THEN** the source is saved with the kind `screenshot`
+- **AND** the first line of the reply says that the kind was read from `screenshots`, and how to change it
 
 ### Requirement: An entry of a person's own list is matched more strictly
 

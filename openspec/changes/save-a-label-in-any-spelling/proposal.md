@@ -9,8 +9,8 @@ space. The agent then sent the same material twice, or lost it.
 
 - One matcher decides which entry of a word list a caller means, for every field that takes a word.
 - Another spelling of a vocabulary word is the same word: case, spaces, hyphens and underscores, and for a word that
-  Evermatter ships also a regular plural. The save says nothing. The plural of a word that a person added is never taken
-  in silence, because `custom` and `customs` can be two words.
+  Evermatter ships also a regular plural. The save says nothing. The plural of a word that a person added is read too,
+  but the first line of the reply says so, because `custom` and `customs` can be two words.
 - In a person's own lists, which are projects and the options of a record field, only case and the kind of separator are
   another spelling. `Ms` and `M`, `<10` and `>10`, or `william` and `williams` are two entries there. So are two words of up to three
   letters that both have a capital, such as `Mb` and `MB`.

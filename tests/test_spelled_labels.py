@@ -210,8 +210,8 @@ def test_a_new_kind_near_an_open_one_always_says_so(sent: str, near: str) -> Non
 
 
 @pytest.mark.parametrize("own, sent", [
-    ("custom", "customs"), ("glass", "glasses"), ("good", "goods"), ("new", "news"), ("arm", "arms"), ("co-op", "coop")])
-def test_another_form_of_a_word_that_a_person_added_stays_a_word_of_its_own(vault, own: str, sent: str) -> None:
+    ("screenshot", "screenshots"), ("custom", "customs"), ("glass", "glasses"), ("good", "goods"), ("new", "news"), ("arm", "arms"), ("co-op", "coop")])
+def test_another_form_of_a_word_that_a_person_added_is_read_and_named(vault, own: str, sent: str) -> None:
     """Defect: a source about `customs` was filed under the person's own `custom`, and the reply did not say it."""
     entry = f"  {own}:\n    label: {own}\n"
     (vault / KB / "_Schema/source-taxonomy.yaml").write_text(
@@ -219,18 +219,19 @@ def test_another_form_of_a_word_that_a_person_added_stays_a_word_of_its_own(vaul
     taxonomy = source_taxonomy.load_taxonomy(vault)
 
     for read in (taxonomy.resolve_kind(sent), taxonomy.resolve_domain(sent)):
-        assert (read.key, read.close_match) == (sent, own)
-    assert taxonomy.resolve_kind(own.upper()).key == own
-    assert taxonomy.resolve_kind("screenshots").key == "screenshot"
+        assert (read.key, read.slip_from) == (own, sent)
+    assert f"read from {sent!r}" in source_taxonomy.read_as(taxonomy.resolve_kind(sent))
+    assert f"read from {sent!r}" in source_taxonomy.domain_read_as(taxonomy.resolve_domain(sent))
+    exact = taxonomy.resolve_kind(own.upper())
+    assert (exact.key, exact.slip_from) == (own, None), "case alone is no other word"
 
 
-def test_the_plural_of_an_own_entry_of_a_closed_list_is_read_and_named() -> None:
-    """A closed list takes no new word, so the plural can mean nothing else; only its caller must see it."""
+def test_only_a_shipped_word_is_read_in_the_plural_without_a_remark() -> None:
     spellings = word_match.known(["custom", "insight"])
 
     assert word_match.same_word("customs", spellings, ["insight"]) is None
     assert word_match.same_word("insights", spellings, ["insight"]) == "insight"
-    assert word_match.only_reading("customs", spellings, ["insight"]) == "custom"
+    assert word_match.meant_word("customs", spellings, ["insight"]) == "custom"
 
 
 def test_a_slip_of_a_shipped_kind_near_an_own_private_one_is_not_filed_as_open(vault) -> None:

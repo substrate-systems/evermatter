@@ -445,8 +445,8 @@ class SourceTaxonomy:
     def resolve_kind(self, raw: object) -> Resolution:
         """Resolve a source kind. A word is never refused for being close to a known key.
 
-        What can only be a slip of one shipped kind is that kind (`word_match.typed_slip`). Any other near word, such as
-        the plural of a kind that a person added or
+        The plural of a kind that a person added, and what can only be a slip of one shipped kind, are that kind, and the
+        resolution says from which word (`word_match.meant_word`). Any other near word, such as
         `recipe` beside `receipt`, is a new kind, and the close one is on the resolution.
         """
         resolution = self._resolve(
@@ -459,7 +459,7 @@ class SourceTaxonomy:
             spelling: key for spelling, key in word_match.known(self.kinds, self.kind_aliases).items()
             if key in self.kinds and not self.kinds[key].reserved_path and not self.kinds[key].unchosen
         }
-        slip = word_match.typed_slip(resolution.key, spellings, core_taxonomy().kinds)
+        slip = word_match.meant_word(resolution.key, spellings, core_taxonomy().kinds)
         # The privacy label of every private kind near the word is kept, by a wider measure, so no slip files it as open.
         private = [key for key in word_match.near_words(resolution.key, spellings, widely=True)
                    if self.kinds[key].sensitivity and key != slip]
@@ -480,7 +480,7 @@ class SourceTaxonomy:
         resolution = self._resolve("domain", raw, self.domains, self.domain_aliases)
         if resolution.status == "unregistered":
             spellings = word_match.known(self.domains, self.domain_aliases)
-            if (slip := word_match.typed_slip(resolution.key, spellings, core_taxonomy().domains)) is not None:
+            if (slip := word_match.meant_word(resolution.key, spellings, core_taxonomy().domains)) is not None:
                 read = self._resolve("domain", slip, self.domains, self.domain_aliases)
                 return replace(read, raw=resolution.raw, slip_from=resolution.key)
             if near := word_match.near_words(resolution.key, spellings):

@@ -1364,17 +1364,17 @@ def test_a_near_miss_domain_on_any_capture_tool_warns_naming_the_registered_key_
     # Failure caught: a one-letter slip in a domain either refused the capture or filed it under a
     # second key with no word that a registered key was one letter away.
     _capture(
-        vault, source_schema, source_type="article", domain="kilns", title="Kiln primer",
+        vault, source_schema, source_type="article", domain="metalwork", title="Metalwork primer",
         url="https://example.com/kiln",
     )
-    name, arguments = _domain_calls("kiln")[tool]
+    name, arguments = _domain_calls("metalwerk")[tool]
     before = set(vault.rglob("*.md"))
 
     result = _typed_call(vault, name, arguments, source_schema)
 
-    assert "kiln" in _page_added_by(vault, before)["topics"]
+    assert "metalwerk" in _page_added_by(vault, before)["topics"]
     assert any(
-        "DOMAIN_NEAR_MISS" in warning and "kilns" in warning for warning in result["warnings"]
+        "DOMAIN_NEAR_MISS" in warning and "metalwork" in warning for warning in result["warnings"]
     )
 
 

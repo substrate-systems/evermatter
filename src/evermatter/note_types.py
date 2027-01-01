@@ -929,7 +929,7 @@ class Basis:
         spellings = word_match.known(self.keys(lambda _type: True), shipped.aliases)
         if (same := word_match.same_word(value, spellings, word_match.known(shipped.types, shipped.aliases))) is not None:
             return same
-        if (near := word_match.only_reading(value, spellings, shipped.types)) is None:
+        if (near := word_match.meant_word(value, spellings, shipped.types)) is None:
             return None
         word_match.note(f"Its type is {near}, read from {value!r}")
         return near
@@ -1012,7 +1012,7 @@ def meant_status(definition: NoteType, status: str) -> str:
     shipped_statuses = shipped.statuses if shipped is not None else ()
     if (same := word_match.same_word(status, spellings, shipped_statuses)) is not None:
         return same
-    if (near := word_match.only_reading(status, spellings, shipped_statuses)) is None:
+    if (near := word_match.meant_word(status, spellings, shipped_statuses)) is None:
         return status
     word_match.note(f"Its status is {near}, read from {status!r}")
     return near

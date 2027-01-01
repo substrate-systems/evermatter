@@ -6,9 +6,8 @@ A save is never refused for how its caller spells a known word, and no word is t
   projects and the options of a record field, where `Ms` and `M` or `<10` and `>10` are two entries.
 - `same_word` also reads a joined spelling and a regular plural as one word. It serves the fixed words of a call and
   the shipped words of a vocabulary, and its answer needs no remark.
-- `only_reading` reads a plural or a slip of an entry of a closed list, which takes no new word. Its caller says so.
-- `typed_slip` reads a slip of the keyboard, only as an entry that Evermatter ships, and a caller that acts on it
-  says so in the reply (`note`).
+- `meant_word` reads the plural or the joined form of a word that a person added, or a slip of the keyboard
+  (`typed_slip`), which is only read as an entry that Evermatter ships. Its caller says so in the reply (`note`).
 - `near_words` only finds the entries to name.
 
 None guesses a meaning: two entries that fit equally well give None, a slip never changes a word's first letter
@@ -94,8 +93,8 @@ def same_spelling(word: object, spellings: Mapping[str, str]) -> str | None:
 def same_word(word: object, spellings: Mapping[str, str], shipped: Container[str] | None = None) -> str | None:
     """The one entry that `word` names when only its case, separators or a regular plural differ, else None.
 
-    Give the `shipped` spellings wherever a person can add entries: the plural or the joined form of a word that a
-    person added can be another word, such as `custom` and `customs`. Only its case and separators are read there.
+    Its answer is not told to anyone, so give the `shipped` spellings wherever a person can add entries: the plural or
+    the joined form of a word that a person added can be another word, such as `custom` and `customs` (`meant_word`).
     """
     if not isinstance(word, str):
         return None
@@ -106,10 +105,10 @@ def same_word(word: object, spellings: Mapping[str, str], shipped: Container[str
     return entry if entry is not None and (shipped is None or any(form in shipped for form in found[entry])) else None
 
 
-def only_reading(word: object, spellings: Mapping[str, str], shipped: Container[str]) -> str | None:
-    """The one entry of a closed list that `word` can mean, for a caller who says so in the reply, else None.
+def meant_word(word: object, spellings: Mapping[str, str], shipped: Container[str]) -> str | None:
+    """The one entry that `word` most likely means, for a caller who says so in the reply, else None.
 
-    The list takes no new word, so nothing else is meant by the plural of an entry that a person added.
+    It is the plural or the joined form of any entry, or a slip of a `shipped` one.
     """
     if not isinstance(word, str):
         return None

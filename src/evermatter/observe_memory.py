@@ -2314,7 +2314,7 @@ def _kind_of_new_text(
         return same
     if registry.resolve_category(kind, page_type=page_type).definition is not None:
         return kind  # a label beside another label: the two contradict each other, and the refusal names the kinds
-    if (near := word_match.only_reading(kind, spellings, core_kinds)) is not None:
+    if (near := word_match.meant_word(kind, spellings, core_kinds)) is not None:
         word_match.note(f"The line's kind is {near}, read from {kind!r}")
         return near
     if _omitted(category) or needs_kind:
@@ -3251,7 +3251,7 @@ def _relation_read(kind: str, registry: relation_registry.RelationRegistry) -> s
     core = relation_registry.core_registry()
     if (same := word_match.same_word(kind, spellings, word_match.known(core.keys, core.aliases))) is not None:
         return same
-    if (slip := word_match.only_reading(kind, spellings, core.keys)) is None:
+    if (slip := word_match.meant_word(kind, spellings, core.keys)) is None:
         return kind
     word_match.note(f"The relation is {slip}, read from {kind!r}")
     return slip
@@ -3348,7 +3348,7 @@ def _canonical_verdict(
         shipped = semantic_language_registry.core_registry().label_keys(semantic_labels.VERDICTS)
         if (same := word_match.same_word(value, spellings, shipped)) is not None:
             return same
-        if (near := word_match.only_reading(value, spellings, shipped)) is not None:
+        if (near := word_match.meant_word(value, spellings, shipped)) is not None:
             word_match.note(f"The verdict is {near}, read from {value!r}")
             return near
         raise ObserveMemoryError(

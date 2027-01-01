@@ -136,7 +136,7 @@ def plan(vault_root: Path, supplied: str | None) -> FormPlan:
             core, {registry.token(alias): entry.key for entry in core.values() for alias in entry.aliases})
         if (meant := word_match.same_word(key, spellings, shipped)) is not None:
             known = snapshot.entries[meant]
-        elif (meant := word_match.typed_slip(key, spellings, core)) is not None:
+        elif (meant := word_match.meant_word(key, spellings, core)) is not None:
             known = snapshot.entries[meant]
             word_match.note(f"Its document form is {meant}, read from {supplied!r}")
     if known is not None:
