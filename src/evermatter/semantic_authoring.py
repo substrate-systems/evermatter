@@ -17,7 +17,7 @@ from typing import Any
 
 from . import date_precision, note_types, semantic_kinds, semantic_language_registry
 
-AUTHORING_CONTRACT_VERSION = 15
+AUTHORING_CONTRACT_VERSION = 16
 AUTHORING_CONTRACT_ID = "exomem.semantic-authoring"
 
 #: What the compact bootstrap core serves about page status. It leaves out the migration note for a

@@ -1,4 +1,4 @@
-<!-- evermatter-semantic-authoring:v15 sha256:9c273795879a6ce669414ab5323cf236d47a21306d14fffaf851419813c95140 -->
+<!-- evermatter-semantic-authoring:v16 sha256:108617b15e836323852f0b7052d2c351cdf6ff5d65cdeb921476d6e865fe6ef9 -->
 ## Semantic authoring contract
 
 Choose homes by future use and accumulated content, not mentions or broad scope. Keep coherent long notes; reuse or create a home for independent material.
