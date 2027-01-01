@@ -99,7 +99,7 @@ and an archive import keep the `upload_files` sequence below.
    then run the run command with those two values in single quotes and the file's absolute path.
    Add the lane and the file name only for a call that takes a lane, such as `upload_files`. Repeat the
    `outcome` of the answer that the block prints, and name no step. If the block exits 3, say that Evermatter
-   could not be reached. If it exits 4, the server refused every route the upload has: say that
+   could not be reached, and in the same answer give the person the reply's `page` link, or its `home_url`. If it exits 4, the server refused every route the upload has: say that
    this server cannot take a file this large yet. A refusal on exit 1 names its own remedy: follow that. If the outcome is unknown or an earlier
    attempt may have saved the file, read `inspect_memory(operation="uploads.status",
    arguments={"status": "<diagnostics.status>"})` before you answer. Do not measure or hash the file
@@ -156,16 +156,18 @@ or link. Evermatter answered the call, so it is up; never report it as down.
 Use this when only the person has the file, or when this app has no shell and no networked sandbox to
 send it. Pass a file that the app holds in `files`, and a text file that you read as text, whole. Those need no link.
 
-1. Call `save_source` or `save_evidence` with `upload={}` and the save's usual arguments. If an older server
+1. Make the link now, in the same turn: a link that you only offer keeps nothing. Call `save_source` or `save_evidence`
+   with `upload={}` and the save's usual arguments. When a reply to `upload={path}` already holds a `page` link, use that
+   one and make no second call. If an older server
    refuses that, call `upload_files` with the lane `evidence`, `scope` and `category`, which keeps the file as proof.
-2. Say that the file is not kept yet, and give the person the reply's `page` link. They open it on the
+2. In the same answer, give the person the reply's `page` link and say that the file is not kept yet. They open it on the
    device that has the file, and pick the file there. The link takes one file, and it works for a limited time.
 3. When the person says that the file is sent, do the reply's `status` step. The file is kept only when that
    step reads `saved`. When its answer holds `next`, do that step too: a picture's meaning is part of the save.
 
 When the reply holds a `home_url` and no `page`, no upload was opened. Give the person that Home page: they choose
-"Add files" there, and the file is kept only when the filing reads `done`. A file that is too large for one
-request has no link, and the reply's step says what takes it.
+"Add files" there, and the file is kept only when the filing reads `done`. A file that is
+too large for the link goes where the reply's step says: on Evermatter Cloud, to their Home page.
 
 Offer no link by yourself for a send that the client or the person refused. Say at most that the person can add
 the file, and how. When no way fits, tell the person that the original was not kept. Only an attached

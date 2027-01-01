@@ -91,6 +91,10 @@ def test_a_link_takes_one_file_through_the_gateway(cell):  # noqa: F811
         first, second = (_to_cell(reply) for reply in opened)
         assert [step["step"] for step in opened[0]["next"]] == ["page", "status"]
         assert "send" not in opened[0]
+        # The link's page cannot take a larger file, so the same step says where the person adds one.
+        assert opened[0]["next"][0]["home_url"] == file_routes.home_url()
+        guide = await _tool(client, "read_instructions", {"topic": "upload-block"}, _with_pass(key))
+        assert guide["home_url"] == file_routes.home_url() and "the reply's `page` link" in guide["guide"]
         assert await _read(client, _relay(key, first, **read)) == _row("ready", on="read")
         # A new file and an earlier copy read alike, and so does a send after either one.
         assert await _send(client, _relay(key, first, **send)) == _row("saved")

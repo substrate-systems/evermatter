@@ -508,7 +508,7 @@ _FILES_GUIDE = (
     "person. For several files call upload_files with the filename, size_bytes and expected_sha256 of each and the lane "
     "source or evidence. Send each in the same way, then call save_source or save_evidence with the returned file "
     "handles in files. A folder goes through the skill's import steps. For a file that only the person has, send "
-    "upload={} and give the person the page link or the home_url of the reply. If your client blocks the shell, answer only: "
+    "upload={} and give the person the page link or the home_url of the reply in the same answer. If your client blocks the shell, answer only: "
     "'I couldn't save the file because this client blocked the upload.' If the outcome is unknown, read check_progress "
     "of upload before you answer. The ticket is a secret: never show it to the person. "
     f"Never send {_NEVER}, or a picture that shows one."

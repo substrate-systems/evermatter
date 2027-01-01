@@ -146,6 +146,8 @@ A login may hold 16 open tickets. An upload counts there for its first 15 minute
 
 The order in the reply stays: a file that the app holds goes in `files`; a shell with the skill sends the file; else the person gets the link. ChatGPT holds its attachments as handles, so the step says first that an attachment in this chat goes in `files` and needs no link.
 
+A link that the assistant only offers keeps nothing. So a reply that has a link holds it, and its step asks the assistant to give it to the person in the same answer. A reply without one names the single call that returns it, for the same lane: `save_source` or `save_evidence` with an empty `upload`. A shell that finds no connection to Evermatter is the same case: the skill then points to the link that the reply already holds.
+
 After the send the assistant reads `uploads.status`, which keeps its full receipt and says that the file came by the link. For a picture, the read carries the same `meaning` step that the sender's answer has.
 
 A send that the client or the person refused stays refused. The assistant offers no link for it by itself. It says at most that the person can add the file, and how.
@@ -156,7 +158,7 @@ A send that the client or the person refused stays refused. The assistant offers
 - A stranger with the link can use it up, or save a wrong file under the assistant's title. The assistant sees the saved file's name in the status read, and the person can remove it.
 - A model can copy a long link wrongly. The page then says that the link has ended. The pass is limited to 320 characters for this reason, and the outcome check counts such links.
 - Whether the browser inside each chat app opens the camera and the file list is not tested yet. The "Copy link" button is the way out.
-- A file above the size of one request has no way by link. The page names the limit, and the assistant names what takes a larger file. The goal is not reached for such a file.
+- A file above the size of one request has no way by link. The page names the limit, and the assistant names what takes a larger file. On Cloud that is the person's Home page, which files a file of any size that the server has room for, so no text gives a number for it. There the assistant's title, kind and reason are lost. On a personal server only an app with a shell and the skill sends such a file, so the goal is not reached there.
 
 ## Rollout
 

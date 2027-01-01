@@ -57,6 +57,25 @@ An upload whose file goes in parts SHALL have no link, and its reply SHALL say t
 - **WHEN** an agent calls `save_evidence` with an empty `upload`
 - **THEN** the reply holds the page link and no step that sends from a path
 
+### Requirement: The link goes to the person in the same answer
+
+For an app that cannot send the file, the reply SHALL hold the `page` link, or its step SHALL name the one call that returns the link for the same lane. The step SHALL tell the agent to give the link to the person in the same answer. On Evermatter Cloud, a step that gives a link SHALL name the person's Home page for a file that is too large for the link, and SHALL give no size limit for Home.
+
+#### Scenario: An app without a connection opens a Source upload
+
+- **WHEN** an agent calls `save_source` with a `path` in `upload`, and its app has no connection to send the file
+- **THEN** the reply holds the `page` link of that Source, and the step after the send step tells the agent to give it to the person in this answer
+
+#### Scenario: The reply has no link
+
+- **WHEN** an app that cannot send asks `upload_files` for a ticket of the lane `source` on a personal server
+- **THEN** the step names `save_source` with an empty `upload`, and tells the agent to give the person the link of that reply in the same answer
+
+#### Scenario: The page finds the file too large
+
+- **WHEN** the person's file is larger than the link takes, on Evermatter Cloud
+- **THEN** the reply's step already names their Home page for it, without a number
+
 ### Requirement: An open link blocks no upload
 
 A link whose ticket has ended and that received nothing SHALL be counted apart from open tickets. At the limit for one login, the next such link SHALL end the oldest.

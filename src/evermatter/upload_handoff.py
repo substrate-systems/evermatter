@@ -1295,7 +1295,7 @@ def _bound_reply(
         return {
             "outcome": outcome_sentence("The file is not kept yet. The person sends it with the link."),
             "page": page,
-            "next": [file_routes.page_step(lane, picture=picture, from_path=False), _status_step(status)],
+            "next": [file_routes.page_step(lane, home=home, picture=picture, from_path=False), _status_step(status)],
             "diagnostics": {
                 "status": status, "lane": lane, "ttl_seconds": upload_page.SEND_SECONDS, "max_bytes": cap,
                 **({"filename": filename} if filename is not None else {}),
@@ -1309,7 +1309,7 @@ def _bound_reply(
         "send": _send(endpoint, credential),
         **({"page": page} if page is not None else {}),
         "next": [_send_step("the file", lane=False, described=True),
-                 file_routes.page_step(lane, picture=picture) if page is not None else
+                 file_routes.page_step(lane, home=home, picture=picture) if page is not None else
                  file_routes.no_send_step(lane, home=home, picture=picture, described=True),
                  _status_step(status)],
         "diagnostics": {
@@ -1743,7 +1743,7 @@ def prepare_upload(
                                       "`hash` against expected_sha256 before you tell the person it is saved."})
         elif saved_to is not None:
             steps = _destination_steps(
-                file_routes.page_step(lane) if page_url is not None
+                file_routes.page_step(lane, home=home) if page_url is not None
                 else file_routes.no_send_step(lane, home=home, described=True))
         elif lane == held_uploads.IMPORT_LANE:
             steps = _import_steps(token)
@@ -1920,10 +1920,10 @@ def prepare_batch(
         if isinstance(error, OpError):
             error.remediation = f"No ticket was issued for these {len(items)} files. {error.remediation or ''}".strip()
         raise
-    return _batch_reply(issued, lane)
+    return _batch_reply(issued, lane, home=file_routes.home_url() if cloud else None)
 
 
-def _batch_reply(issued: list[dict], lane: str) -> dict:
+def _batch_reply(issued: list[dict], lane: str, *, home: str | None) -> dict:
     """One reply for a batch: each ticket as its own handoff descriptor, then the step that sends them all."""
     first = issued[0]
     # Each reply's steps are the closed set this module builds (send, page or no_send, save, status), each at most once,
@@ -1932,7 +1932,7 @@ def _batch_reply(issued: list[dict], lane: str) -> dict:
     # One step for a client that cannot send: the pages of the tickets that have one, or what else keeps a file.
     paged = any("page" in reply for reply in issued)  # nosemgrep: ep-lexical-intent -- a reply dict key test, not text.
     in_parts = any("resumable" in reply for reply in issued)  # nosemgrep: ep-lexical-intent -- a reply dict key test, not text.
-    way_on = (file_routes.batch_page_step(described=not in_parts) if paged
+    way_on = (file_routes.batch_page_step(described=not in_parts, home=home) if paged
               else next(step["no_send"] for step, reply in zip(by_step, issued, strict=True)
                         if ("resumable" in reply) is in_parts))  # nosemgrep: ep-lexical-intent -- a reply dict key test, not text.
     tickets = []

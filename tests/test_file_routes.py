@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from pathlib import Path
 
 import pytest
 from test_agent_upload_handoff import (  # noqa: F401 - fixture
@@ -145,6 +146,7 @@ def test_every_personal_upload_reply_says_what_works_without_the_block(
                                     "batch-with-a-destination")), reply
     if pages:
         assert step["step"] == "page" and "not kept yet" in step["text"], step
+        assert "in this answer" in step["text"].lower(), step
         kept_as = "a Source" if call == "source-bound" else "Evidence"
         assert f"kept as {kept_as} only when the `status` step reads `saved`" in step["text"], step
         assert reply["next"][-1]["step"] == "status", reply["next"]
@@ -234,10 +236,52 @@ def test_the_way_on_stays_short():
              for lane in ("source", "evidence", "import") for home in (None, HOME_URL) for described in (False, True)]
     steps += [file_routes.page_step(lane, picture=True, from_path=from_path)
               for lane in ("source", "evidence") for from_path in (True, False)]
-    steps += [file_routes.batch_page_step(described=described) for described in (False, True)]
+    steps += [file_routes.batch_page_step(described=described, home=home)
+              for described in (False, True) for home in (None, HOME_URL)]
 
-    assert max(len(step["text"]) for step in steps) <= 630
-    # A file that goes in parts says one thing more: that no link takes it.
+    assert max(len(step["text"]) for step in steps) <= 640
+    # Two steps say one thing more: that no link takes this file, or what takes one that the link does not.
     large = [file_routes.no_send_step(lane, home=home, picture=True, too_large=True)
              for lane in ("source", "evidence") for home in (None, HOME_URL)]
-    assert all("too large for a link" in step["text"] and len(step["text"]) <= 660 for step in large), large
+    assert all("too large for a link" in step["text"] for step in large), large
+    large += [file_routes.page_step(lane, home=HOME_URL, picture=True) for lane in ("source", "evidence")]
+    assert max(len(step["text"]) for step in large) <= 660
+
+
+@pytest.mark.parametrize("described", [False, True])
+@pytest.mark.parametrize("lane", ["source", "evidence"])
+def test_an_app_that_cannot_send_hands_the_link_over_in_the_same_answer(lane, described):
+    """Defect: an app without a connection offered a link and gave none, so the file stayed unsent."""
+    held = file_routes.page_step(lane)["text"]
+    named = file_routes.no_send_step(lane, home=None, described=described)["text"]
+
+    # The reply holds the link, or the step names the one call that returns it for this same lane.
+    assert "in this answer, give the person the `page` link" in held
+    assert _in_order(named, f"call save_{lane} with an empty `upload` now", "in the same answer give them its `page` link")
+    assert "In this answer, give the person the `page` link of each ticket" in (
+        file_routes.batch_page_step(described=described)["text"])
+    guide = file_routes.guide(home=None)["guide"]
+    assert _in_order(guide, f"save_{lane} with an empty `upload`", "In the same answer, give the person the reply's `page`")
+
+
+def test_the_skill_gives_the_link_when_the_block_finds_no_connection():
+    """Defect: the block's exit 3 meant only "try again later", although the reply already held the person's link."""
+    references = Path(file_routes.__file__).parent / "_scaffold/_Schema/references"
+    [row] = [line for line in (references / "upload-block.md").read_text(encoding="utf-8").splitlines()
+             if line.startswith("| 3 |") and "`page` link" in line]
+
+    assert "in the same answer" in row and "`home_url`" in row, row
+    assert "in the same answer give the person the reply's `page` link" in " ".join(
+        (references / "tools.md").read_text(encoding="utf-8").split())
+
+
+def test_a_file_too_large_for_the_link_goes_to_home_and_no_text_gives_home_a_limit():
+    """Failure caught: the page sent the person to the assistant for a larger file, and no text told it what takes one."""
+    texts = [file_routes.page_step("source", home=HOME_URL), file_routes.batch_page_step(described=False, home=HOME_URL),
+             file_routes.no_send_step("source", home=HOME_URL, too_large=True),
+             file_routes.guide(home=HOME_URL, linked=True)]
+
+    for step in texts:
+        text = step.get("text") or step["guide"]
+        assert step["home_url"] == HOME_URL and "too large for" in text.lower() and "`home_url`" in text, step
+        assert not [unit for unit in ("MB", "MiB", "GB", "GiB", "bytes") if unit in text], text

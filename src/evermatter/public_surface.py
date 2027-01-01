@@ -799,7 +799,7 @@ _FILE_GUIDE = (
     "skill's upload block, giving it the reply's `send.url` and `send.ticket` and the file's path. The block sends the file, "
     "in parts when it is large, and the file is saved on arrival with the call's arguments. It prints the server's answer: "
     "repeat that answer's `outcome` to the person. "
-    "For a file that only the person has, make the same call with an empty `upload` and give them the reply's `page` link. "
+    "For a file that only the person has, make the same call with an empty `upload` and, in the same answer, give them the reply's `page` link. "
     "A skill that expects a command in the reply is out of date: the plugin needs an update. "
     "With no shell or no such skill, read_instructions topic `upload-block` says what keeps the file instead. "
     "If your client blocks the shell before the block runs, say: 'I couldn't save the file because this client blocked the upload.' "
@@ -1023,7 +1023,8 @@ def help_for(topic: str | None, commands: Sequence[Any], *, vault_root: Path | N
         # A Cloud cell gives a link only to a request for which the gateway sent a pass; else Home is the way.
         request_origin = cloud_origin.current()
         linked = request_origin is not None and request_origin.page_pass is not None
-        return file_routes.guide(home=file_routes.home_url() if cloud_cell.cloud_mode_enabled() and not linked else None)
+        return (file_routes.guide(home=file_routes.home_url(), linked=linked) if cloud_cell.cloud_mode_enabled() else
+                file_routes.guide(home=None))
     from . import upload_handoff
 
     if topic == upload_handoff.SEND_TOPIC and "upload_files" in listed:

@@ -45,6 +45,8 @@ _AS_TEXT = {"source": "`content` of save_source, with a title",
 _LINK_CALL = {"source": "save_source with an empty `upload`", "evidence": "save_evidence with an empty `upload`"}
 _KEPT_AS = {"source": "a Source", "evidence": "Evidence"}
 _ON_THE_PAGE = "They open it on the device that holds the file and pick the file there."
+#: What takes a file that a link does not. Home files a file of any size that the server has room for, so no number.
+_LARGER_AT_HOME = "Too large for it: their Home page, `home_url`."
 _MEANING = " Save what the picture means now, as capture allows."
 #: The names that a reader of a reply asks `read_instructions` about, in the spelling that `asks_about_sending` compares.
 _TOPICS = ("upload-block", "send-a-file")
@@ -80,38 +82,43 @@ def no_send_step(lane: str, *, home: str | None, picture: bool = False, too_larg
             f"{_cannot(described)} {_HOLDS} {as_text} "
             f"{other} say it is not kept yet and give the person `home_url`, their {ON_HOME} it.{proof} "
             f"Per observe_transfer it is {WHEN_FILED}.{meaning}")}
-    last = ("It is too large for a link: only an app with a shell and the Evermatter skill sends it." if too_large
-            else f"Else {_LINK_CALL[lane]} gives a `page` link, where the person sends it.")
-    return {"step": "no_send", "text": (
-        f"{_cannot(described)} Say that this app cannot send the file, so it is not kept. {_HOLDS} {as_text} "
-        f"{last}{meaning}")}
+    last = ("Else say that it is not kept: this app cannot send the file, and it is too large for a link. Only an app "
+            "with a shell and the Evermatter skill sends it." if too_large else
+            f"Else this app cannot send the file, but the person can: call {_LINK_CALL[lane]} now, and in the same "
+            "answer give them its `page` link and say that the file is not kept yet.")
+    return {"step": "no_send", "text": f"{_cannot(described)} {_HOLDS} {as_text} {last}{meaning}"}
 
 
 def _link_terms() -> str:
     """How long a link works and how often, as the contract of its page says."""
-    return f"It takes one file, for {upload_page.SEND_SECONDS // 60} minutes."
+    return f"The link takes one file, for {upload_page.SEND_SECONDS // 60} minutes."
 
 
-def page_step(lane: str = "evidence", *, picture: bool = False, from_path: bool = True) -> dict:
-    """The same step for an upload that has a link for the person.
+def page_step(lane: str = "evidence", *, home: str | None = None, picture: bool = False, from_path: bool = True) -> dict:
+    """The same step for an upload that has a link for the person, which the reply itself holds.
 
-    Without `from_path` the link is the only way to send: no send step stands before this one. Else the send step
-    describes the request.
+    An app that only offered a link kept nothing, so the step asks for the link in the answer that the agent is about
+    to give. `home` is the person's Home page on Cloud, for a file that the link's page finds too large. Without
+    `from_path` the link is the only way to send: no send step stands before this one. Else the send step describes
+    the request.
     """
     meaning = _MEANING if picture else ""
+    larger = f" {_LARGER_AT_HOME}" if home is not None else ""
     text_file = f" A text file you read: pass it whole in {_AS_TEXT[lane]}." if from_path else ""
-    return {"step": "page", "text": (
-        f"{_cannot(True) if from_path else _REFUSED} {_HOLDS}{text_file} Else say it is not kept yet and give the person the "
-        f"`page` link, for the device that has the file. {_link_terms()} The file is kept as {_KEPT_AS[lane]} only when "
-        f"the `status` step reads `saved`.{meaning}")}
+    return {"step": "page", **({"home_url": home} if home is not None else {}), "text": (
+        f"{_cannot(True) if from_path else _REFUSED} {_HOLDS}{text_file} Else, in this answer, give the person the `page` "
+        f"link for the device with the file, and say it is not kept yet. It is kept as {_KEPT_AS[lane]} only when the "
+        f"`status` step reads `saved`. {_link_terms()}{larger}{meaning}")}
 
 
-def batch_page_step(*, described: bool) -> dict:
+def batch_page_step(*, described: bool, home: str | None = None) -> dict:
     """The page step for a batch, whose tickets hold one page each."""
-    return {"step": "page", "text": (
-        f"{_cannot(described)} Say that the files are not kept yet and give the person the `page` link of each ticket "
-        f"in `tickets`. {_ON_THE_PAGE} Each link takes one file. A ticket without a `page` is for a file that is too large "
-        "for a link: only the upload block sends it. Each file is kept as Evidence only when the `status` step reads "
+    larger = ("the upload block sends it, or the person adds it at `home_url`, their Home page" if home is not None else
+              "only the upload block sends it")
+    return {"step": "page", **({"home_url": home} if home is not None else {}), "text": (
+        f"{_cannot(described)} In this answer, give the person the `page` link of each ticket in `tickets` and say that "
+        f"the files are not kept yet. {_ON_THE_PAGE} Each link takes one file. A ticket without a `page` is for a file "
+        f"that is too large for a link: {larger}. Each file is kept as Evidence only when the `status` step reads "
         "`saved` for it.")}
 
 
@@ -121,16 +128,21 @@ def asks_about_sending(topic: str) -> bool:
     return name in _TOPICS  # nosemgrep: ep-lexical-intent -- two topic names of this server, not a person's words.
 
 
-def guide(*, home: str | None) -> dict:
-    """What `read_instructions` answers for the upload block: where it is, and each way to keep a file without it."""
-    if home is not None:
-        other = (f"say that it is not kept yet and give the person `home_url`, their {ON_HOME} the file. Then follow "
-                 f"observe_transfer: the file is {WHEN_FILED}.")
+def guide(*, home: str | None, linked: bool = False) -> dict:
+    """What `read_instructions` answers for the upload block: where it is, and each way to keep a file without it.
+
+    `home` is the person's Home page on Evermatter Cloud, and `linked` says that a save with an empty `upload` gives a
+    link there too; without one, Home is the way for each file. A personal server always gives the link.
+    """
+    if home is not None and not linked:
+        other = (f"in the same answer, say that it is not kept yet and give the person `home_url`, their {ON_HOME} the "
+                 f"file. Then follow observe_transfer: the file is {WHEN_FILED}.")
     else:
-        other = (f"call {_LINK_CALL['source']}, or {_LINK_CALL['evidence']} for proof. Say that the file is not kept "
-                 f"yet and give the person the reply's `page` link. {_ON_THE_PAGE} The file is kept only when the "
-                 "reply's `status` step reads `saved`. If the server gives no such link, say that this app cannot keep "
-                 "the file.")
+        other = (f"call {_LINK_CALL['source']} now, or {_LINK_CALL['evidence']} for proof. In the same answer, give the "
+                 f"person the reply's `page` link and say that the file is not kept yet. {_ON_THE_PAGE} The file is kept "
+                 "only when the reply's `status` step reads `saved`. "
+                 + (f"{_link_terms()} {_LARGER_AT_HOME}" if home is not None else
+                    "If the server gives no such link, say that this app cannot keep the file."))
     return {
         "topic": "upload-block",
         **({"home_url": home} if home is not None else {}),
