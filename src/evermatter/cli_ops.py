@@ -74,13 +74,14 @@ def _not_found_remediation() -> str:
 
 def _collection_not_found_remediation() -> str:
     # The same words whether the collection is withheld or absent, so they tell a caller nothing about which.
+    # They name no file, because the release check reads a file's name as a page that the refusal shows.
     check = "Check the collection's name or path."
     if not capabilities.active_tools("manage_memory_file"):
         return check
     find, recover = (
         capabilities.active_call_text("manage_memory_file", {"operation": operation}) for operation in ("trash-list", "recover"))
     return (
-        f"{check} If its `_collection.md` page was deleted through Evermatter, find it in Evermatter's trash with "
+        f"{check} If the page that describes it was deleted through Evermatter, find that page in Evermatter's trash with "
         f"{find} and put it back with {recover}."
     )
 
