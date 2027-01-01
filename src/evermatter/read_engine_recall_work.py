@@ -91,6 +91,9 @@ def _links(root: Path) -> dict[str, Any]:
         "open": sorted(state for state in states if plans.planning_class(state) == "open"),
         "most": working_set.CONNECTION_WHY_MAX_CHARS,
         "separator": working_set._CONNECTION_WHY_SEPARATOR,
+        "units": working_set.CONNECTION_WHY_UNITS,
+        "unit_least": working_set.CONNECTION_WHY_UNIT_MIN_CHARS,
+        "between": working_set._CONNECTION_WHY_BETWEEN,
         "lede": working_set_index.LEDE_MAX_CHARS,
     }
 

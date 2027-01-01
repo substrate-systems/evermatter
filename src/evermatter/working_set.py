@@ -138,6 +138,10 @@ _CONNECTION_INBOUND_REPLACES_BEHAVIOUR = "replaces"  # nosemgrep: ep-word-litera
 #: The most characters a connection's `why` may occupy, cut on a word boundary.
 CONNECTION_WHY_MAX_CHARS = 140
 _CONNECTION_WHY_SEPARATOR = ": "
+#: The units whose relations to one page share its reason, and the fewest characters that each needs there.
+CONNECTION_WHY_UNITS = 3
+CONNECTION_WHY_UNIT_MIN_CHARS = 20
+_CONNECTION_WHY_BETWEEN = " / "
 
 #: Entries the working-continuity block may carry, and the characters they may
 #: spend. Both are hard: the block leads every packet, including an abstained
@@ -1985,6 +1989,10 @@ class Connection:
     build_why: Callable[[], str] | None = field(default=None, compare=False, repr=False)
     #: The relation has ended: it is served marked as history, after every current connection.
     history: bool = False
+    #: The line of the unit's row that holds the relation (`GraphNeighbor.line`), and the relation, direction and line of
+    #: each other unit that links the same two pages.
+    row: int | None = None
+    more: tuple[tuple[str, str, int], ...] = ()
 
 
 def _connection_tier(
@@ -2028,10 +2036,31 @@ def _link_line(body: str, match: Any) -> str:
     return body[start:end if end != -1 else len(body)]
 
 
-def _unit_words(body: str, at: int) -> str | None:
-    """The first paragraph of the unit whose `relations:` row stands at offset `at`: what its author says about the link.
+@dataclass(frozen=True, slots=True)
+class _Quote:
+    """What a page's author says where the page links another one."""
 
-    None when no such row stands there; empty when the unit says nothing.
+    text: str
+    #: The id of the unit that says it, and the parts of the other page that the unit's row links.
+    unit: str = ""
+    parts: tuple[str, ...] = ()
+
+    @property
+    def mark(self) -> str:
+        """Which statement says it of which, for a reason that holds more than one."""
+        of = "".join(("\N{RIGHTWARDS ARROW}", ",".join(self.parts))) if self.parts else ""
+        return f"[{self.unit}{of}] " if self.unit or of else ""
+
+
+def _row_number(body: str, at: int) -> int:
+    """The number of the line that holds offset `at`."""
+    return len(body[:body.rfind("\n", 0, at) + 1].splitlines()) + 1
+
+
+def _unit_words(body: str, at: int) -> tuple[str, str] | None:
+    """The first paragraph of the unit whose `relations:` row stands at offset `at`, and the unit's id.
+
+    That is what its author says about the link. None when no such row stands there; empty when the unit says nothing.
     """
     from . import markdown_regions, semantic_blocks
 
@@ -2040,7 +2069,7 @@ def _unit_words(body: str, at: int) -> str | None:
     row = semantic_blocks.METADATA_ROW_RE.match(body[start:end if end != -1 else len(body)])
     if row is None or semantic_blocks.normalize_label(row.group(1)) != "relations":
         return None
-    number = len(body[:start].splitlines()) + 1
+    number = _row_number(body, at)
     for block in semantic_blocks.scan_semantic_blocks(body):
         if any(relation.line == number for relation in block.relations):
             words: list[str] = []
@@ -2048,17 +2077,18 @@ def _unit_words(body: str, at: int) -> str | None:
                 if not line.strip() or markdown_regions.heading_line(line) is not None:
                     break
                 words.append(line)
-            return " ".join(" ".join(words).split())
+            return " ".join(" ".join(words).split()), block.metadata.get("id", "")
     return None
 
 
 def _connection_context(
     vault_root: Path, body: str, *, other_rel: str, resolver: Any,
-    seen: Callable[[str], bool], sees_all: bool = False,
-) -> str | None:
+    seen: Callable[[str], bool], sees_all: bool = False, row: int | None = None, rows: bool = True,
+) -> _Quote | None:
     """The body line holding a wikilink that resolves to `other_rel`, or None.
 
     A unit's `relations:` row only names the link, so the unit's own first paragraph stands for it.
+    `row` reads the row on that line alone. Without `rows` no unit's row is read.
     A line that also links a page the caller may not see returns None: its
     prose could name that page, so the connection takes the target's lede.
     `seen` is the caller's catalogue view — the same one `by_path` gates with.
@@ -2080,8 +2110,11 @@ def _connection_context(
         return resolved[inner]
 
     for match in vault_module.iter_body_wikilinks(body):
+        if row is not None and _row_number(body, match.start()) != row:
+            continue
         line = _link_line(body, match)
         hit, withheld = False, False
+        parts: list[str] = []
         for inner in vault_module.iter_body_wikilinks(line):
             candidate = _resolve(inner.group(1))
             if candidate is None:
@@ -2091,13 +2124,21 @@ def _connection_context(
                 continue
             if candidate.path == other_rel:
                 hit = True
+                parts.append(inner.group(1).partition("|")[0].partition("#")[2].strip().lstrip("^"))
             elif not seen(candidate.path):
                 withheld = True
         if hit:
-            words = None if withheld else _unit_words(body, match.start())
-            if words is None:
-                return None if withheld else line
-            return words if _links_released(vault_root, words, resolver=resolver, seen=seen, sees_all=sees_all) else None
+            held = _unit_words(body, match.start())
+            if held is not None and not rows:
+                continue
+            if withheld:
+                return None
+            if held is None:
+                return _Quote(line)
+            words, unit = held
+            if not _links_released(vault_root, words, resolver=resolver, seen=seen, sees_all=sees_all):
+                return None
+            return _Quote(words, unit, tuple(dict.fromkeys(part for part in parts if part)))
     return None
 
 
@@ -2165,48 +2206,68 @@ def link_display_prose(vault_root: Path, text: str, *, resolver: Any) -> str:
     return "".join(pieces)
 
 
+def _quoted_words(vault_root: Path, line: str, *, relation: str, authoring_rel: str, resolver: Any) -> str:
+    """What a quoted line says beside its links and its relation, as the caller may read it; empty when it says no more."""
+    from . import markdown_relations
+    from .governance import egress
+
+    # A bare relation bullet (`- derived_from [[X]]`) holds no prose beyond the
+    # link, so the target's lede stands for its context instead.
+    legacy = markdown_relations._LEGACY_RE.match(line)
+    if markdown_relations._CANONICAL_RE.match(line) is not None or (
+        legacy is not None and not line[legacy.end() :].strip()
+    ):
+        return ""
+    marker = markdown_relations.bullet_marker_length(line)
+    # A bullet that is only links carries no prose of its own, so the lede stands in.
+    stripped = " ".join(egress.without_wikilinks(line[marker:]).split())
+    if not stripped or stripped.casefold().rstrip(":") == relation.casefold():
+        return ""
+    prose = " ".join(link_display_prose(vault_root, line[marker:], resolver=resolver).split())
+    for mark in ".,;:!?":
+        prose = prose.replace(f" {mark}", mark)
+    words = egress.prose_for_caller(vault_root, prose, owner_path=authoring_rel)
+    # As for the lede: a code-span link keeps its raw name through the display pass,
+    # so the line is not quoted and the lede stands in.
+    return "" if "[[" in words else words
+
+
+def _cut(text: str, room: int) -> str:
+    """`text` within `room` characters, on a word boundary when it has one."""
+    return text if len(text) <= room else text[: room + 1].rpartition(" ")[0] or text[:room]
+
+
 def _connection_why(
     vault_root: Path, *, relation: str, direction: str, authoring_rel: str,
     target_rel: str, authoring_body: str | None, lede_body: str | None,
     resolver: Any, seen: Callable[[str], bool], sees_all: bool = False,
+    row: int | None = None, more: Sequence[tuple[str, str, int, str, str, str | None]] = (),
 ) -> str:
     """`relation (direction): context`, at most CONNECTION_WHY_MAX_CHARS on a word boundary.
 
     Both bodies arrive as the caller's prose, each egressed under the page it was read from,
     so a line inside an origin carrier is never a quoted line and the lede holds no carrier.
+    `row` is the line of the unit's row that holds the relation. `more` are the other relations that units hold
+    between the two pages: relation, direction, row, authoring page, other page, authoring body. They share the
+    one reason and its room, and each then says which statement it stands on.
     """
-    from . import markdown_relations
-    from .governance import egress
 
-    context = ""
-    if authoring_body:
-        line = _connection_context(
-            vault_root, authoring_body, other_rel=target_rel, resolver=resolver, seen=seen, sees_all=sees_all
+    def said(kind: str, author: str, other: str, body: str | None, **where: Any) -> tuple[str, str]:
+        quote = _connection_context(
+            vault_root, body, other_rel=other, resolver=resolver, seen=seen, sees_all=sees_all, **where
+        ) if body else None
+        if quote is None:
+            return "", ""
+        return quote.mark, _quoted_words(
+            vault_root, quote.text, relation=kind, authoring_rel=author, resolver=resolver
         )
-        if line is not None:
-            # A bare relation bullet (`- derived_from [[X]]`) holds no prose beyond the
-            # link, so the target's lede stands for its context instead.
-            legacy = markdown_relations._LEGACY_RE.match(line)
-            bare = markdown_relations._CANONICAL_RE.match(line) is not None or (
-                legacy is not None and not line[legacy.end() :].strip()
-            )
-            if not bare:
-                marker = markdown_relations.bullet_marker_length(line)
-                # A bullet that is only links carries no prose of its own, so the lede stands in.
-                stripped = " ".join(egress.without_wikilinks(line[marker:]).split())
-                if stripped and stripped.casefold().rstrip(":") != relation.casefold():
-                    prose = " ".join(
-                        link_display_prose(vault_root, line[marker:], resolver=resolver).split()
-                    )
-                    for mark in ".,;:!?":
-                        prose = prose.replace(f" {mark}", mark)
-                    context = egress.prose_for_caller(vault_root, prose, owner_path=authoring_rel)
-                    # As for the lede below: a code-span link keeps its raw name through the display pass,
-                    # so the line is not quoted and the lede stands in.
-                    if "[[" in context:
-                        context = ""
+
+    mark, context = said(relation, authoring_rel, target_rel, authoring_body, row=row) if row is not None else ("", "")
+    if not context:
+        # Another unit's row would speak for another relation.
+        mark, context = said(relation, authoring_rel, target_rel, authoring_body, rows=row is None)
     if not context and lede_body:
-        context = working_set_index.lede(lede_body)
+        mark, context = "", working_set_index.lede(lede_body)
         # A lede link is shown by its display name only when it names a page the caller sees;
         # otherwise the bare relation stands, so no path or withheld name reaches the reason.
         # The wikilink opener is a fixed syntax token: the display pass renders only the links the
@@ -2222,12 +2283,32 @@ def _connection_why(
     if not context:
         return f"{relation} ({direction})"
     # The release guard uses this protocol separator to recognize quoted reasons.
-    prefix = f"{relation} ({direction}){_CONNECTION_WHY_SEPARATOR}"
-    room = CONNECTION_WHY_MAX_CHARS - len(prefix)
-    if len(context) > room:
-        cut = context[: room + 1].rpartition(" ")[0]
-        context = cut or context[:room]
-    return prefix + context
+    head = f"{relation} ({direction}){_CONNECTION_WHY_SEPARATOR}"
+    parts = [(head + mark, context)]
+    for kind, way, line, author, other, body in more:
+        mark, words = said(kind, author, other, body, row=line)
+        if words and all(words != known for _prefix, known in parts):
+            label = f"{kind} ({way}){_CONNECTION_WHY_SEPARATOR}" if way != direction else (
+                f"{kind}{_CONNECTION_WHY_SEPARATOR}" if kind != relation else ""
+            )
+            parts.append((label + mark, words))
+
+    def room() -> int:
+        between = len(_CONNECTION_WHY_BETWEEN) * (len(parts) - 1)
+        return CONNECTION_WHY_MAX_CHARS - between - sum(len(prefix) for prefix, _words in parts)
+
+    while len(parts) > 1 and (len(parts) > CONNECTION_WHY_UNITS or room() < CONNECTION_WHY_UNIT_MIN_CHARS * len(parts)):
+        parts.pop()
+    if len(parts) == 1:
+        parts = [(head, context)]
+    left, shares = room(), [0] * len(parts)
+    # The shortest first, so that what it leaves goes to the others.
+    for done, at in enumerate(sorted(range(len(parts)), key=lambda at: len(parts[at][1]))):
+        shares[at] = min(len(parts[at][1]), left // (len(parts) - done))
+        left -= shares[at]
+    return _CONNECTION_WHY_BETWEEN.join(
+        prefix + _cut(words, share) for (prefix, words), share in zip(parts, shares, strict=True)
+    )
 
 
 def packet_has_graph_quotes(packet: Mapping[str, Any]) -> bool:
@@ -2317,8 +2398,9 @@ def read_connections(
                 open_planning[target] = False
         return open_planning[target]
 
-    # Per seed, one entry per target keeps its best-ranked edge.
+    # Per seed, one entry per target keeps its best-ranked edge, whose reason also quotes the other units that link it.
     ranked: dict[str, dict[str, tuple[int, int, int, Connection]]] = {}
+    rows: dict[tuple[str, str, bool], list[tuple[int, int, tuple[str, str, int]]]] = {}
     try:
         # Recall serves the edges derived from Entity names too; ranking reads only closed registry attributes.
         # An Entity's mention fan-in grows with the vault, so the read takes a bounded share of the mentions
@@ -2364,7 +2446,12 @@ def read_connections(
             tier=tier,
             why="",
             history=neighbor.history,
+            row=neighbor.line,
         )
+        if neighbor.line is not None:
+            rows.setdefault((neighbor.seed_rel, target, neighbor.history), []).append(
+                (tier, position, (relation, direction, neighbor.line))
+            )
         best = ranked.setdefault(neighbor.seed_rel, {})
         if target not in best or key < best[target][:3]:
             best[target] = (*key, connection)
@@ -2393,8 +2480,12 @@ def read_connections(
         if not quote_prose or budget_exhausted("working_set.connection_why"):
             # The connection still serves; only the context clause goes unfilled.
             return bare
-        authoring_rel = seed if connection.direction == "outbound" else connection.target_path
-        target_rel = connection.target_path if connection.direction == "outbound" else seed
+
+        def ends(direction: str) -> tuple[str, str]:
+            """The page that wrote the relation, and the other one."""
+            return (seed, connection.target_path) if direction == "outbound" else (connection.target_path, seed)
+
+        authoring_rel, target_rel = ends(connection.direction)
         try:
             authoring_body = _body(authoring_rel)
             lede_body = authoring_body if authoring_rel == connection.target_path else _body(connection.target_path)
@@ -2402,7 +2493,8 @@ def read_connections(
                 Path(vault_root), relation=connection.relation, direction=connection.direction,
                 authoring_rel=authoring_rel, target_rel=target_rel,
                 authoring_body=authoring_body, lede_body=lede_body,
-                resolver=resolver, seen=_seen, sees_all=visible is None,
+                resolver=resolver, seen=_seen, sees_all=visible is None, row=connection.row,
+                more=[(*edge, *ends(edge[1]), _body(ends(edge[1])[0])) for edge in connection.more],
             )
         except egress.ReaderViewUnavailable:
             raise
@@ -2418,8 +2510,18 @@ def read_connections(
                 out.append(replace(connection, why=_reason(seed, connection)))
         return out
 
+    def _with_rows(seed: str, connection: Connection) -> Connection:
+        """The connection with the other units' relations to its page, in rank order, when a unit holds its own."""
+        own = (connection.relation, connection.direction, connection.row)
+        held = sorted(rows.get((seed, connection.target_path, connection.history), ()))
+        more = dict.fromkeys(edge for _tier, _position, edge in held if edge != own)
+        return connection if connection.row is None else replace(connection, more=tuple(more))
+
     ordered_by_seed = {
-        seed: [value for _target, value in sorted(targets.items(), key=lambda pair: pair[1][:3])]
+        seed: [
+            (*key, _with_rows(seed, connection))
+            for _target, (*key, connection) in sorted(targets.items(), key=lambda pair: pair[1][:3])
+        ]
         for seed, targets in ranked.items()
     }
     titles = _titles_now(Path(vault_root), [
