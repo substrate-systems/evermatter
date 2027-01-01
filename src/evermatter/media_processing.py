@@ -1815,16 +1815,17 @@ def look_again(vault: Path, rels: Iterable[str]) -> None:
 
 
 def pictures_follow_move(vault: Path, old_rel: str, new_rel: str) -> None:
-    """In a vault of files, drop what a moved picture or video left at its old path, and make it again at the new one."""
-    from . import embeddings, scene_frames
+    """In a vault of files, give a moved picture or video its rows at the new path, and a video its scene pictures.
+
+    The scene pictures at the old path stay until `reconcile` removes them, because somebody may have edited a page."""
+    from . import embeddings
 
     if media_types.media_type_for(old_rel) not in media_types.VISUAL_KINDS:
         return
     try:
         embeddings.delete_clip_after_remove(vault, [old_rel])
-        scene_frames.clear_scene_frames(vault, vault / old_rel)
-    except Exception:  # noqa: BLE001 - derived rows and pictures; reconcile drops what a failure leaves
-        log.warning("the pictures at a moved original's old path wait for reconcile", exc_info=True)
+    except Exception:  # noqa: BLE001 - derived rows; reconcile drops what a failure leaves
+        log.warning("the picture rows at a moved original's old path wait for reconcile", exc_info=True)
     look_again(vault, [new_rel])
 
 

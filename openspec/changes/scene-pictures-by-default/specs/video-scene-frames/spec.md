@@ -25,9 +25,9 @@ Scene detection and frame persistence SHALL run on a personal server unless `EVE
 - **THEN** no scene is detected and no scene picture is written
 
 #### Scenario: A saved video moves to another path
-- **WHEN** a video is moved, renamed, or recovered from Trash
+- **WHEN** Evermatter moves a video, renames it, or recovers it from Trash
 - **THEN** its scene pictures are made again at the new path without a restart
-- **AND** no picture or picture vector stays at the old path
+- **AND** no picture vector stays at the old path
 
 #### Scenario: The owner turns it off
 

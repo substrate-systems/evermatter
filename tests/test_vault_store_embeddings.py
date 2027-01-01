@@ -546,24 +546,31 @@ def test_a_page_that_is_owed_new_rows_during_its_first_embedding_is_embedded_aga
     """Defect: a page without a stamp took no debt, so a video whose pictures were read while its first cut
     ran kept the parts that were cut without them."""
     prepared = []
-    prepare, publish = vectors._prepare, EmbeddingIndex.upsert_batch
+    prepare, publish, index_path = vectors._prepare, EmbeddingIndex.upsert_batch, index_of(stored).path
+
+    def ask():
+        """As the media process does, with an open sidecar of its own."""
+        with monkeypatch.context() as other:
+            other.setattr(embeddings, "get_embedding_index", lambda root: EmbeddingIndex(root, path=index_path))
+            vectors.owe(stored, [ALPHA])
 
     def preparing(root, index, rel, *args, **rest):
         prepared.append(rel)
         rows = prepare(root, index, rel, *args, **rest)
         if rel == ALPHA and prepared.count(ALPHA) == 1 and asked == "while they are prepared":
-            vectors.owe(stored, [ALPHA])
+            ask()
         return rows
 
     def publishing(index, *args, **rest):
         if prepared.count(ALPHA) == 1 and asked == "as they are published":
-            vectors.owe(stored, [ALPHA])
+            ask()
         return publish(index, *args, **rest)
 
     monkeypatch.setattr(vectors, "_prepare", preparing)
     monkeypatch.setattr(EmbeddingIndex, "upsert_batch", publishing)
     if asked == "before the first rows":
-        vectors.owe(stored, [ALPHA])
+        index_of(stored).ask_for_rows([])  # the sidecar is there before its first rows
+        ask()
     for _ in range(3):
         catch_up(stored)
 

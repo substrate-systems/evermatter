@@ -309,7 +309,7 @@ def test_a_moved_video_gets_its_pictures_at_the_new_path_without_a_restart(vault
     move_file.move_file(
         vault, old_path=video.relative_to(vault).as_posix(), new_path=moved.relative_to(vault).as_posix())
 
-    assert moved.is_file() and not list(scene_frames.frames_dir_for(video).glob("scene-*"))
+    assert moved.is_file() and list(scene_frames.frames_dir_for(video).glob("scene-*.md")), "a page that somebody may have edited stays"
     assert _waits_for_pictures(vault, moved)
 
 
