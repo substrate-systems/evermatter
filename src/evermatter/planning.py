@@ -1326,6 +1326,7 @@ def query(
                 )
             projected = _project_query(
                 {
+                **({"column_note": result.column_note} if result.column_note is not None else {}),
                 "collection_id": result.collection_id,
                 "snapshot": result.snapshot,
                 "rows": result.rows,
@@ -1409,6 +1410,8 @@ _QUERY_EGRESS_KEYS = frozenset(
         "links_without_page",
     }
 )
+#: The part that stands in a reply only when a name of the query was read as another or has no column.
+_QUERY_NOTE_KEY = "column_note"
 _QUERY_DESCRIPTOR_KEYS = frozenset(
     {
         "filters",
@@ -1434,7 +1437,7 @@ _PLANNING_SYSTEM_FIELDS = frozenset(
 def _valid_query_payload(
     payload: Mapping[str, Any], manifest: collections.CollectionManifest
 ) -> bool:
-    if set(payload) != _QUERY_EGRESS_KEYS:
+    if set(payload) - {_QUERY_NOTE_KEY} != _QUERY_EGRESS_KEYS or type(payload.get(_QUERY_NOTE_KEY, "")) is not str:
         return False
     unresolved = payload["unresolved_links"]
     if unresolved is not None and (
@@ -2101,7 +2104,7 @@ def _valid_audit_discontinuity(value: Any) -> bool:
 
 
 def _validate_query_egress(value: Mapping[str, Any]) -> dict[str, Any] | None:
-    if set(value) != _QUERY_EGRESS_KEYS or not _json_value(value):
+    if set(value) - {_QUERY_NOTE_KEY} != _QUERY_EGRESS_KEYS or not _json_value(value):
         return None
     hierarchy = value.get("hierarchy")
     if hierarchy is not None and (
@@ -2981,7 +2984,7 @@ def _about(reason: str, fields: Iterable[str], code: str = "INVALID_PLAN") -> Co
     return CollectionError(code, reason, {"issues": [{"field": name, "code": code, "reason": reason} for name in fields]})
 
 
-egress.register_projector("planning_query", _QUERY_EGRESS_KEYS, validator=_validate_query_egress)
+egress.register_projector("planning_query", _QUERY_EGRESS_KEYS | {_QUERY_NOTE_KEY}, validator=_validate_query_egress)
 egress.register_projector(
     "planning_inspection",
     (

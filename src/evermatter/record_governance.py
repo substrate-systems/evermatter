@@ -34,8 +34,10 @@ from . import (
     measurement_units,
     memory_refs,
     mutation_terminal,
+    page_ids,
     query_compat,
     query_data,
+    query_names,
     record_formats,
     record_page,
     request_budget,
@@ -1065,6 +1067,7 @@ def _observation_count(count: Any, references: Any) -> bool:
 egress.register_projector(
     "record_query",
     (
+        "column_note",
         "collection_id",
         "snapshot",
         "rows",
@@ -2238,6 +2241,36 @@ def project_keyed_row(writer, manifest, row, columns):
     return result.rows[0]
 
 
+#: Pages of rows that a read without the store's head map goes through to find a row by its id.
+_ID_SCAN_PAGES = 100
+
+
+def _keys_of(
+    root: Path, manifest: collections.CollectionManifest, item_id: str, *, writer: Any,
+    readable: collections.CollectionManifest, authorize_path: Callable[[str], bool], links: _LinkProjector,
+) -> list[str]:
+    """The keys of the rows that the caller may read and that carry the head of `item_id`."""
+    from . import collection_refs
+    from .collection_store import row_binding
+
+    head = collection_refs.id_head(item_id)
+    if writer is not None and (found := row_binding.readable_matches(writer, manifest, head)) is not None:
+        return [key for key, _ in found[0]]
+    column = collection_profiles.profile_for(manifest.semantic_profile).item_id_property
+    keys: list[str] = []
+    continuation: str | None = None
+    for _ in range(_ID_SCAN_PAGES):
+        page = record_formats.query_collection(
+            root, manifest, readable=readable, authorize_path=authorize_path, project_values=links,
+            columns=[column], limit=query_data.DEFAULT_LIMIT, continuation=continuation)
+        keys += [row[column] for row in page.rows
+                 if isinstance(row.get(column), str) and page_ids.part_head(row[column]) == head]
+        if (continuation := page.continuation) is None:
+            return keys
+    raise collections.CollectionError(
+        "ITEM_SCAN_INCOMPLETE", f"this collection is too large to find a row by its id; filter on its {column}")
+
+
 def query_collection_and_links(
     vault_root: Path,
     collection: str | Path | collections.CollectionManifest,
@@ -2330,6 +2363,10 @@ def query_collection_and_links(
             # Without a store there is no field plan: a collection released to the caller is read whole.
             plan = None if writer is None else writer._operation.field_plan(manifest)
             readable = manifest if plan is None else plan.manifest
+            read_scan = authorize_path if writer is not None else authorize_item
+            named = query_names.read(readable, kwargs, keys_of=lambda item_id: _keys_of(
+                root, manifest, item_id, writer=writer, readable=readable, authorize_path=read_scan, links=links))
+            kwargs = named.query
             view = kwargs.get("view")
             shaping = kwargs
             if view is not None:
@@ -2346,7 +2383,9 @@ def query_collection_and_links(
                        and links.link_text.allowed() else 0)
 
             def annotated(candidate: record_formats.RecordQueryResult) -> record_formats.RecordQueryResult:
-                """`candidate` with the link notes that its own rows earn."""
+                """`candidate` with the notes that its query and its own rows earn."""
+                if named.note is not None:
+                    candidate = replace(candidate, column_note=named.note)
                 unchecked = _link_fields(readable, candidate.query, links.unchecked)
                 if unresolved := tuple(name for name in _returned_link_fields(candidate, readable)
                                        if name in unchecked):
@@ -2376,7 +2415,7 @@ def query_collection_and_links(
                     root,
                     manifest,
                     readable=readable,
-                    authorize_path=authorize_path if writer is not None else authorize_item,
+                    authorize_path=read_scan,
                     project_values=links if by_view is None else marked_by_view(links, by_view),
                     project_child_value=links.project_presentation_value,
                     late_link_projection=late_link_projection and by_view is None,
@@ -2387,7 +2426,7 @@ def query_collection_and_links(
             except collections.CollectionError as error:
                 if error.code != "INVALID_RECORD_QUERY_FIELD":
                     raise
-                raise _with_readable_columns(error, readable, kwargs) from error
+                raise _with_readable_columns(error, readable, kwargs, nearest=named.nearest) from error
             # Only a field that lost a value to a missing index can answer wrongly or be marked.
             unchecked = _link_fields(readable, result.query, links.unchecked)
             if lost := tuple(name for name in selected if name in unchecked):
@@ -2581,6 +2620,8 @@ def _with_readable_columns(
     error: collections.CollectionError,
     readable: collections.CollectionManifest,
     query: Mapping[str, Any],
+    *,
+    nearest: str | None = None,
 ) -> collections.CollectionError:
     """The refused-field error plus the columns the caller can read, from the caller's own field plan.
 
@@ -2591,6 +2632,8 @@ def _with_readable_columns(
     """
     if query.get("expand_children") or query.get("expand_child") is not None or "link" in error.details:
         return collections.CollectionError(error.code, error.reason)
+    if nearest is not None:
+        error = collections.CollectionError(error.code, f"{error.reason}; the nearest is {nearest!r}")
     return _listing_columns(error, collections.listed_within(record_formats.query_columns(readable)))
 
 
@@ -4202,6 +4245,7 @@ def project_query_result(
         or not isinstance(result.links_without_page, tuple)
         or not all(type(text) is str for text in result.links_without_page)
         or not all(_is_name_map(names) for names in (result.units, result.unresolved_units))
+        or not (result.column_note is None or type(result.column_note) is str)
         or (
             isinstance(result.continuation, str)
             and not record_formats.validate_continuation(
@@ -4262,6 +4306,7 @@ def project_query_result(
         units=dict(result.units),
         unresolved_units=dict(result.unresolved_units),
         page=result.page,
+        column_note=result.column_note,
     )
     rendered = None
     if output_format is not None:
@@ -4275,6 +4320,7 @@ def project_query_result(
             return _withheld_query()
     payload = _RecordEnvelope(
         {
+            **({"column_note": typed.column_note} if typed.column_note is not None else {}),
             "collection_id": typed.collection_id,
             "snapshot": typed.snapshot,
             "rows": typed.rows,

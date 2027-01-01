@@ -233,3 +233,22 @@ def test_planning_hierarchy_caps_roots_as_well_as_expanded_nodes(tmp_path: Path)
 
     assert len(result["hierarchy"]["nodes"]) == 1
     assert result["hierarchy"]["truncated"] is True
+
+
+def test_a_plan_in_files_answers_by_a_row_id_and_leaves_out_a_column_it_does_not_have(tmp_path: Path) -> None:
+    from evermatter.planning import add, create_collection, query
+
+    (tmp_path / "Knowledge Base").mkdir()
+    (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
+    manifest_path = "Knowledge Base/Planning/Work/_collection.md"
+    create_collection(tmp_path, manifest_path, _manifest(), why="create planning collection")
+    for title in ("Oil the gate", "Book the ferry"):
+        add(tmp_path, manifest_path, item={"title": title, "status": "planned", "commitment": "considering", "horizon": "week"},
+            why="capture intent")
+    first = query(tmp_path, manifest_path, columns=["id", "Title", "owner"], sort_by="title")
+
+    named = query(tmp_path, manifest_path, filters=[{"column": "id", "value": first["rows"][1]["id"]}])
+
+    assert "no column 'owner'" in first["column_note"] and [row["title"] for row in first["rows"]] == [
+        "Book the ferry", "Oil the gate"]
+    assert [row["title"] for row in named["rows"]] == ["Oil the gate"] and "column_note" not in named
