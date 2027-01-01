@@ -27,3 +27,7 @@ Not in this change: a page that sends a file in parts. A file above one request 
 Server: `upload_handoff.py`, `server_transfer.py`, `file_routes.py`, the skill's upload reference. Gateway: the page on Cloud, one relayed send and one relayed status read. The ticket, its lane, its limits and the shell send stay as they are. No stored data changes form.
 
 The closest existing parts are the personal send page and the private status record. The gaps are Source tickets, Cloud, answers that name stored paths, and a page that loses its ticket on reload.
+
+## Order
+
+`name-a-way-on-without-the-skill` is released first. It puts one step after every send step, and that step names the person's Home page on Evermatter Cloud, or a page that files Evidence only on a personal server. This change replaces that way with the link of the same ticket, for each ticket that has one. Where a ticket has no link, the step of that change stays as it is. That change is archived before this one, so that this one modifies the requirements "The way on is the Home page on Cloud" and "The way on is the ticket's page on a personal server" in the canonical specification.
