@@ -267,6 +267,27 @@ def test_a_page_whose_index_work_fails_keeps_the_removal_open_and_says_so(stored
     assert holding(stored) == {}
 
 
+def test_an_index_that_cannot_be_read_is_unknown_and_holds_up_no_other_place(stored, served, writer):  # noqa: F811
+    """Defect: a file that SQLite cannot open counts as clear, or it stops the work at every place after it."""
+    settle(stored, writer)
+    index = state_paths.vault_state_dir(stored) / ".graph.sqlite"
+    whole = index.read_bytes()
+    remove(stored)
+    index.write_bytes(b"zqwumbat, and no database at all. " * 200)
+
+    marker = work(stored, writer)
+
+    state, reason = marker.work["places"].pop(index.name)
+    assert (marker.state, state) == (removal.PURGING, removal_work.UNKNOWN) and "the check failed" in reason
+    assert {place[0] for place in marker.work["places"].values()} == {removal_work.REMOVED}
+    assert holding(stored).keys() == {index.name}
+
+    index.write_bytes(whole)
+
+    assert work(stored, writer).state == removal.REMOVED
+    assert holding(stored) == {}
+
+
 def test_a_reader_that_holds_a_log_keeps_its_file_open(stored, served, writer, monkeypatch):  # noqa: F811
     """Defect: the old pages stay in a file's log because a reader was open, and the place counts as clear."""
     monkeypatch.setattr(removal_work, "FILE_WAIT_MS", 50)
