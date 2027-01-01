@@ -73,6 +73,8 @@ def _seed_vault(root: Path, sentinel: str) -> None:
     _write(root / "logs/queries.jsonl", '{"query":"private question"}\n')
     _write(root / ".env", "CELL_SECRET=do-not-export\n")
     _write(root / "mutation.lock", "123\n")
+    _write(root / "_UploadStage/0123456789abcdef0123456789abcdef.part", b"half an upload")
+    _write(root / "_UploadStage/0123456789abcdef0123456789abcdef.lock", b"")
     # An interrupted write, under the name that `durable_write` gives it.
     _write(root / "Knowledge Base/Notes/Insights/.portable.md.0f3c.tmp", "partial\n")
 
@@ -185,8 +187,8 @@ def _raw_zip(
         ("Evidence/credentials/passport.pdf", "canonical"),
         ("Evidence/boats/files/kitchen.lock", "canonical"),
         ("credentials/token.json", "disposable-runtime"),
-        ("_UploadStage/0123456789abcdef0123456789abcdef.part", "disposable-runtime"),
-        ("_UploadStage/0123456789abcdef0123456789abcdef.lock", "disposable-runtime"),
+        # An archive of an earlier release can hold an unfinished upload, and must still restore.
+        ("_UploadStage/0123456789abcdef0123456789abcdef.part", "canonical"),
         ("Knowledge Base/Entities/Models/Ship.md", "canonical"),
         ("Knowledge Base/Notes/secrets/Bread.md", "canonical"),
         ("Knowledge Base/Evidence/credentials/passport.pdf", "canonical"),
@@ -340,6 +342,7 @@ def test_repeat_export_is_deterministic_complete_and_excludes_runtime_state(
     assert not any(path.startswith("logs/") for path in paths)
     assert ".env" not in paths
     assert "mutation.lock" not in paths
+    assert not any(path.startswith("_UploadStage/") for path in paths)
     assert not any(path.endswith(".tmp") for path in paths)
     review = next(record for record in records if record["path"].endswith(".review-state.json"))
     assert review["classification"] == "portable-derived"
