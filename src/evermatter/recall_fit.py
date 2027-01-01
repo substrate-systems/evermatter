@@ -254,7 +254,7 @@ def fit(
     work = _Cutting(bare, reply, dict(appended), limit, turn=turn, own_chars=own_chars, stance_half=stance_half,
                     opens=opens(), grows=grows, policy_in_full=policy_in_full, carry=carry)
     best: Fitted | None = None
-    held, kept = (0 if work.reached else -1, False, False, False), {}
+    held, kept = (0 if work.reached else -1, False, False), {}
     for form in _FORMS:
         if form in (_MARKED, _RAISED) and not work.marks:
             continue
@@ -279,6 +279,7 @@ def fit(
                 break
     if best is not None:
         best = work.day_in_short(kept) or best
+        best = work.for_the_selected(best, held)
     if best is not None and bare is not packet:
         for sentence in (recall_summary._LIMIT_WORDS_UNSHOWN, recall_summary._SUMMARY_WORDS_UNSHOWN):  # noqa: SLF001
             named = recall_summary.reworded(best.reply, sentence, bare, packet)
@@ -309,8 +310,8 @@ class _Cutting:
         #: The profiles whose lines the caller does not hold, each by its place.
         self.owed = [place for place, entry in enumerate(self.profiles)
                      if entry.get("lines") and entry.get("state") != recall_summary._UNCHANGED]  # noqa: SLF001
-        #: How many of the owed profiles a reply keeps to hold every one that the message itself selected.
-        self.picked = max((level for level, place in enumerate(self.owed, 1) if _selected(self.profiles[place])), default=0)
+        #: The domains of the owed profiles that the message itself selected.
+        self.picked = {self.profiles[place]["domain"] for place in self.owed if _selected(self.profiles[place])}
         #: The places in the map of the lines that carry a row of a list.
         self.found = _found_in_map(packet.get(_MAP)) if _MAP in self.named else []
         parts = (*self.named, _KNOWN, _MEANINGS, _LATER, _AGREED, _DETAILS, _COUNTED, _DURABLE, _FOUND)
@@ -409,13 +410,12 @@ class _Cutting:
         partial = block.get("state") not in ("ready", "empty") or block.get("overflow_refs") or block.get("omitted")
         return level < self.rules or bool(partial)
 
-    def _held(self, levels: Mapping[str, int]) -> tuple[int, bool, bool, bool]:
+    def _held(self, levels: Mapping[str, int]) -> tuple[int, bool, bool]:
         """How much a reply holds of what it should, the most wanted first, to compare the forms of the status by.
 
         That is how many of four it holds: something that the turn reached, the first lead, a rule in force, a row found
-        by its name. Then the lead before the others, and the row before the rule. Between replies that are equal in all
-        of that, the one with the whole of each profile that the message itself selected holds more, so the rows of the
-        day give way to it and no find does. Any other standing line counts for nothing: it answers no question.
+        by its name. Then the lead before the others, and the row before the rule. A standing line is none of them: it
+        answers no question.
         """
         reached = [name for name in self.reached if levels[name]]
         # The first lead is the block's first item, so any level holds it.
@@ -425,9 +425,7 @@ class _Cutting:
         # The same holds for the first rows of a collection that the words reached: a form of the status that keeps them
         # holds more than one that gives them up for its agenda. A list's line with a row of it is the same find.
         few = (bool(self.few) and levels["records"] > 0) or levels.get(_FOUND, 0) > 0
-        # What the message selected binds the answer: a form of the status that gives up its rows for it holds more.
-        selected = bool(self.picked) and levels.get(_PROFILES, 0) >= self.picked
-        return bool(reached) + lead + (_RULES in reached) + named + few, lead, named, selected
+        return bool(reached) + lead + (_RULES in reached) + named + few, lead, named
 
     def _floor(self, part: str, how: str | int) -> int:
         """The level to which a step cuts its part."""
@@ -462,6 +460,24 @@ class _Cutting:
         more = self._after_dates(levels) > self._after_dates(kept) and self._owed_first(levels) >= self._owed_first(kept)
         return reply if held >= self._held(kept) and more else None
 
+    def for_the_selected(self, best: Fitted, held: tuple[int, bool, bool]) -> Fitted:
+        """`best`, or the first form with fewer rows of the day that holds what `best` holds and each profile that the
+        message itself selected. Rows of the day give way to such a profile, and nothing found does. Their dates have
+        given way before, so this is reached only where that was not enough."""
+        def holds(reply: Fitted) -> bool:
+            return self.picked <= {entry["domain"] for entry in (reply.packet.get(_PROFILES) or {}).get("profiles", ())
+                                   if entry.get("lines")}
+
+        if holds(best):
+            return best
+        for form in _FORMS:
+            if form in (_MARKED, _RAISED) and not self.marks:
+                continue
+            found = self.fitted(form)
+            if found is not None and found[1] >= held and holds(found[0]):
+                return found[0]
+        return best
+
     def _owed_first(self, levels: Mapping[str, int]) -> tuple[int, int]:
         """The owed lines that outlive the third lead: the first half of the stance, then the profile entries."""
         return min(levels.get(_STANCE, 0), self.half), levels.get(_PROFILES, 0)
@@ -490,8 +506,8 @@ class _Cutting:
         return lacks if any(lacks) else ()
 
     def fitted(
-        self, form: int, short: bool = False, *, counted: bool = True, yielding: tuple[int, bool, bool, bool] | None = None,
-    ) -> tuple[Fitted, tuple[int, bool, bool, bool], dict[str, int]] | None:
+        self, form: int, short: bool = False, *, counted: bool = True, yielding: tuple[int, bool, bool] | None = None,
+    ) -> tuple[Fitted, tuple[int, bool, bool], dict[str, int]] | None:
         """The fullest reply with this form of the status, how much of what is wanted it holds, and its levels. Only a
         `short` one may give up the dates of the items for the day, and one not `counted` has no sentence on missing
         lines. The owed lines give their room to what the turn reached in the shortest status, when it holds none of

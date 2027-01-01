@@ -868,7 +868,9 @@ def test_the_rows_for_the_day_give_up_their_dates_before_an_owed_line_goes() -> 
 
 def test_the_dates_of_the_day_come_back_before_anything_else() -> None:
     """A long profile that did not fit leaves room: for the dates, and only then for the third lead and the rest."""
-    long = _entry("Cooking", COOKING, *(f"Dish {n} is served as the notes on it say. " * 4 for n in range(6)))
+    # Brought by a working subject: a profile that the message selected would take the room of the day's rows instead.
+    long = _entry("Cooking", COOKING, *(f"Dish {n} is served as the notes on it say. " * 4 for n in range(6)),
+                  basis={"route": "subject"})
     packet = _busy_day(stance=_stance(*(f"Wish number {n} for every single chat of this person." for n in range(8))),
                        domain_profiles=_profiles(long))
     half = 4 * (len(stance.item_line(packet["stance"]["items"][0])) + 1)

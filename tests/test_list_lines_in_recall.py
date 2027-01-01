@@ -127,6 +127,6 @@ def test_a_recall_carries_the_named_rows_and_none_for_another_ask(
 
     unrelated = rows("What makes bread rise?")
     assert unrelated and not any(unrelated)
-    assert any(row and "Pine" in row for row in rows("What is newest in my bindery log?"))
+    assert any(row and row.startswith("code: p ") for row in rows("What is newest in my bindery log?"))
     named = [row for row in rows("In my bindery log, how did Walnut go?") if row]
-    assert named and all("spine was rounded" in row and "Pine" not in row for row in named)
+    assert named and all("spine was rounded" in row and "code: p " not in row for row in named)

@@ -1232,7 +1232,7 @@ def _profile_on_a_full_day() -> dict[str, Any]:
         domain_profiles={"state": "ready", "about": "The person's standing goals.", "omitted": [], "selection": "lexical",
                          "profiles": [{
                              "domain": "pricing", "label": "Pricing", "state": "ready", "generation": "pricing-g",
-                             "basis": {"route": "words"}, "subjects": ["Commissions"], "lines": [
+                             "basis": {"route": "subject"}, "subjects": ["Commissions"], "lines": [
                                  {"ref": f"evermatter://memory/pricing#unit-{n}", "categories": ["preference"],
                                   "text": f"Wants the glaze of order {n} tested on two tiles before a price is named to anyone."}
                                  for n in range(10)]}]})
