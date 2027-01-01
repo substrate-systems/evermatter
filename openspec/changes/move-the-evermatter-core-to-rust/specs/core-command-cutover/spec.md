@@ -1499,13 +1499,17 @@ The confirmation page of a finding SHALL show its facts as labels and values, wi
 
 ### Requirement: The closing says truly what becomes of the kept text
 
-A closing SHALL remove the copy of the journal that was kept for the finding. The save's own journal has the same request and earlier text, and it SHALL stay until the removal of old journals takes it. Where that journal stands or cannot be looked up, the page SHALL say before and after the confirmation that the text stays until then. It SHALL name no exact date and SHALL NOT call the text removed. Where the copy is the last one, the page SHALL say before the confirmation that the text is then removed for good.
+A closing SHALL remove the copy of the journal that was kept for the finding. The save's own journal has the same request and earlier text, and it SHALL stay until the removal of old journals takes it. Where that journal stands or cannot be looked up, the page SHALL say before and after the confirmation that the text stays until then. It SHALL name no exact date and SHALL NOT call the text removed.
 
 #### Scenario: The own journal of the save still stands
 
 - **GIVEN** a wrong save whose own journal stands
 - **WHEN** the owner opens the page and confirms
 - **THEN** both pages say that the text stays until Evermatter clears its log of that save
+
+### Requirement: The page warns before a closing takes the last copy
+
+Where the save's own journal is gone, the copy that was kept for the finding is the last one. The page SHALL then say before the confirmation that confirming removes the text for good.
 
 #### Scenario: The closing takes the last copy
 
