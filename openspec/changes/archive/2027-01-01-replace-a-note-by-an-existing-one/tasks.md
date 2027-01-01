@@ -22,4 +22,4 @@
 
 - [x] 3.1 A blind trial in Claude Code: with two notes that hold an older and a newer answer, the assistant uses `by` and writes no third note. With two notes that say the same, it first adds to the kept note what only the other holds, then uses `by`. Every replaced note is marked and linked.
 - [x] 3.2 Refuse a title in `by` in every state of the store, and bind a path or a short id to its note when the call arrives, so that no note that takes the name later is linked: after a wait in the call, at a replay and at a redeem (D8).
-- [ ] 3.3 Archive this change after the release that holds it.
+- [x] 3.3 Archive this change after the release that holds it.

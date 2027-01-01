@@ -552,7 +552,7 @@ An unresolved target, a cold index, a spent budget, or an open save that may set
 
 ### Requirement: A save whose target or source does not exist is refused before queueing
 
-Before a save queues, the intake SHALL refuse an `observe_memory` or `replace_memory` save whose page, a `record_memory` or `plan_memory` save whose collection title, or a `remember` or `edit_memory` save whose cited source does not exist, with its commit's code. The refusal SHALL stand only while no save that is open, accepted since the check began or in flight may supply what is missing. A spent budget, a cold index or an unreadable queue SHALL queue the save.
+Before a save queues, the intake SHALL refuse an `observe_memory` or `replace_memory` save whose page, a `record_memory` or `plan_memory` save whose collection title, or a `remember` or `edit_memory` save whose cited source does not exist, with its commit's code. The refusal SHALL stand only while no save that is open, accepted since the check began or in flight may supply what is missing. A spent budget, a cold index or an unreadable queue SHALL queue the save. Neither SHALL apply to `by`.
 
 #### Scenario: A mistyped page behind an unrelated queued note is refused
 
@@ -578,6 +578,12 @@ Before a save queues, the intake SHALL refuse an `observe_memory` or `replace_me
 - **WHEN** a busy `record_memory` append names a collection title that no collection has
 - **AND** no open save may give a collection that title
 - **THEN** the append gets the commit's refusal at once
+
+#### Scenario: A replacement names a note whose own save still waits
+
+- **WHEN** a queued `remember` will create a page, and a busy `replace_memory` names that page in `by`
+- **THEN** the replacement gets `NOT_FOUND` at once, because its replay would link no note that `by` did not name on arrival
+- **AND** the intake holds only the earlier save
 
 ### Requirement: An observation that its page's type or the registry refuses is refused before queueing
 
