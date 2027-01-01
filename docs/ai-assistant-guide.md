@@ -453,8 +453,8 @@ summaries, secrets, or artifact/task text. Reinjection is advisory and never
 turns checkpoint data into an automatic Evermatter write.
 
 State is per client and collision-resistant under
-`~/.claude/.cache/exomem-continuation/` or
-`~/.codex/.cache/exomem-continuation/`. `CLAUDE_CONFIG_DIR` and `CODEX_HOME`
+`~/.claude/.cache/evermatter-continuation/` or
+`~/.codex/.cache/evermatter-continuation/`. `CLAUDE_CONFIG_DIR` and `CODEX_HOME`
 relocate the respective client roots; `EVERMATTER_HOOK_HOME` overrides either root
 for isolated installs. Current state is accepted only for the exact
 client/session/root and transcript provenance, and only for 30 days. A validated

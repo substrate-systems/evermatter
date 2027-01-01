@@ -412,7 +412,7 @@ def test_the_journey_leaves_the_shared_state_tree_private(tmp_path: Path) -> Non
     finally:
         os.umask(previous)
 
-    root = home / ".cache" / "exomem-continuation"
+    root = home / ".cache" / "evermatter-continuation"
     for level in (home / ".cache", root, root / "claude"):
         assert stat.S_IMODE(level.stat().st_mode) == 0o700, level
     checkpoints = list((root / "claude").glob("*/*"))

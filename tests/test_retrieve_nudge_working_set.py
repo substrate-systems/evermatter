@@ -1340,7 +1340,7 @@ def test_a_task_control_envelope_stays_silent(
 def test_the_token_lives_beside_the_continuation_checkpoint(tmp_path: Path) -> None:
     path = hook.activation_token_path(tmp_path, "claude", SESSION)
 
-    assert path.parent.parent == tmp_path / ".cache" / "exomem-continuation" / "claude"
+    assert path.parent.parent == tmp_path / ".cache" / "evermatter-continuation" / "claude"
     # Dot-prefixed so the checkpoint hook's prune scan, which skips dotted
     # entries, never treats the token directory as an expired session.
     assert path.parent.name.startswith(".")
@@ -1387,7 +1387,7 @@ def test_one_session_id_keys_the_same_file_on_every_call(tmp_path: Path) -> None
 
 
 def _levels(home: Path, client: str = "claude") -> tuple[Path, ...]:
-    root = home / ".cache" / "exomem-continuation"
+    root = home / ".cache" / "evermatter-continuation"
     return (home / ".cache", root, root / client, root / client / ".activation")
 
 
@@ -1496,7 +1496,7 @@ def test_a_symlink_at_the_token_path_is_never_read_through(
 
 
 @pytest.mark.skipif(not has_no_follow_open(), reason="O_NOFOLLOW is unavailable here")
-@pytest.mark.parametrize("level", [".cache", "exomem-continuation", "claude", ".activation"])
+@pytest.mark.parametrize("level", [".cache", "evermatter-continuation", "claude", ".activation"])
 def test_a_symlinked_directory_level_makes_the_token_store_refuse(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, level: str
 ) -> None:
@@ -2106,7 +2106,7 @@ def test_related_pages_render_as_a_list_the_agent_can_read_not_as_served_materia
 
 def _fresh_client_wide_stamp(home: Path) -> Path:
     """Another tab was nudged a moment ago."""
-    stamp = home / ".cache" / "exomem-nudge" / "retrieve_global"
+    stamp = home / ".cache" / "evermatter-nudge" / "retrieve_global"
     stamp.parent.mkdir(parents=True, exist_ok=True)
     stamp.write_text("0", encoding="utf-8")
     old = time.time() - 30
@@ -2301,7 +2301,7 @@ def test_a_resolved_block_without_the_reminder_leaves_the_client_wide_stamp(
     """The reviewer's p13: tab A's resolved block printed no reminder but
     moved the stamp, so tab B's unresolved block then lost its reminder."""
     home = tmp_path / "home"
-    stamp = home / ".cache" / "exomem-nudge" / "retrieve_global"
+    stamp = home / ".cache" / "evermatter-nudge" / "retrieve_global"
     _serve(monkeypatch, _packet())
 
     context_a = _context(_run(monkeypatch, capsys, _event(session_id="tab-a"), home))
@@ -2328,7 +2328,7 @@ def test_stub_mode_still_stamps_every_printed_reminder(
     monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "1")
     monkeypatch.setattr(hook, "_gather_hits_with_lane", lambda prompt: ([], "none"))
     home = tmp_path / "home"
-    stamp = home / ".cache" / "exomem-nudge" / "retrieve_global"
+    stamp = home / ".cache" / "evermatter-nudge" / "retrieve_global"
 
     context = _context(_run(monkeypatch, capsys, _event(session_id="stub-tab"), home))
 

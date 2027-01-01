@@ -225,7 +225,7 @@ def saves(client: Client, level: str) -> None:
 
 def passes(client: Client, days: int) -> None:
     """The level that the hooks keep gets that much older."""
-    [path] = client.home.glob(".gemini/evermatter-hooks/*/.cache/exomem-nudge/hook_cadence")
+    [path] = client.home.glob(".gemini/evermatter-hooks/*/.cache/evermatter-nudge/hook_cadence")
     kept = json.loads(path.read_text())
     path.write_text(json.dumps({**kept, "received_at": kept["received_at"] - days * 86400}))
     os.utime(path, (time.time() - max(days, 0.5) * 86400,) * 2)

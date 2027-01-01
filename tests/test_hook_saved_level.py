@@ -142,7 +142,7 @@ def _both_levels(env: dict[str, str]) -> tuple[str, str]:
 
 
 def _stored(tmp_path: Path) -> dict | None:
-    path = tmp_path / "state" / ".cache" / "exomem-nudge" / "hook_cadence"
+    path = tmp_path / "state" / ".cache" / "evermatter-nudge" / "hook_cadence"
     return json.loads(path.read_text("utf-8")) if path.exists() else None
 
 
@@ -194,7 +194,7 @@ def test_a_cleared_saved_level_stops_outranking_this_machines_config(tmp_path):
 
 def test_a_stored_file_that_names_another_source_is_never_used(tmp_path):
     env = _env(tmp_path)
-    path = tmp_path / "state" / ".cache" / "exomem-nudge" / "hook_cadence"
+    path = tmp_path / "state" / ".cache" / "evermatter-nudge" / "hook_cadence"
     checkpoint.write_nudge_file(path, json.dumps({"level": "off", "source": "env"}).encode())
 
     assert _both_levels(env) == ("balanced", "balanced")
@@ -240,7 +240,7 @@ def test_a_saved_off_still_asks_the_service_so_a_later_change_arrives(tmp_path):
         # Within the refresh window a prompt under a saved off asks nothing: off must not cost a fetch per prompt.
         assert _prompt(env) == ""
         assert len(service.requests) == 1
-        stored = tmp_path / "state" / ".cache" / "exomem-nudge" / "hook_cadence"
+        stored = tmp_path / "state" / ".cache" / "evermatter-nudge" / "hook_cadence"
         aged = stored.stat().st_mtime - retrieve_hook._OFF_REFRESH_SECONDS - 1
         os.utime(stored, (aged, aged))
         injected = _prompt(env)
@@ -288,7 +288,7 @@ def test_a_saved_off_silences_the_stop_hook_although_the_config_file_says_maxima
             cwd=env["HOME"],
         )
         assert done.returncode == 0, done.stderr
-        return sorted((tmp_path / "state" / ".cache" / "exomem-nudge").glob("pending_*"))
+        return sorted((tmp_path / "state" / ".cache" / "evermatter-nudge").glob("pending_*"))
 
     env = _env(tmp_path)
     control = pending(env)
@@ -313,7 +313,7 @@ def test_a_saved_off_answered_without_a_level_still_waits_out_its_window(tmp_pat
     with _Service([_carried("off"), {}, _carried("light")]) as service:
         env = _env(tmp_path, service.port)
         _prompt(env)
-        stored = tmp_path / "state" / ".cache" / "exomem-nudge" / "hook_cadence"
+        stored = tmp_path / "state" / ".cache" / "evermatter-nudge" / "hook_cadence"
         aged = stored.stat().st_mtime - retrieve_hook._OFF_REFRESH_SECONDS - 1
         os.utime(stored, (aged, aged))
         _prompt(env)  # answered with no `hook_cadence` block
@@ -369,7 +369,7 @@ def test_a_saved_off_whose_file_time_is_in_the_future_still_asks_the_service(tmp
     with _Service([_carried("off"), _carried("light")]) as service:
         env = _env(tmp_path, service.port)
         _prompt(env)
-        stored = tmp_path / "state" / ".cache" / "exomem-nudge" / "hook_cadence"
+        stored = tmp_path / "state" / ".cache" / "evermatter-nudge" / "hook_cadence"
         ahead = time.time() + 3600
         os.utime(stored, (ahead, ahead))
         _prompt(env)
@@ -566,4 +566,4 @@ def test_the_claude_edition_keeps_its_level_only_in_folders_that_nobody_else_can
     assert (done.returncode, done.stdout) == (0, ""), done.stderr
     stored = checkpoint.stored_hook_cadence(data, account=True)
     assert (stored or {}).get("level") == ("maximal" if kept else None)
-    assert (data / ".cache" / "exomem-nudge" / "hook_cadence").exists() is kept
+    assert (data / ".cache" / "evermatter-nudge" / "hook_cadence").exists() is kept

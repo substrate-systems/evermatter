@@ -117,7 +117,7 @@ def _levels() -> tuple[str, str]:
 
 
 def _stored(state: Path) -> dict | None:
-    path = state / ".cache" / "exomem-nudge" / "hook_cadence"
+    path = state / ".cache" / "evermatter-nudge" / "hook_cadence"
     return json.loads(path.read_text("utf-8")) if path.exists() else None
 
 

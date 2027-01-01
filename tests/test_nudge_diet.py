@@ -303,7 +303,7 @@ def test_retrieval_recovers_when_the_clock_moves_back(tmp_path):
     script = "evermatter_retrieve_nudge.py"
     assert _context(_run(script, event, tmp_path, **env)) == retrieve.REMINDER
 
-    directory = tmp_path / ".cache" / "exomem-nudge"
+    directory = tmp_path / ".cache" / "evermatter-nudge"
     for name in ("retrieve_clock-back", "retrieve_global"):
         stamp = directory / name
         future = stamp.stat().st_mtime + 3600
@@ -318,7 +318,7 @@ def test_capture_recovers_when_the_clock_moves_back(tmp_path):
     script = "evermatter_capture_nudge.py"
     assert capture.REMINDER_SHORT in _run(script, event, tmp_path, **env)
 
-    stamp = tmp_path / ".cache" / "exomem-nudge" / "clock-back"
+    stamp = tmp_path / ".cache" / "evermatter-nudge" / "clock-back"
     future = stamp.stat().st_mtime + 3600
     os.utime(stamp, (future, future))
 
@@ -350,7 +350,7 @@ def test_a_lifecycle_event_rearms_both_full_texts(tmp_path):
         EVERMATTER_PROMINENCE="balanced",
         EVERMATTER_EPISODE_ASK_TURNS="0",
     )
-    state = tmp_path / ".cache" / "exomem-nudge"
+    state = tmp_path / ".cache" / "evermatter-nudge"
     assert {f"retrieve_{session}", session} <= {p.name for p in state.iterdir()}
 
     checkpoint._rearm_nudges(tmp_path, session)

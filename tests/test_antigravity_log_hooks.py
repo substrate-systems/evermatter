@@ -641,12 +641,12 @@ def test_the_kept_state_holds_no_command(client: Client) -> None:
     client.log.running()
     client.stop("Pushing.", idle=False)
 
-    kept = [path.read_text() for path in (client.state / ".cache/exomem-nudge").iterdir()]
+    kept = [path.read_text() for path in (client.state / ".cache/evermatter-nudge").iterdir()]
     assert kept and not any("not-a-key" in text for text in kept)
 
 
 def test_what_a_conversation_left_goes_after_some_time(client: Client, plain: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    folder = client.state / ".cache/exomem-nudge"
+    folder = client.state / ".cache/evermatter-nudge"
     client.log.person("Look into the tides")
     _helper(client)
     client.call_model("Look into the tides")
@@ -658,7 +658,7 @@ def test_what_a_conversation_left_goes_after_some_time(client: Client, plain: Pa
     token = core.activation_token_path(client.state, "antigravity", ROOT)
     for suffix in ("", ".printed-profiles", ".vocabulary-delta"):
         core.write_nudge_file(token.with_suffix(suffix or ".token"), b"kept")
-    elsewhere = client.state.parent / hashlib.sha256(b"another connection").hexdigest()[:32] / ".cache/exomem-nudge/hook_cadence"
+    elsewhere = client.state.parent / hashlib.sha256(b"another connection").hexdigest()[:32] / ".cache/evermatter-nudge/hook_cadence"
     core.write_nudge_file(elsewhere, b"{}")
     old = {*folder.iterdir(), *token.parent.iterdir(), elsewhere}
     assert {"antigravity", "pending"} <= {path.name.partition("_")[0] for path in old} and len(old) > 7

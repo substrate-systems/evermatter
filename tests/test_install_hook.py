@@ -2616,7 +2616,7 @@ def test_capture_codex_client_accepts_camel_case_and_uses_codex_state(tmp_path: 
     payload = json.loads(r.stdout)
     assert payload["decision"] == "block"
     assert payload["reason"].startswith("[Evermatter capture check]")
-    assert (home / ".codex" / ".cache" / "exomem-nudge" / "codex-cap").exists()
+    assert (home / ".codex" / ".cache" / "evermatter-nudge" / "codex-cap").exists()
     assert (home / ".codex" / "evermatter-capture-nudge.log").exists()
     assert not (home / ".claude" / "evermatter-capture-nudge.log").exists()
 
@@ -2679,7 +2679,7 @@ def test_retrieve_codex_client_accepts_camel_case_and_uses_codex_state(tmp_path:
         {"EVERMATTER_HOOK_CLIENT": "codex"},
     )
     assert "additionalContext" in r.stdout
-    assert (home / ".codex" / ".cache" / "exomem-nudge" / "retrieve_codex-ret").exists()
+    assert (home / ".codex" / ".cache" / "evermatter-nudge" / "retrieve_codex-ret").exists()
     assert (home / ".codex" / "evermatter-retrieve-nudge.log").exists()
     assert not (home / ".claude" / "evermatter-retrieve-nudge.log").exists()
 
@@ -2692,7 +2692,7 @@ def test_install_hook_marks_a_pending_restart(tmp_path: Path) -> None:
     hd, sp = tmp_path / "hooks", tmp_path / "settings.json"
     hook_module.install_hook(hook_dir=hd, settings_path=sp)
 
-    marker = tmp_path / ".cache" / "exomem-nudge" / "pending-restart"
+    marker = tmp_path / ".cache" / "evermatter-nudge" / "pending-restart"
     assert marker.is_file()
 
 
@@ -2702,7 +2702,7 @@ def test_capture_nudge_is_silent_while_a_restart_is_pending(
     from evermatter._hooks import evermatter_capture_nudge as capture_hook
 
     monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(tmp_path))
-    marker = tmp_path / ".cache" / "exomem-nudge" / "pending-restart"
+    marker = tmp_path / ".cache" / "evermatter-nudge" / "pending-restart"
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text(str(time.time()), encoding="utf-8")
 
@@ -2716,7 +2716,7 @@ def test_an_observed_exomem_tool_clears_the_pending_restart(
     from evermatter._hooks import evermatter_capture_nudge as capture_hook
 
     monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(tmp_path))
-    marker = tmp_path / ".cache" / "exomem-nudge" / "pending-restart"
+    marker = tmp_path / ".cache" / "evermatter-nudge" / "pending-restart"
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text(str(time.time()), encoding="utf-8")
 
@@ -2731,7 +2731,7 @@ def test_a_stale_pending_restart_stops_muting_the_nudge(
     from evermatter._hooks import evermatter_capture_nudge as capture_hook
 
     monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(tmp_path))
-    marker = tmp_path / ".cache" / "exomem-nudge" / "pending-restart"
+    marker = tmp_path / ".cache" / "evermatter-nudge" / "pending-restart"
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text("old", encoding="utf-8")
     stale = time.time() - capture_hook._PENDING_RESTART_MAX_AGE_SEC - 60

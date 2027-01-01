@@ -142,6 +142,12 @@ _DEFAULT_PATHS = {
 }
 
 
+def _cache_dir(home: Path, kind: str) -> Path:
+    """The `.cache` folder an earlier release made while it exists, else the Evermatter one (design D6)."""
+    old = Path(home) / ".cache" / f"exomem-{kind}"
+    return old if os.path.lexists(old) else Path(home) / ".cache" / f"evermatter-{kind}"
+
+
 def __getattr__(name: str) -> Path:
     parts = _DEFAULT_PATHS.get(name)
     if parts is None:
@@ -900,7 +906,7 @@ def _file_mtime(path: Path) -> float | None:
 
 def _cache_summary(client: str, home: Path | None = None) -> dict:
     # Keeps the pre-rename name; a separate change renames the state directories with migration.
-    cache = (home or _default_home(client)) / ".cache" / "exomem-nudge"
+    cache = _cache_dir((home or _default_home(client)), "nudge")
     entries: list[Path] = []
     try:
         if cache.exists():
@@ -1077,7 +1083,7 @@ def _continuation_runtime_summary(client: str, home: Path | None = None) -> dict
     from ._hooks import evermatter_continuation_checkpoint as safe
 
     home = home or _default_home(client)
-    root = home / ".cache" / "exomem-continuation" / client
+    root = _cache_dir(home, "continuation") / client
     sessions: list[Path] = []
     permission_violations: list[str] = []
     root_exists = root.exists() or root.is_symlink()
@@ -2078,7 +2084,7 @@ def _mark_restart_pending(hook_dir: Path) -> None:
     a failed install, so this must not raise into the install path.
     """
     # Keeps the pre-rename name; a separate change renames the state directories with migration.
-    marker = hook_dir.parent / ".cache" / "exomem-nudge" / "pending-restart"
+    marker = _cache_dir(hook_dir.parent, "nudge") / "pending-restart"
     try:
         from ._hooks import evermatter_continuation_checkpoint as safe
 
@@ -2565,7 +2571,7 @@ def discover_wired_profiles(
 
 def _upgrade_refresh_report_path(home: Path) -> Path:
     # Keeps the pre-rename name; a separate change renames the state directories with migration.
-    return home / ".cache" / "exomem-nudge" / "upgrade-refresh.json"
+    return _cache_dir(home, "nudge") / "upgrade-refresh.json"
 
 
 def _write_upgrade_refresh_report(home: Path, report: dict) -> None:
@@ -3297,7 +3303,7 @@ def render_uninstall_human(report: dict) -> str:
 
 def _continuation_root(client: str) -> Path:
     """The one place the checkpoint-store layout rule lives for readers."""
-    return _default_home(client) / ".cache" / "exomem-continuation" / client
+    return _cache_dir(_default_home(client), "continuation") / client
 
 
 def list_continuation_checkpoints(
