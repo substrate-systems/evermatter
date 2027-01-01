@@ -40,10 +40,10 @@ from .asr_facts import LANGUAGE_MODE_MULTILINGUAL
 from .cli_ops import OpError
 from .mutation_terminal import as_reused, unapplied_parts
 from .preserve import (
-    _MAX_EXTRACT_BYTES,
     _ADOPTION_RECEIPT_FIELD,
     _ADOPTION_RECEIPT_FIELDS,
     _ADOPTION_RECEIPT_VERSION,
+    _MAX_EXTRACT_BYTES,
     DESTINATION_ACCEPTED_FORM,
     DuplicateArtifact,
     PreserveError,
