@@ -48,6 +48,11 @@ The description SHALL name `outcome` as the sentence for the person, for a saved
 - **WHEN** the send of a ticket with `saves_to` and no status gets no answer
 - **THEN** the topic tells the client to look for the file in the memory, and to say that the outcome is not known when it is not there
 
+#### Scenario: No connection to the address
+
+- **WHEN** the client's request opens no connection
+- **THEN** the topic says that nothing was sent, and leads the client to the reply's next step for an app that cannot send
+
 #### Scenario: A form without its boundary
 
 - **WHEN** a client writes the form's header by hand and leaves out the boundary of a small file

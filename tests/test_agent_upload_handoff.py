@@ -1622,6 +1622,13 @@ def test_the_described_status_read_is_one_that_the_app_has(monkeypatch):
     assert "check_progress of `upload`" in unclear and "inspect_memory" not in unclear
 
 
+def test_an_app_whose_request_reaches_nothing_is_led_to_the_next_step():
+    """Defect: after a refused connection an assistant stopped, and the person got no way to send the file."""
+    from evermatter import upload_handoff
+
+    assert "next step" in upload_handoff.send_request_help()["answer"]["no_connection"]
+
+
 def test_a_source_reply_names_the_send_that_holds_the_file(upload_env, tmp_path, monkeypatch):
     # An agent that ran a send without the ticket's form fields got a 400 and lost the ticket.
     from fastmcp import Client

@@ -909,6 +909,8 @@ def send_request_help() -> dict:
         "answer": {
             "outcome": ("The sentence for the person, whether the file is saved or refused; `reason` and `code` are only for "
                         "you. Where `unclear` applies, settle that first."),
+            "no_connection": ("Where no connection to the address opens, nothing was sent and this app cannot send the file. Do "
+                              "the upload reply's next step for such an app now, before you answer the person."),
             "stored_path": "The file is saved as Evidence.",
             "file": ("The file is held and not saved yet. Do the step in the `next` beside it; with none there, pass this value "
                      "in `files` of the save that the upload reply's `next` names."),
