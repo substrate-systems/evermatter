@@ -113,8 +113,9 @@ def test_a_call_with_a_credential_is_not_read_under_another_name(build, vault, m
     async def scenario(client):
         return await _call(client, READ, {"operation": "review.item", "arguments": {"item_ref": "abc"}})
 
-    reply = _session(build(), scenario)
-    assert reads == ([] if presented else ["read"]) and "error" in reply
+    refused = _session(build(), scenario)
+    assert reads == ([] if presented else ["read"])
+    assert refused.get("is_error") if presented else refused["error"]["code"] == "INVALID_OPERATION_ARGUMENTS"
 
 
 @pytest.mark.parametrize("failure", [ToolResult(content=[], is_error=True), RuntimeError("the read stopped")])
