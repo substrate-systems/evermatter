@@ -16,7 +16,6 @@ from evermatter import (
     embedding_index,
     embeddings,
     find_corpus,
-    find_types,
     markdown_regions,
     media_readings,
     preserve,
