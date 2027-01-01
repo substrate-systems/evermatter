@@ -24,8 +24,8 @@ wrappers as the outermost belt.
 from __future__ import annotations
 
 import gc
-import logging
 import importlib.util
+import logging
 import os
 import sqlite3
 import threading
