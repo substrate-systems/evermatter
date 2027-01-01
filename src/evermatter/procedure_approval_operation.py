@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import get_page, memory_refs, procedure_approval, skill_block, vault_skills
+from . import capabilities, get_page, memory_refs, procedure_approval, skill_block, vault_skills
 from .cli_ops import OpError
 from .governance import egress
 from .governance.principal import RequestPrincipal, effective_principal
@@ -72,7 +72,7 @@ def check_arguments(action: str, ref: str | None, expected_version: str | None) 
         if identifier is None:
             raise _invalid(
                 "ref is not a stable memory ref.",
-                "Pass the page's ref as evermatter://memory/<uuid>, as read_memory returns it.",
+                f"Pass the page's ref as evermatter://memory/<uuid>, as {capabilities.active_named_call('read_memory', {})} returns it.",
             )
         canonical = memory_refs.memory_ref(identifier)
     if action != QUARANTINE and canonical is None:
@@ -85,12 +85,12 @@ def check_arguments(action: str, ref: str | None, expected_version: str | None) 
     if action == procedure_approval.APPROVE and not expected_version:
         raise _invalid(
             "approve needs expected_version.",
-            "Read the page with read_memory and pass its content_hash as expected_version.",
+            f"Read the page with {capabilities.active_named_call('read_memory', {})} and pass its content_hash as expected_version.",
         )
     if expected_version is not None and not procedure_approval.is_version(expected_version):
         raise _invalid(
             "expected_version is not a page content_hash, which is 64 lowercase hex characters.",
-            "Read the page with read_memory and pass its content_hash as expected_version, "
+            f"Read the page with {capabilities.active_named_call('read_memory', {})} and pass its content_hash as expected_version, "
             "or omit expected_version on a revoke.",
         )
     return canonical

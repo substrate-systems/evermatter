@@ -376,6 +376,8 @@ class _Session(list):
         yield Unnamed({**elsewhere, "turn": TOPICS[0], "trigger": "task_refresh", "initiator": "studio-agent",
                        "conversation": {**said, "focus": TOPICS[1]}})
         yield Unnamed({**elsewhere, "turn": TOPICS[1], "response_detail": "full"})
+        # The folder key as a hook derives it, with which the reply names the tools of its agent.
+        yield {**sent, "turn": TOPICS[0], "workspace": "7c" * 12}
 
 
 #: The keys that a hook sends of two working copies, each bound to a project with domains of its own.
@@ -393,7 +395,7 @@ def test_a_hook_fetches_what_python_gives_it(vault_root, engine, tmp_path, packe
     monkeypatch.setenv("EVERMATTER_REST_API_KEY", "an-invented-key")
     monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "machine.json"))
     monkeypatch.delenv("EVERMATTER_PROMINENCE", raising=False)
-    start, held, turned, bound, spoken, unnamed, refreshed, full = same_parts(
+    start, held, turned, bound, spoken, unnamed, refreshed, full, derived = same_parts(
         vault_root, engine, tmp_path, packets, VOCABULARY | BOUND | DOMAINS | STANDING, _Session(vault_root, packets),
         hook=True)
     assert start["hook_cadence"] == held["hook_cadence"] == {"source": "none"}
@@ -406,3 +408,5 @@ def test_a_hook_fetches_what_python_gives_it(vault_root, engine, tmp_path, packe
     assert "hook_cadence" in bound and unnamed["stance"]["state"] == "ready", unnamed
     assert spoken["generation"]["conversation"] == refreshed["generation"]["conversation"] == "applied", spoken
     assert refreshed["trigger"] == "task_refresh" and refreshed["initiator"] == "studio-agent", refreshed
+    assert "with read_page before" in derived["user_summary"], derived["user_summary"]
+    assert "with read_memory before" in full["user_summary"], full["user_summary"]

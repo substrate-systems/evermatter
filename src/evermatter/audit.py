@@ -2940,7 +2940,7 @@ def _check_governance_receipts(vault_root: Path) -> list[AuditFinding]:
             severity="error",
             path=item["path"],
             detail=f"{item['code']}: {item['detail']}",
-            proposed_fix="Run `maintain_memory` with mode `reconcile` after reviewing evidence.",
+            proposed_fix=f"Run {capabilities.active_call_text('maintain_memory', {'mode': 'reconcile'})} after reviewing evidence.",
         )
         for item in report["issues"]
     ]
@@ -4874,7 +4874,7 @@ def _check_reference_identity(vault_root: Path) -> list[AuditFinding]:
                 "from the note, so one identity remains."
                 if conflict
                 else f"Give the note one identity key, `{memory_refs.ID_FIELD}`, with a unique "
-                "UUID, then run `maintain_memory` with mode `reconcile`."
+                f"UUID, then run {capabilities.active_call_text('maintain_memory', {'mode': 'reconcile'})}."
             ),
             meta=item,
             )
@@ -4887,7 +4887,7 @@ def _check_reference_identity(vault_root: Path) -> list[AuditFinding]:
             severity="info",
             path=item["path"],
             detail=item["reason"],
-            proposed_fix="Run `maintain_memory` with mode `reconcile`.",
+            proposed_fix=f"Run {capabilities.active_call_text('maintain_memory', {'mode': 'reconcile'})}.",
             meta=item,
             )
         )

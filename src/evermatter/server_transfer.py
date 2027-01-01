@@ -403,7 +403,7 @@ def _recovered_evidence_receipt(
         )
         if receipt is None:
             return None
-        preserve_module.disclose_retained_speaker_choice(receipt, diarize)
+        preserve_module.disclose_retained_speaker_choice(receipt, diarize, shape="public")
         return receipt
     except Exception:  # noqa: BLE001 - a recovery that cannot answer reports the save unknown, never failed
         log.warning("a committed save's outcome could not be recovered at its destination", exc_info=True)
@@ -991,7 +991,7 @@ def _stored_already(vault_root: Path, record: dict) -> dict | None:
     if stored is None:
         return None
     receipt = stored.receipt(size=int(record["length"]), content_type=mimetypes.guess_type(stored.path)[0])
-    preserve_module.disclose_retained_speaker_choice(receipt, target.get("diarize"))
+    preserve_module.disclose_retained_speaker_choice(receipt, target.get("diarize"), shape="public")
     return receipt
 
 

@@ -280,7 +280,7 @@ def _user_summary() -> dict[str, Any]:
     unfinished = read_next_action._move_for("unfinished", {}, "")  # noqa: SLF001
     return {
         "say": {
-            name: text for name, text in vars(recall_summary).items()
+            name: recall_summary.spelled(text) for name, text in vars(recall_summary).items()
             if name.startswith(("_SUMMARY_", "_LIMIT_")) and isinstance(text, str)
         },
         "blocks": [list(named) for named in recall_summary._BLOCK_NAMES.items()],  # noqa: SLF001

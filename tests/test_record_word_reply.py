@@ -14,6 +14,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
+from agent_surface import read_by_an_agent  # noqa: F401 - binds the surface for each test here
 from test_collection_store_writer import store as store  # noqa: F401
 from test_record_words import COLLECTIONS, filled, identity, path
 from test_record_words import world as world  # noqa: F401

@@ -30,7 +30,10 @@ from evermatter import (
     context_views,
     graph_sync,
     prominence,
+    read_engine_recall_units,
     read_next_action,
+    recall_summary,
+    semantic_authoring,
     server_rest,
     skills_context,
     tag_variants,
@@ -102,6 +105,7 @@ def _prose(packet: dict) -> list[str]:
     texts = [packet["map"]["description"], *(skills.get(key) for key in ("advice", "names_advice", "note"))]
     move = packet.get("next_action") or {}
     texts += [(packet.get("turn_slice") or {}).get("description"), move.get("say"), move.get("tool")]
+    texts += [packet["user_summary"], *packet.get("limits", ())]
     return [text for text in texts if text]
 
 
@@ -191,6 +195,37 @@ def test_a_recall_over_mcp_names_calls_of_its_list_whatever_it_sends(served_vaul
         assert sum(_assert_callable(text) for text in _texts(reply) if CALL.search(text)) >= 2, who
 
 
+def test_every_sentence_of_the_recall_reply_is_spelled_for_its_reader() -> None:
+    """The sentences that only some packets carry. The store's engine writes the same ones, which Python sends it."""
+    def spelled(surface) -> dict[str, str]:
+        with capabilities.active_surface(surface):
+            sent = read_engine_recall_units._user_summary()["say"]
+            assert sent == {name: recall_summary.spelled(text) for name, text in authored.items()}
+            return sent
+
+    authored = {name: text for name, text in vars(recall_summary).items() if name.startswith(("_SUMMARY_", "_LIMIT_"))
+                and isinstance(text, str)}
+    assert spelled(capabilities.for_hook(server_rest.surface(), "activate_context", ATTRIBUTION)) == authored
+    for text in authored.values():
+        _assert_callable(text)
+    plain = spelled(server_rest.surface())
+    for door in ("rest", "cli"):
+        assert sum(_assert_callable_over(door, text) for text in plain.values()) >= 6
+    assert plain["_SUMMARY_OPEN_IT"] == " Open it with read_memory before relying on it."
+    assert "; record_memory(action='inspect') lists them." in plain["_LIMIT_COLLECTIONS_UNAVAILABLE"]
+
+
+@pytest.mark.parametrize("leads", [1, 2])
+def test_the_summary_of_the_leads_keeps_a_title_as_the_owner_wrote_it(leads) -> None:
+    title = "Why read_page and query_records differ"
+    packet = {"turn_slice": {"items": [{"title": title, "ref": f"evermatter://memory/{number}"} for number in range(leads)]}}
+    for surface, call in ((server_rest.surface(), "read_memory"), (capabilities.for_agent(server_rest.surface()), "read_page")):
+        with capabilities.active_surface(surface):
+            recall_summary.attach(packet)
+        assert title in packet["user_summary"]
+        assert f"Open {'it' if leads == 1 else 'one'} with {call} before relying on it." in packet["user_summary"]
+
+
 def test_each_reader_gets_its_own_spelling_from_the_same_held_map(rest) -> None:
     """A caller that is no hook can only follow a grouped call: the door it uses has no route for a public tool."""
     def recall(route: str, **who) -> dict:
@@ -219,21 +254,52 @@ def test_every_text_of_the_map_and_the_skills_list_is_spelled_for_the_agent() ->
         _assert_callable(text)
 
 
+def _written(path: Path) -> list[tuple[int, str]]:
+    """Each text of a module, with its line. A string with a space in it is prose; a comment or a docstring is not."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    documentation = {
+        id(node.body[0].value) for node in ast.walk(tree)
+        if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+        and isinstance(node.body[0], ast.Expr)}
+    return [(node.lineno, node.value) for node in ast.walk(tree)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and " " in node.value.strip()
+            and id(node) not in documentation]
+
+
 def test_the_hooks_own_texts_name_no_grouped_tool() -> None:
-    """A string with a space in it is prose. The hooks also hold routes and tool names that they match, never print."""
+    """The hooks also hold routes and tool names that they match, never print."""
     checked = 0
     for path in sorted(HOOKS.glob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        documentation = {
-            id(node.body[0].value) for node in ast.walk(tree)
-            if isinstance(node, (ast.Module, ast.FunctionDef, ast.ClassDef)) and isinstance(node.body[0], ast.Expr)}
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Constant) and isinstance(node.value, str) and " " in node.value \
-                    and id(node) not in documentation:
-                named = set(re.findall(r"[a-z]+(?:_[a-z]+)+", node.value)) & GROUPED_ONLY
-                assert not named, (path.name, node.lineno, named)
-                checked += 1
+        for line, text in _written(path):
+            named = set(re.findall(r"[a-z]+(?:_[a-z]+)+", text)) & GROUPED_ONLY
+            assert not named, (path.name, line, named)
+            checked += 1
     assert checked
+
+
+#: A tool named as the next step: after a word that sends the reader to it, or written as a call.
+SENT_TO = re.compile(
+    r"\b(?:use|using|run|call|calling|follow|open|try|inspect|see|with|through|as|its|to|in) `?([a-z]+(?:_[a-z]+)+)"
+    r"|\b([a-z]+(?:_[a-z]+)+)\(", re.IGNORECASE)
+#: The commands that no list of the MCP door, on any kind of server, names as they are written here.
+NEVER_LISTED = GROUPED_ONLY - set(public_surface().listed_names(commands.PRODUCT_COMMANDS))
+
+
+def _sends_to_a_grouped_command(text: str) -> set[str]:
+    """The grouped commands that `text` sends an agent to, after the two places that spell a kept text on its way out."""
+    with capabilities.active_surface(capabilities.for_agent(server_rest.surface())):
+        text = semantic_authoring._placement_rule(graph_sync.spelled_remedy(text), capabilities.current_tool_shape())
+    return {name for found in SENT_TO.findall(text) for name in found} & NEVER_LISTED
+
+
+def test_no_text_of_the_service_sends_its_reader_to_a_grouped_command_by_hand() -> None:
+    """`capabilities.active_named_call`, `active_call_text` and `active_tools_text` write the call as the reader's door
+    takes it. A name written into the text itself is right for REST and the CLI alone."""
+    package = HOOKS.parent
+    texts = [(path.relative_to(package).as_posix(), line, text) for path in sorted(package.rglob("*.py"))
+             if HOOKS not in path.parents for line, text in _written(path)]
+    assert len(texts) > 1000
+    assert [(path, line, named) for path, line, text in texts if (named := _sends_to_a_grouped_command(text))] == []
 
 
 def _texts(value) -> list[str]:
@@ -345,3 +411,7 @@ def test_the_check_knows_a_grouped_call() -> None:
     for refused in ("Read it with read_memory(path='<ref>').", "read_page(path='<ref>')", "`ask_memory`"):
         with pytest.raises(AssertionError):
             _assert_callable(refused)
+    for refused in ("Read the page with read_memory.", "Run `maintain_memory` with mode `reconcile`.", "then ask_memory(query='x')"):
+        assert _sends_to_a_grouped_command(refused), refused
+    for taken in (graph_sync._RECONCILE_REMEDIATION, "The review_memory mode must be one of these.", "Open it with read_page."):
+        assert not _sends_to_a_grouped_command(taken), taken

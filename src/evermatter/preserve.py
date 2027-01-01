@@ -47,6 +47,7 @@ import yaml
 
 from . import (
     access,
+    capabilities,
     capture_dates,
     capture_metadata,
     document_identity,
@@ -2532,15 +2533,23 @@ def set_diarize_pin(content: str, diarize: bool | None) -> str:
     return _set_frontmatter_field(content, _DIARIZE_REQUESTED_FIELD, "true" if diarize else "false")
 
 
-def disclose_retained_speaker_choice(receipt: dict, requested: bool | None, tracks: object = None) -> None:
-    """Tell a caller that reuse of stored bytes kept the existing choice and declaration of tracks."""
+def disclose_retained_speaker_choice(
+    receipt: dict, requested: bool | None, tracks: object = None, *, shape: str | None = None,
+) -> None:
+    """Tell a caller that reuse of stored bytes kept the existing choice and declaration of tracks.
+
+    `shape` is the spelling of the reader's tools where no surface is bound: an upload's reply goes to an agent.
+    """
+    from .operation_entries import call_text
+
+    reprocess = call_text("process_media", {"operation": "reprocess"}, shape or capabilities.current_tool_shape())
     if requested is not None:
         receipt.setdefault("warnings", []).append(
-            "The stored recording keeps its speaker-label choice. To change it, use process_media with reprocess."
+            f"The stored recording keeps its speaker-label choice. To change it, use {reprocess} with diarize."
         )
     if tracks is not None:
         receipt.setdefault("warnings", []).append(
-            "The stored recording keeps its declaration of tracks. To change it, use process_media with reprocess and tracks."
+            f"The stored recording keeps its declaration of tracks. To change it, use {reprocess} with tracks."
         )
 
 

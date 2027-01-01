@@ -1525,7 +1525,7 @@ def op_bootstrap(
         if "govern_memory" in active_product_names:
             purpose_instruction = (
                 "For a configured confidential scope or a reserved withhold notice, "
-                "declare purpose through govern_memory only when the applicable policy "
+                f"declare purpose through {capabilities_module.active_tools_text('govern_memory')} only when the applicable policy "
                 "requires it; Evermatter validates the bound session and policy facts."
             )
         else:

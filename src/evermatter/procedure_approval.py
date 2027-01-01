@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from . import held_fs, memory_refs, private_state, reserved_paths, state_paths
+from . import capabilities, held_fs, memory_refs, private_state, reserved_paths, state_paths
 from .kbdir import managed_join, managed_root
 
 SCHEMA_VERSION = 1
@@ -94,7 +94,7 @@ _INELIGIBLE = {
     ),
     NO_STABLE_ID: (
         "The page has no stable identity.",
-        "Run maintain_memory with mode backfill-ids and apply its plan, then approve the page by "
+        "Run <backfill> and apply its plan, then approve the page by "
         "the ref it now holds.",
     ),
     ID_UNRESOLVED: (
@@ -821,6 +821,7 @@ def approve(
         # No facts means that no page holds the ref.
         condition = facts.condition if facts is not None and same_page else ID_UNRESOLVED
         problem, fix = _INELIGIBLE[condition]
+        fix = fix.replace("<backfill>", capabilities.active_call_text("maintain_memory", {"mode": "backfill-ids"}))
         raise ApprovalRefused("ineligible", problem, fix, condition=condition)
     if expected_version != facts.version:
         raise ApprovalRefused(

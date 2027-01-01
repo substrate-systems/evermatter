@@ -17,14 +17,18 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from . import capabilities
 from .vocabulary_delta import STAGE as VOCABULARY_NOTICE_STAGE
 
 # --------------------------------------------------------------------------- #
 # Product copy (design decision 3). Never add sentences; never read turn text.
+# It names the tools that an agent holds; `spelled` gives a REST or CLI caller the calls of its own door.
 # --------------------------------------------------------------------------- #
 
 _SUMMARY_LEADS = "Memory found <n> leads for this message, including <titles>."
 _SUMMARY_LEAD_ONE = "Memory found one lead for this message: <titles>."
+_SUMMARY_OPEN_IT = " Open it with read_page before relying on it."
+_SUMMARY_OPEN_ONE = " Open one with read_page before relying on it."
 _SUMMARY_WEAK_NAME = "A title may match in Records. Check it with query_records."
 _SUMMARY_ROWS = "Memory found rows in <titles> that hold words of this message. They were not checked for relevance."
 _SUMMARY_RECORDS_WITHOUT_ROOM = "Memory reached Records for this message, but this reply has no room for them. Use query_records."
@@ -72,6 +76,21 @@ _LIMIT_COLLECTIONS_UNAVAILABLE = "The list of Records collections could not be l
 _LIMIT_RULES_OFF = "Rules in force were not checked: that check is turned off on this server."
 
 _LIMIT_CAP = 4
+
+
+def spelled(sentence: str) -> str:
+    """A sentence of the copy above, with each call as the surface that serves this recall spells it.
+
+    Spell the sentence before a title or a name goes into it: those are the owner's words, and stay as they are.
+    """
+    if capabilities.current_tool_shape() == "public":
+        return sentence
+    listing = capabilities.active_named_call("record_memory", {"action": "inspect"})
+    return (
+        sentence.replace("query_records lists them", f"{listing} lists them")
+        .replace("query_records", capabilities.active_named_call("record_memory", {"action": "query"}))
+        .replace("read_page", capabilities.active_named_call("read_memory", {}))
+    )
 
 #: The blocks `limits` names in words, never by key.
 _BLOCK_NAMES = {
@@ -326,7 +345,7 @@ def _about_unshown(packet: Mapping[str, Any], sentence: str) -> str:
         lists = ", and ".join(f'"{word}" in {_join_names(where[word])}' for word in words if word in where)
         also = f" and also {said} (lists not named)," if apart else ""
         said = f"{lists}, and perhaps in further lists,{also}"
-    return sentence.replace("<words>", said)
+    return spelled(sentence).replace("<words>", said)
 
 
 def without_lists(packet: dict[str, Any]) -> dict[str, Any]:
@@ -546,19 +565,19 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[fro
         ),
         "rules_off": _LIMIT_RULES_OFF,
         "profiles_unread": _LIMIT_PROFILES_UNREAD,
-        "collections_unavailable": _LIMIT_COLLECTIONS_UNAVAILABLE,
+        "collections_unavailable": spelled(_LIMIT_COLLECTIONS_UNAVAILABLE),
         "stale": _LIMIT_STALE,
         "collections_reached": (
-            _LIMIT_COLLECTIONS_REACHED.replace("<names>", _join_names(reached)) if reached else ""
+            spelled(_LIMIT_COLLECTIONS_REACHED).replace("<names>", _join_names(reached)) if reached else ""
         ),
         "planning_reached": planning_sentence,
         "incomplete_records": (
-            _LIMIT_INCOMPLETE_BEYOND_RECORDS.replace("<names>", _join_names(whole))
-            if whole else _LIMIT_INCOMPLETE_RECORDS_WORDS if looked_up or names else _LIMIT_INCOMPLETE_RECORDS
+            spelled(_LIMIT_INCOMPLETE_BEYOND_RECORDS).replace("<names>", _join_names(whole))
+            if whole else spelled(_LIMIT_INCOMPLETE_RECORDS_WORDS if looked_up or names else _LIMIT_INCOMPLETE_RECORDS)
         ),
         "words_unshown": unshown,
-        "words_unchecked": _LIMIT_WORDS_UNCHECKED,
-        "names_unchecked": _LIMIT_NAMES_UNCHECKED,
+        "words_unchecked": spelled(_LIMIT_WORDS_UNCHECKED),
+        "names_unchecked": spelled(_LIMIT_NAMES_UNCHECKED),
     }
     # Order and cap: keep at most four, dropping from the end, except that these are always kept when they fired: a
     # way to a collection's rows, and that rows can be older than the vault, which a compact reply says nowhere else.
@@ -579,7 +598,7 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[fro
     causes = frozenset(cause for cause in fired if fired[cause])
     # `incomplete_records` only repeats that one of the others fired.
     if "names_unchecked" in causes and "names_unchecked" not in kept:
-        sentences[kept[-1]] += " " + _LIMIT_NAMES_UNCHECKED
+        sentences[kept[-1]] += " " + spelled(_LIMIT_NAMES_UNCHECKED)
     if looked_up and (dropped := causes.difference(kept, ("incomplete_records", "names_unchecked"))):
         # A reply that is cut to its size drops the sentences of these two causes, so the addition stands with another.
         last = next(cause for cause in reversed(kept) if cause not in ("did_not_fit", "incomplete_records"))
@@ -621,9 +640,9 @@ def _user_summary(
         # before a sentence on names in Records, which is about one part of what was not searched.
         return _SUMMARY_UNFINISHED + _agenda_line(packet)
     if weak_title(packet):
-        return _SUMMARY_WEAK_NAME + _agenda_line(packet)
+        return spelled(_SUMMARY_WEAK_NAME) + _agenda_line(packet)
     if not rows and not found_leads(packet) and "names_unchecked" in fired and "words_unshown" not in fired:
-        return _LIMIT_NAMES_UNCHECKED + _agenda_line(packet)
+        return spelled(_LIMIT_NAMES_UNCHECKED) + _agenda_line(packet)
 
     leads = _leads(packet)
     if leads:
@@ -635,8 +654,7 @@ def _user_summary(
                 "<titles>", _join_names(titles or [""])
             )
         if any(item.get("collection_profile") != "planning" for item in leads):
-            lead = "it" if len(leads) == 1 else "one"
-            summary += f" Open {lead} with read_page before relying on it."
+            summary += spelled(_SUMMARY_OPEN_IT if len(leads) == 1 else _SUMMARY_OPEN_ONE)
         summary += f" {rows}" if rows else ""
     elif rows:
         summary = rows
@@ -645,7 +663,7 @@ def _user_summary(
     elif unshown := _about_unshown(packet, _SUMMARY_WORDS_UNSHOWN):
         summary = unshown
     elif _records_without_room(packet):
-        summary = _SUMMARY_RECORDS_WITHOUT_ROOM
+        summary = spelled(_SUMMARY_RECORDS_WITHOUT_ROOM)
     else:
         summary = _SUMMARY_NONE
     if fired == {"words_unshown"}:

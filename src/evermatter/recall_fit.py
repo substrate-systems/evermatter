@@ -104,7 +104,7 @@ _SKILLS_SOME = "Only some of the owner's skills and collections are listed; the 
 _CHOICES, _CHOICES_HERE = ", and next_action lists the choices", ", and this reply lists the choices"
 _CHOICES_SOME = ", and this reply lists some of the choices"
 #: How the engine's summary tells the agent to use the leads that it counts.
-_OPEN = (" Open it with read_page before relying on it.", " Open one with read_page before relying on it.")
+_OPEN = (recall_summary._SUMMARY_OPEN_IT, recall_summary._SUMMARY_OPEN_ONE)  # noqa: SLF001
 #: Where the rest of the policy is: this same recall in full, when the engine's packet holds it. It rides on every short
 #: reply, so it names the argument only.
 _POLICY_REST = " Rest: response_detail='full'."

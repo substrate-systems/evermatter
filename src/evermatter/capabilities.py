@@ -250,6 +250,15 @@ def active_call_text(command: str, arguments: Mapping[str, Any]) -> str:
     return operation_entries.call_text(command, arguments, current_tool_shape())
 
 
+def active_named_call(command: str, arguments: Mapping[str, Any]) -> str:
+    """A grouped-command call for prose: the tool's name alone when the name says it all, else the call."""
+    try:
+        tool, spelled = active_spell_call(command, arguments)
+    except operation_entries.LeftOutOperation:
+        return operation_entries.ANOTHER_APP
+    return operation_entries.format_call(tool, spelled) if spelled else tool
+
+
 def active_tools(command: str, effect: operation_entries.Effect | None = None) -> tuple[str, ...]:
     """The tools the surface serving this call lists for a grouped command, one side if asked."""
     active = current_active_surface()
