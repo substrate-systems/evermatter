@@ -337,7 +337,7 @@ def test_cross_page_supersession_retires_only_the_linked_global_claim(stance_vau
     assert shared["items"] == before["stance"]["items"]
 
 
-def test_unavailable_replacement_lookup_does_not_reuse_held_stance(stance_vault, monkeypatch):
+def test_a_replacement_lookup_that_cannot_run_says_so_beside_the_lines(stance_vault, monkeypatch):
     from evermatter import commands
     from evermatter.writer_lease import invoke_command
 
@@ -346,9 +346,11 @@ def test_unavailable_replacement_lookup_does_not_reuse_held_stance(stance_vault,
     before = invoke_command(recall, stance_vault, turn="Keep a source")
     assert before["stance"]["state"] == "ready"
     monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_INDEX", "1")
-    after = invoke_command(recall, stance_vault, turn="Keep a source", continuity=before["continuity"])
-    assert after["stance"]["state"] == "unavailable"
-    assert after["stance"]["items"] == [] and after["stance"]["generation"] is None
+    after = invoke_command(recall, stance_vault, turn="Keep a source")
+    held = invoke_command(recall, stance_vault, turn="Keep a source", continuity=before["continuity"])
+
+    assert after["stance"]["items"] == before["stance"]["items"] and after["stance"]["unchecked"] == session_units.UNCHECKED_LINES
+    assert held["stance"]["state"] == "unchanged" and held["stance"]["items"] == []
 
 
 def test_stance_survives_a_managed_restart_on_an_inherited_graph_sidecar(stance_vault, monkeypatch):

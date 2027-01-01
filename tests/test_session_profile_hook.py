@@ -379,7 +379,7 @@ def test_only_the_end_of_a_session_clears_what_its_start_printed(ended, kept) ->
     assert record.exists() is kept
 
 
-def test_the_first_prompt_brings_the_packets_profile_once_more_as_before(monkeypatch, capsys) -> None:
+def test_the_first_prompt_brings_the_packets_profile_once_more_with_what_it_lacks(monkeypatch, capsys) -> None:
     """The entry stores no continuity token, so it acknowledges nothing for the prompt's own fetch."""
     asked = _service(monkeypatch, profile=_reply(), packet=_short_packet())
     _profile_start(monkeypatch, capsys)
@@ -387,7 +387,7 @@ def test_the_first_prompt_brings_the_packets_profile_once_more_as_before(monkeyp
     prompted = _prompt(monkeypatch, capsys)
 
     assert "continuity" not in asked[-1][1]
-    assert GOALS[0] in prompted and "2 of 24" not in prompted
+    assert GOALS[0] in prompted and "2 of 24 lines are shown here" in prompted
 
 
 # --- the text --------------------------------------------------------------------------------------------

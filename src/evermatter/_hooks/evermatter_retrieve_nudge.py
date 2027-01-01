@@ -4371,6 +4371,9 @@ def _format_skills_block(block: object) -> str:
 #: so the hook never cuts a well-formed block and still caps a malformed one. A held profile is recorded only in the
 #: continuity token, so a line cut here would never be offered again: the cap must never bite a service block.
 _PROFILES_MAX_CHARS = 20_000
+#: What the profiles keep of a session context that is over the client's limit, before they take what the other parts
+#: leave. Shorter profiles give way last, in `_SHED_ORDER`.
+_PROFILES_SHARE_CHARS = 4000
 
 
 def _whole_lines(lines: list[str], max_chars: int) -> list[str]:
@@ -4859,9 +4862,9 @@ def _format_session_context(
             return sum(_client_size(text) + 1 for name, text in (("", _SESSION_CONTEXT_HEADER), *parts.items()) if text and name != without)
 
         if shown() > client_max_chars:
-            if profiles_text:
+            if _client_size(profiles_text) > _PROFILES_SHARE_CHARS:
                 # A profile comes whole however long it is, so without a share of its own it would displace every other part.
-                profiles_room = max(client_max_chars // 3, budget - shown(without="profiles") - 1)
+                profiles_room = max(_PROFILES_SHARE_CHARS, budget - shown(without="profiles") - 1)
                 parts["profiles"] = _format_domain_profiles_block(_profiles_within(packet["domain_profiles"], profiles_room))
             parts["skills"] = _skill_names_only(packet.get("skills"))
             for name in _SHED_ORDER:

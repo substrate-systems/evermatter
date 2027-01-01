@@ -506,7 +506,7 @@ def test_the_profiles_that_did_not_come_are_named_once_and_a_name_opens_its_prof
     later = _over_mcp(monkeypatch, turn=THREE_TURN, continuity=first["continuity"])
     opened = _over_mcp(monkeypatch, turn="games", continuity=later["continuity"])
 
-    assert first["domain_profiles"]["others"] == OTHERS and "profiles" not in first["domain_profiles"]
+    assert first["domain_profiles"]["others"] == OTHERS and not first["domain_profiles"].get("profiles")
     assert "domain_profiles" not in later
     entries = {entry["domain"]: entry for entry in opened["domain_profiles"]["profiles"]}
     assert entries["games"]["basis"] == {"route": "named"} and RULE["games"] in json.dumps(entries["games"])

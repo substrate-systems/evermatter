@@ -1082,8 +1082,8 @@ def test_profiles_longer_than_the_clients_limit_keep_the_rest_of_the_turns_conte
     monkeypatch.setenv("EVERMATTER_PROMINENCE", "balanced")
     packet = _shaped_packet("map", None)
     packet["domain_profiles"] = {"state": "ready", "about": "- profiles: standing goals", "profiles": [{
-        "domain": "games", "label": "Games", "page": "Tactical games",
-        "lines": [{"category": "goal", "text": f"Finish campaign {number} {'with the same crew ' * 12}",
+        "domain": "games", "label": "Games", "state": "ready", "generation": "g1",
+        "lines": [{"categories": ["goal"], "text": f"Finish campaign {number} {'with the same crew ' * 12}",
                    "ref": f"evermatter://memory/games#c{number}"} for number in range(60)],
     }]}
     _serve(monkeypatch, packet)

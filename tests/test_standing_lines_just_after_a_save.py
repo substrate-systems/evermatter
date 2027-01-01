@@ -72,7 +72,7 @@ def test_a_recall_right_after_a_save_serves_the_lines_and_says_that_it_could_not
     root, writer = served
     _save(root, writer, (HABITS, _page("type: insight\ntitle: House habits\nstance: true\n", f"- [rule] {HABIT} ^cite\n")), (
         PROFILE, _page("type: profile\ntitle: Pottery studio\ntopics: [business]\n", (
-            f"## Constraint\n- id: wheel\n\n{OLD}\n\n## Goal\n- id: night\n\n{KEPT}\n"
+            f"## Constraint\n- id: wheel\n\n{OLD}\n\n## Requirement\n- id: night\n\n{KEPT}\n"
         )),
     ))
     _settle(root, writer)
