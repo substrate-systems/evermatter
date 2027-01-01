@@ -324,8 +324,8 @@ _TYPED: tuple[WireTool, ...] = (
         "save_source",
         f"Keep a file, a link or original text unchanged. A file or picture attached to the chat goes in files. Never keep {_NEVER}, or a picture that shows one, also when "
         "asked: say that OpenAI does not allow it here and that another connected app can keep it. Keep a health record "
-        "only when the person asks. Where saving without asking is on, keep every other file that the person shows you, "
-        "never a repository file you work on. A voucher, ticket or booking stays whole, code included. First add its "
+        "only when the person asks. Where saving without asking is on, keep every other file that the person shows you, and "
+        "each article they paste (its text in content, with its url), never a repository file you work on. A voucher, ticket or booking stays whole, code included. First add its "
         "plan item, dated the day to act by: title what it is, from whom and its last day, body its value. Never retype a file. No file to "
         "attach? Save the facts and say that the picture was not kept. For a web page, document or video send only "
         f"title and its https url. {_WHICH_MEMORY}",
