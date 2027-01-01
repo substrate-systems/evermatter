@@ -54,8 +54,11 @@ from evermatter.governance.principal import local_owner_principal, request_scope
 
 
 @pytest.fixture(autouse=True)
-def patient(monkeypatch) -> None:
-    """A busy machine is no reason for a row to stay: the store's short bounds are not what these cases are about."""
+def patient(monkeypatch, caplog) -> None:
+    """A busy machine is no reason for a row to stay: the store's short bounds are not what these cases are about.
+
+    A keep that could not read its target logs why at debug level, and a failed case shows that log."""
+    caplog.set_level("DEBUG", logger="evermatter.write_intake_kept")
     for bound in ("WRITE_BOUND_SECONDS", "REFUSED_BOUND_SECONDS"):
         monkeypatch.setattr(kept, bound, 60.0)
 
