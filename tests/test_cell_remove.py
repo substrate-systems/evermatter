@@ -422,6 +422,7 @@ def job(folders, tmp_path, monkeypatch):
     for name in ("request", "scratch", "out"):
         (tmp_path / name).mkdir()
     monkeypatch.setattr(cell_remove, "TERMINATION_LOG", tmp_path / "termination")
+    monkeypatch.setattr(cell_remove, "cell_folders", lambda _data: folders)
     monkeypatch.setattr(cell_remove, "encrypted", lambda text, to: json.dumps([text, *to]).encode())
     (tmp_path / "request/request.json").write_text(json.dumps({
         "case": "case-1", "account": "account-1", "cell": "cell-1", "repository": "repository-1", "note": NOTE,
@@ -432,8 +433,8 @@ def job(folders, tmp_path, monkeypatch):
 
     def run() -> tuple[int, dict[str, str]]:
         status = cell_remove.main([
-            "plan", "--request-dir", str(tmp_path / "request"), "--vault", str(folders.vault), "--state",
-            str(folders.state), "--scratch", str(tmp_path / "scratch"), "--out", str(tmp_path / "out")])
+            "plan", "--request-dir", str(tmp_path / "request"), "--scratch", str(tmp_path / "scratch"), "--out",
+            str(tmp_path / "out"), "--wait-seconds", "0"])
         return status, {file.name: file.read_text() for file in Path(tmp_path / "out").iterdir()}
 
     return run
@@ -447,6 +448,19 @@ def test_the_command_writes_both_parts_and_logs_neither(job, tmp_path, capsys):
     said = capsys.readouterr().out
     assert said.strip() == (tmp_path / "termination").read_text()
     assert set(json.loads(said)) == {"digest", "blocks", "open"}
+
+
+def test_the_pod_stays_until_the_parts_are_fetched(tmp_path, monkeypatch):
+    """Defect: the pod ends with the parts in its memory before anybody took them, or never ends."""
+    asked = []
+
+    def sleep(_seconds):
+        asked.append(1)
+        (tmp_path / cell_remove.FETCHED).touch()
+
+    monkeypatch.setattr(cell_remove.time, "sleep", sleep)
+    cell_remove._wait_for_the_fetch(tmp_path, 60)
+    assert len(asked) == 1
 
 
 def test_a_refused_item_names_its_places_to_the_owner_alone(job, folders, capsys):

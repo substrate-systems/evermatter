@@ -83,12 +83,16 @@ def test_the_command_hands_the_list_from_one_phase_to_the_next(repository, tmp_p
     monkeypatch.setattr(cell_remove, "TERMINATION_LOG", tmp_path / "termination")
     old, clean = point(repository, page=b"1"), point(repository, page=b"2")
 
-    def run(*arguments: str) -> tuple[int, dict]:
-        return cell_remove.main(list(arguments)), json.loads(capsys.readouterr().out)
+    def run(phase: str, **asked: object) -> tuple[int, dict]:
+        (tmp_path / cell_remove_backup.POINTS_FILE).write_text(json.dumps(asked))
+        status = cell_remove.main([phase, "--request-dir", str(tmp_path)])
+        return status, json.loads(capsys.readouterr().out)
 
-    assert run("older", "--clean", clean) == (0, {"older": [old]})
-    assert run("prune", "--clean", clean) == (1, {"code": "UNKNOWN_POINT"})
-    assert run("prune", "--clean", clean, "--point", old) == (0, {"left": 1})
+    assert run("older", clean=clean) == (0, {"older": [old]})
+    assert run("prune", clean=clean) == (1, {"code": "REQUEST_INVALID"}), "nobody said what goes"
+    assert run("prune", clean=clean, older=["latest"]) == (1, {"code": "REQUEST_INVALID"})
+    assert run("prune", clean=clean, older=[]) == (1, {"code": "UNKNOWN_POINT"})
+    assert run("prune", clean=clean, older=[old]) == (0, {"left": 1})
 
 
 @pytest.mark.parametrize("broken", [b"", b"[", b'[{"id": "short", "time": "2027-01-01T00:00:00Z"}]',

@@ -14,6 +14,7 @@ import secrets
 import shutil
 import sqlite3
 import subprocess
+import time
 from collections import Counter
 from collections.abc import Collection, Iterable, Mapping
 from contextlib import closing, suppress
@@ -23,7 +24,14 @@ from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Any
 
-from . import cell_remove_carry, state_families, vault
+from . import (
+    cell_remove_carry,
+    cell_store,
+    machine_paths,
+    state_families,
+    state_paths,
+    vault,
+)
 from .cell_remove_carry import CarryRefused, Code, Folders, Place
 from .cell_remove_goes import Settled, settle
 from .cell_remove_places import SHORT_ID, Findings, LineIds, PlaceKind, find_in
@@ -48,6 +56,9 @@ _VERSION = 1
 AWAY_SECONDS = 90 * 60
 REQUEST_DIR = Path("/run/evermatter/cell-remove")
 TERMINATION_LOG = Path("/dev/termination-log")
+DATA, NEW_DATA, SCRATCH, OUT = Path("/data"), Path("/new"), Path("/removal"), Path("/out")
+#: The operator puts this file beside the parts once both are fetched. Without it the pod ends after this time.
+FETCHED, FETCH_SECONDS = "fetched", 900
 #: The two files of a plan.
 OWNERS_FILE, OPERATORS_FILE = "owner.age", "operator.json"
 
@@ -513,46 +524,63 @@ def run_plan(folders: Folders, request: Request, scratch: Path, out: Path) -> di
     return operators
 
 
-def _run(args: argparse.Namespace, folders: Folders) -> dict[str, Any]:
+def cell_folders(data: Path) -> Folders:
+    """Where a cell's volume, mounted at `data`, holds the state. The key of the state folder comes from the path that the
+    cell itself uses, so it is the same under another mount."""
+    host = data / "host"
+    base = host / ".local/state"
+    state = base / machine_paths.name_for(base, host) / "state" / state_paths.vault_state_key(DATA / "vault")
+    init = data / cell_store.RECORD_DIRECTORY
+    return Folders(data / "vault", state, host, init if init.is_dir() else None)
+
+
+def _new_folders(old: Folders, data: Path, new: Path) -> Folders:
+    """The same folders on the empty volume at `new`."""
+    def there(path: Path | None) -> Path | None:
+        return None if path is None else new / path.relative_to(data)
+
+    return Folders(new / old.vault.relative_to(data), new / old.state.relative_to(data), there(old.host), there(old.init))
+
+
+def _run(args: argparse.Namespace) -> dict[str, Any]:
     from . import cell_remove_local
 
+    folders = cell_folders(args.data)
     if args.phase == "verify":
         return asdict(cell_remove_local.verify(folders, args.scratch))
     if args.phase == "restored":
         return asdict(cell_remove_local.restored(folders, args.scratch))
-    target = Folders(args.new_vault, args.new_state, args.new_host, args.new_init)
-    return asdict(cell_remove_local.apply(folders, target, args.scratch, read_request(args.request_dir)))
+    request = read_request(args.request_dir)
+    if args.phase == "apply":
+        target = _new_folders(folders, args.data, args.new_data)
+        return asdict(cell_remove_local.apply(folders, target, args.scratch, request))
+    made = run_plan(folders, request, args.scratch, args.out)
+    return {"digest": made["digest"], "blocks": sorted(made["blocks"]), "open": made.get("open", 0)}
 
 
 def main(argv: list[str]) -> int:
     from . import cell_remove_backup, cell_remove_local
 
-    if argv[:1] and argv[0] in cell_remove_backup.PHASES:
-        return cell_remove_backup.main(argv)
     parser = argparse.ArgumentParser(prog="evermatter cell-remove", allow_abbrev=False)
-    parser.add_argument("phase", choices=("plan", "apply", "verify", "restored"), help=(
+    parser.add_argument("phase", choices=("plan", "apply", "verify", "restored", *cell_remove_backup.PHASES), help=(
         "plan: list what goes. apply: write the clean copy of a stopped cell and prove it. verify: prove what the cell "
-        "built on that copy. restored: compare a restore of the clean backup with the copy"))
+        "built on that copy. restored: compare a restore of the clean backup with the copy. older: list the other points "
+        "of the repository. prune: remove them"))
+    # The Job mounts everything at these places, so that its command never changes.
     parser.add_argument("--request-dir", type=Path, default=REQUEST_DIR)
-    parser.add_argument("--vault", type=Path, required=True)
-    parser.add_argument("--state", type=Path, required=True)
-    parser.add_argument("--host", type=Path)
-    parser.add_argument("--init", type=Path)
-    parser.add_argument("--scratch", type=Path, required=True, help="an empty folder on a volume that the run destroys")
-    parser.add_argument("--out", type=Path, help="plan: an empty folder in memory")
-    for tree in ("vault", "state", "host", "init"):
-        parser.add_argument(f"--new-{tree}", type=Path, help="apply: the same folder on the new volume")
+    parser.add_argument("--data", type=Path, default=DATA, help="the cell's volume")
+    parser.add_argument("--new-data", type=Path, default=NEW_DATA, help="apply: the empty volume")
+    parser.add_argument("--scratch", type=Path, default=SCRATCH, help="an empty volume that the run destroys")
+    parser.add_argument("--out", type=Path, default=OUT, help="plan: an empty folder in memory")
+    parser.add_argument("--wait-seconds", type=int, default=FETCH_SECONDS, help="plan: how long the parts can be fetched")
     args = parser.parse_args(argv)
-    folders = Folders(args.vault, args.state, args.host, args.init)
-    if args.phase == "plan" and args.out is None:
-        parser.error("plan needs --out")
-    if args.phase == "apply" and (args.new_vault is None or args.new_state is None):
-        parser.error("apply needs --new-vault and --new-state")
     try:
-        if args.phase != "plan":
-            return say(_run(args, folders), 0)
-        made = run_plan(folders, read_request(args.request_dir), args.scratch, args.out)
+        if args.phase in cell_remove_backup.PHASES:
+            return say(cell_remove_backup.run(args.phase, args.request_dir), 0)
+        status = say(_run(args), 0)
     except Stopped as stopped:
+        return say({"code": stopped.code.value}, 1)
+    except cell_remove_backup.BackupStopped as stopped:
         return say({"code": stopped.code.value}, 1)
     except NotApproved as changed:
         return say({"code": "NOT_APPROVED", "blocks": sorted(set(changed.codes))}, 1)
@@ -562,7 +590,16 @@ def main(argv: list[str]) -> int:
         return say({"code": "NOT_PROVEN", "blocks": cell_remove_local.places_of(fault.faults)}, 1)
     except Exception as error:  # noqa: BLE001 -- every reader can see a pod log, and a message could hold a path or a word
         return say({"code": "FAILED", "kind": type(error).__name__}, 1)
-    return say({"digest": made["digest"], "blocks": sorted(made["blocks"]), "open": made.get("open", 0)}, 0)
+    if args.phase == "plan":
+        _wait_for_the_fetch(args.out, args.wait_seconds)
+    return status
+
+
+def _wait_for_the_fetch(out: Path, seconds: int) -> None:
+    """Keep the pod, whose memory holds both parts, until the operator has fetched them and says so with a file."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end and not (out / FETCHED).exists():
+        time.sleep(1)
 
 
 def say(line: Mapping[str, Any], status: int) -> int:

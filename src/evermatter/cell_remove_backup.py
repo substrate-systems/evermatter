@@ -9,21 +9,23 @@ The ids decide, and not the times: a clock that was wrong could give an older po
 
 from __future__ import annotations
 
-import argparse
 import json
 import subprocess
 import tempfile
 from collections.abc import Collection, Iterable
 from datetime import datetime
 from enum import StrEnum
+from pathlib import Path
 
 from .originals import is_sha256
 
 # nosemgrep: ep-word-set -- the phases of this command.
 PHASES = ("older", "prune")
+POINTS_FILE = "points.json"
 
 
 class Stop(StrEnum):
+    REQUEST_INVALID = "REQUEST_INVALID"
     LISTING_UNREADABLE = "LISTING_UNREADABLE"
     CLEAN_POINT_MISSING = "CLEAN_POINT_MISSING"
     CLEAN_POINT_LISTED = "CLEAN_POINT_LISTED"
@@ -99,20 +101,21 @@ def _done(arguments: Iterable[str], stdout=subprocess.DEVNULL) -> bool:
         return False
 
 
-def main(argv: list[str]) -> int:
-    """`cell-remove older` and `cell-remove prune`. They say ids, codes and counts, which tell nothing of the account."""
-    from .cell_remove import say
 
-    parser = argparse.ArgumentParser(prog="evermatter cell-remove", allow_abbrev=False)
-    parser.add_argument("phase", choices=PHASES)
-    parser.add_argument("--clean", required=True, help="the id of the clean point")
-    parser.add_argument("--point", action="append", default=[], help="prune: an id that `older` listed")
-    args = parser.parse_args(argv)
-    if not all(map(is_sha256, (args.clean, *args.point))):
-        parser.error("a point is named by its whole id")
+def run(phase: str, request_dir: Path) -> dict[str, object]:
+    """One phase for the points that the request names. What it says holds ids and counts, and tells nothing of the
+    account. The ids are in a file, so that the command of the Job never changes."""
     try:
-        if args.phase == "older":
-            return say({"older": older(args.clean)}, 0)
-        return say({"left": prune(args.clean, args.point)}, 0)
-    except BackupStopped as stopped:
-        return say({"code": stopped.code.value}, 1)
+        asked = json.loads((request_dir / POINTS_FILE).read_text(encoding="ascii"))
+        clean, listed = asked["clean"], asked.get("older")
+        if not is_sha256(clean) or asked.keys() - {"clean", "older"}:
+            raise ValueError
+        if listed is not None and not (isinstance(listed, list) and all(map(is_sha256, listed))):
+            raise ValueError
+    except (OSError, ValueError, KeyError, TypeError):
+        raise BackupStopped(Stop.REQUEST_INVALID) from None
+    if phase == "older":
+        return {"older": older(clean)}
+    if listed is None:
+        raise BackupStopped(Stop.REQUEST_INVALID)
+    return {"left": prune(clean, listed)}

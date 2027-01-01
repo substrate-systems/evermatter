@@ -329,14 +329,15 @@ def test_the_command_runs_both_phases_and_logs_counts_alone(folders, tmp_path, s
     monkeypatch.setattr(cell_remove, "TERMINATION_LOG", tmp_path / "termination")
     monkeypatch.setattr(cell_remove, "read_request", lambda _folder: request)
 
-    def run(phase: str, of: Folders, *more: str) -> tuple[int, dict]:
-        status = cell_remove.main([phase, "--vault", str(of.vault), "--state", str(of.state), "--scratch", str(scratch), *more])
+    def run(phase: str, of: Folders) -> tuple[int, dict]:
+        monkeypatch.setattr(cell_remove, "cell_folders", lambda _data: of)
+        status = cell_remove.main([phase, "--data", str(of.vault.parent), "--new-data", str(target.vault.parent),
+                                   "--scratch", str(scratch)])
         said = capsys.readouterr().out
         assert "Clinic" not in said and "Harbour" not in said
         return status, json.loads(said)
 
-    new = ("--new-vault", str(target.vault), "--new-state", str(target.state))
-    status, said = run("apply", folders, *new)
+    status, said = run("apply", folders)
     assert status == 0 and set(said) == {"files", "rows", "named"}
     assert run("verify", target)[0] == 0
     (target.vault / NOTES).unlink()
@@ -344,6 +345,25 @@ def test_the_command_runs_both_phases_and_logs_counts_alone(folders, tmp_path, s
     shutil.rmtree(target.vault.parent)
     (scratch / cell_remove_local.RECORD).unlink()
     ask(folders)
-    status, said = run("apply", folders, *new)
+    status, said = run("apply", folders)
     assert status == 1 and said["code"] == "NOT_APPROVED" and "OPEN_LINES" in said["blocks"]
+    state_migration.reset_state_resolution_cache_for_tests()
+
+
+def test_the_volume_of_a_cell_is_read_and_written_at_its_own_places(tmp_path, monkeypatch):
+    """Defect: the copy lands under another key, and the cell starts with an empty state."""
+    data, new = tmp_path / "data", tmp_path / "new"
+    monkeypatch.setattr(cell_remove, "DATA", data)
+    monkeypatch.setenv("HOME", str(data / "host"))
+    monkeypatch.delenv(state_paths.ENV_STATE_ROOT, raising=False)
+    monkeypatch.delenv("XDG_STATE_HOME", raising=False)
+    (data / "vault/Knowledge Base").mkdir(parents=True)
+    state_migration.reset_state_resolution_cache_for_tests()
+    found = cell_remove.cell_folders(data)
+    assert found.state == state_paths.vault_state_dir(data / "vault") and found.init is None
+    (data / "cell-init").mkdir()
+    found = cell_remove.cell_folders(data)
+    there = cell_remove._new_folders(found, data, new)
+    assert [path.relative_to(data) for _tree, path in found.trees()] == [
+        path.relative_to(new) for _tree, path in there.trees()]
     state_migration.reset_state_resolution_cache_for_tests()
