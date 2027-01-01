@@ -1584,8 +1584,9 @@ _PLAN_KINDS, _PLAN_STATUSES = (", ".join(planning_values.PlanningValues(None).va
 class AddPlanItem(Wire):
     collection: str
     item: dict[str, Any] = Field(
-        description=f"Fields by name; kind is {_PLAN_KINDS}, and work-item when left out. "
-                    "Values and parents: read_instructions(topic='add_plan_item').")
+        description=f"Fields by name; kind: {_PLAN_KINDS}; default work-item. "
+                    "status needs commitment, horizon. "
+                    "More: read_instructions(topic='add_plan_item').")
     why: str
     body: str | None = None
     detail: Detail | None = _DETAIL
