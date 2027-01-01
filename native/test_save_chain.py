@@ -70,7 +70,7 @@ READS = {"add_record": "query_records", "edit_record": "query_records",
 #: The argument with the id of the row that a call changes.
 CHANGES = {"edit_record": "record", "edit_plan_item": "plan_item"}
 #: The steps of `save/txn.rs`. The core has made the save from ``committed`` on.
-STEPS = ("journal", "boundary", "before", "after", "pages", "whole", "committed", "advanced")
+PAGE_STEPS = ("journal", "boundary", "before", "after", "pages", "whole", "committed", "advanced")
 #: The steps around a save's own statements. The others are the same code for every save, and the first four kinds have them.
 OWN_STEPS = ("before", "after", "whole", "committed")
 MADE = ("committed", "advanced")
@@ -78,7 +78,7 @@ MADE = ("committed", "advanced")
 MAY_LEAVE_OUT = ("note", "recap")
 CHAINS = pytest.mark.parametrize(("kind", "step"), [
     pytest.param(kind, step, id=f"{kind}-{step}")
-    for kind in CALLS for step in (STEPS if kind in ("note", "remark", "recap", "edit") else OWN_STEPS)])
+    for kind in CALLS for step in (PAGE_STEPS if kind in ("note", "remark", "recap", "edit") else OWN_STEPS)])
 
 
 def stands(running: Process, kind: str) -> dict[str, int]:

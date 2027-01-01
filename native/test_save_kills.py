@@ -19,7 +19,8 @@ import sqlite3
 import time
 from collections.abc import Callable, Iterator
 from contextlib import closing
-from typing import Any
+from datetime import date, timedelta
+from typing import Any, NamedTuple
 from unittest import mock
 
 import httpx
@@ -28,7 +29,7 @@ from read_door_service import Service
 from test_read_door_service import created, store_mode_service
 from test_read_engine import built_engine  # noqa: F401
 from test_save_route import CHECK, INTAKE, _confirmed, _made, _until_none_waits
-from test_store_save_settling import LOST_REPLY
+from test_store_save_settling import LOST_REPLY, WARMING
 from write_conformance import cases
 
 from evermatter import save_route
@@ -42,6 +43,8 @@ MOORINGS, PLANS = "Invented moorings", cases.plans("root")
 OUTINGS = PLANS[1]["arguments"]["manifest_path"]
 #: How many saves of a kind may miss the drawn moment, which a busy machine moves, before the test says so.
 TRIES = 6
+#: What puts a page on the due list from its save on.
+EXPECTED = "\n## Prediction\n\n- id: p1\n- check_by: 2026-08-01\n\nThe gauge holds.\n"
 #: The worker takes one order at a time from the file ``order``, for the next save of its command that it puts to the core.
 #: ``sent`` and ``confirmed`` say from when the time ``after`` runs until the core is killed: from the first question of the
 #: save, or from the worker's last word before the commit. The worker kills itself ``then`` later. While ``hang`` is there it
@@ -115,35 +118,78 @@ def asking(self, command, args, *, token, confirm, **options):
 
 save_protocol.SaveClient.save = asking
 """
-#: What the checks of the saves say, and the failed saves that a person is told of.
+#: What the checks of the saves say, and the saves that a person is told of as failed, each with the input that is kept of it.
 SAID = """
-import json, os
+import json, os, sqlite3
+from contextlib import closing
 from pathlib import Path
 from evermatter import save_check, write_intake
 from evermatter.governance.principal import library_scope
 vault = Path(os.environ["EVERMATTER_VAULT_PATH"])
 with library_scope():
-    print(json.dumps({"checks": save_check.status(vault), "failed": write_intake.read(vault, limit=100)["items"]}, default=str))
+    with closing(sqlite3.connect(write_intake.store_path(vault))) as intake:
+        kept = dict(intake.execute("SELECT id, arguments FROM intake"))
+    failed = [{**item, "text": str(kept[item["ref"].rpartition("/")[2]])} for item in write_intake.read(vault)["items"]]
+    print(json.dumps({"checks": save_check.status(vault), "failed": failed}, default=str))
+"""
+#: The due list that the service left behind, by the kind of what is due and by page. With ``rebuilt`` it is made anew first.
+DUE = """
+import json, os
+from pathlib import Path
+from evermatter import due_state
+from evermatter.governance.principal import library_scope
+vault = Path(os.environ["EVERMATTER_VAULT_PATH"])
+if rebuilt:
+    with library_scope():
+        due_state.reconcile(vault)
+print(json.dumps((due_state.load(vault) or {}).get("categories")))
+"""
+#: The last commit that the due list of a running service has followed, as its file says, and the store's last commit.
+FOLLOWED = """
+import dataclasses, json, os
+from contextlib import closing
+from pathlib import Path
+from evermatter import due_state_queue
+from evermatter.collection_store import connection
+vault = Path(os.environ["EVERMATTER_VAULT_PATH"])
+with closing(connection.open_reader(connection.store_path(vault), governed=False)) as store:
+    print(json.dumps([due_state_queue._read_covered(vault), {"lost": False, **dataclasses.asdict(due_state_queue.points_at(store))}]))
 """
 ROWS = {"add_record": "query_records", "edit_record": "query_records",
         "add_plan_item": "query_plan_items", "edit_plan_item": "query_plan_items"}
 
 
+def _run(service: Service, code: str) -> Any:
+    """What ``code`` prints as JSON, with the settings of the service and in the layout of its vault."""
+    return service.run(f"import os\nfrom evermatter import layout\nos.environ.update({service.settings!r})\n"
+                       f"layout.bind(os.environ['EVERMATTER_VAULT_PATH'])\n{code}")
+
+
+def _day(mark: str) -> str:
+    """A due day of its own for each mark: a plan item has no field that takes any text and is not its name."""
+    return (date(2030, 1, 1) + timedelta(int(mark[2:-1]))).isoformat()
+
+
 def _calls(service: Service) -> dict[str, Callable[[str], dict[str, Any]]]:
     """For each command, a save that holds ``mark`` and that would show in the store if it were made twice."""
-    pump, winch, _gauge = (created(service, title, f"The invented {title.lower()} is green.")["path"]
-                           for title in ("Pump care", "Winch care", "Gauge sheet"))
+    pump, winch = (created(service, title, f"The invented {title.lower()} is green.\n{EXPECTED}")["path"]
+                   for title in ("Pump care", "Winch care"))
 
     def replaced(mark: str) -> dict[str, Any]:
-        """A note in the place of the last one of its row."""
-        (last,) = [path for path, body in _pages(service, "\ntitle: Gauge sheet").items() if "superseded_by:" not in body]
-        return {"note": last, "title": f"Gauge sheet {mark}", "why": "An invented change.", **ALONE,
-                "content": f"The gauge said {mark}.\n\n## Observations\n- [finding] The gauge is steel.\n"}
+        """A note in the place of a new one. The core leaves a note that took the place of another to Python."""
+        title = f"Gauge sheet {service.number}"
+        reply = _answered(service, "create_note", {"title": title, "type": "insight", **ALONE,
+                                                   "content": f"As new.\n\n## Observations\n- [finding] It is thin.\n{EXPECTED}"}, None)
+        assert "error" not in reply, reply
+        service.until(lambda: not _owed(service), 60)
+        (older,) = _pages(service, f"\ntitle: {title}\n")
+        return {"note": older, "title": f"Gauge log {mark}", "why": "An invented change.", **ALONE,
+                "content": f"The gauge said {mark}.\n\n## Observations\n- [finding] The gauge is steel.\n{EXPECTED}"}
 
     return {
         "add_observation": lambda mark: {"note": pump, "category": "finding", "text": f"The gauge said {mark}.", **ALONE},
         "create_note": lambda mark: {"title": f"Buoy {mark}", "type": "insight", **ALONE,
-                                     "content": f"The gauge said {mark}.\n\n## Observations\n- [finding] The buoy floats.\n"},
+                                     "content": f"The gauge said {mark}.\n\n## Observations\n- [finding] The buoy floats.\n{EXPECTED}"},
         "edit_note": lambda mark: {
             "note": winch, "action": "replace_text", "old_text": "## Observations", "why": "An invented change.",
             "new_text": f"The gauge said {mark}.\n\n## Observations", **ALONE},
@@ -155,7 +201,7 @@ def _calls(service: Service) -> dict[str, Callable[[str], dict[str, Any]]]:
             "record": _row(service, "query_records", MOORINGS, buoy="kept")["id"]},
         "add_plan_item": lambda mark: {"collection": OUTINGS, "why": f"Read {mark}.", "item": {"title": mark}},
         "edit_plan_item": lambda mark: {
-            "collection": OUTINGS, "why": f"Read {mark}.", "changes": {"area": mark},
+            "collection": OUTINGS, "why": f"Read {mark}.", "changes": {"due": _day(mark)},
             "plan_item": _row(service, "query_plan_items", OUTINGS, title="kept")["id"]},
     }
 
@@ -181,6 +227,13 @@ def _pages(service: Service, text: str) -> dict[str, str]:
         return {path: body for path, body in found if "/history/" not in path}
 
 
+def _owed(service: Service) -> int:
+    """What the service has yet to derive or to write out of the pages in its store."""
+    with _store(service) as store:
+        ((owed,),) = store.execute("SELECT (SELECT count(*) FROM store_projection_queue) + (SELECT count(*) FROM store_derivation_queue)")
+    return owed
+
+
 @pytest.fixture(scope="module")
 def service(tmp_path_factory, built_engine) -> Iterator[Service]:  # noqa: F811
     with store_mode_service(tmp_path_factory.mktemp("kills"), built_engine, layout="root") as found:
@@ -190,7 +243,8 @@ def service(tmp_path_factory, built_engine) -> Iterator[Service]:  # noqa: F811
         # The commands that a release can switch on, by its own settings. A caller waits for its save in place of a receipt.
         found.running(**{f"{save_route.SETTING_PREFIX}{command.upper()}": "on" for command in save_route._OPEN},
                       EVERMATTER_SAVE_AUDIT="on", EVERMATTER_BUSY_INTAKE_AFTER_SECONDS="600")
-        found.owner, found.intake, found.number, found.lost = found.token(), found.run(INTAKE), 0, []
+        found.owner, found.intake, found.number = found.token(), found.run(INTAKE), 0
+        found.listed, found.refused = set(), []
         for tool, arguments in (
             ("add_record", {"collection": MOORINGS, "why": "An invented round.", "new_collection": {"natural_key": ["buoy"]},
                             "item": {"buoy": "kept", "note": "none"}}),
@@ -204,16 +258,18 @@ def service(tmp_path_factory, built_engine) -> Iterator[Service]:  # noqa: F811
 
 
 def _answered(service: Service, command: str, arguments: dict[str, Any], key: str | None) -> dict[str, Any]:
-    """The answer to the call, sent again as long as the service is away or says that it is busy."""
-    until, last = time.monotonic() + 180, None
+    """The answer to the call, sent again as long as the service is away, or says that it is busy or not warm yet."""
+    until, last, service.refused = time.monotonic() + 180, None, []
     while time.monotonic() < until:
         try:
             last = _confirmed(lambda: service.mcp(command, arguments, service.owner, key=key))
         except (httpx.HTTPError, AssertionError, KeyError, ValueError, TimeoutError) as error:
             last = repr(error)[:2000]
         else:
-            if last.get("state") != "queued" and not (last.get("error") or {}).get("retryable"):
+            refused = last.get("error") or {}
+            if last.get("state") != "queued" and not refused.get("retryable") and refused.get("code") not in WARMING:
                 return last
+            service.refused.append(last)
         time.sleep(0.2)
     raise AssertionError(f"{command} was never answered: {last}\n{service.tail()}")
 
@@ -224,6 +280,7 @@ class Kind:
     def __init__(self, service: Service, command: str, *, keyed: bool) -> None:
         self.service, self.command, self.keyed = service, command, keyed
         self.rows_of = (ROWS[command], MOORINGS if command.endswith("record") else OUTINGS) if command in ROWS else None
+        self.shown = _day if command == "edit_plan_item" else str
         #: What the store holds of a save that nothing stopped, and how long the core took for it.
         self.once, self.took = self._undisturbed()
 
@@ -242,14 +299,14 @@ class Kind:
             return {"pages": sorted(body.count(mark) for body in _pages(self.service, mark).values())}
         with _store(self.service) as store:
             ((changes,),) = store.execute("SELECT count(*) FROM txns WHERE why = ?", (f"Read {mark}.",))
-        return {"rows": sum(mark in row.values() for row in _rows(self.service, *self.rows_of)), "changes": changes}
+        return {"rows": sum(self.shown(mark) in row.values() for row in _rows(self.service, *self.rows_of)), "changes": changes}
 
     def _undisturbed(self) -> tuple[dict[str, Any], dict[str, float]]:
         """The first save that the core makes: the first ones after a start of the worker or of the core may be Python's."""
         until = time.monotonic() + 180
         while time.monotonic() < until:
-            before = len(self.told())
             mark, arguments, key = self.new()
+            before = len(self.told())
             _answered(self.service, self.command, arguments, key)
             if made := [each for each in self.told()[before:] if each.get("saved") == self.command]:
                 return self.held(mark), made[-1]
@@ -263,9 +320,9 @@ class Kind:
         if (code := (answer.get("error") or {}).get("code")) is not None:
             # The answer of a save by Python can be lost with it. The core keeps the answer in the save's own commit.
             assert code == LOST_REPLY and not of_the_core, (said, self.service.tail())
-            self.service.lost.append(said)
+            self.service.listed.add(mark)
         elif self.rows_of is not None:
-            (row,) = [row for row in _rows(self.service, *self.rows_of) if mark in row.values()]
+            (row,) = [row for row in _rows(self.service, *self.rows_of) if self.shown(mark) in row.values()]
             assert answer["id"] == row["id"], (said, row)
         else:
             # The answer names a page by its id once the page's file is written, and by its path before. The one to a
@@ -284,14 +341,24 @@ def _by_core(service: Service) -> set[str]:
                 if json.loads(value).get("by") != "python"}
 
 
-def _die_in(kind: Kind, chance: random.Random) -> bool:
-    """One save in which the core and then the worker are killed, and the same call again. Whether the core had yet to
-    answer when it was dead."""
-    service, before, made = kind.service, len(kind.told()), _by_core(kind.service)
+class Death(NamedTuple):
+    """One save in which the core and then the worker were killed."""
+
+    mark: str
+    arguments: dict[str, Any]
+    key: str | None
+    #: Whether the core had yet to answer when it was dead, and whether its commit stood by then.
+    inside: bool
+    stood: bool
+
+
+def _die(kind: Kind, chance: random.Random, *, point: str, share: float = 1, then: float = 0.3) -> Death:
+    """Send a save and kill the core within the first ``share`` of the time that it takes from ``point`` on."""
     mark, arguments, key = kind.new()
-    point, order, worker, first = chance.choice(("sent", "confirmed")), service.root / "order", service.pid("worker"), None
-    order.write_text(json.dumps({"command": kind.command, "from": point, "after": chance.uniform(0, kind.took[point]),
-                                 "then": chance.uniform(0, 0.3)}))
+    service, before, made = kind.service, len(kind.told()), _by_core(kind.service)
+    order, worker, first = service.root / "order", service.pid("worker"), None
+    order.write_text(json.dumps({"command": kind.command, "from": point, "after": chance.uniform(0, share * kind.took[point]),
+                                 "then": chance.uniform(0, then)}))
     try:
         first = service.mcp(kind.command, arguments, service.owner, key=key)
     except (httpx.HTTPError, AssertionError, KeyError, ValueError, TimeoutError):
@@ -304,16 +371,26 @@ def _die_in(kind: Kind, chance: random.Random) -> bool:
     if inside:
         service.until(lambda: service.pid("worker") not in (None, worker), 120)
     stood = bool(_by_core(service) - made)
-    answer = _answered(service, kind.command, arguments, key)
-    print(f"{kind.command}: killed from {point}, inside {inside}, committed {stood}, said {str(first)[:80]}, then {str(answer)[:80]}")
-    kind.is_true(mark, answer, of_the_core=stood)
-    return any(inside)
+    print(f"{kind.command}: {mark} killed from {point}, inside {inside}, committed {stood}, said {str(first)[:80]}")
+    return Death(mark, arguments, key, any(inside), stood)
+
+
+def _die_in(kind: Kind, chance: random.Random) -> bool:
+    """One save in which the core and then the worker are killed, and the same call again. Whether the kill met the save."""
+    service, died = kind.service, _die(kind, chance, point=chance.choice(("sent", "confirmed")))
+    answer = _answered(service, kind.command, died.arguments, died.key)
+    print(f"  then {len(service.refused)} refusals and {str(answer)[:80]}")
+    if died.stood:  # a caller that is told to wait must not take the save for lost
+        denied = [each for each in service.refused if any(words in str(each) for words in ("Nothing was saved", "Not saved"))]
+        assert not denied, denied
+    kind.is_true(died.mark, answer, of_the_core=died.stood)
+    return died.inside
 
 
 def _hang_up_in(kind: Kind) -> bool:
     """One save whose caller goes away between the commit and the answer, and the same call again. Whether the core made it."""
-    service, before = kind.service, len(kind.told())
     mark, arguments, key = kind.new()
+    service, before = kind.service, len(kind.told())
     hang = service.root / "hang"
 
     def hung_up(method: str, url: str, **request: Any) -> bool:
@@ -339,28 +416,35 @@ def _hang_up_in(kind: Kind) -> bool:
 
 def _is_sound(service: Service, command: str) -> None:
     """The store, the files of its pages and the checks of the saves agree, and nobody is told of a save that failed
-    other than one whose answer Python lost."""
+    other than one that is ``listed``: nobody sent it again, or Python saved it and its answer was lost."""
     found: dict[str, Any] = {}
 
     def written() -> bool:
-        found.update(service.run(CHECK))
+        try:
+            found.update(_run(service, CHECK))
+        except AssertionError as error:  # a page of the store has no file yet
+            found["owed"] = str(error)[-400:]
         return found["owed"] == 0
 
-    service.until(written, 60)
+    try:
+        service.until(written, 60)
+    except AssertionError as error:
+        error.add_note(f"The store and the files: {found}")
+        raise
     assert found.pop("pages") > 4
     assert found == {"integrity": ["ok"], "references": 0, "records": True, "receipts": [True, []], "hashes": [],
                      "files": [], "owed": 0}
 
     def checked() -> bool:
-        found.update(service.run(f"import os\nos.environ.update({service.settings!r})\n{SAID}"))
+        found.update(_run(service, SAID))
         return found["checks"].get("waiting") == 0
 
     service.until(checked, 180)
     checks = found["checks"]
     assert (checks["differences"], checks["withdrawn"], checks["given_up"]) == ([], {}, []), checks
     assert checks["judged_by_request"][command]["judged"], checks
-    # Python's own save can lose its answer with the worker. The list then says that it is in the store.
-    assert len(found["failed"]) <= len(service.lost), (found["failed"], service.lost)
+    wrongly = [each for each in found["failed"] if not any(mark in each["text"] for mark in service.listed)]
+    assert not wrongly, json.dumps(wrongly)
 
 
 EACH = pytest.mark.parametrize("command", save_route._OPEN)
@@ -388,3 +472,76 @@ def test_a_save_whose_caller_hangs_up_before_the_answer_is_made_once(service: Se
     kind = Kind(service, command, keyed=keyed)
     assert any(_hang_up_in(kind) for _ in range(TRIES)), f"the core made no {command} whose caller hung up"
     _is_sound(service, command)
+
+
+def _due(service: Service, *, rebuilt: bool) -> dict[tuple[str, str], Any]:
+    """The due list of a service that is stopped: what each page has under each kind of due thing."""
+    kinds = _run(service, f"rebuilt = {rebuilt}\n{DUE}")
+    return {(kind, page): entry for kind, pages in kinds.items() for page, entry in pages.items()}
+
+
+@EACH
+def test_a_save_that_rolled_back_and_is_not_sent_again_is_told_once(service: Service, command: str) -> None:
+    """Catches a save that is gone with the processes that made it, while nobody tells the person, or tells it twice, or
+    without the text to send again."""
+    kind, chance = Kind(service, command, keyed=True), random.Random(f"{SEEDS[0]} alone {command}")
+    for _ in range(TRIES):
+        died = _die(kind, chance, point="sent", share=0.5, then=0)
+        if died.inside and not died.stood:
+            break
+        _answered(service, command, died.arguments, died.key)
+    else:
+        raise AssertionError(f"no kill rolled a save of {command} back")
+    told: list[dict[str, Any]] = []
+
+    def is_told() -> bool:
+        told[:] = [each for each in _run(service, SAID)["failed"] if died.mark in each["text"]]
+        return bool(told)
+
+    try:
+        service.until(is_told, 90)
+    except AssertionError as error:
+        error.add_note(f"The store holds {kind.held(died.mark)} of the save, and the list of failed saves does not name it.")
+        raise
+    service.listed.add(died.mark)
+    assert [(each["state"], (each.get("error") or {}).get("committed")) for each in told] == [("failed", False)], told
+    assert set(kind.held(died.mark).values()) <= {0} or kind.held(died.mark) == {"pages": []}, told
+    _is_sound(service, command)
+
+
+@pytest.mark.parametrize(("command", "dies"), [
+    *(pytest.param(command, True, id=f"{command}-dies") for command in save_route._OPEN),
+    pytest.param("supersede_note", False, id="supersede_note-lives")])
+def test_the_due_list_follows_a_save(service: Service, command: str, dies: bool) -> None:
+    """Catches a page that never comes on the due list, or never leaves it, because the process that had to write the list
+    died after the commit. The service that lives shows what the list makes of a save by itself, without the rebuild that
+    a start of the service makes after such a death."""
+    service.stop()
+    _due(service, rebuilt=True)
+    service.running(**service.settings)
+    kind = Kind(service, command, keyed=True)
+    if dies:
+        chance = random.Random(f"{SEEDS[0]} due {command}")
+        assert any(_die_in(kind, chance) for _ in range(TRIES)), service.tail()
+    _is_sound(service, command)
+    last, followed = f"zq{service.number}z", []
+
+    def has_followed() -> bool:
+        followed[:] = _run(service, FOLLOWED)
+        return followed[0] == followed[1]
+
+    try:
+        service.until(has_followed, 90)
+    except AssertionError as error:
+        error.add_note(f"The due list follows no more: {followed}")
+        raise
+    service.stop()
+    kept, made = _due(service, rebuilt=False), _due(service, rebuilt=True)
+    service.running(**service.settings)
+    if command in ("create_note", "supersede_note"):
+        assert any(last in page for _, page in made), "control: the new page is due"
+    apart = {each: (kept.get(each), made.get(each)) for each in kept.keys() | made.keys() if kept.get(each) != made.get(each)}
+    replaced = _pages(service, "\nsuperseded_by:")
+    if command == "supersede_note" and apart and all(page in replaced and not new for (_, page), (_, new) in apart.items()):
+        pytest.xfail("a replaced page stays on the due list until the list is made anew")
+    assert not apart

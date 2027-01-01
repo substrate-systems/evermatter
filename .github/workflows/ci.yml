@@ -1301,7 +1301,7 @@ jobs:
           # The real service sends no save to the core on the SQLite of this machine.
           LD_PRELOAD=$(PATH="$PWD/.venv/bin:$PATH" bash native/shared_store_sqlite.sh "$RUNNER_TEMP")
           export LD_PRELOAD
-          .venv/bin/python -m pytest -q -p conftest -n 2 --dist worksteal -rP native/test_save_kills.py
+          .venv/bin/python -m pytest -v -p conftest -n 2 --dist worksteal -rxP --durations=20 native/test_save_kills.py
       # The rows and plans of the engine, with Python's verifier over the histories that both wrote, the rows that it derives
       # from a vault, the credentials that it gives back, the door to it, what a search or a recall straight after a save
       # tells, one call over crashes, saved once, the transaction with a kill at each step, breaks planted in the transaction, and the states of the
