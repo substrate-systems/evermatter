@@ -4623,6 +4623,21 @@ def _release_hold(root: Path, planned: dict) -> None:
         rename_journal.release(root, planned["artifact_path"])
 
 
+def _committed_page(root: Path, page_path: str) -> bytes:
+    """The bytes of a page as its last commit left them: the store's when it serves the page, else the file's.
+
+    A store writes the page's file some time after the commit. Until then a page that this call filed has no file,
+    and a file that is there can be older than the page. A missing page raises an `OSError` or `ReservedPathLeafError`.
+    A store that cannot be read raises its own error, so that no caller takes it for a page that differs.
+    """
+    from .vault_store import read as store_read
+
+    if (stored := store_read.owned_bytes(root, page_path)) is not None:
+        return stored
+    with reserved_paths.open_generic_binary(root, page_path, physical=True) as source:
+        return source.stream.read()
+
+
 def _text_source_holds(root: Path, page_path: str, planned: dict) -> bool:
     """Whether the Source page holds the planned text between its fences, byte for byte.
 
@@ -4630,9 +4645,7 @@ def _text_source_holds(root: Path, page_path: str, planned: dict) -> bool:
     A page that is missing, unreadable or not in our format does not hold it.
     """
     try:
-        with reserved_paths.open_generic_binary(root, page_path, physical=True) as source:
-            data = source.stream.read()
-        body = adopt_module.text_source_body(data.decode("utf-8"))
+        body = adopt_module.text_source_body(_committed_page(root, page_path).decode("utf-8"))
     except (OSError, UnicodeDecodeError, held_fs.HeldFsError, reserved_paths.ReservedPathLeafError):
         return False
     if body is None:
@@ -5353,8 +5366,7 @@ def _extraction_states(root: Path, run: dict, budget: request_budget.RequestBudg
             break
         try:
             page = f"{artifact}.md"
-            with reserved_paths.open_generic_binary(root, page, physical=True) as source:
-                content = source.stream.read().decode("utf-8")
+            content = _committed_page(root, page).decode("utf-8")
             job = jobs.get_by_binary(root / artifact)
             if (
                 job is None and media_engines.stage_enabled(media_type)
@@ -5367,8 +5379,7 @@ def _extraction_states(root: Path, run: dict, budget: request_budget.RequestBudg
                         commit_guard=contextlib.nullcontext, defer_fanout_to_terminal=True,
                     )
                     job = jobs.get_by_binary(root / artifact)
-                    with reserved_paths.open_generic_binary(root, page, physical=True) as source:
-                        content = source.stream.read().decode("utf-8")
+                    content = _committed_page(root, page).decode("utf-8")
             counts[_extraction_state(content, media_type, job)] += 1
         except Exception:  # noqa: BLE001 - one unreadable page is one unknown
             counts["unknown"] += 1
