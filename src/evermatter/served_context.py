@@ -200,7 +200,11 @@ def metadata(packet: dict[str, Any]) -> dict[str, Any]:
 
 
 def _recorded_refs(values: dict[str, Any]) -> Iterator[str]:
-    """References that the row saved, using only its named identity fields."""
+    """References that the row saved and that get a durable name, using only its named identity fields.
+
+    A durable name is written into the page. The fitting lines are an offer of up to six lines on every turn, so they
+    get theirs when a saved page cites them, not here.
+    """
     yield from values["stance_refs"]
     yield from (item["ref"] for item in values["slice_refs"])
     positions = values["positions"]
@@ -209,7 +213,6 @@ def _recorded_refs(values: dict[str, Any]) -> Iterator[str]:
     rules = values["standing_rules"]
     for key in ("refs", "replaced_refs", "overflow_refs"):
         yield from rules.get(key, ())
-    yield from values["fitting_lines"].get("refs", ())
     task = values["task_context"]
     for item in (*task.get("candidates", ()), *((task.get("methods") or {}).get("items", ()))):
         for carried in (item, item.get("recording_passage") or {}):

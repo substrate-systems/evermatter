@@ -109,6 +109,17 @@ def test_the_saved_context_hands_off_only_its_unit_references(stored, writer, mo
     assert not unit_anchors.persist(inbox, writer)
 
 
+def test_a_line_that_was_only_offered_changes_no_page(stored, monkeypatch):  # noqa: F811
+    """A durable name is written into the page, so a question would change pages that its reader may never use."""
+    inbox = inbox_without_store_thread(stored, monkeypatch)
+    ref = f"exomem://memory/e3d623a8-3adb-4d12-a634-dd20aa171a01#unit-{'3' * 64}"
+    packet = {"fitting_lines": {"state": "ready", "supersession": "checked", "items": [{"ref": ref}]}}
+    with principal.request_scope(principal.owner_principal(surface="mcp")):
+        identifier = served_context.append(stored, packet)
+        assert served_context.read(stored, served_context_id=identifier)["record"]["fitting_lines"]["refs"] == [ref]
+    assert not inbox.pending()
+
+
 @pytest.mark.parametrize("saver", ["local-writer", "read-only-page", "unbound-reader"])
 def test_a_saved_reference_uses_its_savers_current_authority(stored, monkeypatch, saver):  # noqa: F811
     path = "Knowledge Base/Notes/Observations/Tide.md"

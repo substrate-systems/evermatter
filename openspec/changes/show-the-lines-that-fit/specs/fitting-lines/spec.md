@@ -62,6 +62,17 @@ say so, and `methods` SHALL stay unchanged.
 - **WHEN** a line qualifies
 - **THEN** the line is served, and the block says that its replacement was not checked
 
+### Requirement: Showing a line changes no page
+
+A line that the block only shows SHALL NOT cause a write to its page. Its reference SHALL get a durable name when a saved
+page cites it, as every other reference does.
+
+#### Scenario: A question leaves the pages alone
+
+- **GIVEN** a line without a durable name on a page that the turn reaches
+- **WHEN** the block shows the line
+- **THEN** the page keeps its bytes, and the record of the reply still holds the line's reference
+
 ### Requirement: The block is small and every page gets its turn
 The block SHALL hold at most six lines, within its configured budget, each whole. It SHALL first take at most two lines a
 page, and then fill the free slots and room with the next qualified lines in rank order, whatever their page. When more lines
