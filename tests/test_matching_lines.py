@@ -441,7 +441,7 @@ def test_a_store_that_cannot_be_searched_leaves_the_recall(vault: Path, monkeypa
 # --------------------------------------------------------------------------- #
 
 
-def test_the_lines_outlive_the_general_lists_at_the_default_size(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_lines_outlive_the_general_lists_at_a_small_size(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The whole path to the connector. A large list of skills rides on every call, and the answer must not go for it."""
     from evermatter import server as server_module
 
@@ -462,7 +462,7 @@ def test_the_lines_outlive_the_general_lists_at_the_default_size(vault: Path, mo
         monkeypatch.setenv(switch, "1")
     mcp = server_module.build_server(require_auth=False)
 
-    sent = asyncio.run(mcp.call_tool("recall_context", {"turn": turn}, run_middleware=True)).content[0].text
+    sent = asyncio.run(mcp.call_tool("recall_context", {"turn": turn, "max_chars": working_set.DEFAULT_BUDGET_CHARS}, run_middleware=True)).content[0].text
     reply = json.loads(sent)
 
     assert len(sent) <= working_set.DEFAULT_BUDGET_CHARS

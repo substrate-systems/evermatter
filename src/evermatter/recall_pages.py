@@ -29,14 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from . import (
-    activation_conventions,
-    agenda,
-    matching_lines,
-    recall_delivery,
-    recall_summary,
-    working_set,
-)
+from . import activation_conventions, agenda, recall_delivery, recall_summary, working_set
 from .cli_ops import OpError
 
 RECALL = "activate_context"
@@ -157,6 +150,8 @@ def _left(name: str, block: Mapping[str, Any]) -> int:
     omitted = block.get("omitted")
     left = len(omitted) if isinstance(omitted, list) else omitted if type(omitted) is int else 0
     if name == "matching_lines":
+        from . import matching_lines
+
         # The block stops at so many lines of a page and of a reply, and does not count the ones behind them.
         pages = Counter(row.get("page_ref") for row in block.get("items") or ())
         full = sum(pages.values()) >= matching_lines.PER_REPLY or max(pages.values(), default=0) >= matching_lines.PER_PAGE

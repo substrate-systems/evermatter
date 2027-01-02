@@ -70,6 +70,8 @@ a link that downloads them as a file the person can play. To see an image, use `
 ## Read what the packet leaves open
 
 Use relevant held context first. A recall reply's `user_summary` and `limits` say what it left out.
+A list with `more` goes on: call `recall_context` with only that value as `more` to read its next page.
+Read on when the answer can stand in that list, such as a rule or a preference that you have not seen.
 An omitted lead does not show that the vault lacks the answer.
 
 - Use a focused `search_memory` for each remaining question, and `read_page` when a source's

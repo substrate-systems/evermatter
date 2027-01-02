@@ -41,8 +41,8 @@ A connector recall SHALL show at most one page of whole items of each paged list
 A reply that has to shrink SHALL cut every list but the skills and the rows to three items before it drops any list, those that do not depend on the turn first. A list that it shortens SHALL count the cut items in `remaining`.
 
 #### Scenario: A smaller reply
-- **WHEN** a caller asks for 9,000 characters and the first pages are longer
-- **THEN** rules, leads and map each keep at least three items with `more`
+- **WHEN** a caller asks for 11,000 characters and the first pages are longer
+- **THEN** rules, matching lines, leads and map each keep at least three items with `more`
 
 ### Requirement: The prompt hook names the next page of what it printed in part
 

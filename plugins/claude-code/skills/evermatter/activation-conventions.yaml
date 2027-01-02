@@ -193,6 +193,7 @@ budgets:
   records_scan_rows: 200
   positions_page: 10
   standing_rules_page: 12
+  matching_lines_page: 6
   stance_page: 10
   task_context_page: 5
   turn_slice_page: 10

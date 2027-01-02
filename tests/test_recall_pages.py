@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 from test_activation_conventions import _override
+from test_context_catalogue import _built
 from test_recall_room import SUBJECTS, Subject, connector
 
 from evermatter import (
@@ -89,6 +90,7 @@ def test_the_lines_that_match_go_on_past_their_first_page(recall, vault: Path, s
     page = next(vault.rglob(f"{subject.page}.md"))
     lines = "".join(f"\n- [fact] {words} detail number {n} is written here.\n" for n in range(9))
     page.write_text(page.read_text(encoding="utf-8") + lines, encoding="utf-8")
+    _built(vault).close()
     lexstore.ensure_fresh(vault)
     reply = recall()
 
@@ -159,10 +161,10 @@ def test_the_rest_of_the_skills_stay_named(recall, subject: Subject) -> None:
 
 
 def test_a_small_reply_shortens_each_list_and_counts_what_it_cut(recall) -> None:
-    reply = recall(max_chars=9000)
+    reply = recall(max_chars=11000)
 
-    assert recall_fit.text_chars(reply) <= 9000
-    for name in ("standing_rules", "task_context", "map"):
+    assert recall_fit.text_chars(reply) <= 11000
+    for name in ("standing_rules", "matching_lines", "task_context", "map"):
         block = reply[name]
         assert len(recall_pages._rows(name, block)) >= recall_pages.MIN_PAGE
         assert block["more"]
