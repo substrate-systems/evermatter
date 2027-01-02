@@ -677,6 +677,44 @@ def test_a_page_without_vectors_holds_back_neither_a_later_save_nor_the_rebuild(
         readiness.reset()
 
 
+def test_a_save_during_a_rebuild_turn_does_not_make_the_turn_start_over(stored, writer, monkeypatch):  # noqa: F811
+    """Catches a turn that a save ends early: it records no place, so steady saves would hold the rebuild for good."""
+    from test_vault_store_embeddings import HARBOUR, catch_up, index_of, install_encoder
+
+    from evermatter import embeddings, readiness
+    from evermatter.vault_store import vectors
+
+    install_encoder(monkeypatch)
+    rows_from_source = embeddings.parent_rows_from_source
+    prepared = []
+
+    def save_meanwhile(root, index, rel, *args, **kwargs):
+        prepared.append(rel)
+        if len(prepared) == 1:
+            commit(writer, "python", ALPHA, HARBOUR)
+        return rows_from_source(root, index, rel, *args, **kwargs)
+
+    try:
+        assert _open(writer)
+        for rel in (GAMMA, DELTA, SIGMA):
+            commit(writer, COMMAND, rel, body("Invented log", "An invented observation about a tide."))
+        derivation.drain(stored, writer)
+        catch_up(stored)
+        _replay(writer)
+        _vector_turns_on_fixture_writer(writer, monkeypatch)
+        monkeypatch.setattr(embeddings, "parent_rows_from_source", save_meanwhile)
+        monkeypatch.setattr(vectors, "SAVE_WAITS_SECONDS", 0.0)
+
+        report = vectors.drain(stored, pages=8)
+        assert sorted(prepared) == sorted((GAMMA, DELTA, SIGMA))
+        assert report.more and _window(writer).vector_through == _window(writer).audit_end
+        vectors.drain(stored, pages=8)
+        assert prepared[3] == ALPHA, "the turn after a rebuild does not go to the save"
+        assert ALPHA in index_of(stored).store_stamps([ALPHA])
+    finally:
+        readiness.reset()
+
+
 def test_a_switch_cycle_between_turns_still_ends_the_opening(tmp_path, monkeypatch):
     monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "config.json"))
     monkeypatch.setenv("EVERMATTER_SAVE_AUDIT", "on")

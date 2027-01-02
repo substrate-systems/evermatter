@@ -395,7 +395,21 @@ def test_a_gmail_mailbox_files_one_correspondence_source_per_message_and_leaves_
     assert view["state"] == "done" and view["left_out"]["by_reason"] == {"IMPORT_ITEM_SKIPPED_LABEL": 3}
     assert view["progress"] == {"total": 11, "filed": 8, "skipped_duplicates": 0, "failed": 0, "left_out": 3, "remaining": 0}
     assert [item["code"] for item in view["left_out"]["items"]] == ["IMPORT_ITEM_SKIPPED_LABEL"] * 3
+    assert view["left_out"]["files"] == 0  # messages, not files
+    (row,) = view["exports"]  # the messages alone: not the attachments, and Spam and Trash apart
+    assert (row["item_names"]["other"], row["items"], row["in_vault"], row["skipped"]) == ("Gmail messages", 5, 5, 3)
     assert export_expansion.read(vault, import_id).failed == 0
+
+
+def test_a_message_in_two_mailboxes_counts_once(vault: Path) -> None:
+    """Catches a count of 4 for 3 messages: Gmail exports a message once for each label that the person picked."""
+    boxes = {"Inbox.mbox": mbox([mail(0), mail(1)]), "Travel.mbox": mbox([mail(1, labels="Travel"), mail(2)])}
+
+    view = file_to_done(vault, stage_export(
+        vault, boxes["Inbox.mbox"], name="Inbox.mbox", beside={"Travel.mbox": boxes["Travel.mbox"]}, listed=list(boxes)))
+
+    (row,) = view["exports"]
+    assert (row["items"], row["in_vault"], row["failed"], row["skipped"]) == (3, 3, 0, 0)
 
 
 def test_a_mailbox_with_crlf_line_ends_splits_and_reads_the_same_messages(vault: Path) -> None:
@@ -501,6 +515,17 @@ def test_an_html_body_over_four_mib_is_converted_from_its_start_and_marked_cut_s
     (_frontmatter, whole), = (page for page in found.values() if page[0]["title"] == title_of(1))
     assert "tide table row with some text" in cut and "[text cut short]" in cut
     assert "cut short" not in whole
+
+
+def test_attachments_with_one_text_and_two_names_each_keep_a_source(vault: Path, duplicate_index) -> None:
+    """Catches two attachments that become one Source: the name of the second one is then nowhere."""
+    names = ("valve-north.txt", "valve-south.txt")
+    mails = [mail(number, attachments=((name, "text/plain", b"Pressure: normal\n"),)) for number, name in enumerate(names)]
+
+    file_to_done(vault, stage_export(vault, mbox(mails), name="Inbox.mbox"), calls=100)
+
+    assert set(attachments(vault)) == set(names)
+    assert {page["title"] for page in attachments(vault).values()} == {"valve north", "valve south"}
 
 
 def test_an_attachment_that_is_itself_a_mailbox_files_as_a_file_and_is_never_expanded(vault: Path) -> None:
