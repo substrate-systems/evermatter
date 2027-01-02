@@ -5,7 +5,7 @@
 A model-backed verifier SHALL run only when the sensing setting is `on`
 (`EXOMEM_SENSING`, else the config key `sensing`, default `off`), its exact pinned
 revision is resident, every file in the pin's manifest matches the pinned sha256
-digest, its label map carries the version the pin names, and that artifact/map pair
+digest, its label map carries the version the question names, and that artifact/map pair
 has a green verification fixture set. Any other state SHALL refuse the verifier for
 the process.
 
@@ -120,6 +120,29 @@ from an embedding score.
 
 - **WHEN** a current reading says `contradicts`, `refines` or `restates`
 - **THEN** the review queue shows `contradict`, `refine` or `duplicate`
+
+### Requirement: Real-model admission has bounded multilingual evidence
+
+The question that a pin answers SHALL name a real fixture set containing English,
+same-language non-English, and mixed-language pairs over every admitted label.
+The real pinned bytes SHALL pass every fixture through the production loader and
+label map in CI. Documentation and diagnostics SHALL identify the fixture set as
+bounded admission evidence and MUST NOT convert a model-card language count into
+an Exomem-wide multilingual quality guarantee.
+
+#### Scenario: A real fixture misses
+
+- **WHEN** the exact pinned model produces the wrong label for any multilingual
+  fixture
+- **THEN** admission refuses the entire verifier pair and the real-model CI lane
+  fails
+
+#### Scenario: An unverified language reaches the classifier
+
+- **WHEN** a claim pair uses a language or language combination outside the
+  fixture set
+- **THEN** any produced label remains advisory model output and no product surface
+  claims fixture-backed quality for that language
 
 ## ADDED Requirements
 

@@ -8,7 +8,7 @@ A model-backed verifier or instrument SHALL run only when all of these hold:
 - its exact repository-pinned upstream revision is resident;
 - every file in the pin's artifact manifest is present;
 - the manifest's names and bytes match the pinned sha256 digest;
-- its label map carries the version the pin names;
+- its label map carries the version the question names;
 - that exact artifact and label-map pair has a green verification fixture set.
 
 The pin registry SHALL be a repository artifact: no runtime configuration, environment value, vault content, cache ref, or additional resident revision may add, select, or alter a pin. Files and revisions not named by the pin SHALL NOT affect the digest or loaded identity.

@@ -2,7 +2,7 @@
 
 ### Requirement: The running service serves the whole agenda on REST only
 The system SHALL provide the whole agenda in one reply on the REST surface only, at `POST /api/read_agenda` with no
-inputs, listed as a service command. `read_agenda` SHALL NOT be an MCP tool or a registry CLI command, and agent
+inputs, listed as a service command. `read_agenda` SHALL NOT be listed as an MCP tool or be a registry CLI command, and agent
 listings SHALL NOT offer it. An agent gets pages of the same read through `query_plan_items`.
 
 #### Scenario: The MCP surface does not grow
@@ -52,7 +52,7 @@ the call that changes a row of each kind.
 ### Requirement: The pages of what is due drop nothing silently
 A page SHALL follow the row limits and the reply bound of a plan query. A reply that leaves rows out SHALL say so with
 `truncated: true` and SHALL carry a `continuation`. A continuation SHALL go on after the last served row, so a change to
-a served row makes the next page skip none. A session stop SHALL end the page with a continuation, never as the last page.
+a served row makes the next page skip none. A session stop SHALL end the page with a continuation, never as the last page, and SHALL be named in `unchecked`.
 
 #### Scenario: A served row is completed between two pages
 - **WHEN** the agent completes a row of the first page and then asks for the next one

@@ -12,7 +12,7 @@
 ## 3. SQL in a Cloud cell
 
 - [x] 3.1 Turn `collections.sql_queries` on by default for a Cloud cell. Keep it off in a Hosted cell, for an explicit off and for an unreadable configuration.
-- [x] 3.2 Test that the worker's time, memory and file size limits hold in the Cloud cell configuration.
+- [x] 3.2 Test that the worker's time, memory and file size limits hold with the Cloud cell's environment settings.
 
 ## 4. Delivery
 

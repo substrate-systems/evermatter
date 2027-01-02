@@ -264,6 +264,7 @@ def test_a_stopped_read_says_that_more_follow_and_the_next_call_serves_them(busy
     monkeypatch.setitem(runtime.PROFILES["census"], "max_row_visits", 8)
     cut = ask(root, due="all")
     assert cut["truncated"] is True and cut["counts"] == whole["counts"] and cut["returned"] < whole["total"]
+    assert cut["complete"] is False and "session_cost_limit" in {entry["reason"] for entry in cut["unchecked"]}
     monkeypatch.undo()
 
 

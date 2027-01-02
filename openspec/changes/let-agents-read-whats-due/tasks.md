@@ -15,4 +15,4 @@
 - [x] 3.2 Each row once and in order at several page sizes, against the whole census
 - [x] 3.3 A guest, an access ceiling and an unreadable boundary get no row
 - [x] 3.4 A reply past its bound, a stopped read, a stale continuation and an unreadable store
-- [ ] 3.5 See it answer on a real vault after the release, and note the date and what was seen
+- [ ] 3.5 See it answer on a real vault after the release, with a real model asked what is due choosing `due`; note the date, what was seen and how long a page took

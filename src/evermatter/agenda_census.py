@@ -396,10 +396,12 @@ def _unchecked(reading: agenda.Reading | None, failure: str | None) -> list[dict
                  "collection": titles.get(collection_id), "status": status}
                 for status, collection_id in reading.statuses]
     if reading.stop is not None:
-        entries += [{"reason": _STOP_REASONS[reading.stop], "collection_id": collection_id,
-                     "collection": titles.get(collection_id), "part": agenda.PART_NAMES[part],
-                     "rows": reading.slices[(part, collection_id)]}
-                    for part, collection_id in reading.untitled]
+        cut = [{"reason": _STOP_REASONS[reading.stop], "collection_id": collection_id,
+                "collection": titles.get(collection_id), "part": agenda.PART_NAMES[part],
+                "rows": reading.slices[(part, collection_id)]}
+               for part, collection_id in reading.untitled]
+        # A page's own read names no part it left untitled; the stop itself still keeps it from being complete.
+        entries += cut or [{"reason": _STOP_REASONS[reading.stop], "collection_id": None, "collection": None}]
     if len(reading.rows) > CAP:
         entries.append({"reason": "truncated", "collection_id": None, "collection": None,
                         "rows": sum(reading.slices.values()) - CAP})

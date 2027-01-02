@@ -148,8 +148,8 @@ A view whose `reads` lost a column or collection SHALL NOT run. A caller from wh
 
 When governed SQL is off, saving and running a SQL view SHALL return governed SQL's own unavailable reply with the setting that turns it on. JSON saved views SHALL be unaffected.
 
-#### Scenario: Cloud without SQL
-- **WHEN** a Cloud cell without the SQL opt-in runs `options.view` for a SQL view
+#### Scenario: A cell with SQL off
+- **WHEN** a Hosted cell without the SQL opt-in, or a Cloud cell that turned SQL off, runs `options.view` for a SQL view
 - **THEN** the reply is governed SQL's unavailable reply naming `collections.sql_queries`
 
 ### Requirement: A view runs by name from its collection

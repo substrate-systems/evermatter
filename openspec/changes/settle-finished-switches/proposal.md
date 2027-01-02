@@ -36,4 +36,5 @@ None.
 - The `claims` component stays in the closed vocabulary of the durable index receipts. Earlier batches and earlier versions share that vocabulary, so a rollback still reads them. The component now owes only the removal.
 - `evermatter doctor` no longer prints `verifier.frozen_stance`.
 - Two active changes, `add-sensed-epistemic-model` and `ship-models-as-shared-onnx`, modify the same frozen-verifier requirement. Their deltas now name the sensing setting, so archiving them does not bring the old gate back.
-- Undo: an earlier version builds the claim index again from the vault when its setting is on. The Cloud default is undone per cell with `collections.sql_queries` set to `false`.
+- Not measured: SQL has not run in a real Cloud cell, and nobody has checked that the SQL worker's memory limit fits beside the service within the cell's limit. Task 4.1 runs it after the release.
+- Undo: an earlier version with its setting on indexes the claims of pages written from then on; nothing reads that index. The Cloud default is undone per cell with `collections.sql_queries` set to `false`.
