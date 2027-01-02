@@ -27,6 +27,7 @@ from . import (
     held_fs,
     indexes,
     knowledge_packs,
+    needed_pages,
     page_fields,
     reserved_paths,
     semantic_census,
@@ -56,7 +57,6 @@ from .vault import (
     prepend_log_entry,
     read_guarded_text,
     read_operation_log,
-    relative_posix,
     resolve_under_vault,
     unique_path,
     written_link_target,
@@ -322,14 +322,14 @@ def _add_manifest_index_writes(
     rel_path: str,
     today: dt.date,
 ) -> list[str]:
-    from .vault_store import read as store_read
-
     warnings: list[str] = []
     kb = kb_root(root)
     rel_no_ext = rel_path[:-3] if rel_path.endswith(".md") else rel_path
     top_index = kb / "index.md"
-    if store_read.holds_file(root, relative_posix(top_index, root)):
-        top_current, top_guard = read_guarded_text(root, top_index)
+    if needed_pages.takes_entry(root, top_index, warnings):
+        top_current, top_guard, rebuilt = needed_pages.read_listing(root, top_index)
+        if rebuilt:
+            warnings.append(rebuilt)
         top_text, _trim = indexes._prepend_recent_activity(
             top_current,
             date_iso=today.isoformat(),
@@ -341,13 +341,12 @@ def _add_manifest_index_writes(
         )
         writes.append(PlannedWrite(path=top_index, content=top_text or top_current, guard=top_guard))
         writes.extend(sub_writes)
-    else:
-        warnings.append(f"{managed_join('index.md')} missing; skipped Recent activity bump")
     log_file = kb / "log.md"
-    log_rel = relative_posix(log_file, root)
     # A store-mode log is a stored page that may have no file yet, so the store answers before the disk.
-    if store_read.holds_file(root, log_rel):
-        current_log, live_guard = read_guarded_text(root, log_file)
+    if needed_pages.takes_entry(root, log_file, warnings):
+        current_log, live_guard, rebuilt = needed_pages.read_listing(root, log_file)
+        if rebuilt:
+            warnings.append(rebuilt)
         new_log = prepend_log_entry(
             current_log,
             date_iso=today.isoformat(),
@@ -357,8 +356,6 @@ def _add_manifest_index_writes(
         )
         # The log write carries its rotation, as every other log writer's does.
         writes.extend(plan_log_content(root, log_text=new_log, live_guard=live_guard).writes)
-    else:
-        warnings.append(f"{managed_join('log.md')} missing; skipped log entry")
     return warnings
 
 
@@ -1018,8 +1015,6 @@ def _import_bookkeeping(
     `pending_paths` the batch adds. `file_lines` adds one log line per row; `log` False plans no log entry.
     An entry with provenance adds `files`, the number of rows it records, because the entry's text only says it.
     """
-    from .vault_store import read as store_read
-
     kb = kb_root(root)
     sources_dir = kb / "Sources"
     folders: list[str] = []
@@ -1029,8 +1024,10 @@ def _import_bookkeeping(
             folders.append(folder)
     derived: list[tuple[str, PlannedWrite]] = []
     sources_index = sources_dir / "index.md"
-    if store_read.holds_file(root, relative_posix(sources_index, root)):
-        sources_current, sources_guard = indexes.read_guarded_universal_text(root, sources_index)
+    if needed_pages.takes_entry(root, sources_index, warnings):
+        sources_current, sources_guard, rebuilt = indexes.read_listing_universal_text(root, sources_index)
+        if rebuilt:
+            warnings.append(rebuilt)
         sources_text = indexes._replace_by_type_section(
             sources_current,
             folder_title=folders[0],
@@ -1043,19 +1040,19 @@ def _import_bookkeeping(
                 sources_text, date_iso=date_iso, rel_source_path=row["source_path"][:-3]
             )
         derived.append(("index", PlannedWrite(path=sources_index, content=sources_text, guard=sources_guard)))
-    else:
-        warnings.append(f"{managed_join('Sources/index.md')} missing; skipped Sources index update")
 
     # In backticks, so a restricted reader's listing finds the folder and leaves the entry out (indexes._released_item).
     where = ", ".join(f"`Sources/{folder}/`" for folder in folders)
     top_index = kb / "index.md"
-    if store_read.holds_file(root, relative_posix(top_index, root)):
+    if needed_pages.takes_entry(root, top_index, warnings):
         # The gate does not classify this bound index, and folder labels are registry data: keep them inert.
         summary = escape_wikilinks_for_log(
             f"{where} (imported sources) - copied "
             f"{len(rows)} selected file(s) with original path/hash provenance"
         )
-        top_current, top_guard = read_guarded_text(root, top_index)
+        top_current, top_guard, rebuilt = needed_pages.read_listing(root, top_index)
+        if rebuilt:
+            warnings.append(rebuilt)
         top_text, trim_note = indexes._update_top_index(
             top_current,
             counts=dict(counts),
@@ -1073,8 +1070,6 @@ def _import_bookkeeping(
         derived.extend(("index", write) for write in sub_writes)
         if trim_note:
             warnings.append(trim_note)
-    else:
-        warnings.append(f"{managed_join('index.md')} missing; skipped Recent activity bump")
 
     if log:
         body_lines = [f"Copied {len(rows)} selected file(s) into {where}. Originals remain unchanged."]

@@ -129,7 +129,9 @@ def test_edit_after_a_missed_corpus_advance_reads_only_changed_pages(store, monk
     assert b"Added detail." in writer.connection.execute(
         "SELECT body FROM store_pages WHERE path = ?", (ALPHA,),
     ).fetchone()[0]
-    assert {rel for rel in opened if rel.endswith(".md")} == {ALPHA, previous}
+    # Each save also writes the two lists, which this vault did not have yet.
+    listings = {"Knowledge Base/index.md", "Knowledge Base/log.md"}
+    assert {rel for rel in opened if rel.endswith(".md")} - listings == {ALPHA, previous}
 
 
 @pytest.mark.parametrize("stale", [False, True])

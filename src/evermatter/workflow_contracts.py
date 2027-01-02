@@ -613,8 +613,8 @@ def save_contract(
             operation_token="workflow-contract:"
             + hashlib.sha256(content.encode("utf-8")).hexdigest(),
         )
-        if log_plan.warning is not None:
-            raise WorkflowContractError("WORKFLOW_CONTRACT_AUDIT_UNAVAILABLE")
+        if log_plan.entry_left_out:
+            raise WorkflowContractError("WORKFLOW_CONTRACT_AUDIT_UNAVAILABLE", log_plan.warning or "")
         batch_atomic_write(
             [
                 PlannedWrite(path=path, content=content, create_only=name is None, guard=guard),
@@ -632,6 +632,7 @@ def save_contract(
         "content_hash": source_hash(content),
         "fingerprint": contract.fingerprint,
         "why": why,
+        **({"warnings": [log_plan.warning]} if log_plan.warning is not None else {}),
     }
 
 

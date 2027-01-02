@@ -9,6 +9,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
+import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -24,12 +27,15 @@ from test_vault_store_default_migration import RELEASED, coordinator_url  # noqa
 
 from evermatter import (
     client_config,
+    commands,
     init,
     knowledge_packs,
     layout,
     personalize,
     prominence,
     setup_wizard,
+    state_migration,
+    state_paths,
     workflow_contracts,
     writer_lease,
 )
@@ -38,8 +44,10 @@ from evermatter.cli_ops import OpError
 from evermatter.collection_store import capability
 from evermatter.collection_store.connection import CollectionStoreError
 from evermatter.domain_packs import record
+from evermatter.governance.principal import library_scope
+from evermatter.schema import load_source_schema
 from evermatter.vault import read_guarded_text
-from evermatter.vault_store import default_migration, read
+from evermatter.vault_store import cli_fence, default_migration, read
 from evermatter.vault_store import mode as store_mode
 
 vault_root = default_migration_tests.vault_root
@@ -71,6 +79,161 @@ def _messy_vault(tmp_path: Path) -> Path:
     (daily / "2026-01-05.md").write_text("- 09:00 log\n", encoding="utf-8")
     (vault / "floating.md").write_text("note\n", encoding="utf-8")
     return vault
+
+
+def _leave_unfinished(vault: Path) -> None:
+    """Make this machine's state record of the vault one of a migration that was cut off."""
+    manifest = Path(state_paths.vault_state_dir(vault)) / state_migration.MANIFEST_NAME
+    manifest.write_text(json.dumps(json.loads(manifest.read_text(encoding="utf-8")) | {"state": "in-progress"}), encoding="utf-8")
+
+
+def _names(root: Path) -> set[str]:
+    return {path.relative_to(root).as_posix() for path in root.rglob("*")} if root.exists() else {"no folder"}
+
+
+def test_setup_starts_a_vault_in_an_empty_folder_made_by_hand(tmp_path, monkeypatch) -> None:
+    """Defect: set-up skipped an empty `Knowledge Base` folder, so it held no list and every save in it was refused."""
+    vault, home = tmp_path / "vault", tmp_path / "home" / "claude"
+    (vault / "Knowledge Base" / "Sources").mkdir(parents=True)
+    (vault / "Knowledge Base" / ".DS_Store").write_bytes(b"system")
+    (vault / "My plans.md").write_text("# My plans\n", encoding="utf-8")
+    home.mkdir(parents=True)
+
+    _code, out = _setup(vault, home, Recorder())
+
+    assert "[done] Knowledge Base/ scaffold created" in out
+    assert (vault / "My plans.md").read_text(encoding="utf-8") == "# My plans\n"
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    with library_scope():
+        saved = commands.op_capture_source(
+            vault, load_source_schema(vault), content="High water at six.", title="Tide table", source_kind="session")
+    assert (vault / saved["source"]["path"]).is_file()
+
+
+@pytest.mark.parametrize("vault_layout", ["root", "nested"])
+@pytest.mark.parametrize("left", ["no folder", "an empty folder", "an empty wrapper", "a link to a drive that is away"])
+@pytest.mark.parametrize("record", ["complete", "unfinished", "unreadable"])
+def test_setup_writes_nothing_where_the_pages_of_a_known_vault_are_away(tmp_path, vault_layout, left, record) -> None:
+    vault, home = tmp_path / "vault", tmp_path / "home" / "claude"
+    home.mkdir(parents=True)
+    init.init_vault(vault, vault_layout=vault_layout)
+    manifest = Path(state_paths.vault_state_dir(vault)) / state_migration.MANIFEST_NAME
+    if record == "unfinished":
+        _leave_unfinished(vault)
+    elif record == "unreadable":
+        manifest.write_text("{", encoding="utf-8")
+    shutil.rmtree(vault)
+    wrapper = vault / "Knowledge Base"
+    if left != "no folder":
+        vault.mkdir()
+    if left == "an empty wrapper":
+        wrapper.mkdir()
+    elif left == "a link to a drive that is away":
+        wrapper.symlink_to(tmp_path / "drive" / "kb", target_is_directory=True)
+    before = _names(vault)
+
+    if record == "unreadable":
+        with pytest.raises(cli_fence.StoreFenceRefusal, match="evermatter doctor"):
+            _setup(vault, home, Recorder())
+    else:
+        code, out = _setup(vault, home, Recorder())
+        assert code == 1 and "Connect its drive" in out and "evermatter init --add-missing" in out
+    assert _names(vault) == before
+
+
+@pytest.mark.parametrize("arrived", [
+    ".exomem/schema/SKILL.md", "Knowledge Base/_Schema/project-keys.yaml", "Knowledge Base/.index.md.icloud", "Knowledge Base/photo.png"])
+def test_setup_writes_nothing_where_a_sync_has_brought_the_first_files(tmp_path, arrived) -> None:
+    vault, home = tmp_path / "vault", tmp_path / "home" / "claude"
+    home.mkdir(parents=True)
+    (vault / arrived).parent.mkdir(parents=True)
+    (vault / arrived).write_text("first\n", encoding="utf-8")
+    before = _names(vault)
+
+    code, out = _setup(vault, home, Recorder())
+
+    assert code == 1 and "let its sync finish" in out
+    assert _names(vault) == before
+
+
+@pytest.mark.parametrize("vault_layout", ["root", "nested"])
+@pytest.mark.parametrize("record", ["complete", "unfinished"])
+@pytest.mark.parametrize("left", ["an empty folder", "an empty wrapper", "a photo", "linked folders", "pages without a list"])
+def test_the_command_that_setup_names_lets_the_person_save_and_changes_no_page(
+    tmp_path, monkeypatch, vault_layout, record, left,
+) -> None:
+    vault, home = tmp_path / "vault", tmp_path / "home" / "claude"
+    wrapper, elsewhere = vault / "Knowledge Base", tmp_path / "elsewhere"
+    home.mkdir(parents=True)
+    own: list[Path] = []
+    if left.startswith("an empty"):
+        init.init_vault(vault, vault_layout=vault_layout)
+        if record == "unfinished":
+            _leave_unfinished(vault)
+        shutil.rmtree(vault)
+    (vault if left == "an empty folder" else wrapper).mkdir(parents=True)
+    if left == "a photo":
+        own = [wrapper / "photo.png"]
+    elif left == "linked folders":
+        for area in ("Sources", "Notes", "Entities"):
+            own += [elsewhere / area / "index.md", elsewhere / area / "mine.md"]
+            (elsewhere / area).mkdir(parents=True)
+            (wrapper / area).symlink_to(elsewhere / area, target_is_directory=True)
+    elif left == "pages without a list":
+        own = [wrapper / "Notes" / "index.md", wrapper / "Notes" / "Tides.md", wrapper / "_Governance" / "README.md"]
+    for path in own:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"# Mine: {path.name}\n", encoding="utf-8")
+
+    _code, out = _setup(vault, home, Recorder())
+    command = re.search(r"run `evermatter (init [^`]*)`", out).group(1)
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    assert main(shlex.split(command)) == 0
+
+    assert all(path.read_text(encoding="utf-8") == f"# Mine: {path.name}\n" for path in own)
+    if left == "linked folders":
+        return  # A save writes through no link, so what follows is the business of whoever linked the folders.
+    with library_scope():
+        saved = commands.op_capture_source(
+            vault, load_source_schema(vault), content="High water at six.", title="Tide table", source_kind="session")
+    assert (vault / saved["source"]["path"]).is_file()
+
+
+@pytest.mark.parametrize("place", ["the vault", "the state folder"])
+def test_adding_what_is_missing_moves_no_state_of_an_older_version(tmp_path, capsys, place) -> None:
+    """Moving it needs a stop of every process that writes the vault, which this command cannot prove."""
+    vault = tmp_path / "vault"
+    page = vault / "Knowledge Base" / "Notes" / "Tides.md"
+    page.parent.mkdir(parents=True)
+    page.write_text("# Tides\n", encoding="utf-8")
+    state = vault / "Knowledge Base" if place == "the vault" else Path(state_paths.vault_state_dir(vault))
+    state.mkdir(parents=True, exist_ok=True)
+    left = state / ".idempotency.sqlite"
+    left.write_bytes(b"older state")
+
+    assert main(["init", "--add-missing", "--vault", str(vault)]) == 0
+
+    assert left.read_bytes() == b"older state" and not state_migration.has_record(vault)
+    assert "evermatter maintain --migrate-state --offline" in capsys.readouterr().out
+    assert (vault / "Knowledge Base" / "index.md").is_file() and page.read_text(encoding="utf-8") == "# Tides\n"
+
+
+def test_setup_says_when_a_folder_with_pages_lacks_every_list(tmp_path) -> None:
+    vault, home = tmp_path / "vault", tmp_path / "home" / "claude"
+    home.mkdir(parents=True)
+    own = vault / "Knowledge Base" / "Notes" / "Tides.md"
+    own.parent.mkdir(parents=True)
+    own.write_text("# Tides\n", encoding="utf-8")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "index.md").write_text("# My own index\n", encoding="utf-8")
+    (vault / "Knowledge Base" / "Entities").symlink_to(elsewhere, target_is_directory=True)
+
+    _code, out = _setup(vault, home, Recorder())
+
+    assert "already exists" in out and "a source cannot be saved yet" in out
+    assert own.read_text(encoding="utf-8") == "# Tides\n" and not (vault / "Knowledge Base" / "index.md").exists()
+    assert (elsewhere / "index.md").read_text(encoding="utf-8") == "# My own index\n"
 
 
 def test_default_claude_config_path_honors_relocated_config_dir(tmp_path: Path) -> None:

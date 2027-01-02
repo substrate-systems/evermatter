@@ -33,6 +33,7 @@ from . import (
     held_fs,
     media_bindings,
     media_types,
+    needed_pages,
     original_pool,
     originals,
     reserved_paths,
@@ -141,6 +142,8 @@ def _refuse_protected(vault_root: Path, rel_path: str, *, allow_curated: bool) -
                 f"(SKILL.md rule 2)."
             ),
         )
+
+    needed_pages.refuse_removal(vault_root, (rel_path,), DeleteDirectoryError)
 
     curated = in_curated_tree(rel_path)
     if curated and not allow_curated:

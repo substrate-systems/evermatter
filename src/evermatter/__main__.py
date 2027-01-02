@@ -4375,7 +4375,12 @@ def _init_main(argv: list[str]) -> int:
     parser.add_argument(
         "--force",
         action="store_true",
-        help="Replace the scaffold files in an existing vault.",
+        help="Replace the scaffold files in an existing vault, except those in _Schema/.",
+    )
+    parser.add_argument(
+        "--add-missing",
+        action="store_true",
+        help="Add the scaffold files that an existing vault lacks, and change no file that is there.",
     )
     parser.add_argument(
         "--layout",
@@ -4384,6 +4389,8 @@ def _init_main(argv: list[str]) -> int:
         "that exists keeps its layout.",
     )
     args = parser.parse_args(argv)
+    if args.force and args.add_missing:
+        parser.error("use --force or --add-missing, not both")
 
     from . import init as init_module
     from .cli_ops import OpError
@@ -4396,7 +4403,8 @@ def _init_main(argv: list[str]) -> int:
     cli_fence.require("init", vault)
     try:
         with library_scope():
-            report = init_module.init_vault(vault, force=args.force, vault_layout=args.layout)
+            report = init_module.init_vault(
+                vault, force=args.force, only_missing=args.add_missing, vault_layout=args.layout)
     except FileExistsError as e:
         print(f"evermatter init: {e}", file=sys.stderr)
         if notice := default_migration.unfinished_collections_notice(vault):
@@ -4412,6 +4420,8 @@ def _init_main(argv: list[str]) -> int:
     label = "vault" if report["layout"] == Layout.ROOT else managed_root_rel()
     print(f"Initialized {label} at {report['kb']}")
     print(f"  {len(report['created'])} files created + the typed folder tree.")
+    if "state_step" in report:
+        print(f"  {report['state_step']}")
     if note := admission.pending_publication_note(report.get("lease_reason")):
         print(f"evermatter init: {note}", file=sys.stderr)
     if (storage := report.get("original_storage")) is not None:

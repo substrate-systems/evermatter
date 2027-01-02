@@ -525,6 +525,18 @@ def test_preview_blocks_a_preexisting_structural_audit_gap(tmp_path: Path) -> No
     } in result["blockers"]
 
 
+def test_preview_blocks_a_filing_without_the_log(tmp_path: Path) -> None:
+    """A new log would not hold the collection's history, so the filing waits for the old one."""
+    from evermatter import structured_files
+
+    manifest_path, _first, _second = _seed_audited(tmp_path)
+    (tmp_path / "Knowledge Base/log.md").unlink()
+
+    result = structured_files.preview(tmp_path, manifest_path)
+
+    assert "STRUCTURED_FILE_AUDIT_GAP" in {blocker["code"] for blocker in result["blockers"]}
+
+
 def test_apply_rewrites_mutable_inbound_links_in_the_same_terminal(
     tmp_path: Path,
 ) -> None:

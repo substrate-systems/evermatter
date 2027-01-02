@@ -26,6 +26,7 @@ from .vault import (
     PathGuard,
     PathGuardError,
     PlannedWrite,
+    _is_vault,
     batch_atomic_write,
     find_body_wikilinks,
     read_guarded_bytes,
@@ -171,7 +172,37 @@ def _adapt_copy_to_layout(src: Path, dest: Path, vault_layout: Layout) -> None:
         dest.write_text(adapted, encoding="utf-8", newline="\n")
 
 
-def refresh_shipped_schema(vault_root: Path) -> list[str]:
+def restore_shipped_schema(vault_root: Path) -> list[str]:
+    """Put back the shipped files that a start reads, when they are missing from a folder known to be a vault.
+
+    This machine's completed state record proves that a vault was at this path, and one of its lists proves
+    that it still is: a folder that lost its content (a drive that is not connected) has the record too. Without
+    both, the start answers as it does for any folder that is no vault. A file that is there keeps its text.
+    """
+    from . import needed_pages, schema, state_migration
+
+    vault_root = Path(vault_root)
+    if not vault_root.is_dir():
+        return []
+    if _is_vault(vault_root):
+        layout.bind(vault_root)
+        try:
+            schema.load_source_schema(vault_root)
+            return []
+        except schema.SchemaParseError:
+            pass
+    if not state_migration.migration_completed(vault_root):
+        return []
+    layout.bind(vault_root)
+    if not needed_pages.a_list_is_here(vault_root):
+        return []
+    if _store_mode(vault_root):
+        # Only the thread that serves the store may write in such a vault, and a start has none yet.
+        raise RuntimeError("stop the service and run `evermatter init --force`, which puts them back in this vault")
+    return refresh_shipped_schema(vault_root, only_missing=True)
+
+
+def refresh_shipped_schema(vault_root: Path, *, only_missing: bool = False) -> list[str]:
     """Re-deploy the product-owned governance docs into an existing vault.
 
     Returns the vault-relative paths actually rewritten — empty when already
@@ -180,7 +211,9 @@ def refresh_shipped_schema(vault_root: Path) -> list[str]:
     churns mtimes for the file watcher.
 
     Deliberately NOT `init_vault(force=True)`: that overlays the whole scaffold,
-    including the per-vault YAML registries the user is expected to edit.
+    including the listings, and adds each settings file the vault lacks.
+
+    `only_missing` writes the absent files and leaves every file that is there as it is.
     """
     vault_root = Path(vault_root)
     vault_root.mkdir(parents=True, exist_ok=True)
@@ -202,7 +235,7 @@ def refresh_shipped_schema(vault_root: Path) -> list[str]:
         text = _shipped_text(src)
         try:
             current, guard = read_guarded_text(vault_root, dest)
-            if current == text:
+            if only_missing or current == text:
                 continue
         except FileNotFoundError:
             try:
@@ -298,6 +331,13 @@ def _scaffold_plan(
     return folders, plan
 
 
+def _is_owner_setting(rel: str) -> bool:
+    """Whether `rel` is one of the settings files in `_Schema/`: an overlay adds a missing one and never replaces one."""
+    from .vault_store import ownership
+
+    return ownership.is_schema_overlay(rel)
+
+
 def _overlay_in_store(vault_root: Path) -> dict:
     """``init --force`` on a store-mode vault, as the offline owner.
 
@@ -334,7 +374,7 @@ def _overlay_in_store(vault_root: Path) -> dict:
         puts: dict[str, bytes] = {}
         for rel, src in pages.items():
             data = _shipped_bytes(src, vault_layout)
-            if (rel == entity_index and rel in current) or current.get(rel) == data:
+            if rel in current and (rel == entity_index or _is_owner_setting(rel) or current[rel] == data):
                 continue
             puts[rel] = data
         index = puts.get(entity_index, current.get(entity_index))
@@ -478,6 +518,7 @@ def init_vault(
     vault_root: Path,
     *,
     force: bool = False,
+    only_missing: bool = False,
     initialize_state: bool = True,
     vault_layout: Layout | str | None = None,
 ) -> dict:
@@ -488,15 +529,19 @@ def init_vault(
     folder that already is a vault keeps its layout: ``init`` never converts a vault, and an explicit
     `vault_layout` that differs from it raises ``LayoutError``. It raises ``FileExistsError`` for an
     existing vault unless ``force=True`` (which overlays the scaffold without deleting any existing
-    files). A genuinely new vault also receives its empty external state manifest, which records that
-    the vault starts in shared original storage. The layout is active at once when this process proves
-    launcher support, and otherwise at the first service start that does (``original_storage`` in the
+    file or replacing one in `_Schema/`). ``only_missing=True`` adds the scaffold files that are not
+    there to a folder on file storage and changes no file that is, also behind a linked folder; a folder that shows
+    no vault becomes a new one. A genuinely new vault also receives its empty
+    external state manifest, which records that the vault starts in shared original storage. The layout is
+    active at once when this process proves launcher support, and otherwise at the first service start that does (``original_storage`` in the
     result says which). Callers building a renameable staging vault must pass ``initialize_state=False``,
     initialize state only after publication and then call ``original_pool.activate_new``, because the
     per-vault state key binds the final vault path. An overlay of an existing vault never changes its
     original storage. The process is bound to the vault's layout from here on, so the callers that
     follow read the same managed root.
     """
+    from . import needed_pages
+
     vault_root = Path(vault_root)
     existing = _existing_layout(vault_root)
     wanted = None if vault_layout is None else Layout(vault_layout)
@@ -511,15 +556,18 @@ def init_vault(
     if force and _store_mode(vault_root):
         return _overlay_in_store(vault_root)
     vault_root.mkdir(parents=True, exist_ok=True)
-    fresh_vault = existing is None
+    fresh_vault = existing is None or only_missing and not needed_pages.shows_a_vault(vault_root)
     if fresh_vault and chosen is Layout.ROOT:
         layout.write_record(vault_root, chosen, _unmanaged_entries(vault_root))
     layout.bind(vault_root)
     kb = managed_root(vault_root)
-    if not fresh_vault and not force:
+    in_store = only_missing and _store_mode(vault_root)
+    if not fresh_vault and not force and (not only_missing or in_store):
         raise FileExistsError(
-            f"{vault_root} already holds a vault. Use --force to replace its scaffold files, "
-            "or choose an empty vault."
+            f"{vault_root} already holds a vault in the single store, which holds its pages, so nothing is missing from the folder."
+            if in_store else
+            f"{vault_root} already holds a vault. Use --force to replace its scaffold files outside `_Schema/`, "
+            "--add-missing to add only those that are not there, or choose an empty vault."
         )
 
     created: list[str] = []
@@ -531,7 +579,11 @@ def init_vault(
         folder.mkdir(parents=True, exist_ok=True)
     for src, dest in files:
         dest.parent.mkdir(parents=True, exist_ok=True)
-        if dest.exists() and (not force or dest == kb / _entity_area(chosen) / "index.md"):
+        if (dest.exists() or dest.is_symlink() and only_missing) and (
+            not force
+            or dest == kb / _entity_area(chosen) / "index.md"
+            or _is_owner_setting(dest.relative_to(vault_root).as_posix())
+        ):
             continue
         package_skills.copy_shipped_file(src, dest)
         _adapt_copy_to_layout(src, dest, chosen)
@@ -547,7 +599,7 @@ def init_vault(
                 (kb / _entity_area(chosen) / definition.folder).mkdir(parents=True, exist_ok=True)
 
     entity_index = kb / _entity_area(chosen) / "index.md"
-    if entity_index.is_file():
+    if entity_index.is_file() and (not only_missing or entity_index.relative_to(vault_root).as_posix() in created):
         current = entity_index.read_text(encoding="utf-8")
         refreshed = indexes._refresh_entities_subindex_text(
             current,
@@ -568,9 +620,9 @@ def init_vault(
     if activation_missing:
         created.append(activation_path.relative_to(vault_root).as_posix())
 
-    if fresh_vault and initialize_state:
-        from . import state_migration
+    from . import state_migration
 
+    if fresh_vault and initialize_state:
         authority = state_migration.assert_offline_migration_authority(
             source="fresh vault initialization",
         )
@@ -615,7 +667,14 @@ def init_vault(
             }
         return report
 
-    return {"vault": str(vault_root), "kb": str(kb), "created": created, "layout": chosen.value}
+    report = {"vault": str(vault_root), "kb": str(kb), "created": created, "layout": chosen.value}
+    if only_missing and not state_migration.has_record(vault_root) and not state_migration.bootstrap_fresh_state(vault_root):
+        # There is state to move, and only a person can say that no service writes it meanwhile.
+        report["state_step"] = (
+            "This vault has state files of an older version, which were left as they are. Stop every process that can "
+            "write this vault, then run `evermatter maintain --migrate-state --offline`."
+        )
+    return report
 
 
 def reclaim_legacy_shipped_schema(vault_root: Path, *, apply: bool = False) -> dict:

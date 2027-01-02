@@ -505,6 +505,9 @@ def test_preflight_creation_structural_shares_the_same_one_walk_seam(
     """
     from evermatter import create_file
 
+    # A folder without any page counts as not connected, and takes no save.
+    (tmp_path / "Knowledge Base").mkdir()
+    (tmp_path / "Knowledge Base/index.md").write_text("# Knowledge Base\n", encoding="utf-8")
     monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     _force_walk_confirmed_cache_path(monkeypatch)
     semantic_contract.reset_corpus_context_cache()

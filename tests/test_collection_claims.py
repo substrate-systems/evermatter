@@ -776,6 +776,9 @@ def test_evidence_preserve_routes_sidecar_title_tags_and_description_after_write
             "strength": "moderate",
         }
 
+    # A folder without any page counts as not connected, and takes no save.
+    (tmp_path / "Knowledge Base").mkdir()
+    (tmp_path / "Knowledge Base/index.md").write_text("# Knowledge Base\n", encoding="utf-8")
     monkeypatch.setattr(semantic_writes, "_records_routing_from_terms", route)
 
     result = commands.op_preserve(

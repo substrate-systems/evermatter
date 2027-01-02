@@ -24,6 +24,7 @@ from evermatter import (
     adoption_run,
     commands,
     context_refs,
+    init,
     note,
     request_budget,
     semantic_writes,
@@ -705,3 +706,33 @@ def test_notes_of_one_title_are_planned_and_made_as_a_numbered_family_in_the_vau
 
     assert [applied["outcomes"][path]["note"]["target_path"] for path in files] == targets
     assert sorted(path.name for path in _notes(vault)) == sorted(names)
+
+
+@pytest.mark.parametrize("gone, said", [
+    ("index.md", "index.md was missing"),
+    ("log.md", "log.md was missing"),
+    ("_Schema/project-keys.yaml", "list of projects was missing"),
+])
+def test_notes_that_build_a_missing_list_again_say_so_in_every_reply(
+    tmp_path: Path, monkeypatch, gone: str, said: str,
+) -> None:
+    """Defect: with more files than one batch the notes built the list again first, and no reply of the run said so."""
+    monkeypatch.setattr(adoption_run, "APPLY_CHUNK_ITEMS", 2)
+    vault = tmp_path / "vault"
+    init.init_vault(vault, vault_layout="nested")
+    (vault / "Coll/Journal").mkdir(parents=True)
+    for number in range(3):
+        (vault / f"Coll/Journal/entry-{number}.md").write_text(f"# Entry {number}\n\nText {number}.\n", encoding="utf-8")
+    run_id, planned = _import(vault, path="Coll", include=[{**JOURNAL_RULE, "project": "lantern-yard"}])
+    page = vault / "Knowledge Base" / gone
+    page.unlink(missing_ok=True)
+
+    replies = [adoption_run.apply(vault, run_id=run_id, plan_id=planned["plan"]["plan_id"], today=TODAY)]
+    while replies[-1].get("continuation"):
+        replies.append(adoption_run.apply(vault, run_id=run_id, plan_id=planned["plan"]["plan_id"],
+                                          continuation=replies[-1]["continuation"], today=TODAY))
+    later = (replies[-1], adoption_run.finish(vault, run_id=run_id, today=TODAY), adoption_run.status(vault, run_id=run_id))
+
+    assert page.is_file() and len(_notes(vault)) == 3
+    for reply in later:
+        assert any(said in text for text in reply.get("warnings", ())), reply.get("warnings")

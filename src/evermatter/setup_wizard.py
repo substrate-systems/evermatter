@@ -21,6 +21,7 @@ import argparse
 import importlib.util
 import json
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -29,7 +30,14 @@ from dataclasses import dataclass
 from pathlib import Path, PurePath
 
 from . import adopt as adopt_module
-from . import client_config, install_info, prominence, workflow_contracts, workflow_skills
+from . import (
+    client_config,
+    install_info,
+    needed_pages,
+    prominence,
+    workflow_contracts,
+    workflow_skills,
+)
 from . import doctor as doctor_module
 from . import init as init_module
 from . import install_hook as hook_module
@@ -781,6 +789,14 @@ def run_setup(
             return 2
     vault_path = Path(vault).expanduser()
     cli_fence.require("setup", vault_path)
+    quoted = f'"{vault_path}"' if os.name == "nt" else shlex.quote(str(vault_path))
+    add_missing = f"`evermatter init --add-missing --vault {quoted}`"
+    if needed_pages.emptied_vault(vault_path):
+        report("vault", (
+            f"[failed: {vault_path} holds no page now, but a vault is or was there, so set-up writes nothing in it. Connect its "
+            f"drive or let its sync finish, then run set-up again. To start a new vault there, run {add_missing}.]"
+        ))
+        return finish()
     if not vault_path.exists():
         if yes or _ask_yn(input_fn, f"{vault_path} does not exist. Create it?", True):
             vault_path.mkdir(parents=True, exist_ok=True)
@@ -843,7 +859,7 @@ def run_setup(
     from .collection_store import admission
 
     try:
-        created = init_module.init_vault(vault_path)
+        created = init_module.init_vault(vault_path, only_missing=not needed_pages.shows_a_vault(vault_path))
         report("init", f"[done] {managed_root_label()} scaffold created")
         if (storage := created.get("original_storage")) is not None and storage["layout"] != "shared":
             print_fn(f"    {storage['action']}")
@@ -881,6 +897,11 @@ def run_setup(
                 suffix += f". {note}"
             status = "existing store" if existing_store else f"{managed_root_label()} already exists"
             report("init", f"[skipped: {status}]{suffix}")
+            if not existing_store and not needed_pages.a_list_is_here(vault_path):
+                print_fn(
+                    "    Its pages index.md, log.md and Sources/index.md are all missing, so a source cannot be saved yet. "
+                    f"Let its sync finish. If it never had them, run {add_missing}, which changes no page."
+                )
     except OpError as error:
         # A vault that init cannot create or read (a name it would create, a layout it cannot read)
         # is a failed step with its remedy; the steps after it name the missing vault themselves.

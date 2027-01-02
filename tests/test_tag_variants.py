@@ -471,6 +471,23 @@ def test_apply_refuses_when_the_log_cannot_be_written(tmp_path):
     assert {p: p.read_bytes() for p in tmp_path.rglob("*.md")} == before
 
 
+def test_apply_builds_a_missing_log_again_and_says_so(tmp_path):
+    _variant_vault(tmp_path)
+    preview = _maintain(tmp_path, "preview", mode="tag-variants")
+    (tmp_path / "Knowledge Base/log.md").unlink()
+    # The shipped file that marks the folder as a vault; without it no page is built again.
+    marker = tmp_path / ".exomem/schema/SKILL.md"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("# Skill\n", encoding="utf-8")
+    (tmp_path / "Knowledge Base/index.md").write_text("# Index\n", encoding="utf-8")
+    applied = _maintain(
+        tmp_path, "apply", mode="tag-variants", apply=True,
+        plan_id=preview["plan_id"], why="Reconcile.",
+    )
+    assert "log.md was missing" in json.dumps(applied)
+    assert _logged_entry(tmp_path)["inverse"] == {"failures": ["failure"], "policies": ["policy"]}
+
+
 def test_apply_refuses_a_stale_plan(tmp_path):
     _variant_vault(tmp_path)
     preview = _maintain(tmp_path, "preview", mode="tag-variants")

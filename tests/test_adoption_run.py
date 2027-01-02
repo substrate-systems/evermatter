@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from evermatter import adoption_run, capabilities, operation_entries
+from evermatter import adoption_run, capabilities, init, operation_entries
 
 TODAY = dt.date(2026, 7, 14)
 
@@ -860,3 +860,32 @@ def test_handoff_claude_link_targets_the_new_chat_route(tmp_path: Path) -> None:
     run = adoption_run.start(vault, today=TODAY)
     status = adoption_run.status(vault, run_id=run["run_id"])
     assert status["handoff"]["links"]["claude"].startswith("claude://claude.ai/new?")
+
+
+@pytest.mark.parametrize("gone", ["index.md", "Sources/index.md", "log.md"])
+@pytest.mark.parametrize("step", ["apply", "finish"])
+def test_an_import_run_that_builds_a_missing_list_page_again_says_so(tmp_path: Path, step: str, gone: str) -> None:
+    """Defect: the run built the page again and no reply said so, so the owner never looked for their own text on it."""
+    root = tmp_path / "vault"
+    init.init_vault(root, vault_layout="nested")
+    (root / "Old Notes").mkdir()
+    (root / "Old Notes/quilt.md").write_text("# Quilt\n\nNine patch, half-inch seam.\n", encoding="utf-8")
+    today, page = dt.date(2026, 7, 14), root / "Knowledge Base" / gone
+    run_id = adoption_run.start(root, today=today)["run_id"]
+    adoption_run.select(root, run_id=run_id, include=["Old Notes"])
+    plan_id = adoption_run.plan(root, run_id=run_id, today=today)["plan"]["plan_id"]
+
+    def said(reply) -> bool:
+        return any(f"{gone} was missing, so Evermatter built it again" in text for text in reply.get("warnings", ()))
+
+    if step == "apply":
+        page.unlink()
+    applied = adoption_run.apply(root, run_id=run_id, plan_id=plan_id, today=today)
+    if step == "finish":
+        page.unlink()
+    finished = adoption_run.finish(root, run_id=run_id, today=today)
+
+    # The list of sources takes its entry while the files are filed, so `finish` alone has none to add to it.
+    assert page.is_file() == (step == "apply" or gone != "Sources/index.md")
+    assert said(finished) == said(adoption_run.status(root, run_id=run_id)) == page.is_file()
+    assert step == "finish" or said(applied) or said(finished)

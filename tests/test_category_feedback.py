@@ -424,6 +424,8 @@ def _cross_surface_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         REPO_ROOT / "src" / "evermatter" / "_scaffold" / "_Schema",
         vault / "Knowledge Base" / "_Schema",
     )
+    # Shipped files alone count as a vault whose content is not connected, and it takes no save.
+    (vault / "Knowledge Base/index.md").write_text("# Knowledge Base\n", encoding="utf-8")
     initialize_vault_state_offline(vault, source="category feedback cross-surface fixture")
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
     monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
