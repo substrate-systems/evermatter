@@ -418,6 +418,11 @@ def test_a_slip_of_a_project_under_an_access_rule_is_refused_by_every_save(vault
         set_frontmatter_field.pointer_patch_writes(vault, {"project": "harbor"})
     with pytest.raises(project_keys.ProjectKeyTypoError):
         project_keys.plan_project_keys(vault, ["harbor"])
+    for mixed in (["harbor", ""], ["", "harbor"], ["harbor", None], [None, "harbor"]):
+        with pytest.raises(set_frontmatter_field.SetFrontmatterError):
+            set_frontmatter_field.set_frontmatter_field(vault, path=known.path, field="projects", value=mixed, why="a slip")
+        with pytest.raises(set_frontmatter_field.SetFrontmatterError):
+            set_frontmatter_field.pointer_patch_writes(vault, {"projects": mixed})
     assert (vault / known.path).read_bytes() == before
     assert "harbor" not in project_keys.load_project_registry(vault).project_to_folder
 
