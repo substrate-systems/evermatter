@@ -17,7 +17,7 @@
 - [x] 3.2 List in the preview the notes whose text names `exomem_id`.
 - [x] 3.3 Run the job and its rollback on a copy of a production-sized vault, and record the counts and the duration.
   - Done on 2026-12-09 with the published release on a generated vault of production size. The rewrite renamed every planned page and refused the conflicting, empty and duplicate keys. The rollback restored every unedited page byte for byte and skipped the pages edited after the rewrite. A rollback interrupted part way resumed from a fresh preview without a partial chunk. A second preview of each direction planned no work. The counts and the duration are kept with the operator's private evidence.
-- [ ] 3.4 Run the job on Cloud vaults one cell at a time, a sample cell first, under a production grant, no earlier than 2027-01-03 and without a notice (design D3). A cell's own tools refuse the start (`IDENTITY_REWRITE_OPERATOR_ONLY`), so add the operator's start inside a cell before the first run. The first cell waits for the owner's answer on the modification times and the stale approvals (design D3).
+- [ ] 3.4 Run the job on Cloud vaults one cell at a time, a sample cell first, under a production grant, no earlier than 2027-01-03 and without a notice (design D3). A cell's own tools refuse the start (`IDENTITY_REWRITE_OPERATOR_ONLY`), so add the operator's start inside a cell before the first run. The first cell waits for the owner's answer on the restart, the modification times and the stale approvals (design D3).
 - [ ] 3.9 Later work: the rewrite's preview counts the sharing releases and procedure approvals that it would leave stale
 
 ## 4. Reference scheme (D4)
@@ -54,4 +54,4 @@
 
 Archive this change after `rename-agent-surfaces-to-evermatter`, because both modify the same requirement. At archive, rename the requirement "Exomem Is the Canonical Internal Name" to "Evermatter Is the Canonical Internal Name", and update the spec's Purpose to match.
 
-- [ ] 7.1 On or after 2027-11-23, review use of the alias package, the old state-path fallback and the state-move links, and remove each only with evidence from every supported platform.
+- [ ] 7.1 On or after 2027-11-23, review use of the alias package, the old state-path fallback and the state-move links, and remove each only with evidence from every supported platform. The D8 fallbacks are reviewed in the same pass.
