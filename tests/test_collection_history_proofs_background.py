@@ -1,4 +1,4 @@
-"""The idle step that proves each history ahead of a request, beside other processes and over damaged rows."""
+"""What proves each history ahead of a request, and what checks it again: beside other processes and over damaged rows."""
 
 from __future__ import annotations
 
@@ -7,14 +7,19 @@ import logging
 import sqlite3
 import subprocess
 import sys
+import threading
 from contextlib import closing, contextmanager
 from types import SimpleNamespace
+from uuid import UUID
 
 import pytest
+from test_collection_store_legacy_import import CONTEXT, _capture, _connection, _items
 from test_collection_store_writer import CID, create, manifest_path, manifest_text
 from test_collection_store_writer import store as store  # noqa: F401  (the pytest fixture)
 
-from evermatter.collection_store import chain, connection, governance, history, runtime
+from evermatter import foreground_priority, history_check, record_formats, resource_status
+from evermatter import structured_collections as collections
+from evermatter.collection_store import chain, connection, history, legacy_import, runtime
 from evermatter.collection_store.writer import CollectionWriter
 
 LATER = "f1b90f18-70df-4e41-986e-2d7d7db1caca"  # sorts after CID, so the step reaches it second
@@ -24,6 +29,7 @@ STORED = "invented private words"
 SECOND_WRITER = """
 import json
 import sys
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -84,11 +90,13 @@ def two(store):  # noqa: F811
 
 
 @pytest.fixture
-def server(two):
+def server(two, monkeypatch):
     """A store server that has this writer and no thread, so a test runs its steps one by one."""
     made = object.__new__(runtime.StoreServer)
     made.root, made.runtime = two.root, two.handle
-    made._proofs_rest, made._recheck_at = 0.0, float("inf")
+    monkeypatch.setattr(two.handle, "_handle", two.handle, raising=False)
+    monkeypatch.setitem(runtime._SERVERS, two.root.resolve(), made)
+    made._proofs_rest = 0.0
     made._aside = made._idle_released = lambda: False
     return made
 
@@ -162,10 +170,9 @@ def _error(kind, code=None):
 
 
 @pytest.mark.parametrize("error", [
-    _error(sqlite3.OperationalError, sqlite3.SQLITE_BUSY), _error(sqlite3.OperationalError, sqlite3.SQLITE_IOERR_READ),
-    _error(sqlite3.DatabaseError, sqlite3.SQLITE_NOTADB), _error(sqlite3.ProgrammingError)],
-    ids=["busy", "disk", "no database", "closed"])
-def test_an_error_of_the_whole_database_ends_the_pass_and_marks_no_history(two, server, monkeypatch, caplog, error):
+    _error(sqlite3.OperationalError, sqlite3.SQLITE_BUSY), _error(sqlite3.OperationalError, sqlite3.SQLITE_CANTOPEN),
+    _error(sqlite3.ProgrammingError), MemoryError(STORED)], ids=["busy", "cannot open", "closed", "memory"])
+def test_an_error_that_says_nothing_of_the_rows_ends_the_pass_and_marks_no_history(two, server, monkeypatch, caplog, error):
     asked = []
 
     def verify(_conn, cid, **_kwargs):
@@ -181,6 +188,22 @@ def test_an_error_of_the_whole_database_ends_the_pass_and_marks_no_history(two, 
     server._proofs_rest = 0.0
     server._proofs_tick()
     assert _proved(two) == [CID, LATER]
+
+
+@pytest.mark.parametrize("error", [
+    _error(sqlite3.OperationalError, sqlite3.SQLITE_IOERR_READ), _error(sqlite3.DatabaseError, sqlite3.SQLITE_CORRUPT),
+    _error(sqlite3.DatabaseError, sqlite3.SQLITE_NOTADB)], ids=["disk", "corrupt", "no database"])
+def test_a_read_error_of_one_history_stops_no_other(two, server, monkeypatch, error):
+    real = history.verify
+
+    def verify(conn, cid, **kwargs):
+        if cid == CID:
+            raise error
+        return real(conn, cid, **kwargs)
+
+    monkeypatch.setattr(history, "verify", verify)
+    assert server._proofs_tick() == runtime.PROOF_REST_SECONDS
+    assert _proved(two) == [LATER] and two.handle.release_cache.unproven == {CID}
 
 
 def test_a_failure_behind_the_commit_forgets_the_failed_checks_with_the_proofs(two, server, monkeypatch):
@@ -255,20 +278,20 @@ def test_a_second_process_that_commits_during_the_pass_leaves_a_true_proof(two, 
         reader.release_cache.verify_events(CID)  # a snapshot from before the commit
         conn.execute("ROLLBACK")
     handle.release_cache.check()
-    # A commit that the pass saw is in the proof. One behind it drops the proof, unless the core marked it.
-    kept = when == "before the first read" or kind == "core"
-    assert _proved(two) == ([CID, LATER] if kept else []) and not handle.release_cache.unproven
+    # A commit that the pass saw is in the proof, and one behind it leaves the proof of what was there before.
+    assert _proved(two) == [CID, LATER] and not handle.release_cache.unproven
     two.connection.execute("BEGIN")
     handle.release_cache.verify_events(CID)
     two.connection.execute("ROLLBACK")
     assert two.append_record(CID, item={"title": "After"}, why="seed")["outcome"] == "committed"
 
 
-def test_a_record_that_the_core_saves_costs_only_its_own_event(two, server, second, monkeypatch):
+@pytest.mark.parametrize("kind", ["core", "unmarked"])
+def test_a_record_that_another_process_saves_costs_only_its_own_event(two, server, second, monkeypatch, kind):
     server._proofs_tick()
     cache = two.handle.release_cache
     for title in ("One", "Two"):
-        second(two, title, "core")
+        second(two, title, kind)
         cache.check()
         assert _proved(two) == [CID, LATER]
         assert not cache.states and not cache.decisions, "what a release reads is read again"
@@ -280,66 +303,183 @@ def test_a_record_that_the_core_saves_costs_only_its_own_event(two, server, seco
     assert seen == _events(two, CID)[-2:]
 
 
-def _hidden_record(store, second):  # noqa: F811
-    second(store, "Unmarked", "unmarked")
-    _beside(store, mark={"core.commits": 2, "core.revisions": 2}, revisions=1)
-
-
-@pytest.mark.parametrize("commit", [
-    lambda store, second: second(store, "Unmarked", "unmarked"),
-    _hidden_record,
-    lambda store, _second: _beside(store, mark={"core.commits": 2, "core.revisions": 2, "core.mixed": 2}, revisions=2),
-    lambda store, _second: _beside(store, "CREATE TABLE beside (x INTEGER)",
-                          mark={"core.commits": 2, "core.revisions": 2, "core.mixed": 2}, revisions=1),
-    lambda store, _second: _beside(store, mark={"core.commits": "lost"}),
-], ids=["no mark", "record beside a page of the core", "revision that nobody counted", "schema", "mark unreadable"])
-def test_a_commit_that_the_core_does_not_account_for_drops_every_proof(two, server, second, commit):
+@pytest.mark.parametrize("change", ["schema", "head"])
+def test_a_store_that_no_longer_has_the_proved_events_drops_every_proof(two, server, change):
     server._proofs_tick()
     assert _proved(two) == [CID, LATER]
-    commit(two, second)
-    two.handle.release_cache.check()
-    assert _proved(two) == [] and not two.handle.release_cache.history.collections
-
-
-def test_the_daily_check_finds_a_row_that_changed_behind_its_proof(two, server, monkeypatch, caplog):
-    now = [1000.0]
-    monkeypatch.setattr(runtime, "time", SimpleNamespace(monotonic=lambda: now[0]))
-    server._recheck_at = now[0] + runtime.PROOF_RECHECK_SECONDS
-    server._proofs_tick()
     cache = two.handle.release_cache
-    _damage(two, EFFECT.format(f"'{STORED}'"))
-    cache.observed = cache._stamp()  # the disk changed it, so SQLite tells no connection
-    seen = _verified(monkeypatch)
-    now[0] += runtime.PROOF_RECHECK_SECONDS - 1
+    if change == "head":
+        cache.history.store = cache.history.store[0], "0" * 64  # as after a restore of another history of this length
+    _beside(two, *(["CREATE TABLE beside (x INTEGER)"] if change == "schema" else []), revisions=1)
+    cache.check()
+    assert _proved(two) == [] and not cache.history.collections
+
+
+# --- the daily check ----------------------------------------------------------------------------
+
+
+@pytest.fixture
+def quick(monkeypatch):
+    monkeypatch.setattr(history_check, "REST_SECONDS", 0.0)
+    monkeypatch.setattr(history_check, "_KEPT", {})
+
+
+def _change_on_disk(store, old, new):  # noqa: F811
+    """Change bytes of the store file around SQLite, as a fault of the disk does, in a process of its own."""
+    assert len(old) == len(new)
+    store.connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+    subprocess.run([sys.executable, "-c", """
+import sys
+with open(sys.argv[1], "r+b") as file:
+    data, old = file.read(), sys.argv[2].encode()
+    at = data.find(old)
+    assert at >= 0 and data.find(old, at + 1) < 0
+    file.seek(at)
+    file.write(sys.argv[3].encode())
+""", str(store.handle.path), old, new], check=True)
+
+
+def test_a_row_that_changes_on_the_disk_is_found_told_and_refused(two, server, quick, caplog):
+    two.append_record(CID, item={"title": "Kept"}, why="an invented reason")
     server._proofs_tick()
-    assert _proved(two) == [CID, LATER] and seen == []
-    now[0] += runtime.PROOF_REST_SECONDS
-    with caplog.at_level(logging.WARNING):
-        assert server._proofs_tick() == runtime.PROOF_RECHECK_PAUSE_SECONDS, "the next step follows soon"
-    now[0] += runtime.PROOF_RECHECK_PAUSE_SECONDS
-    assert CID in caplog.text and LATER not in caplog.text and STORED not in caplog.text
-    assert CID not in _proved(two)
+    assert _proved(two) == [CID, LATER]
+    (at,) = two.connection.execute("SELECT MAX(commit_seq) FROM txns").fetchone()
+    _change_on_disk(two, "an invented reason", "an iXvented reason")
+    server._proofs_rest = 0.0
     server._proofs_tick()
-    assert _proved(two) == [LATER], "the next step makes the proofs of the others again"
-    with pytest.raises(Exception, match="(?i)histor|integrity|corrupt|verif|differs"):
+    assert _proved(two) == [CID, LATER], "the proof hides it"
+
+    with caplog.at_level(logging.DEBUG):
+        made = history_check.check_now(two.root)
+    fault = {"collection": CID, "kind": "StoreChainError", "commit_seq": at}
+    assert made["faults"] == [fault] and made["collections"] == 2
+    assert _proved(two) == [LATER]
+    (told,) = [record for record in caplog.records if record.name == history_check.log.name]
+    assert all(str(part) in told.getMessage() for part in fault.values())
+    assert "reason" not in caplog.text and not any(record.exc_info for record in caplog.records)
+    shown = resource_status.collect(two.root)["history_check"]
+    assert shown["faults"] == [fault] and shown["history_damaged"] and shown["last_finished"]
+    assert shown["summary"].startswith("A saved history does not hold")
+
+    with pytest.raises(chain.StoreChainError):
         two.append_record(CID, item={"title": "Refused"}, why="seed")
-    del seen[:]
-    now[0] += runtime.PROOF_REST_SECONDS
-    server._proofs_tick()
-    assert seen == [], "the check runs once a day"
+    assert two.append_record(LATER, item={"title": "Saved"}, why="seed")["outcome"] == "committed"
 
 
-def test_the_daily_check_reads_every_event_once_in_short_steps(two, server, monkeypatch):
-    monkeypatch.setattr(governance, "_MAX_SHARED_EVENT_PROOFS", 1)  # the check goes past the collections that are proved ahead
+@pytest.mark.parametrize("code", [sqlite3.SQLITE_IOERR_READ, sqlite3.SQLITE_CORRUPT])
+def test_a_read_error_in_one_collection_costs_only_its_proof(two, server, quick, monkeypatch, code):
     server._proofs_tick()
-    assert _proved(two) == [CID]
-    server._recheck_at = 0.0
-    seen, steps, taken = _verified(monkeypatch), 0, 0
-    server._aside = lambda: len(seen) > steps  # each step ends after one event
-    while server._recheck_at == 0.0:
-        server._proofs_rest = 0.0
-        assert server._proofs_tick() == runtime.PROOF_RECHECK_PAUSE_SECONDS
-        steps, taken = len(seen), taken + 1
-        assert _proved(two) == [CID]
-    assert taken >= len(seen)
+    real = history.verify_event
+
+    def verify(conn, txn, **options):
+        if txn["collection_id"] == CID:
+            raise _error(sqlite3.DatabaseError, code)
+        return real(conn, txn, **options)
+
+    monkeypatch.setattr(history, "verify_event", verify)
+    made = history_check.check_now(two.root)
+    assert [fault["collection"] for fault in made["faults"]] == [CID] and made["collections"] == 2
+    assert _proved(two) == [LATER]
+    two.handle.release_cache.check()
+    assert set(two.handle.release_cache.history.collections) == {LATER}
+
+
+def test_a_fault_in_the_chain_of_the_store_drops_every_proof_and_still_checks_each_collection(two, server, quick):
+    server._proofs_tick()
+    _damage(two, "UPDATE txns SET store_head_hash='" + "0" * 64 + "' WHERE commit_seq=3")
+    made = history_check.check_now(two.root)
+    assert made["faults"] == [{"collection": None, "kind": "StoreChainError", "commit_seq": 3}]
+    assert made["collections"] == 2 and _proved(two) == []
+
+
+@pytest.mark.parametrize("gone", [True, False], ids=["replaced", "busy"])
+def test_an_error_that_is_no_fault_ends_the_check_and_is_told_as_a_failure(two, server, quick, monkeypatch, gone):
+    server._proofs_tick()
+
+    def verify(*_args, **_options):
+        if gone:
+            monkeypatch.setattr(connection, "_file_identity", lambda _path: "another file")
+        raise _error(sqlite3.OperationalError, sqlite3.SQLITE_CORRUPT if gone else sqlite3.SQLITE_BUSY)
+
+    monkeypatch.setattr(history, "verify_piece", verify)
+    stop = history_check.foreground_priority.StopEvent()
+    monkeypatch.setattr(history_check, "_stop", stop)
+    monkeypatch.setattr(history_check, "START_SECONDS", 0.0)
+    waited = iter((None, stop))
+    monkeypatch.setattr(stop, "wait", lambda _seconds=None: (after := next(waited, None)) is not None and after.set())
+    history_check._run(two.root)
+    assert _proved(two) == [CID, LATER]
+    shown = history_check.status(two.root)
+    assert shown["last_finished"] is None and shown["fault_count"] == 0 and shown["last_failure"]
+    assert history_check.due(history_check._record(two.root), 0.0)
+
+
+def test_the_check_reads_every_event_once_in_short_reads_while_a_request_runs(two, server, quick, monkeypatch):
+    monkeypatch.setattr(history_check, "PIECE_SECONDS", 0.0)  # each read ends after one event
+    seen, pieces, real = _verified(monkeypatch), [], history.verify_piece
+
+    def piece(conn, cid, at, *, stop):
+        before = len(seen)
+        ended = real(conn, cid, at, stop=stop)
+        pieces.append(len(seen) - before)
+        return ended
+
+    monkeypatch.setattr(history, "verify_piece", piece)
+    with foreground_priority.foreground():
+        made = []
+        ran = threading.Thread(target=lambda: made.append(history_check.check_now(two.root)))
+        ran.start()
+        ran.join(60)
+        assert made and made[0]["fault_count"] == 0, "a request that never ends does not keep the check from its end"
     assert seen == _events(two, CID) + _events(two, LATER)
+    assert max(pieces) == 1
+    assert two.connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0, "no read stays open"
+
+
+def test_the_rows_of_an_import_are_checked_in_pieces_and_a_wrong_one_is_named(tmp_path):
+    root, path = _items(tmp_path, values={"title": "One", "count": 3})
+    manifest = collections.load_manifest(root, path)
+    for number in range(5):
+        (root / manifest.storage.source / f"Row {number}.md").write_text(record_formats.render_markdown_item(
+            manifest, {"title": f"Row {number}", "count": number}, str(UUID(int=(4 << 76) | (2 << 62) | number)), "Body\n"))
+    with _capture(tmp_path, root, path) as (audit, captured), _connection() as conn:
+        conn.execute("BEGIN")
+        legacy_import.import_legacy_collection(conn, captured, audit=audit, context=CONTEXT)
+        at, pieces = history.Position(), 1
+        while not history.verify_piece(conn, CID, at, stop=lambda: True):
+            pieces += 1
+        assert pieces > 6, "one row for each piece"
+        for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='version_identity'").fetchall():
+            conn.execute(f'DROP TRIGGER "{name}"')
+        conn.execute("UPDATE version_identity SET payload_hash=? WHERE row_id=(SELECT MAX(row_id) FROM version_identity)", ("0" * 64,))
+        at = history.Position()
+        with pytest.raises(chain.StoreChainError) as refused:
+            while not history.verify_piece(conn, CID, at, stop=lambda: True):
+                pass
+        assert refused.value.commit_seq == 1
+
+
+def test_a_check_is_due_once_a_day_and_a_late_one_is_told(two, quick, monkeypatch):
+    assert history_check.due(None, 0.0) and history_check.status(two.root)["last_finished"] is None
+    made = history_check.check_now(two.root)
+    at = made["finished_at"]
+    monkeypatch.setattr(history_check, "_KEPT", {})  # a restart
+    kept = history_check._record(two.root)
+    assert not history_check.due(kept, at + 1) and history_check.due(kept, at + history_check.DUE_SECONDS)
+    assert history_check.due(kept, at - 60), "a clock that was wrong does not keep it off"
+    assert not history_check.status(two.root)["is_overdue"]
+    monkeypatch.setattr(history_check, "time", SimpleNamespace(time=lambda: at + history_check.OVERDUE_SECONDS + 1))
+    assert history_check.status(two.root)["is_overdue"]
+
+
+def test_a_record_that_cannot_be_written_still_stands_in_this_process(two, quick, monkeypatch):
+    def refuse(*_args, **_options):
+        raise OSError("full")
+
+    monkeypatch.setattr(history_check.private_state, "write_record", refuse)
+    history_check.check_now(two.root)
+    assert history_check.status(two.root)["last_finished"]
+
+
+def test_a_vault_without_a_store_has_nothing_to_check(tmp_path, quick):
+    assert history_check.check_now(tmp_path) is None
