@@ -115,7 +115,7 @@ def invoke_prepared(
     idempotency_key: str | None = None,
 ):
     """Invoke one already-coerced registry command under the shared bindings."""
-    from . import capabilities
+    from . import capabilities, recall_pages
     from . import schema as schema_module
     from .governance import principal as principal_module
     from .writer_lease import invoke_command
@@ -160,8 +160,8 @@ def invoke_prepared(
     ):
         # An in-process caller loses no reply, so with no key it still waits out ordinary
         # contention; no key is minted, and so nothing is stored for a later call to replay.
-        return invoke_command(
-            cmd, *injected, idempotency_key=idempotency_key, absorb_unkeyed=True, **kwargs
+        return recall_pages.dispatch(
+            invoke_command, cmd, *injected, idempotency_key=idempotency_key, absorb_unkeyed=True, **kwargs
         )
 
 

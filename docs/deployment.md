@@ -2128,7 +2128,11 @@ excludes all three. A map item omits `topics` when it has none, and omits
 A connector call may take up to 20,000 characters, which is also the default. The room above 6,000
 characters holds the rows, the rules in force, the skills and the status that were found. It brings no
 further leads. The default MCP reply is cut to `max_chars` as a whole, notices and escapes included.
-`omitted` names each block that the reply holds in part or not at all. The saving policy shortens to its
+`omitted` names each block that the reply holds in part or not at all, apart from a list that counts what
+it lacks. A list that goes on carries `more`, with `total` and `remaining`, or `more_may_match` where it is
+ranked. `recall_context` with that `more` alone returns the next page of the list. `limit` sets the items of
+a page, and the vault's activation conventions set each first page with `<list>_page`. REST, the CLI and
+full detail carry the `more` value of every list in `paging` instead. The saving policy shortens to its
 lead sentence and never goes. No recall is refused for its size: when nothing that the recall found fits
 beside the status, the reply grows until it does. `response_detail="full"`, REST and the CLI return the
 whole packet.

@@ -29,6 +29,7 @@ from evermatter import (
     read_door,
     read_next_action,
     recall_fit,
+    recall_pages,
     recall_summary,
     release_notes,
     reply_judge,
@@ -345,8 +346,12 @@ def test_a_rule_in_force_is_shown_or_the_reply_says_that_one_may_exist(vault: Pa
         block = reply.get("standing_rules") or {"items": []}
         count = len(block["items"])
         assert [item["ref"] for item in block["items"]] == [rule["ref"] for rule in rules[:count]], size
-        assert _tells_of_rules(reply) is (count < len(rules)), (size, count, reply.get("limits"))
-        assert ("standing_rules" in reply.get("omitted", ())) is (count < len(rules)), size
+        # A block that still holds a rule counts the others itself, and reads them with `more`.
+        # The smallest reply has no room for that, and says it as it does for a block that is gone.
+        counts = bool(count) and block.get("remaining") == len(rules) - count and bool(block["more"])
+        whole = count == len(rules)
+        assert whole or counts or _tells_of_rules(reply), (size, count, reply.get("limits"))
+        assert ("standing_rules" in reply.get("omitted", ())) is (not whole and not counts), size
         # The text on how to use a rule is one sentence or whole, and it is whole only beside every rule.
         assert not count or "settles the question" in block["about"], size
         assert not count or count == len(rules) or block["about"] != standing_rules.ABOUT, size
@@ -478,7 +483,8 @@ def test_what_the_turn_reached_outlives_what_rides_on_every_call(vault: Path, re
 def test_the_default_size_holds_every_kind_of_thing_that_the_turn_reached(vault: Path, reply_text) -> None:
     reply = json.loads(reply_text(_packet()))
 
-    assert len(reply["positions"]["items"]) == 4 and len(reply["task_context"]["candidates"]) == 6
+    assert len(reply["positions"]["items"]) == 4 and len(reply["task_context"]["candidates"]) >= recall_pages.MIN_PAGE
+    assert reply["task_context"]["more_may_match"] and reply["task_context"]["more"], "the other leads are on the next page"
     assert reply["records"]["entries"][0]["rows"] and reply["turn_slice"]["items"] and reply["standing_rules"]["items"]
     assert reply["agenda"]["today"], "the agenda keeps its rows while the turn's own material fits beside them"
 
@@ -634,12 +640,14 @@ def test_an_ambiguous_reply_says_where_its_choices_are(vault: Path, reply_text, 
     assert "next_action lists the choices" in packet["user_summary"]
 
     sizes, counted = 0, set()
-    for size in (1000, 1250, 1500, 2500, 6000):
+    for size in (1000, 1250, 1500, 2000, 2500, 6000):
         reply = json.loads(reply_text(packet, max_chars=size))
         if "error" in reply:
             continue
+        if set(reply["omitted"]) == {"capture_policy"}:
+            continue  # Nothing of the packet is cut, so its own words stand.
         sizes += 1
-        assert reply["omitted"] and reply[name], size
+        assert reply[name], size
         said = "this reply lists the choices" if len(reply[name]) == len(choices) else "this reply lists some of the choices"
         assert "next_action" not in reply["user_summary"] and said in reply["user_summary"], size
         counted.add(len(reply[name]) == len(choices))
@@ -783,8 +791,15 @@ def test_a_recall_that_had_room_for_no_lead_says_so(vault: Path, reply_text, siz
     assert "error" not in reply and "omitted" in reply or "More leads matched" in " ".join(reply["limits"])
 
 
+def _without_pages(reply: dict[str, Any]) -> dict[str, Any]:
+    counts = (recall_pages.TOTAL, recall_pages.REMAINING, recall_pages.MORE, recall_pages.MAY_MATCH)
+    reply = {**reply, "task_context": {**reply["task_context"], "candidates": reply["task_context"]["candidates"][:5]}}
+    return {name: {key: value for key, value in block.items() if key not in counts} if name in recall_pages.LISTS else block
+            for name, block in reply.items() if name != recall_pages.PAGING}
+
+
 def test_a_reply_that_fits_is_the_reply_of_today(vault: Path, reply_text) -> None:
-    """The fit changes nothing for a small memory: the same fields, in the same order, byte for byte."""
+    """The fit changes nothing for a small memory, beside the counts of a list that the packet itself cut."""
     packet = _small(capture_policy=None)
     with principal.request_scope(principal.owner_principal(surface="mcp")), prominence.request_scope(vault):
         policy = capture_carrier.current(None, room=working_set.MAX_BUDGET_CHARS)
@@ -792,12 +807,12 @@ def test_a_reply_that_fits_is_the_reply_of_today(vault: Path, reply_text) -> Non
     text = reply_text(packet, continuity=working_set_runtime.with_capture_policy(_token(), policy.digest))
 
     today = recall_summary.project(copy.deepcopy(packet)) | {"store": serving_vault.block(vault)}
-    assert text == default_serializer(today)
+    assert _without_pages(json.loads(text)) == _without_pages(today)
     # A caller that does not hold the policy gets it, although the engine left it out of the packet without a word.
     owed = json.loads(reply_text(packet, max_chars=8000))
     assert owed.pop("capture_policy") == policy.block
     assert working_set_runtime.decode_continuity(owed.pop("continuity"))["capture_policy"] == policy.digest
-    assert owed == {key: value for key, value in today.items() if key != "continuity"}
+    assert _without_pages(owed) == _without_pages({key: value for key, value in today.items() if key != "continuity"})
 
 
 def test_full_detail_is_the_whole_packet_at_any_size(vault: Path, reply_text) -> None:
@@ -807,14 +822,17 @@ def test_full_detail_is_the_whole_packet_at_any_size(vault: Path, reply_text) ->
     text = reply_text(packet, max_chars=500, response_detail="full")
 
     today = recall_summary.project(copy.deepcopy(packet), "full") | {"store": serving_vault.block(vault)}
-    assert text == default_serializer(today)
+    reply = json.loads(text)
+    assert reply.pop("paging")["standing_rules"]["more"]
+    assert reply == json.loads(default_serializer(today))
 
 
 def test_a_cut_block_is_not_recorded_as_delivered(vault: Path, reply_text) -> None:
     """The token and the served row claimed a list and a map that the reply had cut, so no later reply sent them."""
     reply = json.loads(reply_text(_packet(), lambda packet: served_context.finalize(vault, packet)))
 
-    assert {"map", "skills"} <= set(reply["omitted"])
+    assert "skills" in reply["omitted"]
+    assert reply["map"]["more"] and reply["map"]["remaining"]
     held = working_set_runtime.decode_continuity(reply["continuity"])
     assert held is not None and held["thread"] == "t" * 22
     assert "map_generation" not in held and "skills_generation" not in held
@@ -871,7 +889,7 @@ def test_a_notice_that_comes_once_outlives_the_map(vault: Path, reply_text) -> N
 
     reply = json.loads(reply_text(_packet(vocabulary_delta=block)))
 
-    assert "map" in reply["omitted"] and reply["vocabulary_delta"] == block
+    assert reply["map"]["remaining"] and reply["vocabulary_delta"] == block
 
 
 @pytest.mark.parametrize("size, told", ((500, False), (1500, False), (8000, True)))

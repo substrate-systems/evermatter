@@ -32,6 +32,7 @@ from . import (
     mutation_journal,
     operation_entries,
     recall_delivery,
+    recall_pages,
     request_budget,
     reserved_paths,
     thread_cpu,
@@ -1203,7 +1204,9 @@ def bind_vault(
         # the same principal; stdio resolves to `owner`.
         recalls = command is not None and command.name == "activate_context"
         # Only a compact recall leaves out what does not fit.
-        fits = recalls and str(kwargs.get("response_detail") or "compact") == "compact"
+        # The next page of one list is a reply of its own: it holds that list alone.
+        next_page = recalls and kwargs.get("more") is not None
+        fits = recalls and not next_page and str(kwargs.get("response_detail") or "compact") == "compact"
         asked, compiled = kwargs, nullcontext()
         if recalls:
             # The engine chooses the leads for the same size whatever room the reply has, and the fit of a compact reply
@@ -1211,7 +1214,8 @@ def bind_vault(
             # detail, which a cut reply names for the rest, has the same blocks.
             from . import activation_conventions, working_set
 
-            kwargs = {**kwargs, "max_chars": working_set.compile_size(kwargs.get("max_chars"))}
+            if not next_page:
+                kwargs = {**kwargs, "max_chars": working_set.compile_size(kwargs.get("max_chars"))}
             compiled = activation_conventions.fitted_later()
         with (context, principal_module.request_scope(principal), principal_module.invocation_scope(),
               recall_delivery.held(recalls) as owed, compiled):
@@ -1341,9 +1345,11 @@ def bind_vault(
                         owed.clear()
                         call_spans.mark("command.leaf_start")
                         leaf_cpu_ns = time.thread_time_ns()
-                        result = invoke_command(
+                        result = recall_pages.dispatch(
+                            invoke_command,
                             command,
                             *injected,
+                            fitted=fits,
                             mutation_request_id=request_id,
                             implicit_idempotency_scope=retry_scope if explicit_key is None else None,
                             **retry_options,
@@ -1369,9 +1375,11 @@ def bind_vault(
                 if recalls:
                     # The release is proved and its receipt is written: from here on the recall counts as given out.
                     request_budget.begin_release()
+                    if next_page:
+                        owed.withhold()
                     owed.release(result)
                     fits = fits and isinstance(result, dict) and "user_summary" in result
-                    if not fits and isinstance(result, dict):
+                    if not fits and not next_page and isinstance(result, dict):
                         owed.record(result)
                 from .governance import scrubber as governance_scrubber
 
@@ -1424,7 +1432,7 @@ def bind_vault(
                         injected[0], result, keep_paths=kwargs.get("detail") == "full"
                     )
                 released = result
-                if tool_name == "activate_context" and isinstance(result, dict):
+                if tool_name == "activate_context" and isinstance(result, dict) and not next_page:
                     # The recall projection lives at the MCP seam only: REST and the
                     # CLI receive the full packet with `user_summary` and `limits`.
                     from . import recall_summary
@@ -1443,7 +1451,7 @@ def bind_vault(
                 if fits:
                     result = fitted_recall(
                         released, result, [key for key in result if key not in projected], asked, injected[0], owed)
-                else:
+                elif not next_page:
                     result = with_update_notice(result, injected[0])
                 call_spans.record_span_since(
                     "command.postfilter", "command.leaf_done", thread_cpu_from_ns=done_cpu_ns
@@ -2195,6 +2203,8 @@ def fitted_recall(
     if pending is not None:
         added["update_notice"] = pending[0]
     size = working_set.reply_size(arguments.get("max_chars"))
+    pager = recall_pages.Pager.of(vault_root, arguments)
+    released = pager.first(released)
     # The conditions of `server.SaveNoticeMiddleware`, which leaves a recall that this settled as it is.
     # They go into the fitted reply below, in one form for the room and the text.
     notices, released = write_intake_recall.read(
@@ -2206,7 +2216,7 @@ def fitted_recall(
     fit = functools.partial(
         recall_fit.fit, released, added, turn=str(arguments.get("turn") or ""),
         own_chars=recall_fit.own_skills_chars(vault_root), grows=size < working_set.REPLY_CHARS,
-        policy_in_full=policy_in_full,
+        policy_in_full=policy_in_full, pager=pager,
     )
     size_left = size - reporting_detail.room(vault_root)
     proof = fit_basis(released, added, size_left)
@@ -2227,7 +2237,7 @@ def fitted_recall(
         fitted = fitted or fit(math.inf, grows=False)
     reply = fitted.reply
     owed.record(fitted.packet, reply)
-    if fitted.cut:
+    if fitted.cut or recall_pages.goes_on(reply):
         left_out(whole, reply)
     if pending is not None and "update_notice" in reply and not pending[1]():
         del reply["update_notice"]

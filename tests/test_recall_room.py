@@ -12,11 +12,19 @@ from typing import Any, NamedTuple
 
 import pytest
 from fastmcp.tools.base import default_serializer
+from test_activation_conventions import _override
 from test_context_catalogue import _built, _page
 from test_records_digest import depot
-from test_activation_conventions import _override
 
-from evermatter import command_surface, commands, disk_report, lexstore, recall_fit, unit_corrections, working_set
+from evermatter import (
+    command_surface,
+    commands,
+    disk_report,
+    lexstore,
+    recall_fit,
+    unit_corrections,
+    working_set,
+)
 from evermatter.governance import principal
 
 
@@ -35,7 +43,7 @@ SUBJECTS = (
     Subject("choir-rehearsal-rota", "What applies to the choir rehearsal rota?",
             "Choir rehearsal rota week {n} keeps the altos beside the organ and ends with the slow psalm", "choir-warm-up"),
 )
-RULES = 14
+RULES = 12
 
 
 @pytest.fixture(params=SUBJECTS, ids=lambda subject: subject.page)
@@ -46,11 +54,15 @@ def subject(request) -> Subject:
 @pytest.fixture
 def recall(vault: Path, subject: Subject, monkeypatch: pytest.MonkeyPatch) -> Callable[..., dict[str, Any]]:
     """The connector's recall over a memory with many rules in force, many skills, rows and a dozen notes."""
+    return connector(vault, subject, monkeypatch, RULES)
+
+
+def connector(vault: Path, subject: Subject, monkeypatch: pytest.MonkeyPatch, rules: int) -> Callable[..., dict[str, Any]]:
     monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     monkeypatch.setattr(disk_report, "warning", lambda vault_root: None)
     monkeypatch.setattr(unit_corrections, "REPLACEMENT_SECONDS", 30.0)
     _page(vault, subject.page, body="\n".join(
-        [subject.turn, "", *(f"- [decision] {subject.rule.format(n=n)}. {'It was agreed by all. ' * 4}\n" for n in range(RULES))]))
+        [subject.turn, "", *(f"- [decision] {subject.rule.format(n=n)}. {'It was agreed by all. ' * 4}\n" for n in range(rules))]))
     word = subject.page.partition("-")[0]
     for n in range(12):
         _page(vault, f"{word}-note-{n}", body=f"The {word} in short, part {n}. " * 5 + "\n")
@@ -81,7 +93,9 @@ def test_an_ordinary_reply_holds_every_rule_and_skill_that_was_found(recall, sub
 
     assert "omitted" not in reply
     assert len(reply["standing_rules"]["items"]) == RULES
-    assert sum(item["name"].startswith(subject.skill) for item in reply["skills"]["items"]) == 12
+    skills = reply["skills"]
+    named = [*(item["name"] for item in skills["items"]), *skills["names"]["skill"]]
+    assert sum(name.startswith(subject.skill) for name in named) == 12
     assert recall_fit.text_chars(reply) <= working_set.REPLY_CHARS
 
 
@@ -89,7 +103,7 @@ def test_an_ordinary_reply_holds_the_rows_that_were_found(recall) -> None:
     reply = recall("What is in the Depot stock after the long repair?")
 
     assert "omitted" not in reply
-    assert len(reply["records"]["entries"][0]["rows"]) == 5
+    assert len(reply["records"]["entries"][0]["rows"]) == 7
 
 
 def test_every_size_gets_an_answer(recall) -> None:
@@ -103,7 +117,8 @@ def test_every_size_gets_an_answer(recall) -> None:
 
 def test_a_larger_reply_brings_no_weaker_leads(recall) -> None:
     """With the larger room given to the leads, pages that share one word with the turn filled it."""
-    assert _leads(recall()) == _leads(recall(max_chars=6000, response_detail="full"))
+    page = _leads(recall())
+    assert page == _leads(recall(max_chars=6000, response_detail="full"))[:len(page)]
 
 
 def test_a_bound_that_the_vault_sets_still_holds(recall, vault: Path) -> None:

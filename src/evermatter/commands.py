@@ -8984,6 +8984,8 @@ def op_activate_context(
     pending_write_refs: list[str] | None = None,
     repository: str | None = None,
     repositories: _TouchedRepositories = None,
+    more: str | None = None,
+    limit: int | None = None,
 ) -> dict:
     """Recall what memory holds for the user's request; call it before answering about their own life or work. user_summary says what was found and limits what was not checked. Open leads with read_page. Before you ask the person to choose, present a plan, change phase or stop, recall with that decision as the turn. Apply and cite a standing decision that settles a routine choice, say so before acting against one, and always ask about money, production, irreversible or public steps. records holds the newest rows it reached; for a header without rows, run its call.
 
@@ -9003,7 +9005,11 @@ def op_activate_context(
         response_detail: compact (default) fits most calls; full adds debugging diagnostics.
         repository: Your repository's git remote, or its key.
         repositories: Git remote URLs of the task's repositories, newest first; at most 4.
+        more: A list's more value, unchanged: returns its next page alone. Send no turn with it.
+        limit: Items on a page, 1 to 100: of that next page, or without more of each list's first page.
     """
+    # Every door reads `more` and `limit` itself (`recall_pages.dispatch`): a page is cut after the terminal filter.
+    del more, limit
     # `RequestBudget` is bound in exactly one place, the MCP dispatch
     # middleware: `request_budget.current()` is always None on the REST and
     # CLI doors, which makes every stage-boundary check below dead code

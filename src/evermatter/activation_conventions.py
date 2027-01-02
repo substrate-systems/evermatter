@@ -135,11 +135,18 @@ BUDGET_BOUNDS: Mapping[str, tuple[int | float, int | float]] = {
     "records_rows": (1, 10),
     "records_deadline_ms": (50, 2000),
     "records_scan_rows": (0, 2000),
+    # The items of a list's first page in a connector's reply (`recall_pages`).
+    **{f"{name}_page": (1, 100) for name in (
+        "positions", "standing_rules", "stance", "task_context", "turn_slice", "map", "skills", "domain_profiles",
+        "domain_registers")},
 }
 
 #: What the blocks of rows and rules may take in a packet whose whole reply is fitted to its reader afterwards
 #: (`fitted_later`). The shipped bounds are for a packet that its reader gets as it is.
-FITTED_BOUNDS: Mapping[str, int] = {"standing_rules_max_chars": 8000, "records_max_chars": 8000}
+FITTED_BOUNDS: Mapping[str, int] = {
+    "standing_rules_max_chars": 8000, "positions_max_chars": 8000, "stance_max_chars": 6000,
+    "domain_profile_max_chars": 3000, "profiles_max_chars": 8000, "records_max_chars": 8000, "records_rows": 10,
+}
 _FITTED_LATER: ContextVar[bool] = ContextVar("evermatter_recall_fitted_later", default=False)
 
 
@@ -155,6 +162,30 @@ def fitted_later() -> Iterator[None]:
 
 def is_fitted_later() -> bool:
     return _FITTED_LATER.get()
+
+
+#: The bounds that a page of one list goes past: it reads what the first page had no room for.
+_PAGED_BOUNDS: Mapping[str, tuple[str, ...]] = {  # nosemgrep: ep-word-dict -- closed wire fields of the activation reply.
+    "skills": ("skills_max_chars",), "standing_rules": ("standing_rules_max_chars",), "positions": ("positions_max_chars",),
+    "stance": ("stance_max_chars",), "domain_profiles": ("domain_profile_max_chars", "profiles_max_chars"),
+    "domain_registers": ("domain_registers_max_chars",),
+}
+_PAGED: ContextVar[str | None] = ContextVar("evermatter_recall_paged", default=None)
+
+
+@contextmanager
+def paging(name: str) -> Iterator[None]:
+    """Compile a packet for the next page of its list `name`, which then comes whole (`recall_pages`)."""
+    token = _PAGED.set(name)
+    try:
+        yield
+    finally:
+        _PAGED.reset(token)
+
+
+def paged() -> str | None:
+    """The list that this recall reads a next page of."""
+    return _PAGED.get()
 
 
 @dataclass(frozen=True, slots=True)
@@ -208,9 +239,13 @@ class Conventions:
     def budget(self, name: str) -> int | float | None:
         """The effective value of one budget or selection limit, or None when the shipped file lacks it.
 
-        A bound that the vault sets holds in every packet.
+        A bound that the vault sets holds in every packet, and 0 turns its block off. Only a next page goes past it.
         """
         value = dict(self.budgets).get(name)
+        if value and name in _PAGED_BOUNDS.get(paged() or "", ()):
+            from .recall_pages import PAGE_ROOM
+
+            return PAGE_ROOM
         if value is not None and name in FITTED_BOUNDS and name not in self.own_budgets and is_fitted_later():
             return max(value, FITTED_BOUNDS[name])
         return value

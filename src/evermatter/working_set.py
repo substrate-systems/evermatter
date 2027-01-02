@@ -439,7 +439,14 @@ class LaneResult(NamedTuple):
 
 
 def clamp_budget(value: object, *, minimum: int = MIN_BUDGET_CHARS) -> int:
-    """Clamp a requested budget into the declared range; `None` takes the default."""
+    """Clamp a requested budget into the declared range; `None` takes the default.
+
+    A next page of one list (`recall_pages`) takes the room that the whole list needs.
+    """
+    from . import activation_conventions, recall_pages
+
+    if activation_conventions.paged() is not None:
+        return recall_pages.PAGE_ROOM
     if value is None:
         return DEFAULT_BUDGET_CHARS
     try:

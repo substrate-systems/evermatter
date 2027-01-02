@@ -481,7 +481,8 @@ PASSTHROUGH_TEXTS: dict[str, tuple[str, dict[str, str | None]]] = {  # nosemgrep
          "conversation.recent[].text": None, "conversation.refs": "Pages already read.",
          "trigger": "task_refresh for a new subject without a new message.", "initiator": "Who started this call.",
          "native_skills": "Skills your app loads.", "response_detail": "full adds diagnostics.",
-         "repository": "Git remote or key.", "repositories": "Git remotes, at most four."},
+         "repository": "Git remote or key.", "repositories": "Git remotes, at most four.",
+         "more": "A list's more value: its next page.", "limit": "Items per page."},
     ),
     "observe_transfer": (
         "Check an import into this memory or an export of it. status gives the latest one; when it names a path as "

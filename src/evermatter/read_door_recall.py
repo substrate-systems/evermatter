@@ -39,7 +39,12 @@ def _drops_timings(arguments: dict[str, Any]) -> bool:
 
 def known_refusal(arguments: dict[str, Any]) -> str | None:
     """Why the engine refuses this recall whatever the vault holds, or why this door cannot frame it. Otherwise None."""
-    from . import hook_cadence_carrier, read_door_state, read_engine_settings
+    from . import (
+        activation_conventions,
+        hook_cadence_carrier,
+        read_door_state,
+        read_engine_settings,
+    )
     from .read_door_process import DOOR
 
     turn = str(arguments.get("turn") or "").strip()
@@ -48,6 +53,9 @@ def known_refusal(arguments: dict[str, Any]) -> str | None:
         return read_door.LEVEL_ALONE
     if read_engine_settings.leaves_recall():
         return "surface"
+    if activation_conventions.paged() is not None:
+        # A next page needs more room for one list than a frame of the engine gives.
+        return "args_unported"
     # An empty one is one that Python reads too.
     if any(arguments.get(name) not in (None, False) for name in _WHOLE):
         return "args_unported"

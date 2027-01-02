@@ -16,7 +16,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from . import agenda, capabilities, prominence, read_next_action, recall_summary
+from . import agenda, capabilities, prominence, read_next_action, recall_pages, recall_summary
 
 #: The reply's field that names each block the fit cut, in part or whole.
 OMITTED = "omitted"
@@ -24,19 +24,27 @@ OMITTED = "omitted"
 #: How far a step cuts its block: to its form without the text on how to use a rule, to the turn's own skills, to its
 #: first lead with the owner's approaches, to that lead alone, or away. `_ABOUT` does so where no rule is in force. `_USE`
 #: does so for every other rules block, and leaves one sentence of the text beside a rule. `_NO_RULE` takes away a block
-#: without a rule, and leaves one with a rule. `_ROW` leaves the rows of the title that the message writes.
+#: without a rule, and leaves one with a rule. `_ROW` leaves the rows of the title that the message writes. `_PAGE` leaves
+#: the first few items of a list (`recall_pages.MIN_PAGE`).
 _ABOUT, _USE, _OWN, _METHODS, _LEAD, _NO_RULE, _GONE = "about", "use", "own", "methods", "lead", "no_rule", "gone"
-_ROW = "row"
+_ROW, _PAGE = "row", "page"
 _POLICY, _RULES = "capture_policy", "standing_rules"
+#: The lists whose own counts say what the fit cut of them (`recall_pages`).
+_TELLS_ITSELF = ("positions", _RULES, "stance", "map", "domain_profiles", "domain_registers")
 #: The optional blocks in the order they yield, first to go first. A block that this names nowhere goes before all of
 #: them. What rides on every call goes before what the turn reached: the owner reads the first again on any call.
 _STEPS: tuple[tuple[str, str], ...] = (
     (_RULES, _ABOUT),
+    # Every list keeps a short page before any list goes to nothing.
+    ("domain_registers", _PAGE), ("map", _PAGE), ("stance", _PAGE), ("domain_profiles", _PAGE), ("turn_slice", _PAGE),
+    # The rest of the saving policy is one call away, and stays owed.
+    (_POLICY, _GONE),
+    ("positions", _PAGE), (_RULES, _PAGE), ("task_context", _PAGE),
     ("owner_page", _GONE), ("related", _GONE), ("domain_registers", _GONE),
     ("skills", _OWN), ("map", _GONE), ("stance", _GONE),
     # These come once, not on every call: behind the map, which fills any room, none would ever arrive.
     ("learning", _GONE), ("vocabulary_delta", _GONE), ("episode_due", _GONE),
-    ("capture_policy", _GONE), ("domain_profiles", _GONE), ("relevant_due_refs", _GONE),
+    ("domain_profiles", _GONE), ("relevant_due_refs", _GONE),
     # An own skill only shares words or a page with the turn, so it costs nothing that the turn reached.
     ("skills", _GONE), (_RULES, _USE),
     ("records", _GONE), ("subject_records", _GONE), ("positions", _GONE), ("task_context", _METHODS),
@@ -57,7 +65,7 @@ _ROWS = ("records", "subject_records")
 _STATUS = frozenset({  # nosemgrep: ep-word-set -- closed wire fields of the activation reply.
     "user_summary", "limits", "next_action", "intent_resolution", "abstained", "abstention", "agenda",
     "capture_scopes", "pending_write_refs", "unsettled_writes", "served_context_id", "continuity", "notice",
-    "later_turns",
+    "later_turns", "paging",
 })
 #: The lists that a block shortens from the end before it goes: the projection's own, and the rows' whole entries.
 _LISTS: Mapping[str, tuple[str, ...]] = {
@@ -150,26 +158,36 @@ def added_chars(add: Callable[[dict[str, Any]], Any]) -> int:
 def fit(
     packet: dict[str, Any], appended: Mapping[str, Any], limit: float, *,
     turn: str = "", own_chars: int = 0, grows: bool = True, policy_in_full: bool = True,
+    pager: recall_pages.Pager | None = None,
 ) -> Fitted | None:
     """The compact reply of the released `packet` with the seam's `appended` fields, within `limit` characters.
 
     `own_chars` bounds the skills that the fit itself finds for the `turn`, `grows` says whether the caller could ask
-    for more characters, and `policy_in_full` whether this call in full detail returns the saving policy. None means
+    for more characters, and `policy_in_full` whether this call in full detail returns the saving policy. `pager` counts
+    what a shortened list still holds, and how to read it. None means
     that the reply needs more room: its status alone does not fit, or it would hold nothing that the turn reached
     although something was found.
     """
+    fitted = _fitted(packet, appended, limit, turn=turn, own_chars=own_chars, grows=grows, policy_in_full=policy_in_full,
+                     pager=pager)
+    if fitted is not None and recall_pages.goes_on(fitted.reply):
+        guided = fitted.reply | {recall_pages.PAGING: recall_pages.guide()}
+        fitted = fitted._replace(reply=guided) if text_chars(guided) <= limit else fitted
+    return fitted
+
+
+def _fitted(packet: dict[str, Any], appended: Mapping[str, Any], limit: float, **options: Any) -> Fitted | None:
     reply = recall_summary.project(packet) | dict(appended)
     if text_chars(reply) <= limit:
         return Fitted(packet, reply)
     if (bare := recall_summary.without_lists(packet)) is not packet:
         # The names of lists are the first to go, before a limit, a row or a lead. They return where the room is left.
-        fitted = fit(bare, appended, limit, turn=turn, own_chars=own_chars, grows=grows, policy_in_full=policy_in_full)
+        fitted = _fitted(bare, appended, limit, **options)
         for sentence in (recall_summary._LIMIT_WORDS_UNSHOWN, recall_summary._SUMMARY_WORDS_UNSHOWN) if fitted else ():  # noqa: SLF001
             named = recall_summary.reworded(fitted.reply, sentence, bare, packet)
             fitted = fitted._replace(reply=named) if text_chars(named) <= limit else fitted
         return fitted
-    work = _Cutting(packet, reply, dict(appended), limit, turn=turn, own_chars=own_chars, grows=grows,
-                    policy_in_full=policy_in_full)
+    work = _Cutting(packet, reply, dict(appended), limit, **options)
     best: Fitted | None = None
     held = (0 if work.reached else -1, False, False)
     for form in _FORMS:
@@ -191,8 +209,10 @@ class _Cutting:
 
     def __init__(
         self, packet: dict[str, Any], uncut: Mapping[str, Any], appended: dict[str, Any], limit: float, *,
-        turn: str, own_chars: int, grows: bool, policy_in_full: bool,
+        turn: str, own_chars: int, grows: bool, policy_in_full: bool, pager: recall_pages.Pager | None,
     ) -> None:
+        self.pager = pager
+        self._cut: dict[tuple[str, int], Any] = {}
         self.packet, self.appended, self.limit, self.grows = packet, appended, limit, grows
         self.own = _own_skills(packet, turn, own_chars) if "skills" in uncut else []
         # Only blocks that the reply carries: one that the projection already left out is not a cut.
@@ -269,6 +289,8 @@ class _Cutting:
             return 1 if self.packet[name].get("state") == "empty" else self.full[name]
         if how == _USE:
             return self._complete(name)
+        if how == _PAGE:
+            return min(self.full[name], recall_pages.MIN_PAGE)
         if name == _POLICY:
             return 1
         if how == _METHODS:
@@ -331,25 +353,40 @@ class _Cutting:
             elif levels[name]:
                 trimmed[name] = value if levels[name] == self.full[name] else self._at(name, value, levels[name])
         if form > _WHOLE and (shorter := _agenda_in(trimmed.get("agenda"), form)) is not None:
-            trimmed["agenda"] = shorter
+            left = int((shorter.get("cut") or {}).get("rows") or 0)
+            # The counts alone name no row that a next page could start behind.
+            paged = self.pager is not None and form < _COUNTS
+            trimmed["agenda"] = self.pager.stamped("agenda", shorter, left) if paged else shorter
             cut.append("agenda")
+        if form == _SHORT:
+            # The smallest reply has no room for a next page's value beside its find: `omitted` names the list instead.
+            trimmed = {name: recall_pages.bare(value) if name in recall_pages.LISTS else value for name, value in trimmed.items()}
         appended = {key: value for key, value in self.appended.items() if not (key == "update_notice" and form == _SHORT)}
+        # A shortened list that counts what it lacks and names its next page needs no other word about it.
+        told = [name for name in cut if name not in _TELLS_ITSELF or recall_pages.MORE not in (trimmed.get(name) or {})]
         if cut:
             _unattest(trimmed, cut)
         # The policy is no part of memory: `omitted` names it, and the token leaves the rest of it owed.
-        if form == _SHORT or set(cut) - {_POLICY}:
-            self._say(trimmed, cut, form)
-        if self._hides_rules(levels):
+        if form == _SHORT or set(told) - {_POLICY}:
+            self._say(trimmed, told, form)
+        if self._hides_rules(levels) and (_RULES in told or _RULES not in cut):
             trimmed["limits"] = [*(trimmed.get("limits") or ()), _LIMIT_RULES]
-        named = {OMITTED: cut} if cut else {}
+        named = {OMITTED: told} if told else {}
         return Fitted(trimmed, recall_summary.project(trimmed) | named | appended, tuple(cut))
 
     def _at(self, name: str, block: Any, level: int) -> Any:
         """`block` in its form of this `level`, or with its first `level` items."""
+        if (name, level) not in self._cut:
+            self._cut[name, level] = self._shortened(name, block, level)
+        return self._cut[name, level]
+
+    def _shortened(self, name: str, block: Any, level: int) -> Any:
         if name in self.forms:
             return self.forms[name][level - 1]
         if name == "skills":
-            return _own_block(block, self.own[:level])
+            own = self.own[:level]
+            short = _own_block(block, own)
+            return self.pager.stamped(name, short, _known_skills(block) - len(own), rows=own) if self.pager else short
         items = _items(block, name)
         kept = items[:level]
         if isinstance(block, list):
@@ -365,6 +402,8 @@ class _Cutting:
         if type(block.get("omitted")) is int:
             # The block's own count of what it lacks; `domain_profiles` holds names there, which the reply's list covers.
             short["omitted"] = block["omitted"] + sum(item != _APPROACHES for item in items[level:])
+        if self.pager is not None:
+            return self.pager.shorter(name, block, short, sum(item != _APPROACHES for item in items[level:]))
         return short
 
     def _say(self, trimmed: dict[str, Any], cut: list[str], form: int) -> None:

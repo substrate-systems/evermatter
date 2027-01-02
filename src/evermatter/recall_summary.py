@@ -160,12 +160,16 @@ TOP_LEVEL_KEEP = frozenset(
         # The records blocks: a collection's sums and its newest rows, which the agent states as they stand.
         "subject_records",
         "records",
+        # How the lists that go on are read, and who changes their size.
+        "paging",
     }
 )
 
+#: The counts of a list that goes on, and the value that reads its next page (`recall_pages`).
+_PAGE_KEEP = frozenset({"total", "remaining", "more", "more_may_match"})  # nosemgrep: ep-word-set -- closed wire fields of the activation reply.
 #: Block-level keys kept per block; every other field a full reply carries
 #: under `diagnostics.blocks.<name>.fields`.
-BLOCK_KEEP: Mapping[str, frozenset[str]] = {
+BLOCK_KEEP: Mapping[str, frozenset[str]] = {name: kept | _PAGE_KEEP for name, kept in {
     "positions": frozenset({"about", "items"}),
     "standing_rules": frozenset({"about", "state", "reason", "supersession", "items", "overflow_refs", "omitted"}),
     "stance": frozenset({"items"}),
@@ -179,7 +183,7 @@ BLOCK_KEEP: Mapping[str, frozenset[str]] = {
         "about", "profiles", "items", "category_definitions", "definitions_omitted", "omitted",
     }),
     "domain_registers": frozenset({"registers", "omitted"}),
-}
+}.items()}
 
 #: Item-list keys inside a kept block whose items the projection reduces.
 _BLOCK_ITEM_LISTS: Mapping[str, tuple[str, ...]] = {

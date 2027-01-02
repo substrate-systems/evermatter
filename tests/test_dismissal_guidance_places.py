@@ -85,6 +85,10 @@ def _call(server, vault: Path, who, tool: str, **arguments: Any) -> dict[str, An
     return json.loads(sent.content[0].text)
 
 
+#: A small packet with the counts of its lists, and room for a notice beside it.
+ROOMY = fits.CUT + 1500
+
+
 def _recall(server, vault: Path, who, packet: dict[str, Any], **arguments: Any) -> dict[str, Any]:
     """The server's recall reply for a released `packet`, beside the saves of `who`."""
     with pytest.MonkeyPatch.context() as patch:
@@ -209,9 +213,9 @@ def test_an_older_receipt_that_is_the_only_failure_counts_as_old(
     """Defect: a failure whose age no reply reads was told as news in every conversation."""
     who = _refreshed(vault, managers[1], monkeypatch, failed=True)
 
-    reply = _recall(server, vault, who, fits._small())  # noqa: SLF001
+    reply = _recall(server, vault, who, fits._small(), max_chars=ROOMY)  # noqa: SLF001
     _new_failures(vault, who, 1, "Fresh notes")
-    beside_new = _recall(server, vault, who, fits._small())  # noqa: SLF001
+    beside_new = _recall(server, vault, who, fits._small(), max_chars=ROOMY)  # noqa: SLF001
 
     summary = reply["unsettled_writes"]["summary"]
     assert "1 earlier save failed; " in summary and REVIEW in summary and PAST in summary
@@ -293,7 +297,7 @@ def test_kept_saves_whose_refusals_yielded_keep_each_title_beside_the_reference_
     _end_every_grace(vault)
 
     seen = set()
-    for size in range(working_set.DEFAULT_BUDGET_CHARS + 2000, 2400, -100):
+    for size in range(working_set.DEFAULT_BUDGET_CHARS + 3000, 2400, -100):
         reply = _recall(server, vault, who, _leads(), max_chars=size)
         if "error" in reply or "Cone notes" not in str(reply):
             break
@@ -344,7 +348,7 @@ def test_the_notices_yield_step_by_step_and_never_their_status(
     _end_every_grace(vault)
 
     seen = []
-    for size in range(working_set.DEFAULT_BUDGET_CHARS + 2000, 2400, -100):
+    for size in range(working_set.DEFAULT_BUDGET_CHARS + 3000, 2400, -100):
         reply = _recall(server, vault, who, _leads(), max_chars=size)
         if "error" in reply:
             break
@@ -366,10 +370,10 @@ def test_old_failures_alone_are_a_count_beside_the_answer(
     server, vault: Path, managers, drainer, signed_logins, signed: bool,  # noqa: F811
 ) -> None:
     who = _login("login-a") if signed else local_owner_principal(surface="mcp")
-    alone = _recall(server, vault, who, _leads())
+    alone = _recall(server, vault, who, _leads(), max_chars=ROOMY)
     _old_failures(vault, who, 3)
 
-    reply = _recall(server, vault, who, _leads())
+    reply = _recall(server, vault, who, _leads(), max_chars=ROOMY)
 
     assert reply["user_summary"] == alone["user_summary"]
     assert reply["save_notice"].startswith("3 saves failed; ") and reply["save_notice"].endswith(PAST)
@@ -386,7 +390,7 @@ def test_one_new_failure_with_room_is_named_with_its_refusal_and_its_redeem_call
     ref = _keep_as(vault, who, "Fresh notes")
     _end_every_grace(vault)
 
-    reply = _recall(server, vault, who, fits._small())  # noqa: SLF001
+    reply = _recall(server, vault, who, fits._small(), max_chars=ROOMY)  # noqa: SLF001
 
     assert "Fresh notes" not in reply["user_summary"], "any conversation recalls, and an agent repeats that field"
     notice = reply["save_notice"]
@@ -478,7 +482,7 @@ def test_a_cloud_recall_without_a_notice_names_its_saves_in_the_block(
     monkeypatch.setattr(cloud_cell, "cloud_mode_enabled", lambda *_args: True)
     monkeypatch.setattr(write_intake_notice, "caller_counts", lambda *_args: None)
 
-    room = working_set.DEFAULT_BUDGET_CHARS + 500  # a full budget leaves the refusals out first
+    room = ROOMY  # a full budget leaves the refusals out first
     roomy = _recall(server, vault, who, fits._small(), max_chars=room)  # noqa: SLF001
     for number in range(5):
         _keep_as(vault, who, LONG.format(number), unknown=True)

@@ -136,6 +136,14 @@
             "maxItems": 4,
             "type": "array",
             "description": "Git remotes, at most four."
+          },
+          "more": {
+            "type": "string",
+            "description": "A list's more value: its next page."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Items per page."
           }
         },
         "type": "object"

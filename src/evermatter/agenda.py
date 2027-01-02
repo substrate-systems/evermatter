@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import call_spans, page_ids, time_zone_setting
+from . import activation_conventions, call_spans, page_ids, time_zone_setting
 from .collection_store import connection, date_index, tokens
 from .governance.principal import RequestPrincipal
 from .query_engine import reductions, runtime, typed_rows
@@ -51,6 +51,8 @@ log = logging.getLogger(__name__)
 KEY = "agenda"
 #: At most this many rows ride the block; the counts stay exact.
 MAX_ROWS = 12
+#: The same for a next page of this list, which starts behind the rows that the block showed.
+PAGED_ROWS = 1000
 #: The block's share of the packet's `limit_chars`: one quarter.
 RESERVE_SHARE = 4
 #: The undated part never takes a dated row's room. When the dated rows leave less than these tenths of the agenda's
@@ -498,7 +500,7 @@ def read(session, vault_root: Path, day: _Day, *, census_cap: int | None = None,
             reading.in_records.append(lookup.manifest.title)
     # The order `_ORDER` reads in: the start, else the due date, else the end.
     reading.rows.sort(key=row_order)
-    live = _keep([row for row in reading.rows if row.part < _ENDED_PART], MAX_ROWS)
+    live = _keep([row for row in reading.rows if row.part < _ENDED_PART], _max_rows())
     ended = [row for row in reading.rows if row.part == _ENDED_PART][:ENDED_TITLES]
     # The part keeps its own rows, apart from the dated cap: a new day draws a new three, and nothing is stored.
     agreed = sorted((row for row in reading.rows if row.part == _AGREED_PART),
@@ -506,6 +508,10 @@ def read(session, vault_root: Path, day: _Day, *, census_cap: int | None = None,
     reading.rows = live + ended + agreed
     _titles(session, reading, facts)
     return reading
+
+
+def _max_rows() -> int:
+    return PAGED_ROWS if activation_conventions.paged() == KEY else MAX_ROWS
 
 
 def _keep(rows: list[_Row], limit: int) -> list[_Row]:
@@ -613,7 +619,7 @@ def _read_plans(session, vault_root: Path, plans: dict[str, Any], reading: Readi
         # Recall reads its capped rows here; the census titles its slices after every count (`_walk`).
         with closing(conn.execute(
                 f"SELECT part,{_COLUMNS} FROM (SELECT {_DATED_PART} AS part,{_COLUMNS} {_PLAN_BASE}) "
-                f"WHERE part BETWEEN 1 AND 4 ORDER BY part,{_ORDER} LIMIT {MAX_ROWS}", shared)) as cursor:
+                f"WHERE part BETWEEN 1 AND 4 ORDER BY part,{_ORDER} LIMIT {_max_rows()}", shared)) as cursor:
             reading.rows += [_row(found) for found in cursor.fetchall()]
         # Ranked over every row, not over the ones kept above: a row near its day may stand far down its part.
         conn.create_function("evermatter_agenda_near", 1, reading.day.near, deterministic=True)
@@ -717,7 +723,7 @@ def _read_records(session, records: dict[str, Any], reading: Reading, *, rows: b
     if rows:
         with closing(session.connection.execute(
                 f"SELECT part,{_COLUMNS} FROM (SELECT {_RECORDS_PART} AS part,{_SHUT} AS closed,{_COLUMNS} "
-                f"{_RECORDS_BASE}) WHERE part IS NOT NULL AND NOT closed ORDER BY part,{_ORDER} LIMIT {MAX_ROWS}",
+                f"{_RECORDS_BASE}) WHERE part IS NOT NULL AND NOT closed ORDER BY part,{_ORDER} LIMIT {_max_rows()}",
                 shared)) as cursor:
             reading.rows += [_row(found) for found in cursor]
 

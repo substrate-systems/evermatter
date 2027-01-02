@@ -1440,6 +1440,14 @@
           "maxItems": 4,
           "type": "array",
           "description": "Git remote URLs of the task's repositories, newest first; at most 4."
+        },
+        "more": {
+          "type": "string",
+          "description": "A list's more value, unchanged: returns its next page alone. Send no turn with it."
+        },
+        "limit": {
+          "type": "integer",
+          "description": "Items on a page, 1 to 100: of that next page, or without more of each list's first page."
         }
       },
       "type": "object"

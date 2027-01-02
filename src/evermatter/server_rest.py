@@ -698,7 +698,7 @@ def register_rest_facade(
 
             try:
                 try:
-                    from . import auth_sessions, write_intake, write_intake_access
+                    from . import auth_sessions, recall_pages, write_intake, write_intake_access
 
                     invoke_command = read_door.command_dispatcher()
 
@@ -763,7 +763,8 @@ def register_rest_facade(
                             if check is not None:
                                 check()
                             try:
-                                result = invoke_command(
+                                result = recall_pages.dispatch(
+                                    invoke_command,
                                     _cmd,
                                     *injected,
                                     idempotency_key=request.headers.get("idempotency-key"),

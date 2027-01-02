@@ -242,7 +242,7 @@ def test_two_equal_recalls_that_were_cut_to_size_count_as_equal(ask, connector):
     """Catches a cut recall that can never count, because each reader mints an id for its receipt."""
     def cut():
         way, reply, _ = connector(large_packet(), sampled=True)
-        assert way == "served" and "map" in reply["omitted"]
+        assert way == "served" and reply["map"]["remaining"]
         return reply, ask.attempts[-1].fit_marks
 
     (ours, left), (theirs, kept) = cut(), cut()
@@ -255,7 +255,7 @@ def test_two_equal_recalls_that_were_cut_to_size_count_as_equal(ask, connector):
 def test_a_recall_that_is_cut_to_size_is_recorded_as_what_its_caller_holds(ask, connector, vault):  # noqa: F811
     """Catches a map that the reply left out and the worker's record names, so that no later recall sends it, and a
     door that writes the record itself."""
-    _, reply, _ = connector(large_packet())
+    _, reply, _ = connector(large_packet(), arguments={"max_chars": 5000})
     assert ask.attempts[-1].served and "map" in reply["omitted"]
     [left] = [intent for intent in ask.attempts[-1].intents if intent["kind"] == "served_context"]
     assert not served_context.sidecar_path(vault).exists()
@@ -292,13 +292,12 @@ def test_new_vocabulary_is_claimed_only_by_a_reply_that_carries_it(ask, connecto
     assert ask.attempts[-1].served and "vocabulary_delta" not in reply and len(claimed) == 2
 
 
-def test_a_recall_that_needs_more_room_is_the_workers(ask, connector, monkeypatch):  # noqa: F811
-    """Catches a refusal that the door words, and that no log and no count of the worker ever sees."""
+def test_a_recall_with_no_room_for_its_answer_is_served_longer(ask, connector, monkeypatch):  # noqa: F811
+    """Catches a size that the door refuses. The worker answers at every size."""
     monkeypatch.setattr(command_surface, "gateway_service_notice",
                         lambda: {"say": "Evermatter Cloud restarts tonight for an upgrade. " * 12})
-    connector(large_packet(), arguments={"max_chars": 500})
-    attempt = ask.attempts[-1]
-    assert not attempt.served and attempt.reason == "refused"
+    _, reply, _ = connector(large_packet(), arguments={"max_chars": 500})
+    assert ask.attempts[-1].served and reply["task_context"]["candidates"]
 
 
 def test_a_copy_of_a_recall_tells_and_counts_nothing(ask, recall, vault, monkeypatch):  # noqa: F811

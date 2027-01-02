@@ -4707,6 +4707,53 @@ def _format_map_with_slice(packet: dict, max_chars: int, last_generation: str, l
     return "\n".join(part for part in parts if part), complete, stance_complete, shown
 
 
+#: The lists that the hook prints a part of, with the field of their items, in the order in which their next page is named.
+#: The service sends each list's `more` value in the packet's `paging` (`recall_pages`).
+_PAGED_LISTS = (  # nosemgrep: ep-word-set -- closed wire fields of the activation reply.
+    ("standing_rules", "items"), ("positions", "items"), ("matching_lines", "items"), ("task_context", "candidates"),
+    ("turn_slice", "items"), ("stance", "items"), ("domain_profiles", "profiles"), ("skills", "items"), ("map", "items"),
+)
+_PAGING_HEADER = (
+    "- lists that go on; call `recall_context` with only the value as `more` for the next page, and `limit` for its size:"
+)
+_PAGING_MAX_CHARS = 1500
+#: `recall_pages.DIGEST_CHARS`: a value ends with one digest of this length for each item behind it.
+_PAGING_DIGEST_CHARS = 6
+
+
+def _paging_lines(packet: dict, block: str, room: int) -> str:
+    """A line for each list of which `block` prints only the start: how much is left, and the value that reads on.
+
+    The value ends with a digest of every item that the service sent. It is cut behind the last item that the block
+    prints, so the next page starts there. A list that the block prints no item of starts from its first item.
+    """
+    paging = packet.get("paging")
+    if not isinstance(paging, dict):
+        return ""
+    lines, used = [], _client_size(_PAGING_HEADER) + 1
+    for name, field in _PAGED_LISTS:
+        entry, listed = paging.get(name), (packet.get(name) or {}).get(field)
+        if not isinstance(entry, dict) or not isinstance(listed, list) or not listed:
+            continue
+        shown = 0
+        for item in listed:
+            ref = str(item.get("ref") or "") if isinstance(item, dict) else ""
+            if not ref or f"[{ref}]" not in block:
+                break
+            shown += 1
+        body, dot, digests = str(entry.get("more") or "").rpartition(".")
+        total = entry.get("total")
+        left = total - shown if isinstance(total, int) else len(listed) - shown
+        if not dot or left <= 0:
+            continue
+        what = f"{left} of {total} not shown" if isinstance(total, int) else "more may match"
+        line = f"  - {' '.join(str(entry.get('label') or name).split())}, {what}: {body}.{digests[:shown * _PAGING_DIGEST_CHARS]}"
+        if used + _client_size(line) + 1 <= min(room, _PAGING_MAX_CHARS):
+            lines.append(line)
+            used += _client_size(line) + 1
+    return "\n".join([_PAGING_HEADER, *lines]) if lines else ""
+
+
 def _map_is_held(block: dict, last_generation: str) -> bool:
     """Whether the caller already holds this map: the server repeats no item for a map the session holds,
     and the hook's own record agrees with it."""
@@ -6313,6 +6360,8 @@ def _fetch_context(
                 if _client_size(reset) <= room_for_body(reset):
                     block = reset
 
+        if block and not overflowed and (goes_on := _paging_lines(packet, block, room_for_body(block) - _client_size(block) - 1)):
+            block = f"{block}\n{goes_on}"
         acknowledged = not overflowed and attested and rules_text != _CAPTURE_RULES_READ_DIRECTION
         if isinstance(map_block, dict) and not overflowed:
             if generation_path is not None and overhead_path is not None:
