@@ -292,7 +292,7 @@ class _Races:
         from evermatter import client_artifacts, held_uploads
         from evermatter.vault_store import write
 
-        held_uploads._bindings = lambda: ("an invented caller",)
+        held_uploads.caller_bindings = lambda _who: ("an invented caller",)
         release = client_artifacts._release_one
 
         def let_go(root: Path, artifact: Any, receipt: Any) -> None:

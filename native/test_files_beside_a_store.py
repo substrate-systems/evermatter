@@ -441,7 +441,7 @@ def test_the_sweep_finds_a_file_whose_process_ended_after_the_commit(twins: Any,
 
 @pytest.fixture
 def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    monkeypatch.setattr(files.held_uploads, "_bindings", lambda: ("an invented caller",))
+    monkeypatch.setattr(files.held_uploads, "caller_bindings", lambda _who: ("an invented caller",))
     place = tmp_path / "vault"
     place.mkdir()
     return place

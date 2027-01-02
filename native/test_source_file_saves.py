@@ -101,7 +101,7 @@ def test_a_kept_file_is_stored_and_answered_as_python_does(
 @pytest.fixture
 def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A folder for held uploads, whose caller is known, and a tree that needs no store."""
-    monkeypatch.setattr(held_uploads, "_bindings", lambda: ("an invented caller",))
+    monkeypatch.setattr(held_uploads, "caller_bindings", lambda _who: ("an invented caller",))
     monkeypatch.setattr(save_state_files.save_state_evidence, "state", lambda _root: {"is_sound": True})
     vault = tmp_path / "vault"
     vault.mkdir()
