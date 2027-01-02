@@ -677,6 +677,8 @@ class _LookedUp(NamedTuple):
     #: The saves whose journal is still kept while no finding stands against them, and those with a finding and no journal.
     loose: list[str]
     gone: list[str]
+    #: Whether an assistant of the owner may read the kept text and prepare the closing in this vault, asked where there is some.
+    is_in_apps: bool
 
 
 def _status(vault_root: Path | None) -> dict[str, Any]:
@@ -706,11 +708,12 @@ def _status(vault_root: Path | None) -> dict[str, Any]:
     pages = dict.fromkeys(page for _command, _token, page in record["pages"])
     standing = _standing(Path(vault_root), [*pages]) if pages else set()
     found = {each["token"] for each in record["found"]}
+    # A finding can be closed or lost with its record before its journal is dropped, and then only this names the journal.
+    loose = sorted({*save_findings.held(Path(vault_root))} - found)
     beside = _LookedUp(
-        cause, standing,
-        # A finding can be closed or lost with its record before its journal is dropped, and then only this names the journal.
-        loose=sorted({*save_findings.held(Path(vault_root))} - found),
-        gone=sorted(token for token in found if not save_findings.has_journal(Path(vault_root), token)))
+        cause, standing, loose=loose,
+        gone=sorted(token for token in found if not save_findings.has_journal(Path(vault_root), token)),
+        is_in_apps=bool(found or loose or is_held) and save_findings.in_apps(Path(vault_root)))
     return {
         "state": (save_audit.DIFFERENT if wrong
                   else save_audit.INCOMPLETE if waiting != 0 or any(
@@ -840,18 +843,18 @@ def _summary(
     return " ".join(filter(None, (
         *(_of_save(token, lines, has_journal=token not in beside.gone) for token, lines in [*found.items()][-SHOWN_FOUND:]),
         len(found) > SHOWN_FOUND and f"{len(found) - SHOWN_FOUND} earlier such saves stand in the status as JSON.",
-        found and "Read each page or row and compare it with what was asked: `evermatter save-core request` with the name of a save "
-                  "prints that and the earlier text. Where it is right, change nothing. Only where text of the earlier version was "
-                  "lost, edit_note with the action revert puts it back from the history of the page, and where the history itself "
-                  f"is wrong ({EARLIER_UNKEPT}), that print has it. The earlier values of a row are in the history of its collection. "
-                  "`evermatter save-core seen` closes a difference once it needs nothing more, and drops the text that is kept for it.",
+        found and f"Read each page or row and compare it with what was asked. {save_findings.read_by_name(is_in_apps=beside.is_in_apps)}. Where it is right, change "
+                  "nothing. Only where text of the earlier version was lost, edit_note with the action revert puts it back from the history of the page, and where the history itself "
+                  f"is wrong ({EARLIER_UNKEPT}), that reply has it. The earlier values of a row are in the history of its collection. "
+                  f"Once a difference needs nothing more, close it: {save_findings.close_by(is_in_apps=beside.is_in_apps)}.",
         # A damaged record can have lost a finding, so this comes before the texts that no finding names.
         record["dropped"] and f"{record['dropped']} damaged entries of the record of the checks were left out.",
         record["begun_again"] and f"The record of the checks could not be read and began again on {record['begun_again'][:10]}. Every "
                                   "save of this release that the store holds was taken again.",
         loose and f"What the save {loose} was asked for and its earlier text are still kept, but no finding stands against it: its "
-                  "finding was closed or was lost with a damaged record. Look at the text first with `evermatter save-core request` and "
-                  "the name of the save, and compare the page with it. `evermatter save-core seen` then drops that text.",
+                  "finding was closed or was lost with a damaged record. Look at the text first and compare the page with it. "
+                  f"{save_findings.read_by_name(is_in_apps=beside.is_in_apps)}. Then close it: {save_findings.close_by(is_in_apps=beside.is_in_apps)}.",
+        (found or loose or _holding(record)) and save_findings.AFTER_CLOSING,
         record["withdrawn"] and "The service turned the save core off for " + ", ".join(
             f"{command} ({at[:10]})" for command, at in sorted(record["withdrawn"].items())) + " after such a check.",
         record["owed"] and f"The switch of {', '.join(record['owed'])} could not be turned off yet. The service tries again every minute.",
@@ -885,7 +888,7 @@ def _summary(
         is_held and len(record["ran_out"]) >= MOST_RAN_OUT
         and f"The checks of {len(record['ran_out'])} saves in a row did not come to their end on this machine. No save is blamed for that. "
             "A check that comes to its end gives the saves back to the save core, and the service tries again every few minutes. You can "
-            f"end it now: `evermatter save-core seen {' '.join(_holding(record))}` lets that save go without a check.",
+            f"end it now, which lets that save go without a check: {save_findings.close_by(_holding(record), is_in_apps=beside.is_in_apps)}.",
         record["stuck"] and f"No check came to the end of the save {', '.join([*record['stuck']][:SHOWN_FOUND])}: it ended there, or one "
                            f"of its rules failed. It is tried again by itself. After at least {TRIES} tries over at least "
                            f"{TRIED_MS // 60_000} minutes the others no longer wait for it, and where errors of the check itself ended "
