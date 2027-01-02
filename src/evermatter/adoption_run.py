@@ -1311,10 +1311,15 @@ def _resolve_classification(
         raise AdoptionRunError("SOURCE_KIND_REQUIRED", "a domain files under a kind: name the source_kind as well")
     try:
         kind = taxonomy.resolve_kind(kind_raw)
-    except source_taxonomy.TaxonomyTypoError as exc:
-        raise AdoptionRunError("SOURCE_KIND_NEAR_MISS", str(exc)) from exc
     except source_taxonomy.TaxonomyError as exc:
         raise AdoptionRunError("SOURCE_KIND_INVALID", str(exc)) from exc
+    if kind.slip_from is not None:
+        # A rule files a whole folder, so its word is never read from a slip: the caller confirms it.
+        raise AdoptionRunError(
+            "SOURCE_KIND_UNREGISTERED",
+            f"source_kind {kind.slip_from!r} is not in the Source taxonomy; it is close to {kind.key!r}. Select again "
+            "with that kind, or without source_kind and domain to leave the files unclassified",
+        )
     if kind.status not in adoption_plan.ACCEPTED_STATUSES:
         if kind.status == "deprecated":
             replacement = f"; use {kind.replaced_by!r}" if kind.replaced_by else ""
@@ -1323,11 +1328,12 @@ def _resolve_classification(
             )
         raise AdoptionRunError(
             "SOURCE_KIND_UNREGISTERED",
-            f"source_kind {kind.key!r} is not in the Source taxonomy. Select again without source_kind or domain "
+            f"source_kind {kind.key!r} is not in the Source taxonomy"
+            f"{f'; it is close to {kind.close_match!r}' if kind.close_match else ''}. Select again without source_kind or domain "
             "to leave the files unclassified. Registering a new kind in _Schema/source-taxonomy.yaml changes the "
             "person's vocabulary: do it only after they confirm",
         )
-    if kind.key in source_taxonomy.UNCHOSEN_KINDS or kind.reserved_path:
+    if kind.key in source_taxonomy.unchosen_kinds() or kind.reserved_path:
         raise AdoptionRunError(
             "SOURCE_KIND_NOT_ALLOWED",
             f"source_kind {kind.key!r} records no choice or is reserved; name what the files are",
@@ -1344,6 +1350,11 @@ def _resolve_classification(
             domain = taxonomy.resolve_domain(domain_raw)
         except source_taxonomy.TaxonomyError as exc:
             raise AdoptionRunError("DOMAIN_INVALID", str(exc)) from exc
+        if domain.slip_from is not None:
+            raise AdoptionRunError(
+                "DOMAIN_UNREGISTERED",
+                f"domain {domain.slip_from!r} is unregistered; it looks like the registered domain {domain.key!r}",
+            )
         if domain.status not in adoption_plan.ACCEPTED_STATUSES:
             hint = (
                 f"; it looks like the registered domain {domain.close_match!r}" if domain.close_match

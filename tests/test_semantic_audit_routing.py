@@ -115,7 +115,8 @@ def test_action_first_projection_groups_legacy_backlog_without_mutating_raw_repo
             f"Knowledge Base/Notes/Insights/legacy-{suffix}.md",
             category="semantic_relation_disposition",
             code="RELATION_DISPOSITION_MISSING",
-            grandfathered=True,
+            # A page saved without a link today joins the group of the older ones.
+            grandfathered=suffix != "a",
         )
         for suffix in ("d", "b", "a", "c")
     ]

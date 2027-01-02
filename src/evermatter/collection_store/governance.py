@@ -103,7 +103,7 @@ def manifest_metadata(
             sensitivity_classes.require_owner_removal(
                 vault_root, carried, data.get(SENSITIVITY) or (), item="the collection's class floor")
             if data.get(SENSITIVITY):
-                sensitivity_classes.validated(vault_root, data[SENSITIVITY], carried)
+                sensitivity_classes.validated(vault_root, data[SENSITIVITY], carried, as_keys=True)
         except sensitivity_classes.SensitivityError as error:
             raise collections.CollectionError(error.code, error.reason) from error
     return _json(_with_sensitivity(metadata, data.get(SENSITIVITY) or []))
@@ -128,8 +128,8 @@ def row_metadata(schema: collections.ItemSchema, values: Mapping[str, Any], meta
 def require_registered(
     vault_root: Path, schema: collections.ItemSchema, values: Mapping[str, Any],
     before: Mapping[str, Any] | None = None,
-) -> None:
-    """Refuse a row that names a `sensitivity` class the registry does not hold. A revision does not call this:
+) -> Mapping[str, Any]:
+    """The row with its `sensitivity` classes as registry keys. Refuse a row that names a `sensitivity` class the registry does not hold. A revision does not call this:
     a stored row keeps a class that the registry has since retired. An update passes the stored row as `before`,
     so it keeps a deprecated class the row already carries and cannot add one, and under a class policy only the
     owner drops one (`sensitivity_classes.require_owner_removal`)."""
@@ -137,8 +137,9 @@ def require_registered(
     carried = _own_classes(schema, before) if before is not None else []
     try:
         sensitivity_classes.require_owner_removal(vault_root, carried, own, item="this record")
-        if own:
-            sensitivity_classes.validated(vault_root, own, carried)
+        if not own:
+            return values
+        return {**values, SENSITIVITY: list(sensitivity_classes.validated(vault_root, own, carried))}
     except sensitivity_classes.SensitivityError as error:
         raise collections.CollectionError(error.code, error.reason) from error
 

@@ -157,12 +157,15 @@ class History(Both):
 
     def overtaken(self, name: str) -> bool:
         """Whether the service had begun to write a page before the copy after Python's save was made. The engine's copy
-        has no service, so the row of that page is taken from it."""
+        has no service, so the row of that page is taken from it. A save leaves a history page at version 0 until the
+        service draws it, where a summary or a view has its version at once."""
         moved = """UPDATE projection_state AS p SET (published_row_version,published_sha256,pending_row_version,pending_sha256,state,install_json)=(
             SELECT e.published_row_version,e.published_sha256,e.pending_row_version,e.pending_sha256,e.state,e.install_json
             FROM engine.projection_state e WHERE e.path=p.path)
-            WHERE kind IN ('summary','view') AND EXISTS(SELECT 1 FROM engine.projection_state e WHERE e.path=p.path AND e.pending_sha256 IS NULL
-            AND e.pending_row_version IN (p.pending_row_version,p.published_row_version) AND e.install_json IS NOT p.install_json)"""
+            WHERE EXISTS(SELECT 1 FROM engine.projection_state e WHERE e.path=p.path AND e.pending_sha256 IS NULL
+            AND e.install_json IS NOT p.install_json AND CASE p.kind
+                WHEN 'history' THEN e.pending_row_version=0 AND (p.pending_sha256 IS NOT NULL OR p.published_row_version IS NOT e.published_row_version)
+                ELSE p.kind IN ('summary','view') AND e.pending_row_version IN (p.pending_row_version,p.published_row_version) END)"""
         with contextlib.closing(sqlite3.connect(self.held / f"{name}.after")) as conn:
             conn.execute("ATTACH ? AS engine", (str(self.held / f"{name}.sqlite"),))
             changed = conn.execute(moved).rowcount

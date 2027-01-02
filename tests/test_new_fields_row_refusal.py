@@ -28,7 +28,7 @@ from test_collection_store_summary import sqlite_text
 from test_media_store import selected_store as selected_store
 from test_snapshot_checks import _busy_save, _queued, _row, _save_in_flight
 
-from evermatter import memory_refs, provenance, record_memory, write_intake
+from evermatter import memory_refs, provenance, record_memory, row_refusal, write_intake
 from evermatter import structured_collections as collections
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import preview, record_inputs, runtime
@@ -107,6 +107,12 @@ CASES |= {
 ONLY_AT_COMMIT = tuple(case for case in CASES if case not in REFUSED_AT_ONCE)
 
 
+@pytest.fixture(autouse=True)
+def _a_slow_machine_still_reads_the_row(monkeypatch) -> None:
+    """A stale edit's refusal gives up its read of the row early, which these tests are not about."""
+    monkeypatch.setattr(row_refusal, "_READ_SECONDS", 20.0)
+
+
 def _calls(root, case: str) -> tuple[dict, dict, str]:
     """The save with `new_fields`, the save without the new field, and the code that the commit gives."""
     adding, plain, code = CASES[case]
@@ -138,7 +144,14 @@ def _assert_refused_as_the_commit_refuses(root, refusal: OpError, plain: dict, c
     with pytest.raises(OpError) as committed:
         call(root, "record_memory", **plain)
     assert refusal.code == committed.value.code == code
-    assert refusal.message == committed.value.message
+    message = refusal.message
+    if code == "RECORD_ID_CONFLICT":
+        # The row does not hold the new field either, so the refusal of the save that sent it names it as well.
+        assert ", colour. " in message
+        message = message.replace(", colour. ", ". ")
+    elif code == "STALE_ITEM":
+        assert refusal.details["current_values"]["colour"] is None  # shown as empty: no row holds the new field
+    assert message == committed.value.message
 
 
 @pytest.mark.parametrize("case", list(CASES))
@@ -306,14 +319,28 @@ def test_a_file_collection_keeps_the_field_of_a_row_that_only_its_write_refuses(
     """A file collection has no transaction for both, so its field commits first; the save still ends as refused."""
     root = service.root
     save = {"action": "append", "collection": KEY, "item_key": LATER, "why": "add it"}
+
+    with pytest.raises(OpError) as refused:
+        _busy_save(root, "record_memory", item={"title": "Later", "colour": "red"}, new_fields=["colour"],
+                   expected_container_hash="0" * 64, **save)
+
+    assert refused.value.code == "STALE_RECORD"
+    assert refused.value.details.get("committed") is not True
+    call(root, "record_memory", action="append", collection=KEY, item={"title": "Next", "colour": "red"}, why="add it")
+
+
+def test_a_file_collection_declares_no_field_for_an_add_that_differs_from_its_row(service):
+    root = service.root
+    save = {"action": "append", "collection": KEY, "item_key": LATER, "why": "add it"}
     call(root, "record_memory", item={"title": "Later"}, **save)
 
     with pytest.raises(OpError) as refused:
         _busy_save(root, "record_memory", item={"title": "Later", "colour": "red"}, new_fields=["colour"], **save)
 
-    assert refused.value.code == "RECORD_ID_CONFLICT"
-    assert refused.value.details.get("committed") is not True
-    call(root, "record_memory", action="append", collection=KEY, item={"title": "Next", "colour": "red"}, why="add it")
+    assert refused.value.code == "RECORD_ID_CONFLICT" and refused.value.details["differing_fields"] == ["colour"]
+    with pytest.raises(OpError) as undeclared:
+        call(root, "record_memory", action="append", collection=KEY, item={"title": "Next", "colour": "red"}, why="add it")
+    assert "colour" in str(undeclared.value)
 
 
 def _sourced(original_service) -> tuple:

@@ -107,13 +107,15 @@ CALLS: dict[str, list[Step]] = {
         reworded("Linked quay", "pier", f"pier near [[{TIDE}]]"),
         revisions("Linked quay"),
         back_to("Linked quay", 2, 0, "args_unported", unlinked_reason=None),  # it takes the last link, for no reason given
-        back_to("Linked quay", 2),
+        reworded("Linked quay", "pier", f"pier near [[{TIDE}]]"),
         revisions("Linked quay"),
-        back_to("Linked quay", 5, 0, "args_unported"),
+        back_to("Linked quay", 5),
+        revisions("Linked quay"),
+        back_to("Linked quay", 7, 0, "args_unported"),
         pier("Slashed quay", "Seen from the pier and/or the quay."),
         reworded("Slashed quay", "Seen", "Heard"),
         revisions("Slashed quay"),
-        back_to("Slashed quay", 9, 0, "args_unported"),
+        back_to("Slashed quay", 11, 0, "args_unported"),
     ],
     # The preview shows what the call that follows it saves.
     "reverted_review": [

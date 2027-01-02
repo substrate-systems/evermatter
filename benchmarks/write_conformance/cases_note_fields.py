@@ -108,7 +108,7 @@ CASES: tuple[Case, ...] = (
         _set(_SLUICE, "status", "active"), _set(_SLUICE, "project", "harbor"), _set(_SLUICE, "projects", ["harbor"]),
         _set(_SLUICE, "status", "concluded"),
         _set(_SLUICE, "status", "draft"), _set(_SLUICE, "severity", "low"), _set(_SLUICE, "status", "active"),
-        _set(_SLUICE, "project", "lantern-works"),
+        _set(_SLUICE, "project", "lantern-works"), _set(_SLUICE, "status", "Draft"),
         _read(_SLUICE), _read(_SLUICE, "history"),
     )),
     Case("edit_note/fields_archived", (  # a page that leaves the current notes, while others still link to it

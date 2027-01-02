@@ -390,18 +390,10 @@ def _compiled_note(root: Path, seed: NoteSeed) -> str:
         "today": dt.date.fromisoformat(_CORPUS_DATE),
     }
     validation = note.note(validate_only=True, **arguments)
-    reviewed: dict[str, object] = {}
-    if getattr(validation.creation_validation, "reviewed_none_required", False):
-        reviewed = {
-            "relation_disposition": "reviewed_none",
-            "relation_review_hash": validation.draft_hash,
-            "relation_review_reason": "No relation is part of this synthetic pre-capture state.",
-        }
     result = note.note(
         draft_id=validation.draft_id,
         draft_hash=validation.draft_hash,
         draft_token=validation.draft_token,
-        **reviewed,
         **arguments,
     )
     return result.path

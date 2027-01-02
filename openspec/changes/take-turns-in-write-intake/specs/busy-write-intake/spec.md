@@ -54,6 +54,16 @@ A save SHALL run before an earlier open save of another login only when the earl
 - **WHEN** a save accepted by an earlier release is still open
 - **THEN** no later save of another login is applied before it
 
+### Requirement: A labelled row takes its turn as any new row
+
+An append that declares only the field of its row's privacy label SHALL count as an append. An append that carries the label without declaring its field, or that resumes a held row, SHALL count as an update, because an earlier save can decide whether it is accepted.
+
+#### Scenario: A labelled row takes its turn
+
+- **WHEN** login A has several rows with a privacy label queued
+- **AND** login B then queues a row with a privacy label
+- **THEN** login B's row is applied after at most one of login A's rows
+
 ### Requirement: A failed queued save is marked when a later save of its target commits
 
 A queued create or update that fails with nothing committed SHALL record its exact target key and receipt scope. When a covered save of the same scope and key later commits, inline or from the queue, the failed save SHALL be marked, found by an indexed lookup. It SHALL stay failed, keep its arguments and stay listed until it is dismissed or redeemed, or its own call lands. A save that the resend rule queues again SHALL lose its mark.

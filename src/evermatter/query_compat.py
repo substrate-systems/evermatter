@@ -13,6 +13,8 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
+from . import word_match
+
 VERSION = 1
 OPS = frozenset({"eq", "ne", "gt", "gte", "lt", "lte", "contains", "icontains",
                  "startswith", "in", "nin", "exists", "missing"})
@@ -33,13 +35,22 @@ def filter_items_schema() -> dict[str, Any]:
     }}
 
 
+def spelled_filters(filters: Any) -> Any:
+    """`filters` with each operator as `OPS` spells it, so `EQ` is `eq`. A near word stays, for the refusal to name."""
+    if not isinstance(filters, list):
+        return filters
+    listed = word_match.known(OPS)
+    return [{**item, "op": word_match.same_word(item["op"], listed) or item["op"]}
+            if isinstance(item, dict) and "op" in item else item for item in filters]
+
+
 def public_filter_annotation():
     """Attach discovery detail without changing legacy predicate validation or defaults."""
     from typing import Annotated
 
-    from pydantic import WithJsonSchema
+    from pydantic import BeforeValidator, WithJsonSchema
 
-    return Annotated[list[dict[str, Any]] | None,
+    return Annotated[list[dict[str, Any]] | None, BeforeValidator(spelled_filters),
                      WithJsonSchema({"anyOf": [filter_items_schema(), {"type": "null"}]})]
 DATE_LIKE = re.compile(r"\d{1,4}[-/]\d")
 _NUM_PREFIX = re.compile(r"^[<>≤≥=~\s]+")

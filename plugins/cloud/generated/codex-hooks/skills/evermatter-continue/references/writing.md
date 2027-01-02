@@ -368,8 +368,8 @@ not a closed enum. Pick the most specific scope first. A typical starter set:
 A pattern that applies across several projects takes `projects` (a list) instead of `project`.
 
 A write with a new `project` or `projects` slug registers the key on first use, with no manual YAML
-edit. A typo guard refuses a new key
-within edit distance 2 of an existing key, and its message names the near key, so the registry stays clean.
+edit. Another spelling of an existing key (case, spaces, underscores) is that key. Any other near word
+becomes a new project, and the reply names the near key.
 
 ## Source compilation pass
 
@@ -508,19 +508,18 @@ committed paths. Read-only recall and review follow the live retrieval policy.
   the managed root folder name are tolerated in paths.
 - **Back-references.** Each cited source gets the new note's wikilink in its `ingested_into`, atomically with
   the citation. Omitting `sources` on a research-note, insight, failure or pattern only warns.
-- **Edits.** A source-changing `edit_note` validates the complete final `sources` list and updates
+- **Edits.** A previewed edit (`preview=true`) commits when you send the same call again without `preview`.
+  A source-changing `edit_note` validates the complete final `sources` list and updates
   back-references atomically. An unrelated edit may leave a legacy unresolved citation.
 - **Frontmatterless pages.** Body and section edits work on ordinary Markdown without synthesizing YAML.
   Frontmatter and take-row operations still require frontmatter.
-- **Relation recovery.** When an `edit_note` is blocked for a stale or missing relation decision, send the
-  same call again with an `unlinked_reason`, and that one call commits. A previewed edit (`preview=true`)
-  commits when you send the same call again without `preview`. The decision then binds the page, not its
-  bytes: later edits ask nothing while the page stays unconnected, and an edit that removes the last
-  connection is still refused. The alternative is a typed `## Relations` entry (`- supports [[...]]`), or a
-  prose link in the body when the page only shares its subject with another page. Use
-  `unlinked_reason` only when no page relates. Dataview `supports:: [[...]]` is not relation syntax. A refused
-  generic relation takes no disposition: repeat the call with a listed specific relation, a proposed relation
-  type or a prose link ([mutation-results](mutation-results.md)).
+- **Links.** A note without a link saves and waits in the `unlinked` queue. When the text names a related
+  page, link it in the same call: a typed `## Relations` entry (`- supports [[...]]`) when the text says how
+  they relate, else a prose link in the body. Never ask the person which pages relate, and never send a saved
+  note again to add a link: edit the saved page. `unlinked_reason` is optional and records why no link applies.
+  Dataview `supports:: [[...]]` is not relation syntax. A refused generic relation takes no reason: repeat the
+  call with a listed specific relation, a proposed relation type or a prose link
+  ([mutation-results](mutation-results.md)).
 
 ## Correcting existing knowledge
 

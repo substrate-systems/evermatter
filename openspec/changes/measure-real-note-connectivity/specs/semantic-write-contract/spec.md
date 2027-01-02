@@ -2,8 +2,8 @@
 
 ### Requirement: Current Relation Review Disposition
 
-Every newly created active governed compiled page SHALL have a current relation-review
-disposition satisfied by a qualifying typed inbound/outbound relation, a qualifying
+The relation-review disposition of each newly created active governed compiled page SHALL
+be evaluated. It is satisfied by a qualifying typed inbound/outbound relation, a qualifying
 outbound connectivity signal, an explicit reviewed-none decision bound to the page's stable identity, or an automatic no-candidates bootstrap disposition only for a genuinely
 empty governed corpus.
 
@@ -53,7 +53,7 @@ the page is an eligible active compiled page before and after, and the operation
 a creation, replacement, adoption compile or tier-2 creation. A carried disposition SHALL
 keep the recorded reason and reference. An edit SHALL NOT carry a decision when the page
 held a qualifying relation or connectivity signal before the edit, so an edit that
-removes a page's last connection is refused as before. A bootstrap disposition SHALL NOT
+removes a page's last connection lapses it. A bootstrap disposition SHALL NOT
 carry once a second eligible page exists. Audit and watcher evaluation SHALL carry a
 reviewed-none decision that the loader finds for the page and report it as carried, so
 audit and writes agree. A disconnection that no edit of the page made, whether an edit of
@@ -83,9 +83,9 @@ bytes changed outside the writers, asks for relation review once more.
 - **AND** the decision's recorded reason and reference stay on the disposition
 
 #### Scenario: Removing the last connection is refused despite an old decision
-- **WHEN** an edit removes the last qualifying relation of a page that holds an older reviewed-none decision
-- **THEN** the old decision does not satisfy the edited page
-- **AND** the edit is refused with `RELATION_DISPOSITION_STALE` unless it records a fresh reviewed-none decision
+- **WHEN** an edit removes the last qualifying relation of a page that holds an older reviewed-none decision, and sends the hash of that older decision as its review
+- **THEN** the edit is refused with `LIFECYCLE_TRANSITION_REVIEW_MISMATCH`, because the old decision does not cover the edited page
+- **AND** the same edit without review fields commits with the `RELATION_DISPOSITION_STALE` warning
 
 #### Scenario: A disconnection that no edit of the page made does not lapse the decision
 - **WHEN** a page with a reviewed-none decision gains a connection, and either an edit of another page or a change outside the server removes its last connection
@@ -94,7 +94,7 @@ bytes changed outside the writers, asks for relation review once more.
 
 #### Scenario: A contested identity does not carry a decision
 - **WHEN** a second path claims the identity of a page that holds a reviewed-none decision
-- **THEN** an edit of the page does not carry the decision and relation review is asked again
+- **THEN** an edit of the page does not carry the decision, and the edit commits with the relation-disposition warning
 
 #### Scenario: Empty vault bootstraps without fake edge
 - **WHEN** the first compiled page is created in a genuinely empty governed corpus and no target can exist

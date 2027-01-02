@@ -537,12 +537,9 @@ def test_exomem_authors_every_conclusion_after_the_sources_it_cites(tmp_path) ->
 def test_exomem_compiles_every_conclusion_with_its_chain(tmp_path) -> None:
     """The altitude's whole point: notes that declare what they were drawn from.
 
-    exomem refuses an active compiled note carrying no qualifying typed relation
-    (SEMANTIC_CONTRACT_BLOCKED / RELATION_DISPOSITION_MISSING) — 7 of 8 writes
-    were rejected before the adapter authored `derived_from` edges. The
-    requirement is the product being strict about precisely what this altitude
-    measures, so it is satisfied with real edges rather than waived with a
-    reviewed-none disposition, which would discard the thing under test.
+    exomem saves a compiled note without a link with a warning only. The link is
+    precisely what this altitude measures, so the adapter authors real
+    `derived_from` edges.
     """
 
     from membench.adapters.exomem_local import ExomemLocalAdapter, lexical_profile

@@ -147,7 +147,9 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
             ("contract_results", J::obj([(owner.as_str(), contract)])),
             ("relation_review_requests", none()),
             ("lifecycle_states", J::Obj(Vec::new())),
-            ("omitted_counts", count(&["restored_paths", "contract_results", "lifecycle_states"])),
+            ("omitted_counts", count(&[
+                "restored_paths", "contract_results", "lifecycle_states", "relation_review_requests",
+            ])),
             ("truncation", J::obj([
                 ("byte_budget", J::Int(MAX_ANSWER_BYTES)), ("budget_items_omitted", J::Int(0)),
             ])),

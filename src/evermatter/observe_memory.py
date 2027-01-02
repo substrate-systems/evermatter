@@ -45,6 +45,7 @@ from . import (
     unit_edges,
     unit_references,
     vault,
+    word_match,
     working_set_currency,
 )
 from .cli_ops import OpError, find_or_create_note_steps, target_unavailable
@@ -524,7 +525,7 @@ def observe_memory(
             normalized_context = _canonical_context(context)
             successor_relations = unit_edges.add_unit_edges(
                 (unit_edges.supersession_edge(rel_registry, resolved.anchor),),
-                _canonical_relations(relations or []),
+                _canonical_relations(relations or [], rel_registry),
             )
             normalized_relations = () if store_edges else successor_relations
             stored_arguments = successor_relations if store_edges else ()
@@ -559,7 +560,7 @@ def observe_memory(
             # assess changes verdict, check_by, or relations — never the claim's text.
             normalized_verdict = _resolve_verdict(verdict, resolved.unit, language)
             normalized_check_by = _resolve_check_by(check_by, resolved.unit)
-            added_relations = _canonical_relations(relations or [])
+            added_relations = _canonical_relations(relations or [], rel_registry)
             if store_edges:
                 stored_arguments, added_relations = added_relations, ()
             normalized_category = resolved.category
@@ -704,7 +705,8 @@ def observe_memory(
         assert content is not None
         page_projects = project_membership.page_projects(frontmatter)
         page_type = _page_type(frontmatter)
-        kind = _kind_of_new_text(language, kind, category, projects=page_projects, page_type=page_type)
+        kind = _kind_of_new_text(language, kind, category, projects=page_projects, page_type=page_type,
+                                 needs_kind=_needs_kind(verdict, check_by, () if store_edges else relations))
         selected_kind = _select_kind(
             language,
             kind=kind,
@@ -758,8 +760,9 @@ def observe_memory(
             if reclassified is not None and context is None
             else _canonical_context(context)
         )
-        normalized_verdict = _resolve_verdict(
-            verdict, base_unit, language,
+        normalized_verdict = (
+            _verdict_of_new_text(verdict, language) if proposal_mode != "update"
+            else _resolve_verdict(verdict, base_unit, language)
         )
         normalized_check_by = _resolve_check_by(check_by, base_unit)
         normalized_as_of = _resolve_governed_value(
@@ -784,7 +787,8 @@ def observe_memory(
             dated_default_kind = _dated_default_kind(language)
             selected_kind = dated_default_kind
         # add and update both render the unit's whole edge set, which the seam owns.
-        normalized_relations = unit_edges.add_unit_edges((), _canonical_relations(relations or []))
+        normalized_relations = unit_edges.add_unit_edges(
+            (), _canonical_relations(relations or [], _relationship_registry(current)))
         compact_kinds = semantic_kinds.compact_kinds()
         cited_edges: tuple[tuple[str, str], ...] = ()
         explicit_rich_kind = dated_default_kind is not None or bool(
@@ -2365,12 +2369,42 @@ def _labels_the_line(
 
 def _kind_of_new_text(
     language: semantic_language_registry.SemanticLanguageRegistry, kind: str | None,
-    category: str | list[str] | None, *, projects: tuple[str, ...], page_type: str | None,
+    category: str | list[str] | None, *, projects: tuple[str, ...], page_type: str | None, needs_kind: bool,
 ) -> str | None:
-    """The kind that a caller gives new text, or None where the word it sent only labels the line's category."""
+    """The kind that a caller gives new text, or None where the word it sent only labels the line's category.
+
+    Another spelling or a slip of an admitted kind is that kind. A word that names no kind and no category, such as
+    `view`, does not stop the save of a line that has its category: the line gets no kind from it, and the reply says so.
+    With `needs_kind` the line has a field that no line without a kind can hold, so the word stays and is refused.
+    """
+    if kind is None or _names_compact_kind(kind):
+        return kind
+    registry = semantic_language_registry.for_attached_projects(language, projects)
+    if registry.resolve_kind(kind, page_type=page_type).status != "unregistered":
+        return kind
     if not _omitted(category) and _labels_the_line(language, kind, category, projects=projects, page_type=page_type):
         return None
-    return kind
+    spellings = word_match.known(_admitted_kind_keys(language, projects=projects, page_type=page_type))
+    core_kinds = semantic_language_registry.core_registry().core_kinds
+    if (same := word_match.same_word(kind, spellings, core_kinds)) is not None:
+        return same
+    if registry.resolve_category(kind, page_type=page_type).definition is not None:
+        return kind  # a label beside another label: the two contradict each other, and the refusal names the kinds
+    if (near := word_match.meant_word(kind, spellings, core_kinds)) is not None:
+        word_match.note(f"The line's kind is {near}, read from {kind!r}")
+        return near
+    if _omitted(category) or needs_kind:
+        return kind
+    word_match.note(f"{kind!r} is no kind of claim, so the line keeps its category and no kind from that word")
+    return None
+
+
+def _needs_kind(verdict: object, check_by: object, relations: object) -> bool:
+    """Whether a new line has a field that only a line of a named kind can hold. A date alone takes the default kind.
+
+    `relations` are those that stand in the line's own text, so none for a vault in the store.
+    """
+    return bool(relations) or bool(str(check_by or "").strip()) or bool(str(verdict or "").strip() and not _says_no_verdict_yet(verdict))
 
 
 def _select_kind(
@@ -3016,7 +3050,8 @@ def _page_kinds_remediation(
 
 def new_unit_kind_refusal(
     vault_root: Path, rel_path: str, frontmatter: dict[Any, Any], *,
-    kind: str | None, category: str | list[str] | None,
+    kind: str | None, category: str | list[str] | None, verdict: object = None, check_by: object = None,
+    relations: object = None,
 ) -> ObserveMemoryError | None:
     """The refusal that an add to the page `rel_path`, which has this `frontmatter`, gets for its `kind`, or None.
 
@@ -3034,9 +3069,11 @@ def new_unit_kind_refusal(
         return None
     language = definitions.snapshots["categories"].typed
     projects, page_type = project_membership.page_projects(frontmatter), _page_type(frontmatter)
+    needs_kind = _needs_kind(verdict, check_by, () if store_mode.store_mode_for_reads(vault_root) else relations)
     try:
         _select_kind(
-            language, kind=_kind_of_new_text(language, kind, category, projects=projects, page_type=page_type),
+            language, kind=_kind_of_new_text(
+                language, kind, category, projects=projects, page_type=page_type, needs_kind=needs_kind),
             current_unit=None, projects=projects, page_type=page_type,
         )
     except ObserveMemoryError as refusal:
@@ -3257,7 +3294,10 @@ def _unfit_relation(
     return f"the relation {kind!r} does not fit these ends{rule}; use another relation that the evidence states{others}"
 
 
-def _canonical_relations(values: list[dict[str, Any]]) -> tuple[tuple[str, str], ...]:
+def _canonical_relations(
+    values: list[dict[str, Any]], registry: relation_registry.RelationRegistry | None = None,
+) -> tuple[tuple[str, str], ...]:
+    """The supplied relations as (kind, target), with a kind that `registry` holds as the registry spells it."""
     relations: list[tuple[str, str]] = []
     for index, value in enumerate(values):
         if not isinstance(value, dict) or set(value) != {"kind", "target"}:
@@ -3266,6 +3306,8 @@ def _canonical_relations(values: list[dict[str, Any]]) -> tuple[tuple[str, str],
                 f"relations[{index}] must contain exactly kind and target",
             )
         kind = semantic_language_registry.normalize_label(str(value["kind"]))
+        if registry is not None and kind and registry.resolve(kind).status == "unregistered":
+            kind = _relation_read(kind, registry)
         target = str(value["target"]).strip()
         if not kind or not target or any(char in target for char in "\r\n"):
             raise ObserveMemoryError(
@@ -3274,6 +3316,21 @@ def _canonical_relations(values: list[dict[str, Any]]) -> tuple[tuple[str, str],
             )
         relations.append((kind, target))
     return tuple(relations)
+
+
+def _relation_read(kind: str, registry: relation_registry.RelationRegistry) -> str:
+    """The relation that `kind` spells otherwise or can only be a slip of, else `kind`.
+
+    Two relations one letter apart can point opposite ways, such as `cites` and `cited`, so a near word is no answer.
+    """
+    spellings = word_match.known(registry.keys, registry.aliases)
+    core = relation_registry.core_registry()
+    if (same := word_match.same_word(kind, spellings, word_match.known(core.keys, core.aliases))) is not None:
+        return same
+    if (slip := word_match.meant_word(kind, spellings, core.keys)) is None:
+        return kind
+    word_match.note(f"The relation is {slip}, read from {kind!r}")
+    return slip
 
 
 def _resolve_verdict(
@@ -3337,12 +3394,39 @@ def _resolve_governed_value(
     return normalize(str(supplied))
 
 
+def _verdict_of_new_text(
+    supplied: str | None, language: semantic_language_registry.SemanticLanguageRegistry,
+) -> str | None:
+    """The verdict of a new line. A word such as `untested` says that there is none yet, and the reply says so.
+
+    Any other word that is no verdict is refused: `disproved` states a result, and the line must not be kept without it.
+    """
+    if supplied is None or not str(supplied).strip():
+        return None
+    if language.resolve_label(semantic_labels.VERDICTS, str(supplied)) is None and _says_no_verdict_yet(supplied):
+        keys = ", ".join(language.label_keys(semantic_labels.VERDICTS))
+        word_match.note(f"The line has no verdict yet, because {supplied!r} says so; the verdicts are {keys}")
+        return None
+    return _canonical_verdict(str(supplied), language)
+
+
+def _says_no_verdict_yet(supplied: object) -> bool:
+    return word_match.same_word(str(supplied), word_match.known(semantic_labels.no_verdict_yet())) is not None
+
+
 def _canonical_verdict(
     value: str, language: semantic_language_registry.SemanticLanguageRegistry
 ) -> str:
     verdict = language.resolve_label(semantic_labels.VERDICTS, value)
     if verdict is None:
         keys = language.label_keys(semantic_labels.VERDICTS)
+        spellings = word_match.known(keys)
+        shipped = semantic_language_registry.core_registry().label_keys(semantic_labels.VERDICTS)
+        if (same := word_match.same_word(value, spellings, shipped)) is not None:
+            return same
+        if (near := word_match.meant_word(value, spellings, shipped)) is not None:
+            word_match.note(f"The verdict is {near}, read from {value!r}")
+            return near
         raise ObserveMemoryError(
             "INVALID_SEMANTIC_VERDICT",
             f"verdict must be exactly one of {', '.join(keys)}, as the key or its label",
@@ -3976,7 +4060,7 @@ _NOTHING_CHANGED_FIELDS = ("path", "mutated", "after_hash", "unit_ref", "unit_id
 
 def _unrecorded_review_warnings(preflight: semantic_writes.ExistingPreflight) -> list[str]:
     """What the reply to a call that changed nothing owes for the link review sent with it."""
-    warnings = relation_review.review_field_warnings(preflight.ignored_review_fields)
+    warnings = relation_review.review_field_warnings(preflight.review_fields)
     # Equal reviews before and after: the page's own record already holds this decision.
     decided = preflight.requested_decision is not None
     if decided and preflight.after_review != preflight.before_review:

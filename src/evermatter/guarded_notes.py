@@ -28,8 +28,6 @@ DEFAULT_HISTORY_PAGE = 10
 
 # nosemgrep: ep-word-set -- the three draft parameter names of the preview/commit protocol; closed API tokens.
 _DRAFT_FIELDS = ("draft_id", "draft_hash", "draft_token")
-# nosemgrep: ep-word-set -- the semantic contract's two finding codes for an absent or stale relation decision.
-_REVIEW_DECISION_FINDINGS = frozenset({"RELATION_DISPOSITION_MISSING", "RELATION_DISPOSITION_STALE"})
 # nosemgrep: ep-word-set -- the writer's own codes for a write whose guarded page moved before it landed.
 _MOVED_TARGET_CODES = frozenset({"STALE_SEMANTIC_WRITE", "MUTATION_BUSY"})
 
@@ -135,7 +133,7 @@ def op_create_guarded_note(
         draft_id: From the preview; required to commit.
         draft_hash: From the preview; required to commit.
         draft_token: From the preview; required to commit.
-        relation_disposition: reviewed_none when the preview reports reviewed_none_required.
+        relation_disposition: Optional: reviewed_none records that no link applies to a note without one.
         relation_review_hash: The preview's relation_review_hash.
         relation_review_reason: Why the note stands without a relation.
     """
@@ -160,11 +158,8 @@ def op_create_guarded_note(
         "relation_review_reason": relation_review_reason,
     }
     if validate_only:
-        try:
-            # A draft_id sent with a preview pins the draft identity, as the leaf's own preview does.
-            preview = op_remember(vault_root, **arguments, draft_id=draft_id, validate_only=True)
-        except ValueError as error:
-            raise _mapped(error, review) from error
+        # A draft_id sent with a preview pins the draft identity, as the leaf's own preview does.
+        preview = op_remember(vault_root, **arguments, draft_id=draft_id, validate_only=True)
         return _preview_reply(_without_vocabulary_preparation(preview))
     try:
         result = op_remember(vault_root, **arguments, **draft, **review)
@@ -172,7 +167,7 @@ def op_create_guarded_note(
         replay = _draft_replay(vault_root, error, draft_id=str(draft_id), draft_token=str(draft_token))
         if replay is not None:
             return replay
-        raise _mapped(error, review) from error
+        raise
     result = _without_vocabulary_preparation(result)
     return {
         "path": result["path"],
@@ -238,7 +233,7 @@ def op_supersede_guarded_note(
         draft_id: From the preview; required to commit.
         draft_hash: From the preview; required to commit.
         draft_token: From the preview; required to commit.
-        relation_disposition: reviewed_none when the preview reports reviewed_none_required.
+        relation_disposition: Optional: reviewed_none records that no link applies to a note without one.
         relation_review_hash: The preview's relation_review_hash.
         relation_review_reason: Why the note stands without a relation.
     """
@@ -281,7 +276,7 @@ def op_supersede_guarded_note(
                     "old_path": old_path,
                     "old_ref": memory_refs.ReferenceIndex(vault_root).ref_for_path(old_path),
                 }
-        raise _mapped(ValueError(_leaf_error_message(error)), review, cause=error) from error
+        raise ValueError(_leaf_error_message(error)) from error
     if validate_only:
         return _preview_reply(_without_vocabulary_preparation(result.as_dict()))
     if isinstance(result, replace_module.ReplaceResult) and result.committed_content_hash is not None:
@@ -312,15 +307,15 @@ def op_set_guarded_note_status(
 ) -> dict:
     """Set one note's status to a status its type declares, only while it holds the version the caller read.
 
-    A status equal to the current one writes nothing. A restore to a live status can need a relation review:
-    send relation_disposition reviewed_none with relation_review_reason. Use notes.supersede to supersede.
+    A status equal to the current one writes nothing. The review fields are optional: a restored note
+    that links to nothing commits with a warning. Use notes.supersede to supersede.
 
     Args:
         path: The note's path or memory ref.
         expected_hash: The content_hash of the version the caller holds.
         status: The status to set.
         why: Why the status changes.
-        relation_disposition: reviewed_none when the note needs a relation review.
+        relation_disposition: Optional: reviewed_none records that no link applies to a note without one.
         relation_review_hash: Not needed for a status change.
         relation_review_reason: Why the note stands without a relation.
     """
@@ -368,7 +363,7 @@ def op_set_guarded_note_status(
     except ValueError as error:
         if _codes(error) & _MOVED_TARGET_CODES and _current_hash(vault_root, rel) != current_hash:
             raise _stale(rel) from error
-        raise _mapped(error, review) from error
+        raise
     return {
         "path": rel,
         "ref": ref,
@@ -685,35 +680,6 @@ def _codes(error: BaseException | None) -> set[str]:
             codes.add(error.args[0].split(":", 1)[0])
         error = error.__cause__
     return codes
-
-
-def _findings(error: BaseException | None) -> set[str]:
-    found: set[str] = set()
-    while error is not None:
-        for finding in getattr(error, "validation_findings", ()) or ():
-            code = getattr(finding, "code", None)
-            if isinstance(code, str):
-                found.add(code)
-        error = error.__cause__
-    return found
-
-
-def _mapped(error: Exception, review: Mapping[str, Any], *, cause: BaseException | None = None) -> Exception:
-    """`error`, or `INVALID_RELATION_REVIEW` when the contract refused only for a missing relation decision.
-
-    The contract reports that refusal as a blocked write whose findings name the absent or stale decision; the
-    service contract names it as a review refusal, so the caller sends the review fields.
-    """
-    chain = cause if cause is not None else error
-    findings = _findings(chain)
-    if "SEMANTIC_CONTRACT_BLOCKED" in _codes(chain) and findings and findings <= _REVIEW_DECISION_FINDINGS:
-        missing = [name for name, value in review.items() if value is None and name != "relation_review_hash"]
-        return ValueError(
-            "INVALID_RELATION_REVIEW: the note has no qualifying relation and needs a reviewed-none decision; "
-            "send relation_disposition=reviewed_none with relation_review_reason, and on a create or supersede "
-            f"the preview's relation_review_hash (missing: {missing or ['relation_disposition']})"
-        )
-    return error
 
 
 def _linked_notes(vault_root: Path, field: str, value: Any) -> list[dict[str, str | None]]:

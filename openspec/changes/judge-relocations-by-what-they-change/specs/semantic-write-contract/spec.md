@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Existing Corpus Is Grandfathered Without Silent Worsening
-Older pages lacking the relation/category contract SHALL stay readable and editable with migration warnings and enter activation/review queues, not bulk rewritten. Each error finding SHALL have stable key `(code, governed_element_identity, resolved_rule)`. An in-process edit MAY keep prior error debt only when its after-error keys are a subset of its before-error keys and it invalidates no current accepted disposition. New error keys SHALL block. Replacements SHALL be new compiled conclusions.
+Older pages lacking the relation/category contract SHALL stay readable and editable with migration warnings and enter activation/review queues, not bulk rewritten. Each error finding SHALL have stable key `(code, governed_element_identity, resolved_rule)`. An in-process edit MAY keep prior error debt only when its after-error keys are a subset of its before-error keys. New error keys SHALL block. Replacements SHALL be new compiled conclusions.
 
 
 #### Scenario: Legacy debt does not block unrelated safe edit
@@ -59,7 +59,7 @@ Validate-only and preliminary blockers SHALL NOT create the activation manifest.
 - **THEN** no activation manifest exists after it
 
 ### Requirement: A Relocation Refuses Only The Debt It Adds
-A move and its undo SHALL judge each page they reach, the moved page and each page whose links or link standing they change, by the set-based non-worsening rule, whether or not the page is grandfathered. They SHALL refuse only an error key that the move adds, or the invalidation of a satisfied relation disposition. A relation error key holds the link as written and, on a page without a stable memory ID, the page's path; a move that changes either gives a new key, which SHALL still block.
+A move and its undo SHALL judge each page they reach, the moved page and each page whose links or link standing they change, by the set-based non-worsening rule, whether or not the page is grandfathered. They SHALL refuse only an error key that the move adds. A lost last connection is a warning. A relation error key holds the link as written and, on a page without a stable memory ID, the page's path; a move that changes either gives a new key, which SHALL still block.
 
 #### Scenario: A legacy page is renamed
 - **WHEN** a relocation renames a pre-existing page that has no stable memory ID and no semantic units

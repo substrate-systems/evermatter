@@ -26,10 +26,12 @@ from . import (
     automatic_collection,
     record_formats,
     record_governance,
+    record_resend,
     relation_registry,
     state_paths,
     unicode_forms,
     vault,
+    word_match,
     writer_lease,
 )
 from . import structured_collections as collections
@@ -347,8 +349,12 @@ def append_record(
     | None = None,
     _prepare: Callable[[dict[str, Any]], None] | None = None,
     _validate_inputs: Callable[[], None] | None = None,
+    _sent: Collection[str] | None = None,
 ) -> dict[str, Any]:
-    """Append one structured item, or return a content-identical replay."""
+    """Append one structured item, or return a replay when its row already holds every value sent.
+
+    `_sent` names the fields of `item` that the caller gave, where the facade filled in others; None means all.
+    """
     root = Path(vault_root)
     _validate_why(why)
     hold = _validate_hold(hold)
@@ -379,6 +385,8 @@ def append_record(
         else:
             item = _held_item(root, manifest, _held_mapping(resumed.candidate, "item"), overrides)
             _refuse_excluded_authored_names(item)
+        body_sent = body is not None or (
+            resumed is not None and isinstance(resumed.candidate.get("body"), str))
         body = _resumed_body(resumed, body)
         _validate_body(body)
         if body and manifest.storage.strategy == "markdown-log":
@@ -487,47 +495,53 @@ def append_record(
         if existing:
             if len(existing) != 1 or existing[0].ambiguous:
                 raise collections.CollectionError("AMBIGUOUS_RECORD", "record key is ambiguous")
-            # File-mode Planning keeps its measured PLAN_ID_CONFLICT for an
-            # identical add; only the store replays it (Planning compatibility
-            # ruling, move-structured-collections-to-sqlite design).
-            if manifest.semantic_profile != "planning" and _payload_hash(
-                manifest, key, existing[0].values, existing[0].body
-            ) == payload_hash:
-                correlation = _replay_audit_correlation(
-                    root, manifest, snapshot, existing[0], payload_hash
-                )
+            row = existing[0]
+            row_hash = _payload_hash(manifest, key, row.values, row.body)
+            if row_hash != payload_hash:
+                refused = _existing_row_refusal(
+                    root, manifest, row, values=values, sent=item if _sent is None else _sent,
+                    body=body if body_sent else None, given_key=bool(item_key))
+                if refused is not None:
+                    raise refused
+                record_resend.say_what_the_row_gained(
+                    values, item if _sent is None else _sent, body if body_sent else None,
+                    row.values, _semantic_body(row.body, manifest, row.values),
+                    apart=record_resend.telling_apart(manifest, given_key=bool(item_key)))
+            if _prepare is None:
+                # The row as it stands answers the add. A row that a person wrote in the file has no marker, so the
+                # reply names no transition.
+                correlation = _record_audit_correlation(manifest, snapshot, row)
+            else:
+                # A prepared append creates its row, or finds the very append that it prepares again.
+                correlation = (_replay_audit_correlation(root, manifest, snapshot, row, payload_hash)
+                               if row_hash == payload_hash and manifest.semantic_profile != "planning" else None)
                 if correlation is None:
-                    raise collections.CollectionError(
-                        "RECORD_ID_CONFLICT", "record ID lacks a correlated append transition"
-                    )
-                record_governance.precommit_authorize_mutation(
-                    root,
-                    manifest,
-                    snapshot,
-                    planned_paths=(existing[0].source.path,),
-                )
-                if delivery_guard is not None:
-                    delivery_guard.recheck(root)
-                _release_held_file(root, resumed, warnings)
-                return with_coerced(_with_warnings(
-                    _result(
-                        operation="append",
-                        manifest=manifest,
-                        key=key,
-                        before_item_hash=existing[0].source.hash,
-                        after_item_hash=existing[0].source.hash,
-                        before_container_hash=current_hash,
-                        after_container_hash=current_hash,
-                        affected_paths=[existing[0].source.path],
-                        payload_hash=payload_hash,
-                        outcome="replayed",
-                        audit_correlation=correlation,
-                    ),
-                    warnings,
-                ), coerced)
-            raise collections.CollectionError(
-                "RECORD_ID_CONFLICT", "record ID already has different data"
+                    raise record_resend.conflict(key, row.source.hash)
+            record_governance.precommit_authorize_mutation(
+                root,
+                manifest,
+                snapshot,
+                planned_paths=(row.source.path,),
             )
+            if delivery_guard is not None:
+                delivery_guard.recheck(root)
+            _release_held_file(root, resumed, warnings)
+            return with_coerced(_with_warnings(
+                _result(
+                    operation="append",
+                    manifest=manifest,
+                    key=key,
+                    before_item_hash=row.source.hash,
+                    after_item_hash=row.source.hash,
+                    before_container_hash=current_hash,
+                    after_container_hash=current_hash,
+                    affected_paths=[row.source.path],
+                    payload_hash=row_hash,
+                    outcome="replayed",
+                    audit_correlation=correlation,
+                ),
+                warnings,
+            ), coerced)
         if manifest.storage.strategy == "markdown-items":
             _require_item_room(snapshot, 1)
         audit_correlation = _transition_id()
@@ -2120,6 +2134,35 @@ def _validate_append_body(manifest, body) -> None:
             )
 
 
+def _existing_row_refusal(root, manifest, row, *, values, sent, body, given_key, declared=()):
+    """The refusal of an add whose key the file row `row` has, or None when that row holds every value the add sent."""
+    return record_resend.refusal(
+        root, row.identity.key, row.source.hash, sent={name: values.get(name) for name in sent},
+        body=None if body is None else _semantic_body(body, manifest, values),
+        held=row.values, held_body=_semantic_body(row.body, manifest, row.values),
+        declared=declared, apart=record_resend.telling_apart(manifest, given_key=given_key))
+
+
+def _refuse_taken_key(root, stored, manifest, values, *, sent, body, item_key) -> None:
+    """Refuse an add of new fields whose key a row has, before the fields are declared.
+
+    `stored` is the manifest in the file, which the rows are read by, and `manifest` the one with the new fields. No
+    row holds a new field yet, so such an add always differs. An ambiguous key is left to the append.
+    """
+    key = item_key or collections.derived_item_key(manifest, values)
+    if key is None:
+        return
+    record_governance.require_mutation_visibility(root, stored)
+    found = [row for row in record_formats.load_adapter(root, stored).read().records if row.identity.key == key]
+    if len(found) != 1 or found[0].ambiguous:
+        return
+    added = [name for name in manifest.schema.fields if name not in stored.schema.fields]
+    refused = _existing_row_refusal(root, manifest, found[0], values=values, sent=sent, body=body,
+                                    given_key=bool(item_key), declared=added)
+    if refused is not None:
+        raise refused
+
+
 def file_save_value_refusal(root, manifest, action, arguments, *, declared=None):
     """Check a file-backed Records write as far as its row-value validation.
 
@@ -2147,21 +2190,27 @@ def file_save_value_refusal(root, manifest, action, arguments, *, declared=None)
         if held_id is None:
             deferred = _validate_append_values(manifest, values, hold=hold)
             _validate_append_body(manifest, body)
-            return deferred
-        _validate_append_body(manifest, body)
-        resumed = _load_held_candidate(root, stored, held_id)
-        values = _held_item(root, manifest, _held_mapping(resumed.candidate, "item"), values)
-        _refuse_excluded_authored_names(values)
-        _validate_append_body(manifest, _resumed_body(resumed, body))
+            if deferred is not None:
+                return deferred
+        else:
+            _validate_append_body(manifest, body)
+            resumed = _load_held_candidate(root, stored, held_id)
+            values = _held_item(root, manifest, _held_mapping(resumed.candidate, "item"), values)
+            _refuse_excluded_authored_names(values)
+            if body is not None or isinstance(resumed.candidate.get("body"), str):
+                body = _resumed_body(resumed, body)
+            _validate_append_body(manifest, body)
         try:
-            _validate_values(manifest, values)
+            checked = _validate_values(manifest, values)
         except collections.CollectionError as error:
             return error
+        if declared is not None:
+            _refuse_taken_key(root, stored, manifest, checked, sent=values, body=body,
+                              item_key=arguments.get("item_key"))
         return None
     deleted = tuple(arguments.get("delete_fields") or ())
     require_declared_deletions(manifest, deleted)
-    if body is not None:
-        _validate_body(body)
+    _validate_append_body(manifest, body)
     changes = {} if arguments["changes"] is None else arguments["changes"]
     key = _validate_update_item_key(root, stored, arguments.get("item_key"), changes)
     _refuse_excluded_authored_names(changes)
@@ -3725,6 +3774,13 @@ def _lifecycle_result(
     }
 
 
+#: The next step when a new row's file name is taken, by a file or by a page that moved away.
+_PATH_TAKEN = (
+    "Query the collection for the row that has this file name. If it is the same thing, edit it; otherwise change the "
+    "value that the file name is made from."
+)
+
+
 def _require_unclaimed(
     root: Path,
     paths: tuple[str, ...],
@@ -3744,7 +3800,8 @@ def _require_unclaimed(
             prior_claims.require_unreserved(root, rel, newest=newest)
         except prior_claims.ReservedPathError as error:
             code = taken if error.code == "FILE_EXISTS" else error.code
-            raise collections.CollectionError(code, error.reason) from None
+            details = {"remediation": _PATH_TAKEN} if code == "RECORD_ID_CONFLICT" else {}
+            raise collections.CollectionError(code, error.reason, details) from None
 
 
 def _require_creatable_target(root: Path, path: Path) -> None:
@@ -5050,6 +5107,18 @@ def _exact_scalar(value: Any, declared: str) -> Any:
     return _NOT_EXACT
 
 
+def _listed_option(value: Any, spec: collections.FieldSpec) -> Any:
+    """`value` as the field's list of options spells it, when it names one in another spelling: case and separators only."""
+    if spec.type == "array" and isinstance(value, list) and spec.items is not None and spec.items.enum:
+        read = [_listed_option(item, spec.items) for item in value]
+        return [item if option is _NOT_EXACT else option for item, option in zip(value, read, strict=True)]
+    if not spec.enum or not isinstance(value, str) or value in spec.enum:
+        return _NOT_EXACT
+    spellings = word_match.known(option for option in spec.enum if isinstance(option, str))
+    option = word_match.same_spelling(value, spellings)
+    return _NOT_EXACT if option is None else option
+
+
 def _exactly_converted(
     name: str, value: Any, spec: collections.FieldSpec, coerced: list[dict[str, Any]]
 ) -> Any:
@@ -5059,7 +5128,9 @@ def _exactly_converted(
         return value
     except collections.CollectionError:
         pass
-    stored = _exact_scalar(value, spec.type)
+    stored = _listed_option(value, spec)
+    if stored is _NOT_EXACT:
+        stored = _exact_scalar(value, spec.type)
     if stored is _NOT_EXACT:
         return value
     try:
@@ -6399,7 +6470,8 @@ def _new_item_path(
     if any(
         Path(entry.relative_path).name.casefold() == target_name for entry in source_guard.entries
     ) or any(Path(path).name.casefold() == target_name for path in reserved):
-        raise collections.CollectionError("RECORD_ID_CONFLICT", "item path already exists")
+        raise collections.CollectionError(
+            "RECORD_ID_CONFLICT", "Another file already has the file name of this row.", {"remediation": _PATH_TAKEN})
     # An item that moved out of the collection still claims its old path and its links.
     _require_unclaimed(root, (target.relative_to(root).as_posix(),), taken="RECORD_ID_CONFLICT")
     return target, (source_guard,)

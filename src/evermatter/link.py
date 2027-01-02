@@ -1166,6 +1166,8 @@ def link(
     from . import project_keys as project_keys_module
 
     try:
+        if project:
+            (project,) = project_keys_module.meant_keys(vault_root, [project])
         key_plan = project_keys_module.plan_project_keys(
             vault_root,
             [project] if "project" in definition.optional_frontmatter and project else [],

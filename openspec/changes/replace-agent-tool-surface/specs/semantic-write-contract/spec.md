@@ -27,7 +27,7 @@ A records or plans write that names a row id SHALL NOT require `expected_contain
 
 ### Requirement: An Unlinked Reason Replaces The Relation Review Triple
 
-A note write over MCP SHALL accept one `unlinked_reason`. The server SHALL bind the reviewed-none decision and its reason to the exact committed content. A write that carries no reason and links nothing SHALL refuse with the existing relation-disposition refusal and a retry that names `unlinked_reason`.
+A note write over MCP SHALL accept one `unlinked_reason`. The server SHALL bind the reviewed-none decision and its reason to the exact committed content. The reason SHALL be optional: a write that carries none and links nothing SHALL commit with the relation-disposition warning.
 
 #### Scenario: One call writes an unlinked note
 - **WHEN** a caller creates a note that links no page and gives an unlinked reason

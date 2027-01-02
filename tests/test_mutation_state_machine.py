@@ -22,7 +22,7 @@ def _precommit(**overrides):
         "draft_hash": "a" * 64,
         "draft_token": "opaque",
         "committable_after_review": True,
-        "contract_result": {"blocking_findings": [{"code": "RELATION_DISPOSITION_MISSING"}]},
+        "contract_result": {"blocking_findings": [{"code": "missing_semantic_unit"}]},
     }
     payload.update(overrides)
     return payload
@@ -68,7 +68,7 @@ def test_needs_review_is_not_a_failure():
 
 
 def test_needs_review_names_the_next_action_and_denies_failure():
-    env = mt.project_terminal(mt.needs_review_terminal(_precommit()))
+    env = mt.project_terminal(mt.needs_review_terminal(_precommit(committable_without_review=True)))
     assert "not a failure" in env["next_action"]
     assert "draft identity" in env["next_action"]
     assert env["notice"]

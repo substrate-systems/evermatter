@@ -148,14 +148,10 @@ def test_an_existing_observation_preview_names_only_its_missing_public_field(
     assert reread["units"][0]["text"] == "The release ships on Monday."
 
 
-def test_a_refused_observe_commits_when_its_retry_is_followed_as_written(
+def test_an_observation_on_an_unlinked_page_commits_in_one_call(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """The retry names the tool and places its arguments where that tool takes them.
-
-    `add_observation` takes the reviewed-none decision as `unlinked_reason`, so the retry
-    spells that field and following it as written commits the observation.
-    """
+    """Defect: the first page of a vault took no further line once a second page existed, until its reason was sent."""
     _, call = _serve(tmp_path, monkeypatch)
 
     def note(title: str, **extra) -> dict:
@@ -183,14 +179,8 @@ def test_a_refused_observe_commits_when_its_retry_is_followed_as_written(
     note("Second", unlinked_reason="Nothing in the vault fits the second page.")
     arguments = {"note": "First", "category": "rule", "text": "Opens at nine."}
 
-    refused = call("add_observation", arguments)["error"]
+    result = call("add_observation", arguments)
 
-    assert refused["code"] == "RELATION_DISPOSITION_STALE"
-    retry = refused["retry"]
-    assert retry["tool"] == "add_observation"
-    followed = _merge_retry(arguments, retry["arguments"])
-    followed["unlinked_reason"] = "The page stands alone: no other page covers its opening hours."
-    result = call(retry["tool"], followed)
     assert "error" not in result, result
     written = tmp_path / "vault" / first["diagnostics"]["operational"]["path"]
     assert "Opens at nine." in written.read_text(encoding="utf-8")
@@ -421,31 +411,10 @@ def test_a_composed_refusal_keeps_the_producer_remediation_in_diagnostics() -> N
     assert refused["diagnostics"]["producer_remediation"] == "Retry the read when the lock clears."
 
 
-def test_a_source_saved_without_a_kind_is_refused_before_it_waits_for_the_store(
-    tmp_path: Path, monkeypatch
-) -> None:
-    """Behind a long write, a refusal raised on the store thread reaches the agent as an unknown outcome."""
-    from evermatter.collection_store import runtime as store_runtime
-
-    _, call = _serve(tmp_path, monkeypatch)
-
-    def no_route(*_args, **_kwargs):
-        raise AssertionError("the save was routed toward the store queue")
-
-    monkeypatch.setattr(store_runtime, "route_with_proof", no_route)
-    monkeypatch.setattr(store_runtime, "route", no_route)
-
-    refused = call("save_source", {"title": "Pasted terms", "content": "The terms."})["error"]
-
-    assert refused["code"] == "SOURCE_KIND_REQUIRED"
-    # The early refusal is the leaf's own: it still lists the kinds the agent can choose.
-    assert "article" in refused["candidates"]
-
-
 def test_a_note_its_own_arguments_refuse_is_refused_before_it_waits_for_the_store(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """Every refusal the arguments settle, not only a missing kind, answers before the store queue."""
+    """Every refusal the arguments settle, not only two different kinds, answers before the store queue."""
     from evermatter.collection_store import runtime as store_runtime
 
     _, call = _serve(tmp_path, monkeypatch)
@@ -464,10 +433,12 @@ def test_a_note_its_own_arguments_refuse_is_refused_before_it_waits_for_the_stor
     assert refused["code"] == "INVALID_NOTE"
 
 
-def test_an_add_with_no_kind_is_refused_before_it_waits_for_the_store(tmp_path: Path, monkeypatch) -> None:
-    """`add` applies the source-kind rule too, so its refusal also answers before the store queue."""
+@pytest.mark.parametrize("name", ["capture_source", "add"])
+def test_a_source_with_two_kinds_is_refused_before_it_waits_for_the_store(
+    tmp_path: Path, monkeypatch, name: str,
+) -> None:
+    """Behind a long write, a refusal raised on the store thread reaches the agent as an unknown outcome."""
     from evermatter import commands, writer_lease
-    from evermatter.cli_ops import OpError
     from evermatter.collection_store import runtime as store_runtime
 
     vault, _ = _serve(tmp_path, monkeypatch)
@@ -477,12 +448,12 @@ def test_an_add_with_no_kind_is_refused_before_it_waits_for_the_store(tmp_path: 
 
     monkeypatch.setattr(store_runtime, "route_with_proof", no_route)
     monkeypatch.setattr(store_runtime, "route", no_route)
-    add = next(command for command in commands.COMMANDS if command.name == "add")
+    capture = next(command for command in (*commands.COMMANDS, *commands.PRODUCT_COMMANDS) if command.name == name)
 
-    with pytest.raises(OpError) as refused:
-        writer_lease.invoke_command(add, vault, content="The terms.", title="Pasted terms")
-
-    assert refused.value.code == "SOURCE_KIND_REQUIRED"
+    with pytest.raises(ValueError, match="name the same axis"):
+        writer_lease.invoke_command(
+            capture, vault, content="The terms.", title="Pasted terms", source_kind="article", source_type="book",
+        )
 
 
 def test_a_refusal_of_a_typed_note_tool_names_its_fields_as_the_tool_spells_them(

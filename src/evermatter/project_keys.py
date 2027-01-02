@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING
 
 import yaml
 
-from . import access, bounded_yaml, repository_identity
+from . import access, bounded_yaml, repository_identity, word_match
 from .kbdir import managed_join
 from .vault import (
     FILENAME_STYLES,
@@ -672,11 +672,12 @@ def require_readable_registry(vault_root: Path) -> None:
 
 
 class ProjectKeyTypoError(InvalidProjectKeyError):
-    """Raised when a new key looks like a typo of an existing registered key.
+    """A call names a project that no page has, a letter or two from a project that exists.
 
-    The caller's natural response is to re-call with the suggested key
-    instead — an LLM agent sees `close_match` in the error and self-corrects.
-    Hand-edit YAML if the new key really is a deliberate new concept.
+    A move of pages always raises it (`refuse_near_key`).
+
+    A save raises it only where an access rule tells the two projects apart. Any other save takes the key it can only
+    mean, or registers the new one and says so (`meant_keys`).
     """
 
     def __init__(self, key: str, close_match: str, distance: int):
@@ -685,9 +686,9 @@ class ProjectKeyTypoError(InvalidProjectKeyError):
         self.distance = distance
         super().__init__(
             f"project key {key!r} looks like a typo of existing key "
-            f"{close_match!r} (edit distance {distance}). Use the existing "
-            f"key, or hand-edit _Schema/project-keys.yaml if this is a "
-            f"deliberate new concept."
+            f"{close_match!r} (edit distance {distance}). Send {close_match!r} if you mean that "
+            f"project. For a new project, send a key that is spelled more differently, such as "
+            f"{key!r} with one more word."
         )
 
 
@@ -721,23 +722,84 @@ def _levenshtein(a: str, b: str, *, max_dist: int = 3) -> int:
     return prev[-1]
 
 
-# Distance ≤ this many edits → assume typo and block. Single-char typos
-# (e.g. project-alhpa/project-alpha) get caught; deliberately new keys with
-# 3+ edits from anything existing flow through silently.
-_TYPO_DISTANCE_THRESHOLD = 2
+def _neighbours_swapped(left: str, right: str) -> bool:
+    """Whether two keys differ only by one swap of two neighbouring characters, such as `wrok` and `work`."""
+    apart = [index for index, (a, b) in enumerate(zip(left, right, strict=False)) if a != b]
+    return (
+        len(left) == len(right) and len(apart) == 2 and apart[1] == apart[0] + 1
+        and left[apart[0]] == right[apart[1]] and left[apart[1]] == right[apart[0]]
+    )
 
 
-def _closest_existing_key(
-    new_key: str, existing_keys: list[str]
-) -> tuple[str, int] | None:
-    """Return `(closest_key, distance)` if within the typo threshold, else None."""
-    best: tuple[str, int] | None = None
-    for existing in existing_keys:
-        d = _levenshtein(new_key, existing, max_dist=_TYPO_DISTANCE_THRESHOLD)
-        if d <= _TYPO_DISTANCE_THRESHOLD:
-            if best is None or d < best[1]:
-                best = (existing, d)
-    return best
+def refuse_near_key(registry: ProjectRegistry, key: str) -> None:
+    """Refuse a new `key` that is close to a registered one, for a call that moves the pages of a project.
+
+    A wrong word there files every page that the call names in the wrong place, so its caller confirms the word.
+    """
+    near = () if key in registry.project_to_folder else word_match.near_words(
+        key, word_match.known(registry.project_to_folder))
+    if near:
+        raise ProjectKeyTypoError(key, near[0], _levenshtein(key, near[0]))
+
+
+def _told_apart(vault_root: Path, held: tuple[str, str], new: str) -> bool:
+    """Whether an access rule may judge a page of the `held` project (key, folder) otherwise than one of `new`.
+
+    The folders are those of every note type that a project files, also the vault's own types.
+    """
+    from . import layout, note_types
+    from .governance import membership
+
+    lay = layout.of(vault_root)
+    above = [] if lay is layout.Layout.ROOT else [
+        (kb_root(vault_root) / str(layout.area_folder(kind, lay))).relative_to(vault_root).as_posix()
+        for kind in note_types.Basis(vault_root, owner_local=True).filed_by("project")
+    ]
+    names = held[1].strip("/"), _title_case_slug(new)
+    return membership.told_apart(
+        vault_root, [(f"{area}/{names[0]}/", f"{area}/{names[1]}/") for area in above], (held[0].lower(), new.lower()))
+
+
+def _refuse_slip_out_of_a_rule(vault_root: Path, new: str, held: Mapping[str, str]) -> None:
+    """Refuse the `new` key where an access rule tells it from a close one in `held` (key to folder).
+
+    `plan_project_keys` asks for every route that registers a key, so that none of them can leave the question out.
+    """
+    for close in word_match.near_words(new, word_match.known(held), widely=True):
+        if _told_apart(vault_root, (close, held[close]), new):
+            raise ProjectKeyTypoError(new, close, _levenshtein(new, close))
+
+
+def meant_keys(vault_root: Path, keys: Iterable[str]) -> list[str]:
+    """Each project key as the save stores it, in order.
+
+    A key that differs from a registered one only in case or separators is that one. Any other new key keeps its word in
+    the form of a key, and the reply names a registered one that is close: `william` and `williams` can be two projects. A value that cannot be a key stays as it is, for the refusal that names the form.
+
+    A new key is refused when an access rule tells it from a registered one that is close: a slip must not take a page
+    out of its rule (`ProjectKeyTypoError`).
+    """
+    asked = list(keys)
+    held = load_project_registry(vault_root).project_to_folder
+    if all(key in held for key in asked):
+        return asked
+    spellings = word_match.known(held)
+    meant: list[str] = []
+    for key in asked:
+        if not isinstance(key, str) or key in held:
+            meant.append(key)
+            continue
+        if (same := word_match.same_spelling(key, spellings)) is not None:
+            meant.append(same)
+            continue
+        spelled = re.sub(r"[\s_]+", "-", key.strip().lower())
+        new = spelled if _SLUG_RE.fullmatch(spelled) else key
+        _refuse_slip_out_of_a_rule(vault_root, new, held)
+        if near := word_match.near_words(new, spellings):
+            word_match.note(
+                f"Its project is the new {new}, close to the known {near[0]}. If that is wrong, set the project on the page")
+        meant.append(new)
+    return meant
 
 
 def _bootstrap_registry_text() -> str:
@@ -890,9 +952,7 @@ def plan_project_keys(
                     raise ValueError("prepared project registration no longer matches")
                 introductions.append(replay)
             continue
-        close = _closest_existing_key(raw, list(proposed_folders))
-        if close is not None:
-            raise ProjectKeyTypoError(raw, close[0], close[1])
+        _refuse_slip_out_of_a_rule(root, raw, proposed_folders)
         named = (folders or {}).get(raw) if replay is None else None
         folder_name = replay.folder if replay is not None else (
             require_portable_folder(named) if named is not None else _title_case_slug(raw, known_folders)

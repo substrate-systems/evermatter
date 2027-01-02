@@ -400,7 +400,7 @@ def test_invalid_refresh_flag_keeps_facade_argument_validation(paired, refresh):
 
 @pytest.mark.parametrize("scaffold", [True, False])
 @pytest.mark.parametrize("identity_source", ["explicit", "derived", "derived-defaulted"])
-def test_identical_planning_replay_has_exact_per_mode_outcome(paired, scaffold, identity_source):
+def test_an_identical_planning_add_replays_in_both_modes(paired, scaffold, identity_source):
     invoke, roots, handle = paired
     text = manifest_text("planning")
     if identity_source == "derived-defaulted":
@@ -415,9 +415,11 @@ def test_identical_planning_replay_has_exact_per_mode_outcome(paired, scaffold, 
     first = [invoke(mode, "planning", "add", **args) for mode in (0, 1)]
     same_wire(*first)
     before = tuple(handle.connection.iterdump())
-    with pytest.raises(OpError) as caught:
-        invoke(0, "planning", "add", **args)
-    assert caught.value.code == "PLAN_ID_CONFLICT"
+    files = {path: path.read_bytes() for path in roots[0].rglob("*.md")}
+    in_files = invoke(0, "planning", "add", **args)
+    assert in_files["outcome"] == "replayed" and mutation_terminal.valid_planning_receipt(in_files)
+    assert in_files["after_item_hash"] == first[0]["after_item_hash"]
+    assert {path: path.read_bytes() for path in roots[0].rglob("*.md")} == files
     replay = invoke(1, "planning", "add", **args)
     assert mutation_terminal.valid_planning_receipt(replay)
     assert mutation_terminal.valid_collection_receipt(replay)

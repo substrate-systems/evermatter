@@ -152,8 +152,10 @@ CALLS: dict[str, list[Step]] = {
         claim("Bound pier", "Tar keeps the rope", "kept", relation=("supports", TIDE)),
         listed("Bound pier"),
         removed("Bound pier", shown(2, "named_id_2"), "page_unported", unlinked_reason=None),
-        removed("Bound pier", shown(2, "named_id_2")),
-        removed("Bound pier", shown(2, "named_id_1"), unlinked_reason=None),
+        claim("Bound pier", "Pitch keeps the rope", "pitch", relation=("supports", TIDE)),
+        listed("Bound pier"),
+        removed("Bound pier", shown(5, "named_id_2")),
+        removed("Bound pier", shown(5, "named_id_1"), unlinked_reason=None),
     ],
     # Lines of the same words, with a name and without one.
     "removed_equal": [

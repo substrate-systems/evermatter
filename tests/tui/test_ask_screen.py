@@ -182,8 +182,7 @@ async def test_unrelated_group_does_not_cancel_search(make_app, fake_backend):
         assert results.option_count == 3
 
 
-async def test_write_back_asks_the_governed_question_before_saving(make_app, fake_backend):
-    fake_backend.require_relation_review = True
+async def test_write_back_without_a_link_saves_in_one_step_and_says_so(make_app, fake_backend):
     app = make_app()
     async with app.run_test(size=(120, 40)) as pilot:
         await _ask(app, pilot, "queue")
@@ -193,29 +192,9 @@ async def test_write_back_asks_the_governed_question_before_saving(make_app, fak
         app.screen.query_one("#writeback-content").text = "Bounded queues shed load predictably."
         await pilot.press("ctrl+s")
         await _settle(app, pilot)
-        assert app.screen.__class__.__name__ == "ConfirmModal", (
-            "an unlinked note must put the relation review to the user"
-        )
-        assert not fake_backend.remembered, "nothing may be written before the answer"
-        await pilot.press("enter")  # 'Save unlinked — records your review'
-        await _settle(app, pilot)
-        assert fake_backend.remembered and fake_backend.remembered[0]["unlinked"] is True
-
-
-async def test_write_back_declined_writes_nothing(make_app, fake_backend):
-    fake_backend.require_relation_review = True
-    app = make_app()
-    async with app.run_test(size=(120, 40)) as pilot:
-        await _ask(app, pilot, "queue")
-        await pilot.press("w")
-        await pilot.pause()
-        app.screen.query_one("#writeback-content").text = "Bounded queues shed load."
-        await pilot.press("ctrl+s")
-        await _settle(app, pilot)
-        await pilot.press("escape")  # esc closes the governed question with no effect
-        await _settle(app, pilot)
-        assert not fake_backend.remembered
-        assert "not saved" in _text(app, "#ask-header")
+        assert app.screen.SCREEN_TITLE == "Ask"
+        assert len(fake_backend.remembered) == 1
+        assert any("not linked to another page yet" in note.message for note in app._notifications)
 
 
 async def test_refresh_reruns_the_last_query(make_app, fake_backend):

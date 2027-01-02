@@ -22,7 +22,7 @@ from test_collection_title_while_creating import CASES, as_caller, heard
 from test_governance_egress import write_rule, write_scope
 from test_write_no_loss import _mcp, _mcp_call
 
-from evermatter import write_intake
+from evermatter import prominence, write_intake
 from evermatter.collection_store import admission, authority, connection, ownership, runtime
 
 
@@ -117,6 +117,27 @@ def test_a_front_door_save_during_a_create_is_kept_and_lands_once(finishing, mon
     assert len(as_caller(root, tool, collection=path, action="query")["rows"]) == 1
     with sqlite3.connect(write_intake.store_path(root)) as intake:
         assert intake.execute("SELECT state FROM intake").fetchall() == [(write_intake.APPLIED,)]
+
+
+@pytest.mark.parametrize("starting", [{}, {"new_collection": {"natural_key": ["title"]}}], ids=["row", "first row"])
+def test_a_labelled_row_sent_during_a_create_lands_with_its_label(finishing, monkeypatch, tmp_path, starting):
+    """The collection that is being made has no field for the label, so the row that follows must add it."""
+    root = finishing.root
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "config.json"))
+    prominence.write_prominence("balanced")
+    create, tool, title, path, _folder, _calls = CASES["records"]
+    mcp = _front_door(root, monkeypatch)
+    assert operational(create(root))["status"] == "committed"
+    row = {"collection": title, "item": SAVES["records"][1], "sensitivity": ["health"], "why": "agreed", **starting}
+
+    refused = _mcp_call(mcp, "add_record", row)["error"]
+    finishing.finish()
+    saved = _mcp_call(mcp, "add_record", row)
+
+    assert refused["code"] == "COLLECTION_STORE_BUSY" and refused["kept"]["ref"]
+    assert "error" not in saved
+    (stored,) = as_caller(root, tool, collection=path, action="query")["rows"]
+    assert stored["sensitivity"] == ["health"]
 
 
 @pytest.mark.parametrize("profile", SAVES)

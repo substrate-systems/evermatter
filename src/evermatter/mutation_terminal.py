@@ -301,6 +301,14 @@ CAPTURE_SWEEP_NEXT = (
     "from memory, and stay silent if nothing qualifies."
 )
 
+#: The step a committed write offers when it left its page without any link. The write does not need it, so any
+#: step that the agent must take stands instead of it, never beside it.
+NOT_LINKED_YET_NEXT = (
+    "Optional. The page is saved and links to no other page yet. When its text names a related page, edit the saved "
+    "page: add a link to that page in the text, or a line `- <kind> [[page]]` under `## Relations`. Do not send the "
+    "page again. Do not ask the person."
+)
+
 #: What the agent tells the user when a write saved the page but a background update failed.
 _BACKGROUND_UPDATE_FAILED_NOTICE = (
     "Saved, but a background update failed, so this change may be missing from search results."
@@ -2093,19 +2101,18 @@ def _semantic_compilation_projection(leaf: Any) -> dict[str, Any] | None:
     return None
 
 
-def _relation_advisory_context(leaf: Mapping[str, Any]) -> Mapping[str, Any] | None:
-    """The semantic writer's lookup context for this committed write.
+def _semantic_fact(leaf: Any, key: str) -> Mapping[str, Any] | None:
+    """The mapping the semantic writer nested in this leaf under `key`.
 
-    The writer nests it with the advisory facts, so a creation carries it under `creation`, an
-    edit under `semantic`, and a bare result at the top. The first container that holds one wins.
+    A creation carries it under `creation`, an edit under `semantic`, and a bare result at the top.
+    The first container that holds one wins.
     """
-    for container_key in ("creation", "semantic", None):
-        container = leaf if container_key is None else leaf.get(container_key)
-        context = (
-            container.get("_relation_advisory_context") if isinstance(container, Mapping) else None
-        )
-        if isinstance(context, Mapping):
-            return context
+    if not isinstance(leaf, Mapping):
+        return None
+    for container in (leaf.get("creation"), leaf.get("semantic"), leaf):
+        fact = container.get(key) if isinstance(container, Mapping) else None
+        if isinstance(fact, Mapping):
+            return fact
     return None
 
 
@@ -2119,7 +2126,7 @@ def _relation_advisory_projection(leaf: Any) -> dict[str, Any] | None:
     """
     if not isinstance(leaf, Mapping):
         return None
-    context = _relation_advisory_context(leaf)
+    context = _semantic_fact(leaf, "_relation_advisory_context")
     labels: set[str] = set()
     facts_truncated = False
     registry_hash: str | None = None
@@ -2583,7 +2590,7 @@ def needs_review_terminal(leaf_result: Any) -> Any:
     """
     if not _is_guarded_precommit(leaf_result):
         return leaf_result
-    committable = bool(leaf_result.get("committable_after_review"))
+    committable = bool(leaf_result.get("committable_without_review"))
     terminal: dict[str, Any] = {
         "_terminal": _TERMINAL_MARKER,
         "version": _TERMINAL_VERSION,
@@ -2592,8 +2599,8 @@ def needs_review_terminal(leaf_result: Any) -> Any:
         "terminal": False,
         "mutated": False,
         "next_action": (
-            "Re-issue the same call with the returned draft identity and an explicit "
-            "relation disposition to commit it. This response is not a failure."
+            "Re-issue the same call with the returned draft identity to commit it. "
+            "This response is not a failure."
             if committable
             else "Resolve the reported blocking findings, then re-validate. This "
             "response is not a failure."
@@ -3138,6 +3145,13 @@ def project_terminal(
             and isinstance(leaf.get("outcome"), str)
         ):
             compact["user_summary"] += f". {leaf['outcome']}"
+        if isinstance(leaf, Mapping) and isinstance(leaf.get("kind_open"), str):
+            compact["user_summary"] += f". {leaf['kind_open']}"
+        if isinstance(leaf, Mapping) and isinstance(read := leaf.get("words_read"), list):
+            # A word that the save read from a slip, or kept beside a close known one (`word_match.note`).
+            lines = [line for line in read if isinstance(line, str)]
+            compact["user_summary"] += "".join(f". {line}" for line in lines)
+            compact["words_read"] = lines  # a save that waited is told by its receipt, which has words of its own
         if isinstance(leaf, Mapping) and isinstance(broken := leaf.get("links_broken"), list):
             # A remove left these readable pages linking to nothing; the agent tells the person.
             compact["links_broken"] = [title for title in broken if isinstance(title, str)]
@@ -3512,6 +3526,10 @@ def project_terminal(
         compact.setdefault("next_action", filing_step)
     if (left_out := not_recorded_step(leaf)) is not None:
         compact["next_action"] = " ".join(filter(None, (left_out, compact.get("next_action"))))
+    if (_semantic_fact(leaf, "contract_result") or {}).get("not_linked_yet") is True:
+        compact["not_linked_yet"] = True
+        if result.get("mutated") is True and capture_sweep is None:
+            compact.setdefault("next_action", NOT_LINKED_YET_NEXT)
     reply, operational = _agent_reply(
         compact,
         result,
@@ -3765,7 +3783,8 @@ def valid_record_receipt(value: Any) -> bool:
             or any(character not in "0123456789abcdef" for character in hash_value)
         ):
             return False
-    if not (
+    # A replayed append can find a row that a person wrote in the file, and no transition wrote that.
+    if not (correlation is None and operation == "append" and outcome == "replayed") and not (
         isinstance(correlation, str)
         and len(correlation) == 24
         and all(character in "0123456789abcdef" for character in correlation)
@@ -3946,7 +3965,8 @@ def valid_planning_receipt(value: Any) -> bool:
         if hash_value is not None and not _hash(hash_value):
             return False
     correlation = value.get("audit_correlation")
-    if not (
+    # As for a record: a replayed add can find an item that a person wrote in the file.
+    if not (correlation is None and operation == "add" and value.get("outcome") == "replayed") and not (
         isinstance(correlation, str)
         and len(correlation) == 24
         and all(character in "0123456789abcdef" for character in correlation)

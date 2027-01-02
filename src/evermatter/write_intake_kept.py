@@ -1445,14 +1445,20 @@ def _written_key(vault_root: Path, attempt: Attempt,
                       or write_intake_target.named_row_key(custody, leaf))
             resolved = guard = None
             if custody.binding is not None:
-                try:
-                    resolved, guard = write_intake_guard.bound_recorded(
-                        vault_root, custody, leaf, dead_claim=attempt.claim_key is not None,
-                    )
-                except request_budget.ReadBudgetExhausted:
-                    raise
-                except Exception:  # noqa: BLE001 - a statement that the page does not hold still names its page
-                    log.debug("a kept row's exact target could not be read", exc_info=True)
+                # A read that only asks to be tried again is asked once more: a row kept without the version of its
+                # page can never be redeemed.
+                for last in (False, True):
+                    try:
+                        resolved, guard = write_intake_guard.bound_recorded(
+                            vault_root, custody, leaf, dead_claim=attempt.claim_key is not None,
+                        )
+                        break
+                    except request_budget.ReadBudgetExhausted:
+                        raise
+                    except Exception as error:  # noqa: BLE001 - a statement that the page does not hold still names its page
+                        log.debug("a kept row's exact target could not be read", exc_info=True)
+                        if last or not write_intake_target.soon(error):
+                            break
             if custody.names_a_page and resolved is None:
                 # The save can land under another name of its page (`_settle_resend`).
                 page = write_intake_bound_target.named_page(Path(vault_root), leaf.get("path"))
