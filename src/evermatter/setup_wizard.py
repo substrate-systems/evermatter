@@ -839,11 +839,13 @@ def run_setup(
     print_fn("  Adoption: run `evermatter adopt` anytime for manifest review, source copy, and compile planning.")
     print_fn("")
 
-    # 3. init — never forced from the wizard
+    # 3. init — never forced from the wizard, except in a folder without any page: there it replaces nothing,
+    # and without the starter pages every save would be refused.
+    from . import needed_pages
     from .collection_store import admission
 
     try:
-        created = init_module.init_vault(vault_path)
+        created = init_module.init_vault(vault_path, force=needed_pages.awaits_starter_pages(vault_path))
         report("init", f"[done] {managed_root_label()} scaffold created")
         if (storage := created.get("original_storage")) is not None and storage["layout"] != "shared":
             print_fn(f"    {storage['action']}")

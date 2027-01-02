@@ -26,6 +26,21 @@ Before a service start checks its folder, it SHALL put back the missing shipped 
 - **WHEN** the configured folder has no state record and no shipped files
 - **THEN** the start writes nothing in it and is refused as before
 
+### Requirement: Set-up starts a vault in a folder without pages
+
+Where the managed folder is there and holds no page, `evermatter setup` SHALL add the pages of a new vault, so that the first save finds the lists it needs. It SHALL leave every other file as it is. Where the folder holds a page, set-up SHALL add no list.
+
+#### Scenario: A person made the folder by hand
+
+- **WHEN** a person makes an empty `Knowledge Base` folder and runs `evermatter setup` on it
+- **THEN** the index, the log and the index of sources are there
+- **AND** the first save is written
+
+#### Scenario: A sync has brought some pages
+
+- **WHEN** the folder holds a page and none of the lists
+- **THEN** set-up adds no list, and the page stays as it is
+
 ### Requirement: A forced overlay keeps the owner's settings
 
 `evermatter init --force` SHALL NOT replace a file that exists in the schema overlay folder `_Schema/`, on file storage and in the single store. It SHALL add each shipped file that is missing from the folder.

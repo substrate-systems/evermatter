@@ -20,10 +20,12 @@ from types import SimpleNamespace
 import pytest
 import test_vault_store_default_migration as default_migration_tests
 import yaml
+from conftest import initialize_vault_state_offline
 from test_vault_store_default_migration import RELEASED, coordinator_url  # noqa: F401
 
 from evermatter import (
     client_config,
+    commands,
     init,
     knowledge_packs,
     layout,
@@ -38,6 +40,8 @@ from evermatter.cli_ops import OpError
 from evermatter.collection_store import capability
 from evermatter.collection_store.connection import CollectionStoreError
 from evermatter.domain_packs import record
+from evermatter.governance.principal import library_scope
+from evermatter.schema import load_source_schema
 from evermatter.vault import read_guarded_text
 from evermatter.vault_store import default_migration, read
 from evermatter.vault_store import mode as store_mode
@@ -71,6 +75,38 @@ def _messy_vault(tmp_path: Path) -> Path:
     (daily / "2026-01-05.md").write_text("- 09:00 log\n", encoding="utf-8")
     (vault / "floating.md").write_text("note\n", encoding="utf-8")
     return vault
+
+
+@pytest.mark.parametrize("own", [None, "Notes/Insights/Tides.md"])
+def test_setup_gives_a_folder_without_pages_what_a_first_save_needs(tmp_path, monkeypatch, own) -> None:
+    """Defect: a `Knowledge Base` folder made by hand got no starter page, so every save in it was refused."""
+    vault, home = tmp_path / "vault", tmp_path / "home" / "claude"
+    kb = vault / "Knowledge Base"
+    kb.mkdir(parents=True)
+    home.mkdir(parents=True)
+    (kb / "photo.png").write_bytes(b"png")
+    if own:
+        (kb / own).parent.mkdir(parents=True)
+        (kb / own).write_text("# Tides\n\nMy own page.\n", encoding="utf-8")
+
+    _code, out = _setup(vault, home, Recorder())
+
+    lists = [kb / name for name in ("index.md", "log.md", "Sources/index.md")]
+    if own:  # Its lists may still be on their way, so set-up starts no second set beside them.
+        assert (kb / own).read_text(encoding="utf-8") == "# Tides\n\nMy own page.\n"
+        assert "already exists" in out and not any(page.exists() for page in lists)
+        return
+    assert all(page.is_file() for page in lists) and (kb / "photo.png").read_bytes() == b"png"
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    initialize_vault_state_offline(vault, source="a folder made by hand")
+    with library_scope():
+        saved = commands.op_capture_source(
+            vault, load_source_schema(vault), content="High water at six.", title="Tide table", source_kind="article")
+    assert (vault / saved["source"]["path"]).is_file()
+
+    (kb / "index.md").write_text("# My own index\n", encoding="utf-8")
+    _setup(vault, home, Recorder())
+    assert (kb / "index.md").read_text(encoding="utf-8").startswith("# My own index")
 
 
 def test_default_claude_config_path_honors_relocated_config_dir(tmp_path: Path) -> None:

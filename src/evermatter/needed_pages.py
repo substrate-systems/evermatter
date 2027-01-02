@@ -183,6 +183,17 @@ def _holds_a_page(vault_root: Path) -> bool:
     )
 
 
+def awaits_starter_pages(vault_root: Path) -> bool:
+    """Whether the managed root is there without any page, such as a folder that a person made by hand.
+
+    Only a set-up asks this, because only a person's own act may start a vault in such a folder.
+    """
+    from .vault import kb_root
+    from .vault_store import mode
+
+    return kb_root(vault_root).is_dir() and not mode.store_mode_active(vault_root) and not _holds_a_page(vault_root)
+
+
 def require_vault_here(vault_root: Path) -> None:
     """Raise `VaultNotConnected` unless the rest of the vault is there, before a missing page is built again.
 
