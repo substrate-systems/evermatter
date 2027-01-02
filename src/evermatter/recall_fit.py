@@ -36,7 +36,8 @@ _STEPS: tuple[tuple[str, str], ...] = (
     ("skills", _OWN), ("map", _GONE), ("stance", _GONE),
     # These come once, not on every call: behind the map, which fills any room, none would ever arrive.
     ("learning", _GONE), ("vocabulary_delta", _GONE), ("episode_due", _GONE),
-    ("capture_policy", _GONE), ("domain_profiles", _GONE), ("relevant_due_refs", _GONE),
+    # An upkeep item comes at a session start alone. The whole policy comes again on the next call.
+    ("capture_policy", _GONE), ("upkeep", _GONE), ("domain_profiles", _GONE), ("relevant_due_refs", _GONE),
     # An own skill only shares words or a page with the turn, so it costs nothing that the turn reached.
     ("skills", _GONE), (_RULES, _USE),
     ("records", _GONE), ("subject_records", _GONE), ("positions", _GONE), ("task_context", _METHODS),
