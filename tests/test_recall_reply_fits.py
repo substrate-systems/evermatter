@@ -296,10 +296,11 @@ def test_a_held_list_stays_held_where_a_marked_skill_has_no_room(vault: Path, re
     assert reply == expected
 
 
-def test_a_marked_skill_takes_no_room_from_the_first_lead(vault: Path, reply_text) -> None:
-    reply = json.loads(reply_text(_with_always(_packet()), max_chars=SIZES[0]))
+@pytest.mark.parametrize("size", range(1500, 2001, 100))
+def test_a_marked_skill_takes_no_room_from_the_first_lead(vault: Path, reply_text, size: int) -> None:
+    plain, reply = (json.loads(reply_text(packet, max_chars=size)) for packet in (_packet(), _with_always(_packet())))
 
-    assert reply["task_context"]["candidates"]
+    assert [name in reply for name in ("task_context", "standing_rules")] == [name in plain for name in ("task_context", "standing_rules")]
 
 
 def test_a_marked_skill_never_makes_a_small_recall_fail(vault: Path, reply_text) -> None:
