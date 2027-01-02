@@ -2,7 +2,7 @@
 
 ### Requirement: Maps responses serve the profiles that a turn touches
 
-Unless `EXOMEM_ACTIVATION_PROFILES=off`, each maps response SHALL carry `domain_profiles` with each profile that the turn may concern; the agent decides which apply.
+Unless `EXOMEM_ACTIVATION_PROFILES=off`, each maps response SHALL carry `domain_profiles` with each profile that stands out for the turn whole, and SHALL name the others once per conversation; the agent decides which apply.
 
 #### Scenario: The block has a fixed shape
 - **WHEN** a maps response carries `domain_profiles`
@@ -15,7 +15,7 @@ Unless `EXOMEM_ACTIVATION_PROFILES=off`, each maps response SHALL carry `domain_
 - **AND** A semantic reading SHALL score each profile page's stored chunks against the turn's vector and take the page's best chunk score. The vector is the one the activation pass already encoded: the turn slice's, or the task-context dense lane's when the slice encodes nothing, as on a small catalogue. The response SHALL NOT encode the turn again.
 - **AND** The semantic reading SHALL cost in proportion to the number of profile pages, not the size of the vault.
 - **AND** A lexical reading SHALL run one bounded keyword query over the same pages. It SHALL read the catalogue at the lexical checkpoint the activation request already holds, and SHALL NOT take a new freshness snapshot or walk the vault. A catalogue that is not ready at that checkpoint leaves the reading unrun.
-- **AND** A page that the semantic reading scored SHALL be selected only when its semantic score reaches the semantic floor. Where at least six pages have such a score, none SHALL be selected by it unless the best score lies above their median by the encoder's margin. Its keyword score SHALL neither select nor rank it. A page that the semantic reading did not score SHALL be selected when its keyword score reaches `budgets.profile_lexical_floor`. Both floors SHALL be set so that a profile too many is served rather than one that fits is kept out. The keyword query SHALL run only when at least one candidate page has no semantic score.
+- **AND** A page that the semantic reading scored SHALL be selected only when its semantic score reaches the semantic floor. Where at least six pages have such a score, none SHALL be selected by it unless the best score lies above their median by the encoder's margin. So a turn about what many similar profiles share MAY select none of them. Its keyword score SHALL neither select nor rank it. A page that the semantic reading did not score SHALL be selected when its keyword score reaches `budgets.profile_lexical_floor`. Both floors SHALL be set so that a profile too many is served rather than one that fits is kept out. The keyword query SHALL run only when at least one candidate page has no semantic score.
 - **AND** Pages selected by their semantic score SHALL rank before pages selected by their keyword score, and within each group by the selecting score divided by its floor, and the response SHALL keep at most `budgets.profile_domains_max` selected domains, where the vault sets that cap. A selected domain that this cap cuts SHALL be listed in `omitted` with its `domain`, `label`, `ref` and `basis`, after the same admission as a served one, unless it is already served as an ancestor of a kept domain. Subject domains have their own cap, and ancestors follow after both caps, so they count against neither.
 - **AND** The semantic floor and its margin SHALL be stored with the encoder that they were set on. An encoder without its own SHALL use a floor of 0.5 and no margin. `budgets.profile_semantic_floor`, a number in 0..1, SHALL replace the floor when the vault sets it.
 - **AND** `budgets.profile_lexical_floor` accepts a number in 0..100 and ships as 8.5. `budgets.profile_domains_max` accepts a whole number in 1..8, and SHALL NOT be set in the shipped file.
@@ -32,6 +32,7 @@ Unless `EXOMEM_ACTIVATION_PROFILES=off`, each maps response SHALL carry `domain_
 - **AND** Both are vault-owned activation conventions that only stop a runaway reply, with shipped defaults of 15000. Each accepts a whole number in 0..20000, and 0 turns profiles off.
 - **AND** Over a ceiling, the longest lines SHALL be cut to one common length and end in `…`, and no shorter line SHALL change. Where lines of 160 characters do not fit either, the last profiles SHALL be listed in `omitted` instead.
 - **AND** `note` SHALL say that lines were cut, and that `omitted` names further profiles, each only when it is so.
+- **AND** `omitted` SHALL list up to 100 profiles and `others` SHALL hold up to 8,000 characters of names. Past either bound the block SHALL give the count of the rest and the call that lists them.
 - **AND** The block SHALL have its own bound. It SHALL neither reduce the request's `max_chars` nor count in `budget.used_chars`.
 
 #### Scenario: The profile block applies the fitting and release rules
@@ -164,6 +165,12 @@ Unless `EXOMEM_ACTIVATION_PROFILES=off`, each maps response SHALL carry `domain_
 - **THEN** `others` names in one line every admitted profile that the caller was not sent, with the call that opens one
 - **AND** a later turn with the returned continuity token carries no `others`
 
+#### Scenario: A reply without room leaves the names owed
+
+- **WHEN** the reply is cut to the caller's size and `others` does not fit, or the hook does not print it
+- **THEN** the continuity token does not say that the names were delivered
+- **AND** the next turn with that token carries `others` when its reply has room
+
 #### Scenario: A name opens its profile
 
 - **WHEN** the turn is the label of a profile's domain and nothing else, and no reading would select that profile
@@ -171,8 +178,9 @@ Unless `EXOMEM_ACTIVATION_PROFILES=off`, each maps response SHALL carry `domain_
 
 #### Scenario: A client's profile stays with its project
 
-- **WHEN** a profile page belongs to a project that the project registry marks `tenant_scoped`, and the request neither works on that project nor says the profile's label or key
-- **THEN** no part of the reply serves or names that profile
+- **WHEN** a profile page names a project that the project registry marks `tenant_scoped`, or such projects alone hold its domain in that registry, and the request neither works on that project nor says the profile's label or key
+- **THEN** neither `domain_profiles` nor the profile of a session start serves or names that profile
+- **AND** the other parts of the reply treat its page as any other page
 - **AND** a request that works on the project, or that says the name, treats it as any other
 
 ### Requirement: The start-of-turn hook renders the profiles
@@ -215,7 +223,8 @@ A served profile line that is a semantic unit SHALL carry `categories`, and ever
 
 #### Scenario: The compact reply keeps the categories
 - **WHEN** a client receives the compact form of a maps response that serves a `[goal]` line
-- **THEN** the line keeps its `categories` and the block keeps its `category_definitions`
+- **THEN** the line is text that opens with `[goal]`, under the one reference of its page, and has no `categories` and no reference of its own
+- **AND** the block keeps its `category_definitions`
 
 ## ADDED Requirements
 
@@ -246,6 +255,14 @@ A page relation whose definition declares the behaviour `nests_domain`, from one
 #### Scenario: The domain has another parent
 - **WHEN** `board-games` has the parent `hobbies`
 - **THEN** it keeps that parent, and the reply names both
+
+#### Scenario: The relation is removed
+- **WHEN** a later save removes the relation that gave `board-games` its parent
+- **THEN** the domain keeps that parent until its `parent` in the domain registry is changed
+
+#### Scenario: A page that the writer may not see
+- **WHEN** the save, or a page that it points at or that points at it, concerns a profile page that the writer may not see
+- **THEN** the reply and the registry are the same as in a vault without that page
 
 #### Scenario: A loop
 - **WHEN** `games` already builds on `board-games`
