@@ -1974,14 +1974,15 @@ def _cut_by_topic(vault_root: Path, paths: Iterable[Path]) -> bool:
     Only in the process that takes what is queued. A command line, or a server without its file watcher, embeds the
     page itself.
     """
-    from . import embeddings, file_watcher, semantic_segments
+    from . import embeddings, file_watcher, media_engines, semantic_segments
     from . import find as find_module
 
     if not semantic_segments.semantic_segments_enabled() or not file_watcher.reconciling(vault_root):
         return False
     pages = (find_module._CACHE.get(path, vault_root) for path in paths if path.suffix.lower() == ".md")
     return any(
-        page is not None and embeddings._chunks_for_page(vault_root, page, allow_encode=False) is None for page in pages)
+        page is not None and page.media_type in media_engines.SPEECH_KINDS
+        and embeddings._chunks_for_page(vault_root, page, allow_encode=False) is None for page in pages)
 
 
 @call_spans.timed("index.upsert_after_write")

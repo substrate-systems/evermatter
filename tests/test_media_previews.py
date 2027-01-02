@@ -734,6 +734,15 @@ def test_enabling_previews_does_not_queue_old_filings_in_a_broad_pass(vault, ser
     assert store.get_by_binary(vault / path, media_type=media_jobs.PREVIEW_MEDIA_TYPE) is None
 
 
+def test_previews_are_a_default_only_where_the_owner_runs_the_server():
+    from evermatter import media_engines
+
+    assert media_engines.PREVIEWS in media_engines.deployed_engines({})
+    hosted = media_engines.deployed_engines({"EVERMATTER_HOSTED_CELL": "1"})
+    assert hosted == media_engines.deployed_engines({}) - {media_engines.PREVIEWS}
+    assert media_engines.deployed_engines({"EVERMATTER_HOSTED_CELL": "1", "EVERMATTER_MEDIA_ENGINES": "previews"}) == {"previews"}
+
+
 def test_inline_debug_keeps_stored_previews_but_admits_no_preview_work(vault, served, monkeypatch):
     from evermatter import media_engines
 

@@ -1858,7 +1858,14 @@ def test_a_link_that_names_no_video_is_saved_and_the_reply_says_that_no_comments
     assert video.all_starts() == []
 
 
-@pytest.mark.parametrize("value", [5000, 1, "newest", "", "ALL", ["all"], True])
+@pytest.mark.parametrize(("value", "every"), [("all", True), ("ALL", True), (" All ", True), (True, True), (False, False), (None, False)])
+def test_a_value_with_one_meaning_is_taken(value, every):
+    from evermatter import link_comments
+
+    assert link_comments.asks_for_all(value) is every
+
+
+@pytest.mark.parametrize("value", [5000, 1, "newest", "", ["all"]])
 def test_another_value_is_refused_before_any_read_and_names_the_one_that_counts(saves, video, value):
     reply = saves.save(options={"comments": value})
 

@@ -122,9 +122,9 @@ def fresh(
 
 def asks_for_all(value: object) -> bool:
     """Whether a save's `comments` option asks for all comments; a ValueError names the one value that counts."""
-    if value is None:
+    if value is None or value is False:
         return False
-    if value != ALL:
+    if value is not True and not (isinstance(value, str) and value.strip().lower() == ALL):
         raise ValueError(f'INVALID_COMMENTS: `comments` takes only "{ALL}"; send "{ALL}", or leave it out')
     return True
 

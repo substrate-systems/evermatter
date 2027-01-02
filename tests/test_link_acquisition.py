@@ -1616,6 +1616,18 @@ def test_the_words_of_a_very_long_page_are_saved_where_no_engine_reads_the_file_
     assert len(text) > 150_000 and all(f"On day {day} the sea" in text for day in (0, 2_000, 3_999))
 
 
+@_needs_trafilatura
+def test_a_page_that_is_too_long_to_store_says_so_in_the_line_for_the_person(upload_env, origin, monkeypatch, tmp_path):
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "")
+    monkeypatch.setattr(policy, "MAX_SUPPLIED_TEXT_BYTES", 20)
+    origin.serve("/article", ARTICLE)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
+
+    assert (reply["outcome"], reply["text"]) == ("saved", "none")
+    assert "longer than one stored page holds, so it cannot be searched" in reply["user_summary"]
+
+
 # --- a link to a picture ----------------------------------------------------------------------------------
 
 

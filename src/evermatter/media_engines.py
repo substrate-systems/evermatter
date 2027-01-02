@@ -84,7 +84,9 @@ def deployed_engines(env: Mapping[str, str] | None = None) -> frozenset[str]:
     values = os.environ if env is None else env
     raw = values.get(ENGINES_ENV)
     if raw is None:
-        return frozenset() if cloud_cell.cloud_mode_enabled(values) else frozenset(_PERSONAL_DEFAULTS)
+        if cloud_cell.cloud_mode_enabled(values):
+            return frozenset()
+        return frozenset(_PERSONAL_DEFAULTS) - (frozenset() if cloud_cell.personal_server(values) else {PREVIEWS})
     named = {part.strip().lower() for part in raw.split(",") if part.strip()}
     unknown = named.difference(ENGINES)
     if unknown:

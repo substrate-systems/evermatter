@@ -64,6 +64,7 @@ SAVED, SAVED_LINK_ONLY, ALREADY_SAVED = "saved", "saved_link_only", "already_sav
 SAVED_TEXT_ONLY = "saved_text_only"
 STILL_WORKING, REFUSED, FAILED, UNCLASSIFIED = "still_working", "refused", "failed", "unclassified"  # nosemgrep: ep-word-set -- the closed outcomes the spec fixes.
 # The closed text states of a `saved` reply.
+_TEXT_TOO_LONG = "the page's main text is longer than one stored page holds"
 TEXT_READY, TEXT_PENDING, TEXT_NONE = "ready", "pending", "none"  # nosemgrep: ep-word-set -- the closed text states the spec fixes.
 # The steps of a job that parse a page or a feed in this process. A record names the one that began and did not end.
 _UNREAD: Any = object()  # what a reading step leaves when it raised
@@ -1281,6 +1282,8 @@ def _outcome_summary(outcome: str, result: Mapping[str, Any], title: str) -> str
     if outcome == SAVED:
         text = {TEXT_READY: "its text is ready to read", TEXT_PENDING: "its text is ready once extraction finishes",
                 TEXT_NONE: "this service does not extract its text"}[result["text"]]
+        if result["text"] == TEXT_NONE and (result.get("diagnostics") or {}).get("main_text") == _TEXT_TOO_LONG:
+            text = "its text is longer than one stored page holds, so it cannot be searched"
         return f"Saved {title}. The original is stored; {text}."
     if outcome == SAVED_LINK_ONLY:
         return f"Only the link to {title} was kept — the item itself is not stored: {_sentence(result.get('reason'))}"
@@ -1748,7 +1751,7 @@ class _Job:
         if not policy.text_fits(text):
             result = self._file_original(
                 principal, fetched, supplied=None, text_state=self._text_state(fetched.staged), handle=handle)
-            result.setdefault("diagnostics", {})["main_text"] = "the page's main text is longer than one stored page holds"
+            result.setdefault("diagnostics", {})["main_text"] = _TEXT_TOO_LONG
             return result
         # The filing with the text is planned first, so a job that is adopted in the next step files the text from here.
         planned = _filing(fetched, supplied=text, text_state=TEXT_READY)
