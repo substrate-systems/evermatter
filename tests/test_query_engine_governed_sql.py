@@ -983,8 +983,10 @@ def test_a_cloud_cell_kills_a_statement_past_its_time_and_caps_its_worker(
 
     monkeypatch.setattr(sql_worker.Worker, "kill", read_caps_then_kill)
     started = time.monotonic()
-    # One instr call is one virtual-machine step, so only the wall-clock kill can end it.
-    error = refused(world, "SELECT instr(printf('%.900000c', 'a'), printf('%.450000c', 'a') || 'b')")
+    # No progress check runs between a few virtual-machine steps, so only the wall-clock kill can end this. A fast
+    # machine finishes one such call inside the backstop, so the statement holds four distinct ones.
+    calls = (f"instr(printf('%.900000c', 'a'), printf('%.450000c', 'a') || '{end}')" for end in "bcde")
+    error = refused(world, "SELECT " + " + ".join(calls))
     assert (error["code"], error["at"]) == ("QUERY_COST_LIMIT", "sql"), error
     assert time.monotonic() - started < _KILLED_BY
     [(memory, file_size)] = caps
