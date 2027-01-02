@@ -448,4 +448,5 @@ def test_recalls_over_both_surfaces_beside_saves_say_and_record_what_the_worker_
     assert served["rest"] and sum(served.values()) > served["rest"], served
     found = service.door()["door"]
     assert found["withdrawn"] == {}
-    assert all(one["differs"]["count"] == 0 for one in found["shadow"].values()), found["shadow"]
+    # As text: pytest cuts the picture of an object before the classes that say what differed.
+    assert all(one["differs"]["count"] == 0 for one in found["shadow"].values()), json.dumps(found["shadow"])

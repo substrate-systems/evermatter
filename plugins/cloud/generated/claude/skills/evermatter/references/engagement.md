@@ -111,10 +111,16 @@ later decision. Write each page through the [agent write loop](writing.md#agent-
   When the person wants a code hidden, keep a copy with it covered, or save the facts without the file. Do that
   before the save: no tool takes a kept file back. When you hold no file to send, save the facts and say that
   the picture was not kept.
+- **An idea the person is only thinking of**: something they may do, want or consider in their own
+  life or work beyond the day they say it, such as a change, a purchase, a project or a habit,
+  however unsure. Save it in the turn they say it, also beside another request, as an idea:
+  attributed, with the day they said it and its doubt, never as decided, agreed or promised, and
+  with no date they did not name.
 
-Not a stepping-stone: mid-thought exploration, brainstorm tangents and incidental names. A write
-never mentions what stays unwritten. Capture at the landing, not during the flight. Do not wait to
-be asked: "Did you save that?" after a result landed is the failure, not the prompt.
+Not a stepping-stone: thinking aloud about the task at hand, what is over by tomorrow, such as
+what to eat tonight, a feeling about the moment, a question that somebody else asked, and incidental
+names. A write never mentions what stays unwritten. Capture at the landing, not during the flight.
+Do not wait to be asked: "Did you save that?" after a result landed is the failure, not the prompt.
 
 ## Review the episode once
 

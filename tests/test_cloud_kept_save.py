@@ -196,7 +196,8 @@ def test_cloud_names_a_kept_save_for_its_window_then_counts_it_with_the_route_th
         reply = await call("activate_context", recall)
         after = reply["unsettled_writes"]
         # Counted exactly, named nowhere, with the one route that lists them.
-        assert (after["saves"], after["kept"]) == ([], 2)
+        # A reply that was cut says it in one sentence, without the empty list.
+        assert (after.get("saves", []), after["kept"]) == ([], 2)
         assert "review.queued_write" in after["summary"] and "review.queued_write" not in reply.get("user_summary", "")
         assert not any(ref in str(reply) for ref in refs)
         listing = await call("review_memory", {"mode": "queued-write"})

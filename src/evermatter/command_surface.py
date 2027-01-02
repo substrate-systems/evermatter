@@ -7,6 +7,7 @@ import hashlib
 import inspect
 import json
 import logging
+import math
 import sys
 import threading
 import time
@@ -2138,18 +2139,9 @@ def with_update_notice(result: typing.Any, vault_root: Path) -> typing.Any:
     return {key: item for key, item in result.items() if key != "update_notice"} | {"update_notice": notice}
 
 
-def _finds(fitted: typing.Any) -> tuple[int, ...]:
-    """How much of what the turn reached a fitted recall holds, to compare by: a first lead and a rule in force, then
-    the blocks, then their items and rows. A recall that did not fit holds less than any that did."""
-    from . import recall_fit
-
-    if fitted is None:
-        return (-1,)
-    held = {name: len(recall_fit._items(fitted.packet.get(name), name)) for name in recall_fit._REACHED}  # noqa: SLF001
-    rows = sum(len(entry.get("rows") or ()) for name in recall_fit._ROWS  # noqa: SLF001
-               for entry in (fitted.packet.get(name) or {}).get("entries") or ())
-    return (bool(held["task_context"]) + bool(held["standing_rules"]),
-            sum(bool(fitted.packet.get(name)) for name in held), sum(held.values()) + rows)
+def _lacks(fitted: typing.Any) -> tuple[float, ...]:
+    """What a fitted recall lacks, to compare by; one that did not fit lacks more than any (`recall_fit.Fitted.lacks`)."""
+    return (math.inf,) if fitted is None else fitted.lacks
 
 
 def fitted_recall(
@@ -2193,22 +2185,28 @@ def fitted_recall(
     policy_in_full = "capture_policy" in released
     released = capture_carrier.with_owed(
         released, vault_root, arguments.get("continuity"), purpose=arguments.get("purpose"))
+    # Each fit below asks the same question of the same leads, so one look-up answers them all.
+    opens = functools.cache(functools.partial(
+        recall_fit.refs_that_open, vault_root, released, arguments.get("purpose")))
     fit = functools.partial(
-        recall_fit.fit, released, added, turn=str(arguments.get("turn") or ""),
-        own_chars=recall_fit.own_skills_chars(vault_root), grows=size < working_set.MAX_BUDGET_CHARS,
-        policy_in_full=policy_in_full,
+        recall_fit.fit, released, added, turn=str(arguments.get("turn") or ""), opens=opens,
+        grows=size < working_set.MAX_BUDGET_CHARS, policy_in_full=policy_in_full, **recall_fit.bounds(vault_root),
     )
     size_left = size - reporting_detail.room(vault_root)
     proof = fit_basis(released, added, size_left)
     form = write_intake_recall.WHOLE
     room = notices.room(form)
     fitted = fit(size_left - room)
-    if room and _finds(fitted) != _finds(recall_fit.Fitted(released, {})):
-        # The notices give way to each find without room, and only as far as that lets the reply hold more finds.
+    if room and (fitted is None or fitted.cut) and notices.only_old_failures():
+        form = write_intake_recall.SHORT
+        # More room can keep long rows and so cost a lead: then the reply that the whole notices left is the better one.
+        fitted = min(fit(size_left - notices.room(form)), fitted, key=_lacks)
+    elif room and _lacks(fitted):
+        # The notices give way to each find or standing line without room, and only as far as that lets the reply hold more.
         forms = {level: fit(size_left - notices.room(level)) for level in write_intake_recall.LEVELS[1:]}
-        most = max(map(_finds, forms.values()))
-        if most > _finds(fitted):
-            form, fitted = next((level, found) for level, found in forms.items() if _finds(found) == most)
+        least = min(map(_lacks, forms.values()))
+        if least < _lacks(fitted):
+            form, fitted = next((level, found) for level, found in forms.items() if _lacks(found) == least)
     if fitted is None:
         if in_door():
             # A refusal is worded, logged and timed by the worker.
@@ -2221,12 +2219,12 @@ def fitted_recall(
         )
     reply = fitted.reply
     owed.record(fitted.packet, reply)
-    if fitted.cut:
-        left_out(whole, reply)
+    # Short words alone name fewer references too: not a line's own, and not the path of a lead.
+    left_out(whole, reply)
     if pending is not None and "update_notice" in reply and not pending[1]():
         del reply["update_notice"]
     # Before the notices: they and the transport's last login check differ between two readers, and the fit does not.
-    note_fit(proof, reply, bool(fitted.cut))
+    note_fit(proof, reply, fitted.shortened)
     return notices.send(reply, form)
 
 

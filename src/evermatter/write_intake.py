@@ -4980,6 +4980,8 @@ class UnsettledFacts:
     refusals: Mapping[str, str]
     #: The listed saves that landed and whose follow-up failed.
     landed: frozenset[str]
+    #: The listed saves that are not confirmed and whose settle step asks the person first.
+    read_first: frozenset[str]
 
 
 _KEPT_CHECK = ("A later save to the same place may already include this input. "
@@ -5313,7 +5315,7 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
     from . import write_intake_pins
     from .write_intake_settle import shared_dismissal_allowed
 
-    saves, refusals, landed = [], {}, set()
+    saves, refusals, landed, read_first = [], {}, set(), set()
     # A counted save past its window offers the dismissal too: its reply has no name to offer it by.
     can_gather = gather_past
     for row in rows[:_UNSETTLED_LIMIT]:
@@ -5339,6 +5341,8 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
             # Every cell gives the same step, picked by the stored mark; no stored arguments are read (decision 7).
             save["committed"] = None
             save["next_step"] = unknown_step(row["title"], read_first=bool(row["read_first"]))
+            if row["read_first"]:
+                read_first.add(save["ref"])
         elif row["error_code"] == NOT_LANDED_CODE or (
             cloud and row["state"] == FAILED and row["custody"] and not row["commit_reached"]
             and row["error_code"] != write_intake_access.CONFIRMED_CLEANUP
@@ -5380,7 +5384,7 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
         _SPOKEN: spoken,
         _FACTS: UnsettledFacts(wording=wording, current=named_own + named_kept, past=past, cloud=cloud,
                                offers=can_gather and not cloud, retired=retired > 0, refusals=refusals,
-                               landed=frozenset(landed)),
+                               landed=frozenset(landed), read_first=frozenset(read_first)),
         "saves": saves,
         "queued": own_queued,
         "failed": own_failed,
