@@ -25,7 +25,7 @@ from .. import (
 )
 from .. import structured_collections as collections
 from ..governance import egress
-from ..query_compat import DEFAULT_OP, OPS, match
+from ..query_compat import DEFAULT_OP, OPS, TextColumns, match
 from ..query_engine import ir, legacy, runtime, scalars, validation
 from ..vault_store import mode as store_mode
 from ..vault_store import read as store_read
@@ -235,11 +235,6 @@ def _check_literal(request: Request, kind: str) -> None:
                           "Use op exists or missing to test for an absent value.")
 
 
-def _string_fields(manifest) -> frozenset[str]:
-    """The fields whose filters compare their values as the strings they are (`query_compat.match`)."""
-    return frozenset(name for name, spec in manifest.schema.fields.items() if spec.type == "string")
-
-
 def _decider(request: Request, readable, shown) -> Callable[[int, str], bool]:
     """Whether a span value, by its (tag, key), answers the value predicate.
 
@@ -251,14 +246,14 @@ def _decider(request: Request, readable, shown) -> Callable[[int, str], bool]:
     # A link value reads in the current scheme, so a literal in either scheme names the same page.
     literal = request.literal if shown.links is None else context_refs.emitted_values(request.literal)
     test = {"column": "value", "op": request.op, "value": literal}
-    as_string = request.field in _string_fields(readable)
+    reading = TextColumns.of(readable.schema.fields).reading({"column": request.field, "op": request.op})
     decided: dict[tuple[int, str], bool] = {}
 
     def decide(tag: int, key: str) -> bool:
         if (tag, key) not in decided:
             value = shown.value(timeline_index.value(*shown.key(tag, key)))
             decided[(tag, key)] = match({} if value is timeline.MISSING else {"value": value}, test,
-                                        as_string=as_string)
+                                        reading=reading)
         return decided[(tag, key)]
 
     return decide
@@ -416,7 +411,7 @@ def _current(writer, manifest, row_ids: list[int], snapshot: str, links, by_view
     return found
 
 
-def _scanned(writer, manifest, filters, strings: frozenset[str]) -> tuple[list[int] | None, str]:
+def _scanned(writer, manifest, filters, strings: TextColumns) -> tuple[list[int] | None, str]:
     """The ids of the rows that `filters` select, from the query engine's scan of the fields they name, or None
     with why the engine could not select them and what the caller can change, for a read that runs out of budget.
 
@@ -490,12 +485,12 @@ def _selection(writer, manifest, filters, released: Callable[[int, str], bool], 
     if links is not None:
         # The rows' link values read in the current scheme, so a filter in either scheme names the same page.
         filters = record_formats._emitted_link_filters(manifest, filters)
-    strings = _string_fields(manifest)
+    strings = TextColumns.of(manifest.schema.fields)
     scanned, remediation = _scanned(writer, manifest, filters, strings)
     if scanned is not None:
         return readable("row_id IN (SELECT value FROM json_each(?))", json.dumps(scanned))[0], False
     rows = readable("collection_id=?", manifest.collection_id)[0]
-    checks = [(predicate, predicate["column"] in strings)
+    checks = [(predicate, strings.reading(predicate))
               for predicate in json.loads(legacy.normalize(columns_available=(), filters=filters).filters_json)]
     versions = dict(rows)
     kept = []
@@ -506,7 +501,7 @@ def _selection(writer, manifest, filters, released: Callable[[int, str], bool], 
             _within(deadline, remediation)
             for item, values in _current(writer, manifest, [row for row, _ in rows[offset:offset + _SELECT_BATCH]],
                                          snapshot, links, by_view):
-                if all(match(values, predicate, as_string=as_string) for predicate, as_string in checks):
+                if all(match(values, predicate, reading=reading) for predicate, reading in checks):
                     kept.append((item["row_id"], versions[item["row_id"]]))
     return kept, False
 

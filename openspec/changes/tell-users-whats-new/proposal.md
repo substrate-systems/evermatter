@@ -23,6 +23,7 @@ Out of scope: email, a notice on a self-hosted server, and rewriting notes with 
 ### Modified Capabilities
 
 - `hosted-tenant-cell`: serve the release notes and relay one update line per connected app after an upgrade.
+- `software-release`: the release's own notes file carries each note's group (schema 3).
 
 ## Impact
 
