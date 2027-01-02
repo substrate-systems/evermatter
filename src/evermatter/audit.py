@@ -128,7 +128,7 @@ import sys
 import threading
 import weakref
 from collections import deque
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from functools import lru_cache, wraps
@@ -149,6 +149,7 @@ from . import (
     foreground_priority,
     homes,
     indexes,
+    layout,
     lifecycle_statuses,
     logging_config,
     note_types,
@@ -221,6 +222,7 @@ ALL_CATEGORIES: tuple[str, ...] = (
     "orphan_entity",
     "unprocessed_source",
     CUSTODY_SOURCE,
+    "source_kind_missing",
     "unresolved_source_citation",
     "index_drift",
     "tag_inconsistency",
@@ -259,6 +261,7 @@ ALL_CATEGORIES: tuple[str, ...] = (
     "artifact_role_promotion",
     "transient_state_review",
     "collection_view_corrections",
+    "held_record_writes",
     "collection_import_gaps",
     HOLD_REVIEW_CATEGORY,
     "original_fixity",
@@ -728,7 +731,6 @@ def audit(
     metadata: dict = {}
     role_state = None
     backfill_cursors: dict[str, str] = {}
-    completed: list[str] = []
     check_statuses: dict[str, str] = {}
     exact_counts: dict[str, int] = {}
     measured_coverage: dict[str, str] | None = {} if collect_counts else None
@@ -753,7 +755,8 @@ def audit(
             for name in names:
                 if budget is not None:
                     budget.note_skipped(f"audit.{name}")
-                metadata.setdefault("coverage", {})[name] = "unknown"
+                if not collect_counts:
+                    metadata.setdefault("coverage", {})[name] = "unknown"
                 check_statuses[name] = "skipped"
             yield False
             return
@@ -779,20 +782,17 @@ def audit(
             for name in names:
                 if budget is not None:
                     budget.note_truncated(f"audit.{name}")
-                metadata.setdefault("coverage", {})[name] = "unknown"
+                if not collect_counts:
+                    metadata.setdefault("coverage", {})[name] = "unknown"
                 check_statuses[name] = "interrupted"
         else:
             for name in names:
                 producer_status = (measured_coverage or {}).get(name, "complete")
-                if producer_status != "complete":
-                    metadata.setdefault("coverage", {}).setdefault(name, producer_status)
                 coverage = metadata.get("coverage", {}).get(name, producer_status)
                 if isinstance(coverage, Mapping):
                     coverage = coverage.get("count_status", coverage.get("status"))
                 # The producer coverage protocol proves a full check only with "complete".
                 check_statuses[name] = coverage or "unknown"
-                if coverage == "complete":
-                    completed.append(name)
 
     if ROW_LINK_REACH in selected:
         from . import row_link_audit
@@ -858,6 +858,10 @@ def audit(
                     lookup=named_page,
                 )
             )
+    with stage("source_kind_missing") as run:
+        if run:
+            kindless, exact_counts["source_kind_missing"] = _check_source_kind_missing(vault_root, pages, today=today)
+            findings.extend(kindless)
     with stage(review_state_module.EPISODE_BACKLOG) as run:
         if run:
             findings.extend(_check_uncompiled_episodes(vault_root, pages, resolver=backlog_resolver))
@@ -1090,6 +1094,12 @@ def audit(
             findings.extend(correction_findings)
             if correction_coverage is not None:
                 metadata.setdefault("coverage", {})["collection_view_corrections"] = correction_coverage
+    with stage('held_record_writes') as run:
+        if run:
+            refused_findings, refused_coverage = _check_held_record_writes(vault_root)
+            findings.extend(refused_findings)
+            if refused_coverage is not None:
+                metadata.setdefault("coverage", {})["held_record_writes"] = refused_coverage
     with stage('collection_import_gaps') as run:
         if run:
             gap_findings, gap_coverage = _check_collection_import_gaps(vault_root)
@@ -1139,23 +1149,6 @@ def audit(
                 elif summary is not None:
                     exact_counts.update({name: summary.get(name, 0) for name in semantic_categories})
 
-    if collect_counts:
-        coverage = metadata.setdefault("coverage", {})
-        coverage["corpus_complete"] = corpus_complete and semantic_categories <= set(completed)
-        coverage["completed_categories"] = completed
-        coverage["requested_categories"] = sorted(selected)
-        # A check that this deployment turned off is no part of the audit, so it holds no total back.
-        coverage["complete"] = coverage["corpus_complete"] and not unreadable and all(
-            check_statuses.get(name) in ("complete", "disabled") for name in selected
-        )
-        if unreadable:
-            coverage["unreadable_inputs"] = {"count": len(unreadable), "paths": unreadable[:5]}
-        if semantic_categories and "semantic_contract_drift" not in metadata:
-            metadata["semantic_contract_drift"] = {
-                "interrupted": True,
-                "truncation": {"findings_complete": False, "observation_complete": False},
-            }
-
     findings = _without_replaced_sources(findings, source_corrections.silence(vault_root))
     summary: dict[str, int] = {}
     measured_counts: dict[str, int] = {}
@@ -1166,6 +1159,12 @@ def audit(
                 1 if f.omitted_count is None else f.omitted_count
             )
     if collect_counts:
+        if semantic_categories and "semantic_contract_drift" not in metadata:
+            metadata["semantic_contract_drift"] = {
+                "interrupted": True,
+                "truncation": {"findings_complete": False, "observation_complete": False},
+            }
+        coverage = metadata.setdefault("coverage", {})
         checks = coverage["checks"] = {}
         for name in sorted(selected):
             status = check_statuses.get(name, "unknown")
@@ -1176,6 +1175,29 @@ def audit(
                 "status": status,
                 "count": exact_counts.get(name, measured_counts.get(name, 0)) if counted else None,
             }
+            # `checks` names every check. Beside it, a check has an entry of its own only when its producer gave one or
+            # its count is not proven, so a review that was not cut short says nothing more.
+            stated = "unknown" if status in ("skipped", "interrupted") else status
+            details = coverage.get(name)
+            if isinstance(details, Mapping):
+                details = {**details, "status": stated}
+                if "count_status" in details:
+                    details["count_status"] = stated
+                coverage[name] = details
+            elif name in coverage or status != "complete":
+                coverage[name] = stated
+
+        coverage["completed_categories"] = [name for name in check_statuses if checks[name]["status"] == "complete"]
+        coverage["requested_categories"] = list(checks)
+        coverage["corpus_complete"] = corpus_complete and all(
+            check_statuses.get(name) == "complete" for name in semantic_categories
+        )
+        # A disabled check has no count and does not hold the total back.
+        coverage["complete"] = coverage["corpus_complete"] and not unreadable and all(
+            check["status"] in ("complete", "disabled") for check in checks.values()
+        )
+        if unreadable:
+            coverage["unreadable_inputs"] = {"count": len(unreadable), "paths": unreadable[:5]}
 
     log.info(
         "audit complete: categories=%s findings=%d summary=%s",
@@ -1240,6 +1262,25 @@ def _meta_without(value: Any, replaced: source_corrections.Silence, left_out: se
     return value
 
 
+def _release_rules_unreadable(vault_root: Path) -> bool:
+    """Whether the rules that decide what this caller may see cannot be read, so that every row reads as withheld.
+
+    It reads no row, so its answer never tells a caller that a hidden one exists.
+    """
+    from .governance import connector_boundary, policy
+    from .governance.principal import effective_principal
+
+    who = effective_principal()
+    try:
+        compiled = policy.load(vault_root)
+        if compiled.blocked or (not who.resolved and not compiled.empty) or access._policy_state(vault_root)[2]:
+            return True
+        connector_boundary.ceiling(vault_root, who, compiled)
+    except connector_boundary.UNDECIDED:
+        return True
+    return False
+
+
 @call_spans.timed("audit.collection_view_corrections")
 def _check_collection_view_corrections(vault_root: Path) -> tuple[list[AuditFinding], str | None]:
     """Held corrections of store collection views (OpenSpec move-structured-collections-to-sqlite §6).
@@ -1254,7 +1295,101 @@ def _check_collection_view_corrections(vault_root: Path) -> tuple[list[AuditFind
         return [], "unknown"
     from .collection_store import edit_back
 
-    return edit_back.attention_findings(vault_root)
+    findings, coverage = edit_back.attention_findings(vault_root)
+    return findings, "unknown" if _release_rules_unreadable(vault_root) else coverage
+
+
+def held_write_problem(diagnostics: Sequence[Mapping[str, Any]], manifest: Any) -> str:
+    """What a refused write failed on: the first field at fault, when the collection declares it.
+
+    A plain-file copy is a page that anyone with the vault can edit, so no other text of it enters the sentence.
+    Inspection of the collection gives the reason code.
+    """
+    first = diagnostics[0] if diagnostics and isinstance(diagnostics[0], Mapping) else {}
+    if first.get("code") == "SCHEMA_UNKNOWN_FIELD":
+        return "it has a field that the collection does not declare"
+    named = first.get("field")
+    field = re.split(r"[.\[]", named, maxsplit=1)[0] if isinstance(named, str) else ""
+    return f"the field {field} was not accepted" if field in manifest.schema.fields else "a value was not accepted"
+
+
+def held_write_finding(
+    *, path: str, collection: str, collection_id: str, held_id: str, held_at: str | None, action: str, problem: str
+) -> AuditFinding:
+    """One write that a collection refused: it names the saved copy and the field at fault, never a value."""
+    try:
+        dt.datetime.fromisoformat(held_at)
+    except (TypeError, ValueError):
+        held_at = None
+    step = {"append": "append", "update": "update of the row, named by its current item_id,"}.get(action)
+    return AuditFinding(
+        category="held_record_writes", severity="warn", path=path,
+        # A review row shows this sentence and not the proposed fix, so the step that finishes the write is in it.
+        detail=(
+            f"A write to this collection was refused and is not in it ({problem}). This page is the saved copy. To "
+            f"finish it, repeat the {step or 'write'} with held='{held_id}' and only the corrected field; a new write without "
+            "it leaves this copy open."
+        ),
+        proposed_fix=(
+            "Read this page and compare it with the collection's rows. When a row already holds these facts, "
+            "discard the copy with a reason. When the correct value is known, repeat the refused action with this "
+            "held reference and only the corrected field. Otherwise ask the user; never guess a value."
+        ),
+        meta={"collection": collection, "collection_id": collection_id, "held_id": held_id, "held_at": held_at,
+              "attempted_action": action if step else None},
+    )
+
+
+@call_spans.timed("audit.held_record_writes")
+def _check_held_record_writes(vault_root: Path) -> tuple[list[AuditFinding], str | None]:
+    """Writes that a collection refused and that nobody finished or discarded, in the store and in plain files.
+
+    A store, a manifest or a saved copy that cannot be read leaves the queue's coverage unknown. A page that the release
+    filter withholds says so only to a caller from whom nothing can be withheld, as the store's rows do.
+    """
+    from . import record_governance, records, structured_collections
+    from .collection_store import edit_back
+
+    root = Path(vault_root)
+    try:
+        proof = ownership.current(root)
+    except Exception:  # noqa: BLE001 - unavailable ownership leaves the queue's coverage unknown
+        return [], "unknown"
+    findings: list[AuditFinding] = []
+    coverage: str | None = None
+    if proof.marker is not None:
+        findings, coverage = edit_back.attention_findings(root, refused=True)
+    released = _release_filter(root)
+
+    def authorize(relative: str) -> bool:
+        nonlocal coverage
+        if released(relative):
+            return True
+        if record_governance.owner_page_unreadable(root, relative):
+            coverage = "unknown"
+        return False
+
+    unreadable: list[structured_collections.UnreadableManifest] = []
+    try:
+        manifests = structured_collections.discover_file_manifests(root, proof, authorize, unreadable)
+    except structured_collections.CollectionError:
+        return findings, "unknown"
+    if unreadable:
+        coverage = "unknown"
+    for manifest in manifests:
+        request_budget.checkpoint()
+        census = records.held_census(root, manifest, authorize_path=authorize)
+        if not census.listed or census.held != len(census.candidates):
+            coverage = "unknown"
+        findings.extend(
+            held_write_finding(
+                path=held.path, collection=str(manifest.path), collection_id=str(manifest.collection_id),
+                held_id=held.held_id, held_at=held.held_at, action=held.attempted_action,
+                problem=held_write_problem(held.diagnostics, manifest),
+            )
+            for held in census.candidates
+        )
+    return findings, "unknown" if _release_rules_unreadable(root) else coverage
 
 
 @call_spans.timed("audit.collection_import_gaps")
@@ -3126,6 +3261,17 @@ def _unreadable_inputs(vault_root: Path) -> list[str]:
     def is_open(path: Path) -> bool:
         return indexable is None or indexable(path.relative_to(vault_root).as_posix())
 
+    def note_listed(path: Path) -> None:
+        # The walk reports an entry that went away after its folder was listed as one that it could not read.
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return
+        except OSError:
+            pass
+        if is_open(path):
+            note(path)
+
     schema = kb_root(vault_root) / "_Schema"
     for path in sorted(schema.glob("*.yaml")):
         request_budget.checkpoint()
@@ -3144,7 +3290,7 @@ def _unreadable_inputs(vault_root: Path) -> list[str]:
     skip = (lambda path: find_corpus._store_owned_path(path, vault_root)) if find_corpus.store_serves(
         vault_root) else None
     for path in vault_module.walk_vault_md(
-        vault_root, skip=skip, on_unreadable=lambda folder: note(folder) if is_open(folder) else None,
+        vault_root, skip=skip, on_unreadable=note_listed,
     ):
         request_budget.checkpoint()
         foreground_priority.yield_in_bulk()
@@ -3736,9 +3882,9 @@ def _check_wikilinks(
 ) -> list[AuditFinding]:
     findings: list[AuditFinding] = []
 
-    def unreadable(_path: Path) -> None:
-        # A page that cannot be read hides the title that a link may name.
-        if coverage is not None:
+    def unreadable(path: Path) -> None:
+        # A page that cannot be read hides the title that a link may name. One in a closed folder is no target anyway.
+        if coverage is not None and access.is_indexable(vault_root, path.relative_to(vault_root).as_posix()):
             coverage.update(dict.fromkeys(selected, "unknown"))
 
     # Wikilinks in compiled KB notes may legitimately target curated sibling
@@ -4107,6 +4253,51 @@ def _extract_wikilinks_from_value(value) -> list[str]:
 
 
 # ---------------- check: unprocessed_source ----------------
+
+
+@call_spans.timed("audit.source_kind_missing")
+def _check_source_kind_missing(
+    vault_root: Path, pages: list[find_module.ParsedPage], *, today: dt.date | None = None,
+) -> tuple[list[AuditFinding], int]:
+    """The Sources for which nobody chose a kind: one item with the total and the arrivals of the last week.
+
+    A vault can hold thousands from one import, so an item for each would hide every other finding. The recent
+    count tells a backlog that only waits from one that grows. It counts only Sources that the caller may read.
+
+    A kind can be chosen only for a page under the Sources folder. The page of a scene frame or of a file from a
+    container takes its meaning from its parent, and moving it would part the two, so neither is counted.
+    """
+    today = today or dt.date.today()
+    type_basis = note_types.Basis(vault_root)
+    replaced = source_corrections.silence(vault_root)
+    authorize = _release_filter(vault_root) or (lambda _path: True)
+    sources_root = f"{managed_join(source_taxonomy.SOURCES_ROOT, layout=layout.of(vault_root))}/"
+    missing: list[tuple[dt.date, str]] = []
+    for page in foreground_priority.yielding_in_bulk(pages):
+        request_budget.checkpoint()
+        if not page.rel_path.startswith(sources_root) or not type_basis.selects(
+            page.page_type, note_types.captured_source
+        ):
+            continue
+        if page.frontmatter.get("parent_media") or page.frontmatter.get("container_member"):
+            continue
+        kind = str(page.frontmatter.get("source_type") or "").strip().casefold()
+        if kind and kind not in source_taxonomy.UNCHOSEN_KINDS:
+            continue
+        if replaced.covers_page(page) or not authorize(page.rel_path):
+            continue
+        captured = _parse_fm_date(page.frontmatter.get("captured") or page.frontmatter.get("created"))
+        missing.append((captured or dt.date.min, page.rel_path))
+    if not missing:
+        return [], 0
+    recent = sum(0 <= (today - captured).days < 7 for captured, _path in missing)
+    return [AuditFinding(
+        category="source_kind_missing", severity="warn" if recent else "info", path=max(missing)[1],
+        detail=(f"{len(missing)} saved Sources have no chosen kind; {recent} of them were saved in the last 7 days. "
+                "The newest is named here."),
+        proposed_fix="Open a Source, then set its kind from what it is with the files.reclassify operation.",
+        meta={"source_count": len(missing), "recent_count": recent},
+    )], len(missing)
 
 
 @call_spans.timed("audit.unprocessed_sources")

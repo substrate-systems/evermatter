@@ -1866,6 +1866,7 @@ def test_collection_coverage_reports_unreflected_and_inventory_count(tmp_path: P
         "held": 0,
         "unreadable": 0,
         "held_refs": [],
+        "held_refs_omitted": 0,
         "unreflected": 1,
         "unreflected_refs": [
             "evermatter://memory/44444444-4444-4444-8444-444444444444"

@@ -1080,11 +1080,13 @@ class EditBack:
         return True
 
 
-def attention_findings(vault_root) -> tuple[list, str | None]:
+def attention_findings(vault_root, *, refused: bool = False) -> tuple[list, str | None]:
     """The held view corrections the caller may see, for the attention queue of a store vault.
 
-    Returns the findings and None, or no findings and ``"unknown"`` when the store that
-    holds them cannot answer. Withheld corrections are absent, as if they did not exist.
+    With ``refused`` it reports the writes that a collection's rules refused instead.
+
+    Returns the findings and their coverage: None when they are complete, ``"unknown"`` when the store
+    or a collection in it cannot answer. Withheld corrections are absent, as if they did not exist.
     """
     root = Path(vault_root).resolve()
     from .preview import bound_writer
@@ -1093,41 +1095,81 @@ def attention_findings(vault_root) -> tuple[list, str | None]:
     writer = bound_writer(root)
     try:
         if writer is not None:
-            return _findings(writer), None
+            return _findings(writer, refused)
         server = _server(root)
         if server is None:
             return [], "unknown"
         connection.load_store_libraries()
         # A read of the last commit beside the store thread, so a held thread never makes the queue say "unknown".
-        return server.read_beside(lambda: _findings(bound_writer(root)), initial=None, progress=False, borrow=False), None
+        return server.read_beside(lambda: _findings(bound_writer(root), refused), initial=None, progress=False, borrow=False)
     except Exception:  # noqa: BLE001 - an unavailable store is reported as unknown, never as none
         return [], "unknown"
 
 
-def _findings(writer):
-    from ..audit import AuditFinding
-    from . import capability
+def _findings(writer, refused):
+    """The held rows of one kind that the caller may see, and "unknown" when one could not be decided.
 
-    findings = []
+    It decides a manifest and its held rows, each by its key, and never a collection's rows: a collection
+    that holds nothing costs nothing, and a release that cannot be decided for every row does not hide a hold.
+
+    The release of a held row comes first. Only a row that the caller may see changes the answer, so a caller
+    from whom content can be withheld never learns that a hidden one exists. The unrestricted owner also hears of
+    a row that nothing could decide.
+    """
+    from ..audit import AuditFinding, held_write_finding, held_write_problem
+    from ..governance import egress
+    from . import capability, governance
+
+    kind = "write-refusal" if refused else "view-correction"
+    failures = (collections.CollectionError, connection.CollectionStoreError, ValueError, TypeError)
+    findings, unknown = [], False
     with writer.read_snapshot():
-        operation = writer._operation
-        for (cid,) in writer.connection.execute("SELECT collection_id FROM collections ORDER BY collection_id").fetchall():
+        operation, conn = writer._operation, writer.connection
+        whole = not egress.caller_restricted(writer.root, principal=operation.who)
+        for (cid,) in conn.execute(
+                "SELECT collection_id FROM collections c WHERE EXISTS (SELECT 1 FROM held_candidates h "
+                "WHERE h.collection_id=c.collection_id AND h.kind=?) ORDER BY collection_id", (kind,)).fetchall():
+            connection.track_release_held(conn, cid)
+            undecided, released = operation.undecided, []
             try:
-                _, manifest, _ = writer._collection(cid)
-                if not capability.summary_route_open(writer.root, manifest):
-                    continue  # a collection this release does not serve has no actionable correction
-                released = operation.inspection_selection(cid).released
-            except (collections.CollectionError, connection.CollectionStoreError):
-                continue  # a collection the caller cannot see is absent, not an error
-            ids = sorted(subject.row_id for subject in released if isinstance(subject.row_id, str))
-            if not ids:
+                if operation.decision(operation.manifest_subject(cid)).level >= 6:
+                    for row in conn.execute(
+                            "SELECT held_id,view_path,code,updated_at,diagnostics_json,candidate_json "
+                            "FROM held_candidates WHERE collection_id=? AND kind=? ORDER BY held_id",
+                            (cid, kind)).fetchall():
+                        try:
+                            subject = writer.handle.release_cache.point(governance.held_identity(cid, row[0]))
+                            if subject is None:
+                                unknown |= whole
+                            elif operation.decision(subject).level >= 6:
+                                released.append(row)
+                        except failures:
+                            unknown |= whole
+            except failures:
+                unknown |= whole
+            unknown |= whole and operation.undecided != undecided
+            if not released:
                 continue
-            for held, path, code in writer.connection.execute(
-                    "SELECT held_id,view_path,code FROM held_candidates WHERE collection_id=? AND kind='view-correction' "
-                    "AND held_id IN (SELECT value FROM json_each(?)) ORDER BY held_id", (cid, json.dumps(ids))):
+            try:
+                manifest, _ = writer._collection_manifest(writer._collection_row(cid))
+                served = capability.summary_route_open(writer.root, manifest)
+            except failures:
+                served = False
+            if not served:
+                unknown = True
+                continue
+            for held, path, code, held_at, diagnostics, candidate in released:
+                if refused:
+                    findings.append(held_write_finding(
+                        path=path, collection=manifest.path, collection_id=cid, held_id=held, held_at=held_at,
+                        action=json.loads(candidate or "{}").get("action", "update"),
+                        problem=held_write_problem(json.loads(diagnostics or "[]"), manifest),
+                    ))
+                    continue
                 findings.append(AuditFinding(
                     category="collection_view_corrections", path=path, severity="warn",
                     detail=f"{code}: an owner edit of a collection view is held for review",
                     meta={"collection_id": cid, "held_id": held, "code": code},
                 ))
-    return findings
+        unknown |= operation.failed  # the caller's session could not be read, so every row reads as withheld
+    return findings, "unknown" if unknown else None

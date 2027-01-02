@@ -1187,6 +1187,16 @@ The receipt of an update that "A stale row edit applies when nothing it writes m
 - **WHEN** an edit by a stale id applies to the row's current version
 - **THEN** the row's history shows that revision with `named_item_hash` and `before_item_hash`, and they differ
 
+### Requirement: Inspection names each saved copy and counts those it leaves out
+
+Targeted inspection of a Records collection SHALL give, for each held reference it lists, the vault path of the saved copy. It SHALL report `held_refs_omitted`, the number of held candidates released to the audience that the list does not name, whether the list reached its limit or a copy could not be read.
+
+#### Scenario: More held candidates than the list shows
+
+- **WHEN** a collection keeps one more refused write than the list can hold
+- **THEN** inspection fills the list, and gives the path of each saved copy in it
+- **AND** it reports `held_refs_omitted` as 1
+
 ### Requirement: A refused save leaves no new field in a store collection
 On a collection that the store serves, the fields that `new_fields` names and the row SHALL commit together, as one event for the fields and one for the row. Such a save that ends as refused SHALL leave the collection's manifest as it was, whatever refuses it. The window fields that a Planning write declares first SHALL keep their own commit.
 

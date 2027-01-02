@@ -3,6 +3,7 @@
 import asyncio
 import datetime as dt
 import json
+import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -270,6 +271,35 @@ def test_counts_from_before_a_change_of_the_access_rules_are_not_released(vault,
     rules.parent.mkdir(parents=True, exist_ok=True)
     rules.write_text("excluded:\n  - Notes/Shut\n", encoding="utf-8")
     assert _read_counts(call) == {"status": "unavailable", "last_full_pass": None, "latest_attempt": None}
+
+
+@pytest.mark.parametrize("rules", ["access", "governance"])
+def test_counts_of_a_pass_are_dropped_when_a_rule_changed_and_was_put_back(vault, rules):
+    folder = access.access_config_path(vault).parent
+    path = folder / "_access.yaml" if rules == "access" else folder / "_Governance" / "rules" / "one.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    bindings = []
+    for written, text in enumerate(("excluded: []\n", "excluded: [Notes/Shut]\n", "excluded: []\n"), start=1):
+        path.write_text(text, encoding="utf-8")
+        os.utime(path, ns=(written * 10**9, written * 10**9))  # so that a coarse file clock cannot give two alike
+        bindings.append(audit_counts.vault_binding(vault))
+        assert bindings[-1] is not None and bindings[-1] == audit_counts.vault_binding(vault)
+    assert len(set(bindings)) == 3
+
+
+def test_counts_of_a_pass_are_dropped_when_a_rules_folder_went_away_and_came_back(vault):
+    kb = access.access_config_path(vault).parent
+    rule = kb / "_Governance" / "rules" / "one.yaml"
+    rule.parent.mkdir(parents=True, exist_ok=True)
+    rule.write_text("excluded: []\n", encoding="utf-8")
+    before = audit_counts.vault_binding(vault)
+    assert before is not None and before == audit_counts.vault_binding(vault)
+
+    time.sleep(0.05)  # only the folder's own change time tells the move, and no call can set it
+    rule.parent.rename(kb / "Aside")
+    away = audit_counts.vault_binding(vault)
+    (kb / "Aside").rename(rule.parent)
+    assert len({before, away, audit_counts.vault_binding(vault)}) == 3
 
 
 def test_audit_poll_and_foreground_handoff_finish_while_counts_rename_waits(serving_audit, monkeypatch):

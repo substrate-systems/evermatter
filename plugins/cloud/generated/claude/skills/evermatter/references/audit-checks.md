@@ -34,6 +34,7 @@ For one collection, use `records.inspect` for counts on its declared references.
 - **Stale frontmatter** — required fields missing for the page type ([page types](page-types.md)). It includes a pattern with `project:` (singular) where `projects:` (plural) is the convention for cross-project patterns.
 - **`index.md` / `log.md` drift** — files in folders that are not catalogued, catalogue entries that point to missing files, or `log.md` entries without a matching artifact on disk, and the reverse. The server maintains both files, so drift comes from out-of-band edits. Propose a regeneration.
 - **Unprocessed sources** (`unprocessed_source`) — a `Sources/` file that no live compiled note cites. A page in `ingested_into:` clears this citation-linkage finding only when it is live (not a draft, not archived or superseded) and lists the Source in its own `sources:`. Each page that does not is a `derivative` on the finding, with its reason (`pending` for a draft, `retired`, `claim_unresolved` or `missing`). Findings are aged and triaged oldest-first: each carries `meta` (`age_days`, `age_bucket` as fresh under 30 days, aging under 90 days or stale, `captured`, the title, a bounded excerpt, the recorded grouping fields and the `derivatives`), and a stale one escalates to `warn`. Work the backlog in batches: read about ten with `list_review_items(queue="unprocessed_sources", limit=10)`, group them by topic, call `inspect_memory(operation="sources.compile", arguments={"sources": [...]})` for an optional one-note scaffold, then follow the [source compilation pass](writing.md#source-compilation-pass). An opening excerpt is not a full-source read, and one citation clears this queue, not semantic coverage. Dismissing an item lowers the visible count only. The served `outstanding` count falls when a live note cites the Source.
+- **Sources without a kind** (`source_kind_missing`) — one item for all Sources whose kind nobody chose. `meta.source_count` is the total and `meta.recent_count` is how many were saved in the last 7 days, so it shows whether the backlog grows. Propose: `files.reclassify` with the kind that the Source's own content shows.
 - **Status / location mismatch** — pages with `status: archived` not living in an `_archive/` subfolder, and the reverse.
 - **Unfinished experiments** (`unfinished_experiments`) — an experiment whose `started` date is present, whose elapsed time exceeds its declared `duration`, and which records no `outcome:`. The trigger is the missing outcome, not the status: `status: concluded` says the experiment stopped, and `outcome:` says what it showed, so a concluded experiment with no outcome is still surfaced. That is the case the check most exists for. An open-ended `duration` (`ongoing`, or any value that is not a finite span) declares no window and is never flagged. Archived, superseded and draft experiments are out of rotation. A measurement-only queue at `info`, ordered oldest-first by elapsed age, with `meta` carrying `started`, `duration_days`, `elapsed_days` and `overdue_days`. Nothing is auto-concluded, archived or inferred. Propose: write up the result (`status: concluded` plus a categorical `outcome:`), extend `duration:` if it is still running, or archive it. This category is opt-in, so it never displaces the default daily queue.
 - **Unfinished production lifecycles** — production-logs with `status: recorded` or earlier whose `published` field has been null for more than 60 days. Propose: update the status, fill the outcomes, or move to dropped.
@@ -98,6 +99,22 @@ The category is part of the default review surface, and it lists only correction
 A `VIEW_INVALID` edit kept in place, or a `VIEW_DELETED` view, resolves when the owner saves a valid edit of the
 view or when you discard it. Discarding an invalid view that is still in place renders the view from the store
 again.
+
+## Refused Record writes
+
+`held_record_writes` lists each write that a collection refused and that nobody finished or discarded. The fact is in
+no row; the finding's `path` is the saved copy, which `read_page` opens. `meta` carries the `collection`, the `held_id`,
+the time and the attempted action. The category is part of the default review surface and lists only copies you may
+read. `records.inspect` names at most 20 saved copies of one collection, and `coverage.held_refs_omitted` counts the
+rest, so never call that list complete while the count is above zero.
+
+1. Read the saved copy, then query the collection for the same item.
+2. When a row already holds these facts, discard the copy with
+   `manage_memory(operation="records.discard", arguments={"collection": ..., "held": <meta.held_id>, "why": ...})`.
+3. When the correct value is known from the copy, the user or a saved page, repeat the attempted action with
+   `add_record(..., held=<meta.held_id>)` or `edit_record(..., record=<the row's current item id>, held=<meta.held_id>)`
+   and only the corrected field.
+4. Otherwise leave the copy and ask the user. Never guess a value to close the item.
 
 ## Outside name advice
 

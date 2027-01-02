@@ -229,6 +229,29 @@ def test_a_misspelled_column_names_the_close_one(world):
     assert error["code"] == "QUERY_SQL_INVALID" and "hours" in error["allowed"]
 
 
+@pytest.mark.parametrize("first, second", [("Diary", "Sites"), ("Sites", "Diary")])
+def test_a_column_that_one_relation_lacks_names_that_relation_and_a_statement_that_works(world, first, second):
+    """SQLite stops at the first missing name, so the relation without the column can be the only one it knows."""
+    error = refused(world, f"SELECT hours FROM {first} UNION ALL SELECT hours FROM {second}")
+    assert (error["code"], error["expected"]) == ("QUERY_SQL_INVALID", "no such column: hours")
+    repair = json.dumps(error)
+    assert "Sites" in repair and "Diary" not in repair and "NULL AS" in repair, error
+    assert "hours" not in error["allowed"], "the refusal must not suggest the name that it refuses"
+    branch = {"Diary": "SELECT hours FROM Diary", "Sites": 'SELECT NULL AS "hours" FROM Sites'}
+    both = sql(world, f"{branch[first]} UNION ALL {branch[second]}")["rows"]
+    assert len(both) == sum(sql(world, f"SELECT count(*) FROM {name}")["rows"][0][0] for name in branch)
+
+
+def test_a_double_quoted_column_that_one_relation_lacks_names_that_relation(world):
+    error = refused(world, 'SELECT "hours" FROM Diary UNION ALL SELECT "hours" FROM Sites')
+    assert 'NULL AS \\"hours\\"' in json.dumps(error) and "Sites" in json.dumps(error), error
+    assert "hours" not in error["allowed"]
+
+
+def test_a_text_in_double_quotes_is_not_told_to_select_null(world):
+    assert "NULL AS" not in json.dumps(refused(world, 'SELECT title FROM Diary WHERE title = "Zebra"'))
+
+
 def test_a_misspelled_double_quoted_column_is_refused_not_read_as_text(world):
     """SQLite by default reads an unknown double-quoted name as a string, and this statement would then count 0."""
     error = refused(world, 'SELECT count(*) FROM Diary WHERE "huors" > 2')
@@ -1796,9 +1819,7 @@ def test_a_foreign_derived_file_reads_as_absent_at_release_as_at_attach(derived)
 def test_the_settings_tool_refuses_an_unreadable_config_with_its_own_code_and_no_path(world, sql_config):
     """Defect: the settings tool cut the config refusal at its first colon, so an agent got an argument error that
     named the owner's absolute config path, or on Windows only its drive letter."""
-    from evermatter import memory_settings
-
-    from evermatter import prominence_preferences
+    from evermatter import memory_settings, prominence_preferences
 
     sql_config.write_text('{"collections": {"sql_queries": false},}')
     before = prominence_preferences.inspect(world.root)

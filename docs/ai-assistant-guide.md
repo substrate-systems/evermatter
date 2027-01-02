@@ -347,9 +347,10 @@ grandfathered backlog with exact counts and bounded samples. Request
 `detail="full"` for raw enumeration. `legacy_sample_limit` accepts 0 through 50
 and changes presentation only.
 
-Budgeted audits return findings only from completed categories. Check
+Budgeted audits can return findings from checks with incomplete counts. Check
 `metadata.coverage` (also `meta.coverage`) for `corpus_complete`,
-`completed_categories`, `requested_categories`, and `complete`.
+`completed_categories`, `requested_categories`, and `complete`. Only checks
+with a complete count appear in `completed_categories`.
 For example, `complete=false` with an empty summary means unknown coverage;
 it does not prove that the vault has no findings. The `budget` block names
 checks that stopped or did not start. Full detail keeps the same deadline.

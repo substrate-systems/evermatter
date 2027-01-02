@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import os
 import stat
@@ -87,10 +88,29 @@ def unavailable() -> dict:
     return {"status": "unavailable", **History().as_dict()}
 
 
-def vault_binding(vault_root: Path) -> str | None:
-    """Identify the vault at this path and its access rules without walking it or waiting for the store.
+def _rules_binding(vault_root: Path) -> str:
+    """Identify the access rules by their bytes, and each governance rule file and rule folder by when it was written.
 
-    The counts leave out the pages of a closed folder. So counts from before the rules changed are not of this vault.
+    The times also tell a rule file or a rule folder that went away and came back during one pass. The governance folder
+    itself is left out, because a receipt creates a folder in it, and so is the device number, as below.
+    """
+    from .governance import policy
+
+    folders, files = policy.files_stamp(vault_root)
+    written: list[object] = [(name, mtime, ctime, inode) for name, mtime, ctime, _size, _device, inode in files]
+    written.extend(folder[1:] if isinstance(folder, tuple) else folder for folder in folders)
+    try:
+        info = access.access_config_path(vault_root).stat()
+        written.append(("", info.st_mtime_ns, info.st_ctime_ns, info.st_ino))
+    except FileNotFoundError:
+        pass
+    return hashlib.sha256(f"{access.policy_fingerprint(vault_root)}:{written}".encode()).hexdigest()
+
+
+def vault_binding(vault_root: Path) -> str | None:
+    """Identify the vault at this path and the rules for its pages without walking it or waiting for the store.
+
+    Those rules decide which pages the counts leave out. So counts from before they changed are not of this vault.
     """
     from .collection_store import connection
 
@@ -100,7 +120,7 @@ def vault_binding(vault_root: Path) -> str | None:
         if not stat.S_ISDIR(root.st_mode) or not root.st_ino:
             return None
         # The device number is left out: a filesystem can get another one at each boot, and the counts outlive a boot.
-        key = f"{state_paths.vault_state_key(vault_root)}:{access.policy_fingerprint(vault_root)}"
+        key = f"{state_paths.vault_state_key(vault_root)}:{_rules_binding(vault_root)}"
         path = connection.store_path(vault_root)
         try:
             store = path.lstat()

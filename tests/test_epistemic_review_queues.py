@@ -312,6 +312,9 @@ def test_default_attention_union_is_pinned() -> None:
     `attention-queue` delta: a held view correction is the owner's own edit waiting
     on the owner, which neither expires nor is inferred.
 
+    `held_record_writes` follows it by the show-refused-writes-in-review `attention-queue`
+    delta: the fact is in no row, and only its saved copy holds it.
+
     `outside_name_advice` follows it by the canonical vault store contract: a person's outside
     edit keeps its own bytes, and this is the one place that names the registered spelling a
     governed write would have used.
@@ -356,6 +359,7 @@ def test_default_attention_union_is_pinned() -> None:
         "artifact_role_promotion",
         "transient_state_review",
         "collection_view_corrections",
+        "held_record_writes",
         "outside_name_advice",
         "collection_import_gaps",
         "pack_part_held",
