@@ -261,10 +261,10 @@ ANSWERS = {
         "- [preference] I prefer a shallow super on the orchard beehive ^super\n"
         "- [decision] The orchard beehive is opened before noon ^noon\n"
         "- [observation] The queen was laying again nine days after the swarm left (2026-05-20) ^laying\n"
-        "- [fact] The queen of \u201cthe wall hive\u201d was marked\tblue\n\n"
+        "- [fact] The queen of \u201cthe wall hive\u201d was marked\tblue\n"
+        f"- [fact] The swarm log {'says when the queen was laying, and ' * 240}it ends ^swarm\n\n"
         "## Claim\n- id: ended\n- until: 2020-01-01\n\nThe queen of the orchard beehive was laying all winter.\n\n"
         "## Claim\n- id: due\n- check_by: 2020-02-02\n\nThe queen starts laying in the orchard when the plum flowers.\n"
-        f"\n- [fact] The swarm log {'says when the queen was laying, and ' * 240}it ends ^swarm\n"
     )),
     **{path: text for number in range(5) for path, text in page(
         f"Orchard diary {number}", "type: insight\nstatus: active\n",
@@ -278,7 +278,9 @@ ASKED = (
     "Was the Harbinhold cider press greased in the orchard?",
     "Orchard beehive zymurgy",
     "Thanks!",
-    {"turn": "When did the queen in the orchard beehive start laying again?", "max_chars": 500},
+    *({"turn": "When did the queen in the orchard beehive start laying again?", "max_chars": size} for size in (1500, 4000)),
+    "Do the plum flowers tell when the orchard queen starts?",
+    "What does the swarm log of the orchard beehive say?",
 )
 
 
@@ -293,7 +295,7 @@ def test_the_lines_that_match_the_message_are_python_s(vault_root, engine, tmp_p
     texts = str(blocks)
     assert "laying all winter" not in texts and "old orchard" not in texts, blocks
     assert any("review_due" in item for block in blocks for item in block["items"]), blocks
-    assert any(block.get("overflow_refs") for block in blocks), blocks
+    assert any(ref.endswith("#swarm") for ref in blocks[-1]["overflow_refs"]), blocks[-1]
     assert any("cider press was greased" in item["text"] for item in blocks[2]["items"]), blocks[2]
     for packet, block in zip(served, blocks, strict=True):
         shown = [item["ref"] for name in ("positions", "standing_rules") for item in packet[name]["items"]]
