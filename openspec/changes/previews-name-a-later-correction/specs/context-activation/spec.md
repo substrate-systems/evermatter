@@ -46,7 +46,7 @@ A preview whose words state a replaced text SHALL keep them and add a notice: a 
 
 ### Requirement: Words that state no replaced text
 
-A preview that stands for the whole page and states none of its replaced texts SHALL add only the number of the corrected lines of the page, with no value and nothing about which is later. That number SHALL count each replaced text once, also where one correction replaced several. It SHALL leave out a correction whose current text the preview states. A claim in other words SHALL count as not stated, so such a preview keeps the older value beside the number. A skill's description SHALL carry neither a notice nor a count.
+A preview that stands for the whole page and states none of its replaced texts SHALL add only the number of the corrected lines of the page, with no value and nothing about which is later. A claim in other words SHALL count as not stated, so such a preview keeps the older value beside the number. A skill's description SHALL carry neither a notice nor a count.
 
 #### Scenario: The summary was written again after the correction
 - **WHEN** a page corrected 400 kg to 250 kg and its summary was later changed to say 300 kg
@@ -55,6 +55,10 @@ A preview that stands for the whole page and states none of its replaced texts S
 #### Scenario: The summary states the corrected claim in other words
 - **WHEN** a page corrected "The winch lifts 400 kg." and its summary says "a 400 kg winch"
 - **THEN** the description is the summary and "(1 corrected line on this page)"
+
+### Requirement: The number of corrected lines
+
+The number of corrected lines SHALL count each replaced text of the page once, also where one correction replaced several. It SHALL leave out a correction whose current text the preview states.
 
 #### Scenario: One correction replaced two lines
 - **WHEN** one observation replaces two others of its page, and the summary states none of them

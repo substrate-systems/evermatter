@@ -491,7 +491,7 @@ NEUTRAL = {
     "one correction replaced two lines": (
         _winch(
             "A quay winch.\n" + _claim("load", OLD) + _claim("reach", "The winch reaches 9 m.")
-            + _claim("both", "The winch was taken down.", replaces="load").replace("[[#load]]", "[[#load]], [[#reach]]")
+            + _claim("both", "The winch was taken down.", replaces="load").replace("[[#load]]", "[[#load]], supersedes: [[#reach]]")
         ),
         {"catalogue": "A quay winch. (2 corrected lines on this page)"},
     ),
