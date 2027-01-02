@@ -6,7 +6,7 @@ A reply shows a page in a few words: its authored summary, or its first paragrap
 
 ## What Changes
 
-- A preview that states a claim that its page corrected keeps its own words and adds a notice: "Later correction:" and the text that holds now. The claim has to start inside the words that the preview shows.
+- A preview that states a claim that its page corrected keeps its own words and adds a notice: "Later correction:" and the text that holds now. The claim has to start inside the words that the preview shows, early enough to leave room for the correction. A claim without that room is left out of the words: a preview of the whole page only counts it, and a connection's reason says nothing of it.
 - Any other preview of such a page only says how many of its lines were corrected, without a value. This includes a preview that states the corrected claim in other words: it keeps the old value, and the count is its only sign. It also includes a claim that starts behind the preview's cut. The reason of a connection quotes one line, so it answers for that line alone.
 - This applies to the descriptions in the map and the turn slice, the reasons of connections, the identity line, the summary in the recent context, the ledes of a context pack and of a timeline, and the note lines of a topic brief.
 - What counts as a correction is the recorded replacement: a unit that names another unit of the same page and replaces it, written on the page or held by the store as a relation.
