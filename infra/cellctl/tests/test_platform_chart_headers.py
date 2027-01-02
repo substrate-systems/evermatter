@@ -844,7 +844,6 @@ GATEWAY_ENV = {
     "EVERMATTER_MARKETPLACE_REVIEWER_ACCESS_ENABLED",
     "DATABASE_URL",
     "EVERMATTER_GATEWAY_PORT",
-    "EVERMATTER_GATEWAY_MAX_INFLIGHT",
     # automate-cloud-releases D5: the hold and the upstream timeouts.
     "EVERMATTER_CLOUD_HOLD_BUDGET_SECONDS",
     "EVERMATTER_CLOUD_HOLD_INTERVAL_MS",
@@ -868,17 +867,6 @@ def _gateway_env(documents: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
-def test_the_gateway_gets_the_number_of_its_places_within_the_range_that_it_accepts() -> None:
-    env = _gateway_env(_helm_template("--set", "cloudGateway.maxInflight=64"))
-    assert env["EVERMATTER_GATEWAY_MAX_INFLIGHT"]["value"] == "64"
-    # The gateway does not start with a number outside this range.
-    for refused in ("15", "65"):
-        result = _helm_template_result("--set", f"cloudGateway.maxInflight={refused}")
-        assert result.returncode != 0
-        assert "/cloudGateway/maxInflight" in result.stderr, result.stderr
-
-
-@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 def test_the_cloud_gateway_renders_exactly_the_substrate_gateway_env_contract() -> None:
     documents = _helm_template()
     env = _gateway_env(documents)
@@ -896,7 +884,6 @@ def test_the_cloud_gateway_renders_exactly_the_substrate_gateway_env_contract() 
         "http://exomem-cloud-gateway.exomem-cloud.svc.cluster.local:8080"
     )
     assert env["EVERMATTER_GATEWAY_PORT"]["value"] == "8080"
-    assert env["EVERMATTER_GATEWAY_MAX_INFLIGHT"]["value"] == "16"
     assert env["EVERMATTER_CLOUD_ENABLED"] == {
         "name": "EVERMATTER_CLOUD_ENABLED", "value": "true",
     }
