@@ -107,6 +107,13 @@ def test_an_answer_that_is_missing_too_large_or_wrongly_shaped_fails_the_read(ro
     assert failed.value.cause == cause
 
 
+def test_a_reader_that_ends_without_an_answer_is_named_with_its_exit_code(row, child, tmp_path) -> None:
+    child.behave(no_answer=True, exit=3, answers={"text": text_answer()})
+
+    with pytest.raises(media_text.ReadFailed, match="exit code 3"):
+        _read(row, tmp_path / "scratch")
+
+
 def test_a_detail_that_fails_its_check_is_left_out_and_the_rest_stays(row, child, tmp_path) -> None:
     """One bad value that fails the whole save, or a line break in a title that reaches a frontmatter value. A chapter with a mark in its title keeps its place."""
     child.behave(answers={"text": text_answer(title=7, published="not a date", duration=-5, uploader="A\nChannel",

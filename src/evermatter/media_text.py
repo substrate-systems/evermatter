@@ -210,7 +210,7 @@ def _run(request: dict[str, Any], scratch: Path, stop: threading.Event, timeout:
         _wait(process, stop, time.monotonic() + timeout)
     finally:
         _kill(process)
-    return _answer(answer_path, request["max_bytes"])
+    return _answer(answer_path, request["max_bytes"], process.returncode)
 
 
 def _own_group() -> dict[str, Any]:
@@ -258,11 +258,11 @@ def _kill(process: subprocess.Popen) -> None:
         pass
 
 
-def _answer(path: Path, max_bytes: int) -> dict[str, Any]:
+def _answer(path: Path, max_bytes: int, exit_code: int | None = None) -> dict[str, Any]:
     try:
         size = path.stat().st_size
     except OSError:
-        raise ReadFailed("malformed", "the resolver gave no answer") from None
+        raise ReadFailed("malformed", f"the resolver gave no answer and ended with exit code {exit_code}") from None
     if size > max_bytes:
         raise ReadFailed("malformed", "the answer is over its size limit")
     try:
