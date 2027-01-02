@@ -3111,7 +3111,7 @@ class CollectionWriter:
             "held_at": now,
             "why": why,
             "candidate_sha256": hashlib.sha256(candidate_body.encode()).hexdigest(),
-            "exomem_view": views.stamp(self._publication.identity, 1, hashlib.sha256(candidate_body.encode()).hexdigest()),
+            record_formats.VIEW_STAMP_FIELD: views.stamp(self._publication.identity, 1, hashlib.sha256(candidate_body.encode()).hexdigest()),
             "diagnostics": _json(diagnostics),
             **json.loads(held_metadata),
             **({"target_item_key": key} if key else {}),

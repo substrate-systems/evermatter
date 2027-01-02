@@ -62,7 +62,7 @@ The rewrite follows the shape of the existing `backfill-ids` job and commits thr
 3. The job is resumable and idempotent, and it writes a receipt.
 4. A rollback is the same job in reverse: it renames `evermatter_id` back to `exomem_id` through the same path. It keeps no copies, and it skips and lists any note edited since the rewrite, so no edit is lost.
 
-A personal vault runs the job when its owner asks. On Cloud, the operator's run is the request: the operator runs the job one cell at a time, a sample cell first, under a production grant. No notice goes out, and the run does not wait for the Cloud host move: the rewrite changes one hidden key line per note and leaves dates and order as they were, and its one visible effect is the restart of a cell when its break-glass opening ends, as at a release (owner's decision on the notice, 2027-01-01).
+A personal vault runs the job when its owner asks. On Cloud, the operator's run is the request: the operator runs the job one cell at a time, a sample cell first, under a production grant. No notice goes out, and the run does not wait for the Cloud host move: the rewrite changes one hidden key line per note and leaves the dates written in the notes as they were. It has two visible effects: a cell restarts when its break-glass opening ends, as at a release, and each rewritten file gets the time of the run as its modification time, which a rollback does not undo and which a listing shows for a note that carries no date of its own (owner's decision on the notice, 2027-01-01).
 
 A break-glass exec in the serving pod calls a cell-local socket as the serving user. The socket checks the peer's user ID and the request's cell ID. It starts the existing maintenance job in the serving process, where the writer lease and read-only guard apply. A start takes a completed preview from the same cell and direction. The operator reads progress and totals. The operator command returns no paths, note content or detailed job errors. The vault's public tools still refuse a Cloud rewrite start.
 
@@ -139,6 +139,10 @@ These stay, each for a named reason.
 - **`~/.cache/exomem`.** It holds the writer lease state and the mutation lock. Two releases on one machine that resolve two folders could both write the vault.
 - **The upload secret and cell-refusal headers.** An intermediary allows them by exact name (`wire_headers`). They move with a later version of the upload contract.
 - **`/tmp/exomem-logs` in the Cloud image.** The admission policy requires that exact value, and no person sees it (D7).
+- **`exomem-manifest.json`, `.exomem-store` and `.exomem-series.json`.** Each is a file that marks stored data: an export archive, an external media store and a staged import series inside a vault. Every release finds the data by that exact name, so they keep their bytes like the other stored fences (D0).
+- **The temporary `exomem-locks-<user>` folder.** Processes of different releases on one machine must meet in one lock folder, as for the writer lease.
+- **The `exomem-artifacts` model cache.** It holds large downloaded files that releases share; a second folder would download them again.
+- **`exomem-service-release` and `exomem-endpoints.yml` on Windows.** An installed service definition and a tunnel setup point at them by path.
 
 ## Risks / Trade-offs
 

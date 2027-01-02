@@ -477,7 +477,7 @@ def test_replacing_an_export_without_its_key_downloads_the_new_one(tmp_path, mon
 
     assert status == 0
     output = json.loads(capsys.readouterr().out)
-    final = out_dir / f"exomem-export-{posted['export_id']}.zip"
+    final = out_dir / f"evermatter-export-{posted['export_id']}.zip"
     assert output == {"ok": True, "export_id": posted["export_id"], "path": str(final),
                       "bytes": len(archive), "ciphertext_sha256": hashlib.sha256(sealed).hexdigest(),
                       "replaces_export_id": OLD_EXPORT_ID, "migration_loss": output["migration_loss"]}

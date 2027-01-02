@@ -18,8 +18,8 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Mapping
 
-from .. import vault
 from .. import structured_collections as collections
+from .. import vault
 
 SUMMARY = "summary"
 MAX_PAGES = 16

@@ -473,7 +473,7 @@ unset BREAK_GLASS_KUBECONFIG
 
 ## Rename the stored identity field in one cell
 
-Run this procedure under a production grant, during the approved window for one cell, a sample cell first. It needs no notice and does not wait for the Cloud host move: the write changes one hidden key line per note and keeps dates and order. The cell restarts once, when the break-glass opening ends. Use the rehearsal’s per-commit cost to size the window.
+Run this procedure under a production grant, during the approved window for one cell, a sample cell first. It needs no notice and does not wait for the Cloud host move: the write changes one hidden key line per note and leaves the dates written in the notes as they were. Each rewritten file does get the time of the run as its modification time, which a rollback does not undo. The cell restarts once, when the break-glass opening ends. Use the rehearsal’s per-commit cost to size the window.
 
 1. Confirm that the grant names this cell.
 2. Open break-glass for this cell. Confirm the currently serving pod is healthy and serves writes.

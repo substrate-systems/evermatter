@@ -810,7 +810,7 @@ def retain_batch(rows: list[dict], terminals, output, log: Path, offset: int, ca
 def served_log(logs: Path) -> Path:
     """The server log under the name that the served release gave it: the old one while it exists."""
     old = logs / "exomem.log"
-    return old if old.exists() else logs / "evermatter.log"
+    return old if old.exists() or Path(f"{old}.1").exists() else logs / "evermatter.log"
 
 
 async def measure(arm: Arm, root: Path, profile: dict, preparation: dict, *,
