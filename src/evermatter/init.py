@@ -518,7 +518,6 @@ def init_vault(
     vault_root: Path,
     *,
     force: bool = False,
-    only_missing: bool = False,
     initialize_state: bool = True,
     vault_layout: Layout | str | None = None,
 ) -> dict:
@@ -529,8 +528,7 @@ def init_vault(
     folder that already is a vault keeps its layout: ``init`` never converts a vault, and an explicit
     `vault_layout` that differs from it raises ``LayoutError``. It raises ``FileExistsError`` for an
     existing vault unless ``force=True`` (which overlays the scaffold without deleting any existing
-    file or replacing one in `_Schema/`) or ``only_missing=True`` (which adds the files that are not there and
-    changes no other). A genuinely new vault also receives its empty external state manifest, which records that
+    file or replacing one in `_Schema/`). A genuinely new vault also receives its empty external state manifest, which records that
     the vault starts in shared original storage. The layout is active at once when this process proves
     launcher support, and otherwise at the first service start that does (``original_storage`` in the
     result says which). Callers building a renameable staging vault must pass ``initialize_state=False``,
@@ -539,6 +537,8 @@ def init_vault(
     original storage. The process is bound to the vault's layout from here on, so the callers that
     follow read the same managed root.
     """
+    from . import needed_pages
+
     vault_root = Path(vault_root)
     existing = _existing_layout(vault_root)
     wanted = None if vault_layout is None else Layout(vault_layout)
@@ -553,12 +553,13 @@ def init_vault(
     if force and _store_mode(vault_root):
         return _overlay_in_store(vault_root)
     vault_root.mkdir(parents=True, exist_ok=True)
-    fresh_vault = existing is None
+    # A `Knowledge Base` folder that a person made by hand, with nothing in it, is a new vault of that layout.
+    fresh_vault = existing is None or not force and not needed_pages.shows_a_vault(vault_root)
     if fresh_vault and chosen is Layout.ROOT:
         layout.write_record(vault_root, chosen, _unmanaged_entries(vault_root))
     layout.bind(vault_root)
     kb = managed_root(vault_root)
-    if not fresh_vault and not force and not only_missing:
+    if not fresh_vault and not force:
         raise FileExistsError(
             f"{vault_root} already holds a vault. Use --force to replace its scaffold files outside `_Schema/`, "
             "or choose an empty vault."
@@ -573,7 +574,7 @@ def init_vault(
         folder.mkdir(parents=True, exist_ok=True)
     for src, dest in files:
         dest.parent.mkdir(parents=True, exist_ok=True)
-        if (dest.exists() or only_missing and dest.is_symlink()) and (
+        if dest.exists() and (
             not force
             or dest == kb / _entity_area(chosen) / "index.md"
             or _is_owner_setting(dest.relative_to(vault_root).as_posix())
@@ -593,7 +594,7 @@ def init_vault(
                 (kb / _entity_area(chosen) / definition.folder).mkdir(parents=True, exist_ok=True)
 
     entity_index = kb / _entity_area(chosen) / "index.md"
-    if entity_index.is_file() and (not only_missing or entity_index.relative_to(vault_root).as_posix() in created):
+    if entity_index.is_file():
         current = entity_index.read_text(encoding="utf-8")
         refreshed = indexes._refresh_entities_subindex_text(
             current,

@@ -183,27 +183,36 @@ def _holds_a_page(vault_root: Path) -> bool:
     )
 
 
-def awaits_starter_pages(vault_root: Path) -> bool:
-    """Whether the managed root is there without any page, such as a folder that a person made by hand.
+#: Files that a system puts in any folder that a person opens.
+_SYSTEM_FILES = frozenset({".DS_Store", "desktop.ini", "Thumbs.db"})
 
-    Only a set-up asks this, because only a person's own act may start a vault in such a folder.
+
+def shows_a_vault(vault_root: Path) -> bool:
+    """Whether anything says that a vault is or was at this path: this machine's state record, or a file of one.
+
+    Any state record counts, also an unfinished or unreadable one. In the folder, the shipped files, the settings and
+    every file or link in `Knowledge Base` count; folders alone do not.
     """
-    from .vault import kb_root
+    from . import state_migration, state_paths
+    from .kbdir import Layout, managed_root
+    from .vault import SCHEMA_OVERLAY_DIRNAME, SHIPPED_SCHEMA_DIRNAME
+
+    root = Path(vault_root)
+    wrapper = managed_root(root, layout=Layout.NESTED)
+    if wrapper.is_symlink() and not wrapper.exists():
+        return True
+    return (
+        (Path(state_paths.vault_state_dir(root)) / state_migration.MANIFEST_NAME).exists()
+        or any((root / name).exists() for name in (SCHEMA_OVERLAY_DIRNAME, SHIPPED_SCHEMA_DIRNAME))
+        or any(entry.is_symlink() or not entry.is_dir() and entry.name not in _SYSTEM_FILES for entry in wrapper.rglob("*"))
+    )
+
+
+def emptied_vault(vault_root: Path) -> bool:
+    """Whether a vault is or was at this path, and its pages are not there now: an unconnected drive, an unfinished sync."""
     from .vault_store import mode
 
-    return kb_root(vault_root).is_dir() and not mode.store_mode_active(vault_root) and not _holds_a_page(vault_root)
-
-
-def refuse_known_emptied(vault_root: Path) -> None:
-    """Raise for a folder without pages that held a vault on this machine: its drive or its sync may bring them back."""
-    from . import state_migration
-    from .cli_ops import OpError
-
-    if state_migration.migration_completed(vault_root):
-        raise OpError(VAULT_NOT_CONNECTED, (
-            "This folder held a vault and has no page now, so set-up adds none. "
-            "Connect its drive or let its sync finish, then run set-up again."
-        ), "If you want to start a new vault in it, run `evermatter init --force`.")
+    return not mode.store_mode_active(vault_root) and shows_a_vault(vault_root) and not _holds_a_page(vault_root)
 
 
 def require_vault_here(vault_root: Path) -> None:

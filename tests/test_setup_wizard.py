@@ -21,7 +21,6 @@ from types import SimpleNamespace
 import pytest
 import test_vault_store_default_migration as default_migration_tests
 import yaml
-from conftest import initialize_vault_state_offline
 from test_vault_store_default_migration import RELEASED, coordinator_url  # noqa: F401
 
 from evermatter import (
@@ -33,6 +32,8 @@ from evermatter import (
     personalize,
     prominence,
     setup_wizard,
+    state_migration,
+    state_paths,
     workflow_contracts,
     writer_lease,
 )
@@ -78,58 +79,87 @@ def _messy_vault(tmp_path: Path) -> Path:
     return vault
 
 
-@pytest.mark.parametrize("own", [None, "Notes/Insights/Tides.md"])
-def test_setup_gives_a_folder_without_pages_what_a_first_save_needs(tmp_path, monkeypatch, own) -> None:
-    """Defect: a `Knowledge Base` folder made by hand got no starter page, so every save in it was refused."""
+def _names(root: Path) -> set[str]:
+    return {path.relative_to(root).as_posix() for path in root.rglob("*")} if root.exists() else {"no folder"}
+
+
+def test_setup_starts_a_vault_in_an_empty_folder_made_by_hand(tmp_path, monkeypatch) -> None:
+    """Defect: set-up skipped an empty `Knowledge Base` folder, so it held no list and every save in it was refused."""
     vault, home = tmp_path / "vault", tmp_path / "home" / "claude"
-    kb = vault / "Knowledge Base"
-    kb.mkdir(parents=True)
+    (vault / "Knowledge Base" / "Sources").mkdir(parents=True)
+    (vault / "Knowledge Base" / ".DS_Store").write_bytes(b"system")
+    (vault / "My plans.md").write_text("# My plans\n", encoding="utf-8")
     home.mkdir(parents=True)
-    (kb / "photo.png").write_bytes(b"png")
-    linked = tmp_path / "elsewhere"
-    for area in ("Sources", "Entities"):  # A search for pages does not enter a linked folder.
-        (linked / area).mkdir(parents=True)
-        (linked / area / "index.md").write_text(f"# My own {area}\n", encoding="utf-8")
-        (kb / area).symlink_to(linked / area, target_is_directory=True)
-    if own:
-        (kb / own).parent.mkdir(parents=True)
-        (kb / own).write_text("# Tides\n\nMy own page.\n", encoding="utf-8")
 
     _code, out = _setup(vault, home, Recorder())
 
-    lists = [kb / name for name in ("index.md", "log.md", "Sources/index.md")]
-    if own:  # Its lists may still be on their way, so set-up starts no second set beside them.
-        assert (kb / own).read_text(encoding="utf-8") == "# Tides\n\nMy own page.\n"
-        assert "already exists" in out and not any(page.exists() for page in lists[:2])
-        return
-    assert all(page.is_file() for page in lists) and (kb / "photo.png").read_bytes() == b"png"
-    for area in ("Sources", "Entities"):
-        assert (linked / area / "index.md").read_text(encoding="utf-8") == f"# My own {area}\n"
-        (kb / area).unlink()
+    assert "[done] Knowledge Base/ scaffold created" in out
+    assert (vault / "My plans.md").read_text(encoding="utf-8") == "# My plans\n"
     monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
-    initialize_vault_state_offline(vault, source="a folder made by hand")
     with library_scope():
         saved = commands.op_capture_source(
             vault, load_source_schema(vault), content="High water at six.", title="Tide table", source_kind="session")
     assert (vault / saved["source"]["path"]).is_file()
 
-    (kb / "index.md").write_text("# My own index\n", encoding="utf-8")
-    _setup(vault, home, Recorder())
-    assert (kb / "index.md").read_text(encoding="utf-8").startswith("# My own index")
 
-
-def test_setup_builds_no_second_vault_where_the_content_of_a_known_one_is_away(tmp_path) -> None:
+@pytest.mark.parametrize("vault_layout", ["root", "nested"])
+@pytest.mark.parametrize("left", ["no folder", "an empty folder", "an empty wrapper", "a link to a drive that is away"])
+@pytest.mark.parametrize("record", ["complete", "unfinished", "unreadable"])
+def test_setup_writes_nothing_where_the_pages_of_a_known_vault_are_away(tmp_path, vault_layout, left, record) -> None:
     vault, home = tmp_path / "vault", tmp_path / "home" / "claude"
     home.mkdir(parents=True)
-    init.init_vault(vault, vault_layout="nested", initialize_state=False)
-    initialize_vault_state_offline(vault, source="a vault whose drive goes away")
-    shutil.rmtree(vault / "Knowledge Base")
-    (vault / "Knowledge Base").mkdir()
+    init.init_vault(vault, vault_layout=vault_layout)
+    manifest = Path(state_paths.vault_state_dir(vault)) / state_migration.MANIFEST_NAME
+    text = manifest.read_text(encoding="utf-8")
+    manifest.write_text({"complete": text, "unfinished": text.replace('"complete"', '"in-progress"'), "unreadable": "{"}[record],
+                        encoding="utf-8")
+    shutil.rmtree(vault)
+    wrapper = vault / "Knowledge Base"
+    if left != "no folder":
+        vault.mkdir()
+    if left == "an empty wrapper":
+        wrapper.mkdir()
+    elif left == "a link to a drive that is away":
+        wrapper.symlink_to(tmp_path / "drive" / "kb", target_is_directory=True)
+    before = _names(vault)
 
     code, out = _setup(vault, home, Recorder())
 
     assert code == 1 and "Connect its drive" in out and "evermatter init --force" in out
-    assert not any((vault / "Knowledge Base").iterdir())
+    assert _names(vault) == before
+
+
+@pytest.mark.parametrize("arrived", [
+    ".exomem/schema/SKILL.md", "Knowledge Base/_Schema/project-keys.yaml", "Knowledge Base/.index.md.icloud", "Knowledge Base/photo.png"])
+def test_setup_writes_nothing_where_a_sync_has_brought_the_first_files(tmp_path, arrived) -> None:
+    vault, home = tmp_path / "vault", tmp_path / "home" / "claude"
+    home.mkdir(parents=True)
+    (vault / arrived).parent.mkdir(parents=True)
+    (vault / arrived).write_text("first\n", encoding="utf-8")
+    before = _names(vault)
+
+    code, out = _setup(vault, home, Recorder())
+
+    assert code == 1 and "let its sync finish" in out
+    assert _names(vault) == before
+
+
+def test_setup_says_when_a_folder_with_pages_lacks_every_list(tmp_path) -> None:
+    vault, home = tmp_path / "vault", tmp_path / "home" / "claude"
+    home.mkdir(parents=True)
+    own = vault / "Knowledge Base" / "Notes" / "Tides.md"
+    own.parent.mkdir(parents=True)
+    own.write_text("# Tides\n", encoding="utf-8")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "index.md").write_text("# My own index\n", encoding="utf-8")
+    (vault / "Knowledge Base" / "Entities").symlink_to(elsewhere, target_is_directory=True)
+
+    _code, out = _setup(vault, home, Recorder())
+
+    assert "already exists" in out and "a source cannot be saved yet" in out
+    assert own.read_text(encoding="utf-8") == "# Tides\n" and not (vault / "Knowledge Base" / "index.md").exists()
+    assert (elsewhere / "index.md").read_text(encoding="utf-8") == "# My own index\n"
 
 
 def test_default_claude_config_path_honors_relocated_config_dir(tmp_path: Path) -> None:
