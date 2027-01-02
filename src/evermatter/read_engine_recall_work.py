@@ -55,6 +55,7 @@ def _links(root: Path) -> dict[str, Any]:
     """How a lead ranks its connections and tells why it has them (``working_set.read_connections``)."""
     from . import (
         epistemic_graph,
+        page_preview,
         planning_values,
         relation_registry,
         working_set,
@@ -91,6 +92,7 @@ def _links(root: Path) -> dict[str, Any]:
         "open": sorted(state for state in states if plans.planning_class(state) == "open"),
         "most": working_set.CONNECTION_WHY_MAX_CHARS,
         "separator": working_set._CONNECTION_WHY_SEPARATOR,
+        "lead_in": page_preview.LEAD_IN,
         "lede": working_set_index.LEDE_MAX_CHARS,
     }
 

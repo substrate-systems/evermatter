@@ -42,6 +42,7 @@ from . import (
     epistemic_graph,
     find_corpus,
     find_results,
+    page_preview,
     provenance,
     recall_policy,
     recall_space,
@@ -260,15 +261,31 @@ def _outline(lines: list[str]) -> list[str]:
     return out
 
 
+def _noted_lede(text: str, corrections: Sequence[page_preview.Correction], limit: int, *, whole: bool) -> str:
+    """The lede with the page's later correction beside it (`page_preview`).
+
+    `whole` withholds a value that would be cut, as `_cap` does. A lede whose notice does not fit is then
+    withheld too, as it would state the corrected claim alone.
+    """
+    mark = page_preview.notice(corrections, text)
+    if not mark:
+        return _cap(text, limit, whole=whole)
+    if whole:
+        full = f"{text} {mark}".strip()
+        return "" if "…" in mark or len(full) > limit else full
+    return page_preview.noted(text, mark, limit)
+
+
 def _extract_claims(
-    page: ParsedPage, *, claim_chars: int = _DEFAULT_CLAIM_CHARS, whole: bool = False
+    page: ParsedPage, *, claim_chars: int = _DEFAULT_CLAIM_CHARS, whole: bool = False,
+    corrections: Sequence[page_preview.Correction] = (),
 ) -> dict:
     # Packs serve every audience: a carrier pushed into code is withheld too.
     lines = _strip_fences(provenance.withheld_prose(page.body, owner_path=page.rel_path))
     return {
         "title": page.title,
         "type": page.page_type,
-        "lede": _cap(_lede(lines), claim_chars, whole=whole),
+        "lede": _noted_lede(_lede(lines), corrections, claim_chars, whole=whole),
         "sections": _sections(lines, whole=whole),
         "outline": _outline(lines),
     }
@@ -734,10 +751,11 @@ def _neighborhood(
             )
             # The sentence split ends a lede wherever a full stop falls, even inside a link, so a
             # neighbour under a release strip shows its whole first paragraph or nothing.
-            lede = (
-                _cap(paragraph, _NEIGHBOR_LEDE_CHARS, whole=True)
-                if under_strip(entry["path"])
-                else _cap(_first_sentence(paragraph), _NEIGHBOR_LEDE_CHARS)
+            whole = under_strip(entry["path"])
+            lede = _noted_lede(
+                paragraph if whole else _first_sentence(paragraph),
+                page_preview.of_page(vault_root, page.rel_path, page.frontmatter, page.body) if paragraph else (),
+                _NEIGHBOR_LEDE_CHARS, whole=whole,
             )
         out.append(
             {
@@ -1187,6 +1205,7 @@ def assemble_pack(
             if page.rel_path in original_paths:
                 claims[page.rel_path] = _extract_claims(
                     page, claim_chars=claim_chars, whole=under_strip(page.rel_path),
+                    corrections=page_preview.of_page(vault_root, page.rel_path, page.frontmatter, page.body),
                 )
         semantic_unit_map: dict[str, dict[str, Any]] = {}
         semantic_block_map: dict[str, list[dict]] = {}

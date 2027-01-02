@@ -233,8 +233,17 @@ mod tests {
     fn world() -> Arc<World> {
         let carrier = |at: i32| {
             let empty = String::new;
-            let (reference, title, status, skill, skill_mode) = (empty(), empty(), empty(), empty(), empty());
-            (format!("page {at}"), Carrier { reference, title, status, collection: false, skill, skill_mode, class: None })
+            let carrier = Carrier {
+                reference: empty(),
+                title: empty(),
+                status: empty(),
+                collection: false,
+                skill: empty(),
+                skill_mode: empty(),
+                class: None,
+                correction: empty(),
+            };
+            (format!("page {at}"), carrier)
         };
         let carriers = (1..=600).map(carrier).collect();
         let (named, newest) = (HashMap::new(), HashMap::new());

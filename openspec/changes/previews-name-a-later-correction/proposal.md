@@ -1,0 +1,24 @@
+# Previews name a later correction
+
+## Why
+
+A reply shows a page in a few words: its authored summary, or its first paragraph. A correction is added further down the page, and the corrected text stays. So every preview is the same before and after the correction, and a first recall can state a value that the page itself has corrected. Only a full read shows it. A longer preview or a larger reply does not help, and an authored summary that is older than the correction has the same fault.
+
+## What Changes
+
+- A preview of a page that corrected a claim keeps its own words and adds a notice: "Later correction:" and the text that holds now.
+- This applies to the descriptions in the map and the turn slice, the reasons of connections, the identity line, the summary in the recent context, the ledes of a context pack and of a timeline, and the note lines of a topic brief.
+- What counts as a correction is the recorded replacement: a unit that names another unit of the same page and replaces it.
+- A catalogue from before this change is folded once in the background. Its rows keep serving, marked stale.
+
+## Not in this change
+
+- **A correction that the page does not record as one.** A later paragraph or observation that names nothing it replaces is an addition, and no preview calls it a correction. See the open decision in the design.
+- **The excerpt of a search hit.** It quotes the passage that matched, which can be the old one.
+- **A replaced page.** That is a relation between pages, which the lifecycle state already shows.
+
+## Impact
+
+- `page_preview.py` (new), `context_catalogue.py`, `working_set.py`, `context_pack.py`, `evolution.py`, `topic_brief.py`, `read_engine_recall_work.py`, and `recall/catalogue.rs` and `recall/work/links.rs` of the native engine.
+- The catalogue sidecar gains one column. No page and no stored record changes.
+- A description with a notice is longer, within the same limit, so a full map or slice can hold fewer lines.

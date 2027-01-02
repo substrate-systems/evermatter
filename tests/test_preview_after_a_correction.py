@@ -27,7 +27,11 @@ from evermatter import (
     epistemic_graph,
     lexstore,
     memory_refs,
+    page_preview,
+    relation_registry,
+    semantic_index,
     topic_brief,
+    unit_edges,
     working_set,
 )
 from evermatter import find as find_module
@@ -240,3 +244,101 @@ def test_the_slice_says_what_its_description_is(vault: Path) -> None:
     _seed(vault, corrected)
     (item,) = [item for item in _activate(vault, turn=TURN)["turn_slice"]["items"] if item.get("ref") == memory_refs.memory_ref(WINCH_ID)]
     assert item["description_origin"] == context_catalogue.ORIGIN_AUTHORED
+
+
+def test_a_catalogue_from_before_the_corrections_notes_them_in_one_fold(vault: Path) -> None:
+    """An upgrade keeps the rows, and the first full fold notes what each page corrected."""
+    _before, corrected, now = CORRECTED["the opening line is the corrected observation"]
+    _seed(vault, corrected)
+    catalogue = context_catalogue.ContextCatalogue(vault)
+    conn = catalogue._connect()
+    assert conn is not None
+    with conn:
+        conn.execute("ALTER TABLE entries DROP COLUMN correction")
+        conn.execute("UPDATE entries SET description = ?, entry_digest = 'older' WHERE path = ?", (OLD, WINCH))
+        conn.execute("UPDATE catalogue_meta SET value = '1' WHERE key = 'entry_tags_filled'")
+    catalogue.close()
+
+    catalogue = context_catalogue.ContextCatalogue(vault)
+    rows = len(catalogue.entries())
+    assert (catalogue.tags_filled(), catalogue.corrections_filled()) == (True, False)
+    assert next(entry for entry in catalogue.entries() if entry.path == WINCH).description == OLD
+    catalogue.update(fill_tags=True)
+
+    assert catalogue.corrections_filled() is True
+    assert len(catalogue.entries()) == rows
+    assert now in next(entry for entry in catalogue.entries() if entry.path == WINCH).description
+
+
+def test_one_page_whose_units_cannot_be_read_does_not_stop_the_fold(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    _before, corrected, _now = CORRECTED["the opening line is the corrected observation"]
+    read = semantic_index.selected_parent_index_state
+
+    def unreadable(root: Path, path: str, *args, **kwargs):
+        if path == WINCH:
+            raise OSError("unreadable")
+        return read(root, path, *args, **kwargs)
+
+    monkeypatch.setattr(semantic_index, "selected_parent_index_state", unreadable)
+    _seed(vault, corrected)
+    entries = {entry.path: entry for entry in context_catalogue.ContextCatalogue(vault).entries()}
+    assert entries[WINCH].description.startswith(OLD) and LINKING in entries
+    assert "the corrections of a page could not be read" in caplog.text
+
+
+def test_replacements_that_the_store_cannot_list_at_once_are_read_page_by_page(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _before, corrected, now = CORRECTED["the opening line is the corrected observation"]
+    read = unit_edges.current_supersessions
+
+    def one_page_only(root: Path, paths, registry):
+        paths = tuple(paths)
+        if len(paths) > 1:
+            raise OSError("too many")
+        return read(root, paths, registry)
+
+    monkeypatch.setattr(unit_edges, "current_supersessions", one_page_only)
+    _seed(vault, corrected)
+    entries = {entry.path: entry for entry in context_catalogue.ContextCatalogue(vault).entries()}
+    assert now in entries[WINCH].description
+
+
+def _corrections(vault: Path, body: str, stored_by_anchor: tuple[tuple[str, str], ...] = ()) -> tuple[page_preview.Correction, ...]:
+    _seed(vault, _winch(body))
+    document = semantic_index.selected_parent_index_state(vault, WINCH).document
+    refs = {unit.anchor: unit.unit_ref for unit in document.units}
+    stored = tuple((refs[source], refs[target]) for source, target in stored_by_anchor)
+    return page_preview.of_document(document, WINCH, relation_registry.load_registry(vault), stored)
+
+
+def test_a_replacement_that_only_the_store_holds_is_a_correction(vault: Path) -> None:
+    body = _claim("load", OLD) + _claim("load-2", NEW)
+    assert _corrections(vault, body) == ()
+    assert _corrections(vault, body, (("load-2", "load"),)) == (page_preview.Correction(OLD, NEW),)
+
+
+def test_observations_that_replace_each_other_have_no_text_that_holds_now(vault: Path) -> None:
+    body = _claim("load", OLD, replaces="load-2") + _claim("load-2", NEW, replaces="load")
+    assert _corrections(vault, body) == ()
+
+
+def test_a_notice_names_the_correction_of_what_the_preview_states() -> None:
+    corrections = (page_preview.Correction(OLD, NEW), page_preview.Correction("It is red.", "It is blue."))
+    assert page_preview.notice(corrections, OLD) == f"Later correction: {NEW} (+1 more)"
+    assert page_preview.notice(corrections, "It is red.") == "Later correction: It is blue. (+1 more)"
+    assert page_preview.notice((), OLD) == ""
+
+
+@pytest.mark.parametrize(("text", "mark", "limit", "shown"), [
+    ("one two", "Later: three", 40, "one two Later: three"),
+    ("one two three four", "Later: five", 24, "one two\u2026 Later: five"),
+    ("one two three four", "Later: five six seven", 24, "one\u2026 Later: five six\u2026"),
+    ("\u00f5" * 9, "Later: \u00f5", 14, "\u00f5" * 4 + "\u2026 Later: \u00f5"),
+])
+def test_words_and_notice_share_the_room(text: str, mark: str, limit: int, shown: str) -> None:
+    """The native engine holds the same cases (`native/read-engine/src/recall/work/links.rs`)."""
+    assert page_preview.noted(text, mark, limit) == shown
+    assert len(shown) <= limit

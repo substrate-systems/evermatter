@@ -28,7 +28,15 @@ import os
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
-from . import access, context_pack, get_page, lifecycle_statuses, page_lineage, source_corrections
+from . import (
+    access,
+    context_pack,
+    get_page,
+    lifecycle_statuses,
+    page_lineage,
+    page_preview,
+    source_corrections,
+)
 from . import find as find_module
 from . import vault as vault_module
 from .find import Hit, ParsedPage
@@ -235,7 +243,9 @@ def _build_timeline(
             "title": page.title,
             "status": page.status or "active",
             "date": page.updated,
-            "claims": context_pack._extract_claims(page),
+            "claims": context_pack._extract_claims(
+                page, corrections=page_preview.of_page(vault_root, page.rel_path, page.frontmatter, page.body),
+            ),
             "transition": transition,
         })
 

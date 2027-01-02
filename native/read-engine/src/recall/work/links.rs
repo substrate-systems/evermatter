@@ -39,6 +39,8 @@ pub struct Rules {
     /// The most characters of a reason, and what stands between the relation and its words.
     most: usize,
     separator: String,
+    /// What a notice of a later correction starts with (`page_preview.LEAD_IN`).
+    lead_in: String,
     /// The most characters of a page's first paragraph (`working_set_index.LEDE_MAX_CHARS`).
     lede: usize,
 }
@@ -327,7 +329,9 @@ impl<'a> Reasons<'a> {
             Some(line) => self.said(line, relation)?,
             None => Default::default(),
         };
+        let mut quoted = author;
         if words.is_empty() {
+            quoted = path;
             let body = self.body(path)?;
             words = lede(&body, self.basis.rules.lede);
             if words.contains("[[") {
@@ -343,7 +347,12 @@ impl<'a> Reasons<'a> {
         named.retain(|page| page != lead && page != path);
         let prefix = format!("{relation} ({direction}){}", self.basis.rules.separator);
         let room = self.basis.rules.most.checked_sub(prefix.chars().count()).ok_or(Reason::PageUnported)?;
-        Ok((prefix + cut(&words, room), named))
+        let mark = self.basis.carriers.get(quoted).map_or("", |carrier| carrier.correction.as_str());
+        let said = mark.strip_prefix(self.basis.rules.lead_in.as_str()).unwrap_or(mark);
+        if mark.is_empty() || words.contains(said) {
+            return Ok((prefix + cut(&words, room), named));
+        }
+        Ok((prefix + &noted(&words, mark, room), named))
     }
 
     fn body(&mut self, path: &str) -> Result<Rc<str>, Reason> {
@@ -488,6 +497,29 @@ fn cut(words: &str, room: usize) -> &str {
         Some(end) if end > 0 => &words[..end],
         _ => &words[..at(room)],
     }
+}
+
+/// `page_preview.noted`: the words with the notice of a later correction after them, in at most `limit` characters. Where
+/// both do not fit, the words give way down to a third of the room, and then the notice.
+fn noted(words: &str, mark: &str, limit: usize) -> String {
+    let count = |text: &str| text.chars().count();
+    let mut room = limit.saturating_sub(count(mark) + 1);
+    if count(words) <= room {
+        return format!("{words} {mark}");
+    }
+    room = room.max(count(words).min(limit / 3));
+    format!("{} {}", marked(words, room), marked(mark, limit.saturating_sub(room + 1)))
+}
+
+/// `page_preview.cut`: at most `limit` characters, ending after a whole word with a mark.
+fn marked(text: &str, limit: usize) -> String {
+    let at = |count: usize| text.char_indices().nth(count).map_or(text.len(), |(at, _)| at);
+    if at(limit) == text.len() {
+        return text.to_owned();
+    }
+    let kept = &text[..at(limit.saturating_sub(1))];
+    let kept = kept.rfind(' ').filter(|end| *end > 0).map_or(kept, |end| &kept[..end]);
+    format!("{}\u{2026}", kept.trim_end_matches(space))
 }
 
 /// `stripped.casefold().rstrip(":") == relation.casefold()`.
@@ -684,6 +716,15 @@ mod tests {
         assert_eq!(targets("    ```\n[[b]]"), ["b"]);
         assert_eq!(targets("``[[b]]` [[c]]`"), ["c"]);
         assert_eq!(targets("[[a|b]] [[[c]] [[]] [[d]"), ["a", "[c"]);
+    }
+
+    /// The same cases stand in `tests/test_preview_after_a_correction.py` for the worker.
+    #[test]
+    fn a_correction_stands_beside_the_words_that_it_is_about() {
+        assert_eq!(noted("one two", "Later: three", 40), "one two Later: three");
+        assert_eq!(noted("one two three four", "Later: five", 24), "one two\u{2026} Later: five");
+        assert_eq!(noted("one two three four", "Later: five six seven", 24), "one\u{2026} Later: five six\u{2026}");
+        assert_eq!(noted("\u{f5}\u{f5}\u{f5}\u{f5}\u{f5}\u{f5}\u{f5}\u{f5}\u{f5}", "Later: \u{f5}", 14), "\u{f5}\u{f5}\u{f5}\u{f5}\u{2026} Later: \u{f5}");
     }
 
     /// A bullet that repeats its relation gives no reason. The relation is folded as in the worker.

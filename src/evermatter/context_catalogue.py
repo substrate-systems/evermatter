@@ -30,7 +30,7 @@ import secrets
 import sqlite3
 import threading
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import closing, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -48,6 +48,7 @@ from . import (
     lifecycle_statuses,
     note_types,
     page_fields,
+    page_preview,
     recap_folder,
     request_budget,
     reserved_paths,
@@ -152,6 +153,8 @@ class TaskEntry:
     thread_order: str = ""
     #: The page's signature when the catalogue read it (`Entry.source_signature`).
     source_signature: str = ""
+    #: `Entry.correction`.
+    correction: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -195,6 +198,8 @@ class Entry:
     profile: bool = False
     #: The manifest's semantic profile, carried only for collection entries.
     collection_profile: str = ""
+    #: What a reader of this page's first paragraph is owed when the page corrected a claim (`page_preview.notice`).
+    correction: str = ""
 
     def digest(self) -> str:
         """Identity of everything this entry stores, to diff a stored row without loading it."""
@@ -205,6 +210,8 @@ class Entry:
                 self.thread_key, self.thread_order, self.source_signature,
                 self.topics, self.projects, self.sources, self.tags, self.stance, self.skill, self.profile,
                 self.self_mark, self.entity_type, self.collection_profile, self.skill_mode, self.skill_when,
+                # Only where there is one, so that the rows of every other page keep their digest.
+                *([self.correction] if self.correction else ()),
             ],
             separators=(",", ":"),
         )
@@ -352,6 +359,7 @@ class ContextCatalogue:
                 collection_profile TEXT NOT NULL DEFAULT '',
                 skill_mode TEXT NOT NULL DEFAULT '',
                 skill_when TEXT NOT NULL DEFAULT '',
+                correction TEXT NOT NULL DEFAULT '',
                 entry_digest TEXT NOT NULL
             )
             """
@@ -417,6 +425,12 @@ class ContextCatalogue:
                         "INSERT OR IGNORE INTO pending (path, reason) SELECT path, ? FROM entries WHERE skill != ''",
                         (PENDING_DEFERRED,),
                     )
+        if "correction" not in columns:
+            # Added in place. The rows stay, and one background fold notes the corrections (`corrections_filled`).
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                if "correction" not in {row[1] for row in conn.execute("PRAGMA table_info(entries)")}:
+                    conn.execute("ALTER TABLE entries ADD COLUMN correction TEXT NOT NULL DEFAULT ''")
         sidecar_store.ensure_meta_table(conn, "entries", self.path.name)
         stored = conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
         if stored is None:
@@ -455,7 +469,11 @@ class ContextCatalogue:
 
     def tags_filled(self) -> bool:
         """Whether one full fold has stored every entry's tags since `entry_tags` was added."""
-        return self._meta("entry_tags_filled") == "1"
+        return self._meta("entry_tags_filled") in (TAGS_FILLED, CORRECTIONS_FILLED)
+
+    def corrections_filled(self) -> bool:
+        """Whether one full fold of this release has noted every page's corrections beside its description."""
+        return self._meta("entry_tags_filled") == CORRECTIONS_FILLED
 
     def follows_rules(self) -> bool:
         """Whether the stored classes and kinds come from the status registry and the conventions of this release."""
@@ -561,8 +579,8 @@ class ContextCatalogue:
             return ()
         opened = self._opened()
         rows = (TaskEntry(*row) for row in conn.execute(
-            "SELECT entry_id, anchor_kind, path, ref, title, status, kind, thread_key, thread_order, source_signature"
-            " FROM entries ORDER BY entry_id",
+            "SELECT entry_id, anchor_kind, path, ref, title, status, kind, thread_key, thread_order, source_signature,"
+            " correction FROM entries ORDER BY entry_id",
         ))
         return tuple(row for row in rows if opened is None or not row.path or opened(row.path))
 
@@ -1125,8 +1143,13 @@ class ContextCatalogue:
 _ENTRY_COLUMNS = (
     "entry_id", "kind", "anchor_kind", "path", "ref", "title", "description", "description_origin",
     "status", "lifecycle_class", "activity", "thread_key", "thread_order", "source_signature", "stance", "skill",
-    "profile", "self_mark", "entity_type", "collection_profile", "skill_mode", "skill_when",
+    "profile", "self_mark", "entity_type", "collection_profile", "skill_mode", "skill_when", "correction",
 )
+
+#: The values of the meta key `entry_tags_filled`: how much the last full fold stored. A release from before the
+#: corrections knows `TAGS_FILLED` only, so it folds again and leaves that value, and this release then folds again.
+TAGS_FILLED = "1"
+CORRECTIONS_FILLED = "2"
 
 
 def _grouped(
@@ -1257,6 +1280,8 @@ class _Fold:
         self.folded = 0
         self.deferred = 0
         self.entry_count = 0
+        #: The stored replacements of the pages this fold reads; None asks for each page (`page_preview.of_page`).
+        self.replacements: Mapping[str, Sequence[tuple[str, str]]] | None = None
         self.full = False
         self.edge_state = ""
         self.edges_read = False
@@ -1357,6 +1382,7 @@ class _Fold:
         for rel in ordered[len(to_fold):]:
             self.pending[rel] = PENDING_DEFERRED
             self.deferred += 1
+        self.replacements = self._stored_replacements(to_fold)
         for rel in foreground_priority.yielding_in_bulk(to_fold):
             foreground_priority.check_cancelled()
             self._fold_path(rel)
@@ -1392,14 +1418,32 @@ class _Fold:
         self.removed.difference_update(self.new)
         return True
 
+    def _stored_replacements(self, paths: Collection[str]) -> Mapping[str, Sequence[tuple[str, str]]] | None:
+        """The replacements that the store holds for these pages, read at once; None to ask for each page instead."""
+        from . import relation_registry, unit_edges
+
+        try:
+            return unit_edges.current_supersessions(self.root, paths, relation_registry.load_registry(self.root))
+        except Exception:  # noqa: BLE001 - each page then asks for itself, and reports its own failure
+            log.warning("context catalogue: the stored replacements could not be read at once", exc_info=True)
+            return None
+
+    def _corrections(self, rel: str, frontmatter: Mapping[str, Any], body: str) -> tuple[page_preview.Correction, ...]:
+        """The page's corrections. A whole fold reads as the owner, as every audience shares its rows (`hold_manifest`)."""
+        from .governance import principal
+
+        reader = principal.owner_local_producer(self.root, "context_catalogue") if self.only is None else nullcontext()
+        with reader:
+            return page_preview.of_page(self.root, rel, frontmatter, body, stored=self.replacements)
+
     def _owes_full(self, basis: str, *, fill_tags: bool) -> bool:
         """Whether only a fold of every page brings the rows to the vault."""
         return (
             # A moved status registry or conventions file can change any row's class or kind.
             basis == "moved"
             or self.meta.get("conventions_hash") != self.registry.conventions_hash
-            # Rows from before `entry_tags` hold no tags: one full fold stores them, with no wipe.
-            or (fill_tags and self.meta.get("entry_tags_filled") != "1")
+            # Rows from before `entry_tags` or `correction` lack them: one full fold stores them, with no wipe.
+            or (fill_tags and self.meta.get("entry_tags_filled") != CORRECTIONS_FILLED)
         )
 
     def _read_edges(self) -> None:
@@ -1630,12 +1674,15 @@ class _Fold:
             status = str(getattr(manifest[0], "lifecycle", "") or status).strip()
         title = _title(*titles)
         skill = vault_skills.recognise(rel, frontmatter)
+        # A skill's description says what the page is for; its observations do not correct that.
+        corrections = () if skill else self._corrections(rel, frontmatter, page.body)
         # A skill's authored description is what the page says it is for, so it leads the row.
         description, origin = _describe(
             skill.description if skill else frontmatter.get("summary"),
             page.body,
             rel,
             limit=vault_skills.DESCRIPTION_MAX_CHARS if skill else working_set_index.LEDE_MAX_CHARS,
+            corrections=corrections,
         )
         thread_key = thread_order = ""
         if entry_kind == KIND_THREAD:
@@ -1669,6 +1716,7 @@ class _Fold:
             skill_when=vault_skills.when_to_use(frontmatter) if skill else "",
             profile=self.types.selects(activation.normalized_page_type(frontmatter.get("type")), note_types.profile),
             collection_profile=self._collection_profile(rel),
+            correction=page_preview.notice(corrections, _plain_lede(page.body, rel), keep_stated=True) if corrections else "",
         )
 
     def _mirror_other_anchors(self) -> None:
@@ -1768,7 +1816,7 @@ class _Fold:
             "graph_token": self.graph_token,
         }
         if self.full:
-            updates["entry_tags_filled"] = "1"
+            updates["entry_tags_filled"] = CORRECTIONS_FILLED
         if edges_owed is not None:
             updates["edges_owed"] = "1" if edges_owed else ""
         if freshness_stamp is not None:
@@ -1910,25 +1958,41 @@ def _title(*candidates: object) -> str:
     return ""
 
 
-def _describe(summary: object, body: str, rel: str, *, limit: int = working_set_index.LEDE_MAX_CHARS) -> tuple[str, str]:
+def _plain_lede(body: str, rel: str) -> str:
+    """The page's first paragraph on one line, without carriers or links."""
+    from . import provenance
+    from .governance import egress
+
+    # Read withheld, as the activation signature does: an origin carrier is never a lede.
+    prose = egress.without_wikilinks(provenance.withheld_prose(body, owner_path=rel)) if body else ""
+    return " ".join(working_set_index.lede(prose).split())
+
+
+def _describe(
+    summary: object, body: str, rel: str, *, limit: int = working_set_index.LEDE_MAX_CHARS,
+    corrections: Sequence[page_preview.Correction] = (),
+) -> tuple[str, str]:
     """A one-line description and its origin: the authored `summary`, else the page's lede, else none.
+
+    Where the page corrected a claim later, the description says so (`page_preview`). The origin stays that
+    of the words before the notice.
 
     Every wikilink is removed whole before the text is normalised and cut, so no cut
     can fall inside one. A link the egress guard reads would make the description's
     fate depend on whether the linked page exists and is withheld, which tells a
     caller that it exists.
     """
-    from . import provenance
     from .governance import egress
 
     if isinstance(summary, str):
         summary = " ".join(egress.without_wikilinks(summary).split())
         if summary:
-            return summary[:limit], ORIGIN_AUTHORED
-    # Read withheld, as the activation signature does: an origin carrier is never a lede.
-    prose = egress.without_wikilinks(provenance.withheld_prose(body, owner_path=rel)) if body else ""
-    lede = " ".join(working_set_index.lede(prose).split())
-    return (lede, ORIGIN_LEDE) if lede else ("", ORIGIN_NONE)
+            mark = page_preview.notice(corrections, summary)
+            return (page_preview.noted(summary, mark, limit) if mark else summary[:limit]), ORIGIN_AUTHORED
+    lede = _plain_lede(body, rel)
+    if not lede:
+        return "", ORIGIN_NONE
+    return page_preview.noted(lede, page_preview.notice(corrections, lede), limit), ORIGIN_LEDE
 
 
 def _collections(vault_root: Path, token: tuple[int, int, int]) -> dict[str, tuple[Any, str]]:
