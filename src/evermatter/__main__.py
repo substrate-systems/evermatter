@@ -4420,6 +4420,8 @@ def _init_main(argv: list[str]) -> int:
     label = "vault" if report["layout"] == Layout.ROOT else managed_root_rel()
     print(f"Initialized {label} at {report['kb']}")
     print(f"  {len(report['created'])} files created + the typed folder tree.")
+    if "state_step" in report:
+        print(f"  {report['state_step']}")
     if note := admission.pending_publication_note(report.get("lease_reason")):
         print(f"evermatter init: {note}", file=sys.stderr)
     if (storage := report.get("original_storage")) is not None:

@@ -199,6 +199,25 @@ def test_the_command_that_setup_names_lets_the_person_save_and_changes_no_page(
     assert (vault / saved["source"]["path"]).is_file()
 
 
+@pytest.mark.parametrize("place", ["the vault", "the state folder"])
+def test_adding_what_is_missing_moves_no_state_of_an_older_version(tmp_path, capsys, place) -> None:
+    """Moving it needs a stop of every process that writes the vault, which this command cannot prove."""
+    vault = tmp_path / "vault"
+    page = vault / "Knowledge Base" / "Notes" / "Tides.md"
+    page.parent.mkdir(parents=True)
+    page.write_text("# Tides\n", encoding="utf-8")
+    state = vault / "Knowledge Base" if place == "the vault" else Path(state_paths.vault_state_dir(vault))
+    state.mkdir(parents=True, exist_ok=True)
+    left = state / ".idempotency.sqlite"
+    left.write_bytes(b"older state")
+
+    assert main(["init", "--add-missing", "--vault", str(vault)]) == 0
+
+    assert left.read_bytes() == b"older state" and not state_migration.has_record(vault)
+    assert "evermatter maintain --migrate-state --offline" in capsys.readouterr().out
+    assert (vault / "Knowledge Base" / "index.md").is_file() and page.read_text(encoding="utf-8") == "# Tides\n"
+
+
 def test_setup_says_when_a_folder_with_pages_lacks_every_list(tmp_path) -> None:
     vault, home = tmp_path / "vault", tmp_path / "home" / "claude"
     home.mkdir(parents=True)

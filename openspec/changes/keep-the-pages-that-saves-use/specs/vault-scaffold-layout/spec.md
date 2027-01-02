@@ -57,7 +57,7 @@ Where something shows a vault on file storage and no page is there, set-up SHALL
 
 ### Requirement: A command adds only what a vault lacks
 
-`evermatter init --add-missing` SHALL add each file of a new vault that is not there, and SHALL change no file that is, also behind a linked folder. Where this machine has no state record for the path, it SHALL make one. It SHALL be refused in the single store and together with `--force`. It is the command that set-up names.
+`evermatter init --add-missing` SHALL add each file of a new vault that is not there, and SHALL change no file that is, also behind a linked folder. Where this machine holds neither a state record nor a state file for the vault, it SHALL write an empty record. It SHALL move no state file, and SHALL name the command that does. It SHALL be refused in the single store and together with `--force`. It is the command that set-up names.
 
 #### Scenario: The folder holds pages of the person
 
@@ -68,6 +68,11 @@ Where something shows a vault on file storage and no page is there, set-up SHALL
 
 - **WHEN** `Sources` and `Notes` are links to folders with their own `index.md`, and the person runs the command
 - **THEN** both pages keep their text
+
+#### Scenario: State files of an older version
+
+- **WHEN** the vault holds a state file of an older version and this machine has no state record for it, and a person runs the command
+- **THEN** the state file stays where it is, and the output names `evermatter maintain --migrate-state --offline`
 
 ### Requirement: Set-up says when every list is missing
 

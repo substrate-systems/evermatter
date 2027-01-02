@@ -30,7 +30,9 @@ In the nested layout "no" with a page cannot happen, because a page in `Knowledg
 
 ## The way on
 
-Set-up names one command, whole and with the path: `evermatter init --add-missing --vault PATH`. It is new. It adds each file of a new vault that is not there, asks for each file at the moment of its write, and changes no file that is there, also behind a linked folder. Where this machine has no state record for the path, it makes one, so a save works after this one command. In the single store it is refused as `init` is.
+Set-up names one command, whole and with the path: `evermatter init --add-missing --vault PATH`. It is new. It adds each file of a new vault that is not there, asks for each file at the moment of its write, and changes no file that is there, also behind a linked folder. Where this machine has no state record for the path and no state file either, in the folder or in its own state folder, it writes an empty record, as a start of the service does, so a save works after this one command. Where there is a state file of an older version, it leaves that file alone and names the `maintain` command that moves it, because only a person can say that no service writes the vault meanwhile. In the single store it is refused: the store holds the pages.
+
+The folder keeps its links. A save into an area that is a link out of the vault is refused, before and after this command, and the command does not change that.
 
 `init --force` is not that command: it replaces the lists and the starter pages with the shipped text, and keeps no copy.
 

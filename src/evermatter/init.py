@@ -561,8 +561,11 @@ def init_vault(
         layout.write_record(vault_root, chosen, _unmanaged_entries(vault_root))
     layout.bind(vault_root)
     kb = managed_root(vault_root)
-    if not fresh_vault and not force and (not only_missing or _store_mode(vault_root)):
+    in_store = only_missing and _store_mode(vault_root)
+    if not fresh_vault and not force and (not only_missing or in_store):
         raise FileExistsError(
+            f"{vault_root} already holds a vault in the single store, which holds its pages, so nothing is missing from the folder."
+            if in_store else
             f"{vault_root} already holds a vault. Use --force to replace its scaffold files outside `_Schema/`, "
             "--add-missing to add only those that are not there, or choose an empty vault."
         )
@@ -664,10 +667,14 @@ def init_vault(
             }
         return report
 
-    if only_missing and initialize_state and not state_migration.has_record(vault_root):
-        authority = state_migration.assert_offline_migration_authority(source="init --add-missing")
-        state_migration.migrate_vault_state_offline(vault_root, authority=authority)
-    return {"vault": str(vault_root), "kb": str(kb), "created": created, "layout": chosen.value}
+    report = {"vault": str(vault_root), "kb": str(kb), "created": created, "layout": chosen.value}
+    if only_missing and not state_migration.has_record(vault_root) and not state_migration.bootstrap_fresh_state(vault_root):
+        # There is state to move, and only a person can say that no service writes it meanwhile.
+        report["state_step"] = (
+            "This vault has state files of an older version, which were left as they are. Stop every process that can "
+            "write this vault, then run `evermatter maintain --migrate-state --offline`."
+        )
+    return report
 
 
 def reclaim_legacy_shipped_schema(vault_root: Path, *, apply: bool = False) -> dict:
