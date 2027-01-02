@@ -1,6 +1,6 @@
 {
   "repository": "substrate-systems/substrate",
-  "ref": "65c1f75fc44fcd15715259bf022f63e3cdd1a056",
+  "ref": "a11f84131babf76a12acbe5ea2f729232b516152",
   "migration": "migrations/0071_exomem_cloud_paid_storage.sql",
   "grants": "scripts/exomem-cloud-grants.sql",
   "exports_migration": "migrations/0066_exomem_cloud_home_and_exports.sql",
@@ -14,6 +14,7 @@
   "media_usage_migration": "migrations/0096_exomem_cloud_media_usage.sql",
   "key_expiry_migration": "migrations/0100_exomem_cloud_key_expiry_evidence.sql",
   "artifact_refs": {
+    "grants": "65c1f75fc44fcd15715259bf022f63e3cdd1a056",
     "access_migration": "69c3c9dbccf636409d36b0560a35178eb1cdbe1c",
     "access_grants": "69c3c9dbccf636409d36b0560a35178eb1cdbe1c",
     "key_expiry_migration": "325c7a687565ae574377cf0c7822c8dd9ee7dbc5",
