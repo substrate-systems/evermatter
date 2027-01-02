@@ -193,16 +193,16 @@ def shows_a_vault(vault_root: Path) -> bool:
     Any state record counts, also an unfinished or unreadable one. In the folder, the shipped files, the settings and
     every file or link in `Knowledge Base` count; folders alone do not.
     """
-    from . import state_migration, state_paths
+    from . import state_migration
     from .kbdir import Layout, managed_root
     from .vault import SCHEMA_OVERLAY_DIRNAME, SHIPPED_SCHEMA_DIRNAME
 
     root = Path(vault_root)
     wrapper = managed_root(root, layout=Layout.NESTED)
-    if wrapper.is_symlink() and not wrapper.exists():
+    if any(path.is_symlink() and not path.exists() for path in (root, wrapper)):
         return True
     return (
-        (Path(state_paths.vault_state_dir(root)) / state_migration.MANIFEST_NAME).exists()
+        state_migration.has_record(root)
         or any((root / name).exists() for name in (SCHEMA_OVERLAY_DIRNAME, SHIPPED_SCHEMA_DIRNAME))
         or any(entry.is_symlink() or not entry.is_dir() and entry.name not in _SYSTEM_FILES for entry in wrapper.rglob("*"))
     )

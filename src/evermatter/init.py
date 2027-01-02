@@ -518,7 +518,7 @@ def init_vault(
     vault_root: Path,
     *,
     force: bool = False,
-    in_empty_folder: bool = False,
+    only_missing: bool = False,
     initialize_state: bool = True,
     vault_layout: Layout | str | None = None,
 ) -> dict:
@@ -529,8 +529,9 @@ def init_vault(
     folder that already is a vault keeps its layout: ``init`` never converts a vault, and an explicit
     `vault_layout` that differs from it raises ``LayoutError``. It raises ``FileExistsError`` for an
     existing vault unless ``force=True`` (which overlays the scaffold without deleting any existing
-    file or replacing one in `_Schema/`). With ``in_empty_folder=True`` a `Knowledge Base` folder that a person
-    made by hand and that holds no file is a new vault too. A genuinely new vault also receives its empty
+    file or replacing one in `_Schema/`). ``only_missing=True`` adds the scaffold files that are not
+    there to a folder on file storage and changes no file that is, also behind a linked folder; a folder that shows
+    no vault becomes a new one. A genuinely new vault also receives its empty
     external state manifest, which records that the vault starts in shared original storage. The layout is
     active at once when this process proves launcher support, and otherwise at the first service start that does (``original_storage`` in the
     result says which). Callers building a renameable staging vault must pass ``initialize_state=False``,
@@ -555,15 +556,15 @@ def init_vault(
     if force and _store_mode(vault_root):
         return _overlay_in_store(vault_root)
     vault_root.mkdir(parents=True, exist_ok=True)
-    fresh_vault = existing is None or in_empty_folder and not needed_pages.shows_a_vault(vault_root)
+    fresh_vault = existing is None or only_missing and not needed_pages.shows_a_vault(vault_root)
     if fresh_vault and chosen is Layout.ROOT:
         layout.write_record(vault_root, chosen, _unmanaged_entries(vault_root))
     layout.bind(vault_root)
     kb = managed_root(vault_root)
-    if not fresh_vault and not force:
+    if not fresh_vault and not force and (not only_missing or _store_mode(vault_root)):
         raise FileExistsError(
             f"{vault_root} already holds a vault. Use --force to replace its scaffold files outside `_Schema/`, "
-            "or choose an empty vault."
+            "--add-missing to add only those that are not there, or choose an empty vault."
         )
 
     created: list[str] = []
@@ -575,7 +576,7 @@ def init_vault(
         folder.mkdir(parents=True, exist_ok=True)
     for src, dest in files:
         dest.parent.mkdir(parents=True, exist_ok=True)
-        if dest.exists() and (
+        if (dest.exists() or dest.is_symlink() and only_missing) and (
             not force
             or dest == kb / _entity_area(chosen) / "index.md"
             or _is_owner_setting(dest.relative_to(vault_root).as_posix())
@@ -595,7 +596,7 @@ def init_vault(
                 (kb / _entity_area(chosen) / definition.folder).mkdir(parents=True, exist_ok=True)
 
     entity_index = kb / _entity_area(chosen) / "index.md"
-    if entity_index.is_file():
+    if entity_index.is_file() and (not only_missing or entity_index.relative_to(vault_root).as_posix() in created):
         current = entity_index.read_text(encoding="utf-8")
         refreshed = indexes._refresh_entities_subindex_text(
             current,
@@ -616,9 +617,9 @@ def init_vault(
     if activation_missing:
         created.append(activation_path.relative_to(vault_root).as_posix())
 
-    if fresh_vault and initialize_state:
-        from . import state_migration
+    from . import state_migration
 
+    if fresh_vault and initialize_state:
         authority = state_migration.assert_offline_migration_authority(
             source="fresh vault initialization",
         )
@@ -663,6 +664,9 @@ def init_vault(
             }
         return report
 
+    if only_missing and initialize_state and not state_migration.has_record(vault_root):
+        authority = state_migration.assert_offline_migration_authority(source="init --add-missing")
+        state_migration.migrate_vault_state_offline(vault_root, authority=authority)
     return {"vault": str(vault_root), "kb": str(kb), "created": created, "layout": chosen.value}
 
 

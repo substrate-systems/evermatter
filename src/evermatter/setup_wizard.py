@@ -789,11 +789,12 @@ def run_setup(
             return 2
     vault_path = Path(vault).expanduser()
     cli_fence.require("setup", vault_path)
-    start_anew = f"`evermatter init --force --vault {shlex.quote(str(vault_path))}`"
+    quoted = f'"{vault_path}"' if os.name == "nt" else shlex.quote(str(vault_path))
+    add_missing = f"`evermatter init --add-missing --vault {quoted}`"
     if needed_pages.emptied_vault(vault_path):
         report("vault", (
             f"[failed: {vault_path} holds no page now, but a vault is or was there, so set-up writes nothing in it. Connect its "
-            f"drive or let its sync finish, then run set-up again. To start a new vault there, run {start_anew}.]"
+            f"drive or let its sync finish, then run set-up again. To start a new vault there, run {add_missing}.]"
         ))
         return finish()
     if not vault_path.exists():
@@ -858,7 +859,7 @@ def run_setup(
     from .collection_store import admission
 
     try:
-        created = init_module.init_vault(vault_path, in_empty_folder=True)
+        created = init_module.init_vault(vault_path, only_missing=not needed_pages.shows_a_vault(vault_path))
         report("init", f"[done] {managed_root_label()} scaffold created")
         if (storage := created.get("original_storage")) is not None and storage["layout"] != "shared":
             print_fn(f"    {storage['action']}")
@@ -899,7 +900,7 @@ def run_setup(
             if not existing_store and not needed_pages.a_list_is_here(vault_path):
                 print_fn(
                     "    Its pages index.md, log.md and Sources/index.md are all missing, so a source cannot be saved yet. "
-                    f"Let its sync finish. If it never had them, run {start_anew}."
+                    f"Let its sync finish. If it never had them, run {add_missing}, which changes no page."
                 )
     except OpError as error:
         # A vault that init cannot create or read (a name it would create, a layout it cannot read)

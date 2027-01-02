@@ -689,6 +689,11 @@ def _assert_descriptor_upgrade_destination_proven(
         )
 
 
+def has_record(vault_root: Path) -> bool:
+    """Whether this machine holds a state record for the path, in any state and without reading it."""
+    return _manifest_path(state_paths.vault_state_dir(vault_root)).exists()
+
+
 def migration_completed(vault_root: Path) -> bool:
     manifest = _load_manifest(state_paths.vault_state_dir(vault_root), vault_root=vault_root)
     return manifest is not None and manifest["state"] == "complete"

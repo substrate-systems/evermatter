@@ -81,6 +81,12 @@ def _messy_vault(tmp_path: Path) -> Path:
     return vault
 
 
+def _leave_unfinished(vault: Path) -> None:
+    """Make this machine's state record of the vault one of a migration that was cut off."""
+    manifest = Path(state_paths.vault_state_dir(vault)) / state_migration.MANIFEST_NAME
+    manifest.write_text(json.dumps(json.loads(manifest.read_text(encoding="utf-8")) | {"state": "in-progress"}), encoding="utf-8")
+
+
 def _names(root: Path) -> set[str]:
     return {path.relative_to(root).as_posix() for path in root.rglob("*")} if root.exists() else {"no folder"}
 
@@ -113,7 +119,7 @@ def test_setup_writes_nothing_where_the_pages_of_a_known_vault_are_away(tmp_path
     init.init_vault(vault, vault_layout=vault_layout)
     manifest = Path(state_paths.vault_state_dir(vault)) / state_migration.MANIFEST_NAME
     if record == "unfinished":
-        manifest.write_text(json.dumps(json.loads(manifest.read_text(encoding="utf-8")) | {"state": "in-progress"}), encoding="utf-8")
+        _leave_unfinished(vault)
     elif record == "unreadable":
         manifest.write_text("{", encoding="utf-8")
     shutil.rmtree(vault)
@@ -131,7 +137,7 @@ def test_setup_writes_nothing_where_the_pages_of_a_known_vault_are_away(tmp_path
             _setup(vault, home, Recorder())
     else:
         code, out = _setup(vault, home, Recorder())
-        assert code == 1 and "Connect its drive" in out and "evermatter init --force" in out
+        assert code == 1 and "Connect its drive" in out and "evermatter init --add-missing" in out
     assert _names(vault) == before
 
 
@@ -151,19 +157,42 @@ def test_setup_writes_nothing_where_a_sync_has_brought_the_first_files(tmp_path,
 
 
 @pytest.mark.parametrize("vault_layout", ["root", "nested"])
-@pytest.mark.parametrize("left", ["an empty folder", "an empty wrapper"])
-def test_the_command_that_setup_names_starts_a_new_vault_in_an_emptied_one(tmp_path, monkeypatch, vault_layout, left) -> None:
+@pytest.mark.parametrize("record", ["complete", "unfinished"])
+@pytest.mark.parametrize("left", ["an empty folder", "an empty wrapper", "a photo", "linked folders", "pages without a list"])
+def test_the_command_that_setup_names_lets_the_person_save_and_changes_no_page(
+    tmp_path, monkeypatch, vault_layout, record, left,
+) -> None:
     vault, home = tmp_path / "vault", tmp_path / "home" / "claude"
+    wrapper, elsewhere = vault / "Knowledge Base", tmp_path / "elsewhere"
     home.mkdir(parents=True)
-    init.init_vault(vault, vault_layout=vault_layout)
-    shutil.rmtree(vault)
-    (vault / "Knowledge Base" if left == "an empty wrapper" else vault).mkdir(parents=True)
-    code, out = _setup(vault, home, Recorder())
-    command = re.search(r"run `evermatter (init [^`]*)`", out).group(1)
-    assert code == 1
+    own: list[Path] = []
+    if left.startswith("an empty"):
+        init.init_vault(vault, vault_layout=vault_layout)
+        if record == "unfinished":
+            _leave_unfinished(vault)
+        shutil.rmtree(vault)
+    (vault if left == "an empty folder" else wrapper).mkdir(parents=True)
+    if left == "a photo":
+        own = [wrapper / "photo.png"]
+    elif left == "linked folders":
+        for area in ("Sources", "Notes", "Entities"):
+            own += [elsewhere / area / "index.md", elsewhere / area / "mine.md"]
+            (elsewhere / area).mkdir(parents=True)
+            (wrapper / area).symlink_to(elsewhere / area, target_is_directory=True)
+    elif left == "pages without a list":
+        own = [wrapper / "Notes" / "index.md", wrapper / "Notes" / "Tides.md", wrapper / "_Governance" / "README.md"]
+    for path in own:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"# Mine: {path.name}\n", encoding="utf-8")
 
+    _code, out = _setup(vault, home, Recorder())
+    command = re.search(r"run `evermatter (init [^`]*)`", out).group(1)
     monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     assert main(shlex.split(command)) == 0
+
+    assert all(path.read_text(encoding="utf-8") == f"# Mine: {path.name}\n" for path in own)
+    if left == "linked folders":
+        return  # A save writes through no link, so what follows is the business of whoever linked the folders.
     with library_scope():
         saved = commands.op_capture_source(
             vault, load_source_schema(vault), content="High water at six.", title="Tide table", source_kind="session")

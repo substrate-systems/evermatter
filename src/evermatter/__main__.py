@@ -4378,12 +4378,19 @@ def _init_main(argv: list[str]) -> int:
         help="Replace the scaffold files in an existing vault, except those in _Schema/.",
     )
     parser.add_argument(
+        "--add-missing",
+        action="store_true",
+        help="Add the scaffold files that an existing vault lacks, and change no file that is there.",
+    )
+    parser.add_argument(
         "--layout",
         choices=[layout.value for layout in Layout],
         help="Layout of a new vault (default: root, the vault root is the managed root). A vault "
         "that exists keeps its layout.",
     )
     args = parser.parse_args(argv)
+    if args.force and args.add_missing:
+        parser.error("use --force or --add-missing, not both")
 
     from . import init as init_module
     from .cli_ops import OpError
@@ -4396,7 +4403,8 @@ def _init_main(argv: list[str]) -> int:
     cli_fence.require("init", vault)
     try:
         with library_scope():
-            report = init_module.init_vault(vault, force=args.force, vault_layout=args.layout)
+            report = init_module.init_vault(
+                vault, force=args.force, only_missing=args.add_missing, vault_layout=args.layout)
     except FileExistsError as e:
         print(f"evermatter init: {e}", file=sys.stderr)
         if notice := default_migration.unfinished_collections_notice(vault):
