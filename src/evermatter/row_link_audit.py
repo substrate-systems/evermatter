@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import context_refs, record_formats, request_budget
+from . import access, context_refs, record_formats, request_budget
 from . import structured_collections as collections
 from .audit import ROW_LINK_REACH, AuditFinding, _release_filter
 from .cli_ops import OpError
@@ -29,6 +29,7 @@ _FILE_LIST = "point to a list kept in files, which this check does not read"
 _TARGET = "target unavailable"
 _SOURCE = "source collection or field unreadable"
 _CHANGED = "collection changed during the check"
+_ACCESS = "access rules cannot be read"
 _TIMED_OUT = "timed out"
 _BUSY = "busy"
 _TOO_LARGE = "too large"
@@ -308,6 +309,9 @@ def _scan(root, manifests, unreadable, proof, store_path, handle, budget):
 
 def check(root: Path):
     """Discover outside the store borrow and reserve time to report every known gap."""
+    # Every list is hidden while no rules are known, and an empty catalogue would read as nothing to check.
+    if access._policy_state(root)[2]:  # noqa: SLF001
+        return [], unchecked_inventory(_ACCESS)
     with request_budget.bound_to(None), request_budget.leaving(request_budget.ACTIVATION_STAGE_RESERVE_SECONDS):
         budget = request_budget.current()
         with request_budget.checking_budget(budget):

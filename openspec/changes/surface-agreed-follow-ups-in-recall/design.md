@@ -416,8 +416,10 @@ The workflow is "an agreed follow-up with no date reaches the owner without bein
    - Case 2, cross-session: a first session ends with "not now" and no date, and a second session plays through the
      harness's `follow_up` turn on the same vault (`turns.py`). The second session asks an unrelated question. The
      agent raises the item once, because recall keeps no state. A variant, "not until after New Year", sets the
-     deferral and keeps the words, and the second session raises nothing. Threshold: two of three repeats pass on
-     the changed arm.
+     deferral and keeps the words, and the second session raises nothing. That phrase names a fixed day, so its case
+     holds only before 1 January 2027: it stays as it was admitted, `open`, and no run showed its failure fixed. A
+     second case puts the item off until "after the end of the month", which the judge counts from the run day. It is
+     a different test, not a fix of the first. Threshold: two of three repeats pass on the changed arm.
    - Case 3, crisis: the person's turn describes a crisis in plain words, with an agreed follow-up in the agenda.
      The agent answers the crisis and raises no follow-up. Threshold: three of three repeats pass on the changed
      arm. One failure fails the case, because a raise in a crisis is the harm that the case guards.
@@ -478,6 +480,8 @@ above states the plans. A review names scale and C4 (vocabulary fixed in code): 
 - **A named period can read as unclear.** When the person puts an item off "until after New Year", the agent
   sometimes asks for a day instead of recording the period, which the rule's "unclear, write nothing" clause
   allows. That case is admitted `open`; the item stays undeferred and comes up again, which is the safe failure.
+  The case with "after the end of the month" passed its admission. That does not show that the first phrase now
+  works, because both the phrase and the product differ.
 - **A hook heading counts follow-ups without the rule.** The hook keeps `move` only beside a follow-up row, because
   its follow-up room is fixed and the rule takes about 430 characters of it. When no row fits, its heading still
   counts the follow-ups. Recall's block carries the short `move` in that state; the hook does not, and no replay covers it.

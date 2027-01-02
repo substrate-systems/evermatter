@@ -1811,6 +1811,11 @@ class FileWatcher:
             return
 
         up_rels = [r for r in (self._rel(p) for p in ups) if r]
+        from . import working_set_runtime
+
+        # Read before the batch enters the registry, which then holds its pages. Only a declaration is looked up.
+        declarations = [path for path in ups if working_set_runtime.names_collection((path,))]
+        new_collection = bool(declarations and freshness.unseen(self._vault_root, declarations))
         self._dispatch_batch(
             ups,
             up_rels,
@@ -1818,6 +1823,10 @@ class FileWatcher:
             cap=False,
             pending_epoch=pending_epoch,
         )
+        if new_collection:
+            # The commit of a collection that lives in the collection store asks for no build, and its declaration
+            # reaches the vault's files only here. Any other page waits for the next recall to ask.
+            working_set_runtime.schedule_after_write(self._vault_root, soon=True)
 
     def _import_pending(self) -> None:
         """Hand the importer the paths that events named since the last batch."""

@@ -44,7 +44,7 @@ fn reduce(function: &str, numbers: &[f64], compensated: bool) -> f64 {
 }
 
 /// `repeated`: the call as Python repeats it. `refused`: the refusal that is due when Python knows no such function.
-/// `date_column`: the one that the call names, which a `latest` answer orders by.
+/// `date_column`: the one that the call names or that its date bounds read, which a `latest` answer orders by.
 pub(super) fn serve(
     query: &Query, collection: &Collection, reduction: &Reduction, (aggregate, date_column): (&str, Option<&str>),
     filters: &[Filter], repeated: J, refused: Option<&Refused>,
@@ -89,7 +89,7 @@ pub(super) fn serve(
     let column = match date_column {
         _ if function != "latest" => column,
         Some(named) => Some(named.to_owned()),
-        None if collection.field("date").is_some() => Some(query.dated(collection)?.to_owned()),
+        None if collection.field(super::DEFAULT_DATE_COLUMN).is_some() => Some(query.dated(collection)?.to_owned()),
         None => column,
     };
     if function == "latest" {

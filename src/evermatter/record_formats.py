@@ -35,6 +35,8 @@ from .governance import egress, scrubber
 from .query_compat import DEFAULT_DATE_COLUMN
 
 _MARKER = re.compile(rb"<!--\s*exomem-record-id:\s*([0-9a-fA-F-]{36})\s*-->")
+#: The item id of a candidate that is rendered only to prove that it reads back. No stored row has it.
+PROBE_ITEM_KEY = "00000000-0000-4000-8000-000000000000"
 # A title is words with spaces between them, or one space character when the line has nothing else.
 _HEADING = re.compile(rb"^(#{1,6})\s+(\S+(?:[^\S\n]+\S+)*|[^\S\n])\s*(?:\r?\n|$)")
 _FENCE_OPEN = re.compile(rb"^ {0,3}((?:`{3,}|~{3,}))[^\r\n]*(?:\r?\n|$)")
@@ -2739,17 +2741,13 @@ def _named_selection_roots(*, filters: object, sort_by: object, date_column: obj
     return roots
 
 
-def _projects_links(
-    link_fields: Iterable[str], *, columns: object, aggregate: object, date_column: object, date_from: object,
-    date_to: object,
-) -> bool:
+def _projects_links(link_fields: Iterable[str], *, columns: object, aggregate: object) -> bool:
     """Whether a query's reply shows a value of one of `link_fields`, which only the ordinary release path projects."""
     link_fields = frozenset(link_fields)
     if not link_fields:
         return False
-    reads_all = (not columns or aggregate is not None
-                 or date_column is None and (date_from is not None or date_to is not None))
-    return reads_all or any(type(name) is str and name.split(".", 1)[0] in link_fields for name in columns)
+    return not columns or aggregate is not None or any(
+        type(name) is str and name.split(".", 1)[0] in link_fields for name in columns)
 
 
 def records_snapshot_exit(
@@ -2772,9 +2770,7 @@ def records_snapshot_exit(
     if roots is not None and roots & _system_fields(semantic_profile):
         # The read leaves for `system_fields`, or for `unstaged_selection` where it cannot stage that selection.
         return "system_fields"
-    if _projects_links(link_fields, columns=arguments.get("columns"), aggregate=arguments.get("aggregate"),
-                       date_column=arguments.get("date_column"), date_from=arguments.get("date_from"),
-                       date_to=arguments.get("date_to")):
+    if _projects_links(link_fields, columns=arguments.get("columns"), aggregate=arguments.get("aggregate")):
         return "projected_links"
     return None
 
@@ -2967,8 +2963,8 @@ def _selected_query(
                          "offset": offset, "aggregate": aggregate, "date_from": date_from, "date_to": date_to,
                          "date_column": date_column, "string_columns": string_columns}
             cols = None
-            if date_column is None and (date_from or date_to or aggregate) and DEFAULT_DATE_COLUMN in store.fields:
-                # The default date column applies only when the default columns hold it.
+            if date_column is None and aggregate and DEFAULT_DATE_COLUMN in store.fields:
+                # Without bounds, `latest` orders by the default date column only when the default columns hold it.
                 cols = inferred(store.leading_for_inference(query_data.INFERENCE_ROWS))
             infer = cols is None and (bool(aggregate) or not columns)
             selection = store.select(legacy.normalize(columns_available=cols or (), **arguments),
@@ -3033,8 +3029,6 @@ def _late_link_projection_safe(
     columns: list[str] | None,
     sort_by: str | None,
     date_column: str | None,
-    date_from: str | None,
-    date_to: str | None,
     aggregate: str | None,
     expand_children: bool,
     expand_child: str | None,
@@ -3077,9 +3071,8 @@ def _late_link_projection_safe(
     roots: set[str] = set()
     if sort_by:
         roots.add(sort_by.split(".", 1)[0])
-    effective_date_column = date_column or (DEFAULT_DATE_COLUMN if (date_from or date_to) else None)
-    if effective_date_column:
-        roots.add(effective_date_column.split(".", 1)[0])
+    if date_column:  # the caller has already settled the field that its date bounds read
+        roots.add(date_column.split(".", 1)[0])
     return not any(name in fields and fields[name].type in ("link", "array") for name in roots)
 
 
@@ -3174,6 +3167,7 @@ class _FlatPlan:
     drop: tuple[str, ...]
     limit: int | None
     resume: record_page.FragmentRequest | None
+    dated_by: str | None
     fill: _PageFill = field(init=False)
 
     @classmethod
@@ -3184,6 +3178,7 @@ class _FlatPlan:
         request: record_page.PageRequest,
         continuation: str | None,
         limit: int | None,
+        dated_by: str | None,
     ) -> _FlatPlan:
         shaped = any(query.get(name) for name in (
             "filters", "sort_by", "descending", "date_from", "date_to", "date_column", "expand_children",
@@ -3201,7 +3196,7 @@ class _FlatPlan:
             mode = "default"
         resume = flat_resume(continuation)
         plan = cls(manifest, query, request, record_page.fingerprint(manifest.collection_id, query, mode), mode,
-                   long_text if mode == "browse" else (), 1 if resume is not None else limit, resume)
+                   long_text if mode == "browse" else (), 1 if resume is not None else limit, resume, dated_by)
         plan.fill = _PageFill(plan.room_for, resume, plan.drop)
         return plan
 
@@ -3227,7 +3222,7 @@ class _FlatPlan:
             source_versions=_source_versions_for_returned_rows(
                 parsed, manifest, rows, item_id_property=item_id_property),
             columns=tuple(columns),
-            page=record_page.PageInfo(self.fingerprint, self.mode, offset, self.fill.omitted, fragment),
+            page=record_page.PageInfo(self.fingerprint, self.mode, offset, self.fill.omitted, fragment, self.dated_by),
         )
 
     def room_for(self, columns: Sequence[str], omitted: Sequence[str]) -> int:
@@ -3242,7 +3237,7 @@ class _FlatPlan:
             continuation=mint_flat_continuation(self.manifest.collection_id, placeholder, self.fingerprint, 10**6),
             derived=True, rendered="", query=self.query, source_versions=(self.manifest.manifest_version,),
             columns=tuple(columns),
-            page=record_page.PageInfo(self.fingerprint, self.mode, 0, tuple(omitted)),
+            page=record_page.PageInfo(self.fingerprint, self.mode, 0, tuple(omitted), None, self.dated_by),
         )
         return room - self.request.measure(empty)
 
@@ -3398,6 +3393,12 @@ def query_collection(
         date_column=date_column,
         typed_follows=True,
     )
+    dated_by = None
+    if date_column is None and (date_from or date_to):
+        # The query repeats the column, so a continuation from when the first rows chose it no longer matches: its
+        # offset could count rows outside the bounds. `checked` can be the whole manifest, which would tell a caller
+        # that a withheld field exists.
+        date_column = dated_by = _bounded_column(manifest if readable is None else readable, selected_child)
     if project_values is not None:
         filters = _emitted_link_filters(manifest, filters)
     use_late_projection = late_link_projection and _late_link_projection_safe(
@@ -3406,8 +3407,6 @@ def query_collection(
         columns=columns,
         sort_by=sort_by,
         date_column=date_column,
-        date_from=date_from,
-        date_to=date_to,
         aggregate=aggregate,
         expand_children=expand_children,
         expand_child=expand_child,
@@ -3439,8 +3438,7 @@ def query_collection(
         # A link can need live corpus, retired-path or prior-claim evidence. Decide
         # before selection so a fallback cannot repeat an already charged scan.
         link_fields = {link.path[0] for link in collections.declared_links(checked.schema)}
-        if _projects_links(link_fields, columns=columns, aggregate=aggregate, date_column=date_column,
-                           date_from=date_from, date_to=date_to):
+        if _projects_links(link_fields, columns=columns, aggregate=aggregate):
             raise RecordsSnapshotIneligible("projected_links", beside=True)
     query: dict[str, Any] = {
         "filters": filters or [],
@@ -3461,7 +3459,7 @@ def query_collection(
     profile = profile_for(manifest.semantic_profile)
     flat = None
     if page is not None and view is None and aggregate is None:
-        flat = _FlatPlan.create(manifest, query, page, continuation, limit)
+        flat = _FlatPlan.create(manifest, query, page, continuation, limit, dated_by)
         cursor_query = flat_cursor_query(flat.fingerprint)
         limit = flat.limit
     string_columns = frozenset(name for name, spec in manifest.schema.fields.items() if spec.type == "string")
@@ -3825,6 +3823,31 @@ def _heading_grammar(value: Mapping[str, Any]) -> _HeadingGrammar:
             )
         note = _HeadingNote(field_name, opening, closing)
     return _HeadingGrammar(level, tuple(fields), separator, note)
+
+
+def log_row_is_readable(manifest: collections.CollectionManifest, values: Mapping[str, Any]) -> bool:
+    """Whether the log's own reader finds one record in the block that ``render_markdown_log_item`` makes from ``values``.
+
+    The values that it reads may differ: a title keeps no outer spaces, and a note in it is split off. A block that
+    cannot be made at all, or a log that is declared wrongly, is left to its own refusal.
+    """
+    descriptor = manifest.storage.descriptor
+    heading, section = descriptor.get("item_heading"), descriptor.get("section")
+    if not isinstance(heading, Mapping) or not isinstance(section, Mapping):
+        return True
+    grammar = _heading_grammar(heading)
+    try:
+        derived = _status_values(descriptor, values.get(grammar.note.field) if grammar.note else None)
+        block = render_markdown_log_item(manifest, {**values, **derived}, PROBE_ITEM_KEY, "\n")
+        log = f"{'#' * section['level']} {section['title']}\n\n{block}"
+    except (collections.CollectionError, ValueError, KeyError, TypeError):
+        return True
+    try:
+        read = MarkdownLogAdapter(Path(), manifest).read_bytes(log.encode("utf-8"))
+    except collections.CollectionError as error:
+        # A list that declares its log wrongly is refused by that name where the file is read, not for this row.
+        return error.code == "INVALID_STORAGE_DESCRIPTOR"
+    return [record.identity.key for record in read.records] == [PROBE_ITEM_KEY]
 
 
 def _bounded_literal(value: object) -> bool:
@@ -4300,6 +4323,29 @@ def _emitted_link_filters(manifest: collections.CollectionManifest, filters: lis
         shaped.append({**item, "value": context_refs.emitted_values(item["value"])}
                       if names_ref and "value" in item else item)
     return shaped
+
+
+def _bounded_column(manifest: collections.CollectionManifest, selected_child: str | None) -> str:
+    """The column that date bounds read when the query names none: `date` where it is declared, else the only date field.
+
+    The declaration decides, never a row. An expanded child field leaves its rows, which hold its columns instead. A
+    field with a time of day is only offered: a last day given without a time would leave out the rows of that day.
+    """
+    kinds = {name: spec.type for name, spec in manifest.schema.fields.items() if name != selected_child}
+    for name in collections._saved_view_child_shapes(manifest.storage, manifest.child_tables).get(selected_child, ()):
+        kinds.setdefault(name, None)
+    for table in manifest.child_tables:
+        if table.field == selected_child:
+            kinds |= {column.field: column.type for column in table.columns}
+    dates = [name for name, kind in kinds.items() if kind == "date"]
+    if DEFAULT_DATE_COLUMN in kinds or len(dates) == 1:
+        return DEFAULT_DATE_COLUMN if DEFAULT_DATE_COLUMN in kinds else dates[0]
+    offered = sorted(name for name, kind in kinds.items() if kind in ("date", "datetime"))
+    raise collections.CollectionError("INVALID_RECORD_QUERY", (
+        "date_from and date_to do not say which field they bound: name one in date_column, out of "
+        f"{collections.listed_within(offered)}" if offered else
+        "date_from and date_to need a date field, and this collection declares none: leave them out, or name in "
+        "date_column the field that holds the dates"))
 
 
 def _validate_query_projection_fields(

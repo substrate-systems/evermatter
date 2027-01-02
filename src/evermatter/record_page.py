@@ -194,3 +194,5 @@ class PageInfo:
     offset: int
     omitted_columns: tuple[str, ...] = ()
     fragment: FragmentRequest | None = None
+    #: The column that the date bounds read, when the query names none.
+    date_column: str | None = None

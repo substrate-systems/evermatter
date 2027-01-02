@@ -13,4 +13,5 @@
 
 - [x] 3.1 Correct the guidance on which replies show an age and an id, in the scaffold source.
 - [x] 3.2 Build the generated copies: the plugin trees, the zips and the skill contract.
-- [ ] 3.3 After the release, check on the installed service that a title match shows its age, and that an edit takes the id of a typed row. Then archive this change, after `serve-current-records-at-decision-time`.
+- [x] 3.3 After the release, check on the installed service that a title match shows its age, and that an edit takes the id of a typed row. Then archive this change, after `serve-current-records-at-decision-time`.
+  Done 1 January 2027 on release 0.267.0, with throwaway vaults and invented pages: pass in file and store mode.

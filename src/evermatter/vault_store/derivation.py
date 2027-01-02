@@ -827,7 +827,8 @@ class Drained:
     """What one drain call did: the batches it committed, the intents that reached ``ATTEMPTS`` in it,
     whether it stopped with intents still due (a refusal, or a failure it could not record), and
     whether its deadline ended it while intents were still due (``cut``). ``catalogue_seconds`` is the
-    time its batches spent folding skill pages into the context catalogue."""
+    time its batches spent folding skill pages into the context catalogue. ``collections`` says that it
+    derived a collection's declaration, which a save of rows does not write in store mode."""
 
     batches: int = 0
     failed: int = 0
@@ -836,6 +837,7 @@ class Drained:
     dependency_batches: int = 0
     name_lookup_work: bool = False
     catalogue_seconds: float = 0.0
+    collections: bool = False
 
 
 def drain(
@@ -953,7 +955,7 @@ def drain(
         from .. import working_set_runtime
 
         # Each committed batch moved the store revision that recall keys on.
-        working_set_runtime.schedule_after_write(root)
+        working_set_runtime.schedule_after_write(root, soon=result.collections)
     return result
 
 
@@ -1200,6 +1202,10 @@ def _derive(
     resident_catalogue.remember(root, after, delta.catalogue)
     _advance_caches(root, before, after, delta.entries, delta.deleted)
     _signal()
+    from .. import working_set_runtime
+
+    # A declaration is a file of its collection and no stored page, so its intent refreshes it.
+    result.collections |= working_set_runtime.names_collection(intent.path for intent in batch)
     return True
 
 

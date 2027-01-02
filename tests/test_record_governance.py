@@ -2645,8 +2645,6 @@ def test_current_state_shape_still_takes_the_late_projection_path(tmp_path: Path
         columns=None,
         sort_by="occurred_on",
         date_column=None,
-        date_from=None,
-        date_to=None,
         aggregate=None,
         expand_children=False,
         expand_child=None,

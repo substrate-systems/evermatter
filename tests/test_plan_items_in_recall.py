@@ -382,7 +382,7 @@ def test_asking_for_the_pass_reads_no_file_and_no_store(kept, monkeypatch):
     kept.warm()
     schedule, asks = working_set_runtime.schedule_after_write, []
     monkeypatch.setattr(working_set_runtime, "schedule_after_write",
-                        lambda root: asks.append(_reads_of(lambda: schedule(root))))
+                        lambda root, **how: asks.append(_reads_of(lambda: schedule(root, **how))))
 
     _add(kept, "sqlite", PLANS["sqlite"].added)
 

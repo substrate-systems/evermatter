@@ -65,7 +65,7 @@ def _unrelated_edit(vault: Path) -> None:
 def _edit_ahead_of_its_build(vault: Path, monkeypatch) -> None:
     """The edit as a caller meets it while the index build that it asks for has not run: the lookup is stale."""
     with monkeypatch.context() as held:
-        held.setattr(working_set_runtime, "schedule_after_write", lambda _vault: None)
+        held.setattr(working_set_runtime, "schedule_after_write", lambda _vault, **_how: None)
         _unrelated_edit(vault)
 
 
@@ -235,7 +235,7 @@ def test_a_refusal_unrelated_to_names_stays_unavailable_while_the_lookup_is_stal
     _stamp(vault)
     monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
     # The edit schedules a build itself; none may land before the stale state is read.
-    monkeypatch.setattr(working_set_runtime, "schedule_after_write", lambda *args: None)
+    monkeypatch.setattr(working_set_runtime, "schedule_after_write", lambda *_args, **_how: None)
     with request_scope(owner_principal(surface="mcp")):
         _edit_ahead_of_its_build(vault, monkeypatch)
         assert working_set_runtime.name_lookup(vault).state == working_set_runtime.LOOKUP_STALE
@@ -283,7 +283,7 @@ def test_projection_removes_the_carrier_of_an_input_refused_for_a_stale_lookup(
     monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
     # No build may land between the two checks below: neither the refusal's refresh nor the edit's own.
     monkeypatch.setattr(working_set_runtime, "request_lookup_refresh", lambda *args: None)
-    monkeypatch.setattr(working_set_runtime, "schedule_after_write", lambda *args: None)
+    monkeypatch.setattr(working_set_runtime, "schedule_after_write", lambda *_args, **_how: None)
     with request_scope(owner_principal(surface="mcp")):
         _edit_ahead_of_its_build(vault, monkeypatch)
         text = (vault / note).read_text(encoding="utf-8")
