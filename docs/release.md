@@ -607,11 +607,12 @@ and run the step alone:
 "$python" -I -m evermatter.read_engine_install
 ```
 
-A local managed service on Linux with at least 7 GiB of memory answers page reads and records queries from the engine by
-itself, when its owner has set none of the four settings `EVERMATTER_READ_ENGINE`, `EVERMATTER_READ_ENGINE_MEMORY_MB`,
-`EVERMATTER_READ_DOOR_READ_MEMORY` and `EVERMATTER_READ_DOOR_RECORD_MEMORY`. `EVERMATTER_READ_ENGINE=off` and a restart of
-the service leave every read to Python. Everything else runs only once the service's owner has switched it on, and so does
-the engine for an owner who has set one of the four. That takes two things, once:
+A local managed service on Linux that may use at least 7 GiB of memory answers page reads and records queries from the
+engine by itself, when its owner has set none of the four settings `EVERMATTER_READ_ENGINE`,
+`EVERMATTER_READ_ENGINE_MEMORY_MB`, `EVERMATTER_READ_DOOR_READ_MEMORY` and `EVERMATTER_READ_DOOR_RECORD_MEMORY`.
+`EVERMATTER_READ_ENGINE=off` and a restart of the service leave every read to Python. Everything else runs only once the
+service's owner has switched it on, and so does the engine for an owner who has set one of the four. That takes two
+things, once:
 
 - **The launcher's version.** The launcher starts the engine and the door, and an upgrade with a handoff replaces only
   the worker. `<launcher-python> -m evermatter --version` must name 0.259.0 or later for `shadow`, and 0.260.0 or

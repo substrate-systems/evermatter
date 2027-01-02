@@ -376,7 +376,8 @@ A pattern that applies across several projects takes `projects` (a list) instead
 
 A write with a new `project` or `projects` slug registers the key on first use, with no manual YAML
 edit. Another spelling of an existing key (case, spaces, underscores) is that key. Any other near word
-becomes a new project, and the reply names the near key.
+becomes a new project, and the reply names the near key. Where an access rule treats the two projects
+differently, the write is refused instead, and the refusal names the near key.
 
 ## Source compilation pass
 

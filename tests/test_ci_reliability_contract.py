@@ -1077,6 +1077,15 @@ def test_a_change_to_either_reader_of_the_shared_link_cases_builds_the_engine() 
         assert (ROOT / path).is_file() and path.startswith(prefixes), path
 
 
+def test_a_change_to_a_settings_file_that_the_engine_writes_too_builds_the_engine() -> None:
+    """Catches a new form of a settings file in Python that the engine, which writes the same file, does not get."""
+    scope = _load_change_scope()
+    settings = (ROOT / "native/read-engine/src/settings/mod.rs").read_text(encoding="utf-8")
+    for name in ("reporting_detail", "time_zone_setting"):
+        assert f"`{name}`" in settings and (ROOT / f"src/evermatter/{name}.py").is_file(), name
+        assert scope.builds_the_engine([f"src/evermatter/{name}.py"], ROOT), name
+
+
 def test_a_change_to_a_rule_that_the_engine_repeats_for_a_save_builds_the_engine() -> None:
     """Catches a new rule in a Python writer that the engine does not get, so that its saves lose what a person wrote."""
     scope = _load_change_scope()

@@ -22,6 +22,7 @@ native/*
 native/read-engine/*
 !native/read-engine/Cargo.toml
 !native/read-engine/Cargo.lock
+!native/read-engine/PORTED.txt
 !native/read-engine/pyproject.toml
 !native/read-engine/src/
 !native/read-engine/src/**

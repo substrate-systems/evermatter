@@ -4774,7 +4774,7 @@ def _ask_for_open_kind(
     """
     if not (waiting := add_module.open_kind_pages(vault_root, pages)):
         return
-    out["kind_open"], step = add_module.open_kind_reply(waiting, None if add_module.kind_is_open(kind) else kind)
+    out["kind_open"], step = add_module.open_kind_reply(vault_root, waiting, None if add_module.kind_is_open(kind) else kind)
     out["next_action"] = " ".join(filter(None, (step, out.get("next_action"))))
     from . import source_result_attribution
 

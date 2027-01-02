@@ -100,8 +100,11 @@ def _sweep_claims(root: Path, manager: Any, limit: int) -> int:
     for key, row, stored in claims:
         if key in owned:
             continue  # its open receipt or its redeem settles it
-        with manager.idempotency.dead_claim(key, row) as holder:
-            settled += holder is not None and _end_claim(root, manager, key, row, stored, holder)
+        try:
+            with manager.idempotency.dead_claim(key, row) as holder:
+                settled += holder is not None and _end_claim(root, manager, key, row, stored, holder)
+        except Exception:  # noqa: BLE001 - the claim keeps its input for the next pass, and the next claim needs its own work
+            log.warning("a dead claim could not be ended", exc_info=True)
     return settled
 
 
@@ -125,7 +128,7 @@ def _landed_answer(decided: save_settle.Settled) -> dict[str, Any] | None:
 
 
 def _end_claim(root: Path, manager: Any, key: str, row: tuple[Any, ...], stored: str, holder: Any) -> bool:
-    """End one dead claim that this sweep holds; False leaves it, with its input, for the next pass."""
+    """End one dead claim that this sweep holds; False leaves it, with its input, for the next pass. An error does too."""
     key_digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
     evidence = partial(manager.exact_commit_evidence, root, key_digest)
     decided = None

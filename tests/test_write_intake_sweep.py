@@ -190,6 +190,38 @@ def test_a_sweep_cut_short_after_its_row_resumes_with_no_second_row(
     assert len(_rows(vault)) == 1 and _claims_holding_an_input() == 0
 
 
+def test_a_claim_that_cannot_be_ended_does_not_stop_the_pass(vault: Path, monkeypatch, caplog) -> None:
+    """Defect: one claim whose end raised ended the whole pass, so each later claim and step waited for it for ever."""
+    collection = _ledger_declaring_a_status(vault)
+    guards, _row_id = _record_a_draft_entry(vault, collection)
+    _save_and_die(vault, "canonical_commit_started", _status_call(collection, "update", "published", **guards))
+    end, asked, later = write_intake_sweep._end_claim, [], []
+
+    def one_is_damaged(root, manager, key, *rest):
+        asked.append(key)
+        if key == "damaged":
+            raise ValueError("an invented fault")
+        return end(root, manager, key, *rest)
+
+    with writer_lease.get_manager().idempotency._connect() as conn:  # noqa: SLF001
+        columns = [name for _, name, *_ in conn.execute("PRAGMA table_info(mutations)") if name != "key"]
+        names = ", ".join(columns)
+        conn.execute(f"INSERT INTO mutations (key, {names}) SELECT 'damaged', {names} FROM mutations "  # noqa: S608 - its own columns
+                     "WHERE arguments IS NOT NULL")
+        conn.execute("UPDATE mutations SET updated_at = updated_at - 1 WHERE key = 'damaged'")
+    monkeypatch.setattr(write_intake_sweep, "_end_claim", one_is_damaged)
+    monkeypatch.setattr(write_intake_kept, "drop_links", lambda *_args, **_options: later.append("links"))
+
+    assert write_intake_sweep.sweep(vault) == 1
+    assert asked[0] == "damaged" and len(asked) == 2 and later == ["links"]
+    assert "a dead claim could not be ended" in caplog.text
+    # The damaged one keeps its input, and the next pass takes it again.
+    assert len(_rows(vault)) == 1 and _claims_holding_an_input() == 1
+    monkeypatch.undo()
+    write_intake_sweep.sweep(vault)
+    assert _claims_holding_an_input() == 0
+
+
 @pytest.mark.parametrize("landed", [False, True])
 def test_a_dead_claim_of_the_save_core_ends_as_the_store_decided(vault: Path, monkeypatch, landed: bool) -> None:
     """Defect: judged by its target alone, a save that can never land read as unknown, so it was not sent again. Then its

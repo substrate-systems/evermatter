@@ -211,8 +211,13 @@ def test_a_source_that_gets_its_first_kind_takes_that_kinds_sensitivity(vault: P
     front.setdefault("source_kinds", {})["lab-report"] = {
         "description": "a laboratory result", "path_label": "Lab Reports", "sensitivity": ["health"],
     }
+    said = "an open kind gives none"
+    before = commands.op_capture_source(vault, source_schema, content="Raw notes.", title="Loose capture")
     registry.write_text(yaml.safe_dump(front), encoding="utf-8")
     out = commands.op_capture_source(vault, source_schema, content="Ferritin 80.", title="Panel")
+    # Until then the page has no label, which the reply says only in a vault whose kinds give one.
+    assert "sensitivity" not in _frontmatter(vault, out["source"]["path"])
+    assert said in out["next_action"] and said not in before["next_action"]
 
     settled = _settle(vault, out["next_action"], "lab-report")
 

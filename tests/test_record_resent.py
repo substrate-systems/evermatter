@@ -135,7 +135,6 @@ def _is_refused(purchases, item, fields, **more):
     assert "If it is another one, save it with " in advice and "tells the two apart" in advice, advice
     assert purchases.rows() == before
     return refused.value
-    return refused.value
 
 
 def test_the_same_add_again_is_already_saved(purchases):

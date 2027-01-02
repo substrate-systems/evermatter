@@ -99,6 +99,8 @@ NATIVE_PATHS = (
     "src/evermatter/session_emission.py", "src/evermatter/approvals_frame.py", "src/evermatter/procedure_approval.py", "src/evermatter/review_state.py",
     "src/evermatter/vocabulary/packs/core/note-types.yaml", "src/evermatter/vocabulary/packs/core/recall-grammar.json",
     "tests/fixtures/row_name_spellings.json", "tests/fixtures/row_names.json",
+    # Writes a settings file of one value, which the engine writes too. Its code names both modules without a rule of theirs.
+    "src/evermatter/reporting_detail.py", "src/evermatter/time_zone_setting.py",
     # The two readers of links in a preview, and the cases that both must read alike.
     "src/evermatter/preview_links.py", "tests/fixtures/preview_links.json",
 )

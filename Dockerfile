@@ -569,6 +569,7 @@ FROM cell-read-engine-compiler AS cell-read-engine-notices
 COPY LICENSE ./
 COPY src/evermatter/_licenses/Apache-2.0.txt src/evermatter/_licenses/
 COPY native/about.hbs native/about.toml native/notices.sh native/
+COPY native/read-engine/PORTED.txt native/read-engine/
 RUN mkdir native/read-engine/src \
  && touch native/read-engine/src/main.rs \
  && bash native/notices.sh native/read-engine
@@ -787,8 +788,10 @@ from pathlib import Path
 from evermatter import cell_read_engine, read_engine_client
 
 async def check():
-    if not Path("/usr/share/doc/evermatter-core/THIRD-PARTY.txt").stat().st_size:
-        raise RuntimeError("empty engine notices")
+    notices = Path("/usr/share/doc/evermatter-core/THIRD-PARTY.txt").read_text(encoding="utf-8")
+    for ported in ("snowballstemmer (", "markdown-it-py and markdown-it ("):
+        if ported not in notices:
+            raise RuntimeError(f"the engine notices do not name {ported}")
     with tempfile.TemporaryDirectory(dir="/tmp") as directory:
         engine = cell_read_engine.CellEngine(
             Path(directory) / read_engine_client.SOCKET_NAME,

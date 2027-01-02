@@ -31,12 +31,14 @@ SUPERVISOR_MODULES = (
 )
 # Older installations made no stop-reservation claim, or had no read door. Their digest keeps the prior module set. The
 # read door's ingress, its routes and headers and its supervisor run in the launcher, and only the door itself in the
-# serving release. So a repair of how served replies are compared reaches a host with the launcher alone.
+# serving release. So a repair of how served replies are compared reaches a host with the launcher alone. The manager
+# decides the read engine's defaults for the worker and the door when it starts.
 OPTIONAL_SUPERVISOR_MODULES = (
     "managed_stop.py",
     "read_door.py",
     "read_door_ingress.py",
     "read_door_supervisor.py",
+    "read_engine_defaults.py",
     "read_engine_supervisor.py",
 )
 #: The leading numeric release of a version, such as `0.214.0`. A field format, not a reading of free text.

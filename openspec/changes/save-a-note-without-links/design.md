@@ -4,7 +4,7 @@
 
 `semantic_contract._disposition_finding` gives `RELATION_DISPOSITION_MISSING` or `RELATION_DISPOSITION_STALE` as an error when a page has no connection to a page that exists, and the commit blocks on it. The page is refused whole.
 
-What this change needs exists already. `list_review_items(queue="unlinked")` lists each active compiled page that has no relation and no link in its text. It is computed from the pages on each read, and the finding is part of the default review since 2026-07-10 (#190). A page leaves the queue when it gains a link.
+What this change needs exists already. `list_review_items(queue="unlinked")` lists each active compiled page that has no relation and no link in its text. A background pass computes it from the pages, and the finding is part of the default review since 2026-07-10 (#190). A page enters or leaves the queue at the next pass after its save.
 
 ## The rule
 
@@ -26,7 +26,7 @@ There is one rule for a create, a replacement, an edit, an activation, a status 
 - `relation_review_hash` is derived from `reviewed_none_required`, so it would become null, and no caller could record a decision for a previewed draft. It must be derived from the disposition instead: set when the disposition is `missing` or `stale`, else null.
 - Adoption reads `committable_without_review` to know that it must record the approver's reason. It must read `relation_review_hash` instead.
 
-**An incomplete decision.** A decision without its reason or its hash is dropped with one warning that names the field. This is the rule for a page that needs no review today, now for every page. A decision on an edit of a page that never had an id of its own is dropped with a warning too: the decision is stored under that id. A hash of other content is still refused, because the text is not the text that was reviewed. A `generic` disposition keeps its validated route.
+**An incomplete decision.** A decision without its reason or its hash is dropped with one warning that names the field. This is the rule for a page that needs no review today, now for every page whose text needs the decision. An edit of a page that has a connection, or whose decision still stands, needs none. There the fields are dropped without a warning, as before. A decision on an edit of a page that never had an id of its own is dropped with a warning too: the decision is stored under that id. A decision with a hash of other content is still refused, because the text is not the text that was reviewed. A hash alone, without the decision, is an incomplete decision. `reviewed_none` is the only decision that a call can name, and any other value is refused, as before.
 
 **A relocation.** A move can take the last connection of a page that nobody wrote to: a second page with the name that its link uses makes that link ambiguous. So a move and its undo compare the page before and after, and put one sentence in `warnings`, in the preview and in the reply. It gives the number of those pages and names three. A typed link connects both of its pages, so the page that it names can be among them. A page that had no connection before is not among them, and a page that the caller may not see is neither named nor counted. A curation plan seals the names with the step, and shows a caller only those that it may see. A recovered page without a connection gets the sentence of any save; a recovered folder names its pages. A recovery does not judge pages outside the trash, as before.
 
@@ -122,7 +122,9 @@ One scenario title of "Current Relation Review Disposition" reads "Removing the 
 |---|---|---|
 | More unlinked pages | The owner, whose queue grows, and a reader whose recall follows links | Search by words and by meaning does not need links. The graph also derives a `mentions` edge where a text names an entity that has a page. A note that names no such entity stays unconnected until someone links it. |
 | A move can leave another page without a connection | The owner of that page | The preview and the reply name it, and moving the page back restores the link. |
-| Nobody works the queue today | The owner | The queue sends no reminder and no agent is assigned to it. It is in the default review, up to 25 open pages for each read. An agent that works the review for the owner sees it there. Making the product connect old pages by itself is later work. |
+| A new page with the name of another one does the same | The owner of the page whose link becomes ambiguous | Nothing in the reply of the create, as before. The next save of that page warns that it has no connection. |
+| A reason that an edit sends for a page that needs none is not kept | The agent that sent it | Nothing tells the agent, as before. The page has a connection or a decision already. |
+| Nobody works the queue today | The owner | The queue sends no reminder and no agent is assigned to it. It is in the default review, which shows 25 items of all kinds. `unlinked` is in the order of the paths, so later pages need a higher `limit`. An agent that works the review for the owner sees it there. Making the product connect old pages by itself is later work. |
 | A dismissed page returns | The owner | It returns when its text or any field of its head changes, not only when its text changes. That is so today. |
 | An older release after a rollback | The agent there: an edit of an unlinked page asks for a reason again. | Pages and receipts stay valid there. Task 4.3 checks it. |
 
@@ -136,4 +138,4 @@ One scenario title of "Current Relation Review Disposition" reads "Removing the 
 
 ## Follow-ups
 
-The newest page first in `unlinked`. Retiring the "no link applies" decision. A source that is captured without a kind is refused whole for its filing, which is the same loss; the kind `unclassified` and its folder exist, but the refusal of an agent's capture was a decision with reasons (#1616, 2026-10-07), and naming the kind later moves an append-only page. It needs its own design.
+The newest page first in `unlinked`. Retiring the "no link applies" decision. A source that is captured without a kind was refused whole for its filing, which is the same loss. It is now saved under the kind `unclassified`, and its reply names the one call that sets the kind later and moves the page (change `save-a-source-before-its-kind-is-named`).

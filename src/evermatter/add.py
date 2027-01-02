@@ -1758,7 +1758,16 @@ def open_kind_pages(vault_root: Path, paths: Sequence[str]) -> list[str]:
     return pages
 
 
-def open_kind_reply(pages: Sequence[str], named: str | None = None) -> tuple[str, str]:
+def _kinds_give_labels(vault_root: Path) -> bool:
+    """Whether any source kind of this vault gives its sources a sensitivity label by default."""
+    try:
+        return any(kind.sensitivity for kind in source_taxonomy.load_taxonomy(vault_root).kinds.values())
+    except Exception as error:  # noqa: BLE001 - the source is saved; only this advice is left out
+        log.warning("the labels of the source kinds could not be read: %s", type(error).__name__)
+        return False
+
+
+def open_kind_reply(vault_root: Path, pages: Sequence[str], named: str | None = None) -> tuple[str, str]:
     """What the reply of a save says about the sources `pages` with an open kind: one sentence, and the next step.
 
     `named` is the kind that this call gave for a source that was already there. The step says that the source is
@@ -1777,6 +1786,7 @@ def open_kind_reply(pages: Sequence[str], named: str | None = None) -> tuple[str
         f"Name what the material is, as an existing kind or a new one, and set it with {call}"
         + ("" if one else f", once for each page: {', '.join(pages)}")
         + ". Decide from the content; ask the person only if you cannot tell. "
+        + ("Some kinds here give a source a privacy label, and an open kind gives none. " if _kinds_give_labels(vault_root) else "")
         + ("The source is" if one else "The sources are") + " already saved, so do not save again."
     )
     return said, step
