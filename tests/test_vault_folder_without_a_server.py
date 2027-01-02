@@ -125,6 +125,35 @@ def test_the_first_request_of_a_chat_shows_what_was_edited_while_no_server_ran(i
     assert "blue canoe" in asyncio.run(first())
 
 
+@pytest.mark.parametrize("service", [False, True], ids=["a command or the terminal UI", "a service"])
+def test_a_look_at_the_folder_outlasts_a_job_that_holds_the_vault(install, service):  # noqa: F811
+    """Defect: one look gave way to a job that held the vault for a moment, and the request answered without the edit."""
+    _done(install.command("init", "--vault", str(install.vault)))
+    install.save_by_command("copper kettle")
+    _edit(_file_of(install, "copper kettle"), "The otter sleeps in the blue canoe.")
+
+    told = _script(install, f"""
+from pathlib import Path
+from evermatter.vault_store import folder_side, importer, projector, read
+from evermatter.tui.backend import EvermatterBackend
+commit, refused = importer.Importer._run_in_turn, []
+def busy_at_first(self, work):
+    if len(refused) < 3:
+        refused.append(1)
+        raise projector.BoundaryBusy("another holder has the vault boundary")
+    return commit(self, work)
+backend = EvermatterBackend(); root = backend.resolve_vault().root
+folder_side.of = lambda root, service=False: None  # this test looks itself
+backend.start_runtime(); backend.read_page("index.md")  # from here on this process serves the store
+importer.Importer._run_in_turn = busy_at_first
+folder_side.FolderSide(Path(root), service={service}).take_in()
+page = next((Path(root) / "Sources").rglob("*copper-kettle.md")).relative_to(root).as_posix()
+print("refused", len(refused), "seen", "blue canoe" in backend.read_page(page)["body"])
+""")
+
+    assert "refused 3 seen True" in told, told
+
+
 def test_an_open_chat_shows_a_hand_edit_while_another_process_holds_the_lease(install):  # noqa: F811
     """Defect: the file watcher did not ask the holder for the lease, so the edit was dropped for as long as it held it."""
     _done(install.command("init", "--vault", str(install.vault)))

@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 
 from .. import embedded_lease
 from . import mode, projector
-from .importer import Importer
+from .importer import BOUNDARY_BUSY, Importer
 
 if TYPE_CHECKING:
     from ..collection_store.connection import CollectionWriter
@@ -28,6 +28,9 @@ DRAIN_SECONDS = 600.0
 LOOK_AGAIN_SECONDS = 2.0
 #: How long the first request of a service waits while it takes in many changed files. Its file watcher takes in the rest.
 FIRST_LOOK_SECONDS = 10.0
+#: How long a look goes on trying while background work of this process holds the vault, and how often it tries.
+BUSY_SECONDS = 10.0
+BUSY_RETRY_SECONDS = 0.05
 #: When a command or the terminal UI, which nothing else can do it for, says why it takes so long.
 TELL_AFTER_SECONDS = 5.0
 
@@ -64,17 +67,40 @@ class FolderSide:
             if not service:
                 slow.start()
             try:
-                report = self._importer.sweep(
-                    upkeep=False, settle_until=time.monotonic() + FIRST_LOOK_SECONDS if service else None)
-                if report.settled or report.unjudged:
-                    log.info("took in %d change(s) from the vault folder and left %d file(s)",
-                             report.settled, len(report.unjudged))
+                self._sweep(time.monotonic() + FIRST_LOOK_SECONDS if service else None)
             except Exception:  # noqa: BLE001 - an edit that cannot be read now must not refuse the person's request
                 log.warning("changes in the vault folder could not be taken in; the next request tries again",
                             exc_info=True)
             finally:
                 slow.cancel()
             self._looked_at = time.monotonic()
+
+    def _sweep(self, settle_until: float | None) -> None:
+        """Take the changes in, and try again while the vault is busy.
+
+        A commit here never waits for the vault boundary: it gives way at once to a job that holds it, such as the
+        work that a starting service does. Nothing else looks before this request is answered, so it asks again.
+        """
+        give_up = settle_until
+        settled = left = 0
+        while True:
+            busy: projector.BoundaryBusy | None = None
+            try:
+                report = self._importer.sweep(upkeep=False, settle_until=settle_until)
+                settled, left = settled + report.settled, len(report.unjudged)
+            except projector.BoundaryBusy as error:
+                busy = error
+            if give_up is None:
+                give_up = time.monotonic() + BUSY_SECONDS
+            if busy is None and BOUNDARY_BUSY not in report.unjudged.values():
+                break
+            if time.monotonic() >= give_up:
+                if busy is not None:
+                    raise busy
+                break
+            time.sleep(BUSY_RETRY_SECONDS)
+        if settled or left:
+            log.info("took in %d change(s) from the vault folder and left %d file(s)", settled, left)
 
     def stop(self) -> None:
         """Write what is saved and not yet in the folder. What a kill or a peer cuts short stays queued."""

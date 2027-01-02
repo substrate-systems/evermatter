@@ -1417,7 +1417,7 @@ service until it has taken the rename in, then stop it.
 
 Check for `mode=file` before starting the service again.
 
-To go back to release 0.267.0 with a vault that has its own lease coordinator, keep the vault in the store. That
+To go back to release 0.267.0 or 0.268.0 with a vault that has its own lease coordinator, keep the vault in the store. That
 release knows no such coordinator and refuses the vault with `COLLECTION_STORE_COORDINATION_REQUIRED` until you run
 one for it:
 
@@ -1430,7 +1430,7 @@ one for it:
 
 Pages, Records and Planning then work there through a running server, and a later release accepts the same settings.
 That release saves from one server at a time, and its one-off commands do not save to a vault in the store. A rollback to files is no
-way back to 0.267.0 for such a vault: its Records and Planning collections stay in the store.
+way back to 0.267.0 or 0.268.0 for such a vault: its Records and Planning collections stay in the store.
 
 Migration refuses with `VAULT_STORE_SOURCE_ERASURE_IN_USE` while
 `EVERMATTER_SOURCE_ERASURE_POLICY` in its environment enables source erasure, or an
