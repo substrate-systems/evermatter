@@ -668,7 +668,7 @@ TREES = ("alder", "birch", "cedar")
 
 
 def _staged_trees(tmp_path: Path, ruled: str = "Notes/Nowhere/**", extra: dict[str, bytes] | None = None) -> tuple[Path, dict[str, bytes]]:
-    vault = _materialize(tmp_path / "vault", {}, "external", ruled)
+    vault = _materialize(tmp_path / "vault", LISTS, "external", ruled)
     members = {f"box/{name}.md": f"# {name}\n\nWords of {name}.\n".encode() for name in TREES}
     assert stage_takeout(vault, {**members, **(extra or {})}) == IMPORT_ID
     _reset()
