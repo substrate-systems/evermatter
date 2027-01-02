@@ -290,7 +290,8 @@ signing cap shares its server restart with the backend switch of `encrypt-cloud-
 emergency credential. The record is not tamper-proof evidence.
 
 **Public code.** `install_hosted_log_redaction` in [privacy_log.py](../src/evermatter/privacy_log.py) keeps
-content out of the cell's logs.
+content out of what a cell's processes write through Python's logging. It does not cover what a tool that the
+cell starts prints itself.
 
 **Operator's statement.** The cluster's audit policy records metadata for every request except system lease
 renewals. It records full bodies for namespace, volume claim and StatefulSet changes. The log stays on the

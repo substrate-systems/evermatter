@@ -153,6 +153,11 @@ def _main(argv: list[str] | None) -> int:
         from .fastmcp_env import ignore_working_folder
 
         ignore_working_folder()
+    from . import privacy_log
+
+    # A cell's Jobs open no log file: their warnings go to stderr, which is the pod's log.
+    if privacy_log.content_private_logging_enabled():
+        privacy_log.install_hosted_log_redaction()
     if raw[:1] and raw[0] in _LEAN_COMMANDS:
         env_compat.refuse_process_conflicts()
         return _run_command(raw[0], raw[1:])

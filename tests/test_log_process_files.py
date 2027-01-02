@@ -81,6 +81,29 @@ def test_every_role_of_a_cell_keeps_content_out_of_its_log_file(tmp_path: Path, 
         assert written and ("Harbour notes.pdf" in written) is kept, role
 
 
+@pytest.mark.parametrize("command", ["cell-media-census", "cell-import"])
+@pytest.mark.parametrize(("flag", "kept"), [("1", False), (None, True)])
+def test_a_cell_job_keeps_content_out_of_what_it_prints(monkeypatch, command, flag, kept) -> None:
+    """A Job opens no log file: its warnings go to stderr, and the pod's log keeps them."""
+    for name in ("EVERMATTER_CLOUD_CELL", "EVERMATTER_HOSTED_CELL"):
+        monkeypatch.delenv(name, raising=False)
+    if flag:
+        monkeypatch.setenv("EVERMATTER_CLOUD_CELL", flag)
+    code = dedent("""
+        import logging, sys
+        from evermatter import __main__, runtime_resources
+        def work(*args, **kwargs):
+            logging.getLogger("evermatter.job").warning("could not read %s", "Harbour notes.pdf")
+            return 0
+        __main__._run_command = __main__._run_cli = work
+        runtime_resources.bootstrap = lambda *args, **kwargs: None
+        sys.exit(__main__.main([sys.argv[1]]))
+    """)
+    done = subprocess.run([sys.executable, "-c", code, command], capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    assert ("Harbour notes.pdf" in done.stderr) is kept
+
+
 def test_configured_log_file_is_jsonl(tmp_path: Path) -> None:
     logging_config.configure_logging(tmp_path, process="server")
     logging.getLogger("exomem.test").info("a plain message")

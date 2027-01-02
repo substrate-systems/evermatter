@@ -733,7 +733,7 @@ cloudGateway:
   # and dedicated complimentary sample account are verified. Ordinary Cloud
   # accounts do not require this separate reviewer authority.
   marketplaceReviewerAccessEnabled: false
-  # The calls that the gateway runs at once, for all customers together. One customer gets at most
+  # The calls that the gateway runs at once in one pod, for all customers together. One customer gets at most
   # eight of them and one app four. A call that finds no free place waits for a moment. Each call
   # may keep a 1 MiB body in memory, and the container has 512 MiB.
   maxInflight: 16
