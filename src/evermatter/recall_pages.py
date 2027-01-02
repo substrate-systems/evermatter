@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from . import activation_conventions, agenda, recall_delivery, recall_summary, working_set
+from . import activation_conventions, recall_delivery, recall_summary, working_set
 from .cli_ops import OpError
 
 RECALL = "activate_context"
@@ -133,6 +133,8 @@ def _rows(name: str, block: Any) -> list[Any]:
     if not isinstance(block, Mapping):
         return []
     if name == _AGENDA:
+        from . import agenda
+
         return [{"part": part, **row} for part in agenda.PARTS for row in block.get(part) or () if isinstance(row, Mapping)]
     found = block.get(LISTS[name].items)
     return list(found) if isinstance(found, list) else []
@@ -335,6 +337,8 @@ class Page:
 
     def reply(self, root: Path, packet: Mapping[str, Any], *, max_chars: object = None) -> dict[str, Any]:
         """The next page of the list in `packet`, and nothing else."""
+        from . import agenda
+
         spec, block = LISTS[self.name], packet.get(self.name)
         rows = _rows(self.name, block)
         if not isinstance(block, Mapping) or (not rows and self.seen):

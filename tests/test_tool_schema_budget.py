@@ -246,7 +246,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # (2026-12-28, warn-before-things-end): a chat app without the skill reads nothing else. The longer rule is in
 # read_instructions, which costs no wire. The wire is 46,352 bytes.
 # With `voice_prints.answer` as well it is 46,358 bytes.
-TOTAL_BUDGET = 46_358
+# `recall_context.more` and `recall_context.limit` read the next page of a list that a recall shows in part, and set its
+# size (page-recall-lists). A list was cut there before, and no call read the rest. They add 198 bytes: the wire is 46,555.
+TOTAL_BUDGET = 46_555
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -292,7 +294,7 @@ TOOL_CEILINGS: dict[str, int] = {
     "read_page": 800,
     # `repositories` took it to 3,206 B on 2026-12-17 (serve-the-profiles-of-the-work); the standing-decision
     # instruction to 3,329 B, and its four decision points and reserved classes to 3,492 B.
-    "recall_context": 3500,
+    "recall_context": 3700,
     # The writers release names a page as `evermatter://`, 4 B longer than `exomem://`, in one save_episode
     # description (rename-stored-identifiers-to-evermatter): 1,601 B. `about` naming the page-ref shape and the refs
     # it refuses took it to 1,627 B on 2026-12-09.

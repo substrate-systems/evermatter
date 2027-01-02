@@ -1443,11 +1443,11 @@
         },
         "more": {
           "type": "string",
-          "description": "A list's more value, unchanged: returns its next page alone. Send no turn with it."
+          "description": "A list's more value, sent alone: its next page."
         },
         "limit": {
           "type": "integer",
-          "description": "Items on a page, 1 to 100: of that next page, or without more of each list's first page."
+          "description": "Items on that page, or on each first page; at most 100."
         }
       },
       "type": "object"
