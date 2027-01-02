@@ -240,7 +240,11 @@ def canonical(label: str, value: Any, shared: set[str]) -> Any:
 
     def walk(value: Any) -> Any:
         if isinstance(value, dict):
-            return {key: walk(opened(item) if key == "continuity" else item)
+            # A save names the summary page only where it wrote the file itself. The service can be first, and `stored` has
+            # what the page says.
+            return {key: walk(opened(item) if key == "continuity" else
+                              [path for path in item if not str(path).endswith("/_summary.md")] if key == "paths" and isinstance(item, list)
+                              else item)
                     for key, item in value.items() if key not in _VOLATILE}
         if isinstance(value, list):
             return [walk(item) for item in value]
