@@ -66,11 +66,15 @@ Where the text that holds now has a link, or has an end date, a preview SHALL co
 
 ### Requirement: A notice keeps the preview's limit
 
-A preview with a notice SHALL stay within the limit that its field has without one. Where the words and the notice do not both fit, the preview's own words SHALL give way first, down to a third of the room.
+A preview with a notice SHALL stay within the limit that its field has without one. Where the words and the notice do not both fit, the preview's own words SHALL give way first, down to a third of the room. What the words state SHALL be judged before that cut.
 
 #### Scenario: The words and the notice do not both fit
 - **WHEN** a first paragraph fills the whole description and the page corrected a claim
 - **THEN** the paragraph is cut after a whole word, the notice follows it, and the description keeps its limit
+
+#### Scenario: The cut falls inside the corrected claim
+- **WHEN** a summary is longer than the description, and the corrected claim stands where the cut falls
+- **THEN** the description still gives the text that holds now
 
 ### Requirement: Corrections in the catalogue and the engines
 

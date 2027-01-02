@@ -218,6 +218,15 @@ def test_every_description_keeps_the_size_limit(vault: Path) -> None:
     assert {field: len(previews[field]) for field in ("catalogue", "identity", "turn_slice") if len(previews[field]) > LIMIT} == {}
 
 
+def test_a_claim_that_the_cut_shortens_still_gets_its_correction(vault: Path) -> None:
+    """The words are compared before they are cut, so a part of the old claim never stands alone."""
+    opening = "One hand runs it from the north quay. " * 6
+    assert len(opening) < LIMIT < len(opening + OLD)
+    _seed(vault, _winch("A quay winch.\n" + _claim("load", OLD) + _claim("load-2", NEW, replaces="load"), summary=opening + OLD))
+    description = _previews(vault)["catalogue"]
+    assert description.endswith(f"Later correction: {NEW}") and len(description) <= LIMIT
+
+
 def test_a_page_without_a_correction_keeps_its_preview(vault: Path) -> None:
     """An addition is no correction: nothing is said, and the text is the page's own."""
     _seed(vault, _winch(f"A quay winch. {OLD}\n" + _claim("colour", "The winch is red.")))
