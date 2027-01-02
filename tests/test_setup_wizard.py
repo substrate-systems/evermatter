@@ -101,7 +101,7 @@ def test_setup_gives_a_folder_without_pages_what_a_first_save_needs(tmp_path, mo
     initialize_vault_state_offline(vault, source="a folder made by hand")
     with library_scope():
         saved = commands.op_capture_source(
-            vault, load_source_schema(vault), content="High water at six.", title="Tide table", source_kind="article")
+            vault, load_source_schema(vault), content="High water at six.", title="Tide table", source_kind="session")
     assert (vault / saved["source"]["path"]).is_file()
 
     (kb / "index.md").write_text("# My own index\n", encoding="utf-8")
