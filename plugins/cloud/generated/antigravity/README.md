@@ -12,8 +12,8 @@ Pick up projects in another conversation or across supported AI assistants conne
 
 1. Remove any older Evermatter entry from your MCP server settings, so Antigravity holds one connection.
 2. Delete the rule file `~/.gemini/config/rules/evermatter.md`, if you made it, so the Evermatter rule does not load twice.
-3. In the CLI, run `agy plugin install https://github.com/substrate-systems/evermatter/tree/v0.267.0/plugins/cloud/generated/antigravity`. This needs `git`.
-4. Without `git`, or for the App, download `evermatter-antigravity.zip` from the release `v0.267.0` at https://github.com/substrate-systems/evermatter/releases and unpack it into an empty folder named `evermatter`. Then run `agy plugin install <folder>`, or copy the folder into `~/.gemini/config/plugins/` for the App.
+3. In the CLI, run `agy plugin install https://github.com/substrate-systems/evermatter/tree/v0.268.0/plugins/cloud/generated/antigravity`. This needs `git`.
+4. Without `git`, or for the App, download `evermatter-antigravity.zip` from the release `v0.268.0` at https://github.com/substrate-systems/evermatter/releases and unpack it into an empty folder named `evermatter`. Then run `agy plugin install <folder>`, or copy the folder into `~/.gemini/config/plugins/` for the App.
 5. Run `agy plugin list` and check that `evermatter` is enabled.
 6. Open the MCP server list, select `evermatter` and choose Authenticate. Check the account shown on the sign-in page before approving access.
 
@@ -50,7 +50,7 @@ Most Evermatter tools only read your memory. These tools change something in you
 - `add_plan_item` (Add plan item): Add to a plan.
 - `edit_plan_item` (Edit plan item): Edit a plan item; can overwrite, supersede or delete content.
 - `decide_review_item` (Decide review item): Decide a review item.
-- `memory_settings` (Memory settings): See and change how Evermatter works for the person, and what it is doing for them now.
+- `memory_settings` (Memory settings): See and change how Evermatter works for the person, and what it is doing for them now; can overwrite, supersede or delete content.
 - `manage_memory` (Manage memory): Change files (a skill's page and its reference files), schema, sharing, imports, repairs, connections, media, or collection and plan structure when no other tool fits; can overwrite, supersede or delete content; can send data to or fetch data from outside your memory; also starts exports.
 - `transfer_memory` (Cancel or discard an import, or request an export): Cancel or discard an import, or request an export of this Evermatter Cloud memory; can overwrite, supersede or delete content.
 
@@ -86,6 +86,6 @@ In a scripted run (`agy -p`) a reminder leads to a second answer, and both are p
 
 ## Updating
 
-1. Run the install line again with the newer release in place of `v0.267.0`. It replaces the plugin and keeps the sign-in, the settings and the hook state.
+1. Run the install line again with the newer release in place of `v0.268.0`. It replaces the plugin and keeps the sign-in, the settings and the hook state.
 2. Run `agy plugin list` to check that `evermatter` is enabled.
 

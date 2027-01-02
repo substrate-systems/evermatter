@@ -42,10 +42,11 @@ import hashlib
 import math
 import re
 import struct
-import unicodedata
 from bisect import bisect_left
 from collections.abc import Callable, Sequence
 from typing import Any
+
+from . import unicode_forms
 
 # The two schemes are the closed set that the store's CHECK constraint fixes; they are wire values.
 HASHED_V1 = "hashed-v1"
@@ -105,7 +106,7 @@ def _number(value: Any) -> bytes:
 def _text(value: Any) -> bytes:
     if type(value) is not str:
         raise ValueError("a text component needs a string")
-    return unicodedata.normalize("NFC", value).encode("utf-8").replace(b"\x00", b"\x00\xff") + b"\x00"
+    return unicode_forms.normalize("NFC", value).encode("utf-8").replace(b"\x00", b"\x00\xff") + b"\x00"
 
 
 def _date(value: Any) -> bytes:

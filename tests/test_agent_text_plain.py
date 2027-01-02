@@ -115,7 +115,7 @@ def _leaf_terms(leaf) -> set[str]:
 
 
 def _tool_allowed(name: str, wire: public_tools.WireTool, commands) -> set[str]:
-    allowed = set(_schema_terms(public_surface.tool_schema(wire)))
+    allowed = set(_schema_terms(public_surface._tool_schema(wire)))
     for route in wire.routes:
         allowed.update(public_surface._params(route.command))
     allowed.update(public_tools.TOOLS)
@@ -175,7 +175,7 @@ def _wire_texts(wire: public_tools.WireTool) -> dict[str, str]:
     for field_name, info in wire.model.model_fields.items():
         if info.description:
             texts[field_name] = info.description
-    texts.update(_schema_descriptions(public_surface.tool_schema(wire)))
+    texts.update(_schema_descriptions(public_surface._tool_schema(wire)))
     return texts
 
 

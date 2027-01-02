@@ -1326,7 +1326,9 @@ Start the service once to build the indexes, then stop it and set
 2. Take a backup, because this command takes none: `evermatter backup run`
    (`docs/personal-vault-backup.md`), or a copy of the vault and its state root.
 3. Run `evermatter store-mode migrate --apply --why 'Enable store mode'` to move the vault.
-   It creates the collection store first when the vault has none.
+   When the vault has no collection store, this creates one and moves each collection it can before moving the pages.
+   If a collection store already exists, `evermatter collections migrate --apply` moves the remaining eligible
+   file collections before you move the pages.
 4. Run `evermatter store-mode status` and check for `mode=store`.
 5. Start the service on the same state root so it serves the stored pages.
 
@@ -2330,11 +2332,26 @@ same from its `v` key. An extraction of merged turns has no times: process the r
 with speaker labels first. With ≥1 profile enrolled and `EVERMATTER_DIARIZE` set, matched clusters render
 as `[<name>]: …`; unknown voices stay anonymous. The ECAPA checkpoint
 (`speechbrain/spkrec-ecapa-voxceleb`, override `EVERMATTER_VOICE_EMBED_MODEL`) is gated like
-pyannote's — set `HUGGINGFACE_TOKEN`. Attribution thresholds are tunable via
-`EVERMATTER_VOICE_MARGIN`, `EVERMATTER_VOICE_MERGE_THRESHOLD`, `EVERMATTER_VOICE_CONFIDENT_DELTA`, and
-`EVERMATTER_VOICE_REL_GAP` (defaults match the shipped evidence-based values). The whole path is
+pyannote's — set `HUGGINGFACE_TOKEN`. Every attribution threshold lives in the speaker policy
+(`speech.speaker_policy` in `media_models.json`), with its source line and the reason for each product
+choice. `EVERMATTER_VOICE_MARGIN`, `EVERMATTER_VOICE_MERGE_THRESHOLD`, `EVERMATTER_VOICE_CONFIDENT_DELTA`
+and `EVERMATTER_VOICE_REL_GAP` still override the policy's values. A profile's own threshold, set with
+`enroll-speaker --threshold`, overrides the policy's floor for that profile only. Per-turn matching and
+the multi-centroid join stay off until the policy holds calibrated values for them. The whole path is
 default-off + soft-fail: with no profiles or the dep absent it degrades to today's anonymous
 `[Speaker A]: …` output.
+
+A transcribed line splits at the turn edges when another speaker holds at least the policy's
+`min_split_seconds` of it. Each part takes the words timed inside it, or its audio decoded again alone. A
+line whose part gives no text, or whose parts lack a word of it, stays whole. The sidecar counts both in `asr_lines_split` and
+`asr_lines_left_whole`. Voice prints stay off until the owner runs `evermatter voice-prints on` at a terminal
+and types its confirmation. While prints are on and the policy holds the join values, a recording keeps the
+prints of the voices that no profile matched. A voice heard in the policy's `recurring_after` recordings
+raises a `recurring_unknown_voice` review item. `evermatter enroll-speaker --name <name> --voice <voice id>`
+keeps that voice as a profile and relabels its lines. `evermatter voice-prints off` deletes every print. A
+Cloud or hosted deployment stores no print. The vault's `speech-terms` vocabulary lists the names that its
+recordings use. A page read, a search and a video window carry them in `speech_terms`, so the reading agent spells each name
+as listed.
 
 ## Revoke access
 
@@ -3158,8 +3175,8 @@ sc.exe start evermatter
   every platform), under the **resolved log directory**
   (`logging_config.resolve_log_dir()`, see `docs/observability.md`): the repo
   `logs/` folder for a repo-mode/dev checkout, or the pinned/per-platform
-  location (`%ProgramData%\exomem\logs` by default on a Windows
-  `-Release`/service install) otherwise. `evermatter doctor --json` always reports
+  location (`%ProgramData%\evermatter\logs` by default on a Windows
+  `-Release`/service install, or `%ProgramData%\exomem\logs` on an install that has not moved) otherwise. `evermatter doctor --json` always reports
   the actual resolved path under the `observability` check's `log_dir` detail
   — read it from there rather than assuming `logs/exomem.log`.
 - `logs/service.out.log`, `logs/service.err.log` — service stdout/stderr,
@@ -3169,7 +3186,7 @@ sc.exe start evermatter
   concern from the app's own structured logging). On Windows NSSM writes and
   rotates these; launchd/systemd write them but do **not** rotate them (the
   app's own `exomem.log` is the durable, self-rotating record). On Linux,
-  `journalctl --user -u exomem` is the primary stdout/stderr view.
+  `journalctl --user -u evermatter` (`exomem` on an install that has not moved) is the primary stdout/stderr view.
 
 ## Troubleshooting
 

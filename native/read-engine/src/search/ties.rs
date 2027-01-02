@@ -262,6 +262,8 @@ impl Lane {
 pub struct Contest<'a> {
     /// The lanes in the order of `rank::LANES`: one that can be open, or a fixed one.
     pub lanes: [Held<'a>; rank::LANES.len()],
+    /// Places in the first lane of pages that it never holds.
+    pub stand_ins: &'a rank::StandIns,
     pub weights: &'a [f64],
     pub config: &'a rank::Config,
 }
@@ -324,8 +326,9 @@ impl Contest<'_> {
     /// `path`'s score at its worst and at its best places, by the sum that `rank::fuse` forms.
     pub fn bounds(&self, path: &str) -> Bounds {
         let mut bounds = Bounds { low: 0.0, high: 0.0 };
+        let mut stand_in = self.stand_ins.get(path).copied();
         for (lane, weight) in self.lanes.iter().zip(self.weights) {
-            let (best, worst) = lane.places(path);
+            let (best, worst) = stand_in.take().map_or_else(|| lane.places(path), |at| (Some(at), Some(at)));
             if let Some(at) = worst {
                 bounds.low += rank::vote(*weight, at, self.config);
             }
@@ -482,6 +485,7 @@ mod tests {
         let none: Vec<String> = Vec::new();
         let contest = Contest {
             lanes: [Held::Open(&lane), Held::fixed(&words), Held::fixed(&none), Held::fixed(&none), Held::fixed(&none), Held::fixed(&none)],
+            stand_ins: &[("waits".to_owned(), 0)].into(),
             weights: &[1.0; rank::LANES.len()],
             config: &config,
         };
@@ -489,5 +493,8 @@ mod tests {
         assert!(wins("a", "b") && wins("a", "c") && wins("c", "b") && !wins("b", "c"));
         let bounds = contest.bounds("a");
         assert_eq!((bounds.low, bounds.high), (1.0 / 62.0 + 1.0 / 61.0, 1.0 / 61.0 + 1.0 / 61.0));
+        // A place taken from the words is known, whatever the order of the lane.
+        let bounds = contest.bounds("waits");
+        assert_eq!((bounds.low, bounds.high), (1.0 / 61.0, 1.0 / 61.0));
     }
 }

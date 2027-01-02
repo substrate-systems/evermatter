@@ -28,6 +28,7 @@ from .. import (
     owner_identity,
     page_fields,
     semantic_contract,
+    unicode_forms,
     vault,
     working_set_index,
     working_set_runtime,
@@ -229,7 +230,7 @@ def _variants(value: str) -> list[str]:
 
     A link target or an entity writes a name that prose spells plainly, and a name may carry combining marks in a decomposed form.
     """
-    seen = unicodedata.normalize("NFC", html.unescape(parse.unquote(value)))
+    seen = unicode_forms.normalize("NFC", html.unescape(parse.unquote(value)))
     return [value] if seen == value else [value, seen]
 
 
@@ -278,7 +279,7 @@ def _squash(value: str) -> tuple[str, list[int]]:
     kept: list[str] = []
     places: list[int] = []
     for at, character in enumerate(value):
-        for part in unicodedata.normalize("NFKD", character):
+        for part in unicode_forms.normalize("NFKD", character):
             if part.isalnum() and unicodedata.category(part) != "Mn":
                 folded = part.casefold()
                 kept.append(folded)

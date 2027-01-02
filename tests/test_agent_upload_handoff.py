@@ -1543,10 +1543,11 @@ def test_a_source_reply_names_the_send_that_holds_the_file(upload_env, tmp_path,
         async with Client(server.build_server(require_auth=False)) as client:
             reply = (await client.call_tool(
                 "upload_files", {"lane": "source", "expected_sha256": digest})).structured_content
-            attachments, send, save = reply["next"]
+            attachments, send, without_block, save = reply["next"]
             assert "files" in attachments["text"] and "save_source" in attachments["text"]
             # A client without the Evermatter skill has no upload block: a text file still gets in, as `content`.
-            assert "No Evermatter skill" in send["text"] and "`content` of save_source" in send["text"]
+            assert "no Evermatter skill" in without_block["text"]
+            assert "`content` of save_source" in without_block["text"]
             url, request = send_request(reply["send"], original, lane=reply["lane"])
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=receiver)) as http:
                 sent = await http.post(url, **request)
@@ -2662,7 +2663,7 @@ def test_a_batch_sends_an_item_above_one_request_in_parts(upload_env, monkeypatc
     small, large = reply["tickets"]
     assert "resumable" not in small
     assert large["size_bytes"] == size and large["resumable"]["max_bytes"] == upload_sessions.max_bytes_from_env()
-    assert [step["step"] for step in large["next"]] == ["attachments", "send", "save"]
+    assert [step["step"] for step in large["next"]] == ["attachments", "send", "no_send", "save"]
 
 
 def test_a_batch_item_above_the_per_file_cap_is_refused_with_no_ticket(upload_env, monkeypatch):

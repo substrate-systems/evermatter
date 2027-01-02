@@ -52,8 +52,9 @@ Check every value that you copy from the reply before you run anything. Do not r
 
 The client applies its own shell permission policy to this command. The call shows the ticket. The ticket is
 single use and short lived, and the block gives it to `curl` through a file, never through an argument.
-If the client blocks the command, answer only: "I couldn't save the file because this client blocked the upload."
-Name no step.
+If the client blocks the command, say: "I couldn't save the file because this client blocked the upload."
+Name no step of the upload. That send was refused, so send neither the file nor its text in another way yourself.
+Add only that the person can add it on their own: through `home_url` where the reply has it, or by a page link if they ask for one.
 
 ## What it prints
 
@@ -129,7 +130,7 @@ An import from a personal server stages a folder with `upload_files` and the lan
 this block, the lane `import` that you asked for and the archive's name.
 
 An import into Evermatter Cloud runs this pinned command on the person's machine. Replace the folder with theirs:
-`uvx evermatter@0.267.0 cloud import <folder>`.
+`uvx evermatter@0.268.0 cloud import <folder>`.
 
 ## The block
 

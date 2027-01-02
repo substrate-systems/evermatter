@@ -39,7 +39,6 @@ import json
 import math
 import os
 import sqlite3
-import unicodedata
 import weakref
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
@@ -59,6 +58,7 @@ from . import (
     request_budget,
     semantic_language_registry,
     source_corrections,
+    unicode_forms,
 )
 from .collection_store.ownership import reader
 from .graph_released import Released, governed_reads
@@ -536,7 +536,7 @@ def _new_edge_cohort(vault_root: Path, reader: Any) -> dict[str, Any]:
         "limitation": "Only events logged before the generic-relation barrier refused every new generic edge record an edge-bound reason.",
     }
     reasons = [
-        unicodedata.normalize("NFKC", " ".join(edge["reason"].split())).casefold()
+        unicode_forms.normalize("NFKC", " ".join(edge["reason"].split())).casefold()
         for edge in reasoned
         if isinstance(edge.get("reason"), str) and edge["reason"].strip()
     ]

@@ -92,7 +92,7 @@ def test_adoption_names_the_carrier_review_with_the_unfiled_count_and_writes_not
     action = _review_action(vault)
 
     assert action["status"] == "available"
-    assert 'review_memory(mode="vocabulary")' in action["description"]
+    assert "review_memory(mode='vocabulary')" in action["description"]
     assert sorted(path.read_bytes() for path in (vault / KB).rglob("*.md")) == before
 
 

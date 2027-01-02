@@ -472,13 +472,12 @@ def _current(root: Path, paths: list[str]) -> list[str]:
     basis = lifecycle_statuses.Basis(root)
     current: list[str] = []
     for path in paths:
-        try:
-            text = (Path(root) / path).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+        # Not from the file, which can trail the commit that made the page historical.
+        page = find_corpus.CACHE.get(Path(root) / path, Path(root))
+        if page is None:
             current.append(path)
             continue
-        frontmatter, _, _ = vault.parse_frontmatter(text)
-        lifecycle = basis.classify(frontmatter.get("status"), path=path, frontmatter=frontmatter)
+        lifecycle = basis.classify(page.frontmatter.get("status"), path=path, frontmatter=page.frontmatter)
         if lifecycle.lifecycle_class is None or not lifecycle.historical:
             current.append(path)
     return current
@@ -558,6 +557,10 @@ def prefer_editable(rel_path: str) -> bool:
     )
 
 
+def prefer_source(rel_path: str) -> bool:
+    return vault.in_append_only_tree(rel_path) is not None
+
+
 def resolve_page(
     root: Path,
     value: str,
@@ -567,6 +570,7 @@ def resolve_page(
     serve_stale: bool = False,
     resolver_for: Callable[[], Any | None] | None = None,
     by_stem: bool = False,
+    resident_only: bool = False,
 ) -> str:
     """The path of the page `value` names, as a title or a short id when it is neither a ref nor a path.
 
@@ -585,15 +589,28 @@ def resolve_page(
     `by_stem` adds one step after the title: a bare file name (no folder) that no title carries names the page
     whose file has that stem, as a wikilink to it resolves. Only a caller that never creates the page it names
     may ask for it, because a create would otherwise land on the page that holds the stem.
+    `resident_only` allows only published identities and an already-current title resolver.
     """
     root = Path(root)
     raw = str(value or "").strip()
     visible = _nameable(root)
+    if resident_only and memory_refs.has_ref_prefix(raw):
+        owners = memory_refs.owners_without_walk(root, raw)
+        if owners is None:
+            raise PageTitlesWarming()
+        with egress.decide_without_receipt(root):
+            paths = [path for path in owners if visible is None or visible(path)]
+        if len(paths) != 1:
+            raise ValueError("NOT_FOUND: memory identifier is unavailable")
+        return resolve_reference(root, paths[0])
     if not raw or memory_refs.names_reference(raw):
         return resolve_reference(root, value, serve_stale=serve_stale)
     if (named := _named_file(root, raw, visible)) is not None:
         return resolve_reference(root, named, serve_stale=serve_stale)
     if page_ids.is_page_id(raw):
+        if resident_only:
+            # A short id can need a walk of every owner or a scan for a path-derived head.
+            raise PageTitlesWarming()
         head = raw.split(".", 1)[0]
         paths = _paths_for_head(root, head, serve_stale=serve_stale)
         if not paths:
@@ -615,8 +632,23 @@ def resolve_page(
             raise _ambiguous(root, paths, field, named=f"match the id {raw}")
         if paths:
             return resolve_reference(root, paths[0])
-    resolver = resolver_for() if resolver_for is not None else _default_resolver(root)
+    if resolver_for is not None:
+        resolver = resolver_for()
+    elif resident_only:
+        # Each commit advances the store's resident titles, and retires a borrowed query resolver.
+        resolver = (
+            semantic_contract.current_store_writer_resolver(root, walk=False)
+            or find.borrow_query_resolver(root, schedule_rebuild=False)
+        ) if find_corpus.store_serves(root) else find.borrow_preview_resolver(
+            root, schedule_rebuild=False,
+            # The save itself can hold these locks beside this lookup: wait within the lookup's own allowance.
+            wait=check.remaining() if (check := request_budget.current_checkpoint()) is not None else 0.0,
+        )
+    else:
+        resolver = _default_resolver(root)
     if resolver is None:
+        if resident_only:
+            raise PageTitlesWarming()
         return _page_of_stored_id(root, raw, field, serve_stale=serve_stale) or resolve_reference(root, raw)
     moved: list[str] = []
     # The resolver's own lineage steps. A short id has already won; a live stem or title wins
@@ -656,7 +688,11 @@ def resolve_page(
         named = f"have the file name \u201c{raw}\u201d"
     if len(paths) > 1 and prefer is not None:
         paths = [path for path in paths if prefer(path)] or paths
-    if len(paths) > 1:
+    if len(paths) > 1 and resident_only:
+        # A corrected Source can need a scan to tell it from its replacement.
+        if any(prefer_source(path) for path in paths):
+            raise PageTitlesWarming()
+    elif len(paths) > 1:
         # A corrected Source shares its title with its replacement as a rule: the name means the page that speaks.
         replaced = source_corrections.silence(root)
         paths = [path for path in paths if not replaced.covers(path)] or paths
@@ -664,7 +700,9 @@ def resolve_page(
         paths = _current(root, paths) or paths
     if len(paths) > 1:
         raise _ambiguous(root, paths, field, named=named)
-    if not paths and (held := _page_of_stored_id(root, raw, field, serve_stale=serve_stale)) is not None:
+    if not paths and not resident_only and (
+        held := _page_of_stored_id(root, raw, field, serve_stale=serve_stale)
+    ) is not None:
         return held
     return resolve_reference(root, paths[0] if paths else raw)
 

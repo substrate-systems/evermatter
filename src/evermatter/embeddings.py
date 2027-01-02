@@ -2623,8 +2623,11 @@ def _upsert_after_write_status(
                 log.warning("embedding drift purge failed for %s: %s", rel_path, error)
             failure_code = failure_code or "embedding_input_drifted"
             continue
+        # A prepared page has reserved the vectors of its own texts, so no other stored vector is read.
         stored_chunks, stored_units = _stored_text_vectors(
-            index, rel_path, max_bytes=preparation.reuse_allowance if preparation else None
+            index, rel_path,
+            **({"chunks": chunks or [], "units": [unit.content for unit in prepared_state.occurrences]}
+               if prepared_state is not None else {}),
         )
         try:
             vectors, producer = _encode_chunks(index, chunks, stored_chunks)
@@ -2722,6 +2725,7 @@ def parent_rows_from_source(
     preparation: Any,
     reuse_from: Sequence[str] = (),
     statements_only: bool = False,
+    reuse_current: bool = True,
     before_topics: Callable[[], None] | None = None,
 ) -> ParentRows:
     """The chunk and unit vectors of a parent whose exact bytes the caller already holds.
@@ -2753,15 +2757,18 @@ def parent_rows_from_source(
         vault_root, rel_path, source=preparation.source
     )
     preparation.check_projections(chunks or [], state.occurrences, vector_dim=width)
-    share = preparation.reuse_allowance // (1 + len(reuse_from))
-    stored_chunks, stored_units = _stored_text_vectors(
-        index, rel_path, max_bytes=share, units_only=statements_only
-    )
-    for other in reuse_from:
-        other_chunks, other_units = _stored_text_vectors(index, other, max_bytes=share)
-        # A text has one vector, so which path it came from does not matter.
-        stored_chunks = {**other_chunks, **stored_chunks}
-        stored_units = {**other_units, **stored_units}
+    # Only the vectors that `check_projections` has just reserved are read, so no length of page is left out.
+    stored_chunks: dict[str, np.ndarray] = {}
+    stored_units: dict[str, np.ndarray] = {}
+    for path in ((rel_path, *reuse_from) if reuse_current else reuse_from):
+        # A text has one vector, so which path it came from does not matter, and a found text is not read again.
+        found_chunks, found_units = _stored_text_vectors(
+            index, path,
+            chunks=[text for text in chunks or [] if text not in stored_chunks],
+            units=[unit.content for unit in state.occurrences if unit.content not in stored_units],
+        )
+        stored_chunks.update(found_chunks)
+        stored_units.update(found_units)
     vectors, producer = _encode_chunks(index, chunks, stored_chunks)
     unit_vectors, producer = _encode_units(index, chunks, producer, state.occurrences, stored_units)
     return ParentRows(
@@ -2780,22 +2787,18 @@ def _live_embed_max_chunks() -> int:
 
 
 def _stored_text_vectors(
-    index: Any, rel_path: str, *, max_bytes: int | None = None, units_only: bool = False
+    index: Any, rel_path: str, *, chunks: Sequence[str] | None = None, units: Sequence[str] | None = None
 ) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
     """The page's published vectors by text, or nothing when they cannot be read.
 
     Reuse is an economy, never a dependency: a sidecar that cannot answer costs
-    this write a full encode, which is what it cost before."""
+    this write a full encode, which is what it cost before. `chunks` and `units`
+    name the texts that the caller needs; None means all."""
     try:
-        chunks, units = (
-            index.stored_text_vectors(rel_path)
-            if max_bytes is None
-            else index.stored_text_vectors(rel_path, max_bytes=max_bytes, units_only=units_only)
-        )
+        return index.stored_text_vectors(rel_path, chunks=chunks, units=units)
     except Exception as e:  # noqa: BLE001 - fall back to encoding everything
         log.debug("stored vectors unavailable for reuse (%s)", type(e).__name__)
         return {}, {}
-    return chunks, units
 
 
 #: Texts whose passage vectors an advisory sweep keeps for the next consumer.
@@ -3022,7 +3025,7 @@ def _published_generation_vectors_with_space(
         return np.zeros((0, recall_space.current_dim()), dtype=np.float32), None
     try:
         index = get_embedding_index(vault_root)
-        stored, _units, space = index.stored_text_vectors_with_space(rel_path)
+        stored, _units, space = index.stored_text_vectors_with_space(rel_path, chunks=chunks, units=())
         if any(chunk not in stored for chunk in chunks):
             return None
         return np.asarray([stored[chunk] for chunk in chunks], dtype=np.float32), space

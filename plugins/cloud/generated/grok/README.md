@@ -11,8 +11,8 @@ Pick up projects in another conversation or across supported AI assistants conne
 ## Getting started
 
 1. Remove any older Evermatter entry from your Grok Build MCP settings, so Grok Build holds one connection.
-2. If you ran Evermatter's `install-hook` for Claude Code, run `uvx evermatter@0.267.0 install-hook --client claude --uninstall`, or set `hooks = false` under `[compat.claude]` in `~/.grok/config.toml`. Grok Build runs the Claude Code hooks too, so each check would run twice.
-3. Run `grok plugin install substrate-systems/evermatter@v0.267.0#plugins/cloud/generated/grok --trust`.
+2. If you ran Evermatter's `install-hook` for Claude Code, run `uvx evermatter@0.268.0 install-hook --client claude --uninstall`, or set `hooks = false` under `[compat.claude]` in `~/.grok/config.toml`. Grok Build runs the Claude Code hooks too, so each check would run twice.
+3. Run `grok plugin install substrate-systems/evermatter@v0.268.0#plugins/cloud/generated/grok --trust`.
 4. Open your project in Grok Build and trust the folder with `/hooks-trust`. Grok Build runs a plugin's hooks only in a folder that you trust. `/plugins` shows whether `evermatter` is on.
 5. Sign in to your Evermatter account when Grok Build asks. Check the account shown on the sign-in page before approving access.
 
@@ -49,7 +49,7 @@ Most Evermatter tools only read your memory. These tools change something in you
 - `add_plan_item` (Add plan item): Add to a plan.
 - `edit_plan_item` (Edit plan item): Edit a plan item; can overwrite, supersede or delete content.
 - `decide_review_item` (Decide review item): Decide a review item.
-- `memory_settings` (Memory settings): See and change how Evermatter works for the person, and what it is doing for them now.
+- `memory_settings` (Memory settings): See and change how Evermatter works for the person, and what it is doing for them now; can overwrite, supersede or delete content.
 - `manage_memory` (Manage memory): Change files (a skill's page and its reference files), schema, sharing, imports, repairs, connections, media, or collection and plan structure when no other tool fits; can overwrite, supersede or delete content; can send data to or fetch data from outside your memory; also starts exports.
 - `transfer_memory` (Cancel or discard an import, or request an export): Cancel or discard an import, or request an export of this Evermatter Cloud memory; can overwrite, supersede or delete content.
 
@@ -79,6 +79,6 @@ The hooks learn the involvement level of your Evermatter account when the assist
 
 ## Updating
 
-1. Run `grok plugin install substrate-systems/evermatter@v0.267.0#plugins/cloud/generated/grok --trust`, or with the tag of a newer release if one exists.
+1. Run `grok plugin install substrate-systems/evermatter@v0.268.0#plugins/cloud/generated/grok --trust`, or with the tag of a newer release if one exists.
 2. Check in `/plugins` that the plugin is still enabled.
 

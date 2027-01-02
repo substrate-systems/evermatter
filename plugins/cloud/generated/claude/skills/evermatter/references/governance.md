@@ -16,23 +16,42 @@ principal, session, scope, token and policy before it changes or releases anythi
 | Commit it after the user confirms | `manage_memory(operation="governance.commit", arguments={"proposal_id": ...})` |
 | Suspend, resume or undo a policy change | `governance.suspend`, `governance.resume`, `governance.undo` |
 | Inspect without changing policy | `inspect_memory(operation="governance.list")`, `governance.explain`, `governance.simulate` |
-| Grant a durable standing access, or withdraw it | `governance.grant_standing`, `governance.revoke_standing` |
+| Propose a durable standing access, or withdraw one | `governance.grant_standing` then `governance.commit`, `governance.revoke_standing` |
 | Preview or commit a governance backfill | `governance.backfill_preview`, `governance.backfill_commit` |
 
-With `propose`, explain the interpretation, scope, consequences, duration and reversal path. Use `commit` only
-after confirmation. Declare a purpose only when the applicable policy or reserved notice calls for one. A grant
-or a purpose declaration never authorizes more than Evermatter's current policy allows. After a refused write,
+With `propose` and `grant_standing`, explain the interpretation, scope, consequences, duration and reversal path.
+Use `commit` only after confirmation: until then nothing has changed and no access is open. Declare a purpose
+only when the applicable policy or reserved notice calls for one. A grant or a purpose declaration never
+authorizes more than Evermatter's current policy allows. After a refused write,
 `inspect_memory(operation="governance.vocabulary_request")` inspects a pending additive request, and
 `governance.vocabulary_status` inspects its activation. Approval belongs to the separate authenticated user
 control surface.
 
+## Closing pages to one app
+
+A rule, a grant and `default_deny` act on an audience, and an app that signs in as the owner has the audience
+`owner`.
+
+- On Evermatter Cloud, every app the person connects signs in as the owner. `governance.propose` refuses a new
+  rule or grant for another audience and a new `default_deny`, and `governance.list` marks stored ones under
+  `without_effect`. To stop one app, the person disconnects it on Home. An import that this app started can still
+  run for up to one hour, and any other app of the person can cancel it. A rule for `owner` closes the pages to
+  all the person's own apps, the one in use included.
+- On a server that the person runs, an app that signs in with an account bound as the owner is the owner too. A
+  rule for another audience holds back other sign-ins, not that app. To hold back one such app, the host gives
+  its client [its own denied
+  scopes](https://github.com/substrate-systems/evermatter/blob/main/docs/connector-boundaries.md).
+
 ## Closing unclassified material
 
-A page that no scope selects is open to every audience. To close it, the owner adds one residual scope: a scope
-document with `residual: true`, no selector and no `exclude`, usually with `default_deny: true`. A policy holds
-at most one. Membership gives the residual scope to every page and file that no other scope selects, so a new,
-unclassified page stays closed until a scope selects it. Public vocabulary overlays and their history stay
+A page that no scope selects is open to every audience. To close it, the owner adds one residual scope: a
+scope document with `residual: true`, no selector and no `exclude`, usually with `default_deny: true`. A policy
+holds at most one. Membership gives the residual scope to every page and file that no other scope selects, so a
+new, unclassified page stays closed until a scope selects it. Public vocabulary overlays and their history stay
 classified with no scope, and a folder is still listed when it holds a page the reader may see.
+
+Evermatter Cloud needs no residual scope, because only the person's own apps read there. A rule for `owner` on
+this scope would hide every unclassified page from all of them.
 
 A connector that the host fences meets the residual scope through its denied set. The host lists the residual
 scope in `default_denied_scope_ids`, and in the `denied_scope_ids` of each client that must not see unclassified

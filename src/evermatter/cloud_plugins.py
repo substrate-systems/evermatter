@@ -18,10 +18,12 @@ from . import (
     bounded_yaml,
     client_config,
     directory_edition,
+    openai_edition,
     package_skills,
     upload_block,
     workflow_skills,
 )
+from .capabilities import FULL_LIST, OPENAI_LIST
 from .vault_skills import DESCRIPTION_MAX_CHARS
 
 _SCHEMA_BASE = "https://agent-plugins.org/schemas/1.0.0/"
@@ -50,6 +52,8 @@ _EDITIONS = {
     "antigravity-server": ("antigravity", True, True),
     "grok": ("grok", True, True),
 }
+#: The editions that ChatGPT and Codex install. Evermatter Cloud gives a login from them a tool list of its own.
+_OPENAI_LIST_PROVIDERS = ("openai", "codex")
 # Codex reads a marketplace from `.agents/plugins/marketplace.json` in a repository. The root file lists the
 # `codex-hooks` edition from its generated folder, so a marketplace pinned to a tag serves that tag's hooks.
 CODEX_MARKETPLACE = Path(".agents/plugins/marketplace.json")
@@ -636,12 +640,18 @@ def _codex_marketplace(definition: dict) -> bytes:
 
 
 def skill_files(release: str | None, *, shared_references: bool = False) -> dict[str, str]:
-    """Every file of every skill, by its path in a plugin's ``skills/`` folder."""
+    """Every file of every skill, by its path in a plugin's ``skills/`` folder.
+
+    A skill that ``needs`` a tool stays out while Evermatter Cloud does not list that tool.
+    """
+    from .cloud_plugin_tools import tool_names
+
+    served = {None, *tool_names()}
     return {
         f"{name}/{relative}": content
         for name in (
             workflow_skills.CORE_SKILL_NAME,
-            *(str(item["name"]) for item in workflow_skills.list_skills()),
+            *(str(item["name"]) for item in workflow_skills.list_skills() if item.get("needs") in served),
         )
         for relative, content in package_skills.skill_payload(
             name, release=release, shared_references=shared_references
@@ -691,29 +701,6 @@ def _validate_antigravity_skill_bodies(skills: Path) -> None:
             )
 
 
-#: OpenAI's rules for apps bind a plugin that its directory lists, and that directory serves Codex too. A person who
-#: connects Evermatter to Codex on their own is not bound by them, so only this package names Codex.
-_CHATGPT_ALONE = re.compile(
-    r"Codex\s+and\s+every\s+other\s+app\s+follow\s+that\s+request\.\s+Only\s+the\s+ChatGPT\s+app\s+keeps\s+none"
-)
-
-
-def name_codex_beside_chatgpt(text: str) -> tuple[str, int]:
-    """`text` as the OpenAI package tells it, and how many of its sentences changed."""
-    return _CHATGPT_ALONE.subn("With this plugin, ChatGPT and Codex keep none", text)
-
-
-def _name_codex_in_skills(skills: Path) -> None:
-    found = 0
-    for path in sorted(skills.glob("*/**/*.md")):
-        text, count = name_codex_beside_chatgpt(path.read_text(encoding="utf-8"))
-        if count:
-            found += count
-            path.write_text(text, encoding="utf-8", newline="\n")
-    if not found:
-        raise ValueError("The OpenAI package names Codex beside ChatGPT, and no skill holds that sentence any more")
-
-
 def write_antigravity_skills(skills: Path, release: str | None, *, shared_references: bool = False) -> None:
     _write_skills(skills, release, shared_references=shared_references)
     _fit_antigravity_core_skill(skills / workflow_skills.CORE_SKILL_NAME / "SKILL.md")
@@ -739,7 +726,7 @@ def _build_gemini_edition(definition: dict, version: str, target: Path) -> None:
     shutil.copyfile(package_skills.APACHE_LICENSE, target / "LICENSE")
 
 
-def _disclosures(definition: dict) -> str:
+def _disclosures(definition: dict, tool_list: str) -> str:
     """The readme sections that say what the tools do to a person's memory and how recordings are handled.
 
     A store reviewer reads these before it approves a listing. The tool lines come from the command
@@ -751,7 +738,7 @@ def _disclosures(definition: dict) -> str:
         "## What the tools do\n\n"
         "Most Evermatter tools only read your memory. These tools change something in your account. "
         "Each line says what the tool does and where it can reach:\n\n"
-        + "\n".join(disclosure_lines(definition["tool_lines"], definition["tool_notes"]))
+        + "\n".join(disclosure_lines(definition["tool_lines"], definition["tool_notes"], tool_list))
         + "\n\n## Recordings and voices\n\n"
         + definition["recordings"]
         + "\n\n"
@@ -809,8 +796,8 @@ def build_packages(
             _validate_skill_descriptions(target / "skills")
             if directory:
                 directory_edition.shape_skills(target / "skills", workflow_skills.CORE_SKILL_NAME)
-            if provider == "openai":
-                _name_codex_in_skills(target / "skills")
+            if provider in _OPENAI_LIST_PROVIDERS:
+                openai_edition.shape_skills(target / "skills", workflow_skills.CORE_SKILL_NAME)
         # The Claude format holds one copy of the icon, at `.claude-plugin/icon.png`, where the
         # Claude directory reads it; a second copy in `assets/` is what its review reported. Grok Build
         # reads that format too.
@@ -889,7 +876,7 @@ def build_packages(
             "authorization between accounts. Your AI provider also processes the "
             "conversation and tool results under its policies.\n\n"
             + (directory_edition.WHAT_RUNS if directory else "")
-            + _disclosures(definition)
+            + _disclosures(definition, OPENAI_LIST if provider in _OPENAI_LIST_PROVIDERS else FULL_LIST)
             + "## Surface support\n\n"
             + (
                 "The skills carry the operating rules. This public directory package contains skills "
@@ -949,6 +936,8 @@ def build_packages(
                     account_level=not packaged,
                     level_tools=own_tools if provider == "claude" and bundles_server else None,
                 )
+                if provider in _OPENAI_LIST_PROVIDERS:
+                    openai_edition.shape_hooks(target / "hooks")
             with (target / "README.md").open("a", encoding="utf-8", newline="\n") as stream:
                 if provider == "antigravity":
                     stream.write(
@@ -1215,6 +1204,8 @@ def build_packages(
                 )
             )
             _validate_openai(root, target)
+        if provider in _OPENAI_LIST_PROVIDERS:
+            openai_edition.refuse_unlisted(target)
         if packaged or archives:
             _zip_tree(target, (package_output if packaged else destination) / f"{edition}.zip")
     gemini = destination / "gemini"

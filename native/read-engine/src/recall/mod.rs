@@ -514,7 +514,7 @@ pub fn serve(
         reply,
         records,
         intents,
-        revision: window.revision,
+        revision: window.commit_seq,
         timings: Timings::default(),
     })
 }

@@ -2227,6 +2227,42 @@ def test_a_replaced_page_owes_its_collection_no_record(stored, monkeypatch, arm)
     assert after == {"complete": True, "unreflected": [], "pending": [page_ref(stored, new)]}
 
 
+def test_a_due_item_stands_where_its_page_stands_after_a_move_and_after_the_bin(stored, monkeypatch):
+    """Defect: a move and a recovery sent no due-state delta. The item of a moved page kept the path that the page had
+    left, and a page that came back from the bin had none, until the next rebuild."""
+    from test_collection_store_s1_gate import _until
+
+    from evermatter import due_state
+
+    worker_writes(monkeypatch)
+    monkeypatch.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
+    forecast = "\n\n## Prediction\n\n- id: p1\n- check_by: 2026-08-01\n\nThe quokka population doubles.\n"
+
+    def due():
+        return set(due_state.load(stored)["categories"].get("prediction_window", {}))
+
+    with store_thread(stored):
+        # A draft waits for its author, so nothing on it is due.
+        # A page that leads to no other page cannot move, so this one leads to the page of the river.
+        call(stored, "remember", title="River bank", status="active", summary="Where the census is taken.",
+             content="## Observations\n\n- [finding] The bank is sandy.\n")
+        seen = "\n\nThe count is from the [[River bank]].\n"
+        page = call(stored, "remember", **{**QUOKKA, "status": "active", "content": QUOKKA["content"] + seen + forecast})["path"]
+        with request_scope(owner_principal(surface="mcp")):
+            runtime._SERVERS[stored.resolve()].call(lambda: due_state.reconcile(stored))
+        _until(lambda: due_state.load(stored) is not None and due() == {page})
+        counted = due_state.emission_ledger(stored)["writes"]
+        moved = page.removesuffix(".md") + " by the water.md"
+        call(stored, "manage_memory_file", operation="move", old_path=page, new_path=moved)
+        _until(lambda: due() == {moved})
+        assert due_state.emission_ledger(stored)["writes"] == counted, "a move is no governed write"
+        binned = call(stored, "manage_memory_file", operation="delete", path=moved, confirm=True, response_detail="full")
+        _until(lambda: due() == set())
+        call(stored, "manage_memory_file", operation="recover",
+             trash_path=binned["diagnostics"]["leaf_result"]["trash_path"])
+        _until(lambda: due() == {moved})
+
+
 @pytest.mark.parametrize("arm", ["the store worker", "the leaf"])
 def test_a_retracted_record_leaves_the_due_state_with_its_own_commit(stored, monkeypatch, arm):
     """Defect: a retraction sent no due-state delta, so an item that was due only because of the retracted row stayed
@@ -6766,6 +6802,172 @@ def test_a_save_that_outlasts_its_caller_settles_its_receipt_with_the_save_outco
     assert outcome["path"] == page
     assert outcome["after_hash"] and outcome["unit_ref"].startswith("evermatter://")
     assert "_WorkerTerminal" not in json.dumps(outcome)
+
+
+@pytest.fixture
+def queued_fern(stored, monkeypatch):
+    """A served store that holds one fern page, whose saves queue behind a busy boundary until `resume` is set."""
+    from test_write_intake import _Hold
+    from test_write_intake_page_identity import _FIRST_ID, _PAGE, _TITLE, _note
+
+    from evermatter import write_intake
+
+    worker_writes(monkeypatch)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.setenv("EVERMATTER_BUSY_INTAKE_AFTER_SECONDS", "0.3")
+
+    def draft(title, identity):
+        return _note(title, identity).replace("type: insight\n", "type: insight\nstatus: draft\n").encode()
+
+    @contextmanager
+    def busy():
+        with monkeypatch.context() as held:
+            held.setattr(get_manager(), "_mutation_timeout_seconds", 0.15)
+            with _Hold(get_manager(), stored):
+                yield
+
+    claim = write_intake._claim_head
+    resume = threading.Event()
+    monkeypatch.setattr(write_intake, "_claim_head", lambda root: claim(root) if resume.is_set() else 0.05)
+    with store_thread(stored):
+        commit(stored, puts=(write.PagePut(_PAGE, draft(_TITLE, _FIRST_ID)),))
+        write_intake.start(stored)
+        try:
+            assert semantic_contract.publish_store_corpus(stored)  # as a start does
+            yield SimpleNamespace(root=stored, draft=draft, busy=busy, resume=resume)
+        finally:
+            resume.set()
+            write_intake.stop(stored)
+
+
+@pytest.mark.parametrize("saved_since", [False, True], ids=["", "after-another-save"])
+@pytest.mark.parametrize("by_title", [False, True], ids=["path", "title"])
+def test_a_queued_edit_whose_name_moved_is_refused_in_store_mode(queued_fern, by_title, saved_since):
+    from test_write_intake_page_identity import (
+        _EDIT,
+        _FIRST_ID,
+        _MOVED,
+        _PAGE,
+        _SECOND_ID,
+        _TITLE,
+        _terminal,
+    )
+
+    from evermatter.write_intake_bound_target import MOVED_CODE
+
+    root, draft = queued_fern.root, queued_fern.draft
+    if saved_since:
+        call(root, "remember", **QUOKKA)
+    with queued_fern.busy():
+        arguments = {**_EDIT, "path": _TITLE if by_title else _PAGE}
+        queued = call(root, "edit_memory", **arguments, idempotency_key="queued-fern")["queued_write"]
+    replacement, moved = draft(_TITLE, _SECOND_ID), draft("Fern watering", _FIRST_ID)
+    commit(root, puts=(write.PagePut(_PAGE, replacement), write.PagePut(_MOVED, moved)))
+    queued_fern.resume.set()
+    row = _terminal(root, queued["ref"])
+    assert (row["state"], row["error"]["code"]) == ("failed", MOVED_CODE), row
+    with read.snapshot(root) as view:
+        assert (view.page(_PAGE).body, view.page(_MOVED).body) == (replacement, moved)
+
+
+@pytest.mark.parametrize("by_title", [False, True], ids=["path", "title"])
+def test_a_queued_supersede_whose_name_moved_is_refused_in_store_mode(queued_fern, by_title):
+    from test_write_intake_page_identity import (
+        _FIRST_ID,
+        _MOVED,
+        _PAGE,
+        _SECOND_ID,
+        _SUPERSEDE,
+        _TITLE,
+        _terminal,
+    )
+
+    from evermatter.write_intake_bound_target import MOVED_CODE
+
+    root, draft = queued_fern.root, queued_fern.draft
+    with queued_fern.busy():
+        arguments = {**_SUPERSEDE, "old_path": _TITLE if by_title else _PAGE}
+        queued = call(root, "replace_memory", **arguments, idempotency_key="queued-supersede")["queued_write"]
+    other, older = draft(_TITLE, _SECOND_ID), draft("Fern watering", _FIRST_ID)
+    commit(root, puts=(write.PagePut(_PAGE, other), write.PagePut(_MOVED, older)))
+    queued_fern.resume.set()
+    row = _terminal(root, queued["ref"])
+    assert (row["state"], row["error"]["code"]) == ("failed", MOVED_CODE), row
+    with read.snapshot(root) as view:
+        assert (view.page(_PAGE).body, view.page(_MOVED).body) == (other, older)
+
+
+def test_a_queued_supersede_by_title_never_replaces_a_second_page_in_store_mode(queued_fern):
+    from test_write_intake_page_identity import (
+        _MOVED,
+        _PAGE,
+        _SECOND_ID,
+        _SUPERSEDE,
+        _TITLE,
+        _terminal,
+    )
+
+    root, draft = queued_fern.root, queued_fern.draft
+    second = draft(_TITLE, _SECOND_ID)
+    with queued_fern.busy():
+        queued = call(root, "replace_memory", **_SUPERSEDE, idempotency_key="queued-supersede")["queued_write"]
+    commit(root, puts=(write.PagePut(_MOVED, second),))
+    queued_fern.resume.set()
+    row = _terminal(root, queued["ref"])
+    assert (row["state"], row["error"]["code"]) == ("failed", "AMBIGUOUS_REFERENCE"), row
+    with read.snapshot(root) as view:
+        assert view.page(_MOVED).body == second
+        assert b"status: superseded" not in view.page(_PAGE).body
+
+
+def test_saves_that_queue_together_are_all_bound_in_store_mode(queued_fern, monkeypatch):
+    from test_write_intake_page_identity import _EDIT, _FIRST_ID, bound_pages, send_together
+
+    from evermatter import memory_refs, write_intake_bound_target
+
+    root = queued_fern.root
+    monkeypatch.setattr(write_intake_bound_target, "_BIND_SECONDS", 30.0)
+    monkeypatch.setattr(write_intake_bound_target, "_READ_SECONDS", 30.0)
+    with queued_fern.busy():
+        send_together(12, lambda number: call(
+            root, "edit_memory", **{**_EDIT, "why": f"Mark rule {number}"}, idempotency_key=f"queued-fern-{number}"))
+    assert bound_pages(root) == [{"path": memory_refs.memory_ref(_FIRST_ID)}] * 12
+
+
+def test_an_edit_behind_a_queued_page_of_the_same_title_is_refused_as_ambiguous_in_store_mode(queued_fern):
+    from test_write_intake_page_identity import _EDIT, _TAG, _TITLE, _terminal
+
+    root = queued_fern.root
+    with queued_fern.busy():
+        ahead = call(root, "remember", **{**QUOKKA, "title": _TITLE, "slug": "fern-care-new"}, idempotency_key="ahead")
+        edited = call(root, "edit_memory", **_EDIT, idempotency_key="queued-fern")
+    queued_fern.resume.set()
+    row = _terminal(root, ahead["queued_write"]["ref"])
+    assert row["state"] == "applied", row
+    row = _terminal(root, edited["queued_write"]["ref"])
+    rows = store_rows(root, "SELECT path, body FROM store_pages WHERE path LIKE '%/Insights/%'")
+    tagged = [path for path, body in rows if _TAG.encode() in bytes(body)]
+    assert (row["state"], row["error"]["code"], tagged) == ("failed", "AMBIGUOUS_REFERENCE", []), row
+
+
+def test_an_edit_queued_behind_a_replace_lands_on_the_successor_in_store_mode(queued_fern):
+    from test_write_intake_page_identity import _EDIT, _PAGE, _TAG, _TITLE, _terminal
+
+    root = queued_fern.root
+    with queued_fern.busy():
+        replaced = call(
+            root, "replace_memory", old_path=_TITLE, title=_TITLE, idempotency_key="queued-replace",
+            content="# Fern care\n\n## Observations\n\n- [operating constraint] Keep the soil moist.\n",
+        )["queued_write"]
+        edited = call(root, "edit_memory", **_EDIT, idempotency_key="queued-fern")["queued_write"]
+    queued_fern.resume.set()
+    row = _terminal(root, replaced["ref"])
+    assert row["state"] == "applied", row
+    row = _terminal(root, edited["ref"])
+    assert row["state"] == "applied", row
+    rows = store_rows(root, "SELECT path, body FROM store_pages WHERE path LIKE '%/Insights/%'")
+    tagged = [path for path, body in rows if _TAG.encode() in bytes(body)]
+    assert len(tagged) == 1 and tagged[0] != _PAGE, tagged
 
 
 #: A page of a live type and status, so its save takes the full review of a new page.
