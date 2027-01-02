@@ -1789,7 +1789,7 @@ def _decode_existing_transition_token(token: str) -> dict[str, Any]:
     }
     # `stamp` is optional so a token minted before this field existed still
     # decodes; a token that omits it simply cannot pin the writer's instant.
-    optional = {"stamp", "history_at", "exomem_version", "relationship_digest"}
+    optional = {"stamp", "history_at", "exomem_version", "evermatter_version", "relationship_digest"}
     if type(value) is not dict or not required <= set(value) or set(value) - required - optional:
         raise SemanticWriteError(
             "LIFECYCLE_TRANSITION_INVALID_TOKEN", "transition token is invalid"
@@ -1801,9 +1801,9 @@ def _decode_existing_transition_token(token: str) -> dict[str, Any]:
         raise SemanticWriteError(
             "LIFECYCLE_TRANSITION_INVALID_TOKEN", "transition token is invalid"
         )
-    if "exomem_version" in value and (
-        type(value["exomem_version"]) is not str or not value["exomem_version"]
-    ):
+    # A later release seals the version under the product's new name (design D8). A token carries one.
+    versions = [value[key] for key in ("exomem_version", "evermatter_version") if key in value]
+    if len(versions) > 1 or any(type(version) is not str or not version for version in versions):
         raise SemanticWriteError(
             "LIFECYCLE_TRANSITION_INVALID_TOKEN", "transition token is invalid"
         )

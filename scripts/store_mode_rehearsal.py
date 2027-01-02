@@ -1557,6 +1557,12 @@ def warm_seconds(start: Mapping[str, Any]) -> float:
     return warm["recall_seconds"] + warm["lanes_seconds"] + warm.get("warm_up_seconds", 0.0)
 
 
+def served_log(logs: Path) -> Path:
+    """The server log under the name that the served release gave it: the old one while it exists."""
+    old = logs / "exomem.log"
+    return old if old.exists() or Path(f"{old}.1").exists() else logs / "evermatter.log"
+
+
 async def await_warm_up_end(logs: Path, since: float, bound: float) -> float:
     """Wait until the process started at ``since`` logged the end of its warm-up; return the wait.
 
@@ -1566,8 +1572,8 @@ async def await_warm_up_end(logs: Path, since: float, bound: float) -> float:
     started = time.monotonic()
     while True:
         # Newest first; the log may roll over between the start and the end of one warm-up.
-        for name in ("exomem.log", "exomem.log.1"):
-            log = logs / name
+        live = served_log(logs)
+        for log in (live, Path(f"{live}.1")):
             for line in reversed(log.read_text(encoding="utf-8", errors="replace").splitlines() if log.is_file() else ()):
                 if WARM_UP_ENDED not in line:
                     continue
@@ -2236,9 +2242,9 @@ class Rehearsal:
 
     async def _commit_started(self, mark: int, bound: float) -> bool:
         """Wait until a canonical commit starts in the served log after byte ``mark``."""
-        log = self.layout.logs / "exomem.log"
         deadline = time.monotonic() + bound
         while time.monotonic() < deadline:
+            log = served_log(self.layout.logs)
             if log.exists() and log.stat().st_size > mark:
                 with log.open("rb") as handle:
                     handle.seek(mark)
@@ -2299,7 +2305,7 @@ class Rehearsal:
                     break
                 # Recall can answer while the writer is warming. Arm after a committed write.
                 if timer is None and outcome == "committed":
-                    log = self.layout.logs / "exomem.log"
+                    log = served_log(self.layout.logs)
                     mark = log.stat().st_size if log.exists() else 0
                     timer = asyncio.create_task(kill_later(mark))
         finally:

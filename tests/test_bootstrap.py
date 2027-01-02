@@ -93,7 +93,7 @@ def test_bootstrap_compact_contract_is_public_safe(vault: Path) -> None:
     assert out["simple_actions"]["ask"]["route"]["tool"] == "search_memory"
     assert out["simple_actions"]["remember"]["route"]["tool"] == "create_note"
     assert out["simple_actions"]["capture"]["evidence_route"]["tool"] == "preserve_evidence"
-    assert "durable governed knowledge" in out["memory_model"]["exomem"]
+    assert "durable governed knowledge" in out["memory_model"]["evermatter"]
     # The product comparison must not prescribe another system's memory policy.
     built_in_memory = out["memory_model"]["built_in_ai_memory"]
     assert "host-managed" in built_in_memory

@@ -68,7 +68,7 @@ NOT_RECORDED = (
 )
 CLOUD_START_REFUSED = (
     "A start of this plan is refused on a Cloud vault: Evermatter runs this rename on each "
-    "Cloud vault itself, after it sends a notice to the vault's users. Do not start it."
+    "Cloud vault itself. Do not start it."
 )
 RELEASE_PRECONDITION = (
     "Run the rewrite only after every computer that shares this vault runs the Evermatter "
@@ -420,14 +420,14 @@ def _on_cloud() -> bool:
 
 
 def require_operator_start() -> None:
-    # Design D3 and task 3.4: on Cloud the operator runs the rewrite, one cell at a time after a
-    # notice to its users. Only the serving process's break-glass control wraps the job leaf.
+    # Design D3 and task 3.4: on Cloud the operator runs the rewrite, one cell at a time.
+    # Only the serving process's break-glass control wraps the job leaf.
     if _on_cloud() and not _CLOUD_OPERATOR_WRITE.get():
         raise OpError(
             "IDENTITY_REWRITE_OPERATOR_ONLY",
             "rewrite-identity does not start from a Cloud vault's own tools",
             "Do not retry, and change nothing in the vault: Evermatter runs this rename on each "
-            "Cloud vault itself, after it sends a notice to the vault's users. "
+            "Cloud vault itself. "
             "A preview, and rollback-identity, stay available here.",
             details={"status": "terminal", "committed": False},
         )

@@ -120,14 +120,19 @@ def mode_change_refusal(conn: sqlite3.Connection, current: collections.Collectio
 
 
 def render_page(conn: sqlite3.Connection, manifest: collections.CollectionManifest,
-                view_stamp: Mapping[str, str | int], path: str | None = None) -> str:
+                view_stamp: Mapping[str, str | int], path: str | None = None, *,
+                stamp_field: str | None = None) -> str:
     """Render the overview page, or the saved view page at ``path``, from the basis in its stamp."""
+    # imported here: record_formats reaches audit, which imports this module.
+    from .. import record_formats
+
+    stamp_field = stamp_field or record_formats.VIEW_STAMP_FIELD
     generation = view_stamp["v"]
     view = view_pages(manifest).get(path)
     if view is not None:
         return _bounded(_page(*_view_page(
             manifest, view, {"basis": {"manifest_version": manifest.manifest_version.hash},
-                             "exomem_view": dict(view_stamp)}, definition=True)))
+                             stamp_field: dict(view_stamp)}, definition=True)))
     if manifest.derived:
         from .derived_rows import logged
 
@@ -147,7 +152,7 @@ def render_page(conn: sqlite3.Connection, manifest: collections.CollectionManife
         "source": source,
         "basis": {"generation": generation, "release": "owner"},
         "completeness": "complete at basis",
-        "exomem_view": dict(view_stamp),
+        stamp_field: dict(view_stamp),
     }
     text = (
         "---\n" + vault.serialize_frontmatter(frontmatter) + "\n---\n\n"

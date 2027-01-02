@@ -723,3 +723,71 @@ def test_doctor_surfaces_the_adapter_state_without_a_probe(monkeypatch):
     assert check.id == "recall.canary"
     assert check.status == "fail"
     assert "old-success-after-failed-execution" in check.message
+
+
+@pytest.fixture
+def renamed(installed):
+    """The installed observer under the names that a later release gives a first install."""
+    for old, new in zip(monitor.UNITS, monitor.RENAMED_UNITS, strict=True):
+        (installed.units / old).rename(installed.units / new)
+        for unit, interface in [key for key in installed.properties if key[0] == old]:
+            # The old key goes, so a read under the old name fails the test.
+            installed.properties[new, interface] = installed.properties.pop((unit, interface))
+    return installed
+
+
+def test_status_reads_an_observer_under_the_new_unit_names(renamed):
+    assert monitor.status(unit_dir=renamed.units, now=110)["state"] == "healthy-availability"
+
+
+def test_refresh_keeps_the_new_unit_names(renamed, new_observer, recorded_commands):
+    assert monitor.refresh(observer_python=new_observer, unit_dir=renamed.units)["state"] == "scheduled"
+
+    service, timer = monitor.RENAMED_UNITS
+    assert sorted(path.name for path in renamed.units.iterdir()) == [service, timer]
+    assert str(new_observer) in (renamed.units / service).read_text()
+    # The timer starts the service that is installed, never one under the old name.
+    assert f"Unit={service}\n" in (renamed.units / timer).read_text()
+
+
+def test_upgrade_and_enable_reach_an_observer_under_the_new_unit_names(renamed, recorded_commands, monkeypatch):
+    monkeypatch.setattr(monitor, "unit_directory", lambda: renamed.units)
+
+    # The adapter read the unit: it refuses the interpreter's layout instead of reporting no observer.
+    with pytest.raises(ValueError, match="not in a virtual environment"):
+        monitor.upgrade()
+    assert monitor.enable()["state"] == "scheduled"
+    assert recorded_commands[-1] == ["systemctl", "--user", "enable", "--now", monitor.RENAMED_UNITS[1]]
+
+
+@pytest.mark.parametrize("old_too", [False, True], ids=["new", "both"])
+def test_uninstall_removes_an_observer_under_the_new_unit_names(renamed, recorded_commands, old_too):
+    """An earlier release can have installed the old pair beside the renamed one; neither may keep running."""
+    expected = [monitor.RENAMED_UNITS]
+    if old_too:
+        expected.insert(0, monitor.UNITS)
+        for name in monitor.UNITS:
+            (renamed.units / name).touch()
+
+    assert monitor.uninstall(unit_dir=renamed.units) == {"state": "absent"}
+
+    assert list(renamed.units.iterdir()) == []
+    assert recorded_commands == [
+        command for service, timer in expected for command in (
+            ["systemctl", "--user", "disable", "--now", timer], ["systemctl", "--user", "stop", service])
+    ] + [["systemctl", "--user", "daemon-reload"]]
+
+
+def test_a_first_install_keeps_todays_unit_names(tmp_path, configuration, recorded_commands):
+    units = tmp_path / "units"
+
+    monitor.install(unit_dir=units, **configuration)
+
+    assert sorted(path.name for path in units.iterdir()) == sorted(monitor.UNITS)
+    assert f"Unit={monitor.SERVICE}\n" in (units / monitor.TIMER).read_text()
+
+
+def test_the_old_units_win_while_either_exists(renamed):
+    (renamed.units / monitor.TIMER).touch()
+
+    assert monitor._unit_names(renamed.units) == monitor.UNITS

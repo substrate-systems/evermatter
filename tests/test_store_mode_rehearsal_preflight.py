@@ -2296,7 +2296,8 @@ def test_a_phase_whose_search_lane_stays_warming_is_reported_as_still_warming(va
     assert found["still_warming"] == [{"case": "c", "lanes": ["dataset_values"]}]
 
 
-def test_a_start_is_timed_only_after_its_own_warm_up_ended(tmp_path):
+@pytest.mark.parametrize("product", ["exomem", "evermatter"])
+def test_a_start_is_timed_only_after_its_own_warm_up_ended(tmp_path, product):
     """Defect: the timed calls began in the last seconds of a warm-up, whose collection stopped them."""
     import asyncio
 
@@ -2308,13 +2309,13 @@ def test_a_start_is_timed_only_after_its_own_warm_up_ended(tmp_path):
     def wait():
         return asyncio.run(rehearsal.await_warm_up_end(tmp_path, since, bound=0.0))
 
-    log = tmp_path / "exomem.log"
+    log = tmp_path / f"{product}.log"
     with pytest.raises(TimeoutError):
         wait()
     log.write_text(ended(20) + json.dumps({"message": "other", "ts": "2026-01-01T00:00:40+00:00"}) + "\n", encoding="utf-8")
     with pytest.raises(TimeoutError):  # The end of an earlier start's warm-up.
         wait()
-    (tmp_path / "exomem.log.1").write_text(ended(45), encoding="utf-8")  # The log rolled over after it.
+    (tmp_path / f"{product}.log.1").write_text(ended(45), encoding="utf-8")  # The log rolled over after it.
     assert wait() == 0.0
 
 

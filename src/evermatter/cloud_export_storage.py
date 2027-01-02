@@ -206,7 +206,7 @@ class ExportStorage:
         """A download link for the one verified version."""
         return self._client.generate_presigned_url("get_object", Params={
             "Bucket": self._bucket, "Key": object_key(cell_id, export_id), "VersionId": version,
-            "ResponseContentDisposition": 'attachment; filename="exomem-export.age"',
+            "ResponseContentDisposition": 'attachment; filename="evermatter-export.age"',
         }, ExpiresIn=min(expires_in, PRESIGN_MAX_SECONDS))
 
     async def abort(self, cell_id: str, export_id: str, upload_id: str) -> None:

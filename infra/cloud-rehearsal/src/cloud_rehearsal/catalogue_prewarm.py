@@ -364,13 +364,16 @@ print(json.dumps(files, separators=(',', ':')))
 """
 
 # Runs inside the cell: the current pod's log events named in argv, oldest first. RotatingFileHandler keeps
-# backups as exomem.log.1 (newest) to exomem.log.N (oldest), so those come first and the live file last.
+# backups as <name>.1 (newest) to <name>.N (oldest), so those come first and the live file last. A folder
+# that holds the log's old name keeps it, so the new name is read only without it.
 LOG = """
 import json, os, sys
 directory = os.environ.get('EVERMATTER_LOG_DIR') or os.environ.get('EXOMEM_LOG_DIR') or '/tmp/exomem-logs'
-backups = [name for name in os.listdir(directory) if name.startswith('exomem.log.') and name[11:].isdigit()]
+held = os.listdir(directory)
+log = 'exomem.log' if any(name.startswith('exomem.log') for name in held) else 'evermatter.log'
+backups = [name for name in held if name.startswith(log + '.') and name[len(log) + 1:].isdigit()]
 wanted, found = set(sys.argv[1:]), []
-for name in [*sorted(backups, key=lambda name: -int(name[11:])), 'exomem.log']:
+for name in [*sorted(backups, key=lambda name: -int(name[len(log) + 1:])), log]:
     try:
         handle = open(os.path.join(directory, name), encoding='utf-8', errors='replace')
     except OSError:

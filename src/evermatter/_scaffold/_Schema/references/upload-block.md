@@ -158,7 +158,8 @@ ONE=@@ONE_REQUEST_BYTES@@
 PART=@@PART_BYTES@@
 TUS='@@TUS_VERSION@@'
 SESSION_HEADER='@@SECRET_HEADER@@'
-STATE='@@STATE_HEADER@@'
+STATE_A='@@STATE_HEADER@@'
+STATE_B='@@STATE_HEADER_RENAMED@@'
 SAVED='@@STATE_SAVED@@'
 ALREADY='@@STATE_ALREADY_SAVED@@'
 HELD='@@STATE_HELD@@'
@@ -196,9 +197,9 @@ fetch() {
 header() {
   awk -v k="$1" 'BEGIN { k = tolower(k) ":" } tolower($1) == k { sub(/^[^ \t]+[ \t]*/, ""); sub(/\r$/, ""); v = $0 } END { print v }' "$2" 2>/dev/null
 }
-# The gateway's own refusal code, under either spelling of its header. Two spellings that disagree name nothing.
-refusal() {
-  a=$(header "$REFUSAL_A" "$1"); b=$(header "$REFUSAL_B" "$1")
+# A response header under either of its two spellings. Two spellings that disagree name nothing.
+either() {
+  a=$(header "$1" "$3"); b=$(header "$2" "$3")
   [ -z "$a" ] || [ -z "$b" ] || [ "$a" = "$b" ] || a=-
   printf '%s' "${a:-$b}"
 }
@@ -246,7 +247,7 @@ lost() {
 # personal server the session is gone on 404 or 410. Any other refusal keeps the record, for a rerun.
 session_refused() {
   if [ -n "$cloud" ]; then
-    case $1/$(refusal "$2") in
+    case $1/$(either "$REFUSAL_A" "$REFUSAL_B" "$2") in
       "401/$ENDED"|"404/$GONE"|"410/$GONE") rm -f state; reply "$3" 1; exit 1 ;;
     esac
     case $1 in 401|404|410) stop "$NOT_KNOWN" 1 ;; esac
@@ -383,7 +384,7 @@ parts() {
   while :; do
     c=$(fetch -s -m 30 -D t.v -o t.g -w '%{http_code}' -H "Tus-Resumable: $TUS" -H @t.sec "$loc") || stop "$NOT_KNOWN" 1
     case $c in 2*) ;; *) session_refused "$c" t.v t.g ;; esac
-    st=$(header "$STATE" t.v)
+    st=$(either "$STATE_A" "$STATE_B" t.v)
     # Wait only while the commit runs. Any other state is its end.
     case $st in ''|"$RECEIVING"|"$VERIFYING"|"$COMMITTING") ;; *) break ;; esac
     i=$((i + 1))

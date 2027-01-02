@@ -25,6 +25,10 @@ from .service_manager import private_directory
 # These names belong to this adapter's fixed systemd protocol, not vault vocabulary.
 SERVICE = "exomem-recall-canary.service"
 TIMER = "exomem-recall-canary.timer"
+UNITS = (SERVICE, TIMER)
+# The names that a later release gives a first install. An installed unit keeps the name it has.
+# nosemgrep: ep-word-set -- the two fixed unit names of this adapter, not vault vocabulary.
+RENAMED_UNITS = ("evermatter-recall-canary.service", "evermatter-recall-canary.timer")
 BUS = "org.freedesktop.systemd1"
 MANAGER = "/org/freedesktop/systemd1"
 DELIVERY_REACH = "local-unit-journal-doctor-only"
@@ -66,6 +70,19 @@ def unit_directory() -> Path:
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd/user"
 
 
+def _installed_pairs(directory: Path) -> list[tuple[str, str]]:
+    """Each pair of unit names with a file here, the old name first."""
+    return [names for names in (UNITS, RENAMED_UNITS) if any((directory / name).exists() for name in names)]
+
+
+def _unit_names(directory: Path) -> tuple[str, str]:
+    """The service and timer installed here: the old names while either exists, else the renamed pair.
+
+    With neither installed, this release still uses the old names for a first install.
+    """
+    return next(iter(_installed_pairs(directory)), UNITS)
+
+
 def _private_file(path: Path) -> None:
     # A wrong refusal leaves this observer unconfigured; admission and runtime stay untouched.
     info = path.lstat()
@@ -99,6 +116,7 @@ def render_units(
     interval: float = 300,
     call_timeout: float = 30,
     execution_timeout: float = 120,
+    names: tuple[str, str] = UNITS,
 ) -> dict[str, str]:
     if any(
         not math.isfinite(value) or value <= 0
@@ -130,9 +148,12 @@ def render_units(
         raise _Refusal("environment path cannot be represented by the unit directive")
     values["environment_file"] = environment_path.replace("%", "%%")
     values.update(interval=interval, call_timeout=call_timeout, execution_timeout=execution_timeout)
+    # The timer names the service that it starts, so an installed pair keeps both of its names.
+    values["service"] = names[0]
     templates = importlib.resources.files("evermatter").joinpath("_service")
     return {
-        name: templates.joinpath(name).read_text().format(**values) for name in (SERVICE, TIMER)
+        name: templates.joinpath(template).read_text().format(**values)
+        for name, template in zip(names, UNITS, strict=True)
     }
 
 
@@ -263,13 +284,14 @@ def status(*, unit_dir: Path | None = None, now: float | None = None) -> dict:
         "delivery_reach": DELIVERY_REACH,
         "report_age_seconds": None,
     }
-    if not any((directory / name).exists() for name in (SERVICE, TIMER)):
+    if not _installed_pairs(directory):
         return {**base, "state": "absent"}
+    service_name, timer_name = _unit_names(directory)
     try:
-        unit = _properties(SERVICE, "Unit")
-        timer = _properties(TIMER, "Unit")
-        service = _properties(SERVICE, "Service")
-        schedule = _properties(TIMER, "Timer")
+        unit = _properties(service_name, "Unit")
+        timer = _properties(timer_name, "Unit")
+        service = _properties(service_name, "Service")
+        schedule = _properties(timer_name, "Timer")
     except Exception:  # noqa: BLE001 - absent tools/bus and private D-Bus errors stay unavailable
         return base
     try:
@@ -359,7 +381,8 @@ def _install(directory: Path, configuration: dict, *, stop_first: bool) -> dict:
     _canary_cases(configuration["cases"].read_bytes())
     private_directory(configuration["report_file"].parent)
     identity = _observer_identity(configuration["observer_python"])
-    units = render_units(**configuration)
+    service_name, timer_name = names = _unit_names(directory)
+    units = render_units(**configuration, names=names)
     # Native verification rejects a unit that could never run. A wrong refusal
     # leaves only this observer unconfigured; it never changes runtime admission.
     with tempfile.TemporaryDirectory(prefix="exomem-canary-unit-") as scratch:
@@ -378,9 +401,9 @@ def _install(directory: Path, configuration: dict, *, stop_first: bool) -> dict:
         raise _Refusal("unit directory must not be a symlink")
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     # An explicit install leaves the observer stopped; a refresh swaps the units under a running timer.
-    if stop_first and any((directory / name).exists() for name in (SERVICE, TIMER)):
-        _run(["systemctl", "--user", "disable", "--now", TIMER])
-        _run(["systemctl", "--user", "stop", SERVICE])
+    if stop_first and any((directory / name).exists() for name in names):
+        _run(["systemctl", "--user", "disable", "--now", timer_name])
+        _run(["systemctl", "--user", "stop", service_name])
     for name, content in units.items():
         descriptor, temporary = tempfile.mkstemp(prefix=".canary-unit-", dir=directory)
         try:
@@ -430,10 +453,11 @@ def _credential_loads(observer: Path, environment: Path, token_env: str) -> bool
 
 
 def enable() -> dict:
-    observer, environment, args = _configuration(_properties(SERVICE, "Service"))
+    service_name, timer_name = _unit_names(unit_directory())
+    observer, environment, args = _configuration(_properties(service_name, "Service"))
     if not _credential_loads(observer, environment, args.token_env):
         return {"state": "unconfigured", "failure": "credential-load-failed"}
-    _run(["systemctl", "--user", "enable", "--now", TIMER])
+    _run(["systemctl", "--user", "enable", "--now", timer_name])
     return {"state": "scheduled", "delivery_reach": DELIVERY_REACH}
 
 
@@ -542,12 +566,13 @@ def refresh(*, observer_python: Path, unit_dir: Path | None = None) -> dict:
     so a refusal leaves the installed observer and its timer exactly as they were.
     """
     directory = unit_dir or unit_directory()
-    if not any((directory / name).exists() for name in (SERVICE, TIMER)):
+    if not _installed_pairs(directory):
         return {"state": "absent"}
-    service = _properties(SERVICE, "Service")
+    service_name, timer_name = _unit_names(directory)
+    service = _properties(service_name, "Service")
     previous, environment, args = _configuration(service, check_cases=False)
     # An observer that its operator disabled stays disabled; only a scheduled one needs its credential.
-    scheduled = _properties(TIMER, "Unit").get("UnitFileState") in ENABLED_FILE_STATES
+    scheduled = _properties(timer_name, "Unit").get("UnitFileState") in ENABLED_FILE_STATES
     if scheduled and not _credential_loads(observer_python, environment, args.token_env):
         return {"state": "unchanged", "failure": "credential-load-failed"}
     installed = _install(
@@ -559,7 +584,7 @@ def refresh(*, observer_python: Path, unit_dir: Path | None = None) -> dict:
             mcp_url=args.mcp_url,
             report_file=args.report_file,
             token_env=args.token_env,
-            interval=_interval(_properties(TIMER, "Timer")),
+            interval=_interval(_properties(timer_name, "Timer")),
             call_timeout=args.timeout,
             execution_timeout=service["TimeoutStartUSec"] / 1_000_000,
         ),
@@ -574,12 +599,12 @@ def refresh(*, observer_python: Path, unit_dir: Path | None = None) -> dict:
     return {**installed, "retention": _retain_environments(observer_python, previous)}
 
 
-def _runs_from(python: Path) -> bool:
+def _runs_from(python: Path, service_name: str) -> bool:
     """Whether the unit runs, or may run after its next reload, this interpreter; an unreadable unit counts as yes."""
     try:
-        installed, _, _ = _configuration(_properties(SERVICE, "Service"), check_cases=False)
+        installed, _, _ = _configuration(_properties(service_name, "Service"), check_cases=False)
         # A refresh can write the unit file and fail before systemd reloads it; the next reload runs the file's interpreter.
-        reload_pending = bool(_properties(SERVICE, "Unit").get("NeedDaemonReload", True))
+        reload_pending = bool(_properties(service_name, "Unit").get("NeedDaemonReload", True))
     except Exception:  # noqa: BLE001 - when the unit cannot be read, the environment it may use stays
         return True
     return installed == python or reload_pending
@@ -588,13 +613,14 @@ def _runs_from(python: Path) -> bool:
 def upgrade(*, unit_dir: Path | None = None) -> dict:
     """Build an observer environment for this release beside the installed one and move to it."""
     directory = unit_dir or unit_directory()
-    if not any((directory / name).exists() for name in (SERVICE, TIMER)):
+    if not _installed_pairs(directory):
         return {"state": "absent"}
+    service_name, _ = _unit_names(directory)
     # Imported here: only an upgrade needs them, and status must stay light for the doctor.
     from . import __version__ as release
     from .service_upgrade import PYPI_DISTRIBUTION, resolve_uv
 
-    installed, _, _ = _configuration(_properties(SERVICE, "Service"), check_cases=False)
+    installed, _, _ = _configuration(_properties(service_name, "Service"), check_cases=False)
     current = _environment(installed)
     # Only a virtual environment's own layout is rebuilt; any other layout is the operator's.
     if current is None or not (current / "pyvenv.cfg").is_file():
@@ -651,7 +677,7 @@ def upgrade(*, unit_dir: Path | None = None) -> dict:
             raise _Refusal("refresh gave no result")
     except Exception as error:  # noqa: BLE001 - build and refresh errors can include private paths
         moved = {"state": "unchanged", "failure": "move-failed", "refusal": _refusal_of(error)}
-    if created and not _runs_from(python):
+    if created and not _runs_from(python, service_name):
         # The unit does not run from it, so failed moves leave no environments behind.
         try:
             shutil.rmtree(environment)
@@ -665,10 +691,13 @@ def upgrade(*, unit_dir: Path | None = None) -> dict:
 
 
 def uninstall(*, unit_dir: Path | None = None) -> dict:
-    _run(["systemctl", "--user", "disable", "--now", TIMER])
-    _run(["systemctl", "--user", "stop", SERVICE])
-    for name in (SERVICE, TIMER):
-        ((unit_dir or unit_directory()) / name).unlink(missing_ok=True)
+    directory = unit_dir or unit_directory()
+    # An earlier release can have installed the old pair beside the renamed one, so every pair goes.
+    for service_name, timer_name in _installed_pairs(directory) or [UNITS]:
+        _run(["systemctl", "--user", "disable", "--now", timer_name])
+        _run(["systemctl", "--user", "stop", service_name])
+        for name in (service_name, timer_name):
+            (directory / name).unlink(missing_ok=True)
     _run(["systemctl", "--user", "daemon-reload"])
     return {"state": "absent"}
 

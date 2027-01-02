@@ -15,9 +15,9 @@ A skill that looks for `send.shell` is out of date: the plugin needs an update.
 ## Set up once
 
 1. Make a private folder: `mkdir -p "$HOME/.evermatter" && chmod 700 "$HOME/.evermatter"`
-2. Copy the block below, exactly as it stands, into `$HOME/.evermatter/upload-block-3e33a3def74b.sh`. When
+2. Copy the block below, exactly as it stands, into `$HOME/.evermatter/upload-block-f328fd5f8ce4.sh`. When
    this file is on your disk, copy it with your shell from this file's own path, so that no file tool has to ask:
-   `sed -n '/^```sh upload-block$/,/^```$/{//!p;}' '/path/of/this/upload-block.md' > "$HOME/.evermatter/upload-block-3e33a3def74b.sh"`.
+   `sed -n '/^```sh upload-block$/,/^```$/{//!p;}' '/path/of/this/upload-block.md' > "$HOME/.evermatter/upload-block-f328fd5f8ce4.sh"`.
    Otherwise write it with your file tool.
 3. Run the command under "Run it" with the values of the reply. To fetch a file, run the command under
    "Fetch a saved file".
@@ -39,7 +39,7 @@ Check every value that you copy from the reply before you run anything. Do not r
 `-._:/[]`. Ask for a new reply instead.
 
 ```sh
-( f="$HOME/.evermatter/upload-block-3e33a3def74b.sh"; s=$(tr -d '\r' <"$f"); h=$(printf '%s\n' "$s" | { sha256sum || shasum -a 256; } 2>/dev/null); case $h in '') echo "Not kept this time: this sandbox has no sha256sum or shasum."; exit 2 ;; 3e33a3def74b6025cdc6efd2565be55d3fab522c1fa21465aeb0b31fca85d0b9*) T='TICKET' sh -c "$s" evermatter 'URL' '/absolute/path/of/the/file' ;; *) echo "Upload block mismatch."; exit 5 ;; esac )
+( f="$HOME/.evermatter/upload-block-f328fd5f8ce4.sh"; s=$(tr -d '\r' <"$f"); h=$(printf '%s\n' "$s" | { sha256sum || shasum -a 256; } 2>/dev/null); case $h in '') echo "Not kept this time: this sandbox has no sha256sum or shasum."; exit 2 ;; f328fd5f8ce4994cfcb1843febabbf8a02b82c760d78e471cead1c0e385973fe*) T='TICKET' sh -c "$s" evermatter 'URL' '/absolute/path/of/the/file' ;; *) echo "Upload block mismatch."; exit 5 ;; esac )
 ```
 
 - `URL` and `TICKET` are the reply's `send.url` and `send.ticket`. The ticket sits in the `T=` word, so the
@@ -90,7 +90,7 @@ Each file of a `download_files` reply from Evermatter Cloud can hold `fetch` bes
 network and `curl`, run this command for each file with `fetch` that you need, one file after another:
 
 ```sh
-( f="$HOME/.evermatter/upload-block-3e33a3def74b.sh"; s=$(tr -d '\r' <"$f"); h=$(printf '%s\n' "$s" | { sha256sum || shasum -a 256; } 2>/dev/null); case $h in '') echo "Not kept this time: this sandbox has no sha256sum or shasum."; exit 2 ;; 3e33a3def74b6025cdc6efd2565be55d3fab522c1fa21465aeb0b31fca85d0b9*) T='TICKET' sh -c "$s" evermatter 'URL' 'sha256:SHA256' ;; *) echo "Upload block mismatch."; exit 5 ;; esac )
+( f="$HOME/.evermatter/upload-block-f328fd5f8ce4.sh"; s=$(tr -d '\r' <"$f"); h=$(printf '%s\n' "$s" | { sha256sum || shasum -a 256; } 2>/dev/null); case $h in '') echo "Not kept this time: this sandbox has no sha256sum or shasum."; exit 2 ;; f328fd5f8ce4994cfcb1843febabbf8a02b82c760d78e471cead1c0e385973fe*) T='TICKET' sh -c "$s" evermatter 'URL' 'sha256:SHA256' ;; *) echo "Upload block mismatch."; exit 5 ;; esac )
 ```
 
 - `URL` and `TICKET` are that file's `fetch.url` and `fetch.ticket`, and `SHA256` is its `artifact.sha256`, exactly as
@@ -158,7 +158,8 @@ ONE=104857600
 PART=33554432
 TUS='1.0.0'
 SESSION_HEADER='Exomem-Upload-Secret'
-STATE='Exomem-Upload-State'
+STATE_A='Exomem-Upload-State'
+STATE_B='evermatter-upload-state'
 SAVED='saved'
 ALREADY='already_stored'
 HELD='held'
@@ -196,9 +197,9 @@ fetch() {
 header() {
   awk -v k="$1" 'BEGIN { k = tolower(k) ":" } tolower($1) == k { sub(/^[^ \t]+[ \t]*/, ""); sub(/\r$/, ""); v = $0 } END { print v }' "$2" 2>/dev/null
 }
-# The gateway's own refusal code, under either spelling of its header. Two spellings that disagree name nothing.
-refusal() {
-  a=$(header "$REFUSAL_A" "$1"); b=$(header "$REFUSAL_B" "$1")
+# A response header under either of its two spellings. Two spellings that disagree name nothing.
+either() {
+  a=$(header "$1" "$3"); b=$(header "$2" "$3")
   [ -z "$a" ] || [ -z "$b" ] || [ "$a" = "$b" ] || a=-
   printf '%s' "${a:-$b}"
 }
@@ -246,7 +247,7 @@ lost() {
 # personal server the session is gone on 404 or 410. Any other refusal keeps the record, for a rerun.
 session_refused() {
   if [ -n "$cloud" ]; then
-    case $1/$(refusal "$2") in
+    case $1/$(either "$REFUSAL_A" "$REFUSAL_B" "$2") in
       "401/$ENDED"|"404/$GONE"|"410/$GONE") rm -f state; reply "$3" 1; exit 1 ;;
     esac
     case $1 in 401|404|410) stop "$NOT_KNOWN" 1 ;; esac
@@ -383,7 +384,7 @@ parts() {
   while :; do
     c=$(fetch -s -m 30 -D t.v -o t.g -w '%{http_code}' -H "Tus-Resumable: $TUS" -H @t.sec "$loc") || stop "$NOT_KNOWN" 1
     case $c in 2*) ;; *) session_refused "$c" t.v t.g ;; esac
-    st=$(header "$STATE" t.v)
+    st=$(either "$STATE_A" "$STATE_B" t.v)
     # Wait only while the commit runs. Any other state is its end.
     case $st in ''|"$RECEIVING"|"$VERIFYING"|"$COMMITTING") ;; *) break ;; esac
     i=$((i + 1))

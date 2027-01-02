@@ -16,6 +16,7 @@ import subprocess
 import sys
 from importlib.metadata import Distribution, PackageNotFoundError, distribution
 from pathlib import Path
+from types import ModuleType
 from typing import Any, Literal
 from urllib.parse import unquote, urlsplit
 from urllib.request import url2pathname
@@ -130,17 +131,26 @@ def editable_project_root() -> Path | None:
     return editable_project_root_status()[0]
 
 
+def _machine_paths() -> ModuleType:
+    # imported here: `--version` stays dependency-light until it needs this path
+    return importlib.import_module(".machine_paths", __package__)
+
+
 def managed_manifest_path() -> Path:
     override = os.environ.get(_MANIFEST_ENV, "").strip()
     if override:
         return Path(override).expanduser()
     if sys.platform == "win32":
         root = os.environ.get("LOCALAPPDATA", "").strip()
-        if root:
-            return Path(root) / "Exomem" / "managed-install.json"
-        return Path.home() / "AppData" / "Local" / "Exomem" / "managed-install.json"
-    # imported here: `--version` stays dependency-light until it needs this path
-    machine_paths = importlib.import_module(".machine_paths", __package__)
+        base = Path(root) if root else Path.home() / "AppData" / "Local"
+        legacy = base / "Exomem" / "managed-install.json"
+        if os.path.exists(legacy):
+            return legacy
+        # Release boundary: a later release writes the record in the state home, so it is found there;
+        # with no record yet, this release still writes the old folder.
+        found = _machine_paths().resolved_state_home() / "managed-install.json"
+        return found if os.path.exists(found) else legacy
+    machine_paths = _machine_paths()
     install = machine_paths.installer()
     assert install is not None  # the Windows branch returned above
     return install.config_root / "managed-install.json"

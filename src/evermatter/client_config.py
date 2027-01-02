@@ -66,7 +66,7 @@ SIGN_IN_STEPS = {
     "codex": f"run codex mcp login {SERVER_NAME}",
 }
 #: The suffix that `_write_user_file` and `evermatter setup --migrate` give a file's backup copy.
-BACKUP_SUFFIX = ".exomem-bak"
+BACKUP_SUFFIX = ".evermatter-bak"
 
 
 def normalize_mcp_url(raw: str) -> str:

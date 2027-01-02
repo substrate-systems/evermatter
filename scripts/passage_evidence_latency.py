@@ -807,6 +807,12 @@ def retain_batch(rows: list[dict], terminals, output, log: Path, offset: int, ca
     output.flush()
 
 
+def served_log(logs: Path) -> Path:
+    """The server log under the name that the served release gave it: the old one while it exists."""
+    old = logs / "exomem.log"
+    return old if old.exists() or Path(f"{old}.1").exists() else logs / "evermatter.log"
+
+
 async def measure(arm: Arm, root: Path, profile: dict, preparation: dict, *,
                   scoring_mode: str = "disk", repeat_indices: list[int] | None = None,
                   case_values: list[dict] | None = None) -> dict:
@@ -892,7 +898,7 @@ async def measure(arm: Arm, root: Path, profile: dict, preparation: dict, *,
                     raise RuntimeError(f"warmup did not prove {scoring_mode} before its deadline")
                 await asyncio.sleep(min(profile["warmup_probe_interval_seconds"], remaining))
             arm.require_timeable()
-            log = arm.logs / "exomem.log"
+            log = served_log(arm.logs)
             with (root / "samples.jsonl").open("w") as output, (root / "terminals.jsonl").open("w") as terminals:
                 for callers in profile["callers"]:
                     for repeat in repeats:
@@ -1118,7 +1124,7 @@ async def inventory_measure(root: Path, baseline: Path, profile: dict, *, plan_o
     fixture_after = {"state": "unverified"}
     stopped = asyncio.Event()
     observer = asyncio.create_task(observe_resources(root / "resources.jsonl", stopped, profile["resource_sample_seconds"]))
-    log_path, work_path = root / "arm/logs/exomem.log", root / "request-work.jsonl"
+    work_path = root / "request-work.jsonl"
     (root / "terminals.jsonl").touch()
     (root / "samples-enriched.jsonl").touch()
     try:
@@ -1178,6 +1184,7 @@ async def inventory_measure(root: Path, baseline: Path, profile: dict, *, plan_o
         with (root / "terminals.jsonl").open("a") as terminals, (root / "samples-enriched.jsonl").open("a") as output:
             for slot in slots:
                 case = cases[slot["case"]]
+                log_path = served_log(root / "arm/logs")
                 log_offset, work_offset = log_path.stat().st_size, work_path.stat().st_size
                 client.result = None
                 observation = await measure_call(client, case, timeout=120)

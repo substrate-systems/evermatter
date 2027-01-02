@@ -1002,6 +1002,38 @@ def test_the_block_discards_its_record_only_on_the_gateways_terminal_refusals(
 
 
 @needs_shell
+@pytest.mark.parametrize("conflict", [False, True], ids=["new-name-alone", "two-spellings-disagree"])
+def test_the_block_reads_the_upload_state_under_either_header_name(session_cell, monkeypatch, tmp_path, conflict):  # noqa: F811
+    """The block outlives the release that shipped it, so it also reads the state from a server that dropped the old name."""
+    relayed = _CuttingGateway._relayed
+
+    def renamed(self, answer, **options):
+        response = relayed(self, answer, **options)
+        state = response.headers.pop("Exomem-Upload-State", None)
+        if state is not None:
+            response.headers["Evermatter-Upload-State"] = state
+            if conflict:
+                # Only the end of the save is contradicted, so no commit still runs when the test ends.
+                ended = state == upload_sessions.STATE_SAVED
+                response.headers["Exomem-Upload-State"] = state
+                response.headers["Evermatter-Upload-State"] = upload_sessions.STATE_HELD if ended else state
+        return response
+
+    monkeypatch.setattr(_CuttingGateway, "_relayed", renamed)
+    file = tmp_path / "large.bin"
+    file.write_bytes(_payload(8 * KIB))
+
+    with _cloud(session_cell, monkeypatch, tmp_path, block_one=1024) as cell:
+        reply = cell.save(file)
+        record = cell.sandbox.record(reply["send"]["ticket"])
+        rc, output = cell.sandbox.send(reply, file)
+
+    # Two states that disagree name no end: the block reports no save and keeps its record for a rerun.
+    assert rc == (NOT_KEPT if conflict else TOOK), output
+    assert (record / "state").exists() == conflict
+
+
+@needs_shell
 def test_a_lost_cloud_open_reply_resumes_the_session_the_spent_ticket_opened(session_cell, monkeypatch, tmp_path):  # noqa: F811
     payload = _payload(8 * KIB)
     file = tmp_path / "large.bin"

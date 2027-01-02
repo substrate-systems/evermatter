@@ -63,7 +63,7 @@ and is listed. Each preview also lists the pages whose body names the legacy key
 anywhere in the vault, which the job never edits.
 Before a rewrite starts, every computer that shares the vault must run the Evermatter release that writes
 `evermatter_id`, or a later one: an older computer does not read the new key. On a Cloud vault Evermatter runs
-the rewrite itself after a notice to the vault's users: the vault's own tools refuse to start it, and its
+the rewrite itself: the vault's own tools refuse to start it, and its
 preview says so.
 Pages that share one id are listed and left alone by both jobs; the owner fixes the duplicate first.
 A rollback undoes only what the rewrite recorded on this computer for this vault folder. Every page that holds

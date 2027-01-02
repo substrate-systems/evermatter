@@ -16,7 +16,8 @@ per-platform location for a packaged (wheel) install with no override:
 `%ProgramData%\evermatter\logs` on Windows (`%ProgramData%\exomem\logs` on an
 install that has not moved; machine-wide, since the service commonly runs as
 `LocalSystem` while the `evermatter` CLI runs as the logged-in user),
-`~/Library/Logs/Exomem` on macOS, `$XDG_STATE_HOME/evermatter/logs`
+`~/Library/Logs/Exomem` on macOS (`~/Library/Logs/Evermatter` when only that
+folder exists), `$XDG_STATE_HOME/evermatter/logs`
 (falling back to `~/.local/state/evermatter/logs`) on Linux, or the same path under
 `exomem` on a machine set up before the rename, until `evermatter move-state` renames
 it (the move runs on Linux, macOS and Windows and re-pins every service that uses

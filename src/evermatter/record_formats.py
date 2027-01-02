@@ -80,11 +80,27 @@ _VAULT_RELATION_KINDS = frozenset(
 #: The record format fixes both; other modules read them from here.
 COLLECTION_ID_FIELD = "collection_id"
 VIEW_STAMP_FIELD = "exomem_view"
+#: Every name a page may carry its view stamp under, the one this release writes first. Readers accept each.
+VIEW_STAMP_FIELDS = (VIEW_STAMP_FIELD, "evermatter_view")  # nosemgrep: ep-word-set -- the two fixed names of the stamp.
 #: The `type` of the page that keeps a candidate row which its collection refused.
 HELD_TYPE = "held-record"
 _SYSTEM_FIELDS = frozenset(
     {COLLECTION_ID_FIELD, "record_id", "item_version", "inferred", "ambiguous", "parent_record_id"}
 )
+
+
+def carried_stamp_field(raw: bytes) -> str:
+    """The name that page bytes carry their view stamp under, for a render to compare with them.
+
+    Bytes that carry no stamp, or more than one name, read as the name this release writes: no
+    render equals them.
+    """
+    try:
+        frontmatter = vault.parse_frontmatter(raw.decode(), strict=True)[0]
+    except (UnicodeError, ValueError):
+        return VIEW_STAMP_FIELD
+    carried = [name for name in VIEW_STAMP_FIELDS if isinstance(frontmatter, Mapping) and name in frontmatter]
+    return carried[0] if len(carried) == 1 else VIEW_STAMP_FIELD
 
 
 def is_vault_link_kind(kind: str | None) -> bool:
@@ -890,7 +906,7 @@ class RecordText:
 
 
 #: Bytes that a page with a `record_text` holds at least one of, for a first look at many pages.
-RECORD_TEXT_SIGNS = (b"exomem-record-id:", VIEW_STAMP_FIELD.encode(), COLLECTION_ID_FIELD.encode())
+RECORD_TEXT_SIGNS = (b"exomem-record-id:", *(name.encode() for name in VIEW_STAMP_FIELDS), COLLECTION_ID_FIELD.encode())
 
 
 def record_text(frontmatter: Mapping[str, Any] | None, data: bytes) -> RecordText | None:
@@ -907,7 +923,7 @@ def record_text(frontmatter: Mapping[str, Any] | None, data: bytes) -> RecordTex
         fields.get("type") == profile.item_type and memory_refs.normalize_id(fields.get(profile.item_id_property))
         for profile in PROFILES.values()
     ) or collection is not None and fields.get("type") == HELD_TYPE and memory_refs.normalize_id(fields.get("held_id"))
-    stamped, rows = VIEW_STAMP_FIELD in fields, []
+    stamped, rows = any(name in fields for name in VIEW_STAMP_FIELDS), []
     fence: tuple[bytes, int] | None = None
     lines = data.splitlines(keepends=True) if _MARKER.search(data) else []
     # Text in the frontmatter can look like a fence. It opens none that the body is in.
@@ -1043,6 +1059,7 @@ def render_markdown_item(
     *,
     resolve_relationship: Callable[[str, str], tuple[str, str] | None] | None = None,
     view_stamp: Mapping[str, str | int] | None = None,
+    stamp_field: str = VIEW_STAMP_FIELD,
 ) -> str:
     """Render a new ordinary record item from bounded structured values."""
     profile = profile_for(manifest.semantic_profile)
@@ -1054,7 +1071,7 @@ def render_markdown_item(
     }
     frontmatter.update(values)
     if view_stamp is not None:
-        frontmatter[VIEW_STAMP_FIELD] = dict(view_stamp)
+        frontmatter[stamp_field] = dict(view_stamp)
     audit_line = (
         f"# {profile.item_audit_marker}: {audit_correlation}\n" if audit_correlation else ""
     )
