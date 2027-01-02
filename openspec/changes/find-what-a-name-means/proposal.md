@@ -6,10 +6,10 @@ A caller often has a name that is nearly right: the folder of a collection inste
 
 ## What Changes
 
-- A query of Records or Planning by a name that no collection has as its title also takes the exact name of one collection's folder, and a title or a folder name that differs only in case, spaces, hyphens or underscores.
+- A query of Records or Planning by a name that no collection has as its title also takes the exact name of one collection's folder, and a title or a folder name that differs only in case, spaces, hyphens or underscores. A minus before a number and a dash at the end count, so `Freezer at -18` is not `Freezer at 18`.
 - A page read takes a title that differs in the same way, a page path without its `.md`, and the folder of a skill.
 - The reply says which collection or page was read for such a name.
-- A shortened title, a missing word or another ending is still refused. The refusal names up to three of the nearest titles, and each of them works in the next call.
+- A shortened title, a missing word or another ending is still refused. The refusal names up to three of the nearest titles, and each of them works in the next call. Pages that share one title are named by their paths too.
 - A page read opens the row that a row link names, and the newest recap of an episode id.
 
 ## What stays

@@ -252,7 +252,7 @@ def loosely_named(vault_root: Path, selector: str, *, profile: str) -> str | Non
 
     Only a read asks, after `resolve_collection` left the title as it was. The exact name of one collection's folder
     comes first, then a title or a folder name that differs only in case or in its separators
-    (`vault.folder_lookalike_key`). Several refuse as ambiguous. Where none fits, the collections with the nearest
+    (`page_names.loose_key`). Several refuse as ambiguous. Where none fits, the collections with the nearest
     titles are named (`NearCollections`), and None means that there is none of those either.
     It reads each visible manifest of the profile once. A collection that the caller may not see is neither read nor
     named, so it answers as one that does not exist.
@@ -263,12 +263,12 @@ def loosely_named(vault_root: Path, selector: str, *, profile: str) -> str | Non
     if (by_view := egress.stored_values_by_view(vault_root)) is not None:
         # A title that names something hidden from this caller would confirm letters of it, as a page's would.
         titles = tuple((title, path) for title, path in titles if by_view([title]) == [title])
-    name, wanted = selector.strip(), vault.folder_lookalike_key(selector.strip())
+    name, wanted = selector.strip(), page_names.loose_key(selector.strip())
     folders = {path: Path(path).parent.name for _title, path in titles}
     found = [(title, path) for title, path in titles if folders[path] == name]
     if len(found) != 1:
         found = [(title, path) for title, path in titles
-                 if wanted and wanted in (vault.folder_lookalike_key(title), vault.folder_lookalike_key(folders[path]))]
+                 if wanted and wanted in (page_names.loose_key(title), page_names.loose_key(folders[path]))]
     complete = True
     if len(found) == 1:
         title, path = found[0]

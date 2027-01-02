@@ -13,9 +13,17 @@ A page read, or a read of one Records or Planning collection, SHALL try a name t
 - **WHEN** a caller queries `harbour_checks` and two collections are titled `Harbour Checks` and `Harbour-Checks`
 - **THEN** the refusal is `AMBIGUOUS_COLLECTION` with both manifest paths, and no row is returned
 
+### Requirement: A Dash That Is No Separator Counts In A Name
+
+Where a read compares names without their separators, a dash at the end, or one directly before a digit and not directly after a letter or digit, SHALL count as part of the name.
+
+#### Scenario: A minus is part of the name
+- **WHEN** a caller reads `Freezer at -18` and the only page is titled `Freezer at 18`
+- **THEN** the refusal is `NOT_FOUND` and names that title
+
 ### Requirement: A Name That Is Only Near Is Refused With The Nearest Titles
 
-A name that lacks a word, is shortened or ends otherwise SHALL NOT be taken for a page or a collection. Its refusal SHALL keep its code and name up to three visible pages or collections with the nearest titles, each with a value that the next call accepts.
+A name that lacks a word, is shortened or ends otherwise SHALL NOT be taken for a page or a collection. Its refusal SHALL keep its code and name up to three visible pages or collections with the nearest titles, each with a value that the next call accepts. Pages that share one title SHALL each be named by path as well.
 
 #### Scenario: A shortened title is refused with the nearest titles
 - **WHEN** a caller queries `Harbour Checks` and the collections are titled `Harbour Yard Checks` and `Port Harbour Checks`

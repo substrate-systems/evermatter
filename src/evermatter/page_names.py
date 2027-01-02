@@ -21,6 +21,8 @@ from __future__ import annotations
 import base64
 import difflib
 import time
+import unicodedata
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -773,13 +775,34 @@ def titles_nearest(
 
 
 def nearest_sentence(near: Iterable[tuple[str, str]], *, complete: bool, with_path: bool) -> str:
-    """What a refusal says of the near titles that it offers, each a title and its path.
+    """What a refusal says of the first `MAX_NEAR_TITLES` of the near titles, each a title and its path.
 
-    The public tool shape names a page by its title everywhere, so there the path is left out.
+    The public tool shape names a page by its title everywhere, so there the path is left out. A title that several
+    of them carry opens none of them, so each of these is named by its path as well.
     """
-    listed = "; ".join(f"\u201c{title}\u201d ({path})" if with_path else f"\u201c{title}\u201d" for title, path in near)
+    near = list(near)
+    carried = Counter(vault.title_key(title) for title, _path in near)
+    shared = any(carried[vault.title_key(title)] > 1 for title, _path in near[:MAX_NEAR_TITLES])
+    listed = "; ".join(
+        f"\u201c{title}\u201d ({path})" if with_path or carried[vault.title_key(title)] > 1 else f"\u201c{title}\u201d"
+        for title, path in near[:MAX_NEAR_TITLES])
     among = "" if complete else " among the titles checked in time"
-    return f"The closest{among} are {listed}. Send the call again with one of them."
+    how = " Use the path where pages share a title." if shared else ""
+    return f"The closest{among} are {listed}. Send the call again with one of them.{how}"
+
+
+def loose_key(name: str) -> str:
+    """The key under which a read takes a name that differs only in case and separators.
+
+    It is the folder key (`vault.folder_lookalike_key`), except that a dash which is no separator counts: a minus
+    before a number, as in `Freezer at -18`, and a dash at the end, as in `Blood type A-`. Without it a read would
+    open `Freezer at 18`. Writes keep the folder key.
+    """
+    signs = (
+        "\u2212" if unicodedata.category(char) == "Pd" and (
+            not name[at + 1:].strip() or (name[at + 1].isdigit() and not name[at - 1:at].isalnum())) else char
+        for at, char in enumerate(name))
+    return vault.folder_lookalike_key("".join(signs))
 
 
 def near_titles(
@@ -789,6 +812,7 @@ def near_titles(
 
     A caller that only reads passes `editable` False, and then a page that no edit may change is named too.
 
+    The pages of one title come together and uncut, so the caller can tell that they share it (`nearest_sentence`).
     A title that contains the value comes before a title that only resembles it. The pages are the ones
     `resolve_page` could have named: a withheld page is dropped as the list is walked, so it never takes a slot
     from a page the caller may see. A title that names a page which a restricted caller may not open is dropped the
@@ -815,7 +839,7 @@ def near_titles(
                     near.append((candidate.display_title, candidate.path))
             if len(near) >= MAX_NEAR_TITLES:
                 break
-    return near[:MAX_NEAR_TITLES], complete
+    return near, complete
 
 
 def note_read_as(sentence: str) -> None:
@@ -835,7 +859,7 @@ def loosely_named(root: Path, raw: str, *, field: str = "path") -> tuple[str, st
     """The one page that `raw`, which no exact rule found, still names, as what to call it and its path; else None.
 
     A page path that lacks its `.md`, or a skill's folder, names that page, which is then called by its path.
-    Otherwise the title may differ from `raw` in case and separators only (`vault.folder_lookalike_key`). Several such
+    Otherwise the title may differ from `raw` in case and separators only (`loose_key`). Several such
     pages refuse as ambiguous. Only pages the caller may see count. The title step looks at each held title once and
     reads no page.
     """
@@ -854,7 +878,7 @@ def loosely_named(root: Path, raw: str, *, field: str = "path") -> tuple[str, st
                 continue
             if read.holds_file(root, path) and (visible is None or visible(path)):
                 return path, path
-        wanted = vault.folder_lookalike_key(raw)
+        wanted = loose_key(raw)
         if not wanted:
             return None
         resolver = _default_resolver(root)
@@ -862,7 +886,7 @@ def loosely_named(root: Path, raw: str, *, field: str = "path") -> tuple[str, st
             candidate.path: f"\u201c{candidate.display_title}\u201d" if candidate.display_title else candidate.path
             # The full key costs a pass over each character, so a title that starts with another letter is left out first.
             for title in resolver.titles if not (title[:1].isalnum() and title[0] != wanted[0])
-            and vault.folder_lookalike_key(title) == wanted
+            and loose_key(title) == wanted
             for candidate in vault.wikilink_candidates(
                 resolver.candidates_by_key, resolver.titles[title], title_key=title, visible=visible)
             if not reserved_paths.classify_logical(candidate.path).blocked

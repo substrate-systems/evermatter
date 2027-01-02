@@ -242,6 +242,29 @@ def test_a_shortened_page_title_is_refused_with_the_nearest_and_that_one_reads(h
     assert ask("read_page", {"page": CREW})["title"] == CREW
 
 
+@pytest.mark.parametrize(("held", "other", "same"), [
+    ("Freezer at 18", "Freezer at -18", "freezer-at-18"), ("Blood type A", "blood type A-", "blood_type-a")])
+def test_a_dash_that_is_no_separator_names_another_page_and_another_collection(harbour, held, other, same) -> None:
+    page(harbour, "held", held)
+    collection(harbour, "Shelf", held, 1)
+
+    assert refusal("read_page", {"page": other})["code"] == "NOT_FOUND"
+    assert refusal("query_records", {"collection": other})["code"] == "INVALID_COLLECTION_PATH"
+    assert ask("read_page", {"page": same})["title"] == held
+    assert "read_as" in ask("query_records", {"collection": same})
+
+
+def test_near_pages_that_share_one_title_are_named_by_paths_that_read(harbour) -> None:
+    for at, slug in enumerate(("one", "two"), start=1):
+        page(harbour, slug, CREW, at)
+
+    told = refusal("read_page", {"page": "Harbour checks in spring"})["message"]
+
+    for slug in ("one", "two"):
+        path = f"{NOTES}/{slug}.md"
+        assert path in told and ask("read_page", {"page": path})["title"] == CREW
+
+
 def test_two_pages_that_a_loose_name_fits_are_both_named(harbour) -> None:
     page(harbour, "one", "Harbour checks")
     page(harbour, "two", "Harbour-checks", 2)
