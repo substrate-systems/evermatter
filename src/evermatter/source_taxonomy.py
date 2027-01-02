@@ -491,6 +491,10 @@ class SourceTaxonomy:
             return replace(resolution, close_match=near[0], close_sensitivity=labels)
         return resolution
 
+    def kinds_give_labels(self) -> bool:
+        """Whether a kind that a capture can name gives its sources a privacy label."""
+        return any(kind.sensitivity for kind in self.kinds.values() if not kind.unchosen and not kind.reserved_path)
+
     def resolve_domain(self, raw: object) -> Resolution:
         """Resolve a subject domain by the rule of `resolve_kind`, where only a slip of a shipped one is read.
 

@@ -4245,6 +4245,8 @@ A worker that may run and for two hours neither processed a page nor found that 
 
 Every capture surface SHALL save a source that names no source kind, in the first call. It SHALL record the kind that the registry declares as `unchosen` and active (`unclassified`) and file the source under that kind's folder. A supplied kind that the registry declares as `unchosen` (`unclassified`, or the retired `other`) SHALL count as no kind. Code SHALL read the `unchosen` attribute and SHALL NOT hold the keys. The system SHALL NOT infer a kind from the material.
 
+One case is asked about instead. Where a kind of the vault gives its sources a privacy label, a call that names no kind and states no sensitivity SHALL be refused with `SOURCE_KIND_REQUIRED` before any byte is fetched or written, so that no source stands without the label that its kind gives. The refusal SHALL say what to send. An upload without a kind SHALL be stored in such a vault too.
+
 #### Scenario: A capture without a kind is saved
 
 - **WHEN** an agent captures text, files or an upload without a source kind
@@ -4254,6 +4256,12 @@ Every capture surface SHALL save a source that names no source kind, in the firs
 
 - **WHEN** a capture supplies the kind `other` or `unclassified`
 - **THEN** the source is saved with the kind `unclassified`, and nothing new is filed under `other`
+
+#### Scenario: A kind of the vault gives a privacy label
+
+- **WHEN** the registry of a vault gives the kind `lab-report` a sensitivity, and an agent captures a text with no kind and no sensitivity
+- **THEN** the capture is refused with `SOURCE_KIND_REQUIRED`, and nothing is written
+- **AND** the same call with a kind, or with a sensitivity, is saved
 
 #### Scenario: A queued capture gives the same result
 

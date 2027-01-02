@@ -4592,13 +4592,17 @@ def _checked_sensitivity(vault_root: Path, supplied: Sequence[str] | None) -> li
 
 
 def _resolve_source_kind_argument(
-    vault_root: Path, source_type: str | None, source_kind: str | None
+    vault_root: Path, source_type: str | None, source_kind: str | None, sensitivity: object = None
 ) -> str:
     """Collapse the two names for the source-kind axis into the kind to file under.
 
-    Neither supplied leaves the kind open (`add.capture_kind`).
+    Neither supplied leaves the kind open (`add.capture_kind`), except where the kind can decide the privacy label
+    and the call states no `sensitivity` (`add.ask_for_labelling_kind`).
     """
-    return add_module.capture_kind(vault_root, _supplied_source_kind(source_type, source_kind))
+    kind = add_module.capture_kind(vault_root, _supplied_source_kind(source_type, source_kind))
+    if sensitivity is None and add_module.kind_is_open(kind):
+        add_module.ask_for_labelling_kind(vault_root)
+    return kind
 
 
 def _supplied_source_kind(source_type: str | None, source_kind: str | None) -> str | None:
@@ -12186,7 +12190,7 @@ def op_capture_source(
         None if metadata_only and not named_kind
         else add_module.capture_kind(vault_root, str(carried["source_type"]))
         if not named_kind and carried.get("source_type")
-        else _resolve_source_kind_argument(vault_root, source_type, source_kind)
+        else _resolve_source_kind_argument(vault_root, source_type, source_kind, sensitivity)
     )
     if upload is not None:
         from . import document_forms, upload_handoff
@@ -20591,10 +20595,19 @@ def _note_argument_refusal(arguments: Mapping[str, Any]) -> Exception | None:
 
 
 def _source_kind_refusal(vault_root: Path, arguments: Mapping[str, Any]) -> Exception | None:
-    """The leaf's refusal of a capture whose two kind names conflict, or None."""
+    """The leaf's refusal of a capture whose two kind names conflict, or that must name its kind, or None.
+
+    A correction keeps its predecessor's kind, which only the leaf reads.
+    """
+    from .cli_ops import OpError
+
     try:
-        _supplied_source_kind(arguments.get("source_type"), arguments.get("source_kind"))
-    except ValueError as error:
+        names = arguments.get("source_type"), arguments.get("source_kind")
+        if arguments.get("correction") is None:
+            _resolve_source_kind_argument(vault_root, *names, arguments.get("sensitivity"))
+        else:
+            _supplied_source_kind(*names)
+    except (ValueError, OpError) as error:
         return error
     return None
 

@@ -28,6 +28,7 @@ from typing import IO, TYPE_CHECKING, Any
 from . import (
     access,
     call_spans,
+    cli_ops,
     corpus_aware,
     document_forms,
     document_identity,
@@ -1734,6 +1735,23 @@ def capture_kind(vault_root: Path, supplied: str | None) -> str:
         # `add` refuses it with the validity reason it already gives.
         return supplied
     return source_taxonomy.open_kind() if key in source_taxonomy.unchosen_kinds() else supplied
+
+
+def ask_for_labelling_kind(vault_root: Path) -> None:
+    """Refuse a capture that names no kind in a vault where a kind gives its sources a privacy label.
+
+    Saved with its kind open, such a source would stand without the label that its kind gives until somebody names
+    the kind. Every other vault saves at once. An upload without a kind is always stored: its bytes can be gone.
+    """
+    if not source_taxonomy.load_taxonomy(vault_root).kinds_give_labels():
+        return
+    raise cli_ops.OpError(
+        "SOURCE_KIND_REQUIRED",
+        "this source needs source_kind: what the material is. Some kinds of source carry a privacy label here",
+        "Send the same call again with source_kind, as an existing kind or a new one. Decide from the content; ask the "
+        "person only if you cannot tell.",
+        details={"committed": False},
+    )
 
 
 def kind_is_open(kind: str | None) -> bool:

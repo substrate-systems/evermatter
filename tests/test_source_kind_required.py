@@ -28,6 +28,7 @@ from evermatter import adopt as adopt_module
 from evermatter import commands, mutation_terminal
 from evermatter import schema as schema_module
 from evermatter import vault as vault_module
+from evermatter.cli_ops import OpError
 from evermatter.governance.principal import library_scope
 from evermatter.tui.backend import EvermatterBackend
 
@@ -204,15 +205,43 @@ def test_a_correction_keeps_an_open_kind_open_and_still_asks(vault: Path, source
     assert fixed["source"]["path"] in fixed["next_action"]
 
 
-def test_a_source_that_gets_its_first_kind_takes_that_kinds_sensitivity(vault: Path, source_schema) -> None:
-    """A capture that names the kind is labelled at once; naming it afterwards must not leave the page open."""
+def _label_a_kind(vault: Path) -> None:
+    """Give the vault the kind `lab-report`, whose sources are health sources."""
     registry = vault / KB / "_Schema" / "source-taxonomy.yaml"
     front = yaml.safe_load(registry.read_text(encoding="utf-8")) if registry.exists() else {"version": 1}
     front.setdefault("source_kinds", {})["lab-report"] = {
         "description": "a laboratory result", "path_label": "Lab Reports", "sensitivity": ["health"],
     }
     registry.write_text(yaml.safe_dump(front), encoding="utf-8")
+
+
+@pytest.mark.parametrize("unchosen", [None, "unclassified"])
+def test_a_vault_whose_kinds_give_labels_asks_for_the_kind_first(vault: Path, source_schema, unchosen) -> None:
+    """Defect: the source was saved with its kind open, so without the label that its kind gives."""
+    _label_a_kind(vault)
+    call = {"content": "Ferritin 80.", "title": "Panel"}
+    before = _vault_files(vault)
+
+    for save in (commands.op_capture_source, commands.op_add):
+        with pytest.raises(OpError) as refused:
+            save(vault, source_schema, **call, source_kind=unchosen)
+        assert refused.value.code == "SOURCE_KIND_REQUIRED" and "source_kind" in refused.value.remediation
+    early = commands._source_kind_refusal(vault, {**call, "source_kind": unchosen})
+    assert early is not None and early.code == "SOURCE_KIND_REQUIRED"
+    assert commands._source_kind_refusal(vault, {**call, "source_kind": "lab-report"}) is None
+    assert _vault_files(vault) == before
+
+    named = commands.op_capture_source(vault, source_schema, **call, source_kind="lab-report")
+    assert _frontmatter(vault, named["source"]["path"])["sensitivity"] == ["health"]
+    own = commands.op_capture_source(
+        vault, source_schema, content="Creatinine 90.", title="Second panel", sensitivity=["health"])
+    assert _frontmatter(vault, own["source"]["path"])["source_type"] == "unclassified"
+
+
+def test_a_source_that_gets_its_first_kind_takes_that_kinds_sensitivity(vault: Path, source_schema) -> None:
+    """A capture that names the kind is labelled at once; naming it afterwards must not leave the page open."""
     out = commands.op_capture_source(vault, source_schema, content="Ferritin 80.", title="Panel")
+    _label_a_kind(vault)
 
     settled = _settle(vault, out["next_action"], "lab-report")
 
