@@ -146,9 +146,8 @@ def noted(text: str, mark: str, limit: int) -> str:
         return cut(mark, limit)
     room = limit - len(mark) - 1
     if len(text) > room:
-        room = max(room, min(len(text), limit // 3))
-        mark = cut(mark, limit - room - 1)
-        text = cut(text, room)
+        text = cut(text, max(room, min(len(text), limit // 3)))
+        mark = cut(mark, limit - len(text) - 1)
     return f"{text} {mark}"
 
 

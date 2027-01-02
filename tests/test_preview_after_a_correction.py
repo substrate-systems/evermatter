@@ -284,7 +284,8 @@ def test_one_page_whose_units_cannot_be_read_does_not_stop_the_fold(
     monkeypatch.setattr(semantic_index, "selected_parent_index_state", unreadable)
     _seed(vault, corrected)
     entries = {entry.path: entry for entry in context_catalogue.ContextCatalogue(vault).entries()}
-    assert entries[WINCH].description.startswith(OLD) and LINKING in entries
+    assert OLD in entries[WINCH].description and page_preview.LEAD_IN not in entries[WINCH].description
+    assert LINKING in entries
     assert "the corrections of a page could not be read" in caplog.text
 
 

@@ -503,12 +503,13 @@ fn cut(words: &str, room: usize) -> &str {
 /// both do not fit, the words give way down to a third of the room, and then the notice.
 fn noted(words: &str, mark: &str, limit: usize) -> String {
     let count = |text: &str| text.chars().count();
-    let mut room = limit.saturating_sub(count(mark) + 1);
+    let room = limit.saturating_sub(count(mark) + 1);
     if count(words) <= room {
         return format!("{words} {mark}");
     }
-    room = room.max(count(words).min(limit / 3));
-    format!("{} {}", marked(words, room), marked(mark, limit.saturating_sub(room + 1)))
+    let words = marked(words, room.max(count(words).min(limit / 3)));
+    let mark = marked(mark, limit.saturating_sub(count(&words) + 1));
+    format!("{words} {mark}")
 }
 
 /// `page_preview.cut`: at most `limit` characters, ending after a whole word with a mark.
