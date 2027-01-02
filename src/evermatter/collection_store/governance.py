@@ -4652,6 +4652,14 @@ def input_order(manifest: collections.CollectionManifest) -> Callable[[Mapping[s
     return _key_order if manifest.view_mode == SUMMARY else _view_order
 
 
+def input_order_sql(manifest: collections.CollectionManifest) -> str:
+    """`input_order` as an ORDER BY over an ``items`` relation named ``i``; SQLite orders text by code point too."""
+    if manifest.storage.strategy == "markdown-log":
+        direction = "DESC" if manifest.storage.descriptor.get("insertion") == "newest-first" else "ASC"
+        return f"i.created_txn {direction}, i.row_id {direction}"
+    return "i.item_key" if manifest.view_mode == SUMMARY else "coalesce(i.view_path,''), i.item_key"
+
+
 def _view_order(row: Mapping[str, Any]) -> tuple[str, str]:
     return row["view_path"] or "", row["item_key"]
 

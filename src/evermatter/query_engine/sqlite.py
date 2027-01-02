@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 from .. import query_compat as compat
 from .. import query_data
-from . import packed
+from . import day_index, packed
 from .legacy import LegacyQuery
 from .runtime import _MAX_DECODE_BYTES, AdmittedCollection, QueryError, RecordVisitLimit
 
@@ -74,11 +74,15 @@ def execute_legacy(admitted: AdmittedCollection, query: LegacyQuery, *, path: st
 
     tests = [(predicate, query.string_columns.reading(predicate)) for predicate in predicates]
     match, get_field, sort_key = compat.match, compat.get_field, compat.sort_key
+    narrowed = day_index.narrow(admitted, query, predicates, lead=lead)
+    only = narrowed.row_ids if narrowed is not None else None
+    if narrowed is not None:
+        lead = 0
     leading = _Smallest(lead)
     page = _Smallest(0 if spec else query.offset + query.limit)
     matched_rows = [] if spec and spec != "count" else None
     total = matched = 0
-    for header, values in _scan_cells(admitted, fields):
+    for header, values in _scan_cells(admitted, fields, only=only):
         row_id = header[-1]
         total += 1
         key = None
@@ -103,6 +107,10 @@ def execute_legacy(admitted: AdmittedCollection, query: LegacyQuery, *, path: st
         if total % 1024 == 0:
             session.check()
 
+    leading_ids = tuple(entry[-1] for entry in leading.result())
+    if narrowed is not None:
+        total, matched, leading_ids = narrowed.total, matched + narrowed.matched, narrowed.leading
+
     aggregate, latest = None, None
     if spec == "count":
         aggregate = {"count": matched}
@@ -121,7 +129,7 @@ def execute_legacy(admitted: AdmittedCollection, query: LegacyQuery, *, path: st
             aggregate = {**aggregate, "row": None}
     selected = page.result()[query.offset:]
     return LegacySelection(total, matched, tuple(entry[-1] for entry in selected), aggregate, latest,
-                           tuple(entry[-1] for entry in leading.result()), tuple(query.warnings))
+                           leading_ids, tuple(query.warnings))
 
 
 def selected_rows(admitted: AdmittedCollection, query: LegacyQuery) -> list[int]:
@@ -205,7 +213,8 @@ def _input_key(admitted: AdmittedCollection, cells):
     return admitted.input_key(dict(zip(_ROW_HEADER, cells, strict=True)))
 
 
-def _scan_cells(admitted: AdmittedCollection, fields: tuple[str, ...]):
+def _scan_cells(admitted: AdmittedCollection, fields: tuple[str, ...], *, only: tuple[int, ...] | None = None):
+    """Yield the header cells and values of every admitted row, or of the ``only`` ids, which are ascending."""
     from ..collection_store import derived_rows
     from .reductions import scan_parts
 
@@ -241,8 +250,11 @@ def _scan_cells(admitted: AdmittedCollection, fields: tuple[str, ...]):
     plain_prefix = len(head) + plain_prefix if session.row_source(admitted.collection_id) is derived_rows.STORE else 0
     # Row id order walks the current-row index (item_rows_current) and both tables in storage order; item key order
     # reads them at random, about three times slower once a collection outgrows the page cache.
-    select = (f"SELECT {','.join([*(f'i.{name}' for name in head), *columns])} FROM {source} "  # noqa: S608
+    # Chosen rows are looked up one by one, in the same order and batches.
+    chosen = ("", ()) if only is None else ("json_each(?) chosen CROSS JOIN ", (json.dumps(only),))
+    select = (f"SELECT {','.join([*(f'i.{name}' for name in head), *columns])} FROM {chosen[0]}{source} "  # noqa: S608
               f"WHERE i.collection_id=? AND {admitted.membership_sql} AND i.row_id {{}} ? "
+              f"{'' if only is None else 'AND i.row_id=chosen.value '}"
               "ORDER BY i.row_id LIMIT ?")
     width, size, after, grow = len(head) + len(columns), _FIRST_CHUNK, None, True
     def before_replay(count: int) -> None:
@@ -255,7 +267,7 @@ def _scan_cells(admitted: AdmittedCollection, fields: tuple[str, ...]):
         batch_limit = min(size, session._visits_remaining() + 1) if charge_scan else size
         try:
             found = packed.rows(conn, select.format(">=" if after is None else ">"),
-                                (admitted.collection_id, -1 << 63 if after is None else after, batch_limit), width,
+                                (*chosen[1], admitted.collection_id, -1 << 63 if after is None else after, batch_limit), width,
                                 plain_prefix=plain_prefix, before_replay=before_replay if charge_scan else None)
         except sqlite3.Error as error:
             if not packed.too_big(error):
