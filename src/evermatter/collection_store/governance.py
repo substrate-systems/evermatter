@@ -2366,9 +2366,15 @@ class OperationAuthorization:
         from ..query_engine.selected_values import read_selected_tree
         from . import typed_storage
 
-        plan = self.field_plan(self.field_manifest(cid))
+        manifest = self.field_manifest(cid)
+        plan = self.field_plan(manifest)
         if plan.owner:
             return typed_storage.hydrate(self.conn, rows, check=check), snapshot
+        # A save accepts only stored versions. With no policy and no connector limit, as for the collection snapshot in
+        # `visible_snapshot`, a caller that holds every field reads each released row whole (`reads_whole_row`), so the
+        # stored versions tell it nothing more. A limited caller keeps versions made from what it is shown.
+        stored = (self.policy.empty and connector_boundary.unrestricted(self.root, self.who)
+                  and plan.holds_every_field(manifest))
         layout = (typed_storage.require_layout(self.conn, cid)
                   if typed_storage.collection_encoding(self.conn, cid) != typed_storage.JSON_V1 else None)
         typed = {} if layout is None else typed_storage.selected_current_rows(
@@ -2385,8 +2391,11 @@ class OperationAuthorization:
             encoded = row["values_json"] = _json(values)
             row["body"] = ""
             # The bytes of `_json([cid, item_key, values])`, without encoding the values a second time.
-            row["public_version"] = hashlib.sha256(
-                f"[{head},{_json(row['item_key'])},{encoded}]".encode()).hexdigest()
+            row["public_version"] = (
+                tokens.item_version(cid, row["item_key"], row["row_version"], row["payload_hash"]) if stored
+                else hashlib.sha256(f"[{head},{_json(row['item_key'])},{encoded}]".encode()).hexdigest())
+        if stored:
+            return rows, snapshot
         visible = hashlib.sha256(_json(sorted((row["item_key"], row["public_version"]) for row in rows)).encode()).hexdigest()
         return rows, visible
 

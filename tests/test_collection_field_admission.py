@@ -14,6 +14,8 @@ from evermatter import commands, freshness, vault
 from evermatter.cli_ops import OpError
 from evermatter.collection_store.preview import preview_store
 from evermatter.collection_store.reader import StoreAdapter
+from evermatter.collection_store.row_binding import read_keyed_row
+from evermatter.collection_refs import ITEM_VERSION_COLUMN
 from evermatter.governance.principal import (
     RequestPrincipal,
     owner_principal,
@@ -1063,3 +1065,30 @@ def test_a_child_table_released_as_a_whole_subtree_keeps_its_columns_for_the_gue
     assert [row["steps"] for row in rows()] == [[{"name": "invented", "site": "invented-site"}]]
     assert [(row["name"], row["site"]) for row in rows(expand_child="steps")] == [("invented", "invented-site")]
     assert [row["site"] for row in rows(expand_child="steps", columns=["site"])] == ["invented-site"]
+
+
+@pytest.mark.parametrize("summary", (True, False))
+def test_a_caller_who_reads_every_field_edits_with_the_versions_a_query_gave(store, summary):
+    """A read that hands a non-owner versions no write accepts, so each edit is refused as stale."""
+    text = manifest_text()
+    store.create_collection(manifest_path(), summary_text(text) if summary else text,
+                            why="declare invented rows", scaffold=False)
+
+    def read():
+        with request_scope(GUEST), preview_store(store.root, store.handle):
+            with store.read_collection(CID) as manifest:
+                return StoreAdapter(store, manifest, None).read()
+
+    store.append_record(CID, item={"title": "hand saw", "count": 1}, item_key=KEY, why="record invented values",
+                        expected_container_hash=read().snapshot)
+    store.append_record(CID, item={"title": "wood plane", "count": 1}, item_key=OTHER, body="kept in the shed",
+                        why="record invented values")
+    seen = read()
+    row = next(record for record in seen.records if record.identity.key == KEY)
+    with request_scope(GUEST), preview_store(store.root, store.handle), store.read_collection(CID):
+        _routed, named = read_keyed_row(store, CID, KEY, profile="records", columns=None)
+    assert named[ITEM_VERSION_COLUMN] == row.source.hash
+    with request_scope(GUEST):
+        changed = store.update_record(CID, item_key=KEY, changes={"count": 2}, why="use what the read gave",
+                                      expected_item_version=row.source.hash, expected_container_hash=seen.snapshot)
+    assert changed["outcome"] == "committed"
