@@ -274,18 +274,6 @@ def _copy_family(source_fs, source_parent, name: str, target_dir: Path, check) -
                 output.write(chunk)
 
 
-def _fenced_vault(database: Path) -> str:
-    """The vault id whose store fence a restored coordinator database holds; a new database holds none."""
-    if not database.exists():
-        return "operator-export"
-    with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as reader:
-        try:
-            rows = reader.execute("SELECT vault_id FROM lease_collection_store_fences").fetchall()
-        except sqlite3.OperationalError:
-            return "operator-export"
-    return rows[0][0] if len(rows) == 1 else "operator-export"
-
-
 def _prepare_drained(vault: Path, source_fs, source_parent, work: Path, manifest: dict, check) -> dict:  # noqa: ANN001
     """Project a store-mode source's queued pages from a private store copy into scratch's vault tree.
 
@@ -295,7 +283,7 @@ def _prepare_drained(vault: Path, source_fs, source_parent, work: Path, manifest
     they were. Scratch's tree then carries the store's versions, each held item beside its path, and a
     replica with the drained-export proof.
     """
-    from . import cell_lease
+    from . import embedded_lease
     from .governance.principal import library_scope
     from .vault_store import drained_export
 
@@ -308,10 +296,11 @@ def _prepare_drained(vault: Path, source_fs, source_parent, work: Path, manifest
                 os.replace(copied, state_dir / copied.name)
         bound = {**manifest, "vault_identity": state_paths.vault_state_key(vault)}
         (state_dir / state_migration.MANIFEST_NAME).write_text(json.dumps(bound))
-        _copy_family(source_fs, source_parent, cell_lease.DATABASE_NAME, state_dir, check)
-        database = state_dir / cell_lease.DATABASE_NAME
-        coordinator = cell_lease.embed_over(database, role="operator-export", vault_id=_fenced_vault(database),
-                                            operator=True, env=environment)
+        _copy_family(source_fs, source_parent, embedded_lease.DATABASE_NAME, state_dir, check)
+        database = state_dir / embedded_lease.DATABASE_NAME
+        vault_id = embedded_lease.fenced_vault(database, for_export=True) or "operator-export"
+        coordinator = embedded_lease.embed_over(database, role="operator-export", vault_id=vault_id,
+                                                operator=True, env=environment)
         try:
             check()
             with library_scope():

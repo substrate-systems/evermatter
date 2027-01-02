@@ -102,6 +102,15 @@ def row_limit(view_mode: str) -> int | None:
     return ITEMS_MODE_MAX_ROWS if view_mode == "items" else None
 
 
+def _diverged(subject):
+    """The refusal of a save beside foreign bytes, with the way out of a vault that has its own coordinator."""
+    from .. import embedded_lease
+    from .takeover import OWN_CHOICE
+
+    choice = f". {OWN_CHOICE}" if embedded_lease.shares_lease() else ""
+    return connection.CollectionStoreError("COLLECTION_STORE_DIVERGED", f"{subject} requires reconciliation{choice}")
+
+
 class _RecoveryOnly(Exception):
     """Unwind business work while allowing authorized foreign-input recovery to commit."""
 
@@ -353,9 +362,7 @@ class CollectionWriter:
                 if not reconcile and self.connection.execute(
                     "SELECT 1 FROM store_meta WHERE key=? AND value='1'", (schema.META_VIEW_DIVERGED,)
                 ).fetchone():
-                    raise connection.CollectionStoreError(
-                        "COLLECTION_STORE_DIVERGED", "collection store requires reconciliation"
-                    )
+                    raise _diverged("collection store")
                 batch = self._publication = views.PublicationBatch(self, stop=stop, defer_physical=defer_physical)
                 self._row_counts = {}
                 self._lineage_backlog = {}
@@ -388,9 +395,7 @@ class CollectionWriter:
                 if not reconcile and not recovery_only and (batch.foreign_discovered or self.connection.execute(
                     "SELECT 1 FROM store_meta WHERE key=? AND value='1'", (schema.META_VIEW_DIVERGED,)
                 ).fetchone()):
-                    raise connection.CollectionStoreError(
-                        "COLLECTION_STORE_DIVERGED", "foreign view discovery requires reconciliation"
-                    )
+                    raise _diverged("foreign view discovery")
                 from .. import provenance
 
                 try:
@@ -926,9 +931,8 @@ class CollectionWriter:
             collection, facade_profile=facade_profile or self._facade_profile, action="inspect"
         )
         from ..governance import egress
-        from . import history
 
-        history.verify(self.connection, manifest.collection_id, proofs=self.handle.release_cache.history)
+        self.handle.release_cache.verify_events(manifest.collection_id)
         selection = self._operation.inspection_selection(manifest.collection_id, notices=True)
         field_plan = self._operation.field_plan(manifest)
         if not field_plan.holds_every_field(manifest):

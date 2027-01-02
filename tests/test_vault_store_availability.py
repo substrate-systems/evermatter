@@ -551,7 +551,11 @@ def test_the_store_route_and_a_fresh_vault_still_run_beside_the_fence(
     assert json.loads(capsys.readouterr().out)["mode"] == "store"
 
     created = tmp_path / "created"
+    monkeypatch.delenv("EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN", raising=False)
     assert cli._dispatch_main(["init", "--vault", str(created)]) == 0
     assert (created / "Knowledge Base").is_dir()
     # This process holds no operator credential, so it may not set the coordinator's fence: the vault stays on files.
-    assert not mode.store_mode_active(created)
+    assert mode.state(created) == mode.FILE_MODE
+    assert not connection.store_path(created).exists()
+    said = [line for line in capsys.readouterr().out.splitlines() if "file mode" in line]
+    assert len(said) == 1 and "operator" in said[0]

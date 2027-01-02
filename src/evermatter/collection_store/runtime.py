@@ -266,8 +266,7 @@ class _Publisher:
                     logger.debug("collection store replica publication remains pending", exc_info=True)
                 else:
                     logger.warning("collection store replica publication remains pending", exc_info=True)
-                # Commit notifications must not bypass the delay after a failed observation.
-                if manager._stop.wait(pause):
+                if self.rest(pause):
                     return
                 continue
             with self.condition:
@@ -276,25 +275,44 @@ class _Publisher:
                         logger.info("collection store replica publication is no longer pending")
                     self.pause = self.failure = self.held = None
 
+    def rest(self, pause):
+        """Wait out the delay after a failed observation, which no commit shortens; True when the manager stopped.
+
+        The beginning of the service's stop ends it: the swap that the failure may have left half done has to be
+        finished before the store closes.
+        """
+        manager, ends = self.runtime.manager, time.monotonic() + pause
+        while not manager.store_copies_ended and (left := ends - time.monotonic()) > 0:
+            if manager._stop.wait(min(left, WATCH_SECONDS)):
+                return True
+        return False
+
     def finish_swap(self):
         """Once the service has begun to stop: start no copy, but finish a swap that an attempt left half done.
 
         Between its two renames the vault has no replica at its name. A busy gate or a lease check can end an attempt
-        there, and no later tick comes to take the swap up again.
+        there, and no later tick comes to take the swap up again. Only a released lease or a finished swap ends this
+        early: a lease check that fails once does not.
         """
         runtime, manager = self.runtime, self.runtime.manager
+        undone = False
         while not manager._store_closed:
             token = manager._fencing_token
             try:
-                if token is None or not runtime.reporting_ready(token) or not runtime.swap_pending():
+                if token is None or not runtime.swap_pending():
                     logger.info("the background copy of the collection store ended with the service")
                     return
-                manager._publish_collection_store(
-                    token, deadline=time.monotonic() + PUBLISH_CEILING_SECONDS, stage_new=False)
+                undone = True
+                if runtime.reporting_ready(token):
+                    manager._publish_collection_store(
+                        token, deadline=time.monotonic() + PUBLISH_CEILING_SECONDS, stage_new=False)
             except Exception:  # noqa: BLE001 - the next look tries again, until the store closes
                 logger.debug("the collection store's replica still waits for its swap", exc_info=True)
             if manager._stop.wait(WATCH_SECONDS):
-                return
+                break
+        if undone:
+            logger.warning("the service ended before the vault's copy of the collection store was back at its name; "
+                           "the next start finishes it")
 
     def tick(self):
         runtime, manager = self.runtime, self.runtime.manager
@@ -683,6 +701,16 @@ class CollectionStoreRuntime:
         if self._acquisition is None or self._acquisition.fencing_token != record.fencing_token:
             self._acquisition = record
             self.withdraw_admission()
+
+    def owe_predecessors_work(self):
+        """Owe the derivation that another process of this vault committed and may not have finished.
+
+        A start owes it once. A process that takes turns with a peer (``LeaseManager._yield_to_peer``) takes the
+        store over again without one, and a peer that was killed leaves the rows of its last pages.
+        """
+        from ..vault_store import derivation
+
+        derivation.owe(self.root)
 
     def withdraw_admission(self):
         """Every un-admission: the read door's gate gets a new epoch, closed, so no window opened before admits."""
@@ -1427,6 +1455,10 @@ VIEW_BATCH_PATHS = 16
 #: Longest run of edit-back windows in one checkout: it bounds how long that checkout's admission
 #: is reused and how long a publication waits for an idle instant.
 VIEW_SLICE_SECONDS = 0.05
+#: The longest a history proof step runs before it looks at the queue again, and the rest after a whole pass. A start
+#: proves each history once; the later passes only find a proof that a schema change dropped.
+PROOF_SLICE_SECONDS = 0.25
+PROOF_REST_SECONDS = 900.0
 #: Quiet a tick needs before it starts. A call in flight already shuts the gate (its foreground mark,
 #: then ``_served_at``), so the gap only parts back-to-back calls; it stays under a 50 ms client poll.
 FOREGROUND_GRACE_SECONDS = 0.02
@@ -2386,8 +2418,13 @@ def drains(vault_root) -> bool:
     step or a tick, or serves the queue ahead of a cut slice's next one, the rows cannot arrive within a read's wait
     (``StoreServer.derives_soon``). A read waits for them only when the thread derives soon
     (``vault_store.read.request_snapshot``); otherwise it answers at once from its snapshot and says
-    what lags. It takes no lock but the queue's."""
+    what lags. It takes no lock but the queue's.
+
+    Where another local process has the shared lease, that process derives the rows of what it saved, and the same
+    read sees them as soon as they commit."""
     server = _SERVERS.get(Path(vault_root).resolve())
+    if server is not None and server.manager.lease_is_with_peers():
+        return True
     return (
         server is not None
         and server.thread.is_alive()
@@ -2683,6 +2720,7 @@ class StoreServer:
         self._ticks = {
             "create": 0.0, "import": 0.0, "backfill": 0.0, "views": 0.0, "derived": 0.0,
             "registry": 0.0, "anchors": 0.0, "scopes": 0.0, "lineage": 0.0, "merge": 0.0,
+            "proofs": 0.0,
         }
         self._merging = None  # the full-text index that the merge tick works on, made at its first tick
         self._scope_retry = None  # when the scope-set pass next tries its unresolved rows, made at its first tick
@@ -2726,6 +2764,7 @@ class StoreServer:
         self._view_census_needed = False
         self._view_retry_at = 0.0
         self._backfill_refused = {}  # collection id -> when its refused backfill is retried
+        self._proofs_rest = 0.0  # until when the history proofs rest, whatever wakes the ticks
         self._lease_refused = {}  # maintenance step -> the lease refusal last logged for it
         self._backfill_last = ""  # the collection the last batch advanced; the next one follows it
         self._references_seeded = None  # the writer handle whose reference build states were last seeded
@@ -2776,7 +2815,7 @@ class StoreServer:
                   "read": int(bool(read_only))}
         site = _call_site(sys._getframe(1))
         name = f"store.call@{site}"[:call_spans.NAME_MAX_CHARS]
-        with call_spans.span(name, fields):
+        with self.manager.peer_turn() if read_only else nullcontext(), call_spans.span(name, fields):
             try:
                 return self._call(
                     work, wake_maintenance=wake_maintenance, read_only=read_only,
@@ -3153,7 +3192,8 @@ class StoreServer:
         under the views of placement, policy and ownership a store-thread read runs under
         (``_serve``), with a writer over a ``connection.SnapshotHandle``, which refuses every write.
         Where this process holds no admitted writer, the read sends an empty admission unit, whose
-        checkout on the store thread opens one, then reads beside it (design D5). ``collection`` is
+        checkout on the store thread opens one, then reads beside it (design D5). Where local processes share
+        the lease, such a read therefore takes its turn first (``LeaseManager.peer_turn``). ``collection`` is
         the request's selector: a collection the store keeps in full needs no read of the derived
         file. Work that reads no import progress, as title resolution reads titles alone, passes
         ``progress`` False and skips that file. A background reader passes ``queue`` False: where no
@@ -3191,7 +3231,8 @@ class StoreServer:
         on_path = call_spans.MCP_CALL_TOKEN.get() is not None
         name = (f"store.read_beside@{_call_site(sys._getframe(1))}"[:call_spans.NAME_MAX_CHARS] if on_path
                 else "store.read_beside")
-        with call_spans.span(name, fields), ExitStack() as bounds:
+        turn = self.manager.peer_turn() if queue else nullcontext()
+        with turn, call_spans.span(name, fields), ExitStack() as bounds:
             deadline = None
             # The read's slot sits in its own stack, so a pause between two tries can give it back (design D6).
             held = bounds.enter_context(ExitStack())
@@ -4979,6 +5020,7 @@ class StoreServer:
             logger.warning("the collection store could not be served; retrying", exc_info=True)
             return
         self._stack, self.session, self.runtime = stack, session, self.manager._collection_store
+        self._proofs_rest = 0.0  # a new writer handle holds no proof
         if not connection.wal_reset_fixed():
             # Reported here and refused only to a save core (`save_door.serve`): this process stays the one writer.
             logger.info("this service's SQLite %s cannot share the collection store with a save core",
@@ -5703,6 +5745,39 @@ class StoreServer:
             self._merging = None
             return text_merge.LOOK_SECONDS
         return (time.monotonic() - began) * text_merge.REST_SHARE if outcome == rederive.ADVANCED else 0.0
+
+    def _proofs_tick(self):
+        """Prove each collection's history after a start, one short step per tick (`ReleaseCache.prove_histories`).
+
+        A proof lives as long as the writer handle. Without this step the first request that inspects a collection
+        after a start checks its whole history, which takes many seconds for a large one.
+        """
+        from ..governance import policy, principal
+        from . import history
+        from .preview import preview_store
+
+        if self.runtime is None or self._idle_released():
+            self._proofs_rest = 0.0  # the next writer handle holds no proof
+            return IMPORT_IDLE_SECONDS
+        now = time.monotonic()
+        if now < self._proofs_rest:
+            return self._proofs_rest - now  # every write wakes the ticks, and a commit keeps its own proof
+        ends, rest = now + PROOF_SLICE_SECONDS, PROOF_REST_SECONDS
+        try:
+            # It writes nothing, so it holds no vault boundary.
+            with (principal.library_scope(), preview_store(self.root, self.runtime) as writer,
+                  state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot()):
+                # One snapshot, so a commit of another process cannot fall between two reads of one history.
+                with writer.read_snapshot():
+                    writer.handle.release_cache.prove_histories(
+                        pause=lambda: time.monotonic() >= ends or self._aside())
+        except history.Paused:
+            return 0.0
+        except Exception:  # noqa: BLE001 - a request proves for itself what this step could not
+            logger.warning("the histories of the collections could not be checked ahead; retrying later", exc_info=True)
+            rest = IMPORT_RETRY_SECONDS
+        self._proofs_rest = time.monotonic() + rest
+        return rest
 
     def _lineage_tick(self):
         """Derive the sensitivity lineage that commits left owed: page debt, Records rows and rechecks.

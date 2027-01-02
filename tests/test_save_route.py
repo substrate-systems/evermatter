@@ -486,6 +486,24 @@ def test_the_core_is_told_the_policy_that_stands_now_and_whether_python_would_st
         save_route._confirm(manager, root, 7)
 
 
+def test_python_saves_where_the_processes_of_one_computer_share_the_lease(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A new local vault brings its own lease, which another open chat may ask for at any time. No core holds it then."""
+    from evermatter import embedded_lease
+
+    asked: list[str] = []
+    route = save_route.Route(tmp_path, tmp_path / "engine.sock")
+    manager = SimpleNamespace(store_grant=lambda: asked.append("the lease"))
+    monkeypatch.setattr(embedded_lease, "_LOCAL", object())
+    with pytest.raises(save_route._Passed) as shared:
+        route.grant(manager)
+    assert (shared.value.args, asked) == (("shared_lease",), [])
+
+    monkeypatch.setattr(embedded_lease, "_LOCAL", None)
+    with pytest.raises(save_route._Passed) as alone:
+        route.grant(manager)
+    assert (alone.value.args, asked) == (("no_lease",), ["the lease"])
+
+
 def test_the_folder_of_the_journals_is_made_to_last_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Catches a loss of power right after a vault's first save that takes the folder with the journal of that save, so that
     nobody finds the file it placed, and a wait for the disk at every later save."""

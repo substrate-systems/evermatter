@@ -135,14 +135,14 @@ def release_after_swap(vault_root: Path, admitted: Admitted) -> None:
     The caller has written the release intent. When the local register already holds a newer ``file`` decision,
     the release committed and only its replica publication may be missing, so the replay publishes it.
     """
-    from .. import cell_lease, state_migration
+    from .. import embedded_lease, state_migration
     from ..collection_store import admission
     from . import release
 
     # The swapped vault's state is new, or holds only what a replay wrote; cell-init readies it the same way.
     state_migration.migrate_vault_state_offline(
         vault_root, authority=state_migration.assert_offline_migration_authority(source="exomem cell-import"))
-    cell_lease.embed("import", vault_root, operator=True)
+    embedded_lease.embed("import", vault_root, operator=True)
     if released(vault_root, admitted):
         # A hand-back with nothing to change publishes the replica, which the newer decision forces.
         admission.store_mode_route(vault_root, "cloud import release", lambda session, token, writer: None)

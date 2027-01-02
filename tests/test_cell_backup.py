@@ -399,7 +399,7 @@ def test_bad_vault_is_different_from_a_vault_check_that_could_not_run(job, monke
 def store_volume(job, monkeypatch):
     import sqlite3
 
-    from evermatter import cell_lease, state_migration, state_paths
+    from evermatter import embedded_lease, state_migration, state_paths
     from evermatter.collection_store import connection, derived_rows, schema
 
     monkeypatch.setenv("EVERMATTER_CLOUD_STORE_BACKUP_CHECKS", "1")
@@ -415,7 +415,7 @@ def store_volume(job, monkeypatch):
         db.execute("INSERT INTO store_meta VALUES (?, ?)", (schema.META_SCHEMA_VERSION, schema.VAULT_STORE_SCHEMA_VERSION))
         db.execute("CREATE TABLE store_mode(id INTEGER, mode TEXT)")
         db.execute("INSERT INTO store_mode VALUES (1, 'store')")
-    with closing(sqlite3.connect(directory / cell_lease.DATABASE_NAME)) as db, db:
+    with closing(sqlite3.connect(directory / embedded_lease.DATABASE_NAME)) as db, db:
         db.execute("CREATE TABLE leases(name TEXT)")
     (directory / derived_rows.FILENAME).write_bytes(b"derived")
     return directory

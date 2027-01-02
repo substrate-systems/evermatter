@@ -313,11 +313,8 @@ FENCES = {
 }
 #: The rows that a save of Python asks for and that forbid nothing: what the store is, and how far its commits and its
 #: passes have come. The two named "legacy" are the ends of the range that a read of all the other rows leaves out. The
-#: last four say which release derived the rows, and the last one under which limit on the categories of a unit. The
-#: thread that saves a row asks for them between two calls, where it looks once a second for derived rows that are behind
-#: (`rederive.pending`), so not every run sees them. They tell a later pass which pages to derive again, and Python
-#: refuses no save for them. The core gives a save back under another limit
-#: (`test_a_store_whose_rows_follow_another_category_limit_is_pythons_to_save`).
+#: last four say which release derived the rows. The thread that saves a row asks for them between two calls, where it
+#: looks once a second for derived rows that are behind (`rederive.pending`), so not every run sees them.
 ASKED_TOO = {
     "commit_seq", "instance_id", "lease_epoch", "lineage", "schema_version", "store_head_hash", "store_id",
     "core.commits", "core.revisions", "vault_store_overlay_revision", "vault_store_registry_revision",

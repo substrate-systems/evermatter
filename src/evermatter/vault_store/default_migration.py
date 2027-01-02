@@ -17,13 +17,14 @@ from pathlib import Path
 from filelock import FileLock
 from filelock import Timeout as FileLockTimeout
 
-from .. import cloud_cell, state_paths, vault_backup, writer_lease
+from .. import cloud_cell, embedded_lease, state_paths, vault_backup, writer_lease
 from ..cli_ops import OpError, remediation_for
 from ..collection_store import admission as collection_admission
 from ..collection_store import (
     authority,
     capability,
     connection,
+    custody,
     handoff_state,
     preflight,
     served_import,
@@ -56,9 +57,11 @@ _KEEP_FILES_OFF = frozenset({"", "0", "false", "no", "off"})  # nosemgrep: ep-wo
 OWNER_COMMAND = "evermatter store-mode migrate --apply --why 'the owner moves this vault'"
 SETTINGS_OF_ANOTHER_VAULT = "VAULT_STORE_SETTINGS_OF_ANOTHER_VAULT"
 OWNER_MOVE_STEPS = f"stop the service, run `evermatter backup run`, then run `{OWNER_COMMAND}`"
+_COLLECTIONS_UNFINISHED = (
+    "The step that moves the collections did not finish, and until it does, collections can refuse to be read or saved."
+)
 COLLECTIONS_UNFINISHED_MESSAGE = (
-    "The step that moves the collections did not finish, and until it does, collections can refuse to be read or saved. "
-    "Stop the service and run `evermatter collections migrate --apply` with the operator credential. "
+    f"{_COLLECTIONS_UNFINISHED} Stop the service and run `evermatter collections migrate --apply` with the operator credential. "
     'See "A pending migration" in docs/managed-service-upgrades.md.'
 )
 
@@ -208,7 +211,7 @@ def migration_plan(vault_root: Path) -> dict:
 def _settings_name_another_vault(root: Path) -> bool:
     """Whether this process's environment, and so its lease settings, is another vault's."""
     named = os.environ.get("EVERMATTER_VAULT_PATH", "").strip()
-    if not named:
+    if not named or embedded_lease.brings_own_settings(root):
         return False
     path = Path(named).expanduser()
     try:
@@ -246,8 +249,12 @@ def _lease_of_another_vault(root: Path) -> str | None:
     return None
 
 
-def new_vault_refusal(vault_root: Path) -> str | None:
-    """Why this process cannot put the new vault ``vault_root`` in the store, or None when it can."""
+def new_vault_stays_in_files(vault_root: Path) -> str | None:
+    """Why the new vault ``vault_root`` stays on files whatever coordinator it has, or None.
+
+    ``init`` asks this before it makes a coordinator: a vault on files that had a lease database of its own would be
+    refused under the coordinator that its owner configures later.
+    """
     if not capability.vault_store_enabled():
         return f"this release has not enabled {capability.VAULT_STORE_V1}"
     if capability.vault_store_migration_platform_refusal() is not None:
@@ -256,11 +263,25 @@ def new_vault_refusal(vault_root: Path) -> str | None:
         return "a Cloud cell moves only when its operator starts the move"
     if _kept_in_files():
         return f"{KEEP_FILES_ENV} keeps vaults in files"
+    with library_scope():
+        placed = custody.verify(vault_root, entering=True)
+    return None if placed.verified else f"{placed.reason}. Only a vault outside every synced folder, with its saved state on a local drive, moves into the store"
+
+
+def new_vault_refusal(vault_root: Path) -> str | None:
+    """Why this process cannot put the new vault ``vault_root`` in the store, or None when it can."""
+    if (reason := new_vault_stays_in_files(vault_root)) is not None:
+        return reason
     try:
         availability.require_supported_lease()
         # Creating the store sets the coordinator's fence, which only the operator credential may do.
         writer_lease.configured_schema_fence_operator_client()
+        # A coordinator that this process brought holds this vault alone, and it raises for another vault.
+        if embedded_lease.shares_lease() and embedded_lease.embed_local(vault_root):
+            return None
         return _lease_of_another_vault(Path(vault_root).resolve())
+    except ValueError as error:  # a lease setting that is incomplete or no value it can have
+        return str(error)
     except connection.CollectionStoreError as error:
         return error.reason
     except OpError as error:
@@ -285,7 +306,11 @@ def unfinished_collections_notice(vault_root: Path) -> str | None:
             unfinished = collections_unfinished(vault_root)
     except Exception:  # noqa: BLE001 - an unreadable outcome must never replace the command's own error
         return None
-    return COLLECTIONS_UNFINISHED_MESSAGE if unfinished else None
+    if not unfinished:
+        return None
+    if finish := embedded_lease.unfinished_move(vault_root):  # its own coordinator needs no operator credential
+        return f"{_COLLECTIONS_UNFINISHED} {finish}"
+    return COLLECTIONS_UNFINISHED_MESSAGE
 
 
 def _move_collections(root: Path) -> dict:
@@ -325,9 +350,7 @@ def _collections_answer_after_a_failure(root: Path):
     except Exception:
         try:
             if collections_unfinished(root):
-                from .. import cell_lease
-
-                cell_lease.wait_for_predecessor(writer_lease.LeaseConfig.from_env())
+                embedded_lease.wait_for_predecessor(writer_lease.LeaseConfig.from_env())
                 _move_collections(root)
         except Exception as error:  # noqa: BLE001 - the move's own error is the one to report
             log.warning("the collections step of a failed move did not finish (%s)", type(error).__name__)
@@ -416,6 +439,9 @@ def migrate_for_owner(vault_root: Path, *, why: str, aliases_from: Path | None =
     """
     root = Path(vault_root).resolve()
     require_own_settings(root)
+    if embedded_lease.embed_local(root, operator=True):
+        # This command is the one that finishes a killed `init`, whose lease runs on for up to one TTL.
+        embedded_lease.wait_for_predecessor(writer_lease.LeaseConfig.from_env())
     moved = {}
     with _migration_owner(root):
         if not connection.store_path(root).is_file() or _unfinished_import(root) is not None:

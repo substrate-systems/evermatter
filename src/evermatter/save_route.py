@@ -518,8 +518,12 @@ class Route:
 
     def grant(self, manager: LeaseManager) -> dict[str, Any]:
         """Have the core hold a grant for the served store, and return the store as a save names it."""
-        from . import mutation_lock, read_gate, runtime_state, writer_lease
+        from . import embedded_lease, mutation_lock, read_gate, runtime_state, writer_lease
 
+        if embedded_lease.shares_lease():
+            # Another process of this computer may ask for the lease at any time. The manager then ends its own store
+            # and releases the lease, and no test has shown yet that the core's connection ends before that.
+            raise _Passed("shared_lease")
         if (granted := manager.store_grant()) is None:
             raise _Passed("no_lease")
         (store_id, instance_id, fencing_token), expires = granted

@@ -39,7 +39,7 @@ from test_save_route import (
 from write_conformance.cases import entry
 from write_conformance.cases_pack_export import UNCHECKED
 
-from evermatter import save_route, stored_rows
+from evermatter import save_route, state_migration, stored_rows
 from evermatter.collection_store import connection
 
 COMMAND = "add_observation"
@@ -624,6 +624,8 @@ def test_one_save_of_each_kind_is_rebuilt_as_python_writes_it(tmp_path, built_en
     left it, and an edit of the core that the owner cannot undo. The move has a case of its own, so that its fault does not
     hide what the other kinds do."""
     with store_mode_service(tmp_path / "cell", built_engine) as service:
+        # A new vault keeps its originals in a shared pool, which the core leaves to Python. This one is an older vault.
+        state_migration.clear_shared_originals_intent(service.root / "vault", authority_check=lambda: True)
         open_every_command(service)
         packages = next((service.root / "release").glob("lib/python*/site-packages"))
         (packages / "save_faults.py").write_text(FAULTS + DOCUMENTS)
@@ -740,6 +742,11 @@ def test_one_save_of_each_kind_is_rebuilt_as_python_writes_it(tmp_path, built_en
             ("pack.export", lambda number: {
                 "pack": "invented-lamps", "accept": [*UNCHECKED], "selection": {
                     "version": f"1.0.{number}", "title": "Invented lamps", "description": "Keeps the lamps.", "skills": [skill]}}),
+            ("schema.save", lambda number: {
+                "subject": "document-forms", "why": "An invented form.",
+                "proposal": {"upsert": {f"pier-sheet-{number}": {"label": "An invented sheet"}}},
+                "expected_hash": service.mcp("inspect_memory", {"operation": "schema.inspect", "arguments": {
+                    "subject": "document-forms", "limit": 1}}, service.owner)["content_hash"]}),
             ("files.move", lambda number: {
                 "old_path": f"{folder}/Old pier card {number}.md", "new_path": f"{folder}/Moved pier card {number}.md"}),
         )
@@ -792,12 +799,16 @@ def test_one_save_of_each_kind_is_rebuilt_as_python_writes_it(tmp_path, built_en
                                 "SPOILED_ROWS": json.dumps(spoiled_rows), "SPOILED_CLASSES": classed,
                                 "SPOILED_LEFT": json.dumps(dict.fromkeys(left, page)), "NAMED_BY_PATH": json.dumps(NAMED_BY_PATH)}
         assert service.run(PLANT_KIND_FAULTS)
+        # A start also writes the page of a kept text anew, whoever saved it, and Python's run below starts only once. That
+        # look begins at the original, so the original waits elsewhere. Only the rows of its page are compared.
+        (service.root / "vault" / made[3].removesuffix(".md")).rename(tmp_path / "original-of-the-evidence")
         # This drill asks what the rebuild drops. The watcher and each opening of the store drop rows of a path that no page
         # has, so the watcher is off, and these rows come after the service has opened its store.
         service.start(**on, EVERMATTER_DISABLE_FILE_WATCHER="1")
         assert _derived(service, page)
         assert service.run(PLANT_LEFT_PATHS)
-        pages = (*spoiled_pages, index, pier, *left)
+        pages = (*spoiled_pages, index, pier, *left, f"{managed}_Schema/document-forms.yaml")
+        assert f"pier-sheet-{last['schema.save']}" in _stored(service, pages[-1])
         spoiled, rows = _kinds(service, (*pages, _in_the_bin(service, binned_title)))
         assert len(_still_named(service, left)) == len(left) * len(NAMED_BY_PATH)
         assert not spoiled["classes", classed]["classes"]

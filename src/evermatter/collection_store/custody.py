@@ -27,6 +27,9 @@ SYNC_ROOTS_ENV = "EVERMATTER_COLLECTION_STORE_SYNC_ROOTS"
 # registry. A sync client's metadata marks the root it synchronizes; per-user client
 # configuration (for example a home-directory ``.dropbox`` directory) is not a root.
 _WINDOWS_FILESYSTEMS = frozenset({"9p", "drvfs"})
+# Another computer can mount these too. SQLite's write-ahead log is shared memory, so two computers must not open one store.
+_NETWORK_FILESYSTEMS = frozenset({"nfs", "nfs4", "cifs", "smb3", "fuse.sshfs", "ceph", "fuse.ceph", "fuse.glusterfs", "afs",
+                                  "lustre", "virtiofs", "vboxsf", "fuse.vmhgfs-fuse"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +94,25 @@ def _windows_mounts() -> list[Path] | None:
             if len(entry) > 2 and entry[2] in _WINDOWS_FILESYSTEMS]  # nosemgrep: ep-lexical-intent -- /proc/self/mounts fstype tokens are kernel names.
 
 
+def _network_mount(path: Path) -> Path | None:
+    """The network mount that holds ``path``, read from the same table as `_windows_mounts`."""
+    try:
+        with open("/proc/self/mounts", encoding="utf-8") as mounts:
+            fields = [line.split() for line in mounts]
+    except OSError:
+        return None
+    holding = [(Path(entry[1].replace("\\040", " ")), entry[2]) for entry in fields if len(entry) > 2]
+    holding = [entry for entry in holding if path.is_relative_to(entry[0])]
+    # The last of the deepest mounts is the one that the path is on: a later mount hides an earlier one.
+    mount, kind = max(reversed(holding), key=lambda entry: len(entry[0].parts), default=(None, ""))
+    return mount if kind in _NETWORK_FILESYSTEMS else None  # nosemgrep: ep-lexical-intent -- /proc/self/mounts fstype tokens are kernel names.
+
+
+def network_state(vault_root) -> Path | None:
+    """The network mount that holds the vault's state directory, or None."""
+    return _network_mount(_resolved(state_paths.vault_state_dir(Path(vault_root))))
+
+
 def _windows_sync_folder(path: Path, mounts: list[Path] | None, evidence) -> str | None:
     """Windows sync folders keep no metadata in the tree, so on a Windows-mounted path
     their conventional names ("OneDrive - Contoso", "Dropbox (Personal)") are the evidence."""
@@ -135,14 +157,19 @@ def _custody_evidence(vault: Path) -> dict[str, tuple[str, ...]]:
         return sync_providers.evidence(vault)
 
 
-def verify(vault_root) -> Custody:
+def verify(vault_root, *, entering=False) -> Custody:
     """Verify single-host/no-sync custody of the vault, its marker and the live store.
 
     On a Cloud cell, in-vault evidence is inert: no sync client runs in the cell, and a vault that an owner
     synced elsewhere carries its plugin settings, client markers and conflict copies in. Evidence under the
     state directory, the overlap checks and the host environment still count.
+
+    Nor does a sync tool on the folder of a vault that brought its own coordinator (`embedded_lease.sole_store`) stop
+    its store: the files there are this store's output, an edit that the tool brings is an outside edit, and another
+    computer refuses the vault by the claim in the replica. The live store itself still must not be synced. With
+    ``entering``, the step that moves the pages into the store, the folder counts as in any other vault.
     """
-    from .. import cloud_cell
+    from .. import cloud_cell, embedded_lease
 
     inert = _resolved(vault_root) if cloud_cell.cloud_mode_enabled() else None
     try:
@@ -152,16 +179,20 @@ def verify(vault_root) -> Custody:
         if _overlap(vault, state_root) or _overlap(vault, store_directory):
             return Custody(False, "the live store and the vault overlap")
         evidence = _custody_evidence(vault)
+        sole = not entering and embedded_lease.sole_store(vault)
         for root in _configured_roots(evidence):
-            if _overlap(root, vault) or _overlap(root, store_directory):
+            if (not sole and _overlap(root, vault)) or _overlap(root, store_directory):
                 return Custody(False, f"configured sync root {root} overlaps the vault or live store")
         mounts = _windows_mounts()
-        for path in (vault, _resolved(authority.marker_path(vault).parent), store_directory):
+        in_vault = () if sole else (vault, _resolved(authority.marker_path(vault).parent))
+        for path in (*in_vault, store_directory):
             found = (_client_evidence(path, evidence, inert=inert)
                      or _windows_sync_folder(path, mounts, evidence))
             if found is not None:
                 return Custody(False, found)
-        found = None if inert is not None else _vault_application_sync(vault, evidence)
+        if entering and (mount := _network_mount(store_directory)) is not None:
+            return Custody(False, f"the live store would be on the network drive {mount}")
+        found = None if sole or inert is not None else _vault_application_sync(vault, evidence)
         if found is not None:
             return Custody(False, found)
     except (OSError, ValueError) as error:

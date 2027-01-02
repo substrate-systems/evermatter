@@ -392,7 +392,8 @@ def _request(monkeypatch, manager: Asked, who: RequestPrincipal, policy: list[st
     monkeypatch.setattr(save_route, "_route", lambda _root: SimpleNamespace(grant=lambda _manager: {}))
     monkeypatch.setattr(save_route.save_rebuild, "activation", lambda _root, _command: "opening")
     monkeypatch.setattr(save_route.save_rebuild, "admit", lambda *_args: True)
-    monkeypatch.setattr("evermatter.save_state_notes.watch", lambda _root: lambda: True)  # its folders are invented too
+    watch = SimpleNamespace(listing=None, census=None)  # its folders are invented too
+    monkeypatch.setattr("evermatter.save_state_notes.watch", lambda _root: watch)
     monkeypatch.setattr(save_route, "_state", lambda *_a, **_k: policy.append("the policy that came later") or {})
     monkeypatch.setattr(read_engine_client, "governance_digest", lambda _root: policy[-1])
     monkeypatch.setattr(read_engine_client, "principal_frame", lambda *_a: {})

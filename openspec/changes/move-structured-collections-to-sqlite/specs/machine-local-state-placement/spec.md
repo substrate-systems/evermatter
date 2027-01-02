@@ -2,7 +2,7 @@
 
 ### Requirement: Persistent machine-local state lives outside the vault
 
-The current collection-store GA deployment SHALL use one hosting node with consistent backups and explicit restore. Its single-host/no-sync custody proof SHALL remain required. Multi-endpoint sync adapters and fleet custody acceptance below SHALL be deferred beyond that GA. No file-sync product SHALL be required to deploy the single-host store. This scope SHALL NOT weaken canonical-state placement, local publication custody or supported-reader compatibility.
+The current collection-store GA deployment SHALL use one hosting node with consistent backups and explicit restore. Its single-host/no-sync custody proof SHALL remain required. A vault that brought its own coordinator follows `writer-lease-fencing`, "The store of a vault with its own coordinator stays writable". Multi-endpoint sync adapters and fleet custody acceptance below SHALL be deferred beyond that GA. No file-sync product SHALL be required to deploy the single-host store. This scope SHALL NOT weaken canonical-state placement, local publication custody or supported-reader compatibility.
 
 Every persistent vault-scoped machine-local family SHALL be classified as
 `external-state` and live under a per-user, per-vault state root outside the

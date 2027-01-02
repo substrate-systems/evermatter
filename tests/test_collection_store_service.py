@@ -392,6 +392,7 @@ def offline_create(root, manifest_file, path, *, why):
     """The owner's `evermatter collections create`, with the operator credential in its own shell."""
     with pytest.MonkeyPatch.context() as shell:
         shell.setenv(OPERATOR, "operator")
+        shell.setenv("EVERMATTER_VAULT_PATH", str(root))
         return cli._collections_main(["create", "--vault", str(root), "--manifest-path", path,
                                       "--manifest-file", str(manifest_file), "--why", why])
 
