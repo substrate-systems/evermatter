@@ -49,8 +49,14 @@ def test_each_phase_writes_only_what_it_makes():
     assert {phase: writable(phase) for phase in PHASES} == {
         "plan": memory | scratch | {"/out"}, "apply": memory | scratch | {"/new"}, "verify": memory | scratch,
         "restored": memory | scratch, "older": memory, "prune": memory}
-    data = [each for each in pod_of("apply")["volumes"] if each["name"] == "data"]
-    assert data[0]["persistentVolumeClaim"] == {"claimName": "cell-data", "readOnly": True}
+
+
+@pytest.mark.parametrize(("phase", "read_only"), [("plan", False), ("verify", False), ("apply", True)])
+def test_a_phase_beside_the_serving_cell_shares_its_mount(phase, read_only):
+    """Defect: the driver refuses a read-only mount of a volume that the cell has open, so the plan never started."""
+    [data] = [each for each in pod_of(phase)["volumes"] if each["name"] == "data"]
+    assert data["persistentVolumeClaim"] == {"claimName": "cell-data", "readOnly": read_only}
+    assert "/data" not in writable(phase)
 
 
 def test_a_claim_of_the_run_is_like_the_cells_own():

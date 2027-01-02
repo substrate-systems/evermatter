@@ -103,7 +103,9 @@ def render_job(
     ]
     if with_data:
         mounts += [("data", "/data", True), ("removal", SCRATCH_DIR, False)]
-        volumes += [_claim("data", data_claim, read_only=True), _claim("removal", name_of("scratch", run))]
+        # Beside the serving cell the volume is mounted for writing already, and the driver refuses a second mount that
+        # is read-only. There only the container's own mount is read-only.
+        volumes += [_claim("data", data_claim, read_only=phase not in _BESIDE_THE_CELL), _claim("removal", name_of("scratch", run))]
     if phase == "plan":
         mounts.append(("out", OUT_DIR, False))
         volumes.append({"name": "out", "emptyDir": {"medium": "Memory", "sizeLimit": "64Mi"}})
