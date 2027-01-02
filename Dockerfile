@@ -702,7 +702,8 @@ RUN --network=none \
 
 # EVERMATTER_LOG_DIR: no runtime log ever lands on the tenant volume D8 backs up,
 # even without the manifest setting it (design D1.2 "Log directory"). D2's
-# writable `/tmp` emptyDir is where this actually lands at runtime.
+# writable `/tmp` emptyDir is where this actually lands at runtime. That volume is
+# 64 MiB of the cell's own memory, so each log keeps 1 MiB and three older files.
 #
 # FASTMCP_CHECK_FOR_UPDATES / FASTMCP_SHOW_SERVER_BANNER: a cell's
 # NetworkPolicy grants no egress at all, not even DNS (D5), so FastMCP's
@@ -724,6 +725,8 @@ ENV EVERMATTER_CONTAINER_VARIANT=cloud \
     EVERMATTER_DISABLE_CLIP=1 \
     ORT_DISABLE_TELEMETRY=1 \
     EVERMATTER_LOG_DIR=/tmp/exomem-logs \
+    EVERMATTER_LOG_MAX_MB=1 \
+    EVERMATTER_LOG_BACKUPS=3 \
     FASTMCP_CHECK_FOR_UPDATES=off \
     FASTMCP_SHOW_SERVER_BANNER=false
 

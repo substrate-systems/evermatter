@@ -973,7 +973,8 @@ def start_embedded(
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP)
     listener.bind(("127.0.0.1", 0))
     server = uvicorn.Server(
-        uvicorn.Config(app, log_level="error", ws="none", lifespan="off", access_log=False)
+        # Logging is process-wide: uvicorn's own log setup closes every handler that the host process opened.
+        uvicorn.Config(app, log_level="error", ws="none", lifespan="off", access_log=False, log_config=None)
     )
     thread = threading.Thread(
         target=server.run, kwargs={"sockets": [listener]}, name="embedded-lease-coordinator", daemon=True

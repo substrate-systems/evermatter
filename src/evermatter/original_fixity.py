@@ -360,7 +360,9 @@ def _bindings(vault: Path) -> Iterator[_Found]:
                          False, False)
     for entry in adoption_plan.read_import_index(vault):
         # The parsed front matter decides, never the page body: a damaged fence must stay a text original.
-        if originals.is_sha256(entry.original_sha256) and entry.bound_original is None:
+        # The store lists a page before the page has a file, and only a file can be damaged.
+        if (originals.is_sha256(entry.original_sha256) and entry.bound_original is None
+                and os.path.lexists(vault / entry.path)):
             yield _Found(entry.path, str(entry.original_sha256), TEXT, entry.path, None, False, False)
 
 
@@ -515,12 +517,30 @@ def _held(vault: Path, row: Row) -> Iterator[reserved_paths.GenericBinarySource]
         raise _Unreadable("the shared original pool is unreadable") from None
 
 
+def _file_text(page: bytes) -> str | None:
+    """The original text that a Source page's file fences, or None when the file is not in the import's format.
+
+    The file is judged in store mode too: this check looks for damage and outside edits of the vault's files, and the
+    route names the store's own page as the good copy. The projector ends the file of a page that has relationships
+    with a block that is no part of the original. Only that last block is set aside, and only when the whole page is not
+    in the format: an imported text can itself hold such a block, or a line of one.
+    """
+    from . import adopt
+    from .vault_store import relationship_files
+
+    text = adopt.text_source_body(page.decode("utf-8"))
+    if text is not None:
+        return text
+    try:
+        return adopt.text_source_body(relationship_files.strip_last_block(page).decode("utf-8"))
+    except OpError:
+        return None  # The block is cut or edited, so it is not what the projector wrote.
+
+
 def _parts(row: Row, stream: BinaryIO) -> Iterator[bytes]:
     """The bytes the binding hashes: the file, a pool blob's uncompressed member, or the fenced text."""
-    from . import adopt
-
     if row.kind == TEXT:
-        body = adopt.text_source_body(stream.read().decode("utf-8"))
+        body = _file_text(stream.read())
         if body is None:
             raise _Undecodable
         yield body.encode("utf-8")
@@ -939,7 +959,10 @@ def _text_route(vault: Path, row: Row) -> list[dict[str, str]]:
         text = None
     if text is not None and hashlib.sha256(text.encode("utf-8")).hexdigest() == row.sha256:
         route.append({"source": VAULT_STORE, "path": row.path})
-    entries = adoption_plan.read_import_entries(vault, vault / row.path)
+    try:
+        entries = adoption_plan.read_import_entries(vault, vault / row.path)
+    except (sqlite3.Error, RuntimeError):
+        entries = []
     route.extend({"source": IMPORT_AGAIN, "path": path}
                  for path in dict.fromkeys(str(entry.imported_from) for entry in entries))
     return route
@@ -1615,7 +1638,7 @@ def _trash_changed(vault: Path, filesystem, parent, damaged_name: str, written: 
     with filesystem.parent(planned.parent.as_posix(), create=True, access="mutate").require() as folder:
         leaf = free_trash_path(planned, lambda slot: _exists(filesystem, folder, slot.name)).name
         metadata = {
-            "original_path": row.path, "trashed_at": now.isoformat(), "deleted_by": "exomem",
+            "original_path": row.path, "trashed_at": now.isoformat(), "deleted_by": "evermatter",
             "reason": "original_fixity", "cause": cause,
             "expected_sha256": row.sha256, "found_sha256": hashed.sha256,
         }
