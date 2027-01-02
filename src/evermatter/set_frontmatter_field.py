@@ -777,6 +777,8 @@ def plan_field_project_keys(
         plan = project_keys.plan_project_keys(
             vault_root, candidates, folders=dict(folders) if folders else None
         )
+    except project_keys.ProjectKeyTypoError as error:
+        raise SetFrontmatterError("PROJECT_KEY_TYPO", str(error)) from error
     except ValueError:
         # Preserve the legacy escape hatch: invalid values land and are later
         # surfaced by audit rather than mutating the registry.

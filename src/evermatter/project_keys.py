@@ -760,6 +760,16 @@ def _told_apart(vault_root: Path, held: tuple[str, str], new: str) -> bool:
         vault_root, [(f"{area}/{names[0]}/", f"{area}/{names[1]}/") for area in above], (held[0].lower(), new.lower()))
 
 
+def _refuse_slip_out_of_a_rule(vault_root: Path, new: str, held: Mapping[str, str]) -> None:
+    """Refuse the `new` key where an access rule tells it from a close one in `held` (key to folder).
+
+    `plan_project_keys` asks for every route that registers a key, so that none of them can leave the question out.
+    """
+    for close in word_match.near_words(new, word_match.known(held), widely=True):
+        if _told_apart(vault_root, (close, held[close]), new):
+            raise ProjectKeyTypoError(new, close, _levenshtein(new, close))
+
+
 def meant_keys(vault_root: Path, keys: Iterable[str]) -> list[str]:
     """Each project key as the save stores it, in order.
 
@@ -784,9 +794,7 @@ def meant_keys(vault_root: Path, keys: Iterable[str]) -> list[str]:
             continue
         spelled = re.sub(r"[\s_]+", "-", key.strip().lower())
         new = spelled if _SLUG_RE.fullmatch(spelled) else key
-        for close in word_match.near_words(new, spellings, widely=True):
-            if _told_apart(vault_root, (close, held[close]), new):
-                raise ProjectKeyTypoError(new, close, _levenshtein(new, close))
+        _refuse_slip_out_of_a_rule(vault_root, new, held)
         if near := word_match.near_words(new, spellings):
             word_match.note(
                 f"Its project is the new {new}, close to the known {near[0]}. If that is wrong, set the project on the page")
@@ -944,6 +952,7 @@ def plan_project_keys(
                     raise ValueError("prepared project registration no longer matches")
                 introductions.append(replay)
             continue
+        _refuse_slip_out_of_a_rule(root, raw, proposed_folders)
         named = (folders or {}).get(raw) if replay is None else None
         folder_name = replay.folder if replay is not None else (
             require_portable_folder(named) if named is not None else _title_case_slug(raw, known_folders)

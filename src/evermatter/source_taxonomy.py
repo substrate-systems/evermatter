@@ -1333,7 +1333,7 @@ def register(
     from .vault import batch_atomic_write
 
     taxonomy = load_taxonomy(vault_root)
-    kind_resolution = taxonomy.resolve_kind(kind) if kind is not None else None
+    kind_resolution = taxonomy.resolve_kind_for_write(kind, vault_root) if kind is not None else None
     domain_resolution = taxonomy.resolve_domain(domain) if domain is not None else None
     plan = plan_registrations(
         vault_root, kind=kind_resolution, domain=domain_resolution

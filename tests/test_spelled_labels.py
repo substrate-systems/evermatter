@@ -410,6 +410,14 @@ def test_a_slip_of_a_project_under_an_access_rule_is_refused_by_every_save(vault
     with pytest.raises(set_frontmatter_field.SetFrontmatterError) as edit:
         set_frontmatter_field.set_frontmatter_field(vault, path=known.path, field="project", value="harbor", why="a slip")
     assert edit.value.code == "PROJECT_KEY_TYPO" and "'harbour'" in edit.value.reason and "'harbour'" in source.value.reason
+    # A curation plan edits a pointer field and moves a page with fields through these two.
+    with pytest.raises(set_frontmatter_field.SetFrontmatterError, match="PROJECT_KEY_TYPO|'harbour'"):
+        set_frontmatter_field.set_pointer_field(
+            vault, path=known.path, field="project", value="harbor", why="a slip", expected_hash=None, validate_only=True)
+    with pytest.raises(set_frontmatter_field.SetFrontmatterError, match="PROJECT_KEY_TYPO|'harbour'"):
+        set_frontmatter_field.pointer_patch_writes(vault, {"project": "harbor"})
+    with pytest.raises(project_keys.ProjectKeyTypoError):
+        project_keys.plan_project_keys(vault, ["harbor"])
     assert (vault / known.path).read_bytes() == before
     assert "harbor" not in project_keys.load_project_registry(vault).project_to_folder
 

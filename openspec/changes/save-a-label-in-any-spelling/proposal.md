@@ -35,7 +35,7 @@ space. The agent then sent the same material twice, or lost it.
 - An operation, a setting and a fixed option of a tool choose what the call does. They take another spelling, never a
   near word.
 - A new project or source kind that is close to a known one still asks when an access rule tells the two apart, by the
-  project or by the folder, also when an edit sets the project of a page. Without this a slip would take a private page
+  project or by the folder, also when an edit or a curation plan sets the project of a page. Without this a slip would take a private page
   out of its rule. Every folder that a project files is asked about, also that of a note type that the vault added, and
   a rule with a wildcard counts like one that is written out.
 - The cost of that question: beside a project or kind under a rule, a new one within two letters is refused, so beside a

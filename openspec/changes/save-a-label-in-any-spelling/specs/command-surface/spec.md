@@ -68,7 +68,7 @@ A new kind within two edits of a known one, a digit counted as a letter, SHALL b
 
 ### Requirement: A project near one that an access rule tells apart is asked about
 
-A new project key within two edits of a known one, a digit counted as a letter, SHALL be refused when an access rule can judge a page of the one project otherwise than a page of the other, by its project or by any folder that a project files. A rule with a wildcard SHALL count as one that is written out. This holds for a note, a source, a link and an edit of the project of a page. The refusal SHALL name the known project.
+A new project key within two edits of a known one, a digit counted as a letter, SHALL be refused when an access rule can judge a page of the one project otherwise than a page of the other, by its project or by any folder that a project files. A rule with a wildcard SHALL count as one that is written out. This holds for every call that registers a project: a note, a source, a link, an edit of the project of a page, and a step of a curation plan. The refusal SHALL name the known project.
 
 #### Scenario: A slip of a project that an access rule names
 
