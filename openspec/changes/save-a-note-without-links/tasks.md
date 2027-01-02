@@ -1,6 +1,6 @@
 # Tasks
 
-This change ships alone, before `save-the-note-first`. Groups 1 to 3 go into one pull request, because the warning without the new texts would invite a second note. A check that names an old test means: the test takes the new rule in the same commit, never a skip.
+This change ships before `save-the-note-first`. Groups 1 to 3 go into one pull request, because the warning without the new texts would invite a second note. A check that names an old test means: the test takes the new rule in the same commit, never a skip.
 
 ## 1. Inventory and cases
 
