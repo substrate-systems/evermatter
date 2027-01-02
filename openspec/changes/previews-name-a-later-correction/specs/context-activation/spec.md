@@ -2,7 +2,7 @@
 
 ### Requirement: A preview names a later correction
 
-A preview of a page is a short text that a reply shows in its place: its catalogue description, the reason of a connection that quotes it, its identity line, or its authored summary in the recent context. A preview SHALL NOT state a claim that the page itself has corrected without saying that a correction exists.
+A preview of a page is a short text that a reply shows in its place: its catalogue description, the reason of a connection that quotes it, its identity line, or its authored summary in the recent context. A preview that states a claim that the page itself has corrected SHALL say so beside its words.
 
 #### Scenario: The first paragraph states a corrected claim
 - **WHEN** the first paragraph of a page says that a winch lifts 400 kg, and a later observation that replaces this one says 250 kg
@@ -20,6 +20,10 @@ A correction SHALL be a unit of the page whose relation has the registry behavio
 - **WHEN** a third observation replaces the one that replaced the first
 - **THEN** the notice states the text of the third
 
+#### Scenario: The correction is a relation in the store alone
+- **WHEN** a claim of a page is recorded as the replacement of another by a relation that the store holds, and the page's text stays as it was
+- **THEN** the next fold of the catalogue adds the notice, and a fold after that relation was retired takes it away
+
 #### Scenario: A later paragraph replaces nothing
 - **WHEN** a later paragraph states another value and names no observation that it replaces
 - **THEN** the preview carries no notice
@@ -30,11 +34,35 @@ A correction SHALL be a unit of the page whose relation has the registry behavio
 
 ### Requirement: The notice of a correction
 
-A preview with a correction SHALL keep its own words and add a notice: a fixed lead-in and the text that holds now. The correction of a claim that the preview states SHALL come first, then the newest, and the notice SHALL count those it does not show. A notice whose text the preview already states MAY be left out. A skill's description SHALL carry no notice.
+A preview whose words state a replaced text SHALL keep them and add a notice: a fixed lead-in and the text that holds now, the newest correction first, with a count of the corrections that it does not show. Words state a text when they hold it whole, apart from letter case, spaces, links and a full stop at its end, and not as a part of a longer word or number.
 
 #### Scenario: Two claims were corrected
-- **WHEN** a page corrected two claims and the preview states one of them
+- **WHEN** a page corrected two claims and its description states one of them
 - **THEN** the notice shows the correction of that one and counts the other
+
+#### Scenario: A longer number is not the corrected one
+- **WHEN** a page corrected "Room 1" and its first paragraph says "room 12"
+- **THEN** no preview calls that paragraph corrected
+
+### Requirement: Words that nobody corrected
+
+A preview that stands for the whole page and states none of its replaced texts SHALL add only the number of the corrected lines of the page, with no value and nothing about which is later. It SHALL leave out a correction whose current text it states. A connection's reason SHALL be judged on the line that it quotes, and where that line states no replaced text it SHALL be what it is without the correction. A skill's description SHALL carry neither a notice nor a count.
+
+#### Scenario: The summary was written again after the correction
+- **WHEN** a page corrected 400 kg to 250 kg and its summary was later changed to say 300 kg
+- **THEN** the description is the summary and "(1 corrected line on this page)", and it states neither of the other two values
+
+#### Scenario: A connection quotes another line
+- **WHEN** the line that links two pages states no corrected text, and another line of its page was corrected
+- **THEN** the reason of the connection is the same as before that correction
+
+### Requirement: A text that cannot be quoted
+
+Where the text that holds now has a link, or has an end date, a preview SHALL count the correction and SHALL NOT quote it. What the catalogue keeps of a correction SHALL name no link's target.
+
+#### Scenario: The text that holds now is a link
+- **WHEN** a page says who runs a winch by a link, and a later observation that replaces this one names another page by a link
+- **THEN** the preview adds "(1 corrected line on this page)", and neither a broken sentence nor the other page's name
 
 ### Requirement: A notice keeps the preview's limit
 
@@ -46,8 +74,12 @@ A preview with a notice SHALL stay within the limit that its field has without o
 
 ### Requirement: Corrections in the catalogue and the engines
 
-The Python and the native engine SHALL give the same previews. A page whose units cannot be read SHALL keep its preview without a notice, SHALL NOT stop the previews of other pages, and SHALL be logged. A catalogue built before the corrections were noted SHALL keep serving its rows, marked stale, until one background fold has noted them.
+The Python and the native engine SHALL give the same previews. A page whose units cannot be read SHALL keep its preview without a notice, SHALL NOT stop the previews of other pages, and SHALL be logged. A catalogue built before the corrections were noted SHALL keep serving its rows, marked stale, until one fold has noted them, and SHALL be folded also when no page moved. Replacements that a fold could not read SHALL be read by a later one.
 
 #### Scenario: An upgrade
-- **WHEN** a catalogue from before the corrections is first read
-- **THEN** its rows are served as stale, the native engine leaves recall to Python, and after one background fold the rows carry the notices
+- **WHEN** a server first reads a catalogue from before the corrections, and no page changed since it was folded
+- **THEN** its rows are served as stale, the native engine leaves recall to Python, one background fold is scheduled, and after it the rows carry the notices
+
+#### Scenario: Back to an older release and forward again
+- **WHEN** an older release folded the catalogue after this one
+- **THEN** this release marks it stale and folds it once more

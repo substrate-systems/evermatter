@@ -8,8 +8,10 @@
 - [x] 2.2 The catalogue notes it in the description and for the page's first paragraph, and folds an older catalogue once.
 - [x] 2.3 The identity line, the recent summary, the ledes of packs and timelines and the note lines of a brief carry it.
 - [x] 2.4 The native engine reads the new column and has the same rule for a connection's reason.
+- [x] 2.5 A correction is quoted only beside words that state the replaced text; any other preview of the page counts it.
+- [x] 2.6 An older catalogue is folded when it is first read, and a replacement that is a relation alone reaches the row and leaves it.
 
 ## 3. Proof
 
-- [x] 3.1 The tests of the changed modules and of the native engine pass, with one recall of a corrected page that both engines answer alike.
+- [x] 3.1 The tests of the changed modules and of the native engine pass, with recalls of corrected pages that both engines answer alike.
 - [ ] 3.2 After the release, a first recall about an invented page with a corrected claim gives the value that holds now.
