@@ -35,7 +35,6 @@ from evermatter import (
     reporting_detail,
     served_context,
     serving_vault,
-    skills_context,
     standing_rules,
     working_set,
     working_set_runtime,
@@ -238,66 +237,41 @@ def test_the_skill_that_fits_the_turn_survives_the_general_list(vault: Path, rep
     assert reply["task_context"]["candidates"]
 
 
-ALWAYS = "evermatter://memory/skill-kiln-fault"
-
-
 def _with_always(packet: dict[str, Any]) -> dict[str, Any]:
-    packet["skills"]["items"].insert(0, _skill("kiln-fault", "Log a kiln fault, unasked, when a firing goes wrong."))
+    """The packet of an owner who marked a skill, which shares no word with the turn, as always shown."""
+    fault = _skill("kiln-fault", "Log a kiln fault, unasked, when a firing goes wrong.")
+    packet["skills"] |= {"always": [fault], "always_advice": "Use these in every turn where one applies."}
     return packet
 
 
 @pytest.mark.parametrize("size", SIZES[1:])
-def test_a_skill_that_is_always_shown_survives_a_short_reply(vault: Path, reply_text, monkeypatch, size: int) -> None:
-    """The turn shares no word with the skill, so nothing but the owner's mark keeps it in the reply."""
-    monkeypatch.setattr(skills_context, "always_shown", lambda _root: frozenset({ALWAYS}))
-
+def test_a_skill_that_is_always_shown_survives_a_short_reply(vault: Path, reply_text, size: int) -> None:
     reply = json.loads(reply_text(_with_always(_packet()), max_chars=size, turn="what did the potter say on tuesday"))
 
-    assert reply["skills"]["always"] == [
-        {"name": "kiln-fault", "when": "Log a kiln fault, unasked, when a firing goes wrong.", "ref": ALWAYS}]
-    assert "without being asked" in reply["skills"]["always_advice"]
+    assert [item["ref"] for item in reply["skills"]["always"]] == ["evermatter://memory/skill-kiln-fault"]
+    assert reply["skills"]["always_advice"]
     assert reply["task_context"]["candidates"]
     assert "skills" in reply["omitted"]
 
 
-def test_a_marked_skill_takes_no_room_from_the_first_lead(vault: Path, reply_text, monkeypatch) -> None:
-    monkeypatch.setattr(skills_context, "always_shown", lambda _root: frozenset({ALWAYS}))
+def test_a_marked_skill_comes_when_the_caller_holds_the_list(vault: Path, reply_text) -> None:
+    packet = _with_always(_packet())
+    packet["skills"] = {"state": "unchanged", "generation": "g", "items": [], "omitted": 0,
+                        **{key: packet["skills"][key] for key in ("always", "always_advice")}}
 
+    reply = json.loads(reply_text(packet, max_chars=6000))
+
+    assert [item["name"] for item in reply["skills"]["always"]] == ["kiln-fault"]
+
+
+def test_a_marked_skill_takes_no_room_from_the_first_lead(vault: Path, reply_text) -> None:
     reply = json.loads(reply_text(_with_always(_packet()), max_chars=SIZES[0]))
 
     assert reply["task_context"]["candidates"]
 
 
-def test_a_skill_without_the_mark_is_cut_as_before(vault: Path, reply_text, monkeypatch) -> None:
-    monkeypatch.setattr(skills_context, "always_shown", lambda _root: frozenset())
-    ask = {"max_chars": 2500, "turn": "what did the potter say on tuesday"}
-
-    reply = json.loads(reply_text(_with_always(_packet()), **ask))
-
-    assert "kiln-fault" not in json.dumps(reply)
-    assert reply == json.loads(reply_text(_with_always(_packet()), **ask))
-
-
-def test_a_list_that_fits_whole_shows_the_marked_skill_apart_and_once(vault: Path, reply_text, monkeypatch) -> None:
-    monkeypatch.setattr(skills_context, "always_shown", lambda _root: frozenset({ALWAYS}))
-
-    skills = json.loads(reply_text(_with_always(_small()), max_chars=20_000))["skills"]
-
-    assert [item["name"] for item in skills["always"]] == ["kiln-fault"]
-    assert "kiln-fault" not in [item["name"] for item in skills["items"]]
-
-
-def test_a_mark_shows_no_skill_that_the_released_list_does_not_hold(vault: Path, reply_text, monkeypatch) -> None:
-    monkeypatch.setattr(skills_context, "always_shown", lambda _root: frozenset({ALWAYS}))
-
-    reply = json.loads(reply_text(_packet(), max_chars=6000))
-
-    assert "always" not in reply["skills"] and "kiln-fault" not in json.dumps(reply)
-
-
-def test_a_marked_skill_never_makes_a_small_recall_fail(vault: Path, reply_text, monkeypatch) -> None:
-    plain = next(size for size in range(500, 3000, 25) if _answers(reply_text, _with_always(_packet()), size))
-    monkeypatch.setattr(skills_context, "always_shown", lambda _root: frozenset({ALWAYS}))
+def test_a_marked_skill_never_makes_a_small_recall_fail(vault: Path, reply_text) -> None:
+    plain = next(size for size in range(500, 3000, 25) if _answers(reply_text, _packet(), size))
 
     assert _answers(reply_text, _with_always(_packet()), plain)
 

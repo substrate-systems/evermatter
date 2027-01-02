@@ -12,9 +12,8 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-import sqlite3
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -140,6 +139,8 @@ class _Candidate:
     signature: str = ""
     #: The authored description that the summary was cut from. Egress reads it for a released bridge's page.
     uncut: str = ""
+    #: The item with the longer summary that a skill of every recall has; None for every other item.
+    always: dict[str, Any] | None = None
 
     def unit(self) -> dict[str, Any]:
         """The unit shape that admission and terminal egress decide for this item."""
@@ -260,8 +261,10 @@ def _of_the_turn(root: Path, candidates: list[_Candidate], domains: Collection[s
     return [candidates[at] for at in sorted(range(len(candidates)), key=tiers.__getitem__) if tiers[at] < 2]
 
 
-#: How many skills a recall shows whatever its size. Each is at most one summary long, so they stay a small part of it.
-ALWAYS_MAX = 3
+#: The room of the skills that the owner wants in every recall, and of one summary among them. They take it from what a
+#: turn found, so it holds two or three skills. Further ones stand first in the listing.
+ALWAYS_MAX_CHARS = 1200
+ALWAYS_SUMMARY_CHARS = 400
 
 
 def _always_advice() -> str:
@@ -272,34 +275,8 @@ def _always_advice() -> str:
     )
 
 
-def always_shown(root: Path) -> frozenset[str]:
-    """The references of the skills that the owner marked as always shown, whoever asks; empty when none can be read."""
-    if not vault_skills.enabled():
-        return frozenset()
-    catalogue = context_catalogue.ContextCatalogue(root)
-    try:
-        return catalogue.skill_refs_in_mode(vault_skills.MODE_ALWAYS)
-    except sqlite3.Error:
-        return frozenset()
-    finally:
-        catalogue.close()
-
-
-def lift_always(packet: dict[str, Any], refs: Collection[str]) -> dict[str, Any]:
-    """`packet` with the listed skills of `refs` in `skills.always`, apart from the long list and its advice.
-
-    Only an item that the released list holds is lifted, so this shows a caller nothing that the list did not.
-    """
-    block = packet.get("skills")
-    if not refs or not isinstance(block, Mapping):
-        return packet
-    listed = [item for item in block.get("items") or () if isinstance(item, Mapping)]
-    lifted = [item for item in listed if item.get("kind") == vault_skills.KIND_SKILL and item.get("ref") in refs][:ALWAYS_MAX]
-    if not lifted:
-        return packet
-    always = [{"name": item["name"], "when": item.get("when") or item.get("summary") or "", "ref": item["ref"]} for item in lifted]
-    rest = [item for item in listed if item not in lifted]
-    return {**packet, "skills": {"always_advice": _always_advice(), "always": always, **block, "items": rest}}
+def _always_more() -> str:
+    return "The owner marked more skills than these have room for: the others stand first in the list of skills."
 
 
 class Listing(NamedTuple):
@@ -338,6 +315,7 @@ def compile_listing(
     `skills_turn_max_chars`: first those whose topics resolve to one of `domains` (the registered domains the turn touches, with their
     ancestors), then those on a page of `reached` (the paths the turn's task context reached). They sit outside the
     generation and are sent on every turn that has them, held catalogue or not.
+    The skills that the owner marked with `always-show` come in `always`, on every turn and outside the generation.
     With `behind`, the caller cannot confirm that the stored rows show every committed skill write: the block lists
     what they hold in state `behind`, with a `note` saying so, and is never `unchanged`, so a caller holds none of it.
     A listing that the request's deadline cut takes the same state.
@@ -363,16 +341,18 @@ def compile_listing(
         if own_catalogue:
             catalogue.close()
 
-    def candidate_of(item: dict[str, Any], entry: Any) -> _Candidate:
+    def candidate_of(item: dict[str, Any], entry: Any, always: dict[str, Any] | None = None) -> _Candidate:
         # Egress reads the whole authored text that any served field is cut from, `when` included.
         authored = f"{entry.description} {entry.skill_when}" if item.get("when") else entry.description
-        return _Candidate(item, entry.path, entry.topics, entry.source_signature, uncut=" ".join(authored.split()))
+        return _Candidate(item, entry.path, entry.topics, entry.source_signature, " ".join(authored.split()), always)
 
-    # A skill that is always shown keeps its line however long the list is: `lift_always` takes it from there.
+    # Marked skills first: those without room in `always` then keep a line in the list.
     skills.sort(key=lambda entry: entry.skill_mode != vault_skills.MODE_ALWAYS)
     # Native omission is the caller's own listing, so it follows the visibility test and counts nowhere.
     candidates = [
-        candidate_of(_skill_item(entry, summary_chars), entry) for entry in skills if entry.skill not in native
+        candidate_of(_skill_item(entry, summary_chars), entry, _skill_item(entry, ALWAYS_SUMMARY_CHARS)
+                     if entry.skill_mode == vault_skills.MODE_ALWAYS else None)
+        for entry in skills if entry.skill not in native
     ] + [
         candidate_of(
             {
@@ -398,8 +378,17 @@ def compile_listing(
     served: list[dict[str, Any]] = []
     listed: list[_Candidate] = []
     unlisted: list[_Candidate] = []
-    used = 0
+    used = always_used = 0
+    always: list[_Candidate] = []
+    more = False
     for candidate in admitted:
+        if candidate.always is not None:
+            cost = len(vault_skills.item_line(candidate.always)) + 1
+            if always_used + cost <= ALWAYS_MAX_CHARS:
+                always.append(replace(candidate, item=candidate.always))
+                always_used += cost
+                continue
+            more = True
         cost = len(vault_skills.item_line(candidate.item)) + 1
         if used + cost > max_chars:
             block["omitted"] += 1
@@ -419,7 +408,7 @@ def compile_listing(
     block["generation"] = _digest({"items": block["items"], "names": names, "omitted": block["omitted"]})
     # What this generation offers, held before an unchanged block empties its items: the served-context record keeps
     # it once per generation, and an unchanged response is the first to see a generation that a release left unrecorded.
-    offered = [c.item["ref"] for c in (*listed, *named) if c.item["kind"] == vault_skills.KIND_SKILL]
+    offered = [c.item["ref"] for c in (*always, *listed, *named) if c.item["kind"] == vault_skills.KIND_SKILL]
     if behind or cut:
         block["state"] = BEHIND
         block["note"] = " ".join(note() for note, said in ((_behind_note, behind), (_cut_note, cut)) if said)
@@ -434,6 +423,12 @@ def compile_listing(
             block["names_advice"] = _names_advice()
         # Terminal egress decides the whole unit each name comes from, so a name never outlives its page's release.
         served.extend(candidate.unit() for candidate in named)
+    if always:
+        # Outside the generation and on every turn, also for a caller that holds the list: the turn that needs such a
+        # skill is often a late one.
+        block["always"] = [candidate.item for candidate in always]
+        block["always_advice"] = f"{_always_advice()} {_always_more()}" if more else _always_advice()
+        served.extend(candidate.unit() for candidate in always)
     return Listing(root, caller, block, served, offered, unlisted, turn_chars)
 
 

@@ -795,6 +795,9 @@ def _compact_block(name: str, block: Any) -> dict[str, Any] | None:
     if not isinstance(block, Mapping):
         return block if block else None
     state = block.get("state") or block.get("reason")
+    if name == "skills" and block.get("always") and state in {"empty", _UNCHANGED}:
+        # No list to show on this turn, but the owner wants these skills on every one.
+        return {key: block[key] for key in ("always_advice", "always")}
     if name not in _EVERY_STATE and (state in {"empty", _UNAVAILABLE, _UNCHANGED} or block.get("unchanged") is True):
         return None
     kept = BLOCK_KEEP[name]

@@ -179,7 +179,7 @@ def metadata(packet: dict[str, Any]) -> dict[str, Any]:
         # The catalogue's generation as a client holds it, and the skills chosen for this turn in any state. References only.
         "skills_generation": held_session_generation(skills),
         "skills_turn_refs": [
-            item["ref"] for item in skills.get("turn_items", ()) if item.get("kind") == vault_skills.KIND_SKILL and item.get("ref")
+            item["ref"] for item in (*skills.get("always", ()), *skills.get("turn_items", ())) if item.get("kind") == vault_skills.KIND_SKILL and item.get("ref")
         ],
         "map_generation": map_block.get("generation", (packet.get("generation") or {}).get("map_generation")),
         "map_unchanged": map_block.get("unchanged") is True,

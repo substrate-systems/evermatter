@@ -661,8 +661,8 @@ def test_the_listing_offers_the_skills_and_collections_that_the_worker_offers(
             f"Lamp part {at}", f"Clean part {at} of the lamp.\n", type="procedure", name=f"lamp-part-{at:02}",
             description=long.format(f"part {at}"), **({"topics": "[ops]"} if at % 7 == 0 else {}),
             **({"when_to_use": "Before the \u00e4lvsborg lamp is lit"} if at % 5 == 0 else {}),
-            # The last of the list by name, which has no line in it without its key.
-            **({"always-show": "true"} if at == 47 else {}),
+            # One more than `always` has room for.
+            **({"always-show": "true", "when_to_use": "The lamp is lit" + ", or smokes" * 40} if at >= 46 else {}),
         )
         for at in range(48)
     }
@@ -684,6 +684,7 @@ def test_the_listing_offers_the_skills_and_collections_that_the_worker_offers(
     # The agent said that it has this one.
     assert "lantern-care" not in shown[-1]
     assert all(any(key in listing for listing in listings) for key in ("names", "turn_items"))
+    assert all([item["name"] for item in listing["always"]] == ["lamp-part-46"] for listing in listings)
     assert all(listing["items"][0]["name"] == "lamp-part-47" for listing in listings)
 
 

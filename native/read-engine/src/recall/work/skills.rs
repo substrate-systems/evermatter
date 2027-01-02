@@ -26,8 +26,6 @@ const NATIVE_LONGEST: usize = 128;
 pub struct Modes {
     /// The modes that keep a skill from being offered on its own, and the lifecycle classes that switch it off.
     withheld: HashSet<String>,
-    /// The modes whose skills the listing holds before all others.
-    first: HashSet<String>,
     off: HashSet<String>,
 }
 
@@ -35,6 +33,19 @@ impl Modes {
     pub fn offers(&self, mode: &str, class: Option<&String>) -> bool {
         !class.is_some_and(|class| self.off.contains(class)) && !self.withheld.contains(mode)
     }
+}
+
+/// The skills that the owner wants in every recall (`skills_context.ALWAYS_MAX_CHARS`).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Always {
+    mode: String,
+    /// The most characters of their lines, and of one summary.
+    lines: usize,
+    summary: usize,
+    advice: String,
+    /// Said where the lines have no room for all of them.
+    more: String,
 }
 
 /// `read_engine_recall_work._skills`.
@@ -50,6 +61,7 @@ struct Rules {
     kinds: [(String, String); 2],
     advice: String,
     names_advice: String,
+    always: Always,
     modes: Modes,
     /// The catalogue's rows may lack a skill that was written before this request.
     behind: bool,
@@ -93,9 +105,17 @@ pub fn admit(asked: &Asked, sent: Option<&Value>) -> Result<Box<dyn Part>, Reaso
 impl Part for Skills {
     fn attach(&self, recall: &Recall, draft: &mut Draft) -> Result<(), Reason> {
         let rules = &self.rules;
-        let (mut listed, mut unlisted) = (Vec::new(), Vec::new());
-        let mut used = 0;
+        let (mut always, mut listed, mut unlisted) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut used, mut used_always, mut more) = (0, 0, false);
         for item in self.items(recall) {
+            if self.marked(&item) {
+                let longer = self.skill(item.offer, item.name, rules.always.summary);
+                if fits(&mut used_always, length(&self.line(&longer)) + 1, rules.always.lines) {
+                    always.push(longer);
+                    continue;
+                }
+                more = true;
+            }
             if fits(&mut used, length(&self.line(&item)) + 1, rules.lines) {
                 listed.push(item);
             } else {
@@ -139,6 +159,14 @@ impl Part for Skills {
             delivered.extend(listed.iter().chain(named.iter().map(|(at, _)| &unlisted[*at])));
         }
 
+        // Outside the generation: a caller that holds the list still gets these on every turn.
+        if !always.is_empty() {
+            block.push(("always", J::Arr(always.iter().map(|item| self.served(item)).collect())));
+            let advice = &rules.always.advice;
+            block.push(("always_advice", J::str(if more { format!("{advice} {}", rules.always.more) } else { advice.clone() })));
+            delivered.extend(&always);
+        }
+
         let mut turn = Vec::new();
         if !unlisted.is_empty() && rules.turn > 0 {
             let mut used = 0;
@@ -174,24 +202,30 @@ impl Skills {
             recall.anchors.rows.iter().filter(|row| row.kind == "collection").map(|row| row.path.as_str()).collect();
         let mut items: Vec<Item> = Vec::new();
         for offer in &recall.world.offers {
-            let mut item = |kind: usize, name: &'a str, when: &str| {
-                let when = Some(when).filter(|when| !when.is_empty()).map(|when| clip(when, rules.summary));
-                items.push(Item { offer, kind, name, summary: summary(&offer.description, rules.summary), when });
-            };
             let skill = !offer.skill.is_empty() && !self.native.contains(&offer.skill);
             if skill && rules.modes.offers(&offer.mode, offer.class.as_ref()) {
-                item(0, &offer.skill, &offer.when);
+                items.push(self.skill(offer, &offer.skill, rules.summary));
             }
             if records.contains(offer.id.as_str()) {
-                item(1, &offer.title, "");
+                let summary = summary(&offer.description, rules.summary);
+                items.push(Item { offer, kind: 1, name: &offer.title, summary, when: None });
             }
         }
         // A collection's page can be a skill too, and its place among the collections does not follow the skill's mode.
         items.sort_by_key(|item| {
-            let later = item.kind == 0 && !rules.modes.first.contains(&item.offer.mode);
-            (item.kind, later, item.name, &item.offer.path)
+            (item.kind, item.kind == 0 && !self.marked(item), item.name, &item.offer.path)
         });
         items
+    }
+
+    fn marked(&self, item: &Item) -> bool {
+        item.kind == 0 && item.offer.mode == self.rules.always.mode
+    }
+
+    /// `_skill_item`.
+    fn skill<'a>(&self, offer: &'a Offer, name: &'a str, most: usize) -> Item<'a> {
+        let when = Some(&offer.when).filter(|when| !when.is_empty()).map(|when| clip(when, most));
+        Item { offer, kind: 0, name, summary: summary(&offer.description, most), when }
     }
 
     fn served(&self, item: &Item) -> J {

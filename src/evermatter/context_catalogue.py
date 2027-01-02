@@ -586,13 +586,6 @@ class ContextCatalogue:
         conn = self._connect()
         return [] if conn is None else [row[0] for row in conn.execute("SELECT entry_id FROM entries WHERE skill != ''")]
 
-    def skill_refs_in_mode(self, skill_mode: str) -> frozenset[str]:
-        """The ref, or the path of a page without one, of each skill whose keys set `skill_mode`."""
-        conn = self._connect()
-        return frozenset() if conn is None else frozenset(
-            str(ref or path) for ref, path in
-            conn.execute("SELECT ref, path FROM entries WHERE skill != '' AND skill_mode = ?", (skill_mode,)))
-
     def skill_file_rows(self) -> list[tuple[str, str, str | None]]:
         """Each `SKILL.md` page's `(path, skill name, status class)`, by path; the name is empty for a page that is no skill.
 

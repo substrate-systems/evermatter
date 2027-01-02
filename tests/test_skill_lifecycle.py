@@ -18,12 +18,12 @@ from test_skills_context import (  # noqa: F401 - the fixture
     _activate,
     _names,
     _refresh,
-    _set_budgets,
     skills_vault,
 )
 
 from evermatter import (
     memory_refs,
+    recall_summary,
     server,
     skill_block,
     skills_context,
@@ -63,32 +63,43 @@ def _read(root: Path, rel: str) -> dict:
     return read(root, rel)
 
 
-def test_a_skill_that_is_always_shown_is_listed_first_and_keeps_its_line_in_a_full_list(keyed_vault):
-    """A long list names its last skills only or leaves them out; the one that must never be missed would be among them."""
-    rel = f"{KB}/Skills/zz-log-a-fault/SKILL.md"
-    _keyed(keyed_vault, rel, "zz-log-a-fault", "always-show: true\nuser-invocable: false\n")
-    _refresh(keyed_vault)
-    whole = _activate(keyed_vault)["skills"]
-    _set_budgets(keyed_vault, skills_max_chars=vault_skills.chars({"items": whole["items"][:1]}), skills_names_max_chars=0)
+def _always(block: dict) -> list[str]:
+    return [item["name"] for item in block.get("always", ())]
 
-    assert _names(whole)[0] == "zz-log-a-fault"
-    assert _names(_activate(keyed_vault)["skills"]) == ["zz-log-a-fault"]
+
+def test_a_marked_skill_comes_on_every_turn_also_to_a_caller_that_holds_the_list(keyed_vault):
+    """A person says that something went wrong late in a conversation, when the list was sent long ago."""
+    rel = f"{KB}/Skills/log-a-fault/SKILL.md"
+    _keyed(keyed_vault, rel, "log-a-fault", "always-show: true\nuser-invocable: false\nwhen_to_use: A firing went wrong.\n")
+    _refresh(keyed_vault)
+
+    first = _activate(keyed_vault)
+    later = _activate(keyed_vault, turn="And what is the capital of Peru?", continuity=first["continuity"])
+
+    assert later["skills"]["state"] == "unchanged" and later["skills"]["items"] == []
+    for packet in (first, later):
+        assert [(item["name"], item["when"]) for item in packet["skills"]["always"]] == [("log-a-fault", "A firing went wrong.")]
+        assert "without being asked" in packet["skills"]["always_advice"]
+        assert "log-a-fault" not in _names(packet["skills"])
+        assert recall_summary._compact_block("skills", packet["skills"])["always"] == packet["skills"]["always"]
     block = _read(keyed_vault, rel)["skill"]
     assert block["mode"] == "always" and "`always-show: true`" in block["mode_change"]
 
 
-def test_a_recall_lifts_the_marked_skill_out_of_the_list(keyed_vault):
-    rel = f"{KB}/Skills/log-a-fault/SKILL.md"
-    _keyed(keyed_vault, rel, "log-a-fault", "always-show: true\nwhen_to_use: A firing went wrong.\n")
+def test_a_marked_skill_without_room_stands_first_in_the_list_and_the_reply_says_so(keyed_vault):
+    long = "A firing went wrong, " + "and the kiln shows it, " * 30
+    names = [f"zz-log-{subject}" for subject in ("bees", "choir", "kiln", "leaks")]
+    for name in names:
+        _keyed(keyed_vault, f"{KB}/Skills/{name}/SKILL.md", name, f"always-show: true\nwhen_to_use: {long}\n")
     _refresh(keyed_vault)
-    packet = _activate(keyed_vault)
-    marked = skills_context.always_shown(keyed_vault)
 
-    block = skills_context.lift_always(packet, marked)["skills"]
+    block = _activate(keyed_vault)["skills"]
 
-    assert marked == {block["always"][0]["ref"]}
-    assert [(item["name"], item["when"]) for item in block["always"]] == [("log-a-fault", "A firing went wrong.")]
-    assert "log-a-fault" not in _names(block) and "log-a-fault" in _names(packet["skills"])
+    shown = _always(block)
+    assert shown == names[:len(shown)] and 0 < len(shown) < len(names)
+    assert _names(block)[:len(names) - len(shown)] == names[len(shown):]
+    assert "first in the list" in block["always_advice"]
+    assert vault_skills.chars({"items": block["always"]}) <= skills_context.ALWAYS_MAX_CHARS
 
 
 @pytest.mark.parametrize("keys", [
@@ -99,9 +110,8 @@ def test_a_recall_lifts_the_marked_skill_out_of_the_list(keyed_vault):
 def test_a_skill_that_is_switched_off_or_runs_only_by_name_is_not_always_shown(keyed_vault, keys):
     _keyed(keyed_vault, f"{KB}/Skills/log-a-fault/SKILL.md", "log-a-fault", keys)
     _refresh(keyed_vault)
-    packet = _activate(keyed_vault)
 
-    assert "always" not in skills_context.lift_always(packet, skills_context.always_shown(keyed_vault))["skills"]
+    assert _always(_activate(keyed_vault)["skills"]) == []
 
 
 def test_an_explicit_only_skill_is_left_out_of_the_listing_but_served_to_a_client_and_read_with_its_line(keyed_vault):
