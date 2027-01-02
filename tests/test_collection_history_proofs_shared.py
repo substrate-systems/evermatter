@@ -204,22 +204,25 @@ def test_a_step_that_gives_way_goes_on_where_it_ended(service, verified):
 def test_a_history_that_fails_its_check_is_left_to_the_request_that_reads_it(service, monkeypatch, fault):
     root = service.root
     _until(lambda: runtime._server(root)._proofs_rest > 0)
-    server = _forget(service)
-
-    checked = []
+    server, checked = runtime._server(root), []
 
     def refused(_conn, cid, **_kwargs):
         checked.append(cid)
         raise fault
 
+    def passes(count):
+        """The checks of ``count`` passes after a start, in one turn of the store thread, since its other steps check too."""
+        cache = server.manager._collection_store._handle.release_cache
+        cache._forget_events()
+        del checked[:]
+        for _ in range(count):
+            cache.prove_histories(pause=lambda: False)
+        return checked.count(CID)
+
     with monkeypatch.context() as patched:
         patched.setattr(history, "verify", refused)
-        _ahead(server, pause=lambda: False)
-        _ahead(server, pause=lambda: False)
-        assert checked.count(CID) == 1, "the next step passes over it, whatever its check costs"
-        _forget(service)
-        _ahead(server, pause=lambda: False)
-        assert checked.count(CID) == 2, "a new start checks it again"
+        assert server.call(lambda: passes(2), read_only=True) == 1, "the next step passes over it, whatever its check costs"
+        assert server.call(lambda: passes(1), read_only=True) == 1, "a new start checks it again"
     assert not _kept(service).proved(CID)
 
 
