@@ -518,6 +518,7 @@ def init_vault(
     vault_root: Path,
     *,
     force: bool = False,
+    only_missing: bool = False,
     initialize_state: bool = True,
     vault_layout: Layout | str | None = None,
 ) -> dict:
@@ -528,7 +529,8 @@ def init_vault(
     folder that already is a vault keeps its layout: ``init`` never converts a vault, and an explicit
     `vault_layout` that differs from it raises ``LayoutError``. It raises ``FileExistsError`` for an
     existing vault unless ``force=True`` (which overlays the scaffold without deleting any existing
-    file or replacing one in `_Schema/`). A genuinely new vault also receives its empty external state manifest, which records that
+    file or replacing one in `_Schema/`) or ``only_missing=True`` (which adds the files that are not there and
+    changes no other). A genuinely new vault also receives its empty external state manifest, which records that
     the vault starts in shared original storage. The layout is active at once when this process proves
     launcher support, and otherwise at the first service start that does (``original_storage`` in the
     result says which). Callers building a renameable staging vault must pass ``initialize_state=False``,
@@ -556,7 +558,7 @@ def init_vault(
         layout.write_record(vault_root, chosen, _unmanaged_entries(vault_root))
     layout.bind(vault_root)
     kb = managed_root(vault_root)
-    if not fresh_vault and not force:
+    if not fresh_vault and not force and not only_missing:
         raise FileExistsError(
             f"{vault_root} already holds a vault. Use --force to replace its scaffold files outside `_Schema/`, "
             "or choose an empty vault."
@@ -591,7 +593,7 @@ def init_vault(
                 (kb / _entity_area(chosen) / definition.folder).mkdir(parents=True, exist_ok=True)
 
     entity_index = kb / _entity_area(chosen) / "index.md"
-    if entity_index.is_file():
+    if entity_index.is_file() and (not only_missing or entity_index.relative_to(vault_root).as_posix() in created):
         current = entity_index.read_text(encoding="utf-8")
         refreshed = indexes._refresh_entities_subindex_text(
             current,

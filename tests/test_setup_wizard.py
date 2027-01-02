@@ -85,6 +85,11 @@ def test_setup_gives_a_folder_without_pages_what_a_first_save_needs(tmp_path, mo
     kb.mkdir(parents=True)
     home.mkdir(parents=True)
     (kb / "photo.png").write_bytes(b"png")
+    linked = tmp_path / "elsewhere"
+    for area in ("Sources", "Entities"):  # A search for pages does not enter a linked folder.
+        (linked / area).mkdir(parents=True)
+        (linked / area / "index.md").write_text(f"# My own {area}\n", encoding="utf-8")
+        (kb / area).symlink_to(linked / area, target_is_directory=True)
     if own:
         (kb / own).parent.mkdir(parents=True)
         (kb / own).write_text("# Tides\n\nMy own page.\n", encoding="utf-8")
@@ -94,9 +99,12 @@ def test_setup_gives_a_folder_without_pages_what_a_first_save_needs(tmp_path, mo
     lists = [kb / name for name in ("index.md", "log.md", "Sources/index.md")]
     if own:  # Its lists may still be on their way, so set-up starts no second set beside them.
         assert (kb / own).read_text(encoding="utf-8") == "# Tides\n\nMy own page.\n"
-        assert "already exists" in out and not any(page.exists() for page in lists)
+        assert "already exists" in out and not any(page.exists() for page in lists[:2])
         return
     assert all(page.is_file() for page in lists) and (kb / "photo.png").read_bytes() == b"png"
+    for area in ("Sources", "Entities"):
+        assert (linked / area / "index.md").read_text(encoding="utf-8") == f"# My own {area}\n"
+        (kb / area).unlink()
     monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     initialize_vault_state_offline(vault, source="a folder made by hand")
     with library_scope():
