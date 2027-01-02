@@ -10,6 +10,9 @@
 - [x] 2.3 Count derived rows in `_stage_total`. Report failed items and `IMPORT_EXPORT_PARTIAL` and `IMPORT_EXPANSION_CAP` in the filing view. Verify: a truncated export, a malformed item and an export over a lowered cap each show their counts and reasons, and none reads as `done` with all items filed.
 - [x] 2.4 Prove that untrusted text stays data: a conversation that carries instruction-shaped text and a Markdown fence files with its text intact, and no other page changes.
 - [x] 2.5 Add a `user-notes/` entry (see `user-notes/README.md`).
+- [x] 2.6 Count the items of each app export in the filing view (`exports`), with the registry's words for them in the new optional attribute `item_names`. Verify: a split export with an unreadable item, a repeated import, a read between two calls and an item that no Source holds each show their counts.
+- [x] 2.7 Say in the filing view how many of the left-out entries are files (`left_out.files`). Verify: a repeated import, two cut-off files of one export, a skipped message and a format that is gone before the import ends each show the right number.
+- [x] 2.8 Count each text of an export once when the import is done. Verify: one export dropped twice, two exports that share a changed conversation, one message in two mailboxes and a conversation of which one copy has no Source.
 
 ## 3. Corrections carried from the previous import change
 

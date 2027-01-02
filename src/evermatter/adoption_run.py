@@ -86,6 +86,7 @@ from .vault import (
     kb_root,
     parse_frontmatter,
 )
+from .vault_store import mode as store_mode
 from .writer_lease import _FAST_ACK_DEADLINE_SECONDS
 
 RUNS_DIR = "_Adoption/runs"
@@ -1598,12 +1599,14 @@ def in_view(root: Path, run: dict, *, residual: bool = True) -> dict:
     A restricted caller reads what the run would say if the files that it may not see had never been staged. What
     another caller's scan or `finish` measured over the whole folder is counted again from what this caller sees, or
     left out when the record names no parts of it. An unrestricted caller who reads a page that a restricted one
-    finished reads the counts and the residual of the whole page. A reader that needs no residual passes `residual`
-    as False, because it is read from the stage.
+    finished reads the counts and the residual of the whole page. What a later comparison moves is read now
+    (`_settled_since`). A reader that needs no residual passes `residual` as False, because it is read from the stage.
     """
     if _restricted_view(root) is None:
-        if run.get(_FINISHED_FOR) is None or not run.get("finish"):
+        if not run.get("finish"):
             return run
+        if run.get(_FINISHED_FOR) is None:
+            return {**run, "finish": {**run["finish"], **_settled_since(root, run, residual=residual)}}
         measured = _finish_counts(root, run, residual=residual)
         coverage = {**(run["finish"].get("coverage") or {}), **measured["coverage"]}
         return {**run, "finish": {**run["finish"], **measured, "coverage": coverage}}
@@ -1623,7 +1626,7 @@ def in_view(root: Path, run: dict, *, residual: bool = True) -> dict:
         seen["finish"] = {"at": run["finish"].get("at"), **_finish_counts(root, seen, residual=residual)}
     elif run.get("finish"):
         # The report page counts every file, so only the owner may open it (`raw_protection.import_record`).
-        seen["finish"] = {**run["finish"], "manifest_path": None}
+        seen["finish"] = {**run["finish"], **_settled_since(root, seen, residual=residual), "manifest_path": None}
     return seen
 
 
@@ -1664,6 +1667,22 @@ def _finish_counts(root: Path, run: dict, *, residual: bool) -> dict:
     counts = {"coverage": _coverage_counts(run), **_verified(run.get("outcomes") or {})}
     if residual:
         counts["residual"] = _stage_residual(root, run, (run, *_earlier_pages(AdoptionRunStore(root), run)))
+    return counts
+
+
+def _settled_since(root: Path, run: dict, *, residual: bool) -> dict:
+    """The counts of a recorded `finish` that a later comparison (`_compare_again`) can have moved, read now.
+
+    The residual counts the earlier pages of the scan too, and any caller's comparison settles a copy, so the record of
+    one page cannot say whether its counts still hold. Empty for a page that ended with no text as `source_differs`.
+    """
+    recorded = run["finish"].get("residual") or {}
+    if "source_differs" not in (recorded.get("by_reason") or {}):
+        return {}
+    counts: dict = {"consumed": _consumed_count(run.get("outcomes") or {})}
+    if residual:
+        now = _stage_residual(root, run, (run, *_earlier_pages(AdoptionRunStore(root), run)))
+        counts["residual"] = {**recorded, **(now or {})}
     return counts
 
 
@@ -2964,6 +2983,8 @@ def plan(
             derived = import_stage.derived_files(root, stage_id) if stage_id is not None else {}
         # A recognised export files as an artifact, so its conversations are indexed once, as the transcripts derived from it.
         exports = set(export_expansion.read(root, stage_id).exports) if stage_id is not None else set()
+        # An item's own text begins with its title. An attachment does not, so it is an ordinary file here.
+        transcripts = export_expansion.transcript_texts(root, stage_id) if stage_id is not None and derived else {}
         stage_prefix = f"{IMPORT_STAGE_DIR}/{stage_id}/"
         sidecar_facts = {}
         if stage_id is not None:
@@ -3014,6 +3035,7 @@ def plan(
                     and rel.removeprefix(stage_prefix) not in exports,
                     date_iso=draft["date"], destinations=destinations, index=index, notes=notes,
                     reads=reads, ceiling=ceiling, vouched=adoption_consume.vouched(stage, rel), seen=seen,
+                    from_export=rel.removeprefix(stage_prefix) in transcripts,
                 )
                 draft["next"] += 1
                 handled += 1
@@ -3208,21 +3230,21 @@ def _settle_on_stored(
     so a plan that named its holder applies when the index cannot answer. When it names none, or the one it
     named has gone, the duplicate lookup repeats here instead, so a Source that another run or door filed
     since the plan decides. The Source gains this item's path as one mapping, through a write that checks the
-    page's content hash and touches no other field. The outcome is `already-applied`, with `mapped: true`
+    page's content hash and touches no other field; an item that shares a Source (`adoption_plan.shares_source`)
+    leaves the page as it is. The outcome is `already-applied`, with `mapped: true`
     when this call recorded the mapping, and `mapping_not_recorded` (the reason) when the Source is
     raw-protected and so is never rewritten. A failed outcome means the mapping could not be recorded. None
     means no usable copy holds the bytes: the vault has none, the index cannot answer, or the caller cannot
     write the Source that holds them. The caller then stores the item's own bytes.
     """
     sha256, protected = planned["original_sha256"], raw_protection.marked(planned["target_path"])
-    keeps_original = planned["form"] == "artifact"
+    keeps_original, shares = planned["form"] == "artifact", adoption_plan.shares_source(planned)
     hit = None if holder is None else duplicates.named_duplicate(
         root, holder, sha256=sha256, lane=duplicates.SOURCES, protected=protected, keeps_original=keeps_original,
+        needs_id=not shares,
     )
     if hit is None:
-        lookup = duplicates.find_duplicate(
-            root, sha256=sha256, lane=duplicates.SOURCES, protected=protected, keeps_original=keeps_original
-        )
+        lookup = adoption_plan.find_stored(root, planned, protected=protected)
         if not lookup.available:
             stats["duplicate_check_unavailable"] += 1
             return None
@@ -3234,7 +3256,7 @@ def _settle_on_stored(
     mapping = adoption_plan.import_mapping(
         planned["original_path"], collection=label, collection_path=planned["collection_path"]
     )
-    mapped = not adoption_plan.mapping_recorded(hit.payload.frontmatter, mapping)
+    mapped = not shares and not adoption_plan.mapping_recorded(hit.payload.frontmatter, mapping)
     # A release grant binds to a protected page's content hash, so this import's path is not written onto it.
     withheld = mapped and hit.payload.protected
     mapped = mapped and not withheld
@@ -4095,7 +4117,7 @@ def _apply_chunk(
                 if earlier is not None:
                     _release_hold(root, planned)
                     outcomes[path] = _already_applied(
-                        earlier.path, adoption_plan.artifact_of(root, earlier.path), planned["original_sha256"]
+                        earlier, adoption_plan.artifact_of(root, earlier), planned["original_sha256"]
                     )
                     if run.get("consume", True):
                         outcomes[path]["consumed"] = True
@@ -4149,7 +4171,8 @@ def _apply_chunk(
                 survivors.append((planned, item))
                 continue
             index = reads.earlier_imports(root, run, planned)
-            if planned["action"] == "already-imported" and not planned.get("mapping"):
+            # An item that shares a Source carries no mapping either, and is settled on the stored text below.
+            if planned["action"] == "already-imported" and not planned.get("mapping") and not adoption_plan.shares_source(planned):
                 frozen = [entry for entry in index if entry.path == planned["target_path"]]
                 if _earlier_with_same_bytes(root, reads.page_filter(root), frozen, label, planned) is None:
                     outcomes[path] = _failed(
@@ -4656,28 +4679,36 @@ def _text_source_holds(root: Path, page_path: str, planned: dict) -> bool:
 
 def _filed_and_gone(
     root: Path, run: dict, reads: _CallReads, planned: dict
-) -> adoption_plan.EarlierImport | None:
-    """The committed Source of an item whose staged copy a recorded stage lists, or None.
+) -> str | None:
+    """The page of the committed Source of an item whose staged copy a recorded stage lists, or None.
 
     The Source is the record that adoption filed the item: a copy that is gone from the stage was
     removed by this run, by another run, or by a call that stopped before it saved. The caller has
     already seen that the copy is missing. A text item counts as filed only when the run recorded
     it as filed and its Source page still holds its text between the fences: an item that still
-    owes its note is not done, and a text that no longer matches is unfiled.
+    owes its note is not done, and a text that no longer matches is unfiled. `finish` also asks for a
+    copy that is still there, when its page may have moved. A text that shares a Source is not named on that
+    Source, so its outcome says where it is, and the lookup of its bytes where a moved page went.
     """
     stage = reads.recorded_stage(root, run)
     if stage is None or adoption_consume.entry_of(stage, planned["original_path"]) is None:
         return None
+    outcome = (run.get("outcomes") or {}).get(planned["original_path"]) or {}
+    if planned["form"] == "text" and outcome.get("status") not in _APPLIED_STATUSES:
+        return None
+    if adoption_plan.shares_source(planned):
+        page = outcome.get("target_path")
+        if page and _text_source_holds(root, page, planned):
+            return page
+        hit = adoption_plan.find_stored(root, planned, protected=raw_protection.marked(planned["target_path"])).hit
+        return hit.path if hit is not None and _text_source_holds(root, hit.path, planned) else None
     earlier = _earlier_with_same_bytes(
         root, reads.page_filter(root), reads.earlier_imports(root, run, planned),
         (run.get("collection") or {}).get("label"), planned,
     )
-    if earlier is not None and planned["form"] == "text" and not (
-        ((run.get("outcomes") or {}).get(planned["original_path"]) or {}).get("status") in _APPLIED_STATUSES
-        and _text_source_holds(root, earlier.path, planned)
-    ):
+    if earlier is None or planned["form"] == "text" and not _text_source_holds(root, earlier.path, planned):
         return None
-    return earlier
+    return earlier.path
 
 
 def _settle_staged(
@@ -5459,8 +5490,33 @@ def _coverage_counts(run: dict) -> dict:
     }
 
 
+def _compare_owed(outcome: dict) -> bool:
+    """Whether a copy stays as `source_differs` without the mark `compared`, so its comparison is not proven.
+
+    A `finish` that wrote no such mark read the page's file, which a store writes after the commit: it could find no
+    file and call a saved text different. Such a copy is compared once more with the committed page.
+    """
+    return outcome.get("stays") == "source_differs" and not outcome.get("compared")
+
+
+def _owed_compares(root: Path, run: dict) -> frozenset[str]:
+    """The staged files of a finished page that are compared once more (`_compare_owed`), of those that this caller sees.
+
+    Empty when the stage is discarded: its copies are gone, so nothing is left to compare.
+    """
+    if run["phase"] != "done" or not run.get("consume", True):
+        return frozenset()
+    outcomes = run.get("outcomes") or {}
+    items = (planned["original_path"] for planned in (run.get("plan") or {}).get("items") or ())
+    owed = [path for path in items if _compare_owed(outcomes.get(path) or {})]
+    if not owed or adoption_consume.recorded(root, run) is None:
+        return frozenset()
+    hidden = _restricted_view(root, run["source_root"])
+    return frozenset(path for path in owed if hidden is None or not hidden(path))
+
+
 def _consume_filed_text(
-    root: Path, run: dict, budget: request_budget.RequestBudget
+    root: Path, run: dict, budget: request_budget.RequestBudget, *, only: frozenset[str] | None = None
 ) -> tuple[int, str | None]:
     """Remove the staged copy of each filed text item whose Source page still holds its text, and mark it consumed.
 
@@ -5469,14 +5525,16 @@ def _consume_filed_text(
     and the held, hash-checked removal of `adoption_consume.remove_staged` passes. A copy stays and its outcome records
     why in `stays`: `source_differs` when the Source page does not hold the text, so the copy is the only exact one,
     and `copy_changed` when the copy is no longer the file that the manifest and the plan describe. A copy that is
-    already gone (a `finish` stopped after its removal) is settled through its Source.
+    already gone (a `finish` stopped after its removal) is settled through its Source. `only` limits the call to the
+    copies that a finished page compares once more (`_owed_compares`).
 
     It returns the copies it removed and, when it stopped with copies left, the reason (`_stop_now`): the budget
     runs low or a writer waits. A call handles at least one copy before it stops, so each makes progress, and the
     marks it made are kept: the next `finish` carries on from them, and no copy it did not reach is reported as
     unverified until the last call has run. A copy that is gone already is handled but removed nothing, so it does
     not hold the checks of `finish` back. A copy marked `stays` is decided: no later call reads or hashes it again,
-    so a writer that always waits cannot hold the calls on the same kept copies.
+    so a writer that always waits cannot hold the calls on the same kept copies. Only `_compare_owed` opens one again,
+    and each such copy leaves this function consumed, `copy_changed` or `compared`, so it is opened once.
     """
     if not run.get("consume", True):
         return 0, None
@@ -5489,10 +5547,13 @@ def _consume_filed_text(
     turn_began = time.monotonic()
     for planned in (run.get("plan") or {}).get("items") or []:
         outcome = outcomes.get(planned["original_path"])
+        if only is not None and planned["original_path"] not in only:
+            continue
         # A copy that `stays` is final for the run: one held by a for-now filesystem refusal makes the person review a
         # file that is fine, as when `finish` ran once.
         if (
-            planned["form"] != "text" or outcome is None or outcome.get("consumed") or outcome.get("stays")
+            planned["form"] != "text" or outcome is None or outcome.get("consumed")
+            or (outcome.get("stays") and not _compare_owed(outcome))
             or outcome.get("status") not in _APPLIED_STATUSES
             or outcome.get("kept_speech")  # a page whose result went to its recording's Source has no text Source to check
         ):
@@ -5500,17 +5561,44 @@ def _consume_filed_text(
         if handled and (stop := _stop_now(root, budget, "finish.consume_text", turn_began=turn_began)) is not None:
             return removed, stop
         handled += 1
+        owed = _compare_owed(outcome)
         if os.path.lexists(root / planned["original_path"]):
-            if not _text_source_holds(root, outcome.get("target_path") or planned["target_path"], planned):
-                outcome["stays"] = "source_differs"
+            if not (
+                _text_source_holds(root, outcome.get("target_path") or planned["target_path"], planned)
+                # The import ended some time ago, so its page can have moved since. The store lists where it is now.
+                # A shared Source can move at any time, and the lookup of its bytes finds it in both modes.
+                or ((adoption_plan.shares_source(planned) or owed and store_mode.store_mode_for_reads(root))
+                    and _filed_and_gone(root, run, reads, planned) is not None)
+            ):
+                outcome.update(stays="source_differs", compared=True)
             elif not adoption_consume.remove_staged(root, stage, planned):
                 outcome["stays"] = "copy_changed"
             else:
+                outcome.pop("stays", None)
                 outcome["consumed"] = True
                 removed += 1
         elif _filed_and_gone(root, run, reads, planned) is not None:
+            outcome.pop("stays", None)
             outcome["consumed"] = True
+        elif owed:
+            outcome["compared"] = True  # neither the copy nor a Source with its text is there: nothing is left to compare
     return removed, None
+
+
+def _compare_again(root: Path, store: AdoptionRunStore, run_id: str) -> None:
+    """Compare the copies that a finished page still owes, and record what became of them.
+
+    The page stays `done`: its recall check, its coverage and its report page are not made again. The counts that its
+    `finish` recorded stay too, and each reader gets them as they are now (`_settled_since`).
+    """
+    with _LOCK:
+        run = store.load_for_update(run_id)
+        owed = _owed_compares(root, run)
+        if _consume_filed_text(root, run, _call_budget(), only=owed)[1] is None and owed:
+            for path in owed:  # an item that it passed over owes nothing either, else no call would end the comparison
+                run["outcomes"][path].setdefault("compared", True)
+            adoption_consume.remove_empty_folders(root, run)
+        store.save_changes(run)
 
 
 @_one_view
@@ -5536,9 +5624,9 @@ def finish(
         run = store.load_for_update(run_id)
         if run["phase"] == "done":
             # A retry of the call that finished the page (a new key, or after the replay window) and a bare `finish` on a
-            # finished page get the recorded result; nothing runs again, so repeating the call costs nothing. It is marked
-            # as a reuse that wrote nothing, so the MCP reply keeps the finishing reply's compact shape and leads with
-            # "Already saved" instead of the whole run document with no lead for the person.
+            # finished page get the recorded result, with its counts as they are now (`_settled_since`). No check runs
+            # again. It is marked as a reuse that wrote nothing, so the MCP reply keeps the finishing reply's compact shape
+            # and leads with "Already saved" instead of the whole run document with no lead for the person.
             run = in_view(root, run)
             return as_reused(_presented(run, coverage=(run.get("finish") or {}).get("coverage")))
         if run["phase"] not in _FINISH_PHASES:
@@ -5753,6 +5841,16 @@ def filing_done(root: Path, path: str, runs: Iterable[dict]) -> bool:
     return page is not None and _filing_step(root, store, page) == "done"
 
 
+def nothing_to_file(root: Path, path: str) -> bool:
+    """Whether a `file` call on the staged folder `path` files nothing: at most it compares copies again (`_compare_again`)."""
+    store = AdoptionRunStore(root)
+    page = _resumed_page(store, store.runs_at(path))
+    if page is None:
+        return False
+    step = _filing_step(root, store, page)
+    return step == "compare" or step == "done"
+
+
 def _filing_page(root: Path, store: AdoptionRunStore, path: str, collection: str | None, continuation: str | None) -> dict | None:
     """The newest page that `file` carries on, or None when the call starts a new scan.
 
@@ -5833,15 +5931,16 @@ def _next_filing_step(run: dict) -> str:
     return "start" if _open_cursor(run, "after") else "done"
 
 
-def _unscanned(root: Path, store: AdoptionRunStore, page: dict) -> int:
-    """How many staged files under the page's folder no page of its scan classifies: the residual's `outside_run`.
+def _unscanned(root: Path, pages: tuple[dict, ...]) -> int:
+    """How many staged files under the folder of `pages` no page of that scan classifies: the residual's `outside_run`.
 
     Such a file came after the scan, such as one that a rerun of a local import copied, or one put in the stage by
     hand. The classification is the residual's own (`adoption_consume.stage_reasons` over the pages of the scan), so
     a `done` reply's residual reads the same pages. A hidden file does not count: a scan skips it by design, so a new
     scan would not classify it either. Nor does a file whose name is not UTF-8: no run can record it, so a new scan
-    would fail on it at every call. The residual lists both.
+    would fail on it at every call. The residual lists both. `pages` are the scan's, nearest first.
     """
+    page = pages[0]
     parts = PurePosixPath(page["source_root"]).parts
     if len(parts) < 2 or parts[0] != IMPORT_STAGE_DIR:
         return 0
@@ -5854,7 +5953,6 @@ def _unscanned(root: Path, store: AdoptionRunStore, page: dict) -> int:
         and (importable is None or importable(f"{IMPORT_STAGE_DIR}/{parts[1]}/{path}"))
         and not any(_hidden(name) for name in PurePosixPath(path).parts[len(inner):]) and _recordable(path)
     ]
-    pages = (page, *_earlier_pages(store, page))
     reasons = adoption_consume.stage_reasons(parts[1], files, pages, _APPLIED_STATUSES)
     return sum(1 for _path, _size, reason in reasons if reason == adoption_consume.OUTSIDE_RUN)
 
@@ -5913,7 +6011,8 @@ def _waiting(root: Path, page: dict) -> int:
 def _filing_step(root: Path, store: AdoptionRunStore, run: dict) -> str:
     """The step that moves the import on: the page's own step, or `rescan` when its scan is done and missed staged files.
 
-    `done` ends the import only when no staged file came after the scan; else a new scan of the folder files them.
+    `done` ends the import only when no staged file came after the scan; else a new scan of the folder files them. Nor
+    does it end while a page owes a comparison (`compare`), as one that finished before the comparison read the store.
     While the stage's sidecars are read every photo is held out of selection, so a page that is done goes
     straight to a new scan, which reads the next slice of them first, and no call walks pages that hold nothing to file.
     """
@@ -5922,11 +6021,14 @@ def _filing_step(root: Path, store: AdoptionRunStore, run: dict) -> str:
         return "rescan"
     if step != "done":
         return step
+    pages = (run, *_earlier_pages(store, run))
     rescan = (
-        _unscanned(root, store, run) or _reading_exports(root, run) or _released_exports(root, store, run)
+        _unscanned(root, pages) or _reading_exports(root, run) or _released_exports(root, store, run)
         or _released_sidecars(root, store, run)
     )
-    return "rescan" if rescan else step
+    if rescan:
+        return "rescan"
+    return "compare" if any(_owed_compares(root, page) for page in pages) else step
 
 
 def _held_apply(store: AdoptionRunStore, run: dict, identity_digest: str) -> tuple[str, dict] | None:
@@ -6042,6 +6144,9 @@ def _file_step(
     elif step == "close":
         # The failed outcomes stay on the page, so `progress` counts them and the residual lists their staged files.
         cancel(root, run_id=run_id, why="every file on this page failed, also when retried once")
+    elif step == "compare":
+        owing = next((page for page in (run, *_earlier_pages(store, run)) if _owed_compares(root, page)), run)
+        _compare_again(root, store, owing["run_id"])
     else:
         finish(root, run_id=run_id, today=today)
     return store.load(run_id)
@@ -6079,9 +6184,10 @@ def file(
     Every step is the module function of that name, chosen from the saved phase of the newest page, so a call
     carries on from wherever the run stands, however it got there. A page with failed files retries them once
     with `apply`, then finishes, or is closed when every file failed, and the scan goes on to the next page.
-    A call ends after an `apply`, a `finish` or a reading of the stage's app exports, when `plan` needs another
-    call, when the next step is `start` of another page and the call has run a step, when the budget cannot cover
-    the delivery reserve, or when a writer waits for the boundary and the call has run a step. The
+    A finished page that owes a comparison of its filed texts makes it (`_compare_again`), and stays finished.
+    A call ends after an `apply`, a `finish`, such a comparison or a reading of the stage's app exports, when `plan`
+    needs another call, when the next step is `start` of another page and the call has run a step, when the budget
+    cannot cover the delivery reserve, or when a writer waits for the boundary and the call has run a step. The
     reply's `continuation` is fresh each time: a call that repeats an earlier one's arguments gets that call's
     stored answer and does no work.
 
@@ -6136,7 +6242,9 @@ def file(
                 break  # the reading is this call's step: the scan that meets its transcripts is the next call's first
             run = _file_step(root, store, run, step, path=path, collection=collection, today=today, first=not steps)
             steps += 1
-            if step in _APPLY_STEPS or step == "finish" or (step == "plan" and run["phase"] == "selecting"):
+            if step in _APPLY_STEPS or step == "finish" or step == "compare" or (
+                step == "plan" and run["phase"] == "selecting"
+            ):
                 break
     except AdoptionRunError as exc:
         if run is None:
@@ -6234,9 +6342,9 @@ def _page_position(run: dict) -> dict:
 
     A step that moves with no count changing adds what it has done, so a caller that calls again can tell a step
     that goes on from one that is stuck (`filing_mark`): the Sources a stopped read has read (`sources_read`, by
-    `plan` or `apply`), the copies `finish` has settled (`copies_settled`), and the items that an export read has left
-    out (`set_aside`, added by `_filing_reply`, which holds the expansion). A field is there only while its step is the
-    one running.
+    `plan` or `apply`), the copies `finish` has settled (`copies_settled`), and what `_filing_reply` adds: the copies that
+    finished pages still compare (`copies_to_compare`) and the items that an export read has left out (`set_aside`). A
+    field is there only while its step is the one running.
     """
     draft = run.get("plan_draft")
     planned = draft["next"] if draft else len((run.get("selection") or {}).get("paths") or []) if run.get("plan") else 0
@@ -6337,11 +6445,14 @@ def _filing_reply(root: Path, store: AdoptionRunStore, run: dict, *, stop: dict 
     # An item that expansion could not read has no staged file and no outcome, so it is counted here.
     failed = sum(1 for marks in newest.values() if marks & _FAILED) + (expansion.failed if expansion else 0)
     remaining = _page_remaining(seen) + int(seen.get("inventory_truncated") or 0)
-    if _next_filing_step(run) == "done":
-        remaining += _unscanned(root, store, run)  # staged files that came after the scan, which a new scan files
-        remaining += len(expansion.held) if expansion else 0  # an export still being read stays unfiled until its last item
-    pages_done = sum(1 for tally in scans if tally.phase in _FINISHED_PHASES)
     position = _page_position(seen)
+    if _next_filing_step(run) == "done":
+        pages = (run, *_earlier_pages(store, run))
+        remaining += _unscanned(root, pages)  # staged files that came after the scan, which a new scan files
+        remaining += len(expansion.held) if expansion else 0  # an export still being read stays unfiled until its last item
+        if filing != _DONE and (owed := sum(len(_owed_compares(root, page)) for page in pages)):
+            position["copies_to_compare"] = owed  # they are filed, so only this shows that the comparison goes on
+    pages_done = sum(1 for tally in scans if tally.phase in _FINISHED_PHASES)
     if expansion is not None and expansion.sidecars == export_sidecars.WORKING:
         # Inventory already counts these files until selection sets them aside.
         remaining += sum(_waiting(root, page) for page in (run, *_earlier_pages(store, run))
