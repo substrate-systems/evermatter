@@ -43,11 +43,6 @@ from . import client_artifacts as artifacts
 from .cli_ops import OpError
 from .vocabulary.bootstrap import one_line
 
-if os.name == "nt":  # pragma: no cover - exercised on Windows deployments
-    import msvcrt
-else:
-    import fcntl
-
 log = logging.getLogger(__name__)
 
 RECORDS = "link-acquisition"
@@ -272,25 +267,8 @@ def _drop_mutex(vault_root: Path, job_id: str) -> None:
 @contextlib.contextmanager
 def _record_mutex(vault_root: Path, job_id: str) -> Iterator[None]:
     """Serialize one record's compare-and-write sections across processes; the OS releases a dead holder."""
-    path = _store(vault_root) / f"{job_id}.write.lock"
-    with path.open("a+b") as handle:
-        if os.name == "nt":  # pragma: no cover - exercised on Windows deployments
-            handle.seek(0)
-            if not handle.read(1):
-                handle.write(b"\0")
-                handle.flush()
-            handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
-        else:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            if os.name == "nt":  # pragma: no cover - exercised on Windows deployments
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    with private_state.mutex(_store(vault_root) / f"{job_id}.write.lock"):
+        yield
 
 
 def _write_while_open(

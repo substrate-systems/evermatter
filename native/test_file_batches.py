@@ -767,6 +767,7 @@ def test_a_call_that_stops_and_is_swept_ends_with_each_file_once(service: Servic
     ):
         call = _interrupted(service, command, how, is_swept=True)
         assert service.run(RECEIPT) == receipt
+        service.until(lambda call=call, rows=stopped[1]: _left(service, call.mark, call.keys)["rows"] == rows, 120)
         before = _left(service, call.mark, call.keys)
         assert ([before[kind] for kind in KINDS], before["claims"]) == (stopped, []), how
         answers = [call.send(), call.send()]
@@ -797,6 +798,7 @@ def test_a_file_that_has_its_name_and_no_commit_is_taken_up_at_the_start(service
     start takes the file up as one that someone put there, and a retry stores it again. A retry before the sweep leaves
     the engine's claim to it, with the upload of the other file, and each one after it is not sent again."""
     call = _interrupted(service, command, f"{writer} placed", ON if writer == "engine" else PYTHON_ONLY, is_swept=writer == "python")
+    service.until(lambda: _left(service, call.mark, call.keys)["rows"] == ["winch"], 120)
     before = _left(service, call.mark, call.keys)
     assert (before["files"], before["rows"], before["claims"]) == (["winch"], ["winch"], [[True, 1]] if writer == "engine" else [])
     if writer == "engine":
