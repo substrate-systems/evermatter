@@ -833,7 +833,10 @@ fn rank(request: &Request, admitted: &Ranked, window: &mut Window, resident: &Ar
             let vector = vector.as_ref().filter(|_| !cold).ok_or(Reason::Warming)?;
             let withheld = vectors.sidecar.withheld(conn, sidecar, &control)?;
             let most = depth * semantic::ROWS_PER_PAGE;
-            let near = matrix.nearest(vector, most, |path| Ok(!withheld.contains(path) && held(path)?))?;
+            // The opening of a page ranks it like any passage, and the page goes on waiting for its full vectors.
+            let openings = vectors.sidecar.openings(&withheld, conn, sidecar, &control)?;
+            let unread: HashSet<String> = withheld.difference(&openings).cloned().collect();
+            let near = matrix.nearest(vector, most, |path| Ok(!unread.contains(path) && held(path)?))?;
             // Python says that a lane without rows is behind when a page that the search admits waits for its vectors.
             if near.is_empty() {
                 for path in &withheld {
@@ -848,7 +851,7 @@ fn rank(request: &Request, admitted: &Ranked, window: &mut Window, resident: &Ar
                     waiting.remove(path);
                 }
             }
-            Some((Meaning { sidecar, matrix, query: vector, waiting, withheld }, matrix::decisive(near, most)))
+            Some((Meaning { sidecar, matrix, query: vector, waiting, withheld: unread }, matrix::decisive(near, most)))
         }
     };
     let index = if kept { Some(window.opened(values)?) } else { None };
@@ -1150,7 +1153,7 @@ struct Field {
     /// The lanes that match words, without the votes that are withheld.
     bm25: Vec<String>,
     keyword: Vec<String>,
-    /// The places that pages without a vector yet take in the first lane.
+    /// The places that the words of pages which wait for their vector lend them in the first lane.
     stand_ins: rank::StandIns,
     /// The Sources that a page of theirs brought into a lane.
     joined: HashMap<String, Joined>,
@@ -1322,8 +1325,8 @@ impl Run<'_> {
         Ok(Field { lane, clip, bm25, keyword, stand_ins, joined, reach, seats, recent, weights })
     }
 
-    /// The place that each page which waits for its vector takes in the lane by meaning: its place by words, BM25's
-    /// first (`find_candidates._word_ranks`). A Source waits when the page that ranked for it does.
+    /// The place that the words of each page which waits for its vector lend it in the lane by meaning, BM25's first
+    /// (`find_candidates._word_ranks`). A Source waits when the page that ranked for it does.
     fn stand_ins(
         &self,
         lane: &Lane,
@@ -1339,15 +1342,28 @@ impl Run<'_> {
             return Ok(stand_ins);
         }
         for (at, path) in words.iter().flat_map(|lane| lane.iter().enumerate()) {
-            if stand_ins.contains_key(path) || (lane.best.contains_key(path) && !lane.unsure(path)) {
+            if stand_ins.contains_key(path) {
                 continue;
             }
-            let brought = joined.get(path);
-            let waits = waiting.contains(path) || brought.is_some_and(|brought| waiting.contains(&brought.page));
-            // Whether the lane holds the page, or which page brought it, can depend on the order of the lane.
-            if (waits && lane.unsure(path)) || (!waiting.contains(path) && brought.is_some_and(|brought| !brought.sure)) {
-                return Err(Reason::VectorLane);
-            }
+            let mut by_opening = lane.bringers(path).map(|page| waiting.contains(page));
+            let waits = if lane.best.contains_key(path) && !lane.unsure(path) {
+                let waits = by_opening.next().unwrap_or_default();
+                // Which page brought the Source to its place can depend on the order of the lane.
+                if by_opening.any(|other| other != waits) {
+                    return Err(Reason::VectorLane);
+                }
+                waits
+            } else {
+                let brought = joined.get(path);
+                let waits = waiting.contains(path) || brought.is_some_and(|brought| waiting.contains(&brought.page));
+                // So can whether the lane holds the page.
+                if (lane.unsure(path) && (waits || by_opening.any(|waits| waits)))
+                    || (!waiting.contains(path) && brought.is_some_and(|brought| !brought.sure))
+                {
+                    return Err(Reason::VectorLane);
+                }
+                waits
+            };
             if waits {
                 stand_ins.insert(path.clone(), at);
             }

@@ -281,7 +281,7 @@ class CandidateBundle:
     #: are the ones fusion used, so they no longer hold these pages.
     lexical_votes_withheld: dict[str, dict[str, int]] = field(default_factory=dict)
     #: The word rank that fusion gave a page in the vector lane while the page waits for its vector. The page is
-    #: not in `vector_ranking`: it has no similarity to the query yet.
+    #: not in `vector_ranking`, or it has a lower rank there: only its opening is encoded.
     vector_stand_ins: dict[str, int] = field(default_factory=dict)
     frame_sources: dict[str, str] = field(default_factory=dict)
     #: The pages in which a search restricted to pictures looks for the query's words (`picture_words.pages_to_check`).
@@ -1189,6 +1189,7 @@ def collect_candidates(
     from .governance import egress
 
     hides_parent = egress.hidden_parents(vault_root)
+    vector_places = {path: place for place, path in enumerate(vector_ranking)}
     vector_ranking = collapse_frame_children(
         vector_ranking,
         vault_root,
@@ -1202,6 +1203,11 @@ def collect_candidates(
         metadata_paths=metadata_paths,
         frame_sources=frame_sources,
     )
+    # The page at whose place a Source stands in this lane, where that is not the Source itself.
+    vector_sources = {
+        path: source for path, source in frame_sources.items()
+        if vector_places[source] < vector_places.get(path, len(vector_places))
+    }
     vector_ranking = _eligible(vector_ranking)
     clip_ranking = collapse_frame_children(
         clip_ranking,
@@ -1259,13 +1265,16 @@ def collect_candidates(
             word_results = {*bm25_ranking, *keyword_ranking}
             # A frame or a part stands for its parent, so the page that brought the parent in is the one that waits.
             brought_by = {path: frame_sources.get(path, path) for path in word_results.difference(vector_ranking)}
+            # A page that waits is in the vector lane by its opening, and takes the better of the two ranks.
+            opened_by = {path: vector_sources.get(path, path) for path in word_results.intersection(vector_ranking)}
             waiting_now = _waiting_pages(
-                vault_root, semantic_paths, {*brought_by, *brought_by.values()}, unchecked=vector_unchecked,
-                pages_waiting_out=pages_waiting_out,
+                vault_root, semantic_paths, {*brought_by, *brought_by.values(), *opened_by.values()},
+                unchecked=vector_unchecked, pages_waiting_out=pages_waiting_out,
             )
             waiting_results = {
                 path for path, member in brought_by.items() if path in waiting_now or member in waiting_now
             }
+            waiting_results.update(path for path, member in opened_by.items() if member in waiting_now)
     visibility = _LEXICALLY_VISIBLE
     if mode != "vector" and vector_ranking:
         guard_weights = config.intent_weights(intent or find_policy.classify_intent(query))
@@ -1640,6 +1649,11 @@ def collect_candidates(
         fused = fusion.reciprocal_rank_fusion_weighted(
             active_lists, active_weights, k=config.rrf_k, stand_ins=vector_stand_ins
         )
+        if vector_stand_ins:  # the trace names a rank that stood in, and not one that was no better
+            vector_ranks = {path: rank for rank, path in enumerate(vector_ranking, start=1)}
+            vector_stand_ins = {
+                path: rank for path, rank in vector_stand_ins.items() if rank < vector_ranks.get(path, rank + 1)
+            }
         if ranking_metadata is not None and rows is None:
             missing = {path for path, _score in fused if path not in ranking_pages}
             if missing:

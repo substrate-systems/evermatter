@@ -1640,6 +1640,17 @@ HELD_BY_COLLECTION_INDEX = (
     "CREATE INDEX IF NOT EXISTS held_candidates_by_collection ON held_candidates(collection_id, held_id)")
 
 
+#: The file that an import job read, by its hash, as the indexes below and their readers spell it.
+IMPORT_JOB_FILE = "json_extract(binding_json,'$.source.sha256')"
+#: They find a collection's own jobs, and the jobs of every collection that read one same file. An index, not a
+#: revision, for the same reason as above: a release without them reads and writes the same rows.
+IMPORT_JOB_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS import_jobs_by_collection ON "
+    f"import_jobs(collection_id, created_at, job_id, {IMPORT_JOB_FILE})",
+    f"CREATE INDEX IF NOT EXISTS import_jobs_by_file ON import_jobs({IMPORT_JOB_FILE}, created_at, job_id, collection_id)",
+)
+
+
 #: The path and Markdown name keys live apart from the canonical page and binary tables.
 #: An older release can write those tables. The next writer fills the keys it left out.
 STORE_PATH_KEYS = (
@@ -1689,6 +1700,9 @@ def ensure_schema(conn: Connection) -> int:
             # release without it reads and writes the same rows (design D14). It lives with the idempotent
             # statements, so a writer of any release that opens the store may create it.
             raw.execute(HELD_BY_COLLECTION_INDEX)
+            if target >= 7:
+                for statement in IMPORT_JOB_INDEXES:
+                    raw.execute(statement)
             if target >= VAULT_STORE_SCHEMA_VERSION:
                 from ..vault_store import canonicity, path_keys
 

@@ -270,10 +270,12 @@ class RetrievalTrace:
                     "rrf_sum": bundle.raw_fused_score_by_path[hit.path]
                 }
                 if (stand_in := bundle.vector_stand_ins.get(hit.path)) is not None:
-                    # The page waits for its vector and has no vector rank; fusion used its word rank there.
+                    # The page waits for its vector; fusion used its word rank there. Where its opening has a lower
+                    # vector rank, this is what the better rank adds to that vote.
+                    own = lanes["vector"]["rrf_contribution"] if "vector" in lanes else 0.0
                     evidence["fusion"].update(
                         vector_stand_in_rank=stand_in,
-                        vector_stand_in_contribution=bundle.lane_weights["vector"] / (bundle.rrf_k + stand_in),
+                        vector_stand_in_contribution=bundle.lane_weights["vector"] / (bundle.rrf_k + stand_in) - own,
                     )
             withheld_lanes = bundle.lexical_votes_withheld.get(hit.path)
             if withheld_lanes:

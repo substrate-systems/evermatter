@@ -130,6 +130,10 @@ class Encoder(Protocol):
         """Whether every text fits without dropping tokens, including specials."""
         ...
 
+    def token_counts(self, texts: list[str]) -> list[int]:
+        """How many tokens of its own each text has, counted up to the model's limit; the special ones left out."""
+        ...
+
     def release(self) -> None:
         """Drop runtime-held memory. Called after the singleton is dropped."""
 
@@ -481,6 +485,10 @@ class _TorchEncoder:
         limit = min(self.profile.max_seq, self._model.max_seq_length)
         return all(len(row) <= limit for row in rows)
 
+    def token_counts(self, texts: list[str]) -> list[int]:
+        rows = self._model.tokenizer(texts, add_special_tokens=False, truncation=False, padding=False)["input_ids"]
+        return [len(row) for row in rows]
+
     def release(self) -> None:
         self._model = None
         accel.empty_cache()
@@ -604,6 +612,12 @@ class _OnnxEncoder:
         tokenizer.no_truncation()
         tokenizer.no_padding()
         return all(len(row.ids) <= self.profile.max_seq for row in tokenizer.encode_batch(texts))
+
+    def token_counts(self, texts: list[str]) -> list[int]:
+        if self.profile.collapse_whitespace:
+            texts = [" ".join(text.split()) for text in texts]
+        specials = self._tokenizer.num_special_tokens_to_add(False)
+        return [sum(row.attention_mask) - specials for row in self._tokenizer.encode_batch(texts)]
 
     def _encode_batch(self, batch: list[str], normalize: bool, max_tokens: int | None = None) -> np.ndarray:
         # Collapse whitespace first where the profile declares it. A sentencepiece

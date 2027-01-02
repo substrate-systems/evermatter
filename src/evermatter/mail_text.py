@@ -11,7 +11,7 @@ from email.message import EmailMessage, Message
 from . import html_text
 
 #: The cut-short note of a body that `.eml` extraction cuts; a mailbox entry brings its own words.
-CUT_SHORT = "[text cut short]"
+CUT_SHORT = "[text cut short; the original file holds all of it]"
 # nosemgrep: ep-word-set -- The RFC 5322 header names that a message carries; a closed set the standard fixes.
 HEADERS = ("From", "To", "Cc", "Date", "Subject")
 
@@ -34,7 +34,7 @@ def _plain_payload(part: Message) -> str:
 def body(message: EmailMessage, *, cut_note: str = CUT_SHORT) -> str:
     """The message's text: its `text/plain` part, else its `text/html` part converted to text; empty when it has neither.
 
-    An HTML body longer than `html_text.MAX_INPUT_CHARS` is converted from its start and ends with `cut_note`.
+    An HTML body that `html_text` cannot read to its end is converted from its start and ends with `cut_note`.
     """
     try:
         part = message.get_body(preferencelist=("plain", "html"))

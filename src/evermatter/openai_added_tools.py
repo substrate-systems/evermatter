@@ -362,19 +362,22 @@ def _staged(leaf: dict[str, Any]) -> dict[str, Any]:
     if IMPORT_STAGE_DIRNAME not in parts:
         return leaf
     folder = PurePosixPath(*parts[parts.index(IMPORT_STAGE_DIRNAME):])
-    return {"action": "status", "path": str(folder), "view": "filing"}
+    page = {"after": leaf["after"]} if "after" in leaf else {}
+    return {"action": "status", "path": str(folder), "view": "filing", **page}
 
 
 def _spell_folder_status(arguments: Mapping[str, Any]) -> dict[str, Any] | None:
-    if set(arguments) - {"action", "run_id", "path", "view"}:
+    if set(arguments) - {"action", "run_id", "path", "view", "after"}:
         return None
     subject = arguments.get("run_id") or arguments.get("path")
-    return {"of": "folder_import", **({"id": subject} if subject else {})}
+    page = {"more": arguments["after"]} if arguments.get("after") else {}
+    return {"of": "folder_import", **({"id": subject} if subject else {}), **page}
 
 
 class CheckProgress(Wire):
     of: Literal["upload", "save", "recording", "folder_import"]
     id: str | None = _option("The upload, save or import id that a reply gave, or the page of the recording. Left out, lists what is waiting.")
+    more: str | None = _option("For folder_import: next_after of the last reply.")
 
 
 class ListPages(Wire):
@@ -438,7 +441,8 @@ _READS: tuple[WireTool, ...] = (
                  "upload": _Way("transfer_artifact", ("status",), {"operation": "status"}, {"id": "status"}, ("id",)),
                  "save": _Way("review_memory", ("queued-write",), {"mode": "queued-write"}, {"id": "ref"}),
                  "recording": _Way("process_media", ("status",), {"operation": "status"}, {"id": "path"}),
-                 "folder_import": _Way("adoption_studio", ("status",), {"action": "status"}, {"id": "run_id"},
+                 "folder_import": _Way("adoption_studio", ("status",), {"action": "status"},
+                                       {"id": "run_id", "more": "after"},
                                        shape=_staged, reverse=_spell_folder_status),
              }),
     _grouped("list_pages", "List pages",

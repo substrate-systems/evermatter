@@ -20,7 +20,12 @@ from evermatter import (
     vecstore,
     working_set_index,
 )
-from evermatter.embedding_index import CHUNK_PATH_LOG, EmbeddingIndex, _ensure_store_stamps
+from evermatter.embedding_index import (
+    CHUNK_PATH_LOG,
+    EmbeddingIndex,
+    _ensure_store_stamps,
+    _write_opening_records,
+)
 from evermatter.vault_store import sidecar_registry, store_guard
 
 WICK = "---\ntitle: Wick\ntype: note\n---\n\nTrim the lantern wick before dusk.\n"
@@ -28,7 +33,7 @@ WICK = "---\ntitle: Wick\ntype: note\n---\n\nTrim the lantern wick before dusk.\
 
 def embedding_sidecar(root, monkeypatch):
     """A file-mode embedding sidecar with every table its writers create: chunk and unit rows with a build's staging
-    tables, a store-mode vault's stamps and the passage lane's terms."""
+    tables, a store-mode vault's stamps and records of openings, and the passage lane's terms."""
     (root / "Knowledge Base").mkdir()
     (root / "Knowledge Base" / "Wick.md").write_text(WICK)
     monkeypatch.setattr(embeddings, "_MODEL", None)
@@ -42,6 +47,7 @@ def embedding_sidecar(root, monkeypatch):
     conn = index._connect()
     with conn:
         _ensure_store_stamps(conn)
+        _write_opening_records(conn, [])
     assert passage_terms.backfill(conn, CHUNK_PATH_LOG)
     return conn
 

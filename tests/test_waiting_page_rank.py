@@ -9,6 +9,7 @@ from dataclasses import replace
 
 import pytest
 import test_vault_store_embeddings as embedded
+import test_vault_store_openings as opening
 import test_vault_store_page_cut as page_cut
 from test_managed_collections_migration import coordinator_url, loopback_coordinator  # noqa: F401
 from test_vault_store_embeddings import ALPHA, catch_up, commit, note
@@ -16,7 +17,7 @@ from test_vault_store_page_cut import SECRET_TAG, store_vault
 from test_vault_store_page_cut import note as page_note
 from test_vault_store_readers import EXTERNAL
 
-from evermatter import commands, find, find_candidates
+from evermatter import commands, embeddings, find, find_candidates
 from evermatter.governance import policy
 from evermatter.governance.principal import request_scope
 from evermatter.ranking_config import DEFAULT_RANKING
@@ -28,6 +29,14 @@ vault = embedded.vault
 stored = embedded.stored
 writer = embedded.writer
 encoder = embedded.encoder
+small_turns = opening.small_turns
+
+
+@pytest.fixture
+def only_openings(small_turns, monkeypatch):
+    """A turn makes eight openings, and no full pass while others wait."""
+    monkeypatch.setattr(vectors, "FULL_PASSES_SHARE", 0)
+
 
 NOTES = "Knowledge Base/Notes"
 CHATS = 30
@@ -96,7 +105,7 @@ def explained(root, query: str, **options) -> tuple[list[str], dict[str, int]]:
         fusion = evidence["fusion"]
         if "vector_stand_in_rank" in fusion:
             borrowed[path] = fusion["vector_stand_in_rank"]
-            assert "vector" not in evidence["lanes"]
+            assert borrowed[path] < evidence["lanes"].get("vector", {"rank": 999})["rank"], "the better rank counts"
         votes = [lane["rrf_contribution"] for lane in evidence["lanes"].values()]
         assert sum(votes) + fusion.get("vector_stand_in_contribution", 0) == pytest.approx(fusion["rrf_sum"], abs=2e-6)
     return found, borrowed
@@ -161,6 +170,64 @@ def test_a_video_whose_scene_waits_takes_the_rank_of_its_scene(stored, writer, e
     assert f"{clip}.md" in found and borrowed == {f"{clip}.md": 1}
 
 
+def test_a_waiting_chat_is_found_in_other_words_by_its_opening_and_still_counts(
+    stored, writer, encoder, monkeypatch, only_openings
+):
+    """Only the exact words of an imported chat found it until its full pass. Once its opening does, a search that no
+    longer names the chat as waiting would read as complete, though most of its text is in no vector."""
+    plain = embeddings.embed_texts
+    monkeypatch.setattr(embeddings, "embed_texts", lambda texts, **options: plain(
+        [text.replace("waterlifter", "pump").replace("mend", "repair") for text in texts], **options))
+    catch_up(stored)
+    pages = opening.import_chats(writer, range(12))
+    vectors.drain(stored)
+
+    first = {rel: order(stored, f"mend waterlifter{number}")[:1] for number, rel in enumerate(pages)}
+    assert {rel for rel, hit in first.items() if hit == [rel]} == opening.opened(stored) == set(pages[:8])
+    reply = commands.op_ask_memory(stored, query="mend waterlifter3", graph=False)
+    assert reply["notice"].startswith("12 saved pages are still being indexed")
+
+
+def test_a_weak_opening_never_ranks_a_page_below_its_words(stored, writer, encoder, only_openings):
+    """A chat that gets to its question late has an opening on another subject. That opening stood far down the lane by
+    meaning and took the place away that the words of the chat had lent it."""
+    opening.import_pages(writer, {f"{NOTES}/Shed {n}.md": note(f"Shed {n}", "A lantern hangs here.") for n in range(6)})
+    catch_up(stored)
+    late = "lantern oil wick " * 4
+    pages = opening.import_pages(writer, {opening.path_of(n): opening.chat(n, late) for n in range(6)})
+    found, borrowed = explained(stored, "lantern oil wick")
+    assert borrowed.keys() == set(pages)
+
+    vectors.drain(stored)
+    opened = opening.opened(stored)
+    now_found, now_borrowed = explained(stored, "lantern oil wick")
+    assert len(opened) > 3
+    assert {rel: now_borrowed.get(rel) for rel in opened} == {rel: borrowed[rel] for rel in opened}
+    assert all(now_found.index(rel) <= found.index(rel) for rel in opened), (found, now_found)
+
+
+def test_a_video_that_the_opening_of_a_scene_brought_in_keeps_the_rank_of_its_words(stored, writer, encoder, only_openings):
+    """The video has its own vector, so it does not wait itself: the place that the scene's opening gave it counted
+    alone, and the word match in that scene lent it nothing."""
+    clip = "Knowledge Base/Evidence/Harbour/clip.mp4"
+    opening.import_pages(writer, {f"{NOTES}/Shed {n}.md": note(f"Shed {n}", "A lantern hangs here.") for n in range(6)})
+    commit(writer, b"---\ntitle: Clip\ntype: source\nmedia_type: video\n---\n# Clip\n\nA film of the pier.\n", f"{clip}.md")
+    catch_up(stored)
+    scenes = {}
+    for n in range(6):
+        scene = f"{clip}.frames/scene-{n:03d}-t{n}0000ms.jpg"
+        text = f"A gull at the pier.\n\n{opening.FILLER}\n\nA lantern on the quay, a lantern, a quay."
+        scenes[f"{scene}.md"] = (
+            f"---\ntitle: Scene {n}\ntype: source\nmedia_type: image\nparent_media: {clip}\nevidence_file: {scene}\n"
+            f"frame_ts: {n}0.0\n---\n# Scene {n}\n\n## Extracted text\n\n{text}\n").encode()
+    opening.import_pages(writer, scenes)
+    vectors.drain(stored)
+    assert opening.opened(stored) & scenes.keys()
+
+    found, borrowed = explained(stored, "gull lantern quay")
+    assert f"{clip}.md" in found and borrowed == {f"{clip}.md": 1}
+
+
 def test_before_the_first_pass_ends_the_words_count_and_no_number_is_given(stored, writer, encoder):
     """The sidecar then cannot name the pages that it never saw, so a count over it would read as complete."""
     # The newest saves get their vectors first, so the oldest of three still waits after two pages.
@@ -192,7 +259,7 @@ def test_a_caller_with_withheld_pages_learns_that_pages_wait_and_never_how_many(
         return commands.op_ask_memory(vault, query="quince bramble", graph=False).get("notice")
 
     vectors.owe(vault, [withheld])
-    assert heard() == "1 saved page is still being indexed and may be missing from these results."
+    assert heard() == "1 saved page is still being indexed and may be missing from these results, in whole or in part."
     with request_scope(EXTERNAL):
         assert heard() is None
     with request_scope(EXTERNAL), read.request_snapshot(vault):
@@ -201,7 +268,7 @@ def test_a_caller_with_withheld_pages_learns_that_pages_wait_and_never_how_many(
             vault, {released, withheld}, set(), unchecked=False, pages_waiting_out=None) == frozenset()
 
     vectors.owe(vault, [released])
-    assert heard() == "2 saved pages are still being indexed and may be missing from these results."
+    assert heard() == "2 saved pages are still being indexed and may be missing from these results, in whole or in part."
     with request_scope(EXTERNAL):
         assert heard() == commands._SEARCH_NOTICE_RECENT
 

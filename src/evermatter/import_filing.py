@@ -72,7 +72,7 @@ NEED_READ_ONLY = "read_only"
 NEED_SUPPORT = "support"
 #: The need that a `file` reply's `person` entry names for a stop on free space (`adoption_run._filing_reply`).
 _PERSON_FREE_SPACE = "free_space"
-#: The most left-out members that a `done` record lists; the counts by reason cover them all.
+#: How many left-out members a `done` record holds, and one page of the rest shows; the counts by reason cover them all.
 LEFT_OUT_ITEMS = 100
 
 MAX_TRIES_PER_HOUR = 5
@@ -220,7 +220,7 @@ def _progress(record: dict) -> dict | None:
     }
 
 
-def read_view(vault_root: Path, import_id: str) -> dict:
+def read_view(vault_root: Path, import_id: str, *, after: str | None = None) -> dict:
     """What `adoption_studio status` answers with `view="filing"`: the stage's record, or `unknown` when it has none.
 
     One record read and one look at the filer's memory. It opens no run, inventory or outcome file, so a client may
@@ -235,6 +235,10 @@ def read_view(vault_root: Path, import_id: str) -> dict:
     how many of them are in the vault, stored now or before (see `_export_counts`). `reading` true at `done` says that a
     file was not read to its end, as `partial` does: it can hold items that nobody counted. `left_out.files` is how many of
     the left-out members are files, not items or an unread rest; a record of an earlier version does not have it.
+
+    The record holds the first `LEFT_OUT_ITEMS` left-out members, so that a poll stays cheap. `after`, the `next_after` of
+    the page before, reads the next ones of a `done` stage from its runs, which costs what `finish` costs: one such read
+    for each page that somebody asks for. A stage that was discarded since has them in its residual record.
     """
     from .governance import egress
 
@@ -254,7 +258,20 @@ def read_view(vault_root: Path, import_id: str) -> dict:
     }
     if record["state"] == DONE and record.get("left_out") is not None:
         kept = ("by_reason", "items", "truncated", "files")
-        view["left_out"] = {key: record["left_out"][key] for key in kept if key in record["left_out"]}
+        left_out = {key: record["left_out"][key] for key in kept if key in record["left_out"]}
+        if after is not None:
+            from . import adoption_run
+
+            left_out.pop("items", None)
+            discarded = import_stage.read_residual(vault_root, import_id)
+            left_out.update(_left_out_page(_by_path(
+                discarded if discarded is not None else adoption_run.unfiled_members(vault_root, import_id)), after))
+            left_out["truncated"] = "next_after" in left_out
+        elif left_out.get("truncated") and left_out.get("items"):
+            left_out["next_after"] = record["left_out"].get("next_after") or _end_of_an_older_list(left_out["items"])
+        if "next_after" in left_out:
+            left_out["note"] = _rest_note(import_id, left_out["next_after"])
+        view["left_out"] = left_out
     if record["state"] == DONE and record.get("sidecars") is not None:
         view["sidecars"] = record["sidecars"]
     if exports := record.get("exports"):
@@ -324,6 +341,38 @@ def _export_counts(
         for row in found if row.format in named]
 
 
+def _by_path(unfiled: list[dict]) -> list[dict]:
+    """The left-out members as `{path, code}`, in the order that the pages of the list keep."""
+    return sorted(
+        ({"path": member["path"], "code": member["code"]} for member in unfiled),
+        key=lambda member: (member["path"], member["code"]))
+
+
+def _left_out_page(members: list[dict], after: str | None = None) -> dict:
+    """The members after the path `after`, and `next_after` when more follow. Members of one path stay on one page."""
+    rest = members if after is None else [member for member in members if member["path"] > after]
+    end = LEFT_OUT_ITEMS
+    while end < len(rest) and rest[end]["path"] == rest[end - 1]["path"]:
+        end += 1
+    page: dict[str, Any] = {"items": rest[:end]}
+    if end < len(rest):
+        page["next_after"] = rest[end - 1]["path"]
+    return page
+
+
+def _end_of_an_older_list(items: list[dict]) -> str:
+    """Where the next page starts after the list of an earlier release, which could end between two members of one path."""
+    last = items[-1]["path"]
+    return next((item["path"] for item in reversed(items) if item["path"] != last), last)
+
+
+def _rest_note(import_id: str, next_after: str) -> str:
+    from . import capabilities
+
+    call = {"action": "status", "path": f"{import_stage.STAGE_DIR}/{import_id}", "view": "filing", "after": next_after}
+    return f"More were left out than listed here. For the next ones call {capabilities.active_call_text('adoption_studio', call)}."
+
+
 def _finished_report(vault_root: Path, import_id: str) -> tuple[dict, dict | None, list[dict]]:
     """The left-out members, the resolved sidecar counts and the app-export counts for a stage that just finished.
 
@@ -334,17 +383,17 @@ def _finished_report(vault_root: Path, import_id: str) -> tuple[dict, dict | Non
 
     runs = adoption_run.AdoptionRunStore(vault_root).runs_of_stage(import_id)
     unfiled, sidecars = adoption_run.unfiled_report(vault_root, import_id, runs)
-    members = sorted(unfiled, key=lambda member: member["path"])
+    members = _by_path(unfiled)
     by_reason: dict[str, int] = {}
     for member in members:
         by_reason[member["code"]] = by_reason.get(member["code"], 0) + 1
     transcripts = export_expansion.transcript_texts(vault_root, import_id)
     # Members that are no file of the person's: what expansion lists with no staged file, and an item's transcript.
     no_file = len(export_expansion.unfiled(vault_root, import_id)) + sum(member["path"] in transcripts for member in members)
+    first = _left_out_page(members)
     left_out = {
         "count": len(members), "files": len(members) - no_file, "by_reason": dict(sorted(by_reason.items())),
-        "items": [{"path": member["path"], "code": member["code"]} for member in members[:LEFT_OUT_ITEMS]],
-        "truncated": len(members) > LEFT_OUT_ITEMS,
+        **first, "truncated": "next_after" in first,
     }
     # A text is in the vault when a run's outcome says that a Source holds one of its copies, stored now or before, and the
     # report above does not list that copy as unfiled or unverified. A copy with no outcome does not count.

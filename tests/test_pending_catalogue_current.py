@@ -1036,7 +1036,7 @@ def test_a_unit_hit_of_a_released_page_keeps_its_reference(tmp_path: Path, low_l
     assert hit["unit_ref"] == f"evermatter://memory/{REL_ID}#crane", hit
 
 
-INDEXING = "Some saved pages are still being indexed and may be missing from these results."
+INDEXING = "Some saved pages are still being indexed and may be missing from these results, in whole or in part."
 
 
 def test_a_search_says_that_saved_pages_are_still_being_indexed(tmp_path: Path, low_limit: None) -> None:

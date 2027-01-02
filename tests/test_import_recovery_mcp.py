@@ -578,25 +578,40 @@ def test_large_run_status_is_bounded_and_pages_one_revision(vault, monkeypatch):
         writer_lease.reset_managers_for_tests()
 
 
-def test_oversized_status_row_advances_with_an_explicit_omission(vault):
-    """One very large plan row must not trap an agent on the same page forever."""
+def test_a_large_status_row_comes_whole_and_alone_on_its_page(vault):
+    """A plan row larger than a page is read, not skipped, and the rows around it keep their order."""
     run = adoption_run.start(vault)
     store = adoption_run.AdoptionRunStore(vault)
     raw = store.load(run["run_id"])
-    raw["plan"] = {"plan_id": "large-metadata-plan", "items": [
-        {"original_path": "Legacy/large.md", "aliases": ["a" * 40000]},
+    rows = [{"original_path": "Legacy/first.md"}, {"original_path": "Legacy/large.md", "aliases": ["a" * 40000]},
+            {"original_path": "Legacy/last.md"}]
+    raw["plan"] = {"plan_id": "large-metadata-plan", "items": rows}
+    store.save(raw)
+    pages, offset, revision = [], 0, None
+    while offset is not None:
+        page = adoption_run.status(vault, run_id=run["run_id"], view="plan", offset=offset, revision=revision)
+        pages.append(page["items"])
+        assert page["omitted"] == [] and page["total"] == 3
+        offset, revision = page["next_offset"], page["revision"]
+    assert pages == [[row] for row in rows]
+
+
+def test_a_runaway_status_row_has_its_long_fields_cut_and_says_which(vault):
+    run = adoption_run.start(vault)
+    store = adoption_run.AdoptionRunStore(vault)
+    raw = store.load(run["run_id"])
+    raw["plan"] = {"plan_id": "runaway-plan", "items": [
+        {"original_path": "Legacy/large.md", "notes": {"text": "a" * 100_000}, "aliases": ["short"]},
         {"original_path": "Legacy/small.md"},
     ]}
     store.save(raw)
-    page = adoption_run.status(vault, run_id=run["run_id"], view="plan", limit=1)
-    assert page["items"] == []
-    assert page["omitted"][0]["code"] == "ROW_TOO_LARGE"
-    assert page["omitted"][0]["offset"] == 0
-    assert page["total"] == 2 and page["next_offset"] == 1
-    next_page = adoption_run.status(
-        vault, run_id=run["run_id"], view="plan", limit=1, offset=page["next_offset"], revision=page["revision"])
-    assert next_page["items"] == [{"original_path": "Legacy/small.md"}]
-    assert next_page["next_offset"] is None
+    page = adoption_run.status(vault, run_id=run["run_id"], view="plan")
+    [row] = page["items"]
+    assert row["original_path"] == "Legacy/large.md" and row["aliases"] == ["short"]
+    assert len(json.dumps(page)) < 80_000 and row["notes"]["text"].startswith("aaa")
+    [omitted] = page["omitted"]
+    assert omitted["code"] == "ROW_SHORTENED" and omitted["offset"] == 0 and omitted["fields"] == ["notes.text"]
+    assert omitted["bytes"] > 100_000 and page["next_offset"] == 1
 
 
 @pytest.mark.parametrize("fields", [{"limit": 0}, {"limit": 101}, {"offset": -1}, {"offset": 1}])

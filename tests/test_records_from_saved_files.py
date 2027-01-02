@@ -342,9 +342,118 @@ def test_the_fields_a_time_mapping_names_are_declared(store):
     assert (draft["fields"]["starts_at"]["type"], draft["fields"]["match_day"]["type"]) == ("datetime", "date")
 
 
-def test_a_draft_holds_at_most_64_fields_and_lists_the_rest(store):
-    draft = drafted(store, [{"id": n, **{f"c{i:02d}": i for i in range(70)}} for n in range(2)])
-    assert len(draft["fields"]) == 64 and len(draft["left_out"]["beyond_64"]) == 7
+def survey(columns, rows=3):
+    """A wide table: one answer per question, each different from every other."""
+    return [{"id": n, **{f"q{i:03d}": f"{i}/{n}" for i in range(1, columns)}} for n in range(rows)]
+
+
+def kept(store, draft):
+    """Send a draft's create and start, and return its collection's rows by id."""
+    cid = send(store, draft["create"])["collection_id"]
+    assert run_import(store, draft["start"])["state"] == "complete"
+    return stored_rows(store, cid)
+
+
+def test_every_column_of_a_file_of_80_columns_is_kept(store):
+    table = survey(80)
+    draft = drafted(store, table)
+    assert len(draft["fields"]) == 80 and draft["left_out"]["beyond_128"] == []
+    assert "keep_the_rest" not in draft["left_out"]
+    assert kept(store, draft) == {row["id"]: row for row in table}
+
+
+def test_columns_beyond_what_a_collection_holds_are_named_with_the_call_that_keeps_them(store):
+    """`test_records_preview_served.py` sends the further creates: a store without its service takes only the first."""
+    table = survey(300)
+    draft = drafted(store, table)
+    assert structured_collections.MAX_SCHEMA_FIELDS == 128  # the collection's own limit: the import adds none
+    left = draft["left_out"]
+    assert len(draft["fields"]) == 128 and len(left["beyond_128"]) == 172
+    assert "172 columns are not in this draft" in left["beyond_says"]
+    held = {row["id"]: {name: row[name] for name in draft["fields"]} for row in table}
+    assert kept(store, draft) == held
+    rest = send(store, left["keep_the_rest"])["draft"]
+    assert rest["key"]["path"] == "id" and rest["title_numbered"] is True
+    assert [name for name in rest["fields"] if name != "id"] == left["beyond_128"][:127]
+
+
+def test_a_file_whose_rows_are_keyed_by_ids_gets_a_short_reply_that_says_so(store):
+    """Defect: each id is a column, so the reply listed every one and led through a collection for each 127 of them."""
+    table = [{"id": n, **{f"person-{n}-{i:03d}": i for i in range(600)}} for n in range(3)]
+    draft = preview(store, save(store, "visits.json", table))["draft"]
+    left = draft["left_out"]
+    assert len(left["beyond_128"]) == 200 and left["beyond_128_count"] == 1673
+    assert "keep_the_rest" not in left and "one row per thing" in left["beyond_says"] and "'person-0-126'" in left["beyond_says"]
+    assert "left_out.beyond_says" in draft["next"]
+    page = send(store, left["more_columns"])
+    assert next(iter(page["fields"])) == "person-0-327" and left["beyond_128"][-1] == "person-0-326"
+
+
+def test_a_preview_of_more_paths_than_it_follows_says_so_on_its_last_page(store):
+    path = save(store, "visits.json", [{"id": n, **{f"p{i:05d}": i for i in range(12_000)}} for n in range(2)])
+    first = preview(store, path, mapping={"rows": "[]"})
+    assert first["truncated"]["fields"] is True and "more than 10000 paths" in first["paths_left"]["beyond"]
+    last = preview(store, path, mapping={"rows": "[]"}, after="p09989")
+    assert list(last["fields"])[-1] == "p09998" and last["paths_left"] == {"beyond": first["paths_left"]["beyond"]}
+    assert last["truncated"]["fields"] is True
+
+
+def test_the_further_collection_keeps_the_name_that_the_agent_gave_the_key(store):
+    path = save(store, "answers.json", survey(130))
+    draft = preview(store, path, mapping={"rows": "[]", "fields": {"person": "id"}}, title="Answers")["draft"]
+    rest = send(store, draft["left_out"]["keep_the_rest"])["draft"]
+    assert set(rest["fields"]) == {"person", "q128", "q129"} and rest["title"] == "Answers"
+
+
+def test_the_targets_of_a_time_mapping_have_their_place_in_a_full_collection(store):
+    rows = [{**row, "kickoff": f"2026-03-0{n + 1}T15:00"} for n, row in enumerate(survey(140))]
+    time_mapping = {"from": [{"instant": "kickoff", "zone": "Europe/Lisbon", "fold": "earlier"}], "instant": "starts_at",
+                    "local_date": "match_day"}
+    draft = drafted(store, rows, mapping={"rows": "[]", "time": time_mapping})
+    assert len(draft["fields"]) == 128 and {"starts_at", "match_day"} <= set(draft["fields"])
+    assert draft["left_out"]["beyond_128"][-1] == "kickoff"
+
+
+def test_a_second_import_under_the_same_key_fills_the_columns_that_the_first_one_left_out(store, monkeypatch):
+    """A file that an earlier release cut at its 64th column: the same file, imported again, brings the rest."""
+    table = survey(80)
+    path = save(store, "export.json", table)
+    with monkeypatch.context() as earlier:
+        earlier.setattr(importer, "MAX_MAPPED_FIELDS", 64)
+        first = preview(store, path)["draft"]
+        cid = send(store, first["create"])["collection_id"]
+        assert run_import(store, first["start"])["state"] == "complete"
+        assert len(stored_rows(store, cid)[1]) == 64
+    [match] = preview(store, path)["collections"]["listed"]
+    assert len(match["extension"]["new_paths"]) == 16
+    extended = send(store, match["extension"]["preview"])["draft"]
+    assert len(extended["added_fields"]) == 16 and extended["left_out"]["beyond_128"] == []
+    send(store, extended["revise"])
+    done = run_import(store, extended["start"])
+    assert (done["state"], done["rows"]["inserted"], done["rows"]["updated"]) == ("complete", 0, 3)
+    assert stored_rows(store, cid) == {row["id"]: row for row in table}
+
+
+def test_an_extension_of_a_full_collection_offers_a_further_collection_for_the_rest(store):
+    kept(store, drafted(store, survey(120), "first.json"))
+    more = [{"id": n, **{f"q{i:03d}": f"{i}/{n}" for i in (1, 2)}, **{f"x{i:02d}": f"x{i}/{n}" for i in range(20)}}
+            for n in range(3)]
+    path = save(store, "second.json", more)
+    [match] = preview(store, path)["collections"]["listed"]
+    extended = send(store, match["extension"]["preview"])["draft"]
+    assert len(extended["added_fields"]) == 8 and len(extended["left_out"]["beyond_128"]) == 12
+    rest = send(store, extended["left_out"]["keep_the_rest"])["draft"]
+    assert set(rest["fields"]) == {"id", *(f"x{i:02d}" for i in range(8, 20))}
+
+
+def test_a_column_that_no_mapping_can_name_is_said_and_the_others_are_kept(store):
+    question = "How often " + "and why " * 40
+    draft = drafted(store, f"ref,note,{question}\n" + "".join(f"r{n},text {n},yes\n" for n in range(3)), "form.csv")
+    assert set(draft["fields"]) == {"ref", "note"}
+    assert draft["left_out"]["unnameable"] == [question[:80]]
+    assert "rename it in a copy of the file" in draft["left_out"]["unnameable_says"]
+    dotted = drafted(store, [{"id": n, "a.b": "x"} for n in range(2)], "dots.json")
+    assert dotted["left_out"]["unnameable"] == ["a.b"]
 
 
 def test_two_tables_of_one_file_draft_two_collections(store):

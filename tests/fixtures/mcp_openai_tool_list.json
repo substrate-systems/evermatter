@@ -3074,6 +3074,10 @@
           "id": {
             "type": "string",
             "description": "The upload, save or import id that a reply gave, or the page of the recording. Left out, lists what is waiting."
+          },
+          "more": {
+            "type": "string",
+            "description": "For folder_import: next_after of the last reply."
           }
         },
         "required": [

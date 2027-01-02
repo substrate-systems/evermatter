@@ -37,7 +37,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
-from typing import Literal, get_args
+from typing import Any, Literal, get_args
 from urllib.parse import urlencode
 
 from . import (
@@ -97,6 +97,9 @@ PLAN_FORMAT = 2
 StatusView = Literal["summary", "inventory", "selection", "plan", "outcomes", "stale", "filing", "full"]
 STATUS_PAGE_ITEMS = 100
 STATUS_PAGE_BYTES = 32 * 1024
+# A row above the page size comes alone on its page, whole. Only a runaway row above this size has its long fields cut:
+# many clients refuse a larger reply, and with it the `next_offset` that leads to the rows after it.
+STATUS_ROW_BYTES = 64 * 1024
 MAX_CANDIDATES_DEFAULT = 5000
 _EXPORTS_CHECKED = "stage_exports_checked"
 # Where Evermatter Cloud stages an uploaded collection (see `cloud_import_job`).
@@ -2092,8 +2095,8 @@ def _carry_origin(item: dict, origin: Mapping[str, str], row: Mapping | None) ->
     item["file_modified"] = stamp
 
 
-def _carry_item_time(item: dict, derived: import_stage.Derived) -> None:
-    """Put the time that an exported item states for itself on the planned item of its transcript.
+def _carry_item_facts(item: dict, derived: import_stage.Derived) -> None:
+    """Put the time that an exported item states for itself, and a title that its transcript cuts, on its planned item.
 
     A transcript of an item that stated no last update has the time it was written as its modified time, which says
     nothing of the item, so it carries no `file_modified`.
@@ -2102,6 +2105,8 @@ def _carry_item_time(item: dict, derived: import_stage.Derived) -> None:
         item["item_created"] = derived.created
     if not derived.timed:
         item.pop("file_modified", None)
+    if derived.title:
+        item["item_title"] = derived.title
 
 
 def _carry_sidecar(item: dict, paired: Mapping) -> None:
@@ -2412,6 +2417,33 @@ def _pending(run: dict) -> list[dict]:
     ]
 
 
+def _shortened_row(row: Any) -> tuple[Any, list[str]]:
+    """`row` with its long texts and lists cut until it fits `STATUS_ROW_BYTES`, and the fields that were cut."""
+    bound = STATUS_ROW_BYTES // 4
+    while True:
+        cut: set[str] = set()
+
+        def short(value: Any, at: str, bound: int = bound, cut: set[str] = cut) -> Any:
+            if isinstance(value, str):
+                if len(value) > bound:
+                    cut.add(at)
+                return value[:bound]
+            if isinstance(value, Mapping):
+                if len(value) > bound:
+                    cut.add(at)
+                return {key: short(held, f"{at}.{key}" if at else str(key)) for key, held in list(value.items())[:bound]}
+            if isinstance(value, (list, tuple)):
+                if len(value) > bound:
+                    cut.add(at)
+                return [short(held, at) for held in value[:bound]]
+            return value
+
+        shown = short(row, "")
+        if bound == 1 or len(json.dumps(shown, default=str).encode("utf-8")) <= STATUS_ROW_BYTES:
+            return shown, sorted(cut)[:STATUS_PAGE_ITEMS]
+        bound //= 2
+
+
 def _status_view(run: dict, presented: dict, *, view: StatusView, offset: int,
                  limit: int, revision: str | None) -> dict:
     """Project one persisted run into summary metadata or a revision-bound page."""
@@ -2458,13 +2490,13 @@ def _status_view(run: dict, presented: dict, *, view: StatusView, offset: int,
     for index in range(offset, min(len(rows), offset + limit)):
         row = rows[index]
         size = len(json.dumps(row, default=str).encode("utf-8"))
-        if size > STATUS_PAGE_BYTES:
-            omitted.append({"offset": index, "code": "ROW_TOO_LARGE", "bytes": size})
-        elif used + size > STATUS_PAGE_BYTES:
+        if items and used + size > STATUS_PAGE_BYTES:
             break
-        else:
-            items.append(row)
-            used += size
+        if size > STATUS_ROW_BYTES:
+            row, fields = _shortened_row(row)
+            omitted.append({"offset": index, "code": "ROW_SHORTENED", "bytes": size, "fields": fields})
+        items.append(row)
+        used += size
         next_offset = index + 1
     return {
         **summary, "items": items, "omitted": omitted, "offset": offset, "limit": limit,
@@ -2474,7 +2506,7 @@ def _status_view(run: dict, presented: dict, *, view: StatusView, offset: int,
 
 @_one_view
 def status(root: Path, *, run_id: str | None = None, path: str = "", view: StatusView = "full",
-           offset: int = 0, limit: int = STATUS_PAGE_ITEMS, revision: str | None = None) -> dict:
+           offset: int = 0, limit: int = STATUS_PAGE_ITEMS, revision: str | None = None, after: str | None = None) -> dict:
     root = Path(root)
     store = AdoptionRunStore(root)
     if view not in get_args(StatusView):
@@ -2484,7 +2516,7 @@ def status(root: Path, *, run_id: str | None = None, path: str = "", view: Statu
     if offset and revision is None:
         raise AdoptionRunError("IMPORT_REQUEST_INVALID", "a later status page requires its run revision")
     if view == "filing":
-        return _filing_view(root, run_id, path)
+        return _filing_view(root, run_id, path, after)
     if not run_id:
         return {"mode": "adoption", "mutated": False, **store.listing(path=path)}
     run = shown_run(root, store, run_id)
@@ -2526,13 +2558,13 @@ def status(root: Path, *, run_id: str | None = None, path: str = "", view: Statu
     return _status_view(run, presented, view=view, offset=offset, limit=limit, revision=revision)
 
 
-def _filing_view(root: Path, run_id: str | None, path: str) -> dict:
-    """The filing record of one staged folder, `_Imports/<id>`: one record read, never a run, inventory or outcome."""
+def _filing_view(root: Path, run_id: str | None, path: str, after: str | None) -> dict:
+    """The filing record of one staged folder, `_Imports/<id>`: one record read; only a later page (`after`) reads the runs."""
     parts = PurePosixPath(_clean(path)).parts
     if run_id or len(parts) != 2 or parts[0] != IMPORT_STAGE_DIR or not is_import_id(parts[1]):
         raise AdoptionRunError(
             "IMPORT_REQUEST_INVALID", f"the filing view reads one staged folder by its path, {IMPORT_STAGE_DIR}/<id>, and takes no run_id")
-    return {"mode": "adoption", "mutated": False, "path": "/".join(parts), **import_filing.read_view(root, parts[1])}
+    return {"mode": "adoption", "mutated": False, "path": "/".join(parts), **import_filing.read_view(root, parts[1], after=after)}
 
 
 @_one_view
@@ -3046,8 +3078,8 @@ def plan(
                         _carry_origin(result[0], origin, inventory.get(rel))
                     if awaiting is not None:
                         result[0]["kept"] = awaiting
-                    if (item_time := derived.get(rel.removeprefix(stage_prefix))) is not None:
-                        _carry_item_time(result[0], item_time)
+                    if (item_facts := derived.get(rel.removeprefix(stage_prefix))) is not None:
+                        _carry_item_facts(result[0], item_facts)
                     if (paired := sidecar_facts.get(rel.removeprefix(stage_prefix))) is not None:
                         _carry_sidecar(result[0], paired)
                     draft["items"].append(result[0])

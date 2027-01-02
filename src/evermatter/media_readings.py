@@ -481,7 +481,7 @@ class PageReadings:
         """The readings of the original `sha256` whose regions overlap `box`, a shown part in upright pixels.
 
         Each names its reader, its text, its confidence or null, its alternatives and its box in upright pixels.
-        The list is bounded; `readings_omitted` counts the rest. A damaged block is stated, never read as no readings.
+        The list is bounded; `readings_omitted` counts the rest and `readings_note` says how to see them. A damaged block is stated, never read as no readings.
         """
         block = self._block
         if block is None:
@@ -516,6 +516,7 @@ class PageReadings:
         result: dict[str, object] = {"readings": entries}
         if len(overlapping) > MAX_SHOWN:
             result["readings_omitted"] = len(overlapping) - MAX_SHOWN
+            result["readings_note"] = "This part of the picture has more readings than listed here. Look at a smaller part of it to see the others."
         return result
 
 

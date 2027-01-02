@@ -8549,7 +8549,7 @@ def op_served_context(vault_root: Path, *, served_context_id: str | None = None)
 #: closed component names `find` defines for `warming`, not vocabulary a customer configures.
 _SEARCH_NOTICE_UNREADABLE = "Some pages could not be read just now, so these results may be incomplete."
 _SEARCH_NOTICE_RECENT = (
-    "Some saved pages are still being indexed and may be missing from these results."
+    "Some saved pages are still being indexed and may be missing from these results, in whole or in part."
 )
 _SEARCH_NOTICE_WARMING = "Search is still starting up, so these results may miss related pages."
 _SEARCH_NOTICE_PICTURES_SKIPPED = "Pictures were not searched by what they show."
@@ -8575,8 +8575,8 @@ def _pages_waiting_notice(count: int | None) -> str:
     if count is None:
         return _SEARCH_NOTICE_RECENT
     if count == 1:
-        return "1 saved page is still being indexed and may be missing from these results."
-    return f"{count} saved pages are still being indexed and may be missing from these results."
+        return "1 saved page is still being indexed and may be missing from these results, in whole or in part."
+    return f"{count} saved pages are still being indexed and may be missing from these results, in whole or in part."
 
 
 def _search_notice(envelope: Mapping[str, Any]) -> str | None:
@@ -16306,7 +16306,7 @@ def op_adoption_studio(
         expected_fingerprint: For `apply-proposal`, the reviewed fingerprint.
         expected_hash: For `apply-proposal`, target page hash for relation and
             reconciliation-relate approvals.
-        after: For `start` or `status`, the last same-action reply's `next_after`.
+        after: For `start` or `status`, the last same-action reply's `next_after` (`filing`: the one in `left_out`).
         consume: For `start`, false keeps staged copies.
         series_id: Sender only: for `status`, a series needing room.
         next_window_bytes: Sender only: that window's bytes.
@@ -16344,7 +16344,8 @@ def op_adoption_studio(
                 raise adoption_run_module.AdoptionRunError(
                     "IMPORT_REQUEST_INVALID", "status of one run takes no after, series_id or next_window_bytes")
             listing = adoption_run_module.status(
-                vault_root, run_id=run_id, path=path, view=view, offset=offset, limit=limit, revision=revision)
+                vault_root, run_id=run_id, path=path, view=view, offset=offset, limit=limit, revision=revision,
+                after=after)
             if run_id or view == "filing":
                 return listing
             return {**listing, **import_windows_module.report(

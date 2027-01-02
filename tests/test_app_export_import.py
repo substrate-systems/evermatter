@@ -16,6 +16,7 @@ import test_adoption_consume as consume
 from test_adoption_series import _window
 
 from evermatter import (
+    adoption_plan,
     cloud_import,
     export_expansion,
     export_parsers,
@@ -201,6 +202,70 @@ def test_the_same_export_imported_again_creates_no_new_source(vault: Path) -> No
     assert source_pages(vault) == before and len(before) == 9
     assert view["state"] == "done" and view["progress"]["skipped_duplicates"] == 9 and view["progress"]["filed"] == 0
     assert view["progress"]["remaining"] == 0
+
+
+@pytest.mark.parametrize("build, field", [(chatgpt_conversation, "title"), (claude_conversation, "name")], ids=["chatgpt", "claude"])
+def test_a_runaway_title_is_cut_and_says_so(vault: Path, build, field) -> None:
+    """A title of megabytes made a page and a run record of the same size."""
+    file_to_done(vault, stage_export(vault, [{**build(0), field: "tide table " * 50_000 + "lighthouse"}]))
+
+    page, = (text for front, text in source_pages(vault).values() if front["title"].startswith("tide table"))
+    line, = (line for line in page.splitlines() if line.startswith("- Whole title:"))
+    assert 65_536 < len(line) < 66_000 and "[text cut short; " in line
+
+
+@pytest.mark.parametrize("build, field", [(chatgpt_conversation, "title"), (claude_conversation, "name")], ids=["chatgpt", "claude"])
+def test_a_title_too_long_for_a_page_title_is_whole_on_the_page_and_the_chat_is_still_found_again(vault: Path, build, field) -> None:
+    """The end of a long title was lost. Its transcript must keep its bytes, by which a repeated import finds the page."""
+    whole = " ".join(f"word{number}" for number in range(60)) + " lighthouse"
+    export = [{**build(0), field: whole}, build(1)]
+    import_id = stage_export(vault, export)
+    file_to_done(vault, import_id)
+    before = source_pages(vault)
+
+    page, = (text for front, text in before.values() if front["title"] == whole[:200].strip())
+    assert page.count(whole) == 1 and f"\n# {whole[:200]}\n\n**" in page
+    other, = (text for front, text in before.values() if front["title"] == title_of(1))
+    assert "Whole title" not in other
+
+    view = file_to_done(vault, stage_export(vault, export))
+    assert source_pages(vault) == before and view["progress"]["filed"] == 0
+
+
+@pytest.mark.parametrize("build", [chatgpt_conversation, claude_conversation], ids=["chatgpt", "claude"])
+def test_a_chat_longer_than_the_import_reads_keeps_its_title_and_its_first_messages(vault: Path, build) -> None:
+    """Catches a chat that files as an opaque file with no title or text, because its transcript is above the inline limit."""
+    long = build(0)
+    row = "öö tide table, harbour lantern and plain words\n"
+    text = row * (adoption_plan.INLINE_TEXT_MAX_BYTES // len(row.encode()) + 1000) + "the last lighthouse"
+    if build is claude_conversation:
+        long["chat_messages"][1]["text"] = text
+    else:
+        long["mapping"][long["current_node"]]["message"]["content"]["parts"] = [text]
+    export = [long, build(1)]
+    file_to_done(vault, stage_export(vault, export))
+    before = source_pages(vault)
+
+    # A large export has a page of its own, whose file holds the whole chat.
+    chats = {front["title"]: text for front, text in before.values() if front.get("title") in (title_of(0), title_of(1))}
+    assert len(chats) == 2 and len(before) == 3
+    page = chats[title_of(0)]
+    assert TOPICS[0] in page and page.count(row) > 1000
+    assert "the last lighthouse" not in page and page.count("[text cut short; the export holds all of it]") == 1
+
+    view = file_to_done(vault, stage_export(vault, export))
+    assert source_pages(vault) == before and view["progress"]["filed"] == 0
+
+    # Defect: the chat went on, its text up to the cut stayed the same, and the import took it for the chat that it had.
+    if build is claude_conversation:
+        long["chat_messages"].append({**long["chat_messages"][1], "uuid": "later", "text": "a later lighthouse"})
+    else:
+        last = long["current_node"]
+        long["mapping"]["later"] = {**long["mapping"][last], "id": "later", "parent": last}
+        long["current_node"] = "later"
+    file_to_done(vault, stage_export(vault, export))
+    again = [text for front, text in source_pages(vault).values() if front.get("title") == title_of(0)]
+    assert len(again) == 2 and len({text.rpartition("[text cut short")[2] for text in again}) == 2
 
 
 def test_an_expansion_that_outlasts_one_call_resumes_and_files_each_item_once(vault: Path, monkeypatch) -> None:

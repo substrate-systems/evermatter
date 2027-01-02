@@ -908,6 +908,24 @@ def test_held_bytes_round_trip_exactly(store: connection.WriterConnection) -> No
     assert stored == ("VIEW_CONFLICT", raw)
 
 
+def test_a_store_of_an_earlier_release_gets_the_indexes_of_import_jobs(tmp_path, monkeypatch) -> None:
+    """They come without a revision, so an earlier release still opens the store."""
+    path = tmp_path / "state" / "collections.sqlite"
+    indexes = "SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'import_jobs_by_%' AND sql LIKE '%sha256%' ORDER BY name"
+    with monkeypatch.context() as previous:
+        previous.setattr(schema, "IMPORT_JOB_INDEXES", ())
+        with connection.open_writer(path, lease_check=_allow) as earlier:
+            assert earlier.connection.execute(indexes).fetchall() == []
+            version = schema.schema_version(earlier.connection)
+    with connection.open_writer(path, lease_check=_allow) as current:
+        assert current.connection.execute(indexes).fetchall() == [("import_jobs_by_collection",), ("import_jobs_by_file",)]
+        assert schema.schema_version(current.connection) == version
+    with monkeypatch.context() as previous:
+        previous.setattr(schema, "IMPORT_JOB_INDEXES", ())
+        with connection.open_writer(path, lease_check=_allow) as earlier:
+            assert len(earlier.connection.execute(indexes).fetchall()) == 2
+
+
 def test_a_release_without_the_held_index_opens_and_uses_a_store_that_has_it(tmp_path, monkeypatch) -> None:
     """Rolling back to a release that never creates the held-candidate index must still open the store, read
     and write its held candidates, and leave the index in place (design D14)."""

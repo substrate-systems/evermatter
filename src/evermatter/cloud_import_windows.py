@@ -66,7 +66,7 @@ DEMAND_RENEWAL_SECONDS = 300
 WAIT_POLL_SECONDS = 30
 # A series that creates no window for this long stops, so a stalled cell never holds the command forever.
 WAIT_LIMIT_SECONDS = 7200
-LIST_LIMIT = 50
+LIST_LIMIT = 50  # The names in one message; a longer list goes whole into a file that the message names.
 GIB = 1 << 30
 # The states of the cell's `file` reply, from the module that builds it.
 WORKING, STOPPED, DONE = adoption_run.FILING_STATES
@@ -478,10 +478,20 @@ def stopped(series: Series, code: str, message: str) -> Stopped:
     return Stopped(WINDOWS, code, f"{message}. {not_sent_notice(series.not_landed())}", resume=True)
 
 
-def _listed(items: list[str]) -> str:
-    shown = items[:LIST_LIMIT]
-    more = len(items) - len(shown)
-    return "; ".join(shown) + (f"; and {more:,} more" if more else "")
+def _listed(items: list[str], record: Path, about: str) -> str:
+    """The first items for a message. A longer list goes whole into a file beside the series `record`, which is named."""
+    shown, more = "; ".join(items[:LIST_LIMIT]), len(items) - LIST_LIMIT
+    if more <= 0:
+        return shown
+    path = record.with_name(f"{record.stem}-{about}.txt")
+    try:
+        # Only its owner reads the list, as with the record. A name that is not valid text keeps its bytes.
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8", errors="surrogateescape") as stream:
+            stream.write("".join(f"{item}\n" for item in items))
+    except (OSError, UnicodeError) as error:
+        return f"{shown}; and {more:,} more (the full list could not be written to {path}: {type(error).__name__})"
+    return f"{shown}; and {more:,} more. The full list is in {path}"
 
 
 class _Run:
@@ -727,7 +737,7 @@ class _Run:
         row = await self._own_row(window.import_id) if gone and not copy else None
         if row is not None and _uploaded(row):  # Rule (g): only Cloud holds the declared paths, so nothing is left to send.
             message = (f"Cloud import {window.import_id} holds the whole upload of window {number}, with the content from before a "
-                       f"change at the source ({len(gone):,} files: {_listed(gone)}), and its state is "
+                       f"change at the source ({len(gone):,} files: {_listed(gone, self.record, f'window-{number}-changed')}), and its state is "
                        f"{safe_code(row['observed_state']) or 'unknown'}. The run continues once the cell receives it or Cloud ends it")
             if _holds_cell(row):  # Cloud refuses to cancel a row that no longer holds the cell.
                 message += f". To end it now, {_STOP_ON_CLOUD}; the changed files are then not sent"
@@ -737,7 +747,7 @@ class _Run:
             window.paths = [item.rel for item in kept]
             self.series.skipped.extend(gone)
             self.progress.say(f"Not sent, because the source file changed or vanished since the series began ({len(gone):,}); "
-                              "keep the source: " + _listed(gone))
+                              "keep the source: " + _listed(gone, self.record, f"window-{number}-not-sent"))
             if not kept:
                 if row is not None and _unsent(row):  # Rule (f): settle the attempt before the record forgets its ID.
                     await self._cancel(window.import_id)
@@ -852,8 +862,10 @@ class _Run:
         if window.state == "landed":  # Rule (g), once, whichever way the window landed.
             window.changed = [path for path in window.paths if self.unchanged(path) is None]
             if window.changed:
-                self.progress.say(f"Window {self.series.windows.index(window) + 1} landed with the content from before a change at "
-                                  f"the source ({len(window.changed):,}); keep the source: " + _listed(window.changed))
+                number = self.series.windows.index(window) + 1
+                self.progress.say(f"Window {number} landed with the content from before a change at "
+                                  f"the source ({len(window.changed):,}); keep the source: "
+                                  + _listed(window.changed, self.record, f"window-{number}-landed-old"))
         # The client removes the copy only when the window lands through it; a window that lands on the cell's record lands here too.
         shutil.rmtree(self.record.parent / window.dir, ignore_errors=True)
         if self.on_landed is not None and window.state == "landed":
@@ -1092,13 +1104,14 @@ async def _preflight(run: _Run, members: list[Member], reading: Reading) -> None
     too_big = [m for m in offloadable if m.size > limit]
     if too_big:
         raise run.stop("FILE_ABOVE_EFFECTIVE_LIMIT", f"the cell can land a file of at most {limit} bytes now; larger files: " + _listed(
-            [f"{m.path} ({m.size} bytes)" for m in too_big]))
+            [f"{m.path} ({m.size} bytes)" for m in too_big], run.record, "too-large"))
     text = sum(m.size for m in members if m.klass == TEXT)
     resident = [m for m in members if m.klass == RESIDENT]
     need = 2 * text + sum(m.size for m in resident)
     if need > reading.reachable.bytes:
         raise run.stop("RESIDENT_BYTES_TOO_LARGE", f"2 x the text bytes plus the resident bytes need {need} bytes and the reachable budget "
-                       f"is {reading.reachable.bytes} bytes; resident files: " + _listed([f"{m.path} ({m.size} bytes)" for m in resident]))
+                       f"is {reading.reachable.bytes} bytes; resident files: "
+                       + _listed([f"{m.path} ({m.size} bytes)" for m in resident], run.record, "resident"))
 
 
 
@@ -1379,7 +1392,8 @@ async def _resend(source, config, checkpoint, record, series, options, settings,
             else:
                 members.append(_classify(fresh, first))
         if skipped:
-            progress.say(f"Not resent, because the source file changed since the series began ({len(skipped):,}): " + _listed(skipped))
+            progress.say(f"Not resent, because the source file changed since the series began ({len(skipped):,}): "
+                         + _listed(skipped, record, "not-resent"))
         if not members:
             return {"import_id": None, "windows": 0, "import_ids": [], "keep_source": None}
         series = Series(str(source), cloud_address.stored_api_origin(config.api_base_url), str(uuid.uuid4()), original.series_file,

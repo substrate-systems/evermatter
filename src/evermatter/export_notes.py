@@ -38,6 +38,8 @@ from .export_transcripts import (
     printable_line,
     stamp,
     title_of,
+    whole_title_of,
+    within_inline_limit,
 )
 
 if TYPE_CHECKING:
@@ -57,8 +59,8 @@ _MAX_DEPTH = 64
 _MAX_NAMES = 4096
 #: The part of a document that decides whether it is an Evernote export: its root element comes before any note.
 _RECOGNISE_BYTES = 64 * 1024
+#: A title, a tag, a link or a file name is read to this length, far past a real one; a note with a longer one says so.
 _MAX_FIELD_CHARS = 64 * 1024
-_MAX_SHOWN_CHARS = 2000
 _TIME_FORMAT = "%Y%m%dT%H%M%SZ"
 
 # nosemgrep: ep-word-set -- The element paths that Evernote's published export DTD fixes, each with the record and attribute it fills: a closed schema, not vocabulary.
@@ -95,11 +97,16 @@ class _Note:
     updated: str = ""
     source: str = ""
     tags: list[str] = field(default_factory=list)
-    kept: list[str] = field(default_factory=list)  # the first `MAX_INPUT_CHARS` characters of the ENML, and one more to show a cut
-    held: int = 0  # the characters in `kept`
+    kept: list[str] = field(default_factory=list)  # the ENML, in the pieces that it came in
     chars: int = 0  # the characters of the ENML that the export holds
-    digest: Any = field(default_factory=hashlib.sha256)  # of all the ENML, so that a note's name does not depend on the part kept
+    digest: Any = field(default_factory=hashlib.sha256)
+    cut: bool = False  # a small field is longer than is read
     resources: list[_Resource] = field(default_factory=list)
+
+
+def _line(value: str) -> str:
+    """A small field, which the reader already bounds, whole on one line."""
+    return printable_line(value, len(value))
 
 
 class _Blob:
@@ -276,15 +283,15 @@ class _Target:
         elif self._mode == "content":
             note.digest.update(text.encode("utf-8", errors="replace"))
             note.chars += len(text)
-            room = html_text.MAX_INPUT_CHARS + 1 - note.held
             if note.chars > MAX_CONTENT_CHARS:
-                note.kept, note.held = [], 0  # the note fails; its text is read past and dropped
-            elif room > 0:
-                note.kept.append(text[:room])
-                note.held += min(len(text), room)
+                note.kept = []  # the note fails; its text is read past and dropped
+            else:
+                note.kept.append(text)
         elif self._buffered < _MAX_FIELD_CHARS:
             self._buffer.append(text)
             self._buffered += len(text)
+        elif text.strip():
+            note.cut = True
 
     def end(self, tag: str) -> None:
         self._event()
@@ -356,7 +363,7 @@ class _Target:
         names = part_names([(resource.name, resource.mime) for resource in kept])
         shown = {id(resource): name for resource, name in zip(kept, names, strict=True)}
         for resource in note.resources:
-            shown.setdefault(id(resource), printable_line(resource.name, _MAX_SHOWN_CHARS) or resource.mime or fmt.words["attachments"])
+            shown.setdefault(id(resource), _line(resource.name) or resource.mime or fmt.words["attachments"])
         by_hash = {resource.md5: shown[id(resource)] for resource in note.resources if resource.md5}
         converted = html_text.to_text("".join(note.kept), inline={
             "en-todo": lambda attrs: "[x] " if attrs.get("checked") == "true" else "[ ] ",
@@ -364,21 +371,24 @@ class _Target:
         })
         head = [f"{fmt.words['created']}: {created:%Y-%m-%d %H:%M} UTC"] if created else []
         head += [f"{fmt.words['updated']}: {updated:%Y-%m-%d %H:%M} UTC"] if updated else []
-        tags = [tag for tag in (printable_line(tag, _MAX_FIELD_CHARS) for tag in note.tags) if tag]
+        tags = [tag for tag in (_line(tag) for tag in note.tags) if tag]
         head += [f"{fmt.words['tags']}: {', '.join(tags)}"] if tags else []
-        source = printable_line(note.source, _MAX_SHOWN_CHARS)
+        source = _line(note.source)
         head += [f"{fmt.words['source']}: {source}"] if source else []
+        head += [fmt.words["cut_short"]] if note.cut else []
         blocks = [f"# {title}", "\n".join(head), converted.text + (f"\n\n{fmt.words['cut_short']}" if converted.cut else "")]
+        listing = ""
         if note.resources:
-            listing = "\n".join(
+            names_shown = "\n".join(
                 f"- {shown[id(resource)]} ({fmt.words['extracted' if resource.path is not None else 'kept']})" for resource in note.resources)
-            blocks.append(f"{fmt.words['attachments']}:\n{listing}")
-        text = printable("\n\n".join(block for block in blocks if block)) + "\n"
+            listing = printable(f"\n\n{fmt.words['attachments']}:\n{names_shown}")
+        text = within_inline_limit(printable("\n\n".join(block for block in blocks if block)), listing, fmt.words["cut_short"])
         parts = tuple(
             Part(name, resource.path, resource.size, resource.sha256)
             for resource, name in zip(kept, names, strict=True) if resource.path is not None)
         stem = hashed_stem(note.title, note.created, note.digest.digest())
-        return Transcript(stem, title, stamp(created) if created else None, updated.timestamp() if updated else None, text, parts)
+        return Transcript(stem, title, stamp(created) if created else None, updated.timestamp() if updated else None, text, parts,
+                          whole_title_of(note.title, fmt.words["cut_short"]))
 
     def close(self) -> None:
         return None

@@ -41,7 +41,8 @@ CALLS = {
     "cancel_import": [{"id": "x"}],
     "finish_kept_save": [{"save_id": "evermatter://queued-write/0"}],
     "check_progress": [{"of": of, "id": "upload-0123456789abcdef"}
-                       for of in ("upload", "save", "recording", "folder_import")],
+                       for of in ("upload", "save", "recording", "folder_import")] + [
+                          {"of": "folder_import", "id": "_Imports/0198c0de-0000-7000-8000-000000000001", "more": "b.md"}],
     "list_pages": [{"show": "folder"}, {"show": "deleted"}],
     "show_sharing": [{"show": "rules"}, {"show": "one_page", "pages": ["a"]},
                      {"show": "several_pages", "pages": ["a", "b"]}],

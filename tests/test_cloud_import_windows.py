@@ -551,6 +551,29 @@ def test_a_series_whose_resident_bytes_exceed_the_reachable_budget_is_refused_be
     assert not rig.cloud.registered_at
 
 
+def test_a_message_about_more_files_than_it_names_says_where_the_full_list_is(rig):
+    """Catches a message that ends in "and 20 more" with no way to the other files."""
+    rig.files(**{f"big{n:02d}__bin": 900 for n in range(70)})
+    rig.cell.effective = 850
+
+    with pytest.raises(CloudImportError) as refused:
+        rig.run()
+
+    message = refused.value.message
+    assert "big49.bin (900 bytes); and 20 more. The full list is in " in message and "big50.bin" not in message
+    [written] = [path for path in rig.source.parent.rglob("series-too-large.txt")]
+    assert str(written) in message
+    assert written.read_text(encoding="utf-8").splitlines() == [f"big{n:02d}.bin (900 bytes)" for n in range(70)]
+    assert written.stat().st_mode & 0o077 == 0
+
+
+def test_a_list_that_cannot_be_written_does_not_hide_the_message(tmp_path):
+    from evermatter.cloud_import_windows import _listed
+
+    said = _listed([f"f{n}" for n in range(60)], tmp_path / "gone" / "series.json", "too-large")
+    assert said.startswith("f0; f1; ") and "; and 10 more (the full list could not be written to " in said
+
+
 def test_a_series_with_an_offloadable_member_above_the_effective_file_limit_is_refused_before_upload(rig):
     """Catches a series that would stop at the member only after earlier windows landed."""
     rig.files(a01__bin=800, a02__bin=900)

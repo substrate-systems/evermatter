@@ -104,6 +104,25 @@ def one_photo_albums(vault: Path, members: dict[str, bytes]) -> tuple[str, dict[
     return import_id, filed_files(vault, import_id), view
 
 
+def test_a_long_caption_is_kept_to_its_last_word(vault: Path) -> None:
+    """A caption of several pages lost its end without a word about it."""
+    caption = " ".join(f"word{number}" for number in range(3000)) + " lighthouse"
+    _, pages, _ = one_photo_albums(vault, {
+        f"{ALBUM}/IMG_1.jpg": photo("IMG_1.jpg"),
+        f"{ALBUM}/IMG_1.jpg.supplemental-metadata.json": sidecar("IMG_1.jpg", caption=caption)})
+
+    assert caption_of(pages, f"{ALBUM}/IMG_1.jpg") == caption
+
+
+def test_a_runaway_caption_is_cut_and_says_so(vault: Path) -> None:
+    _, pages, _ = one_photo_albums(vault, {
+        f"{ALBUM}/IMG_1.jpg": photo("IMG_1.jpg"),
+        f"{ALBUM}/IMG_1.jpg.supplemental-metadata.json": sidecar("IMG_1.jpg", caption="tide table " * 50_000 + "lighthouse")})
+
+    caption = caption_of(pages, f"{ALBUM}/IMG_1.jpg")
+    assert 65_000 < len(caption) < 66_000 and caption.endswith("[text cut short; the original file holds all of it]")
+
+
 def test_an_album_files_each_photo_with_its_sidecars_caption_and_no_json_source(vault: Path) -> None:
     """Catches a Takeout that files its sidecars as 50 JSON Sources, or files its photos without the caption the owner typed."""
     members: dict[str, bytes] = {}

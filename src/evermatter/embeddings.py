@@ -16,6 +16,7 @@ Sidecar lives outside `_Schema/` deliberately:
 
 from __future__ import annotations
 
+import bisect
 import contextlib
 import functools
 import hashlib
@@ -1529,6 +1530,44 @@ def advisory_passages_fit(texts: list[str]) -> bool:
             execution = recall_space._previous_gate().execution if previous else runtime_resources.model_execution
             stack.enter_context(execution(wait=False))
         return model.texts_fit(passages)
+
+
+def _token_counts(texts: list[str]) -> list[int]:
+    """How many tokens of the recall encoder each text has; a word counts as one where the encoder cannot say."""
+    model = get_model()
+    count = getattr(model, "token_counts", None)
+    if count is None:
+        return [len(text.split()) for text in texts]
+    with BGE_GUARD.active():
+        if getattr(model, "concurrent_encodes", False):
+            return count(texts)
+        with runtime_resources.model_execution():  # torch reconfigures its tokenizer for each call
+            return count(texts)
+
+
+#: More characters than one token holds on average in any text, so the start of a text that `first_tokens` reads.
+_TOKEN_MOST_CHARS = 16
+
+
+def first_tokens(text: str, limit: int) -> str:
+    """The longest start of `text` that ends with a word and has at most `limit` tokens of the recall encoder.
+
+    Text of a script without spaces can end after each of its letters. A first word with more tokens than that, such
+    as a pasted blob, is cut inside.
+    """
+    from . import preserve
+
+    window = text[: limit * _TOKEN_MOST_CHARS]
+    ends = [
+        at for at in range(1, len(window))
+        if not window[at - 1].isspace() and (window[at].isspace() or preserve._may_cut(window, at))
+    ]
+    if len(window) == len(text):
+        ends.append(len(text))
+    fitting = bisect.bisect_right(ends, limit, key=lambda end: _token_counts([window[:end]])[0])
+    if fitting:
+        return window[: ends[fitting - 1]]
+    return window[: _hard_cut_point(window, limit)] if len(window) > limit else window
 
 
 def _prefixes(model, model_name: str) -> tuple[str, str]:

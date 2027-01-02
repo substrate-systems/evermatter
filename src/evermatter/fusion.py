@@ -46,8 +46,8 @@ def reciprocal_rank_fusion_weighted(
     exact lookups) without disturbing the conceptual default. `weights` must be
     the same length as `result_lists`, aligned positionally.
 
-    `stand_ins` gives paths that the first list lacks a rank there: each gets the vote of that rank, and the votes of
-    the listed paths stay as they are.
+    `stand_ins` gives paths a rank in the first list. A path that the list lacks gets the vote of that rank, and one
+    that it holds the vote of the better of the two. The votes of the other paths stay as they are.
     """
     if len(weights) != len(result_lists):
         raise ValueError(
@@ -61,6 +61,8 @@ def reciprocal_rank_fusion_weighted(
             if path in seen:
                 continue
             seen.add(path)
+            if stand_ins:
+                rank = min(rank, stand_ins.get(path, rank))
             fused[path] = fused.get(path, 0.0) + weight * (1.0 / (k + rank))
         if stand_ins:
             for path, rank in stand_ins.items():

@@ -100,7 +100,7 @@ Discovery can register newly visible exports while the journal waits for recover
 
 **Transcript.** It holds From, To, Cc, Date, Subject and the body:
 - The body is the `text/plain` part, else the `text/html` part converted to text.
-- HTML conversion sees at most 4 MiB, because `html.parser` has had super-linear cases. A body cut there is marked with the cut-short word.
+- One parse of the HTML conversion gets at most 4 MiB of new markup, because `html.parser` has had super-linear cases. A longer body is read in pieces. A start tag that is still open after a whole piece, such as one that holds a picture, is left out, and the reading goes on after it. Any other construct that is still open then ends the reading, and the text says that it is cut short and that the export holds all of it.
 - Labels are not in the transcript, so a later Takeout of the same mailbox deduplicates even when its read and category labels changed.
 
 **Skipped labels.** The entry names the header that carries labels (`label_header: X-Gmail-Labels`) and the labels to leave out (`skip_labels: [Spam, Trash]`). A skipped message writes nothing. Its row has status `skipped` and reason `IMPORT_ITEM_SKIPPED_LABEL`. The filing view counts it in `left_out` under that reason, never as failed or partial, and never toward the entry cap.

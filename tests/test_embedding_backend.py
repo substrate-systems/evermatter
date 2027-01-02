@@ -168,6 +168,8 @@ def test_onnx_fit_guard_rejects_truncated_text_without_changing_inference(specia
     assert encoder.texts_fit([])
     assert encoder.texts_fit(["", "a\x1ca", boundary])
     assert not encoder.texts_fit(["a", oversized])
+    # A count with the special tokens or the padding would cut the opening of a page short.
+    assert encoder.token_counts(["", "a", "a \n a", oversized]) == [0, 1, 2, 6 if specials else 8]
     # The guard must leave concurrent inference's padding and cap in place.
     rows = tokenizer.encode_batch(["a", oversized])
     assert [len(row.ids) for row in rows] == [8, 8]

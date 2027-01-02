@@ -178,21 +178,24 @@ pub fn borrowed(weight: f64, at: usize, config: &Config) -> f64 {
     weight / (config.rrf_k + at as i64 + 1) as f64
 }
 
-/// The places, from 0, that pages which the first lane cannot hold yet take there (`find_candidates._word_ranks`).
+/// The places, from 0, that the words of pages which wait for their vector lend them in the first lane
+/// (`find_candidates._word_ranks`).
 pub type StandIns = HashMap<String, usize>;
 
-/// `reciprocal_rank_fusion_weighted` over the lanes that hold a page. No page of `stand_ins` is in the first lane.
+/// `reciprocal_rank_fusion_weighted` over the lanes that hold a page. A page of `stand_ins` that the first lane holds
+/// too takes the better of its two places there.
 pub fn fuse(lanes: &[&[String]], weights: &[f64], stand_ins: &StandIns, config: &Config) -> Scored {
     let mut fused: HashMap<&str, f64> = HashMap::new();
     for (index, (lane, weight)) in lanes.iter().zip(weights).enumerate() {
         let mut seen = HashSet::new();
         for (at, path) in lane.iter().enumerate() {
             if seen.insert(path.as_str()) {
-                *fused.entry(path).or_insert(0.0) += vote(*weight, at, config);
+                let lent = if index == 0 { stand_ins.get(path) } else { None };
+                *fused.entry(path).or_insert(0.0) += vote(*weight, lent.map_or(at, |lent| at.min(*lent)), config);
             }
         }
         if index == 0 {
-            for (path, at) in stand_ins {
+            for (path, at) in stand_ins.iter().filter(|(path, _)| !seen.contains(path.as_str())) {
                 *fused.entry(path).or_insert(0.0) += vote(*weight, *at, config);
             }
         }
@@ -377,6 +380,10 @@ pub mod tests {
         for path in ["a", "b", "c"] {
             assert_eq!(score(&stand_ins, path), score(&StandIns::new(), path));
         }
+        // A weak match of the first words must not put a page below its place by words, nor a weak word match take from it.
+        let stand_ins = StandIns::from([("a".to_owned(), 2), ("c".to_owned(), 1)]);
+        assert_eq!(score(&stand_ins, "c"), Some(2.0 / 62.0 + 1.0 / 62.0));
+        assert_eq!(score(&stand_ins, "a"), score(&StandIns::new(), "a"));
     }
 
     /// A bound that stops too early leaves a boosted page below the pages it beats.

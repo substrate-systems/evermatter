@@ -16,10 +16,10 @@ import json
 from collections.abc import Mapping
 from typing import BinaryIO
 
-#: A larger file is not opened: a sidecar holds about a kilobyte, so a bigger one is not a sidecar.
+from .export_transcripts import bounded
+
+#: A larger file is not opened: a sidecar holds about a kilobyte, so a bigger one is not a sidecar. It also bounds the caption.
 MAX_BYTES = 1024 * 1024
-#: The caption kept on a photo's page; a longer one is cut, so a sidecar of a megabyte cannot make a page of that size.
-MAX_CAPTION_CHARS = 4096
 #: The C0 controls but tab and newline, and the C1 controls: a caption keeps its text and no control character.
 _NO_CONTROLS = {code: None for code in (*range(0x20), *range(0x7F, 0xA0)) if code not in (0x09, 0x0A)}
 # nosemgrep: ep-word-set -- Google Photos' fixed JSON timestamp fields.
@@ -39,13 +39,16 @@ def read_object(stream: BinaryIO) -> dict | None:
 
 
 def caption_of(document: dict) -> str | None:
-    """The owner's `description` of a recognised sidecar, trimmed and cut to `MAX_CAPTION_CHARS`; None when it holds no text."""
+    """The owner's `description` of a recognised sidecar, whole but for the space around it; None when it holds no text.
+
+    Only a runaway caption is cut, and then it says so.
+    """
     value = document.get("description")
     if not isinstance(value, str):
         return None
-    caption = value.translate(_NO_CONTROLS).strip()[:MAX_CAPTION_CHARS].strip()
+    caption = value.translate(_NO_CONTROLS).strip()
     # JSON can decode a lone surrogate that the Source writer cannot encode.
-    return caption.encode("utf-8", errors="replace").decode("utf-8") or None
+    return bounded(caption.encode("utf-8", errors="replace").decode("utf-8")) or None
 
 
 def _timestamp(value: object) -> str | None:

@@ -936,7 +936,84 @@ def test_preview_bounds_every_shape_section_and_says_so(store):
     result = call(store, owner_principal(), mode="preview", source_ref=SOURCE, format="ndjson", mapping=MAPPING)
     assert len(json.dumps(result).encode()) < 64 << 10
     assert result["truncated"] == {"fields": True, "nested": True, "time_fields": True}
-    assert len(result["fields"]) == len(result["nested"]) == len(result["time"]["fields"]) == 64
+    assert len(result["fields"]) == 128 and len(result["time"]["fields"]) == 128
+    left = result["paths_left"]
+    assert left["count"] == 8002 - 128 and left["too_long"] == 1
+    assert left["next"] == f"Send the same preview again with import_request.after set to {left['after']!r}."
+
+
+def test_a_preview_goes_on_until_every_path_was_listed(store):
+    row = {"id": "x", **{f"day{i}": "2026-03-01" for i in range(200)}, "samples": {f"s{i}": {} for i in range(100)}}
+    setup(store, ndjson([row]))
+    asked = {"mode": "preview", "source_ref": SOURCE, "format": "ndjson", "mapping": MAPPING}
+    fields, nested, times, pages, after = [], [], [], 0, {}
+    while True:
+        result = call(store, owner_principal(), **asked, **after)
+        pages += 1
+        fields += result["fields"]
+        nested += result["nested"]
+        times += result["time"]["fields"]
+        if "paths_left" not in result:
+            break
+        after = {"after": result["paths_left"]["after"]}
+    assert pages == 3 and result["truncated"] == {"fields": False, "nested": False, "time_fields": False}
+    samples = ["samples", *(f"samples.s{i}" for i in range(100))]
+    assert len(fields) == 302 and set(fields) == {"id", *(f"day{i}" for i in range(200)), *samples}
+    assert len(nested) == 101 and set(nested) == set(samples) and len(times) == len(set(times)) == 200
+    error = refused(call, store, owner_principal(), **asked, after="no such path")
+    assert "after names no source path of the sampled rows" in str(error)
+
+
+def test_a_status_goes_on_until_the_last_rejected_row(store):
+    """A job that rejects 250 rows names each of them, and the reply carries the call for the next ones."""
+    rows = [{"id": f"x{n}", "kind": "run", "start": "2026-03-01T07:00:00Z",
+             "duration_s": "long" if n % 2 else n} for n in range(500)]
+    setup(store, ndjson(rows))
+    job = start(store)
+    run(store)
+    result = status(store, job)
+    assert result["state"] == "complete" and result["rows"]["rejected"] == 250
+    assert len(result["rejections"]) == 20 and result["rejections_left"]["count"] == 230
+    found = [entry["row"] for entry in result["rejections"]]
+    while "rejections_left" in result:
+        request = json.loads(json.dumps(result["rejections_left"]["next"]))
+        arguments = request["args"].get("arguments", request["args"])
+        assert arguments["import_request"]["after"] == found[-1]
+        result = call(store, **arguments["import_request"])
+        found += [entry["row"] for entry in result["rejections"]]
+    assert found == list(range(1, 500, 2))
+    for wrong in ("3", -1, True):
+        assert "after is the row number" in str(refused(status, store, job, after=wrong))
+
+
+def test_a_check_sum_goes_on_until_the_last_group(store):
+    rows = [{"id": f"x{n}", "kind": f"kind {n % 130:03d}", "start": "2026-03-01T07:00:00Z", "duration_s": 1}
+            for n in range(260)]
+    setup(store, ndjson([*rows, {"id": "last", "start": "2026-03-01T07:00:00Z", "duration_s": 5}]))
+    asked = {"mode": "preview", "source_ref": SOURCE, "format": "ndjson", "mapping": MAPPING}
+    first = call(store, owner_principal(), **asked, check_sum={"field": "duration_s", "group_by": "kind"})["check_sum"]
+    assert first["groups_total"] == 131 and len(first["groups"]) == 100
+    left = first["groups_left"]
+    assert (left["count"], left["after"]) == (31, "kind 099")
+    assert "check_sum.after set to 'kind 099'" in left["next"]
+    rest = call(store, owner_principal(), **asked,
+                check_sum={"field": "duration_s", "group_by": "kind", "after": left["after"]})["check_sum"]
+    assert "groups_left" not in rest and rest["total"] == first["total"] == 265
+    assert [entry["group"] for entry in first["groups"] + rest["groups"]] == [
+        *(f"kind {n:03d}" for n in range(130)), None]
+    assert rest["groups"][-1] == {"group": None, "rows": 1, "missing": 0, "sum": 5}
+    assert "group_by" in str(refused(call, store, owner_principal(), **asked,
+                                     check_sum={"field": "duration_s", "after": "kind 099"}))
+
+
+def test_a_preview_names_every_mapped_path_that_the_rows_lack(store):
+    """A mapping can name more fields than the 40 findings that a preview once gave."""
+    names = [f"f{i:02d}" for i in range(60)]
+    setup(store, ndjson([{"id": "x"}]), fields=WORKOUT_FIELDS + "".join(f"    {name}: {{type: string}}\n" for name in names))
+    mapping = {"fields": {"exercise_id": "id", **{name: f"gone.{name}" for name in names}}}
+    result = call(store, owner_principal(), mode="preview", source_ref=SOURCE, format="ndjson", mapping=mapping)
+    absent = [finding for finding in result["mapping"]["findings"] if finding["code"] == "IMPORT_PATH_ABSENT"]
+    assert len(absent) == 60
 
 
 TWO_NUMERIC = {
@@ -1848,6 +1925,7 @@ def test_owner_journey_through_preserve_and_record_memory(store, monkeypatch):
         "members",
         "reimport",
         "mapping",
+        "after",
         "check_sum",
         "continuation",
         "title",

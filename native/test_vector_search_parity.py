@@ -39,6 +39,7 @@ from test_read_page_parity import (  # noqa: E402
 )
 from test_search_paging_parity import same_list  # noqa: E402
 from test_search_parity import (  # noqa: E402
+    KEPT,
     PAGES,
     engine_search,
     extracted,
@@ -71,7 +72,8 @@ from evermatter import (  # noqa: E402
     recall_migration,
     recall_space,
 )
-from evermatter.vault_store import vectors  # noqa: E402
+from evermatter.embedding_index import StoreStamp  # noqa: E402
+from evermatter.vault_store import read, vector_coverage, vectors  # noqa: E402
 
 pytestmark = pytest.mark.timeout(400)
 
@@ -458,6 +460,89 @@ def test_pages_that_wait_for_their_vector_stand_where_python_puts_them(vault_roo
         # The filter leaves none of them, so the reply counts none.
         row = await compared(client, engine_client, vault_root, log, {"query": SEARCHES[0], "types": ["entity"]})
         assert not {hit["path"] for hit in row["top_k"]} & set(waiting)
+
+    owners_searches(scenario)
+
+
+def imported() -> dict[str, str]:
+    """Pages longer than an opening. The first opens on another subject than the word that it then repeats, the second and
+    the third are scenes of one film, and the rest are of every word."""
+    rng = random.Random(23)
+    film = f"{KEPT}/video/regatta.mp4"
+    said = {f"{INSIGHTS}/Log 40.md": "stone wall " * 50 + "\n\n" + "kelp " * 60}
+    texts = {path: f"---\ntype: insight\ntitle: Log 40\nupdated: 2025-03-01\n---\n\n# Log 40\n\n{text}\n"
+             for path, text in said.items()}
+    for at in (1, 2):
+        scene = f"{film}.frames/scene-00{at}-t{at}0000ms.jpg"
+        texts[f"{scene}.md"] = file_page(
+            40 + at, f"Scene {at}", extracted(" ".join(rng.choices(WORDS, k=120))), parent_media=film,
+            evidence_file=scene, frame_ts=10.0 * at, media_type="image")
+    for at in range(41, 50):
+        texts[f"{INSIGHTS}/Log {at}.md"] = (
+            f"---\ntype: insight\ntitle: Log {at}\nupdated: 2025-03-{at - 30}\n---\n\n# Log {at}\n\n"
+            + " ".join(rng.choices(WORDS, k=rng.choice((90, 200)))) + "\n")
+    return texts
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_pages_found_by_their_opening_stand_where_python_puts_them(vault_root, owners_searches, monkeypatch):  # noqa: F811
+    """Catches an engine that leaves the opening of a page out, that serves one cut from an earlier text, that ranks the
+    page by its opening alone, or that cannot read a sidecar from before the first opening."""
+
+    async def scenario(client, engine_client, log):
+        texts, film = pages(), f"{KEPT}/video/regatta.mp4"
+        texts[f"{film}.md"] = file_page(39, "Regatta", extracted("Boats gather."), media_type="video", evidence_file=film)
+        for path, text in texts.items():
+            await asyncio.to_thread(save, vault_root, path, text)
+        await settled(vault_root, list(texts))
+        await embedded(vault_root)
+        await warmed(client, engine_client, vault_root)
+        # Only this test drains now: turns of eight openings, and no full pass while others wait for theirs.
+        drain = vectors.drain
+        monkeypatch.setattr(vectors, "drain", lambda *args, **options: vectors.Drained(blocked="held by the test"))
+        for name, value in {"PAGES_PER_TURN": 4, "OPENINGS_PER_TURN": 8, "FULL_PASSES_SHARE": 0}.items():
+            monkeypatch.setattr(vectors, name, value)
+        fresh = imported()
+        for path, text in fresh.items():
+            await asyncio.to_thread(save, vault_root, path, text)
+        await settled(vault_root, list(fresh))
+
+        async def by_meaning(waiting: int) -> set[str]:
+            """The new pages that both sides rank by meaning in the same searches, where so many pages wait."""
+            find.clear_cache()
+            found = set()
+            for query in SEARCHES:
+                for args in ({"query": query, "limit": 30}, {"query": query, "types": ["insight"], "limit": 3}):
+                    row = await compared(client, engine_client, vault_root, log, args)
+                    found |= {hit["path"] for hit in row["top_k"] if "vector_rank" in hit["signals"]}
+                reply = await python_search(client, {"query": query})
+                assert f"{waiting} saved pages are still being indexed" in reply["notice"]
+            return found & fresh.keys()
+
+        index = embeddings.get_embedding_index(vault_root)
+
+        def opened() -> set[str]:
+            with index.store_record() as record:
+                return set(record.openings())
+
+        assert not opened() and not await by_meaning(len(fresh))
+
+        drained = await asyncio.to_thread(drain, vault_root)
+        scenes = {path for path in fresh if ".frames/" in path}
+        assert drained.opened == len(opened()) == 8 and scenes < opened(), drained
+        assert await by_meaning(len(fresh)) == opened() - scenes, "a scene is served as its film"
+
+        # The opening of an edited page names words that the page no longer has.
+        edited, failed = f"{INSIGHTS}/Log 41.md", f"{INSIGHTS}/Log 42.md"
+        await asyncio.to_thread(save, vault_root, edited, fresh[edited].replace("kelp", "rope"))
+        await settled(vault_root, [edited])
+        # A page whose full pass failed for good waits no longer, and its opening still finds it.
+        with read.snapshot(vault_root) as view:
+            meta = view.page_meta(failed)
+        for _ in range(vector_coverage.FAILED_ATTEMPTS):
+            index.record_store_stamps({failed: StoreStamp(vectors._basis(meta), meta.revision, owed=True)})
+        assert {edited, failed} < opened()
+        assert await by_meaning(len(fresh) - 1) == opened() - scenes - {edited}
 
     owners_searches(scenario)
 
