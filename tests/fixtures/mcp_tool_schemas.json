@@ -1233,7 +1233,7 @@
         },
         "more": {
           "type": "string",
-          "description": "Resend the same query with it."
+          "description": "Token: resend same query with it."
         },
         "timeline": {
           "type": "object",

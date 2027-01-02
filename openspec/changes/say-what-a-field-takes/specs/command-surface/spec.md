@@ -37,12 +37,17 @@ When the typed query of `query_records` can answer a refused aggregate object, t
 
 ### Requirement: A refused search scope names the field that does the work
 
-The text of `options.scope` in `search_memory` SHALL name its three values. Another value SHALL be refused. When a field of `search_memory` takes what the value names, the refusal SHALL name that field with the value to send. Otherwise it SHALL say that no field takes a folder and name the fields that narrow a search. A search SHALL NOT run with a scope that the caller did not ask for.
+The text of `options.scope` in `search_memory` SHALL name its three values. Another value SHALL be refused. When a field of `search_memory` takes what the value names, the refusal SHALL name that field with the value to send, and any part of the named folder that the value does not cover. Otherwise it SHALL say that no field takes a folder and name the fields that narrow a search. A search SHALL NOT run with a scope that the caller did not ask for.
 
 #### Scenario: A folder of one page type
 
 - **WHEN** a search sends the scope `Knowledge Base/Entities`
 - **THEN** it is refused and the reply holds `"types": ["entity"]`
+
+#### Scenario: A folder inside that one
+
+- **WHEN** a search sends the scope `Entities/People/Harbour Crew`
+- **THEN** the refusal holds the fields for people, and says that no field takes `Harbour Crew`
 
 #### Scenario: A kind of content
 

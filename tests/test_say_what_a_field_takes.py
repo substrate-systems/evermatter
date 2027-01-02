@@ -15,7 +15,7 @@ from test_collection_store_service import call, service  # noqa: F401
 from test_records_receipt_names_the_row import _tool, served  # noqa: F401
 from test_single_purpose_tools_mcp import _call, _session, build  # noqa: F401
 
-from evermatter import commands, openai_tools, public_surface, writer_lease
+from evermatter import commands, openai_tools, public_surface, search_scope, writer_lease
 from evermatter import server as server_module
 from evermatter.capabilities import OPENAI_LIST
 from evermatter.cli_ops import OpError
@@ -332,6 +332,15 @@ def test_a_scope_that_names_a_folder_or_a_sort_of_content_names_the_field_for_it
     message = refused["result"]["error"]["message"]
     assert json.dumps(send)[1:-1] in message and "kb, vault or kb-only" in message
     assert {title for title in (path.split("/")[-1][:-3] for path in PAGES) if title in str(_found(answered))} == finds
+
+
+@pytest.mark.parametrize(("scope", "left"), [
+    ("Entities/People/Harbour Crew", "Harbour Crew"), ("Notes/Insights/Berths/North Quay", "Berths/North Quay"),
+    ("Entities/People", None), ("Notes/Insights", None)])
+def test_a_folder_inside_the_one_that_a_field_takes_is_named_as_left_out(scope, left) -> None:
+    said = str(search_scope.refusal(scope))
+    assert ("That searches more than you named" in said) is (left is not None)
+    assert left is None or f'the folder "{left}" inside it' in said
 
 
 def test_a_scope_with_no_field_of_its_own_says_so_and_the_three_values_still_work(build) -> None:  # noqa: F811

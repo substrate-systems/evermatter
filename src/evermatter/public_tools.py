@@ -1458,7 +1458,7 @@ class QueryRecords(Wire):
     sort_by: str | None = None
     descending: bool | None = None
     limit: int | None = None
-    more: str | None = Field(default=None, description="Resend the same query with it.")
+    more: str | None = Field(default=None, description="Token: resend same query with it.")
     timeline: dict[str, Any] | None = Field(
         default=None, description="One field's values over effective time: {field, value?, at? or from?/to?, changes?}.")
     options: dict[str, Any] | None = Field(default=None, description='detail ("full"), aggregate (count, group:<column>, <func>:<column>), date_from, date_to, view, output_format, query (typed v1).')

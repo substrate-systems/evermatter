@@ -13,8 +13,10 @@ For three fields that text does not say which values they take, so agents send a
 
 - The tool text names the forms of `aggregate`, the values of `scope` and the fields that each note type needs beyond the common ones. The last text is made from the note type registry.
 - An object in `aggregate` that means exactly one of the string forms is read as that form. Every other object is refused. Where the typed query of `query_records` can answer it, the refusal holds the complete call, with the caller's columns, filters and dates.
-- A `scope` that is none of the three values is refused with the field that takes it and its value, when there is such a field.
+- A `scope` that is none of the three values is refused with the field that takes it and its value, when there is such a field. When the value names a folder inside the one that the field takes, the refusal names the part that the field leaves out.
 - `read_instructions` on `create_note` also names the needs of the types that a vault adds.
+
+To make room, the texts of other fields are shorter. That a new key registers itself now stands at `project` of `create_note` and no longer at `projects`; the list for OpenAI apps keeps it at `projects`. The text of `more` in `query_records` still says that it is a token.
 
 ## Alternatives
 
