@@ -63,7 +63,7 @@ CLAIM = "\n## Hypothesis\n- category: finding\n- id: strong\n\nThe crane lifts a
 def edited(harbour: Harbour, page: str, action: str, *, asked: Mapping[str, Any] | None = None, **given: Any) -> str:  # noqa: F811
     """Have Python make an edit of ``page``, and leave what the core leaves with it, whose journal has ``asked`` for the
     arguments that differ."""
-    # A reason of its own: the log takes the same entry once in a minute, and a link changes no page beside it.
+    # A reason of its own, by which the history of the links tells the edits apart. The log has no reason of a link.
     args = {"note": page, "action": action, "why": f"The invented change {next(_CHANGES)}.", **given}
     mark = marked(harbour.root)
     tool, wire = public_surface.public_surface().unspell("edit_note", args)

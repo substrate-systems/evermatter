@@ -7,6 +7,7 @@ calls from the copies (`src/note/proof.rs`), and `test_note_plans.py` compares t
 
 from __future__ import annotations
 
+import base64
 import copy
 import datetime as dt
 import json
@@ -194,6 +195,14 @@ class Recorder:
             "idempotency_key": None,
             "ids": [value for site, value in kept if not site.startswith(OUTSIDE)] or SPARE[1:],
         }
+        # A page that keeps its text gets no history entry, so only the token in the answer names its transition. Python
+        # draws that id last.
+        token = ((held.get("terminal", {}).get("leaf_result") or {}).get("semantic") or {}).get("transition_token")
+        if token:
+            said = json.loads(base64.urlsafe_b64decode(token + "=" * (-len(token) % 4)))
+            drawn = said["transition_id"].replace("-", "")
+            if said.get("before_hash", "") == said.get("after_hash") and drawn not in held["given"]["ids"]:
+                held["given"]["ids"].append(drawn)
         held["reply"], held["error"] = json.loads(json.dumps(outcome.reply, default=repr)), outcome.error
         (self.out / f"{held['name']}.json").write_text(json.dumps(held, ensure_ascii=False), encoding="utf-8")
         self.made["captures"] += 1

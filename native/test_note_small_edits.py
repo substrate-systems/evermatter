@@ -107,7 +107,6 @@ CALLS: dict[str, list[Step]] = {
         note("Hooked pier", "Seen from the pier.", UNIT + " ^one\n- [finding] Two bells ^two\n- [finding] 3. Three bells ^three"
              "\n- [finding] Four bells ^four"),
         note("Barred pier", "Seen from the pier.", UNIT + " ^one\n\nA rule stands below.\n\n---\n\nThe end."),
-        linked("Lone pier", "one", TIDE, "args_unported"),  # a line has no place for a relation
         linked("Lone pier", "none", TIDE, "name_unresolved", kind="hypothesis"),
         linked("Lone pier", "one", "No such page", "name_unresolved", kind="hypothesis"),
         linked("Lone pier", "one", TIDE, "args_unported", kind="hypothesis", relation="no_such_relation"),
@@ -125,11 +124,17 @@ CALLS: dict[str, list[Step]] = {
         change("Hooked pier", "link_observation", "args_unported", unit="two", kind="hypothesis", links=[
             {"relation": "supports", "page": TIDE}, {"relation": "supports", "page": shown(0, "ref")}]),
         linked("Hooked pier", "four", shown(0), "name_unresolved", kind="hypothesis"),
-        linked("Hooked pier", "three", TIDE, "page_unported", kind="hypothesis"),  # the line opens a list
+        linked("Hooked pier", "three", TIDE, "page_unported", kind="hypothesis"),  # its words would open a list
         linked("Hooked pier", "four", shown(0, "ref"), kind="hypothesis"),
         linked("Hooked pier", "one", TIDE, "args_unported", kind="hypothesis", relation="supersedes"),
         change("Lone pier", "set_fields", "args_unported", fields={"status": "archived"}),
-        linked("Lone pier", "one", TIDE, "page_unported", kind="hypothesis"),
+        linked("Lone pier", "one", TIDE, "args_unported", kind="hypothesis"),  # such a page takes no reason and no relation
+        # Without a kind the line stays a line, with its relation in the store.
+        note("Lashed pier", "Seen from the pier.", LINES),
+        linked("Lashed pier", "one", TIDE),
+        linked("Lashed pier", "one", TIDE, "args_unported"),  # it has the relation already
+        linked("Lashed pier", "one", CAFE),
+        linked("Lashed pier", "one", ROSTER, kind="hypothesis"),  # it gets a heading and keeps both
     ],
     "removed": [
         note("Bared pier", f"Seen from [[{TIDE}]].", LINES),

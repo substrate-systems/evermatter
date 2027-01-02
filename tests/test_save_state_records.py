@@ -99,7 +99,7 @@ def asked(route: save_route.Route, command: str, wire: dict[str, Any] | None = N
 @pytest.fixture
 def reads(monkeypatch) -> Counter[str]:
     """How often this thread walks the vault, lists it, proves who owns which path, and opens the store. A listing of one
-    folder counts under the name of that folder."""
+    folder counts under the name of that folder, and one of everything, for the files beside the store, as "vault"."""
     counts, here = Counter[str](), threading.get_ident()
 
     def count(where: Any, name: str) -> None:
@@ -110,7 +110,7 @@ def reads(monkeypatch) -> Counter[str]:
             # The head that the lease is checked against has a reader of its own kind.
             if threading.get_ident() == here and asks != "_open_head":
                 # A pool opens one more while the store thread has its others.
-                counts["lent" if asks == "_take" else args[1] if name == "vault_listing" and args[1:] and args[1] else name] += 1
+                counts["lent" if asks == "_take" else (args[1] or "vault") if name == "vault_listing" and args[1:] else name] += 1
             return plain(*args, **options)
 
         monkeypatch.setattr(where, name, counted)
@@ -139,8 +139,8 @@ def test_a_row_that_names_its_collection_walks_no_folder_of_the_vault(route, rea
     with request_scope(OWNER):
         assert stands.files.look_again() and stands.files()
 
-    assert {name: reads[name] for name in ("walk_vault_md", "_disk_page_census", "vault_listing")} == {
-        "walk_vault_md": 0, "_disk_page_census": 0, "vault_listing": 0}
+    assert {name: reads[name] for name in ("walk_vault_md", "_disk_page_census", "vault_listing", "vault")} == {
+        "walk_vault_md": 0, "_disk_page_census": 0, "vault_listing": 0, "vault": 0}
     assert reads[kbdir.managed_join("_Schema")] > 0, "control: the registries are looked at"
     assert not found
     assert stands.files.looked_at is None, "a commit of somebody else sends the save round for a look that costs nothing"
@@ -241,7 +241,7 @@ def test_a_row_looks_at_the_files_of_the_vault_once(route, reads, command):
 
     assert asked(route, command) == first
     assert (reads["walk_vault_md"], reads["_disk_page_census"]) == (0, 0)
-    assert reads["vault_listing"] == 1
+    assert (reads["vault_listing"], reads["vault"]) == (1, 1)
 
 
 @pytest.mark.parametrize("command", COMMANDS)

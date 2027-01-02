@@ -628,12 +628,24 @@ def test_a_remark_names_the_page_inputs_of_its_state(door, monkeypatch):
                 or path.startswith(tuple(trail["not_from"]))}, sorted(seen)
 
 
+def walks_here(monkeypatch) -> list[Path]:
+    """The walks of the whole vault that this thread makes from now on. The service builds its corpus meanwhile, which takes
+    a walk of its own at any time."""
+    walk, walks, here = semantic_contract._disk_page_census, [], threading.current_thread()
+
+    def walked(root: Path):
+        if threading.current_thread() is here:
+            walks.append(root)
+        return walk(root)
+
+    monkeypatch.setattr(semantic_contract, "_disk_page_census", walked)
+    return walks
+
+
 def test_a_state_takes_the_census_of_the_watch_and_walks_only_without_one(door, monkeypatch):
     """Catches a save that walks each folder of the vault once more for what its watch has just seen, and a state that keeps
     the files of an earlier census."""
-    walks = []
-    census = semantic_contract._disk_page_census
-    monkeypatch.setattr(semantic_contract, "_disk_page_census", lambda root: walks.append(root) or census(root))
+    census, walks = semantic_contract._disk_page_census, walks_here(monkeypatch)
 
     def stated(files: object = None) -> dict[str, Any]:
         with request_scope(owner_principal(surface="mcp")), read.snapshot(door.root) as view:
@@ -656,8 +668,7 @@ def test_a_state_takes_the_census_of_the_watch_and_walks_only_without_one(door, 
 def test_the_kept_census_says_what_a_walk_says(door, monkeypatch, below):
     """Catches a save that no longer hears of a file that came, went, changed or became a link, in any kind of folder, and
     a look that walks the whole vault though nothing came that the store does not own."""
-    walk, walks = semantic_contract._disk_page_census, []
-    monkeypatch.setattr(semantic_contract, "_disk_page_census", lambda root: walks.append(root) or walk(root))
+    walk, walks = semantic_contract._disk_page_census, walks_here(monkeypatch)
     folder = door.root / below
     folder.mkdir(parents=True, exist_ok=True)
     page, other, away = folder / "Loose.md", folder / "Other.md", door.root / "Away"
@@ -678,6 +689,7 @@ def test_the_kept_census_says_what_a_walk_says(door, monkeypatch, below):
         lambda: os.link(other, page),
         page.unlink,
         lambda: page.symlink_to(other),
+        lambda: (page.unlink(), page.write_text("# A page where the link was\n", encoding="utf-8")),
         page.unlink,
         lambda: page.symlink_to(door.root / "nowhere.md"),
         page.unlink,

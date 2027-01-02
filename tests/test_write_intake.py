@@ -187,6 +187,22 @@ def _send(command, vault: Path, kwargs: dict, *, scope: str | None = "principal:
         )
 
 
+def _send_past_busy(*args, **kwargs):
+    """Send a save, and send it again while the service answers that it cannot check the earlier one yet, as a client does.
+
+    The `managers` fixture's short mutation budget bounds the wait for the store's identity domain, and a drainer that
+    has just started opens the store several times in a row.
+    """
+    deadline = time.monotonic() + _LAND_SECONDS
+    while True:
+        try:
+            return _send(*args, **kwargs)
+        except OpError as error:
+            if error.code not in ("QUEUED_WRITE_STATUS_UNAVAILABLE", "MUTATION_BUSY") or time.monotonic() >= deadline:
+                raise
+        time.sleep(0.05)
+
+
 def _read_past_busy(vault: Path, ref: str) -> dict:
     """Read a queued write, repeating a read that meets the store's busy identity domain.
 
@@ -9431,14 +9447,14 @@ def test_a_dismissed_legacy_duplicate_leaves_the_older_receipt_addressable(
             monkeypatch.setattr(write_intake.Admission, "_stored_answer", briefly_expired)
         monkeypatch.setattr(write_intake, "time", SimpleNamespace(**{**vars(time), "time": lambda: now - 45}))
     later_ref = write_intake.ref_for(later_id)
-    assert _send(remember, vault, arguments, principal=later)["queued_write"]["ref"] == later_ref
+    assert _send_past_busy(remember, vault, arguments, principal=later)["queued_write"]["ref"] == later_ref
     expected = first_ref if different_login else later_ref
-    assert _send(remember, vault, arguments, principal=sender)["queued_write"]["ref"] == expected
+    assert _send_past_busy(remember, vault, arguments, principal=sender)["queued_write"]["ref"] == expected
     write_intake.dismiss(vault, later_ref)
-    assert _send(remember, vault, arguments, principal=sender)["queued_write"]["ref"] == first_ref
+    assert _send_past_busy(remember, vault, arguments, principal=sender)["queued_write"]["ref"] == first_ref
     write_intake.stop(vault)
     write_intake.start(vault)
-    assert _send(remember, vault, arguments, principal=sender)["queued_write"]["ref"] == first_ref
+    assert _send_past_busy(remember, vault, arguments, principal=sender)["queued_write"]["ref"] == first_ref
     assert not _pages_titled(vault, "Queued save 17")
 
 

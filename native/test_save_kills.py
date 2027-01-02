@@ -466,6 +466,8 @@ class Kind:
         code = (answer.get("error") or {}).get("code")
         if code is None and answer.get("state") == "failed" and answer.get("committed"):
             code = LOST_REPLY  # the queue sent the save again, and says the same of it
+        if not of_the_core and (answer.get("sync") or {}).get("reason") == "advice_not_attached":
+            self.service.listed.add(mark)  # Python saved it, and what its first answer would have said besides is lost
         if code is not None:
             # The answer of a save by Python can be lost with it. The core keeps the answer in the save's own commit.
             assert code == LOST_REPLY and not of_the_core, (said, self.service.tail())
@@ -673,7 +675,8 @@ def test_a_save_whose_caller_hangs_up_before_the_answer_is_made_once(service: Se
     """Catches a second save for a caller that lost its connection after the commit and sends the call again, and an answer
     that then does not name the first one."""
     kind = Kind(service, command, keyed=keyed)
-    assert any(_hang_up_in(kind) for _ in range(TRIES)), f"the core made no {command} whose caller hung up"
+    # The core gives a save back while something else commits, so a busy machine needs more tries.
+    assert any(_hang_up_in(kind) for _ in range(TRIES_FOR_BOTH)), f"the core made no {command} whose caller hung up\n{service.tail()}"
     _is_sound(service, command)
 
 

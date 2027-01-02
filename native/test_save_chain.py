@@ -193,7 +193,9 @@ def test_a_call_that_comes_three_times_over_two_crashes_is_saved_once(core_dies,
     while not set(running.ask("states")) <= told and time.monotonic() < ends:
         time.sleep(0.5)
     assert set(running.ask("states")) <= told
-    assert refusal(reply := running.ask("call", *call)) in (None, LOST_REPLY), reply
+    # Not in the assert: pytest would ask again for its message, and show the answer to that call.
+    reply = sent_after_a_start(running, call)
+    assert refusal(reply) in (None, LOST_REPLY), reply
     assert refusal(reply) == LOST_REPLY or reply["reply"]["replayed"], "the third call made the save"
     assert held(running, kind, token) == (once, ["saved"])
 

@@ -764,7 +764,10 @@ def test_a_page_that_the_core_moved_is_read_edited_found_and_moved_back(services
     page = said("read_page", page="Harbor tide log")
     assert new in page and "Kelp was counted" in page
     found = said("search_memory", query="kelp counted along the breakwater")
-    assert new in found and f'"{old}"' not in found
+    hit = next(hit for hit in json.loads(found)["hits"] if hit["title"] == "Harbor tide log")
+    # A reply has the path of a page only until the file of the page stands there. From then on its id names the page.
+    where = hit["path"] if "path" in hit else said("read_page", page=hit["id"])
+    assert new in where and f'"{old}"' not in found
     assert _kept(running, new) == 1, "the history from before the move"
     observe("Barnacles were counted on the pier.")
     assert _kept(running, new) == 2

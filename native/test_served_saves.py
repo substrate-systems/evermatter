@@ -56,7 +56,9 @@ CORE = {"manage_memory_file/append": "manage_memory_file/append_archived"}
     ("edit_note", {"args_unported", "derivation_behind", "name_unresolved", "not_owner", "page_unported",
                    "vault_layout", "Python: add_observation page_unported",
                    "Python: connect_memory vault_layout", "Python: create_note args_unported",
-                   "Python: create_note page_unported", "Python: create_note vault_layout"}),
+                   "Python: create_note page_unported", "Python: create_note vault_layout",
+                   # A line that gets links: the link that adds nothing, and the source that is saved right after it.
+                   "Python: add_observation args_unported", "Python: save_source derivation_behind"}),
     # An older page that another writer left, or that names pages already, stays with Python, and so does an entity. The
     # index pages do not count such a page, so the next new note is Python's too, also one that replaces a sound page.
     ("supersede_note", {"args_unported", "derivation_behind", "name_unresolved", "not_owner", "page_unported", "vault_layout",

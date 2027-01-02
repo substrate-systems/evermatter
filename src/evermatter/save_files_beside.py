@@ -12,7 +12,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from . import find_corpus, kbdir, semantic_contract
+from . import find_corpus, kbdir, semantic_contract, vault
 from .governance import artifact_census
 from .vault_store import ownership
 
@@ -41,7 +41,7 @@ def census(vault_root: Path) -> Census | None:
 
 def _still(vault_root: Path, folders: Mapping[str, Any], before: Mapping[str, Any], held: Census) -> Census | None:
     """The census with the marks that its files have now, or None where only a walk can tell."""
-    owned = ownership.page_classifier()
+    owned, taken = ownership.page_classifier(), {entry[0] for entry in held}
     try:
         for folder, listing in folders.items():
             old = before.get(folder)
@@ -49,10 +49,11 @@ def _still(vault_root: Path, folders: Mapping[str, Any], before: Mapping[str, An
                 continue
             if _has_an_alias(vault_root / folder):
                 return None
-            known = frozenset(() if old is None else old.files)
             for name in listing.files:
-                if name not in known and semantic_contract._markdown_name(name) \
-                        and not owned(f"{folder}/{name}" if folder else name):  # noqa: SLF001
+                # By what the census holds, not by the earlier names: a link that it left out may be a page now.
+                path = f"{folder}/{name}" if folder else name
+                if path not in taken and semantic_contract._markdown_name(name) and not owned(path) \
+                        and ".sync-conflict-" not in name and not vault.in_excluded_scan_dir(path):  # noqa: SLF001
                     return None
         marks = {entry[0]: (vault_root / entry[0]).lstat() for entry in held}
     except OSError:  # a file or a folder went

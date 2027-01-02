@@ -36,7 +36,8 @@ if TYPE_CHECKING:
     from .governance import artifact_census
     from .structured_collections import CollectionManifest, UnreadableManifest
 
-#: ``off`` (default), ``shadow`` or ``on``. Any other value is off, and status names it.
+#: ``off``, ``shadow`` or ``on``. No value is off, and a local service sets one when it starts where its owner set none
+#: (`read_engine_defaults`). Any other value is off, and status names it.
 SWITCH_ENV = "EVERMATTER_READ_ENGINE"
 #: The engine's socket. Only the service manager sets it, and only while it supervises an engine.
 SOCKET_ENV = "EVERMATTER_READ_ENGINE_SOCKET"

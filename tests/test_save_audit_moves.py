@@ -153,7 +153,11 @@ def left_by_core(
     root = harbour.root
     trail = rows(root, "SELECT path, revision, from_path FROM store_audit WHERE revision > ? AND path IS NOT NULL ORDER BY seq",
                  mark.revision)
-    revision = trail[0][1]
+    # The log takes one entry of a page and an operation in a second. So a second link on a page that keeps its bytes may have
+    # no row in the trail, and the history of the links names its commit.
+    revision = trail[0][1] if trail else rows(
+        root, "SELECT max(revision) FROM store_relationship_history WHERE revision > ?", mark.revision)[0][0]
+    assert revision is not None, f"Python said that it saved {operation}, and the store has neither a page nor a link of it"
     stands = {path for path, in rows(root, "SELECT path FROM store_pages")}
     trail = [(path, came_from) for path, at, came_from in trail if at == revision]
     moved = [(came_from, path) for path, came_from in trail if came_from in mark.pages]

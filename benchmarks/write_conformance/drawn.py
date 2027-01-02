@@ -143,7 +143,9 @@ class _Draw:
             for kind, name, text, schema, filled in conn.execute(
                 "SELECT c.type_name, c.collection_id, m.manifest_text, m.schema_json, EXISTS (SELECT 1 FROM item_rows r "
                 "WHERE r.collection_id = c.collection_id AND r.retracted_txn IS NULL) "
-                "FROM collections c JOIN collection_manifests m USING (collection_id, manifest_version) ORDER BY c.collection_id"
+                "FROM collections c JOIN collection_manifests m USING (collection_id, manifest_version) "
+                # The program fills a derived collection by itself, and the core leaves a row of it to Python.
+                "WHERE NOT c.derived ORDER BY c.collection_id"
             ):
                 self._collections[kind].append((name, _with_tables(json.loads(schema), text), bool(filled)))
             self._loose, self._papers, self._binned = _loose(conn, self._pages, self._root)

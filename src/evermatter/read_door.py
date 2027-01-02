@@ -141,7 +141,8 @@ def setting(command: str) -> str:
 
 
 def switch(command: str) -> str:
-    """``off`` (default), ``shadow`` or ``on`` for one command. Any other value is off."""
+    """``off``, ``shadow`` or ``on`` for one command. No value and any other value is off. Where the owner set none, a local
+    service sets some when it starts (`read_engine_defaults`)."""
     value = setting(command).strip().lower() or "off"
     return value if value in _SWITCH_MODES else "off"
 
