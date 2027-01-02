@@ -35,7 +35,7 @@ _STEPS: tuple[tuple[str, str], ...] = (
     ("owner_page", _GONE), ("related", _GONE), ("domain_registers", _GONE),
     ("skills", _OWN), ("map", _GONE), ("stance", _GONE),
     # These come once, not on every call: behind the map, which fills any room, none would ever arrive.
-    ("learning", _GONE), ("vocabulary_delta", _GONE), ("episode_due", _GONE),
+    ("upkeep", _GONE), ("learning", _GONE), ("vocabulary_delta", _GONE), ("episode_due", _GONE),
     ("capture_policy", _GONE), ("domain_profiles", _GONE), ("relevant_due_refs", _GONE),
     # An own skill only shares words or a page with the turn, so it costs nothing that the turn reached.
     ("skills", _GONE), (_RULES, _USE),

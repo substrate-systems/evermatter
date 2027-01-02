@@ -154,6 +154,8 @@ TOP_LEVEL_KEEP = frozenset(
         "anchors",
         "related",
         "vocabulary_delta",
+        # At a session start: the one upkeep item, and the background worker's health when it fails or stands still.
+        "upkeep",
         # The caller's own saves: what the agent must check before it tells the user a save landed.
         "pending_write_refs",
         "unsettled_writes",
@@ -179,6 +181,7 @@ BLOCK_KEEP: Mapping[str, frozenset[str]] = {
         "about", "profiles", "items", "category_definitions", "definitions_omitted", "omitted",
     }),
     "domain_registers": frozenset({"registers", "omitted"}),
+    "upkeep": frozenset({"status", "since", "items"}),
 }
 
 #: Item-list keys inside a kept block whose items the projection reduces.
@@ -192,6 +195,7 @@ _BLOCK_ITEM_LISTS: Mapping[str, tuple[str, ...]] = {
     "skills": ("items", "turn_items"),
     "domain_profiles": ("profiles", "items"),
     "domain_registers": ("registers",),
+    "upkeep": ("items",),
 }
 
 #: Item keys kept everywhere (the content: title, ref or read ref, description
@@ -233,6 +237,8 @@ _BLOCK_ITEM_KEEP: Mapping[str, frozenset[str]] = {
     "standing_rules": ITEM_KEEP | frozenset({"page_ref", "shares_turn_terms", "replaced"}),
     # The route that put a profile in the block, with its floor and, for a caller who sees every line, its score.
     "domain_profiles": ITEM_KEEP | frozenset({"basis"}),
+    # Short, so that it fits a full reply: what it says, its id, and the call that returns the item with its routes.
+    "upkeep": frozenset({"id", "label", "subject", "why", "context_route"}),
 }
 #: The blocks whose every state the compact reply keeps, so a client tells "none" from "could not check".
 _EVERY_STATE = frozenset({"standing_rules"})

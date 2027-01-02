@@ -30,7 +30,6 @@ TOP_LEVEL_DIAGNOSTICS = frozenset(
         "timings",
         "trigger",
         "units",
-        "upkeep",
     }
 )
 
@@ -656,6 +655,33 @@ def test_classification_pins_ambiguity_anchors_related_and_recent_context():
     compact = recall_summary.project(packet)
     assert "ambiguity" in compact and "anchors" in compact and "related" in compact
     assert "recent_context" not in compact
+
+
+def test_the_compact_reply_keeps_the_upkeep_item_and_the_call_that_opens_it():
+    """The hook shows the item on other clients; a chatbot reads only this reply."""
+    shown = {
+        "id": "7f3a", "label": "Page may be out of date",
+        "subject": {"ref": "evermatter://memory/kiln", "title": "Kiln log"},
+        "why": "3 independent sources added facts that link here after it was last updated",
+        "context_route": {"tool": "inspect_memory", "args": {"ref": "evermatter://review/upkeep/one"}},
+    }
+    machinery = {
+        "ref": "evermatter://review/upkeep/one", "dispose": {"tool": "decide_review_item", "args": {}}, "family": "hydration", "fingerprint": "f", "evidence": [], "evidence_count": 3,
+        "disposition": {"state": "open"}, "route": {"tool": "edit_memory", "args": {}}, "permission": "p",
+    }
+    packet = _packet(upkeep={"items": [shown | machinery]})
+    recall_summary.attach(packet)
+
+    assert recall_summary.project(packet)["upkeep"] == {"items": [shown]}
+    full = recall_summary.project(packet, "full")
+    assert full["diagnostics"]["blocks"]["upkeep"]["items"]["items"] == [machinery]
+    assert recall_summary.expand(full)["upkeep"] == packet["upkeep"]
+
+
+@pytest.mark.parametrize("status", ["failed", "late"])
+def test_the_compact_reply_keeps_the_health_of_the_upkeep_worker(status):
+    block = {"status": status, "since": "2026-09-01T10:00:00Z"}
+    assert recall_summary.project(_packet(upkeep=block))["upkeep"] == block
 
 
 def test_the_compact_reply_keeps_the_records_blocks():

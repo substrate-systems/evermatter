@@ -873,6 +873,23 @@ def test_a_notice_that_comes_once_outlives_the_map(vault: Path, reply_text) -> N
     assert "map" in reply["omitted"] and reply["vocabulary_delta"] == block
 
 
+def test_an_upkeep_item_outlives_the_map(vault: Path, reply_text) -> None:
+    """It comes at a session start alone, where the map would take its room every time."""
+    ref = "evermatter://review/upkeep/49141ccfe1102bbe6e11e15a"
+    block = {"items": [{
+        "id": "hpeawqr.5vsw", "label": "Facts about an entity live on other pages",
+        "subject": {"ref": "evermatter://memory/kiln-log", "title": "Kiln log"},
+        "why": "2 independent sources added facts that link here after it was last updated",
+        "context_route": {"tool": "inspect_memory", "args": {"operation": "review.item_context", "arguments": {"ref": ref}}},
+    }]}
+    notice = {"entries": [{"registry": "relations", "key": "studio.fires", "label": "fires"}]}
+
+    reply = json.loads(reply_text(_packet(upkeep=block, vocabulary_delta=notice)))
+
+    assert "map" in reply["omitted"] and reply["upkeep"] == block
+    assert reply["vocabulary_delta"] == notice
+
+
 @pytest.mark.parametrize("size, told", ((500, False), (1500, False), (8000, True)))
 def test_a_request_to_record_that_was_cut_comes_again(
     vault: Path, reply_text, monkeypatch: pytest.MonkeyPatch, size: int, told: bool,

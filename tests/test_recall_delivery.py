@@ -154,10 +154,10 @@ def _nothing_was_given_out(vault: Path) -> None:
 def _everything_is_given_out(vault: Path, packet: dict, detail: str) -> None:
     assert packet.keys() >= ONCE
     assert _rows(vault) == [packet["served_context_id"]]
-    # The short form has no field for an upkeep item, so the item stays owed.
-    shown = ((packet.get("diagnostics") or {}).get("upkeep") if isinstance(packet.get("diagnostics"), dict) else None
-             ) or packet.get("upkeep")
-    assert bool(shown) is bool(upkeep.pending_deliveries()) is (detail == "full")
+    [item] = packet["upkeep"]["items"]
+    assert item["why"] and item["subject"]["title"] and item["context_route"]["tool"] == "inspect_memory"
+    assert ("route" in item) is (detail == "full")
+    assert len(upkeep.pending_deliveries()) == 1
     assert upkeep._LAST_SEEN  # noqa: SLF001
 
 
