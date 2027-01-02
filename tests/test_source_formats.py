@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from evermatter import source_formats
+from evermatter import export_parsers, source_formats
 from evermatter.vocabulary import registry
 
 CHATGPT_ITEM = {"mapping": {}, "current_node": None, "title": "Tide tables"}
@@ -200,3 +200,19 @@ def test_an_overlay_that_changes_the_label_header_or_the_root_of_a_shipped_entry
         assert "PACK_ENTRY_FIXED" in snapshot.findings[0]["detail"], change
     shipped = {entry.key: entry for entry in source_formats.formats(root)}
     assert shipped["gmail-mbox"].label_header == "X-Gmail-Labels" and shipped["evernote-notes"].root == "en-export"
+
+
+def test_an_entry_may_name_its_items_and_one_that_does_not_still_has_its_label(tmp_path):
+    """Catches a shipped format that no sentence can count, a vault entry of an earlier version that is refused for lack of the words, and half a pair."""
+    root = _vault(tmp_path)
+    _overlay(root, "schema_version: 1\nentries:\n  gmail-mbox:\n    status: deprecated\n"
+                   f"  plain:\n    label: Plain mail\n    attributes: {{{MBOX_FACTS.replace('*.mbox', 'p-*.mbox')}, skip_labels: [], words: {MBOX_WORDS}}}\n"
+                   f"  half:\n    label: H\n    attributes: {{{MBOX_FACTS.replace('*.mbox', 'h-*.mbox')}, skip_labels: [], words: {MBOX_WORDS}, item_names: {{one: mail}}}}\n")
+
+    named = source_formats.names(root)
+
+    assert named["gmail-mbox"] == ("Gmail mailbox", {"one": "Gmail message", "other": "Gmail messages"})  # retired, and still named
+    assert named["plain"] == ("Plain mail", None)
+    assert [finding["path"] for finding in registry.load(source_formats.SPEC, root).findings] == ["entries.half"]
+    derives = {entry.key for entry in source_formats.formats(None) if export_parsers.derives(entry)}
+    assert derives == {key for key, (_label, words) in source_formats.names(None).items() if words is not None}

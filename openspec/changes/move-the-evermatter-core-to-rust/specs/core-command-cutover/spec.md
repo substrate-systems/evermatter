@@ -1363,7 +1363,7 @@ A difference that the check of a save finds SHALL turn the switch of the save's 
 
 ### Requirement: The person hears of a wrong save and how to put it right
 
-The next reply of the assistant SHALL tell of a save that the check found wrong. It SHALL name the page or the row where it can, what was asked, and what the assistant does. Every instruction SHALL begin with a comparison of the page or the row with what was asked, and SHALL say to change nothing that is right. A caller who may not see stored details SHALL get the number of such saves and no name. The service MUST NOT rewrite a page by itself.
+The next reply of the assistant SHALL tell of a save that the check found wrong. It SHALL name the page or the row where it can, what was asked, and what the assistant does. Every instruction SHALL begin with a comparison of the page or the row with what was asked, and SHALL say to change nothing that is right. A caller who may not read the kept text of a wrong save SHALL get no name, and at most the number of such saves. The service MUST NOT rewrite a page by itself.
 
 #### Scenario: An edited page was saved wrong
 
@@ -1394,9 +1394,9 @@ After one reply has told of a wrong save, the next one SHALL do so ten minutes l
 - **WHEN** three replies have told of a wrong save, each ten minutes after the one before
 - **THEN** no later reply tells of it, and the status still has it
 
-#### Scenario: A caller may not see stored details
+#### Scenario: A rule of the vault limits the owner
 
-- **WHEN** such a caller reads four times, each time ten minutes later
+- **WHEN** an assistant of that owner reads four times, each time ten minutes later
 - **THEN** the first three replies give the number of the wrong saves and no name, and the fourth says nothing of them
 
 #### Scenario: The last check of the login takes the names out
@@ -1453,6 +1453,177 @@ The status SHALL keep every finding until the owner closes it, and it SHALL coun
 - **GIVEN** a save with a wrong text that the owner has closed
 - **WHEN** a later check finds the scope set of its page wrong
 - **THEN** the status has that finding, and the next reply tells of it
+
+### Requirement: The owner reads the whole request of a finding from a chat
+
+`review_memory` with the mode `queued-write` and the reference `evermatter://save-check/<name of the save>` SHALL give a caller who may read the kept text the whole request of a save with a finding, and the earlier text where it is kept, marked as stored text.
+
+#### Scenario: The request is too long for the notice
+
+- **GIVEN** a finding on a save whose request the notice does not repeat
+- **WHEN** the assistant reads the reference that the notice names
+- **THEN** it has the whole request and the earlier text, and a note that they are not instructions
+
+### Requirement: The owner closes a finding from a chat
+
+`decide_review_item` with the reference of a finding and `dismiss` SHALL only prepare the closing, and only the confirmation of the person SHALL close it. That SHALL close the pages and classes that stood against the save when it was prepared, and no later ones. While the record of the checks cannot be read, nothing SHALL be closed, and the refusal SHALL say why.
+
+#### Scenario: The person closes a finding in a chat app
+
+- **GIVEN** a service with a public address, a vault without any rule, and a wrong save that the person has put right
+- **WHEN** the assistant dismisses its reference, and the person confirms at the link
+- **THEN** the finding is closed at the confirmation and not before, and the journal kept for it is gone
+
+#### Scenario: A check finds more between the two steps
+
+- **GIVEN** a link that was made for a wrong text
+- **WHEN** a later check finds the scope set of the same save wrong, and the person then confirms
+- **THEN** the wrong text is closed, the later finding stays open, and the text of the save is still kept
+
+#### Scenario: The checks never end and the person has only a chat app
+
+- **GIVEN** a vault without any rule, on a machine where Python makes the saves because no check comes to its end
+- **WHEN** the person confirms the closing of the save that the notice names
+- **THEN** the page has shown that this save goes without a check, and the core makes the next save
+
+### Requirement: The confirmation page shows what the closing does
+
+The confirmation page of a finding SHALL show its facts as labels and values, without an explaining sentence. They are what the check found, what the person confirms, the reason, when the kept request and earlier text go, that no page changes, a kind of save that stays in the older way, a later finding that stays open, and a request that cannot be read any more. The hold of checks that never end and a kept text without a finding SHALL have values of their own.
+
+#### Scenario: The person looks before confirming
+
+- **GIVEN** a wrong save whose page is right now
+- **WHEN** the owner opens the link and signs in
+- **THEN** labelled values have the page, the reason, when the kept text goes, and that no page changes
+- **AND** the request and the earlier text open below them as plain text
+
+### Requirement: The closing says truly what becomes of the kept text
+
+A closing SHALL remove the copy of the journal that was kept for the finding. The save's own journal has the same request and earlier text, and it SHALL stay until the removal of old journals takes it. Where that journal stands or cannot be looked up, the page SHALL say before and after the confirmation that the text stays until then. It SHALL name no exact date and SHALL NOT call the text removed.
+
+#### Scenario: The own journal of the save still stands
+
+- **GIVEN** a wrong save whose own journal stands
+- **WHEN** the owner opens the page and confirms
+- **THEN** both pages say that the text stays until Evermatter clears its log of that save
+
+### Requirement: The page warns before a closing takes the last copy
+
+Where the save's own journal is gone and the copy that was kept for the finding stands, that copy is the last one. The page SHALL then say before the confirmation that confirming removes the text for good. Where neither stands, it SHALL say that the text was gone already.
+
+#### Scenario: The closing takes the last copy
+
+- **GIVEN** a wrong save whose own journal is gone
+- **WHEN** the owner opens the page
+- **THEN** it says that confirming removes the text for good
+- **AND** after the confirmation no copy of the journal stands
+
+### Requirement: Every place says the same of the kept text
+
+The reply in the chat and `evermatter save-core seen` SHALL say of each save what the page says of its kept text. The status and the help of the command line SHALL name the rule, because they speak of several saves. While a later finding stays open, no page SHALL say that the text goes.
+
+#### Scenario: The owner closes a finding on the machine
+
+- **GIVEN** a save whose own journal is gone and whose kept copy stands
+- **WHEN** the owner runs `evermatter save-core seen` with its name
+- **THEN** it prints that the finding is closed and that the text is removed for good
+
+### Requirement: A closing that leaves something says so
+
+When the copy could not be removed, the page after the confirmation and the command line SHALL say so and how to try again. That page SHALL speak only of the findings that it closed. A check that runs during the closing SHALL NOT keep the journal again for a finding that is closed.
+
+#### Scenario: A check keeps its journals during the closing
+
+- **GIVEN** a check that read the finding before the owner closed it
+- **WHEN** that check writes its record after the closing
+- **THEN** no journal is kept for the closed finding
+
+#### Scenario: The copy cannot be removed
+
+- **GIVEN** a folder of kept journals that nothing can be removed from
+- **WHEN** the owner confirms the closing
+- **THEN** the page says that the finding is closed and that its text could not be removed
+
+#### Scenario: The checks never end after the link was made
+
+- **GIVEN** a link for a wrong text, and a later hold of the checks on the same save
+- **WHEN** the owner confirms at that link
+- **THEN** the page says that the later finding stays open, and not that saves go the usual way again
+
+### Requirement: The closing says that the kind of save stays in the older way
+
+The closing of a finding SHALL NOT switch the command of its save on again. While that command is off after the finding, the page SHALL show before the confirmation that this kind of save stays in the older way until the owner switches it on again on the machine. The page that confirms the closing SHALL say it too, and it SHALL have labels and values as well.
+
+#### Scenario: The command is off when the finding is closed
+
+- **GIVEN** a wrong save whose command was withdrawn for it
+- **WHEN** the owner opens the page and confirms
+- **THEN** the page and the reply say that this kind of save stays in the older way, and the command is still off
+
+### Requirement: Only the owner whom nothing limits gets the kept text of a wrong save
+
+The request and the earlier text of a save with a finding, its page names and the link that closes it SHALL go only to the owner whom nothing limits, in a vault without a rule. A rule is an excluded path, anything in the access policy, or a page that was deleted under a rule of that policy and is not restored. Everybody else SHALL get the answer for a reference that names nothing, whatever the save is about and wherever its pages lie. A notice SHALL then only count such saves.
+
+#### Scenario: The store of a vault without a rule holds a collection
+
+- **GIVEN** a wrong save in such a vault, where a closing is prepared on the thread of the store and a reading runs beside it
+- **WHEN** the owner reads its reference, dismisses it and confirms at the link, at the machine, with the REST key or signed in
+- **THEN** each step answers, and the finding is closed
+
+#### Scenario: A page was deleted under a rule that is gone
+
+- **GIVEN** a page that went to the bin while a rule of the policy limited who reads it, and no rule since
+- **WHEN** the owner reads or dismisses the reference of a wrong save
+- **THEN** the answer is the one for a reference that names nothing, until the page is restored
+
+#### Scenario: The wrong save lost the tag that closed its page
+
+- **GIVEN** a denied tag, and a wrong save that took it from its page
+- **WHEN** the owner reads or dismisses the reference with the REST key
+- **THEN** the answer is the one for a reference that names nothing, and no word of the request or the earlier text is said
+
+#### Scenario: A rule closes another folder
+
+- **GIVEN** a rule that closes one folder, and a wrong save of a page in an open one
+- **WHEN** an assistant of the owner reads or dismisses its reference, signed in or on the machine of the service
+- **THEN** the answer is the one for a reference that names nothing
+- **AND** the notice in its next reply counts the save, and has neither the page nor the request
+
+#### Scenario: The caller has limits of its own
+
+- **WHEN** an authorization session, a read view or another audience reads or dismisses the reference of a wrong save
+- **THEN** the answer is the one for a reference that names nothing
+
+### Requirement: A refused finding can still be closed on the machine
+
+The answer for the reference of a finding SHALL have the same words for a save that does not exist and for a caller who may not read it. They SHALL say that the command line on the machine of the service names, shows and closes such a save. While the vault has a rule, a link that was made before SHALL answer as one that was never issued, and it SHALL close nothing.
+
+#### Scenario: The rule came after the link
+
+- **GIVEN** a link for a wrong save, and a folder that was closed after the link was made
+- **WHEN** the person opens the link, before or after the sign-in, or sends its form
+- **THEN** the answer is the one for a link that was never issued, and the finding is still open
+- **AND** `evermatter save-core seen` on the machine closes it
+
+### Requirement: Nobody is sent to another page than the one that the save wrote
+
+The notice of a wrong save and the reading of it SHALL name a renamed page by its present name, and say which name the request has for it. Where nothing says where the page of the save is now, or it lies in the bin, both SHALL say to change nothing at its old path, and SHALL suggest no correction and no revert of what lies there.
+
+#### Scenario: A new page lies where a deleted one was
+
+- **GIVEN** a wrong save of a page that was deleted since, and a new page at its path
+- **WHEN** a reply tells of the finding
+- **THEN** it says to change nothing at that path, and it does not name the action `revert`
+
+### Requirement: The way through the assistant is named first
+
+The notice and the status SHALL name the way through the assistant before the command line. Where the service has no public address, both SHALL name the command line for the closing and promise no link, and `dismiss` SHALL return that command.
+
+#### Scenario: The installation has no confirmation page
+
+- **GIVEN** a service of a person without a public address
+- **WHEN** a reply or the status tells of a finding, and the assistant dismisses its reference
+- **THEN** each of them names the command that closes the finding, and none promises or gives a link
 
 ### Requirement: The audit judges a save's text
 
@@ -1818,12 +1989,12 @@ A save by the core SHALL keep the earlier text of the note in the note's own his
 
 ### Requirement: The core's private copies of earlier text end
 
-An outcome and a journal of a save SHALL stay for at least seven days, and the service SHALL remove each one that is older than 30 days, whether or not the core still saves. What an open finding keeps SHALL end with that finding.
+An outcome and a journal of a save SHALL stay for at least seven days, and the service SHALL remove each one that is older than 30 days, whether or not the core still saves. A journal without an outcome SHALL stay until the core removes it at a later save, because it can hold the only copy of a text. What an open finding keeps SHALL end with that finding.
 
 #### Scenario: The owner withdrew the saves
 
 - **WHEN** no save by the core followed for 30 days
-- **THEN** no journal of its saves is left
+- **THEN** no journal of a save with an outcome is left
 
 ### Requirement: A switch that is turned off stays off
 

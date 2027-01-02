@@ -148,8 +148,12 @@ def test_a_call_that_comes_three_times_over_two_crashes_is_saved_once(core_dies,
     with pytest.raises(AssertionError):
         running.ask("call", *call)
     running = restarted()
-    # The start ends the claim of the process that died, and keeps for the person what it found.
-    assert set(running.ask("states")) <= {"applied", ends_as(kind, step)}
+    # The start ends the claim of the process that died, and keeps for the person what it found. It also closes a save of the
+    # set-up that it finds in the store.
+    told, ends = {"applied", ends_as(kind, step)}, time.monotonic() + 120
+    while not set(running.ask("states")) <= told and time.monotonic() < ends:
+        time.sleep(0.5)
+    assert set(running.ask("states")) <= told
     assert refusal(reply := running.ask("call", *call)) in (None, LOST_REPLY), reply
     assert refusal(reply) == LOST_REPLY or reply["reply"]["replayed"], "the third call made the save"
     assert held(running, kind, token) == (once, ["saved"])
@@ -174,6 +178,11 @@ def test_a_queued_save_over_two_crashes_is_made_once(core_dies, service, once, k
     while {"queued", "applying"} & set(running.ask("states")) and time.monotonic() < ends:
         time.sleep(0.5)
     assert held(running, kind, token) == (once, ["saved"])
-    assert running.ask("states") == [*earlier, ends_as(kind, step)]
+    *before, last = running.ask("states")
+    assert last == ends_as(kind, step)
+    # The start also closes a save of the set-up that it finds in the store.
+    assert all(now in (was, "applied") for was, now in zip(earlier, before, strict=True)), (earlier, before)
+    if kind == "recap":
+        assert running.ask("rows", "SELECT 1 FROM store_pages WHERE instr(CAST(body AS TEXT), ?)", EARLIER[1]["subject"])
     assert refusal(running.ask("call", *call)) in (None, LOST_REPLY)
     assert held(running, kind, token) == (once, ["saved"])
