@@ -14,7 +14,7 @@ import pytest
 from test_collection_store_writer import CID, create, manifest_path, manifest_text
 from test_collection_store_writer import store as store  # noqa: F401  (the pytest fixture)
 
-from evermatter.collection_store import chain, connection, history, runtime
+from evermatter.collection_store import chain, connection, governance, history, runtime
 from evermatter.collection_store.writer import CollectionWriter
 
 LATER = "f1b90f18-70df-4e41-986e-2d7d7db1caca"  # sorts after CID, so the step reaches it second
@@ -88,7 +88,7 @@ def server(two):
     """A store server that has this writer and no thread, so a test runs its steps one by one."""
     made = object.__new__(runtime.StoreServer)
     made.root, made.runtime = two.root, two.handle
-    made._proofs_rest = 0.0
+    made._proofs_rest, made._recheck_at = 0.0, float("inf")
     made._aside = made._idle_released = lambda: False
     return made
 
@@ -106,6 +106,7 @@ def _beside(store, *statements, mark=(), revisions=0):  # noqa: F811
 
 
 MANIFEST = "UPDATE collection_manifests SET manifest_hash={} WHERE collection_id='" + CID + "'"
+EFFECT = "UPDATE audit_effects SET hash_after={} WHERE txn_id IN (SELECT txn_id FROM txns WHERE collection_id='" + CID + "')"
 
 
 def _damage(store, change):  # noqa: F811
@@ -298,3 +299,47 @@ def test_a_commit_that_the_core_does_not_account_for_drops_every_proof(two, serv
     commit(two, second)
     two.handle.release_cache.check()
     assert _proved(two) == [] and not two.handle.release_cache.history.collections
+
+
+def test_the_daily_check_finds_a_row_that_changed_behind_its_proof(two, server, monkeypatch, caplog):
+    now = [1000.0]
+    monkeypatch.setattr(runtime, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    server._recheck_at = now[0] + runtime.PROOF_RECHECK_SECONDS
+    server._proofs_tick()
+    cache = two.handle.release_cache
+    _damage(two, EFFECT.format(f"'{STORED}'"))
+    cache.observed = cache._stamp()  # the disk changed it, so SQLite tells no connection
+    seen = _verified(monkeypatch)
+    now[0] += runtime.PROOF_RECHECK_SECONDS - 1
+    server._proofs_tick()
+    assert _proved(two) == [CID, LATER] and seen == []
+    now[0] += runtime.PROOF_REST_SECONDS
+    with caplog.at_level(logging.WARNING):
+        assert server._proofs_tick() == runtime.PROOF_RECHECK_PAUSE_SECONDS, "the next step follows soon"
+    now[0] += runtime.PROOF_RECHECK_PAUSE_SECONDS
+    assert CID in caplog.text and LATER not in caplog.text and STORED not in caplog.text
+    assert CID not in _proved(two)
+    server._proofs_tick()
+    assert _proved(two) == [LATER], "the next step makes the proofs of the others again"
+    with pytest.raises(Exception, match="(?i)histor|integrity|corrupt|verif|differs"):
+        two.append_record(CID, item={"title": "Refused"}, why="seed")
+    del seen[:]
+    now[0] += runtime.PROOF_REST_SECONDS
+    server._proofs_tick()
+    assert seen == [], "the check runs once a day"
+
+
+def test_the_daily_check_reads_every_event_once_in_short_steps(two, server, monkeypatch):
+    monkeypatch.setattr(governance, "_MAX_SHARED_EVENT_PROOFS", 1)  # the check goes past the collections that are proved ahead
+    server._proofs_tick()
+    assert _proved(two) == [CID]
+    server._recheck_at = 0.0
+    seen, steps, taken = _verified(monkeypatch), 0, 0
+    server._aside = lambda: len(seen) > steps  # each step ends after one event
+    while server._recheck_at == 0.0:
+        server._proofs_rest = 0.0
+        assert server._proofs_tick() == runtime.PROOF_RECHECK_PAUSE_SECONDS
+        steps, taken = len(seen), taken + 1
+        assert _proved(two) == [CID]
+    assert taken >= len(seen)
+    assert seen == _events(two, CID) + _events(two, LATER)

@@ -1556,6 +1556,8 @@ class ReleaseCache:
         self.history = PrefixProofs()
         #: The collections whose history failed its check in `prove_histories`, until the proofs are dropped.
         self.unproven = set()
+        #: How far `recheck_histories` came: the last collection that it finished, and its own proofs.
+        self.rechecked, self.recheck_proofs = "", PrefixProofs()
         self.history_windows = OrderedDict()
         self.history_sweep = None
         self.history_before = None
@@ -1732,6 +1734,29 @@ class ReleaseCache:
                 if not self._holds_history(cid, partial(self.verify_events, cid, pause=pause)):
                     self.unproven.add(cid)
 
+    def recheck_histories(self, *, pause):
+        """Check each history from its first event again, whatever proofs are held, and drop them where one fails.
+
+        A proof says what the stored rows held when it was made. A row that the disk, or a program that went around
+        SQLite, changed since then shows only here. The request that then reads the history reports it. Raises
+        `history.Paused` as `prove_histories` does; the next call goes on from there.
+        """
+        from . import history
+
+        self._check_ahead()
+        while (found := self.conn.execute("SELECT collection_id FROM collections WHERE collection_id>? "
+                                          "ORDER BY collection_id LIMIT 1", (self.rechecked,)).fetchone()) is not None:
+            cid = found[0]
+            if self._holds_history(cid, partial(history.verify, self.conn, cid, proofs=self.recheck_proofs, pause=pause)):
+                self.unproven.discard(cid)
+            else:
+                if cid in self.history.collections or self.kept.proved(cid):
+                    self._forget_events()
+                self.unproven.add(cid)
+            self.rechecked = cid
+        self.rechecked = ""
+        self.recheck_proofs.clear()
+
     def _check_ahead(self):
         """`check`, and the save core's mark from the same snapshot, so that its next commit can keep the proofs."""
         self.check()
@@ -1773,6 +1798,7 @@ class ReleaseCache:
     def _forget_shared_events(self):
         """Drop the proofs that the readers hold, and with them what the background checks know."""
         self.unproven.clear()
+        self.recheck_proofs.clear()
         if self.kept is not None:
             self.kept.drop_events()
 

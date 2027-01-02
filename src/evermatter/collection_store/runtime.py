@@ -1431,6 +1431,10 @@ VIEW_SLICE_SECONDS = 0.05
 #: proves each history once; the later passes only find a proof that a schema change dropped.
 PROOF_SLICE_SECONDS = 0.25
 PROOF_REST_SECONDS = 900.0
+#: How often every history is checked from its first event though a proof is held, counted from the last such check or
+#: the start, and the rest between two of its steps.
+PROOF_RECHECK_SECONDS = 86_400.0
+PROOF_RECHECK_PAUSE_SECONDS = 1.0
 #: Quiet a tick needs before it starts. A call in flight already shuts the gate (its foreground mark,
 #: then ``_served_at``), so the gap only parts back-to-back calls; it stays under a 50 ms client poll.
 FOREGROUND_GRACE_SECONDS = 0.02
@@ -2721,6 +2725,7 @@ class StoreServer:
         self._view_retry_at = 0.0
         self._backfill_refused = {}  # collection id -> when its refused backfill is retried
         self._proofs_rest = 0.0  # until when the history proofs rest, whatever wakes the ticks
+        self._recheck_at = time.monotonic() + PROOF_RECHECK_SECONDS  # when every history is checked afresh
         self._lease_refused = {}  # maintenance step -> the lease refusal last logged for it
         self._backfill_last = ""  # the collection the last batch advanced; the next one follows it
         self._references_seeded = None  # the writer handle whose reference build states were last seeded
@@ -5701,7 +5706,8 @@ class StoreServer:
         """Prove each collection's history after a start, one short step per tick (`ReleaseCache.prove_histories`).
 
         A proof lives as long as the writer handle. Without this step the first request that inspects a collection
-        after a start checks its whole history, which takes many seconds for a large one.
+        after a start checks its whole history, which takes many seconds for a large one. Once a day it also checks
+        every history afresh, in short steps with a rest between them (`ReleaseCache.recheck_histories`).
         """
         from ..governance import policy, principal
         from . import history
@@ -5713,7 +5719,7 @@ class StoreServer:
         now = time.monotonic()
         if now < self._proofs_rest:
             return self._proofs_rest - now  # every write wakes the ticks, and a commit keeps its own proof
-        rest = PROOF_REST_SECONDS
+        rest, paused = PROOF_REST_SECONDS, 0.0
         try:
             # It writes nothing, so it holds no vault boundary.
             with (principal.library_scope(), preview_store(self.root, self.runtime) as writer,
@@ -5727,8 +5733,15 @@ class StoreServer:
                         return time.monotonic() >= ends or self._aside()
 
                     cache.prove_histories(pause=pause)
+                    if time.monotonic() >= self._recheck_at:
+                        paused = PROOF_RECHECK_PAUSE_SECONDS
+                        cache.recheck_histories(pause=pause)
+                        self._recheck_at = time.monotonic() + PROOF_RECHECK_SECONDS
+                        rest = paused  # a history that failed dropped every proof, and the next turn makes the others
         except history.Paused:
-            return 0.0
+            if not paused:
+                return 0.0
+            rest = paused
         except Exception as error:  # noqa: BLE001 - a request proves for itself what this step could not
             # Neither the message nor the traceback: an error of the store can quote stored text.
             logger.warning("the histories of the collections could not be checked ahead (%s); retrying later",
