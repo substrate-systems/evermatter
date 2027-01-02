@@ -40,9 +40,15 @@ Tables: `state` (on since, ends at, length), `calls`, `bodies`, `candidates` and
 
 ### D2. Decide at arrival, write after the reply
 
-While the recording is off, each place below reads one atomic flag and goes on. While it is on:
+While the recording is off, each place below reads one atomic flag and goes on: nothing is allocated. At its start the front asks
+once whether the file exists. Without a file it opens nothing. With one it reads the state, since a recording continues after a
+restart and its deletions stay due after it ended.
 
-1. **At arrival**, before the body passes, the front decides whether the call is recorded (`trace::wants`). It then keeps the parts of the body up to 2 MiB and counts the rest. The parts are shared, not copied. The keeping for the recording is separate from the front's own, which drops a body that is too large.
+While it is on:
+
+1. **At arrival**, before the body passes, the front decides whether the call is recorded (`trace::wants`). It then keeps the parts of the body up to 2 MiB and counts the rest. The parts are shared, not copied. The keeping for the recording is separate from the front's own, which drops a body that is too large. All calls in
+   flight share one limit of 64 MiB for it. A call that finds no room under it passes as always; its record keeps what it has,
+   says that the rest was not kept, and the gaps count it.
 2. **Before the reply**, the same answer decides that the reply's parts are kept, up to 2 MiB.
 3. **At every end** of a call the front hands over what it has: after a complete reply, after a broken one, and at each early return (refused at the door, queue full, body too slow, too large, no worker, client gone). A guard value that is created as soon as a request has its head, before any refusal, does this when it is dropped, so a new early return cannot forget it. An early return gives the guard the refusal that it sends. The guard is owned by the part that sends the reply and is dropped with it, so it hands over only after the last byte or after the connection broke.
 4. The hand-over is a `try_send` into a queue with room for 1,000 calls and 64 MiB. A full queue drops the call and counts it. One thread masks and writes up to 50 calls in one transaction.
@@ -53,7 +59,9 @@ A panic in the writing thread is caught at its top. The thread logs the place in
 
 ### D3. Who called decides what is kept
 
-The worker answers the front's question about the caller with the principal that it verified, whether that is the vault's owner, the kind of credential, and which program made the answer that it sends.
+The worker answers the front's question about the caller with the principal that it verified, whether that is the vault's owner, the kind of credential (a session, the owner's own key, a token derived from it) and a stable id. It never returns a key, a token or a plain hash of one. Which program made the reply is known to the front itself, because it decides there whose reply goes out.
+
+The front treats a caller without a session as no login when it decides whether the core may answer a read. The new kinds must not change that: they describe a caller for the recording and open no read. A test holds this.
 
 | Caller | Kept |
 |---|---|
