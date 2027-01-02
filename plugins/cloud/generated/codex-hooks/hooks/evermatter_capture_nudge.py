@@ -29,7 +29,8 @@ Conversation-level decisions with no landing are covered by the episode ask belo
 Cheap and safe: the script itself is free (stdlib only), but reminder context also
 consumes tokens. Self-disarms via `stop_hook_active` (no loops); the
 cooldown caps frequency; every trigger is logged under the active client home for
-tuning.
+tuning. While no person has written anything since the last check, both asks wait at
+least `_MACHINE_TURN_PAUSE_SEC`, in a session where the prompt hook can tell (`_pause`).
 
 Tunables (env): EVERMATTER_CAPTURE_NUDGE_DISABLE=1 (off), EVERMATTER_CAPTURE_NUDGE_MIN_CHARS
 (default 300 — the "maximal" length gate and the episode ask's "substantive turn"; lower
@@ -345,6 +346,9 @@ _EPISODE_ASK_PRESETS = {
     "balanced": (6, 1200, None),
     "maximal": (3, 600, 24),
 }
+# The pause between checks while no person has written anything since the last one. A notification, a goal check-in or
+# another agent's message starts such a turn, and it seldom holds something to keep that a later check would miss.
+_MACHINE_TURN_PAUSE_SEC = 1800
 _PROMINENCE_ALIASES = {
     "none": "off",
     "silent": "off",
@@ -1458,6 +1462,7 @@ def _episode_ask(
     *,
     marked_record: bool = False,
     typed_turn: bool = False,
+    said: float | None = None,
 ) -> str | None:
     """Update this session's episode coverage and return the ask when it is due.
 
@@ -1502,7 +1507,8 @@ def _episode_ask(
     # A cap below the configured turns would never bind: the override wins over the cap.
     typed_needed = None if cap is None else min(max(cap, turns), turns << state["unanswered_asks"])
     typed_due = typed_needed is not None and state["typed_turns"] >= typed_needed
-    about_due = turns > 0 and (landing_due or typed_due) and now - state["last_ask_ts"] >= cooldown
+    pause = cooldown if "EVERMATTER_EPISODE_ASK_COOLDOWN_SEC" in os.environ else _pause(cooldown, said, state["last_ask_ts"])
+    about_due = turns > 0 and (landing_due or typed_due) and now - state["last_ask_ts"] >= pause
     if about_due:
         revisions = _episode_revision_count(key)
         if revisions is not None:
@@ -1661,6 +1667,27 @@ def _cooldown_ok(session_id: str, cooldown: int) -> tuple[bool, Path]:
     except OSError:
         pass
     return True, stamp
+
+
+def _said_at(session_id: str, typed: bool) -> float | None:
+    """When a person last wrote in this session, as far as the Stops have seen; None when they never saw it.
+
+    `typed` notes that they did in the turn that ends now.
+    """
+    said = _cooldown_ok(session_id, 0)[1]
+    said = said.with_name(f"{said.name}.said")
+    if typed:
+        _touch(said)
+        return time.time()
+    try:
+        return said.stat().st_mtime
+    except OSError:
+        return None
+
+
+def _pause(cooldown: int, said: float | None, last: float) -> int:
+    """`cooldown`, or the longer pause while nobody has written since `last`. A client whose prompt hook left no mark keeps `cooldown`."""
+    return cooldown if said is None or said >= last else max(cooldown, _MACHINE_TURN_PAUSE_SEC)
 
 
 @lru_cache(maxsize=1)
@@ -2698,10 +2725,12 @@ def _stop(argv: list[str] | None) -> int:
     marks = _take_marks(session_id)
     marked_record = "record" in marks
     marked_write = marked_record or "write" in marks
+    typed = event.typed if event.typed is not None else "typed" in marks
 
     preset = _PROMINENCE_PRESETS.get(level)
     if preset is None or _headless():  # no level, or no person: this turn's marks are spent and nothing is asked
         return 0
+    said = _said_at(session_id, typed)
     if event.continuing:  # already blocked once
         tpath = data.get("transcript_path") or data.get("transcriptPath")
         if (tpath or marked_record) and _EPISODE_ASK_PRESETS.get(level) is not None:
@@ -2736,7 +2765,7 @@ def _stop(argv: list[str] | None) -> int:
         return 0
     substantive = len(assistant_text.strip()) >= min_chars
     # A reply the client does not expose cannot fail the length gate, so a typed turn without one still counts.
-    typed_turn = (event.typed if event.typed is not None else "typed" in marks) and (
+    typed_turn = typed and (
         substantive or not assistant_text.strip()
     )
     # Before the attempted-capture checks below: a write or a Saved marker
@@ -2749,6 +2778,7 @@ def _stop(argv: list[str] | None) -> int:
         level,
         marked_record=marked_record,
         typed_turn=typed_turn,
+        said=said,
     )
     saved = (
         marked_write
@@ -2766,6 +2796,9 @@ def _stop(argv: list[str] | None) -> int:
         due = any(_successful_landing(tool) for tool in tools) or _handed_over_file(tools, assistant_text)
     if due:  # fired recently this session — keep cost bounded
         due, stamp = _cooldown_ok(session_id, cooldown)
+        if due and "EVERMATTER_CAPTURE_NUDGE_COOLDOWN_SEC" not in os.environ:
+            with suppress(OSError):  # no stamp: this session had no check yet
+                due = _cooldown_ok(session_id, _pause(cooldown, said, stamp.stat().st_mtime))[0]
     # Last, in the time that is left, because the answers above must not wait for it. None of them speaks of these files.
     files = _file_check(data, level, continuing=False, pace=cooldown, joins=due or ask is not None)
     if due:  # now that it reaches the agent

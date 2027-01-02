@@ -343,3 +343,31 @@ def test_sessions_whose_ids_sanitise_alike_keep_their_own_reminders(tmp_path):
 
     assert _prompt(env, "yes", session="session_alpha") == ""
     assert MARKER in _prompt(env, "yes", session="session/alpha")
+
+
+NOTICE = "<task-notification>\n<status>completed</status>\n</task-notification>"
+
+
+def test_a_session_that_only_notifications_wake_is_asked_seldom(tmp_path):
+    """The failure: each notification that wakes a session costs one more turn of the whole conversation, for nothing."""
+    env = _env(tmp_path)
+    del env["EVERMATTER_CAPTURE_NUDGE_COOLDOWN_SEC"]  # a pause that the person set holds for every turn
+
+    def asked_after(prompt: str | None, seconds: int) -> bool:
+        """Whether the check comes at the end of a turn that `prompt` starts, so long after the last check."""
+        folder = tmp_path / "state" / ".cache" / "exomem-nudge"
+        for path in folder.glob(f"{SESSION}*") if folder.exists() else ():
+            at = path.stat().st_mtime - seconds
+            os.utime(path, (at, at))
+        if prompt is not None:
+            _prompt(env, prompt)
+        return MARKER in _stop(tmp_path, env)
+
+    # A client whose prompt hook never ran: nobody can tell who starts its turns.
+    assert asked_after(None, 0) and asked_after(None, 400)
+
+    assert asked_after(PROMPT, 400)
+    assert not asked_after(NOTICE, 400)
+    assert asked_after(NOTICE, 1500)  # 1900 seconds since the last check
+    assert not asked_after(PROMPT, 60)  # within the ordinary pause, and the words still wait for a check
+    assert asked_after(NOTICE, 300)
