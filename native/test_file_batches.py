@@ -107,7 +107,7 @@ from write_conformance import served  # noqa: E402
 from write_conformance.cases_source_files import _JPEG, _JPEG_WITH_EXIF  # noqa: E402
 from write_conformance.sources import START  # noqa: E402
 
-from evermatter import save_rebuild, state_migration  # noqa: E402
+from evermatter import file_watcher, save_rebuild, state_migration  # noqa: E402
 from evermatter.auth_sessions import SessionTokenCodec  # noqa: E402
 from evermatter.vault import slugify_title  # noqa: E402
 
@@ -115,6 +115,8 @@ pytestmark = [
     pytest.mark.timeout(900),
     pytest.mark.skipif(served.BINARY not in os.environ, reason=f"{served.BINARY} names no engine"),
 ]
+#: The seconds until the service has given a row to a file that it found. Where the vault is busy, it asks again at its next look.
+TAKEN_UP = file_watcher.RECONCILE_INTERVAL_SECONDS + 60
 vault, layout, twins = hunt.vault, hunt.layout, hunt.twins
 bytes_that_are_no_pickle = hunt.bytes_that_are_no_pickle  # used by each test: one random secret in 256 needs it
 
@@ -767,7 +769,7 @@ def test_a_call_that_stops_and_is_swept_ends_with_each_file_once(service: Servic
     ):
         call = _interrupted(service, command, how, is_swept=True)
         assert service.run(RECEIPT) == receipt
-        service.until(lambda call=call, rows=stopped[1]: _left(service, call.mark, call.keys)["rows"] == rows, 120)
+        service.until(lambda call=call, rows=stopped[1]: _left(service, call.mark, call.keys)["rows"] == rows, TAKEN_UP)
         before = _left(service, call.mark, call.keys)
         assert ([before[kind] for kind in KINDS], before["claims"]) == (stopped, []), how
         answers = [call.send(), call.send()]
@@ -798,7 +800,7 @@ def test_a_file_that_has_its_name_and_no_commit_is_taken_up_at_the_start(service
     start takes the file up as one that someone put there, and a retry stores it again. A retry before the sweep leaves
     the engine's claim to it, with the upload of the other file, and each one after it is not sent again."""
     call = _interrupted(service, command, f"{writer} placed", ON if writer == "engine" else PYTHON_ONLY, is_swept=writer == "python")
-    service.until(lambda: _left(service, call.mark, call.keys)["rows"] == ["winch"], 120)
+    service.until(lambda: _left(service, call.mark, call.keys)["rows"] == ["winch"], TAKEN_UP)
     before = _left(service, call.mark, call.keys)
     assert (before["files"], before["rows"], before["claims"]) == (["winch"], ["winch"], [[True, 1]] if writer == "engine" else [])
     if writer == "engine":
