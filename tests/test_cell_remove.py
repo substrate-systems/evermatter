@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -533,6 +534,57 @@ def test_a_serving_cell_is_copied_with_the_changes_that_are_only_in_its_log(fold
         made = cell_remove.plan(copy, request_for())
     assert not made.settled.blockers
     assert PlaceKind.KEPT_SAVE in {line.kind for line in made.findings.lines}
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="the superuser writes a read-only folder")
+@pytest.mark.parametrize("is_open", [True, False], ids=["the service has it open", "nobody has it open"])
+def test_a_database_is_copied_from_a_volume_that_the_reader_cannot_write(tmp_path, is_open):
+    """Defect: SQLite wants to make a lock file beside a database that nobody has open, so no plan of a real cell was made."""
+    folder = tmp_path / "volume"
+    folder.mkdir()
+    with closing(sqlite3.connect(folder / "a.db")) as live:
+        live.execute("PRAGMA journal_mode = WAL")
+        live.execute("CREATE TABLE line(text)")
+        live.execute("INSERT INTO line VALUES ('high water')")
+        live.commit()
+        if not is_open:
+            live.close()
+        assert (folder / "a.db-wal").exists() is is_open
+        modes = {path: path.stat().st_mode for path in (folder, *folder.iterdir())}
+        for path, mode in modes.items():
+            path.chmod(mode & ~0o222)
+        try:
+            cell_remove._copy_live(folder / "a.db", tmp_path / "copy.db")
+        finally:
+            for path, mode in modes.items():
+                path.chmod(mode)
+    with closing(sqlite3.connect(tmp_path / "copy.db")) as copy:
+        assert copy.execute("SELECT text FROM line").fetchall() == [("high water",)]
+        assert copy.execute("PRAGMA journal_mode").fetchone() == ("delete",)
+
+
+def test_a_database_that_the_service_writes_during_its_copy_is_copied_again(tmp_path, monkeypatch):
+    source, copy = tmp_path / "a.db", tmp_path / "copy.db"
+    with closing(sqlite3.connect(source)) as made:
+        made.execute("CREATE TABLE line(text)")
+        made.commit()
+    at_rest, asked = cell_remove.cell_remove_carry.at_rest, []
+
+    def busy(path):
+        asked.append(path)
+        if len(asked) == 1:
+            with closing(sqlite3.connect(source)) as service:
+                service.execute("INSERT INTO line VALUES ('low water')")
+                service.commit()
+            os.utime(source, (1, 1))
+        return at_rest(path)
+
+    monkeypatch.setattr(cell_remove.cell_remove_carry, "at_rest", busy)
+    monkeypatch.setattr(cell_remove.time, "sleep", lambda _seconds: None)
+    cell_remove._copy_live(source, copy)
+    assert len(asked) == 2
+    with closing(sqlite3.connect(copy)) as read:
+        assert read.execute("SELECT text FROM line").fetchall() == [("low water",)]
 
 
 # ------------------------------------------------------------------------------------------------- two parts, two readers

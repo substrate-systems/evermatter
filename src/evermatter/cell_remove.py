@@ -53,6 +53,8 @@ from .vault_store import readonly
 
 #: The form of the plan's digest. A later release that counts something else gets another number.
 _VERSION = 1
+#: How often a database that the service opens or writes during its copy is copied again.
+_LIVE_COPY_TRIES = 10
 #: How long a cell may be away.
 AWAY_SECONDS = 90 * 60
 REQUEST_DIR = Path("/run/evermatter/cell-remove")
@@ -384,6 +386,33 @@ def _closed(folders: Folders, findings: Findings, settled: Settled) -> frozenset
     return frozenset(place.path for place in places if place.tree is Tree.VAULT and not visible(place.path))
 
 
+def _copy_live(source: Path, copy: Path) -> None:
+    """One whole copy, at rest, of a database that the service may write, from a volume that this reader cannot write.
+
+    With a log beside it, somebody has the database open, and a plain reader shares the lock file that is there. Without
+    a log everything is in the one file, and SQLite would have to make the lock file, which a read-only volume refuses.
+    So the file is read as it is, and again when the service opened or wrote it meanwhile.
+    """
+    log = source.with_name(f"{source.name}-wal")
+    for left in reversed(range(_LIVE_COPY_TRIES)):
+        alone, before = not log.exists(), source.stat()
+        address = cell_remove_carry.at_rest(source) if alone else f"{source.as_uri()}?mode=ro"
+        try:
+            with closing(sqlite3.connect(address, uri=True)) as live, closing(sqlite3.connect(copy)) as resting:
+                live.backup(resting)
+                resting.execute("PRAGMA journal_mode = DELETE")
+        except sqlite3.Error:
+            if not left:
+                raise
+        else:
+            after = source.stat()
+            if not alone or (not log.exists() and (before.st_mtime_ns, before.st_size) == (after.st_mtime_ns, after.st_size)):
+                return
+        copy.unlink(missing_ok=True)
+        time.sleep(0.2)
+    raise sqlite3.OperationalError("the service kept writing this database")
+
+
 def resting_copy(folders: Folders, scratch: Path, *, whole: bool = False) -> Folders:
     """The state of a cell that still serves, copied to `scratch` so that each database is whole and at rest.
 
@@ -413,10 +442,7 @@ def resting_copy(folders: Folders, scratch: Path, *, whole: bool = False) -> Fol
             elif (owner := state_families.database_name(name)) != name and state_families.is_database(tree, owner):
                 continue  # The log of a database is inside the copy of the database.
             elif state_families.is_database(tree, name) and cell_remove_carry.is_database(Path(entry.path)):
-                with (closing(sqlite3.connect(f"{Path(entry.path).as_uri()}?mode=ro", uri=True)) as live,
-                      closing(sqlite3.connect(copy)) as resting):
-                    live.backup(resting)
-                    resting.execute("PRAGMA journal_mode = DELETE")
+                _copy_live(Path(entry.path), copy)
             else:
                 with suppress(FileNotFoundError):  # the service put it in place or took it away meanwhile
                     shutil.copyfile(entry.path, copy)
