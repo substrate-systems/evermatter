@@ -11,5 +11,5 @@
 
 ## 3. Proof
 
-- [ ] 3.1 The tests of the changed modules and of the native engine pass, with one recall of a corrected page that both engines answer alike.
+- [x] 3.1 The tests of the changed modules and of the native engine pass, with one recall of a corrected page that both engines answer alike.
 - [ ] 3.2 After the release, a first recall about an invented page with a corrected claim gives the value that holds now.
