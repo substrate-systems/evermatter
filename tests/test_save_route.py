@@ -241,8 +241,7 @@ def test_a_setting_that_the_core_wrote_wrongly_turns_its_switch_off(
     monkeypatch.setattr(save_settings, "_WRONG", set())
     command, other = SETTINGS
     assert cli.main(["save-core", "on", command, other]) == 0
-    change, theirs = {"kind": "permission"}, {"digest": save_settings.digest(b"wrong")}
-    monkeypatch.setattr(save_settings, "marks", lambda _answer: [None])
+    change, theirs = {"kind": "permission"}, {"digest": save_settings.digest(b"wrong"), "marks": {"before": None, "after": None}}
     switch = save_route.switch
     if held:
         monkeypatch.setattr(save_route, "switch", lambda *_: (_ for _ in ()).throw(TimeoutError()))
@@ -256,6 +255,21 @@ def test_a_setting_that_the_core_wrote_wrongly_turns_its_switch_off(
     with save_settings.serving(other, tmp_path):
         assert save_settings.is_served()
     assert not save_route.is_on(command) and save_route.is_on(other) and not save_settings._WRONG
+
+
+@pytest.mark.parametrize(("before", "after", "found"), [
+    pytest.param(None, [1, 2], save_settings.LATER, id="another writer took the new file away"),
+    pytest.param([1, 1], [1, 2], save_settings.LATER, id="another writer took the changed file away"),
+    pytest.param(None, None, save_settings.DIFFERENT, id="the core made no file"),
+    pytest.param([1, 1], None, save_settings.DIFFERENT, id="the core took the file away"),
+])
+def test_a_missing_settings_file_is_a_fault_only_where_the_core_left_none(
+    monkeypatch: pytest.MonkeyPatch, before: list[int] | None, after: list[int] | None, found: str,
+) -> None:
+    """Catches a right change of the core whose switch goes off because another session took the setting back at once."""
+    monkeypatch.setattr(save_settings, "_WRONG", set())
+    answer = {"digest": save_settings.digest(b"right"), "marks": {"before": before, "after": after}}
+    assert save_settings.found({"kind": "permission"}, answer, b"right", (None, None)) == found
 
 
 @pytest.mark.parametrize("command", PORTED)

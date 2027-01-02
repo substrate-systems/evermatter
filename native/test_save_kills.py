@@ -49,6 +49,9 @@ MOORINGS, PLANS = "Invented moorings", cases.plans("root")
 OUTINGS = PLANS[1]["arguments"]["manifest_path"]
 #: How many saves of a kind may miss the drawn moment, which a busy machine moves, before the test says so.
 TRIES = 6
+#: The same for a test that needs a kill on each side of the commit. The time between the commit and the answer is short, and
+#: a busy machine moves the kill past it.
+TRIES_FOR_BOTH = 20
 #: A block in the page of an original. After a start the service writes that page anew without the block, whoever saved it.
 BLOCK = re.compile(rb"^governance_companion:\n(?: .*\n)+", re.MULTILINE)
 #: The names under which Python, and never the core, makes files of a save: `.exomem-pending-` is the record beside a page in
@@ -478,6 +481,8 @@ class Kind:
             if self.command == "files.delete":  # its short answer names the page that went, and not its place in the bin
                 named = {self.sent[mark]["arguments"]["path"]}
             assert any(json.dumps(path) in json.dumps(answer) for path in named), (said, named)
+        elif self.command == "schema.save":
+            assert mark in json.dumps(answer), said  # it names the entry of the registry, and no page, whoever saves it
         else:
             # The answer names a page by its id once the page's file is written, and by its path before. The one to a
             # replacement names both notes, and only the new one has the mark in its place.
@@ -501,19 +506,19 @@ class Death(NamedTuple):
     mark: str
     arguments: dict[str, Any]
     key: str | None
-    #: Whether the core had yet to answer when it was dead, and whether its commit stood by then.
+    #: Whether the kill met the save before its caller had an answer, and whether the core's commit stood by then.
     inside: bool
     stood: bool
     #: Whether Python had begun by then to write a file of the save itself, one that is no page.
     python: bool
 
 
-def _die(kind: Kind, chance: random.Random, *, point: str, share: float = 1, then: float = 0.3) -> Death:
-    """Send a save and kill the core within the first ``share`` of the time that it takes from ``point`` on."""
+def _die(kind: Kind, chance: random.Random, *, point: str, since: float = 0, share: float = 1, then: float = 0.3) -> Death:
+    """Send a save and kill the core between ``since`` and ``share`` of the time that it takes from ``point`` on."""
     mark, arguments, key = kind.new()
     service, before, made = kind.service, len(kind.told()), _by_core(kind.service)
     order, worker, first = service.root / "order", service.pid("worker"), None
-    order.write_text(json.dumps({"command": kind.put, "from": point, "after": chance.uniform(0, share * kind.took[point]),
+    order.write_text(json.dumps({"command": kind.put, "from": point, "after": chance.uniform(since, share) * kind.took[point],
                                  "then": chance.uniform(0, then)}))
     try:
         first = service.mcp(kind.tool, arguments, service.owner, key=key)
@@ -522,19 +527,27 @@ def _die(kind: Kind, chance: random.Random, *, point: str, share: float = 1, the
     if order.exists():
         order.unlink()  # the core was not asked
     else:  # the answer can come before the kill
-        service.until(lambda: any({"killed", "missed"} & {*each} for each in kind.told()[before:]), 30)
+        try:
+            service.until(lambda: any({"killed", "missed"} & {*each} for each in kind.told()[before:]), 30)
+        except AssertionError:
+            if first is None or service.process.poll() is not None:
+                raise
+            # The core lacked the place of a page to the end, so Python made the save and the moment never came.
     inside = [each["inside"] for each in kind.told()[before:] if "killed" in each]
     if inside:
         service.until(lambda: service.pid("worker") not in (None, worker), 120)
     stood = bool(_by_core(service) - made)
     python = any(mark in path for each in kind.told()[before:] for path in each.get("python", ()))
     print(f"{kind.command}: {mark} killed from {point}, inside {inside}, committed {stood}, Python {python}, said {str(first)[:80]}")
-    return Death(mark, arguments, key, any(inside), stood, python)
+    # The worker can die with an answer that it had from the core, so the caller says whether the kill came before its own.
+    return Death(mark, arguments, key, any(inside) or bool(inside) and stood and first is None, stood, python)
 
 
-def _die_in(kind: Kind, chance: random.Random) -> bool:
-    """One save in which the core and then the worker are killed, and the same call again. Whether the kill met the save."""
-    service, died = kind.service, _die(kind, chance, point=chance.choice(("sent", "confirmed")))
+def _die_in(kind: Kind, chance: random.Random, wanted: str | None = None) -> str | None:
+    """One save in which the core and then the worker are killed, and the same call again. On which side of the commit the
+    kill met the save, ``before`` or ``after``, or None when it did not. The moment is drawn for the side that is ``wanted``."""
+    service, point = kind.service, {"before": "sent", "after": "confirmed"}.get(wanted or "") or chance.choice(("sent", "confirmed"))
+    died = _die(kind, chance, point=point, **({"since": 0.5, "share": 2} if wanted == "after" else {}))
     left = kind.beside(died.mark) if died.stood else {}
     answer = _answered(service, kind.tool, died.arguments, died.key)
     print(f"  then {len(service.refused)} refusals and {str(answer)[:80]}")
@@ -544,13 +557,13 @@ def _die_in(kind: Kind, chance: random.Random) -> bool:
         # That is no save of the core, so this death says nothing of one.
         assert not died.stood, (died, answer)
         service.listed.add(died.mark)
-        return False
+        return None
     if died.stood:  # a caller that is told to wait must not take the save for lost
         denied = [each for each in service.refused if any(words in str(each.get("error")) for words in ("Nothing was saved", "Not saved"))]
         assert not denied, denied
     kind.is_true(died.mark, answer, of_the_core=died.stood)
     assert left.items() <= kind.beside(died.mark).items(), (died, answer, "the repeated call wrote a file again")
-    return died.inside
+    return ("after" if died.stood else "before") if died.inside else None
 
 
 def _hang_up_in(kind: Kind) -> bool:
@@ -631,10 +644,16 @@ KEYED = pytest.mark.parametrize("keyed", [True, False], ids=["with-key", "withou
 @pytest.mark.parametrize("seed", SEEDS)
 def test_a_save_in_which_the_core_and_the_worker_die_is_made_once(service: Service, seed: int, keyed: bool, command: str) -> None:
     """Catches a save that is lost, made twice or half there after the service died in it, and an answer to the repeated
-    call that says otherwise than the store. A run in which no kill met the save proves nothing."""
-    chance = random.Random(f"{seed} {keyed} {command}")
-    assert any(_die_in(Kind(service, command, keyed=keyed), chance) for _ in range(TRIES)), (
-        f"seed {seed}: no kill fell inside a save of {command}\n{service.tail()}")
+    call that says otherwise than the store. A run proves something only when one kill fell before the commit of a save and
+    one fell between the commit and the answer, so the test draws until both did."""
+    chance, met = random.Random(f"{seed} {keyed} {command}"), set[str | None]()
+    for _ in range(TRIES_FOR_BOTH):
+        wanted = "before" if "after" in met else "after" if "before" in met else None
+        met.add(_die_in(Kind(service, command, keyed=keyed), chance, wanted))
+        if met >= {"before", "after"}:
+            break
+    missed = {"before", "after"} - met
+    assert not missed, f"seed {seed}: no kill met a save of {command} {' or '.join(sorted(missed))} its commit\n{service.tail()}"
     Kind(service, command, keyed=keyed)  # the core saves on after it
     _is_sound(service, command)
 
@@ -680,7 +699,8 @@ def test_a_save_that_rolled_back_and_is_not_sent_again_is_told_once(service: Ser
         if command in OPERATIONS and held == kind.unsaved:
             _is_sound(service, command)
             pytest.xfail("the service keeps the call only of a save that declares what it changes, and no operation of "
-                         "`manage_memory` that is tested here does, whoever saves it")
+                         "`manage_memory` that is tested here does, whoever saves it: \"Keep the input of a `manage_memory` "
+                         "save\" in the tasks of `move-the-evermatter-core-to-rust`, due 15 January 2027")
         error.add_note(f"The store holds {held} of the save, and the list of failed saves does not name it.")
         raise
     service.listed.add(died.mark)
@@ -724,9 +744,6 @@ def test_the_due_list_follows_a_save(service: Service, command: str, dies: bool)
     if command in ("create_note", "supersede_note", "files.move", "files.delete"):
         assert any(last in page for _, page in made) is (command != "files.delete"), "control: the page is due, and one in the bin is not"
     apart = {each: (kept.get(each), made.get(each)) for each in kept.keys() | made.keys() if kept.get(each) != made.get(each)}
-    replaced = _pages(service, "\nsuperseded_by:")
-    if command == "supersede_note" and apart and all(page in replaced and not new for (_, page), (_, new) in apart.items()):
-        pytest.xfail("a replaced page stays on the due list until the list is made anew")
     assert not apart
 
 

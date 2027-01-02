@@ -341,6 +341,31 @@ def test_a_refused_redeem_of_a_page_edit_says_when_only_a_dismissal_closes_it(
     assert _open_kept(vault) == still_open
 
 
+def test_a_kept_edit_keeps_the_version_of_its_page_while_the_titles_are_built(vault: Path, monkeypatch) -> None:
+    """Defect: the save was kept in the moment in which the titles were read again. It recorded its page without the
+    version, and each later redeem answered that it could not verify its target."""
+    mcp = _mcp(monkeypatch)
+    _page(mcp)
+    edit = {"note": "Ladder", "why": "it changed", "unlinked_reason": "a page of its own"}
+    resolve, asked = write_intake_bound_target.resolve, []
+
+    def ready_the_second_time(*args, **kwargs):
+        asked.append(args)
+        if len(asked) == 1:
+            raise page_names.PageTitlesWarming()
+        return resolve(*args, **kwargs)
+
+    with monkeypatch.context() as building:
+        building.setattr(write_intake_bound_target, "resolve", ready_the_second_time)
+        ref = _refused(mcp, "edit_note", {**edit, **_text("Who drivs?", "Tamlin drives.")})
+    assert len(asked) == 2
+    landed = _mcp_call(mcp, "manage_memory", {"operation": "review.redeem_save", "arguments": {
+        "ref": ref, "overrides": {"old_text": "Who drives?"}}})
+
+    assert "error" not in landed, landed
+    assert _open_kept(vault) == 0
+
+
 def test_a_redeem_that_cannot_read_its_page_yet_says_to_send_it_again(vault: Path, monkeypatch) -> None:
     """Defect: an edit just before left the page titles to be read again, and on a busy machine the redeem answered
     that it could not verify its target and asked for a new edit."""

@@ -116,7 +116,7 @@ def made(change: dict[str, Any], text: str | None, write: Callable[[], object]) 
 
         with FileLock(lock, timeout=BUDGET_MS / 1000):
             # A later writer went on from the core's file, so this one goes on from that writer's.
-            if is_ours := held(file)[1] in marks(answer):
+            if is_ours := is_own(answer, held(file)[1]):
                 write()
             return is_ours
     except OSError:
@@ -130,6 +130,14 @@ def marks(answer: dict[str, Any]) -> list[Mark | None]:
     return [mark and tuple(mark) for mark in map(answer["marks"].get, ("before", "after"))]
 
 
+def is_own(answer: dict[str, Any], mark: Mark | None) -> bool:
+    """Whether the file with this ``mark`` is the one that the core found or left, so that no other writer came after it.
+
+    A missing file is the core's own only when the core left none. Otherwise another writer took it away.
+    """
+    return mark in marks(answer) if mark is not None else answer["marks"]["after"] is None
+
+
 def found(change: dict[str, Any], answer: dict[str, Any], wanted: bytes | None, now: tuple[bytes | None, Mark | None]) -> str:
     """Count what the file holds ``now``, after the core said that it made ``change``: `EQUAL` for the ``wanted`` bytes of
     Python's own writer, `DIFFERENT`, or `LATER` once another writer replaced the file. The daily audit sees no settings
@@ -138,7 +146,7 @@ def found(change: dict[str, Any], answer: dict[str, Any], wanted: bytes | None, 
     from . import metrics, save_route
 
     content, mark = now
-    result = EQUAL if content == wanted else DIFFERENT if mark in marks(answer) or answer["digest"] != digest(wanted) else LATER
+    result = EQUAL if content == wanted else DIFFERENT if is_own(answer, mark) or answer["digest"] != digest(wanted) else LATER
     metrics.inc_counter(save_route.READ_BACK_METRIC, {**_labels(change), "found": result})
     if result == DIFFERENT:
         logger.warning("the core changed a setting otherwise than this process would have, which now makes the change itself")

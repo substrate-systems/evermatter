@@ -62,7 +62,7 @@ A move, its undo and their previews SHALL give one warning when they take the la
 
 ### Requirement: An incomplete unlinked decision never refuses a save
 
-When a caller's reviewed-none decision lacks a valid reason, lacks the hash of the draft or the transition that the call names, or comes with an edit of a page without one stable id, the write SHALL commit without the decision and, for a page whose text needs the decision, SHALL return one warning that says what is missing. A decision with a hash of other content SHALL still be refused. `reviewed_none`, or its alias `reviewed-none`, SHALL be the only decision that a call can name, and any other value SHALL be refused.
+When a caller's reviewed-none decision lacks a valid reason, lacks the hash of the draft or the transition that the call names, or comes with an edit of a page without one stable id, the write SHALL commit without it. Where the text of the page needs a decision, one warning SHALL say what is missing. A decision with a hash of other content, or of any value but `reviewed_none` (alias `reviewed-none`), SHALL be refused.
 
 #### Scenario: A decision without its hash
 - **WHEN** a commit from a named draft gives reviewed-none and a reason but no hash

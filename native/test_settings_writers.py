@@ -608,6 +608,30 @@ def test_a_later_writer_keeps_what_it_wrote(twins, fixed):
     assert read_back() == {save_settings.LATER: 1}
 
 
+@pytest.mark.parametrize("kind", ["involvement", "time_zone", "reporting_detail"])
+def test_a_reset_by_another_session_right_after_the_core_s_change_stands(twins, fixed, kind):
+    """Catches a comparison that takes the missing file for a fault of the core, writes the setting again, and turns the
+    switch off."""
+    ours, _ = twins
+    change, reset = KINDS[kind]
+    file = file_of(ours, kind)
+    assert not file.exists(), "control: the core makes the file"
+
+    def heard_back(asked: dict[str, Any], answer: dict[str, Any]) -> dict[str, Any]:
+        assert file.exists() and answer["marks"]["before"] is None
+        with pytest.MonkeyPatch.context() as patch:  # another session, whose change Python makes
+            patch.setattr(save_settings, "ask", lambda _change: None)
+            memory_settings.op_memory_settings(ours.vault, **reset)
+        assert not file.exists()
+        return answer
+
+    ours.core.heard_back = heard_back
+    ours.call("memory_settings", **change)
+    assert not file.exists()
+    assert read_back() == {save_settings.LATER: 1}
+    assert not save_settings._WRONG and counted(save_route.SAVES_METRIC, "reason") == {}
+
+
 # --- a core that ends, that nobody hears, or that is wrong --------------------------------------
 
 
@@ -698,6 +722,9 @@ def test_a_wrong_change_is_seen_and_made_right(twins, fixed, monkeypatch, kind, 
         file_of(twin, kind).unlink(missing_ok=True)
     prepared(*twins)
     metrics.reset()
+    withdrawn: list[str] = []  # the real one writes the switch to the config of this side alone
+    monkeypatch.setattr(save_settings, "_withdraw", lambda command: (withdrawn.append(command), save_settings._WRONG.discard(command)))
     both(twins, fixed, "memory_settings", **change)
+    assert withdrawn == ["memory_settings"]
     assert read_back() == {save_settings.DIFFERENT: 1}
     assert counted(save_route.SAVES_METRIC, "reason") == {(kind, "differs"): 1}

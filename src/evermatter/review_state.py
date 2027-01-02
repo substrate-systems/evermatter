@@ -948,7 +948,7 @@ class ReviewStateStore:
             if answer is not None:
                 before, after = save_settings.marks(answer)
                 is_made = save_settings.found(asked, answer, wanted, (content, mark)) != save_settings.DIFFERENT
-                if not is_made and mark in (before, after):
+                if not is_made and save_settings.is_own(answer, mark):
                     write(payload)
                     is_made = True
             if not is_made:

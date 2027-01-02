@@ -231,6 +231,8 @@ Each task closes when its piece's own change archives. That change holds the pie
   - Proof: `tests/test_save_check.py` and `tests/test_save_audit.py`: saves of two releases give one sum, each release's part stands beside it, and a release that came back counts once.
 - [ ] Prove each operation with 50 saves of it on a copy of a real vault, in one run through both programs (design D10). Take an operation without a proof off `save_route._ACCEPTED` before its command is shipped `on`.
   - Proof: a private report names the release, and for each operation how many saves were equal, different and unjudged. None was different or unjudged without an explanation.
+- [ ] Keep the input of a `manage_memory` save, and tell the person when it was lost, by 15 January 2027. Today the service keeps no input of a move, a removal, an export, an Entity from a connection or a schema change, whichever program saves it. When the service dies before the commit and nobody sends the call again, the save is gone and nobody is told.
+  - Proof: `native/test_save_kills.py`: a save of each such operation that rolled back and is not sent again is told once, and the test's expected failure is gone.
 - [ ] Lead a person from a page to the saves that replaced it.
   - Proof: `tests/test_save_findings.py`: `evermatter save-core saves PAGE` names the save of that page and no other one, also beside a journal that cannot be read.
 - [ ] Run drawn, invented saves through both programs on a copy of a large vault, at least once for each operation (design D10), with a bounded time. Explain every difference before the command is switched on.
