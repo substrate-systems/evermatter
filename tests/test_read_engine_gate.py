@@ -221,6 +221,7 @@ def test_the_door_asks_the_lease_coordinator_for_its_status_only(tmp_path, monke
                  "schema_version": 4, "store_id": str(uuid.uuid4())}
         reads = {"status", "anonymous_status_code"}  # the second sends no credential
         calls = {name: call for name, call in inspect.getmembers(client, inspect.ismethod) if not name.startswith("_")}
+        given |= {"namespace": "invented", "key": "invented"}
         assert calls.keys() >= {*reads, "acquire", "renew", "release"}
         monkeypatch.setattr(read_door, "_dispatcher", lambda *_: None)
         for name in calls.keys() - reads:

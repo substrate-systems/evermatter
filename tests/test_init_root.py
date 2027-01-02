@@ -57,12 +57,13 @@ def test_the_cli_gives_a_root_vault_by_default_and_its_notes_share_one_namespace
     assert json.loads(status.stdout)["layout"]["layout"] == "root"
 
     monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    pages = []
+    for title, kind in (("Churn cause", "procedure"), ("churn cause", "insight"), ("Churn cause", "insight")):
+        saved = _exomem("create-note", "--json", "--content", UNIT, "--title", title, "--response-detail", "full",
+                        "--field", f"note_type={kind}", "--field", "status=draft")
+        assert saved.returncode == 0, saved.stdout + saved.stderr
+        pages.append(json.loads(saved.stdout)["data"]["path"])
     layout.bind(vault)
-    with library_scope():
-        pages = [
-            commands.op_remember(vault, content=UNIT, status="draft", title=title, note_type=kind)["path"]
-            for title, kind in (("Churn cause", "procedure"), ("churn cause", "insight"), ("Churn cause", "insight"))
-        ]
     assert pages == ["Procedures/Churn cause.md", "Insights/churn cause (2).md", "Insights/Churn cause (3).md"]
     resolver = WikilinkResolver(vault)
     for page in pages:

@@ -178,6 +178,13 @@ def _main(argv: list[str] | None) -> int:
                 "committed and `evermatter reconcile` will bring the graph up to date",
                 file=sys.stderr,
             )
+        # A local command or TUI can own the store. Flush while its worker threads can still run.
+        # Keep the identification and help paths free of lease imports.
+        if not serving and "evermatter.embedded_lease" in sys.modules:
+            from . import embedded_lease, writer_lease
+
+            if embedded_lease.shares_lease():
+                writer_lease.stop_server_lifecycle()
 
 
 def _run_cli(argv: list[str] | None = None) -> int:
@@ -3297,6 +3304,12 @@ def _collections_main(argv: list[str]) -> int:
 
     cli_fence.require(f"collections {args.command}", Path(args.vault))
     try:
+        # These take the store's fence for the lease id that the settings name. Their previews change nothing.
+        if args.command == "create" or (args.command == "migrate" and not args.dry_run) or (
+                args.command == "cutover" and args.plan_id):
+            from .vault_store import default_migration
+
+            default_migration.require_own_settings(Path(args.vault).resolve())
         if args.command == "backup":
             result = owner.backup(
                 Path(args.vault), destination=args.to, stream=sys.stdout.buffer if args.stdout else None,
@@ -3308,10 +3321,6 @@ def _collections_main(argv: list[str]) -> int:
                 result = admission.rollback_route(Path(args.vault))
             print(json.dumps(result, sort_keys=True))
         elif args.command == "migrate":
-            if not args.dry_run:
-                from .vault_store import default_migration
-
-                default_migration.require_own_settings(Path(args.vault).resolve())
             with library_scope():
                 result = admission.migrate_route(
                     Path(args.vault), step="dry-run" if args.dry_run else "prepare" if args.prepare else "apply")
@@ -3708,14 +3717,26 @@ def _lease_main(argv: list[str]) -> int:
 
     args = parser.parse_args(argv)
 
-    from . import writer_lease
+    from . import embedded_lease, writer_lease
 
+    embedded_lease.drop_inherited()  # a shell that an open Evermatter started carries that process's lease
     try:
         config = writer_lease.LeaseConfig.from_env()
     except ValueError as exc:
         # from_env refuses settings only through ValueError, and its message starts with the code.
         _lease_print_error(str(exc), as_json=args.json)
         return 1
+    vault = os.environ.get("EVERMATTER_VAULT_PATH", "").strip()
+    if not config.enabled and vault and embedded_lease.brings_own_settings(Path(vault)):
+        if args.command != "status":
+            _lease_print_error(
+                "this vault has a lease coordinator of its own, and each process hands its lease back when it ends. "
+                "Only `evermatter lease status` applies to it.", as_json=args.json)
+            return 1
+        embedded_lease.embed_local(Path(vault))
+        config = writer_lease.LeaseConfig.from_env()
+        if not args.json:  # what an owner needs who runs a coordinator over this database
+            print(f"database: {embedded_lease.database_path(Path(vault))}\nvault_id: {config.vault_id}")
     if not config.enabled:
         _lease_print_error(
             "writer-lease coordination is not configured (EVERMATTER_WRITER_LEASE_URL unset).",
@@ -4396,7 +4417,8 @@ def _init_main(argv: list[str]) -> int:
     cli_fence.require("init", vault)
     try:
         with library_scope():
-            report = init_module.init_vault(vault, force=args.force, vault_layout=args.layout)
+            report = init_module.init_vault(
+                vault, force=args.force, vault_layout=args.layout, own_coordinator=True)
     except FileExistsError as e:
         print(f"evermatter init: {e}", file=sys.stderr)
         if notice := default_migration.unfinished_collections_notice(vault):
@@ -4424,9 +4446,8 @@ def _init_main(argv: list[str]) -> int:
     if reason is not None and unfinished:
         print(f"  The pages are still in files. The move reported: {reason}")
     elif reason is not None:
-        print("  This vault is in "
-              + ("store mode and ready to use. The move reported: " if report["store_mode"]
-                 else "file mode and ready to use. It is not in store mode because: ") + reason)
+        print("  " + (init_module.file_mode_note(report)
+                      or f"This vault is in store mode and ready to use. The move reported: {reason}"))
     if unfinished:
         print(f"  {unfinished}")
     print("Next:")

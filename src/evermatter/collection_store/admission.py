@@ -14,9 +14,10 @@ import os
 import secrets
 import sqlite3
 import tempfile
+import threading
 import time
 from collections.abc import Mapping
-from contextlib import ExitStack, closing, contextmanager, suppress
+from contextlib import ExitStack, closing, contextmanager, nullcontext, suppress
 from dataclasses import replace
 from pathlib import Path
 
@@ -92,15 +93,14 @@ class _ProducerSession:
     def __init__(self, root, stack, *, production, custody_layout=None):
         self.root = Path(root).resolve()
         self.production = production
+        self._stack, self._custody_layout = stack, custody_layout
         parent = self.root.parent
         self.fs = stack.enter_context(held_fs.acquire(parent).require())
         self.directory = stack.enter_context(self.fs.parent(self.root.name).require())
         self.kb_directory = stack.enter_context(self.fs.parent(
             managed_root(self.root, layout=custody_layout).relative_to(parent).as_posix(),
         ).require())
-        self.namespace = stack.enter_context(self.fs.parent(
-            authority.marker_path(self.root, layout=custody_layout).parent.relative_to(parent).as_posix(), create=True, access="mutate",
-        ).require())
+        self.namespace = self._open_namespace()
         self.alive = stack.enter_context(mmap.mmap(-1, 1))
         self.alive[0] = 1
         self.owner = os.getpid()
@@ -127,6 +127,22 @@ class _ProducerSession:
             finally:
                 session.alive[0] = 0
 
+    def _open_namespace(self):
+        folder = authority.marker_path(self.root, layout=self._custody_layout).parent
+        return self._stack.enter_context(self.fs.parent(
+            folder.relative_to(self.root.parent).as_posix(), create=True, access="mutate").require())
+
+    def _hold_namespace(self):
+        """Check the folder that the store writes its replica to. A person may delete it while a process holds it:
+        where that folder is only this store's output, hold the one at its name again."""
+        from .. import embedded_lease
+
+        held = self.fs.validate_directory(self.namespace)
+        if held.error is not None and embedded_lease.sole_store(self.root):
+            self.namespace = self._open_namespace()
+        else:
+            held.require()
+
     def check(self):
         try:
             if (self.alive[0] != 1 or (os.getpid() != self.owner and os.getppid() != self.owner)
@@ -134,7 +150,7 @@ class _ProducerSession:
                 return False
             self.fs.validate_directory(self.directory).require()
             self.fs.validate_directory(self.kb_directory).require()
-            self.fs.validate_directory(self.namespace).require()
+            self._hold_namespace()
             self.state_fs.validate_directory(self.state_directory).require()
             return self.custody
         except (OSError, ValueError, held_fs.HeldFsError):
@@ -788,12 +804,15 @@ def _require_no_service(config, operation):
             raise CollectionStoreError(
                 "COLLECTION_STORE_SERVICE_ACTIVE",
                 f"{holder} holds this vault's writer lease; retry once it finishes or its lease expires")
+        from .. import embedded_lease
+
+        chats = " (an open chat is such a service: close every chat on this vault)" if embedded_lease.shares_lease() else ""
         served = ("apply through its maintain_memory(mode=\"collections-store-adopt-local\") or "
                   if operation == "adopt-local" else "")
         raise CollectionStoreError(
             "COLLECTION_STORE_SERVICE_ACTIVE",
             f"a service ({holder}) holds this vault's writer lease, which expires in "
-            f"{max(1, round(record.expires_at - time.time()))} s unless the service renews it; {served}stop it first")
+            f"{max(1, round(record.expires_at - time.time()))} s unless the service renews it; {served}stop it first{chats}")
 
 
 def _apply_step(session, manager, fence_client, step, *, why, preview_id, acknowledge_skipped=False):
@@ -822,6 +841,22 @@ def _apply_step(session, manager, fence_client, step, *, why, preview_id, acknow
                            acknowledge_skipped=acknowledge_skipped)
 
 
+def _require_not_taken_over(root, preview):
+    """Refuse to go on with this computer's store when the replica that it set aside says that another store holds the vault.
+
+    Going on would publish this store's earlier claim over the later one, and both computers would save.
+    """
+    from .. import embedded_lease
+    from ..vault_store import availability, marker
+
+    leaf = (preview.get("divergence") or {}).get("foreign_leaf")
+    if leaf is not None and embedded_lease.sole_store(root) and marker.taken_over(root, leaf):
+        raise CollectionStoreError(
+            availability.CLAIM_DISPLACED,
+            "another store took this vault over, most likely on another computer, so its pages and records go on there. "
+            "The store of this computer keeps what it has and changes nothing in the vault folder")
+
+
 def adopt_local_route(vault_root, *, why=None, preview_id=None, acknowledge_skipped=False):
     """The one owner route behind `evermatter collections adopt-local` and its maintain_memory mode (A3).
 
@@ -840,6 +875,7 @@ def adopt_local_route(vault_root, *, why=None, preview_id=None, acknowledge_skip
     # The apply would refuse at the store; the preview says so instead of reporting a sync state.
     _require_no_pending_migration(root)
     step, sealed = _route_step(root)
+    _require_not_taken_over(root, sealed["preview"])
     if acknowledge_skipped and step != "reconcile":
         if sealed["preview"]["state"] == "in_sync":
             # Nothing awaits reconciliation, as after an acknowledgement that already applied.
@@ -855,15 +891,20 @@ def adopt_local_route(vault_root, *, why=None, preview_id=None, acknowledge_skip
                 "no writer lease is configured here, so the coordinator's head was not read; "
                 "an apply needs a preview taken with the configured writer lease"]}
         return {"step": step, **sealed}
+    from .runtime import _SERVERS, served
+
     serving = _serving_session(root)
     if serving is not None:
         # In the service: its own session and writer credential, never the operator's.
         fence_client = serving.fence_client or serving.manager.client
         if fence_client is None:
             raise coordination_required("adopt-local")
-        return {"step": step, **_apply_step(serving, serving.manager, fence_client, step, why=why,
-                                            preview_id=preview_id, acknowledge_skipped=acknowledge_skipped)}
-    from .runtime import _SERVERS, served
+        server = _SERVERS.get(root)
+        # In a vault whose pages are in the store, this request runs on the store thread and has borrowed the store.
+        on_store_thread = server is not None and server.thread is threading.current_thread()
+        with server.lent() if on_store_thread else nullcontext():
+            return {"step": step, **_apply_step(serving, serving.manager, fence_client, step, why=why,
+                                                preview_id=preview_id, acknowledge_skipped=acknowledge_skipped)}
 
     if served(root):
         # This process serves the vault but its store is not open: answer as its routes do,
@@ -1010,13 +1051,16 @@ def store_mode_write(vault_root, operation, work, *, operator=False):
     binary record in the store, and a file that the store does not hold through the native file writer. The
     committed result stands without the hand-back's publication, so a held publication is reported on it.
     """
+    from ..vault_store import folder_side
     from .preview import offline_owner
 
     root = Path(vault_root).resolve()
 
     def step(session, _token, writer):
         with offline_owner(root, writer, production=session.production):
-            return work()
+            result = work()
+        folder_side.write_owner_step(root, writer)
+        return result
 
     return store_mode_route(root, operation, step, operator=operator, report_held_publication=True)
 
@@ -1093,6 +1137,9 @@ def export_route(vault_root, *, plan_id=None, why=None, retire_local=False, aban
     if plan_id is None:
         if abandon:
             raise ValueError("abandoning an export needs its plan_id")
+        from .. import embedded_lease
+
+        embedded_lease.embed_local(root)  # the preview asks the coordinator, without the lease
         return export.preview(root)
     from .runtime import served
 
@@ -1253,7 +1300,8 @@ def coordination_required(operation):
     return CollectionStoreError(
         COORDINATION_REQUIRED, f"{operation} needs writer-lease coordination, and EVERMATTER_WRITER_LEASE_URL is not "
         "set in this process's environment; run it with the service's lease environment, or, where no "
-        f"coordinator exists, {COORDINATION_SETUP}")
+        f"coordinator exists, {COORDINATION_SETUP}. A vault that never had lease settings has lost its own lease "
+        "database: `evermatter store-mode release --dry-run` names the command that makes a new one")
 
 
 def enrollment_required():
@@ -1295,6 +1343,9 @@ def _offline_owner(
     answer at hand-back is reported on that result, never raised over it, and so is a held publication
     when ``report_held_publication`` says the step does not need the published head.
     """
+    from .. import embedded_lease
+
+    embedded_lease.embed_local(root, operator=operator)
     config = writer_lease.LeaseConfig.from_env()
     fence_client = (writer_lease.configured_schema_fence_operator_client() if operator
                     else writer_lease.LeaseCoordinatorClient(config) if config.enabled else None)
@@ -1464,6 +1515,8 @@ def _routed_store(session, stack):
                 # Recovery needs namespace facts before takeover can satisfy a public reader's head floor.
                 current_fence = session.fence_client.collection_store_fence()
                 marker, _ = ownership.declarations(session.root, reader, generation=max(1, current_fence.generation))
+    from .. import embedded_lease
+
     raw = authority.read_marker(session.root)
     if enrolled and local:
         if marker is None:
@@ -1496,7 +1549,8 @@ def _routed_store(session, stack):
                 return pending(takeover.SYNC_PENDING, error.reason)
             marker = {**marker, "authority_epoch": hint["authority_epoch"],
                       "collection_store_fence": hint["collection_store_fence"]}
-        elif not current_fence.enrolled:
+        elif not current_fence.enrolled and not embedded_lease.sole_store(session.root):
+            # A vault's own new coordinator knows no other store, and the claim in the replica was released before.
             return pending(takeover.SYNC_PENDING, "restore lacks a matching store fence")
         refusal = takeover.replica_adoptability(staged.metadata, raw)
         if refusal is not None:

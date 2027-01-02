@@ -25,6 +25,7 @@ from .. import (
     __version__,
     cloud_cell,
     deferred_index,
+    embedded_lease,
     epistemic_graph,
     freshness,
     index_sync,
@@ -36,7 +37,7 @@ from .. import (
     vault,
 )
 from ..cli_ops import OpError
-from ..collection_store import admission, authority, capability, connection
+from ..collection_store import admission, authority, capability, connection, custody
 from ..governance import page_admission, scope_sets
 from . import (
     alias_portability,
@@ -602,6 +603,10 @@ def preflight(
         raise OpError(
             "VAULT_STORE_CLOUD_CELL", "a Cloud cell does not enter store mode with this command"
         )
+    embedded_lease.embed_local(vault_root, operator=True)
+    # The admission of a vault with its own coordinator does not ask this. Here it comes before its store is made.
+    if embedded_lease.sole_store(vault_root) and not (entering := custody.verify(vault_root, entering=True)).verified:
+        raise connection.CollectionStoreError("COLLECTION_STORE_CUSTODY_UNVERIFIED", entering.reason)
     availability.require_supported_lease()
     if reason := source_erasure.still_needed(vault_root):
         raise OpError(

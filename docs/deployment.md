@@ -230,7 +230,9 @@ smaller Whisper model with `EVERMATTER_WHISPER_MODEL=base`. The CUDA-12 wheels a
 are Windows + GPU only, unused on CPU.
 
 To make **existing** Evidence/media files searchable (one-shot back-fill; new
-uploads are handled automatically), run:
+uploads are handled automatically), run the command below. It refuses a vault in the
+store: there, ask a connected chat to call `manage_memory` with operation
+`media.process` and no path.
 
 ```powershell
 uv run python -m evermatter backfill-media --dry-run   # preview (writes nothing)
@@ -773,6 +775,10 @@ root, so the shipped pack does not treat that bit as root evidence. The
 single-host adapter still checks configured roots, root metadata, platform
 paths, and separation between the vault and live state. An overlay that
 explicitly declares core-plugin evidence retains its conservative refusal.
+
+A vault that `evermatter init` put in the store without a configured coordinator
+is different: a sync tool on its folder stops no save, because the store on that
+computer is the only original. Its state directory must still not be synced.
 No plugin toggle or declaration grants custody.
 If your sync client is not in the shipped pack, add it with
 `schema_memory(subject="sync-providers", operation="save")` or in
@@ -879,6 +885,28 @@ the embedding model is ready on CUDA; otherwise `find` falls back to keyword/BM2
 
 ### Single-host writer lease
 
+A new vault on Linux needs none of this section. `evermatter init` and `evermatter setup` give it a
+coordinator of its own. Each Evermatter process that opens the vault serves the database
+`writer-leases.sqlite` in the vault's state directory on a random loopback port, and the processes pass
+the lease to each other when a request needs it. A product backup carries that database with the store. A copy of
+the vault folder does not. Set the variables below only for a service that you want to run under a coordinator
+you manage. If the vault already has its own database, start your coordinator over that file and keep its vault
+identifier: `evermatter lease status` prints both. Evermatter refuses with `VAULT_STORE_OTHER_COORDINATOR` if it
+cannot verify both. Then set the variables for every process that opens the vault, each chat app's server too, and give
+each process an `EVERMATTER_WRITER_LEASE_REPLICA_ID` of its own: two processes with one identifier would both count
+as the holder. One of them saves at a time, and the others refuse saves until it ends. A process without the
+variables asks for the lease in a way that a service under your coordinator does not answer.
+
+With the vault's own coordinator, a save that meets another open chat waits for that chat's requests, usually for
+about one second. After a chat or a command was killed, the next save waits until its lease lapses. A save waits at
+most 15 seconds, and as long again when it first takes in a file that you edited by hand. It then says that another
+process has the vault, and it can be sent again.
+
+You can rename or move the vault's folder on the same computer. A copy of it is refused, and the refusal names the
+command that makes it a vault of its own. When the folder that you used last is gone and you open an older copy,
+Evermatter refuses it too, because its old files would replace newer pages. Bring the last folder back, and open that.
+Do not put an older copy in the place of the last folder: Evermatter would take its pages as your own edits.
+
 One managed service can use the included coordinator locally for collection
 store admission. Set the explicit single-host topology in that service's
 environment:
@@ -946,7 +974,7 @@ and supported reader admission. This setup does not enable store creation or
 migrate an existing collection.
 
 The collection store requires this coordination. On an install without a
-configured coordinator, including a stdio install, the migration preflight
+coordinator, configured or the vault's own, the migration preflight
 reports the vault `blocked`. Every store step refuses with
 `COLLECTION_STORE_COORDINATION_REQUIRED` and points to this section: migration,
 enrolment, a summary collection create, serving a store and adopt-local.
@@ -1198,7 +1226,10 @@ fresh database for missing history.
 
 **Store-mode vaults.** Store mode refuses `collections adopt-local`.
 If the service requires adoption, restore the original deployment and
-resolve the claim and store history there.
+resolve the claim and store history there. A vault with its own lease database
+has no such deployment. For it, `maintenance.adopt_local` in a chat goes on with
+the records of this computer. If the vault was moved to another computer, do it
+there and never on the first one.
 
 **Offline adoption for file-mode vaults with a collection store.**
 Only use adoption for a verified local copy after preserving every fence.
@@ -1301,8 +1332,10 @@ not turn the vault's summary collections back on.
 
 ### Store mode for vault pages
 
-On Linux and macOS a new vault starts in store mode when `evermatter init` runs with the operator credential and
-a loopback lease coordinator that answers. Otherwise it starts in file mode. A managed upgrade moves a file-mode vault to store mode after a
+On Linux a new vault starts in store mode without lease settings: `evermatter init`, `evermatter setup` and the
+terminal UI give it a lease coordinator of its own. With lease settings, on Linux and macOS, they need the operator
+credential and a loopback lease coordinator that answers. They say why a new vault starts in file mode.
+A managed upgrade moves a file-mode vault to store mode after a
 complete backup. That needs the operator credential in `operator.env` and a configured backup: without a
 configured backup, the vault stays in files. It also stays in files when another check refuses, or when you pass
 `--decline-store-migration` to `scripts/upgrade.sh`. To keep a vault in files for good, set
@@ -1385,6 +1418,21 @@ that you do not want, or avoid the second file before you roll back: give the fi
 service until it has taken the rename in, then stop it.
 
 Check for `mode=file` before starting the service again.
+
+To go back to release 0.267.0 or 0.268.0 with a vault that has its own lease coordinator, keep the vault in the store. That
+release knows no such coordinator and refuses the vault with `COLLECTION_STORE_COORDINATION_REQUIRED` until you run
+one for it:
+
+1. Before the downgrade, run `evermatter lease status` with `EVERMATTER_VAULT_PATH` set. Note the database and the
+   vault identifier.
+2. Close every chat and command that uses the vault, then install the older release.
+3. Run its coordinator, `python -m evermatter.lease_coordinator`, with `EVERMATTER_LEASE_COORDINATOR_DB` set to that
+   database, and set the variables of "Single-host writer lease" above, with that vault identifier, for every process
+   that opens the vault. Give each process a replica identifier of its own.
+
+Pages, Records and Planning then work there through a running server, and a later release accepts the same settings.
+That release saves from one server at a time, and its one-off commands do not save to a vault in the store. A rollback to files is no
+way back to 0.267.0 or 0.268.0 for such a vault: its Records and Planning collections stay in the store.
 
 Migration refuses with `VAULT_STORE_SOURCE_ERASURE_IN_USE` while
 `EVERMATTER_SOURCE_ERASURE_POLICY` in its environment enables source erasure, or an

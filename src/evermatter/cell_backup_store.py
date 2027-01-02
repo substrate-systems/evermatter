@@ -62,7 +62,7 @@ def members(root: Path, vault: Path) -> dict[str, int]:
     """
     if os.environ.get("EVERMATTER_CLOUD_STORE_BACKUP_CHECKS") != "1":
         return {}
-    from . import cell_lease, machine_paths, state_migration, state_paths
+    from . import embedded_lease, machine_paths, state_migration, state_paths
     from .collection_store import connection, derived_rows, schema
     from .vault_store import marker, mode, readonly
 
@@ -73,7 +73,7 @@ def members(root: Path, vault: Path) -> dict[str, int]:
         raise IncompleteStore
     manifest = directory / state_migration.MANIFEST_NAME
     store = directory / connection.STORE_FILENAME
-    coordinator = directory / cell_lease.DATABASE_NAME
+    coordinator = directory / embedded_lease.DATABASE_NAME
     derived = directory / derived_rows.FILENAME
     if manifest.is_symlink() or store.is_symlink():
         raise IncompleteStore
@@ -128,7 +128,7 @@ def damaged(required: dict[str, int]) -> bool:
     no ``-shm`` does not open. The coordinator is small, so a private copy of it and its log is read instead.
     A word index that disagrees with its text is no damage: the cell serves with it and can rebuild it.
     """
-    from . import cell_lease
+    from . import embedded_lease
     from .collection_store import connection
     from .vault_store import readonly
 
@@ -144,7 +144,7 @@ def damaged(required: dict[str, int]) -> bool:
                     with closing(reader):
                         if not sound(reader):
                             return True
-            elif path.name == cell_lease.DATABASE_NAME:
+            elif path.name == embedded_lease.DATABASE_NAME:
                 with tempfile.TemporaryDirectory() as scratch:
                     for source in (path, path.with_name(path.name + "-wal")):
                         if source.exists():

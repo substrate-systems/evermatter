@@ -10,8 +10,11 @@ contract (placeholder projects/paths); adapt `project-keys.yaml` to your own.
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import re
+from contextlib import nullcontext
+from functools import partial
 from pathlib import Path
 
 from . import indexes, layout, note_types, obsidian_links
@@ -33,6 +36,8 @@ from .vault import (
     render_wikilinks_for_vault,
     shipped_schema_target,
 )
+
+log = logging.getLogger(__name__)
 
 _SCAFFOLD = Path(__file__).parent / "_scaffold"
 
@@ -243,15 +248,18 @@ def _commit_offline(vault_root: Path, operation: str, change_of) -> dict:
     or None when there is nothing to commit.
     """
     from .collection_store import admission
-    from .vault_store import read, write
+    from .vault_store import folder_side, read, write
+
+    root = Path(vault_root).resolve()
 
     def step(_session, _token, writer) -> None:
         with read.snapshot(vault_root) as view:
             change = change_of(view)
         if change is not None:
             write.commit(writer, change)
+            folder_side.write_owner_step(root, writer)
 
-    return admission.store_mode_route(Path(vault_root).resolve(), operation, step)
+    return admission.store_mode_route(root, operation, step)
 
 
 def scaffold_folders() -> tuple[str, ...]:
@@ -417,10 +425,13 @@ def _existing_layout(vault_root: Path) -> Layout | None:
     is absent. A `_Schema/` at the vault root with no record refuses (`LayoutError`).
     """
     resolved = layout.inspect(vault_root)
-    wrapper = managed_root(vault_root, layout=Layout.NESTED)
-    if resolved.record is not None or wrapper.exists() or _store_mode(vault_root):
+    if _files_hold_a_vault(vault_root, resolved) or _store_mode(vault_root):
         return resolved.layout
     return None
+
+
+def _files_hold_a_vault(vault_root: Path, resolved: layout.Resolved) -> bool:
+    return resolved.record is not None or managed_root(vault_root, layout=Layout.NESTED).exists()
 
 
 def layout_for(vault_root: Path) -> tuple[Layout, bool]:
@@ -480,6 +491,7 @@ def init_vault(
     force: bool = False,
     initialize_state: bool = True,
     vault_layout: Layout | str | None = None,
+    own_coordinator: bool = False,
 ) -> dict:
     """Create a vault at `vault_root` with the starter scaffold, in `vault_layout` (default `NEW_VAULT_LAYOUT`).
 
@@ -494,10 +506,17 @@ def init_vault(
     result says which). Callers building a renameable staging vault must pass ``initialize_state=False``,
     initialize state only after publication and then call ``original_pool.activate_new``, because the
     per-vault state key binds the final vault path. An overlay of an existing vault never changes its
-    original storage. The process is bound to the vault's layout from here on, so the callers that
+    original storage. A new vault starts in store mode where its lease settings allow it. A person's command
+    passes ``own_coordinator=True``, and a vault without lease settings then gets a coordinator of its own
+    (``embedded_lease``). A vault that stays on files has the reason in the result's ``store_mode_reason``.
+    The process is bound to the vault's layout from here on, so the callers that
     follow read the same managed root.
     """
+    from . import embedded_lease
+
     vault_root = Path(vault_root)
+    if own_coordinator and not _files_hold_a_vault(vault_root, layout.inspect(vault_root)):
+        embedded_lease.require_free_for_new_vault(vault_root)
     existing = _existing_layout(vault_root)
     wanted = None if vault_layout is None else Layout(vault_layout)
     if existing is not None and wanted is not None and wanted is not existing:
@@ -517,9 +536,10 @@ def init_vault(
     layout.bind(vault_root)
     kb = managed_root(vault_root)
     if not fresh_vault and not force:
+        finish = embedded_lease.unfinished_move(vault_root) if own_coordinator else None
         raise FileExistsError(
-            f"{vault_root} already holds a vault. Use --force to replace its scaffold files, "
-            "or choose an empty vault."
+            f"{vault_root} already holds a vault. {f'{finish} ' if finish else ''}Use --force to replace its "
+            "scaffold files, or choose an empty vault."
         )
 
     created: list[str] = []
@@ -592,20 +612,33 @@ def init_vault(
         from .vault_store import default_migration
 
         if capability.vault_store_default_enabled():
-            if (refusal := default_migration.new_vault_refusal(vault_root)) is not None:
+            if (refusal := default_migration.new_vault_stays_in_files(vault_root)) is not None:
                 report["store_mode"] = False
                 report["store_mode_reason"] = refusal
                 return report
-            try:
-                migration = default_migration.migrate_new_vault(
-                    vault_root, why="initializing this vault in store mode"
-                )
-            except Exception as error:  # noqa: BLE001 - the vault exists and works on files; the report says why
-                from .vault_store import mode
+            with embedded_lease.new_vault_lease(vault_root) if own_coordinator else nullcontext() as failed:
+                if (refusal := failed or default_migration.new_vault_refusal(vault_root)) is not None:
+                    report["store_mode"] = False
+                    report["store_mode_reason"] = refusal
+                    return report
+                move = partial(default_migration.migrate_new_vault, vault_root,
+                               why="initializing this vault in store mode")
+                try:
+                    try:
+                        migration = move()
+                    except Exception:  # noqa: BLE001 - the second attempt decides
+                        if not own_coordinator:
+                            raise
+                        # A busy disk can use up the time of one request. The move goes on where it ended.
+                        log.warning("the new vault's move to the store did not finish, trying once more", exc_info=True)
+                        migration = move()
+                except Exception as error:  # noqa: BLE001 - the vault exists and works on files; the report says why
+                    from .vault_store import mode
 
-                report["store_mode"] = mode.store_mode_active(vault_root)
-                report["store_mode_reason"] = " ".join(filter(None, (str(error), getattr(error, "remediation", None))))
-                return report
+                    report["store_mode"] = mode.store_mode_active(vault_root)
+                    report["store_mode_reason"] = " ".join(
+                        filter(None, (str(error), getattr(error, "remediation", None))))
+                    return report
             report["store_mode"] = True
             # No downtime figure: the upgrade estimate prices a stop and restart, and init migrates a vault
             # that nothing serves yet, before this report returns.
@@ -616,6 +649,18 @@ def init_vault(
         return report
 
     return {"vault": str(vault_root), "kb": str(kb), "created": created, "layout": chosen.value}
+
+
+def file_mode_note(report: dict) -> str | None:
+    """The sentence of ``evermatter init`` that says why a new vault is on files, or None for one in the store."""
+    if report.get("store_mode") is not False:
+        return None
+    from . import embedded_lease
+
+    return " ".join(filter(None, (
+        "This vault is in file mode and ready to use. It is not in store mode because:",
+        report["store_mode_reason"].rstrip(".") + ".",
+        embedded_lease.unfinished_move(Path(report["vault"])))))
 
 
 def reclaim_legacy_shipped_schema(vault_root: Path, *, apply: bool = False) -> dict:

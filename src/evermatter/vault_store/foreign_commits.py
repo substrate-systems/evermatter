@@ -12,6 +12,7 @@ then does the work that a save of this process leaves for after its reply (``Sto
 Every revision has to be accounted for: this process made it, or the core counted it (`core_witness`). A store
 that holds any other one has a commit that nobody marked. What it changed is then not to be trusted to a cache,
 so the caches start empty, and a page that it withheld is withheld from the next answer on.
+In a vault whose processes pass the lease (`embedded_lease.shares_lease`) that is each save of another one.
 
 The store thread follows its vault for as long as it serves the store (`begin`, `stop`), with a core or without,
 and a core may commit only while it does (``save_door.serve``).
@@ -27,6 +28,7 @@ from pathlib import Path
 from sqlite3 import Connection
 from typing import TYPE_CHECKING, NamedTuple
 
+from .. import embedded_lease
 from ..collection_store import connection, core_witness
 from ..vocabulary import registry as vocabulary_registry
 from . import ownership, read, resident_catalogue
@@ -139,7 +141,7 @@ def notice(vault_root: Path, conn: Connection, revision: int) -> None:
             point = read.audit_point(conn)
             if not marked:
                 _drop(vault_root)
-                if seen is not None and seen.file == now.file:
+                if seen is not None and seen.file == now.file and not embedded_lease.shares_lease():
                     log.warning("a commit to the store of %s carries no mark of the save core, so its caches start "
                                 "again (revision %d after %d)", vault_root, now.revision, seen.revision)
             foreign = seen is not None and (not marked or now.commits > seen.commits)

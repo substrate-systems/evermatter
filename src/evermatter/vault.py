@@ -736,6 +736,13 @@ def shipped_schema_root(vault_root: Path) -> Path:
     return legacy_shipped_schema_root(vault_root)
 
 
+def holds_schema(path: Path) -> bool:
+    """Whether this directory has the shipped schema files that every vault has, at either of their two places."""
+    # Detection runs before the layout is known, on any directory, so the legacy sentinel is the wrapper's: `nested`.
+    return ((managed_root(path, layout=Layout.NESTED) / "_Schema" / _SCHEMA_SENTINEL).exists()
+            or (shipped_schema_target(path) / _SCHEMA_SENTINEL).exists())
+
+
 def _is_vault(path: Path) -> bool:
     """Whether this directory is an Evermatter vault.
 
@@ -744,11 +751,7 @@ def _is_vault(path: Path) -> bool:
     at all, so a vault has to stay a vault across the move in both directions --
     one that has migrated, and one that never will.
     """
-    # Detection runs before the layout is known, on any directory, so the legacy sentinel is the wrapper's: `nested`.
-    if (
-        (managed_root(path, layout=Layout.NESTED) / "_Schema" / _SCHEMA_SENTINEL).exists()
-        or (shipped_schema_target(path) / _SCHEMA_SENTINEL).exists()
-    ):
+    if holds_schema(path):
         return True
     # A store-mode vault keeps the legacy sentinel page in its store, and its file may be absent.
     from . import state_migration
