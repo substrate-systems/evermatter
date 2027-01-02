@@ -158,6 +158,26 @@ def test_a_commit_of_the_core_adds_its_page_to_the_published_census(followed, wr
     assert dropped == []
 
 
+def test_following_a_commit_of_several_pages_reads_only_their_rows(followed, writer, monkeypatch):  # noqa: F811
+    """Defect: from three changed pages on, the read of their titles went over the row of every page of the vault."""
+    root, _dropped = followed
+    plans: list[str] = []
+    move = foreign_commits._move_resolvers
+
+    def spied(root, conn, *rest):
+        def execute(sql, values=()):
+            plans.extend(row[3] for row in conn.execute(f"EXPLAIN QUERY PLAN {sql}", values))
+            return conn.execute(sql, values)
+
+        return move(root, SimpleNamespace(execute=execute), *rest)
+
+    monkeypatch.setattr(foreign_commits, "_move_resolvers", spied)
+    with another_process(monkeypatch, marked=True):
+        write.commit(writer, *(put(PAGE.format(title), page(title)) for title in ("Ebb", "Flood", "Neap", "Spring")))
+    answer(root)
+    assert plans and not [step for step in plans if "in_vault=?" in step]
+
+
 def test_a_commit_of_the_core_makes_the_upkeep_of_the_store_due(followed, writer, monkeypatch):  # noqa: F811
     """Catches classes and views of a save by the core that wait for an idle store's next look, half a minute later. Until
     then a reader with limited access misses what the save changed, and the core leaves the next delete to Python."""

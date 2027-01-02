@@ -14,8 +14,8 @@ const TAGS: &str = "tags";
 const CLASSES: &str = "classes";
 const SENSITIVITY: &str = "sensitivity";
 const PROJECTS: &str = "projects";
-/// The stamp of a file's view, which no row of the store may have.
-const VIEW: &str = "exomem_view";
+/// The stamp of a file's view, which no row of the store may have, under its present name and the one that comes.
+const VIEW: [&str; 2] = ["exomem_view", "evermatter_view"];
 
 fn is_list_of_text(spec: &Spec) -> bool {
     spec.kind == Kind::Array && spec.items.as_deref().is_some_and(|spec| spec.kind == Kind::String)
@@ -43,7 +43,7 @@ fn own(value: Option<&J>) -> Option<Vec<String>> {
 pub fn require_registered(
     rules: &Rules, name: &str, spec: &Spec, value: Option<&J>, before: Option<&J>,
 ) -> Result<(), Refusal> {
-    require(name != VIEW, CollectionShape)?;
+    require(!VIEW.contains(&name), CollectionShape)?;
     // A column of that name with another type is an ordinary one (`governance._own_classes`).
     if name != SENSITIVITY || !is_list_of_text(spec) {
         return Ok(());

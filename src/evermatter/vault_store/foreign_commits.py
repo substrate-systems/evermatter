@@ -400,7 +400,8 @@ def _move_resolvers(root: Path, conn: Connection, before: tuple, after: tuple, t
         batch = paths[start : start + read.KEYS_PER_QUERY]
         entries.update(conn.execute(
             f"SELECT path, title FROM {lexstore.lexical_source(conn, 'pages')} "
-            f"WHERE in_vault = 1 AND path IN ({', '.join('?' * len(batch))})", batch,
+            # `+` keeps the planner on the key lookup: the vault flag would pick a scan of every page (from three paths on).
+            f"WHERE +in_vault = 1 AND path IN ({', '.join('?' * len(batch))})", batch,
         ))
     deleted = [path for path in paths if path not in entries]
     resident_catalogue.patch(root, before, after, entries, deleted)

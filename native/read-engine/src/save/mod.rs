@@ -639,8 +639,14 @@ impl Saves {
         let deadline = received + Duration::from_millis(request.budget_ms);
         let (planned_at, decision) = {
             let mut window = store.begin_save(&request.store, deadline)?;
+            let control = window.control();
             let store = window.read(Path::new(STORE_FILE))?;
-            (txn::Point::of(store)?, decide(request, store)?)
+            // A statement that this window stopped fails as any other does: the refusal names why it was stopped.
+            let named = |refusal| match refusal {
+                Refusal::Engine(Reason::StoreError) => control.stop_reason().map_or(refusal, Refusal::from),
+                other => other,
+            };
+            (txn::Point::of(store)?, decide(request, store).map_err(named)?)
         };
         if !request.unplaced.is_empty() {
             return Err(Refusal::Unplaced);

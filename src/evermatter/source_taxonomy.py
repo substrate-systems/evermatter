@@ -24,7 +24,9 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
@@ -56,6 +58,23 @@ IMPORTED_PATH_LABEL = "Imported"
 # One runtime migration rule serves bootstrap, including old profiles.
 CAPTURE_KIND_RULE = "Set source_kind/source_type: known/new slug, not 'other'/'unclassified'."
 CAPTURE_KIND_MIGRATION = "Replaces optional-kind capture."
+
+_HUMAN_CAPTURE = ContextVar("human_capture", default=False)
+
+
+@contextmanager
+def human_capture() -> Iterator[None]:
+    """Mark the capture of a person's own screen, which has no field for a kind and no agent to ask."""
+    token = _HUMAN_CAPTURE.set(True)
+    try:
+        yield
+    finally:
+        _HUMAN_CAPTURE.reset(token)
+
+
+def is_human_capture() -> bool:
+    return _HUMAN_CAPTURE.get()
+
 
 #: Canonical keys are hyphenated slugs, matching the project-key and tag
 #: conventions rather than the underscore form `semantic_language_registry`
@@ -518,7 +537,8 @@ class SourceTaxonomy:
         not file a source outside its rule (`KindTypoError`).
         """
         resolution = self._for_write(self.resolve_kind(raw, held), self.kinds, self.kind_aliases)
-        if resolution.status == "unregistered":
+        # A retired kind without a successor is unregistered here too, and the vault holds it: it is no slip.
+        if resolution.status == "unregistered" and resolution.key not in self.kinds:
             from .governance import membership
 
             above = (managed_root(vault_root) / SOURCES_ROOT).relative_to(vault_root).as_posix()

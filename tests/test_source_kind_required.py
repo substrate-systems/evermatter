@@ -309,7 +309,11 @@ def test_a_url_refusal_names_what_to_capture_instead(
 # ---------------------------------------------------------------------------
 # Every way in: recorded as unclassified, reported as debt
 # ---------------------------------------------------------------------------
-def test_the_terminal_ui_records_a_kindless_thought_as_unclassified(vault: Path) -> None:
+@pytest.mark.parametrize("labels", [False, True])
+def test_the_terminal_ui_records_a_kindless_thought_as_unclassified(vault: Path, labels: bool) -> None:
+    """Its screens have no field for a kind, so a vault whose kinds give labels must not ask there."""
+    if labels:
+        _label_a_kind(vault)
     backend = EvermatterBackend(str(vault))
     assert backend.resolve_vault().initialized
 
