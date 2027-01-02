@@ -286,12 +286,8 @@ impl Question<'_> {
             let connected = if connecting.1.is_empty() { links::connecting(store, &page, rules, names)? } else { 0 };
             let standing =
                 Standing::of(store, reviews, connecting, connected, &prints[1], None, || Ok(*was_connected))?;
-            let is_needless = matches!(
-                &standing,
-                Standing::Related { is_review_needless: true, .. } | Standing::Linked { is_review_needless: true, .. }
-            );
-            // The advice about a review of exactly this text has other words.
-            require(was.text.is_some() || !is_needless && reviews.current.is_none(), PageUnported)?;
+            // A page whose text stays takes no advice here.
+            require(was.text.is_some() || standing.advice().is_none() && reviews.current.is_none(), PageUnported)?;
             if was.text.is_some() {
                 let [now, _] = clock(given)?;
                 let id = dashed(ids.take()?)?;

@@ -229,11 +229,21 @@ def awaits_create(root: Path, selector: str, *, queued: bool = True) -> bool:
     return save_answer.awaits_create(key, queued=queued)
 
 
+class CreateRunning(OpError):
+    """The refusal of a save into a collection whose create still runs.
+
+    It is raised only where the title or path names no collection yet, so no earlier send of that save can have landed.
+    """
+
+
 def create_running() -> OpError:
-    """The refusal of a save into a collection whose create still runs. It names no collection, as every busy answer."""
+    """`CreateRunning` in the shape of every busy answer. It names no collection."""
     from .collection_store import connection
 
-    return connection.busy("another save is still running; retry shortly")
+    busy = connection.busy("another save is still running; retry shortly")
+    refusal = CreateRunning(busy.code, busy.message, busy.remediation, details=busy.details)
+    refusal.store_admission = busy.store_admission
+    return refusal
 
 
 def _is_there(root: Path, manifest_path: str) -> bool:

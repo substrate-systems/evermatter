@@ -17,15 +17,15 @@ logger = logging.getLogger(__name__)
 def follow(root: Path, terminal: dict[str, Any], manifest_path: str, collection_id: str | None) -> dict[str, Any]:
     """The terminal of the save, once the new collection is served or its create is left to the store thread.
 
-    ``collection_id`` is None for a call that named a collection which was there. Python logs no write of a call with
-    ``new_collection``, so this logs none either.
+    ``collection_id`` is None for a call that named a collection which was there. The row is logged in both cases.
     """
-    from . import save_door, structured_collections
+    from . import query_log, save_door, structured_collections
     from .collection_store import runtime
 
     if collection_id is not None:
         terminal = _finished(root, terminal, manifest_path, collection_id)
     runtime.wake_store_thread(root)
+    query_log.log_write_call(tool="record_memory", written_path=manifest_path, cited_sources=[])
     leaf = terminal["leaf_result"]
     advice = save_door._Advice(  # noqa: SLF001
         root, structured_collections.record_ref(leaf["collection_id"], leaf["item_key"]))

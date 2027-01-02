@@ -679,6 +679,7 @@ def _stated_again(
 
         return save_state_records.with_loose(route.root, stated, route.titles)
     # The parts of the one call stay: they name the files that are held or placed for it, or what it accepts.
+    # nosemgrep: ep-word-search -- the protocol of the core fixes these parts of a stated call
     held = {name: stated[name] for name in ("file", "lifecycle", "accept") if name in stated}
     return {**_state(route, public, asked, call, files=files), **held}
 

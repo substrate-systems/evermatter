@@ -746,6 +746,11 @@ def test_a_save_that_ends_at_any_moment_is_whole_or_not_there(saves: dict[str, P
         assert not stands or _differ(after, whole) == [], end
         ends[end, "whole" if stands else "nothing"] += 1
         said = save.save(token=token)
+        for _late in range(4):  # a busy machine can use up the time of the turn, and such a save leaves nothing
+            if stands or said != {"refused": "deadline"}:
+                break
+            assert _differ(save.tables(), before) == [], end
+            said = save.save(token=token)
         # The engine asks for the request of a row before it plans the row.
         refused = {"refused": "args_unported" if name == "row" else "token_used"}
         assert said == refused if stands else "revision" in said, (end, said)

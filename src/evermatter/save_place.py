@@ -4,7 +4,7 @@ The core writes the store, its journal and the staged files (`native/read-engine
 file in the vault. Its last question before the commit names the moves, and this module makes them. The core still
 holds the vault's boundary and the store's write lock then, so nothing here may wait for either of the two.
 
-Who takes a file back is one rule for every failure: `save_settle`, in the transaction that cancels the save's token.
+Who takes a file back is one rule for every failure: `save_settle`, once the cancelling of the save's token is committed.
 Until then nobody can know that the core did not commit, so neither this module nor the core removes a file that has its
 name. The core therefore calls a save unsettled as soon as a part of its files may stand and it does not commit.
 """

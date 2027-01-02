@@ -30,10 +30,12 @@ from .save_audit_pages import (
 
 #: A line with another relation than the request names, and one that belongs to another suggestion.
 OTHER_RELATION, OTHER_SUGGESTION = "relation:not_as_asked", "suggestion:not_as_asked"
+#: The way in which a line that the page has already is found.
+_RETYPED = "retype"
 #: The ways in which a suggestion is found, each of which has a part in its id.
 METHODS = (  # nosemgrep: ep-word-set -- the closed names of the code's own finders, not vocabulary
     "wikilink", "unit_relation_lift", "shared_open_question", "shared_resolution_target", "frontmatter_sources",
-    "shared_sources", "retype", "embedding_proximity")
+    "shared_sources", _RETYPED, "embedding_proximity")
 
 
 def with_accepted(
@@ -87,11 +89,14 @@ def of_suggestion(
         return
     from . import relation_queue  # it reads the graph, which most audits need not load
 
+    # A new line names the whole page. Only one that had another relation before can name a part of it.
+    is_a_part = "#" in line.target and not to.removesuffix(".md").endswith(line.target)
+    methods = (_RETYPED,) if is_a_part else METHODS
     # The id has the relation that was suggested, and a request can name another one of the offered ones.
     relations = {relation} if asked is None else registry.keys
     if relation_queue.parse_relation_review_ref(str(args.get("ref"))) in {
             relation_queue.candidate_identity({"from": path, "to": to, "relation_type": each, "method": method})
-            for each in relations for method in METHODS}:
+            for each in relations for method in methods}:
         return
     if is_sure:
         yield OTHER_SUGGESTION

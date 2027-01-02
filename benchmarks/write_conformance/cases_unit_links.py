@@ -59,6 +59,14 @@ CASES: tuple[Case, ...] = (
         _read("Cradle log", "history"),
         _read(_ROSTER),
     )),
+    Case("edit_note/link_claim_after_a_reason", (  # an edit says why the page stands alone, and the page keeps that text
+        _create("Cleat log", "The cleat stands ready." + _LINES.format("cleat")),
+        _claimed("Cleat log", "The cleat bears two boats", name="cleat"),
+        _edit("Cleat log", "replace_text", old_text="stands ready", new_text="stands loose", unlinked_reason="No other page has a cleat."),
+        _linked("Cleat log", "cleat", _named("supports", _TIDE)),
+        _read("Cleat log"),
+        _read("Cleat log", "history"),
+    )),
     Case("edit_note/link_claim_to_an_entity", (
         entity("person", "Ilse Brandt"),
         _create("Cradle crew", "The crew is small." + _LINES.format("rope")),
@@ -66,6 +74,22 @@ CASES: tuple[Case, ...] = (
         _linked("Cradle crew", "hand", _named("about_entity", "Ilse Brandt")),
         _read("Cradle crew", "units"),
         _read("Ilse Brandt"),
+    )),
+    Case("edit_note/linked_line", (  # a line stays a line, and gets a name when it has none
+        _create("Boathook log", "The boathook is soft.\n\n## Observations\n- [finding] The boathook is torn #slipway ^torn\n"
+                              "- [finding] Der Haken ist blau — 港口 (im Herbst)\n- [finding] The boathook hangs low\n"),
+        _linked("Boathook log", "torn", _named("supports", _TIDE), kind=None),  # the page keeps its bytes
+        _read("Boathook log", "units"),
+        _linked("Boathook log", "torn", _named("supports", _TIDE), _named("refines", _ROSTER), kind="observation"),
+        _linked("Boathook log", None, _named("supports", _UNICODE), _named("refines", _TIDE), kind=None,
+                span="Der Haken ist blau — 港口 (im Herbst)"),
+        _read("Boathook log", "units"),
+        _edit("Boathook log", "replace_text", old_text="is soft", new_text="is hard"),
+        _linked("Boathook log", "torn", _named("supports", _TIDE), expect=READ, kind=None),  # nothing to add
+        Step("save_source", {"title": "Boathook bill", "source_kind": "letter", "content": "Dear harbor,\n\none boathook.\n"}, SAVED),
+        _linked("Boathook log", "torn", _named("derived_from", "Boathook bill"), kind=None),  # the page cites it
+        _read("Boathook log", "history"),
+        _read(_TIDE),
     )),
     Case("edit_note/links_of_a_line", (  # a line has no place for a link, so it gets a heading, and the others stay
         _create("Winch rope log", "The rope is new." + _LINES.format("rope")),

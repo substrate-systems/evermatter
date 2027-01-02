@@ -8,6 +8,7 @@ store. The projector runs only when a test calls it.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import sqlite3
 from contextlib import closing
@@ -33,6 +34,7 @@ from test_vault_store_write_path import (
 
 from evermatter import (
     delete_file,
+    entity_types,
     extraction_parts,
     preserve,
     registry_history,
@@ -43,7 +45,7 @@ from evermatter import (
 from evermatter import vault as vault_module
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import connection, preview
-from evermatter.governance import catalog_publication, membership, policy
+from evermatter.governance import catalog_publication, egress, membership, policy
 from evermatter.governance.principal import (
     library_scope,
     most_restrictive_principal,
@@ -59,6 +61,7 @@ from evermatter.vault_store import (
     verify,
     write,
 )
+from evermatter.vocabulary import contract
 
 # The fixtures of the suites that build this vault, re-exported by assignment: a test that takes one
 # is then no redefinition of an import.
@@ -414,6 +417,49 @@ def test_a_registry_history_prune_deletes_from_the_store_snapshots_that_have_no_
     assert kept == [f"{folder}/{name}.yaml" for name in names[3:]], "the newest are kept"
     assert not store_rows(served, "SELECT 1 FROM pages WHERE path = ?", f"{folder}/{names[0]}.yaml")
     assert tree(served) == before, "no Markdown or YAML file may be written or removed"
+
+
+def test_a_registry_version_that_has_no_file_yet_is_listed_and_restored(served):
+    """Catches a restore right after a save that is refused as one of an unknown version, and a history without that save."""
+    folder = "Knowledge Base/_Schema/history/roles"
+    header = json.dumps({"operation": "save", "why": "An invented reason.", "after": "b" * 64})
+    vault_module.batch_atomic_write(
+        [
+            planned(served, f"{folder}/{history_name(index)}.yaml",
+                    f"# exomem-history: {header}\nschema_version: 1\nkept: {index}\n", create_only=True)
+            for index in range(2)
+        ],
+        vault_root=served,
+        post_commit_fanout=False,
+    )
+    assert not (served / folder).exists(), "no file may exist for this check to mean anything"
+
+    with library_scope():
+        listed = registry_history.versions(served, stem="roles")
+        assert [(each["version"], each["why"]) for each in listed] == [
+            (history_name(index), "An invented reason.") for index in (1, 0)]
+        assert registry_history.read_version(served, stem="roles", version=history_name(0)) == "schema_version: 1\nkept: 0\n"
+        with pytest.raises(ValueError, match="UNKNOWN_REGISTRY_VERSION"):
+            registry_history.read_version(served, stem="roles", version=history_name(7))
+    with request_scope(most_restrictive_principal(surface="rest")):
+        for read_kept in (lambda: registry_history.versions(served, stem="roles"),
+                          lambda: registry_history.read_version(served, stem="roles", version=history_name(0))):
+            with pytest.raises(registry_history.HistoryAdmissionRefused):
+                read_kept()
+
+
+def test_a_rule_that_withholds_a_registry_version_without_a_file_withholds_the_history(served, monkeypatch):
+    """Catches an admission that lists the files and so never asks about a version that only the store holds."""
+    page = f"Knowledge Base/_Schema/history/{entity_types.SPEC.stem}/{history_name(0)}.yaml"
+    vault_module.batch_atomic_write(
+        [planned(served, page, "schema_version: 1\n", create_only=True)], vault_root=served, post_commit_fanout=False)
+    with library_scope():
+        assert contract.history_refusal(served, entity_types.SPEC) is None
+        real = egress.release_level_for_path_only
+        monkeypatch.setattr(
+            egress, "release_level_for_path_only",
+            lambda root, path, **more: egress.LEVEL_NONE if path == page else real(root, path, **more))
+        assert contract.history_refusal(served, entity_types.SPEC)["reason"] == "audience_restricted"
 
 
 def stored_stale_slot(root, writer):

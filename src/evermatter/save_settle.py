@@ -245,7 +245,8 @@ def _decide(root: Path, token: str, made: Sequence[Any]) -> Settled:
                     tx.execute(_INSERT, (OUTCOME + token, CANCELLED))
                     found = dict(tx.execute("SELECT key, value FROM store_meta WHERE key IN (?, ?)",
                                             (OUTCOME + token, RESULT + token)))
-                    if found[OUTCOME + token] != SAVED:
+                if found[OUTCOME + token] != SAVED:
+                    with writer.handle.transaction(collection_free=True) as tx:
                         left = _take_back(root, tx, token, made)
             finally:
                 raw.execute(f"PRAGMA busy_timeout={connection.BUSY_TIMEOUT_MS}")
@@ -275,8 +276,10 @@ def _take_back(root: Path, tx: sqlite3.Connection, token: str, made: Sequence[An
     """Remove the files that `save_place` gave their names for a core that then made no commit.
 
     This is the only place that takes one back, whether the core died, refused, or heard the answer too late, and
-    whether only some of the files were placed. It is inside the transaction that cancels the token, so the core cannot
-    commit any more, and the save that is served here afterwards finds the names free.
+    whether only some of the files were placed. The token is cancelled by a commit before this, so the core cannot commit
+    any more, and the save that is served here afterwards finds the names free. A core that was killed in its COMMIT can
+    leave a commit that nobody sees until the store is opened anew. The commit of the cancelling replaces that one, so a
+    file never goes before it. When this process ends between the two, the next settling takes the files back.
 
     The core's journal names each file before it is placed. By then the store may have been free for others, so a file
     goes only while it is the staged one, by its number and its bytes, and no row of the store has it. The folders in

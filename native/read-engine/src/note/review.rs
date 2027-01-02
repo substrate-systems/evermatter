@@ -39,8 +39,10 @@ const OLDEST: i64 = 24 * 60 * 60 * SECOND;
 const NEWEST: i64 = 5 * 60 * SECOND;
 /// What the caller of a page that takes no review learns of a reason.
 pub const UNREVIEWED: &str = "No link review applies to this page, so the unlinked reason was not recorded.";
-/// The advice to the caller of a note whose review a relation makes needless.
-const CLEANUP: &str = "cleanup_stale_review";
+/// The advice to the caller of a note whose review a relation makes needless: the review is of another text than the
+/// note's (`STALE`), or of exactly this one, as where a save gives a note relations and keeps its text.
+const STALE: &str = "cleanup_stale_review";
+const CURRENT: &str = "cleanup_relation_review";
 
 /// `semantic_contract.review_content_fingerprint` of a text with line feeds only. A text without a line end at its end
 /// counts as one that has it.
@@ -68,8 +70,10 @@ pub fn kept<'r>(
 pub struct Reviews {
     folder: String,
     id: String,
-    /// The kind of the receipt that the note's creation left.
-    creation: Option<String>,
+    /// The kind of the receipt that the note's creation left, and the fingerprint of the text that it is of.
+    creation: Option<(String, String)>,
+    /// The fingerprint of the note before the save.
+    before: String,
     /// The slot of the last prepared transition.
     pub slot: Option<Base>,
     /// The decision that the slot rests on.
@@ -92,15 +96,15 @@ impl Reviews {
         let count: i64 = store.query_row(count, [&folder], |row| row.get(0))?;
         require(count <= MAX_DECISIONS, PageUnported)?;
         let creation = match stored(store, &format!("{}/{id}.json", rules.reviews))? {
-            Some(receipt) => Some(kind(&receipt, id)?),
+            Some(receipt) => Some(created(&receipt, id)?),
             None => None,
         };
-        let mut reviews =
-            Reviews { id: id.to_owned(), creation, slot: None, decided: None, current: None, folder };
+        let (id, was) = (id.to_owned(), before.fingerprint.to_owned());
+        let mut reviews = Reviews { id, creation, before: was, slot: None, decided: None, current: None, folder };
         reviews.current = reviews.decision(store, before.fingerprint)?.map(|(page, _)| page);
         let Some(slot) = stored(store, reviews.slot_page()?.as_str())? else { return Ok(reviews) };
         let record = record(&slot)?;
-        require(record["page_identity"] == id, PageUnported)?;
+        require(record["page_identity"] == reviews.id.as_str(), PageUnported)?;
         let shows = |path: &str, source: &str| record[path] == before.path && record[source] == before.sha256;
         let is_committed =
             shows("after_path", "after_source_hash") && record["after_fingerprint"] == before.fingerprint;
@@ -149,9 +153,15 @@ impl Reviews {
         self.decided.clone()
     }
 
-    /// Whether the note's creation left a review that a relation makes needless.
-    fn is_needless(&self) -> bool {
-        self.creation.as_deref().is_some_and(|kind| matches!(kind, REVIEWED_NONE | BOOTSTRAP))
+    /// The advice where a relation makes a review needless (`_satisfied_actions`). A decision that an earlier save
+    /// carried is found by the text that it was carried to, and is of an older one.
+    fn needless(&self, after: &str) -> Option<&'static str> {
+        if self.current.is_some() && self.before == after {
+            return Some(STALE);
+        }
+        let (kind, text) = self.creation.as_ref()?;
+        let is_review = matches!(kind.as_str(), REVIEWED_NONE | BOOTSTRAP);
+        is_review.then_some(if text == after { CURRENT } else { STALE })
     }
 }
 
@@ -160,18 +170,19 @@ fn record(file: &Stored) -> Result<Value, Refusal> {
     serde_json::from_str(&file.text).map_err(|_| back(PageUnported))
 }
 
-fn kind(receipt: &Stored, id: &str) -> Result<String, Refusal> {
+fn created(receipt: &Stored, id: &str) -> Result<(String, String), Refusal> {
     let receipt = record(receipt)?;
     require(receipt["page_identity"] == id, PageUnported)?;
-    receipt["kind"].as_str().map(str::to_owned).ok_or_else(|| back(PageUnported))
+    let text = |key: &str| receipt[key].as_str().map(str::to_owned).ok_or_else(|| back(PageUnported));
+    Ok((text("kind")?, text("content_fingerprint")?))
 }
 
 /// Why the note may stand as the save leaves it.
 pub enum Standing {
     /// It has relations, by direction and identity, that connect it so.
-    Related { signal: &'static str, facts: Vec<(Direction, J)>, is_review_needless: bool },
+    Related { signal: &'static str, facts: Vec<(Direction, J)>, advice: Option<&'static str> },
     /// It has no such relation, but its prose links to this many pages.
-    Linked { pages: usize, is_review_needless: bool },
+    Linked { pages: usize, advice: Option<&'static str> },
     /// An earlier review still holds: a lifecycle decision, or the one of the note's creation.
     Carried(Option<PageRef>),
     /// The caller says why, in this save.
@@ -191,13 +202,13 @@ impl Standing {
         let decision = reviews.decision_page(after)?;
         require(stored(store, decision.as_str())?.is_none(), PageUnported)?;
         if !facts.is_empty() {
-            return Ok(Standing::Related { signal, facts, is_review_needless: reviews.is_needless() });
+            return Ok(Standing::Related { signal, facts, advice: reviews.needless(after) });
         }
         if linked > 0 {
-            return Ok(Standing::Linked { pages: linked, is_review_needless: reviews.is_needless() });
+            return Ok(Standing::Linked { pages: linked, advice: reviews.needless(after) });
         }
         // The review lapses with the save that takes the note's last connection (`_relation_disposition`, `prior`).
-        let is_kept = reviews.current.is_some() || reviews.creation.as_deref() == Some(REVIEWED_NONE);
+        let is_kept = reviews.current.is_some() || reviews.creation.as_ref().is_some_and(|(kind, _)| kind == REVIEWED_NONE);
         if is_kept && !was_connected()? {
             return Ok(Standing::Carried(reviews.current.clone()));
         }
@@ -207,11 +218,14 @@ impl Standing {
 
     /// The advice that an answer repeats: a note with relations needs no review that says it has none.
     pub fn actions(&self) -> J {
-        let is_needless = matches!(
-            self,
-            Standing::Related { is_review_needless: true, .. } | Standing::Linked { is_review_needless: true, .. }
-        );
-        J::Arr(is_needless.then(|| J::str(CLEANUP)).into_iter().collect())
+        J::Arr(self.advice().map(J::str).into_iter().collect())
+    }
+
+    pub(crate) fn advice(&self) -> Option<&'static str> {
+        match self {
+            Standing::Related { advice, .. } | Standing::Linked { advice, .. } => *advice,
+            _ => None,
+        }
     }
 
     /// Whether the note is connected, though no typed relation connects it.
@@ -389,6 +403,27 @@ mod tests {
         assert_eq!(fingerprint("a", "Words."), fingerprint("a", "Words.\n"));
         assert_eq!(fingerprint("a", ""), fingerprint("a", "\n"));
         assert_ne!(fingerprint("a", "Words.\n"), fingerprint("a", "Words.\n\n"));
+    }
+
+    /// Catches the advice about an older review for a note that got a relation and kept the text that was reviewed.
+    #[test]
+    fn a_needless_review_is_named_by_the_text_that_it_is_of() {
+        let reviews = |kind: &str, is_carried: bool| Reviews {
+            folder: "reviews/a".to_owned(),
+            id: "a".to_owned(),
+            creation: Some((kind.to_owned(), "first".to_owned())),
+            before: "second".to_owned(),
+            slot: None,
+            decided: None,
+            current: is_carried.then(|| PageRef::new("reviews/a/first.json").unwrap()),
+        };
+        for kind in [REVIEWED_NONE, BOOTSTRAP] {
+            assert_eq!(reviews(kind, false).needless("first"), Some(CURRENT));
+            assert_eq!(reviews(kind, false).needless("second"), Some(STALE));
+        }
+        assert_eq!(reviews("qualifying", false).needless("first"), None);
+        assert_eq!(reviews("qualifying", true).needless("second"), Some(STALE));
+        assert_eq!(reviews("qualifying", true).needless("third"), None);
     }
 
     /// Catches a preview that commits after Python would refuse it as stale, and an id that names a file elsewhere.

@@ -780,7 +780,8 @@ def test_a_queued_save_is_made_once_by_the_core(service: Service, stops: str) ->
     assert now.pop("core", 0) == 1 and {*now} <= {"boundary_busy", "looked_before"}, (now, service.tail())
 
 
-#: What the store, its two chains and the files of its pages say about themselves.
+#: What the store, its two chains and the files of its pages say about themselves. A file shows the stored relations of
+#: its page after the text.
 CHECK = """
 import hashlib, json, os
 from contextlib import closing
@@ -788,6 +789,7 @@ from pathlib import Path
 from evermatter.collection_store import chain, connection
 from evermatter.governance import receipts
 from evermatter.governance.principal import library_scope
+from evermatter.vault_store.relationship_files import projection_lines, splice_block
 
 vault = Path(os.environ["EVERMATTER_VAULT_PATH"])
 with library_scope(), closing(connection.open_reader(connection.store_path(vault), governed=False)) as store:
@@ -799,7 +801,8 @@ with library_scope(), closing(connection.open_reader(connection.store_path(vault
         "records": chain.verify_store_chain(store)[0] >= 0,
         "receipts": [receipted["valid"], receipted["issues"]],
         "hashes": [path for path, body, stored in pages if hashlib.sha256(bytes(body)).hexdigest() != stored],
-        "files": [path for path, body, _ in pages if (vault / path).read_bytes() != bytes(body)],
+        "files": [path for path, body, _ in pages
+                  if (vault / path).read_bytes() != splice_block(bytes(body), projection_lines(store, path))],
         "owed": store.execute("SELECT count(*) FROM store_projection_queue").fetchone()[0],
         "pages": len(pages)}))
 """

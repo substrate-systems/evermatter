@@ -5,6 +5,7 @@ The process-level proof is `test_store_second_writer`. These tests hold the part
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import json
 import os
@@ -158,23 +159,23 @@ def test_a_commit_of_the_core_adds_its_page_to_the_published_census(followed, wr
     assert dropped == []
 
 
-def test_following_a_commit_of_several_pages_reads_only_their_rows(followed, writer, monkeypatch):  # noqa: F811
+def test_following_a_commit_of_several_pages_reads_only_their_rows(stored, writer, monkeypatch):  # noqa: F811
     """Defect: from three changed pages on, the read of their titles went over the row of every page of the vault."""
-    root, _dropped = followed
+    paths = [PAGE.format(title) for title in ("Ebb", "Flood", "Neap", "Spring")]
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=tuple(
+        write.PagePut(path, page(Path(path).stem)) for path in paths)))
     plans: list[str] = []
-    move = foreign_commits._move_resolvers
-
-    def spied(root, conn, *rest):
+    found: dict[str, str | None] = {}
+    monkeypatch.setattr(foreign_commits.resident_catalogue, "patch", lambda *call: found.update(call[3]))
+    monkeypatch.setattr("evermatter.find.on_store_commit", lambda *_call: None)
+    with contextlib.closing(connection.open_reader(connection.store_path(stored), governed=False)) as conn:
         def execute(sql, values=()):
             plans.extend(row[3] for row in conn.execute(f"EXPLAIN QUERY PLAN {sql}", values))
             return conn.execute(sql, values)
 
-        return move(root, SimpleNamespace(execute=execute), *rest)
-
-    monkeypatch.setattr(foreign_commits, "_move_resolvers", spied)
-    with another_process(monkeypatch, marked=True):
-        write.commit(writer, *(put(PAGE.format(title), page(title)) for title in ("Ebb", "Flood", "Neap", "Spring")))
-    answer(root)
+        foreign_commits._move_resolvers(stored, SimpleNamespace(execute=execute), ("", 1), ("", 2),
+                                        [(number, 2, path, "put", None) for number, path in enumerate(paths)])
+    assert set(found) == set(paths)
     assert plans and not [step for step in plans if "in_vault=?" in step]
 
 
@@ -385,6 +386,10 @@ def test_a_save_of_the_core_counts_as_one_write_whatever_pages_it_wrote(followed
         with another_process(monkeypatch, marked=True):
             save_pages(writer, REEF, LOG, governed=REEF)
         assert written() == len(counted) + 1, "the second look counts its own save alone"
+        refreshed.clear()
+        with another_process(monkeypatch, marked=True):
+            save_pages(writer, LOG, governed=REEF)  # the page keeps its text while its relations change
+        assert (written(), {*refreshed}) == (len(counted) + 2, {REEF, LOG}), "its commit names no such page in the audit log"
     finally:
         due_state_queue.stop(root)
 

@@ -240,7 +240,7 @@ def test_a_row_looks_at_the_files_of_the_vault_once(route, reads, command):
     reads.clear()
 
     assert asked(route, command) == first
-    assert (reads["walk_vault_md"], reads["_disk_page_census"]) == (0, 1)
+    assert (reads["walk_vault_md"], reads["_disk_page_census"]) == (0, 0)
     assert reads["vault_listing"] == 1
 
 

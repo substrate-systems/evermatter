@@ -409,6 +409,11 @@ class Kind:
         #: What the vault holds before a save and after one that nothing stopped, and how long the core took for that one.
         self.unsaved, self.once, self.took = self._undisturbed()
 
+    @property
+    def is_new_each_time(self) -> bool:
+        """Whether a call that is sent again asks for another save, as an export without a key does."""
+        return self.command == "pack.export" and not self.keyed
+
     def new(self) -> tuple[str, dict[str, Any], str | None]:
         self.service.number += 1
         mark = f"zq{self.service.number}z"
@@ -432,13 +437,12 @@ class Kind:
         """The files of the save that are no page of the store. Each has what tells it from a later one in its place. An export
         that has no key gives none: its call sent again is a new export, and each export replaces the last zip of its version."""
         pages = {self.service.root / "vault" / path for path in _pages(self.service, mark)}
-        is_replaced = self.command == "pack.export" and not self.keyed
-        files = _files(self.service, mark).keys() - pages if self.command in WITH_FILES and not is_replaced else ()
+        files = _files(self.service, mark).keys() - pages if self.command in WITH_FILES and not self.is_new_each_time else ()
         return {file: (file.stat().st_ino, file.stat().st_mtime_ns) for file in files}
 
     def _undisturbed(self) -> tuple[dict[str, Any], dict[str, Any], dict[str, float]]:
         """The first save that the core makes: the first ones after a start of the worker or of the core may be Python's."""
-        until = time.monotonic() + 180
+        until, pause = time.monotonic() + 180, 0.25
         while time.monotonic() < until:
             mark, arguments, key = self.new()
             before, unsaved = len(self.told()), self.held(mark)
@@ -448,6 +452,10 @@ class Kind:
                 once = self.held(mark)
                 assert once != unsaved, (mark, answer, once)
                 return unsaved, once, made[-1]
+            # Python's save leaves its page to the view writer, and the core names no page in a folder whose files are behind
+            # the store. Without a pause each save of Python would send the next one to Python too.
+            time.sleep(pause)
+            pause = min(2 * pause, 8)
         raise AssertionError(f"the core makes no {self.command}: {dict(_made(self.service, self.put))}\n{self.service.tail()}")
 
     def is_true(self, mark: str, answer: dict[str, Any], *, of_the_core: bool) -> None:
@@ -470,6 +478,7 @@ class Kind:
             path = PurePosixPath(next((sent[name] for name in ("title", "subject", "note", "collection", "scope") if name in sent), unnamed))
             name = path.parent.name if path.name == "_collection.md" else path.stem
             assert not of_the_core and name in answer["user_summary"], said
+            self.service.listed.add(mark)  # the answer that could say what the save left out is lost, so the list names it too
         elif (answer.get("queued_write") or {}).get("state") == "applied":
             assert answer["committed"], said  # the receipt of a save that the queue had sent again, which names no row or page
         elif self.rows_of is not None:
@@ -558,7 +567,7 @@ def _die_in(kind: Kind, chance: random.Random, wanted: str | None = None) -> str
         assert not died.stood, (died, answer)
         service.listed.add(died.mark)
         return None
-    if died.stood:  # a caller that is told to wait must not take the save for lost
+    if died.stood and not kind.is_new_each_time:  # a caller that is told to wait must not take the save for lost
         denied = [each for each in service.refused if any(words in str(each.get("error")) for words in ("Nothing was saved", "Not saved"))]
         assert not denied, denied
     kind.is_true(died.mark, answer, of_the_core=died.stood)
@@ -729,9 +738,11 @@ def test_the_due_list_follows_a_save(service: Service, command: str, dies: bool)
 
     def has_followed() -> bool:
         """Whether the list has read each change of a page. A file that is no page changes nothing due, so the row of the file
-        watcher for it moves no point of the list. The zip of an export gets one, whoever makes the export."""
+        watcher for it moves no point of the list. The zip of an export gets one, whoever makes the export. The log page
+        is never due, so a save that changes no other page leaves the list where it is, whoever makes it."""
         followed[:] = covered, now, later = _run(service, FOLLOWED)
-        return {**(covered or {}), "audit": now["audit"]} == now and not any(path.endswith(".md") for path, *_ in later)
+        pages = [path for path, *_ in later if path.endswith(".md") and path.rpartition("/")[2] != "log.md"]
+        return {**(covered or {}), "audit": now["audit"]} == now and not pages
 
     try:
         service.until(has_followed, 90)

@@ -6,6 +6,7 @@ use std::collections::{btree_map::Entry, BTreeMap, BTreeSet, HashSet};
 use rusqlite::{params, Connection, OptionalExtension, Row, Rows};
 
 use super::entity;
+use super::links::repr;
 use super::page::{links_in, stored, with, Named, Side};
 use super::review::{CONNECTIVITY, TYPED};
 use super::rules::{self, Rules};
@@ -291,14 +292,12 @@ pub fn changed(
     };
     let (mut read, mut found, mut wanted, mut targets) =
         (BTreeMap::new(), BTreeMap::<_, UnitId>::new(), BTreeMap::new(), Vec::new());
+    // One relation needs no order.
+    let placed = |parts: [Option<&str>; 4]| if links.len() == 1 { Ok(String::new()) } else { shown(parts) };
     for link in links {
         let Link { label, path, unit } = link;
         let label = active(label, others.inputs, others.rules).ok_or_else(|| back(ArgsUnported))?;
         require(others.rules.relations.get(label).is_some_and(|relation| relation.is_addable), ArgsUnported)?;
-        // Python orders relations by the text of `repr`, which spells some characters in another way.
-        let is_shown = |c: char| c.is_alphanumeric() || c == ' ' || c.is_ascii_graphic() && !matches!(c, '\'' | '\\');
-        let mut spelled = path.chars().chain(unit.iter().flat_map(|unit| unit.chars()));
-        require(links.len() == 1 || spelled.all(is_shown), ArgsUnported)?;
         let side = if *path == note.path {
             require(unit.is_some(), ArgsUnported)?;
             note
@@ -341,9 +340,9 @@ pub fn changed(
         let (id, whole) = (id.as_ref().map(|id| id.0.as_str()), id.is_none());
         let (own_path, own_ref) = (whole.then_some(path.as_str()), whole.then_some(page_ref.as_str()));
         let key = Key::of([Some(label), id, own_path, own_ref]);
-        wanted.insert(shown([Some(label), id, own_path, own_ref]), (label, link, target, key));
+        wanted.insert(placed([Some(label), id, own_path, own_ref])?, (label, link, target, key));
         let told = [Some(label), Some(path.as_str()), unit.as_deref(), Some(page_ref.as_str())];
-        targets.push(told.map(|part| part.map(str::to_owned)));
+        targets.push((placed(told)?, told.map(|part| part.map_or(J::Null, J::str))));
     }
     // One page can have two names in the call, and Python's token binds each.
     require(wanted.len() == links.len(), ArgsUnported)?;
@@ -389,10 +388,8 @@ pub fn changed(
             bound: (Some(note.stored_ref()), None),
         });
     }
-    targets.sort_by_key(|target| shown(target.each_ref().map(Option::as_deref)));
-    let targets = targets.iter().map(|target| {
-        J::Arr(target.iter().map(|part| part.as_ref().map_or(J::Null, J::str)).collect())
-    });
+    targets.sort_by(|(one, _), (other, _)| one.cmp(other));
+    let targets = targets.into_iter().map(|(_, target)| J::Arr(target.into()));
     let guards = read.iter().map(|(path, base)| J::Arr(vec![J::str(path), J::str(&base.sha256)]));
     let sealed = J::Arr(vec![
         J::str(&note.path),
@@ -452,9 +449,10 @@ fn retired_at(store: &Connection, unit: &UnitId, Key([label, other, page, page_r
     Ok(store.query_row(last, params![unit.0, label, other, page, page_ref], |row| row.get(0))?)
 }
 
-/// `repr` of a tuple whose texts have no character that `repr` spells in another way.
-fn shown(parts: [Option<&str>; 4]) -> String {
-    format!("({})", parts.map(|part| part.map_or("None".to_owned(), |text| format!("'{text}'"))).join(", "))
+/// `repr` of a tuple, by which Python puts relations in order.
+fn shown(parts: [Option<&str>; 4]) -> Result<String, Refusal> {
+    let parts = parts.into_iter().map(|part| part.map_or_else(|| Ok("None".to_owned()), repr));
+    Ok(format!("({})", parts.collect::<Result<Vec<_>, Refusal>>()?.join(", ")))
 }
 
 /// The relation that a label of the shipped vocabulary names. None for one of the vault's own and for a retired one.

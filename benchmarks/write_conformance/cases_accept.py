@@ -74,7 +74,7 @@ CASES: tuple[Case, ...] = (
         _page("Keel block", "The block is oak."),
         _page("Keel day", "The day follows [[Keel block]]."),
         _listed(),
-        _accept(1, 0, "STALE_ITEM", meanwhile=(Edit("Keel day", "The day", "Each day"),)),
+        _accept(1, 0, "REVIEW_ITEM_CHANGED", meanwhile=(Edit("Keel day", "The day", "Each day"),)),
         _read("Keel day"),
     )),
     Case("connect_memory/accepted_with_a_relation_that_replaces", (  # Python's: the older page gets a mark too

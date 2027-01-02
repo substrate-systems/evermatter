@@ -1894,7 +1894,7 @@ _NOTE_INVERSE = {"validate_only": "preview", "response_detail": "detail", "trans
 # The closed field spellings shared by existing-unit edits and their previews.
 _OBSERVATION_EDIT_INVERSE = {
     "path": "note", "unit": "observation", "unit_ref": "observation",
-    "content": "text", "reason": "why", **_NOTE_INVERSE,
+    "content": "text", "relations": "links", "reason": "why", **_NOTE_INVERSE,
 }
 
 TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict -- the closed set of typed tool names the surface lists.

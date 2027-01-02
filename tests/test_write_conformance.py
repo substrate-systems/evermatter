@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import pickle
@@ -40,7 +41,7 @@ from write_conformance.declared import entries
 from write_conformance.image import NOTED, STORE, Address, Camera, Whole, taken_apart
 from write_conformance.parts import new_bytes, told
 from write_conformance.score import READS, Run, idle, misdeclared, score
-from write_conformance.served import advise_as_the_engine
+from write_conformance.served import advise_as_the_engine, stored_ids
 from write_conformance.served import made as made_so_far
 
 from evermatter import public_tools, save_audit, save_route, stored_rows
@@ -407,6 +408,18 @@ def test_only_filesystem_inode_and_change_time_are_drawn_in_artifact_roles(candi
 
 def test_the_same_save_has_no_difference_though_the_revision_token_is_random() -> None:
     assert _judged({**SAVE, TOKEN: ("revision_token", "c")}) == {}
+
+
+@pytest.mark.parametrize(("after", "last"), [("one", ["ab" * 16]), ("another", [])], ids=["a kept page", "a changed page"])
+def test_the_engine_gets_the_id_that_only_the_reply_names(after: str, last: list[str]) -> None:
+    """Catches a page that keeps its text while its relations change, whose token differs by an id that no row holds. The id
+    of a changed page stands in its history entry, so one that is missing there stays a difference."""
+    said = {"transition_id": "-".join(("ab" * 4, *["ab" * 2] * 3, "ab" * 6)), "before_hash": "one", "after_hash": after}
+    token = base64.urlsafe_b64encode(json.dumps(said).encode()).decode().rstrip("=")
+    step = {"mints": [("relationships.add", "cd" * 16)], "changed": {
+        Address(STORE, "store_relationship_history", (1,)): ("cd" * 12,),
+        Address(STORE, "store_meta", ("invented.reply",)): (pickle.dumps({"transition_token": token}),)}}
+    assert stored_ids(step) == ["cd" * 16, *last]
 
 
 def test_a_random_identity_is_not_opened_as_a_pickled_reply() -> None:

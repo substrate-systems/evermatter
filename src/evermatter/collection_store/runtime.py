@@ -1708,7 +1708,8 @@ def titled_arguments(command, vault_root, arguments, *, write=False):
             if not write or error.details.get("status") != "retryable":
                 raise
             # The lookup's retryable refusals speak for a read; this one stopped a write.
-            raise OpError(
+            running = isinstance(error, collection_refs.CreateRunning)
+            raise (collection_refs.CreateRunning if running else OpError)(
                 error.code,
                 "Evermatter could not look up the collection by its title before this change, "
                 "so nothing was changed.",
@@ -4424,7 +4425,8 @@ class StoreServer:
             self._wake_ticks(time.monotonic())
             # The due items first: the look counts its commits as offered, so nothing may fail before they are.
             paths, governed, rows, points = owed
-            pages = [path for path in paths if vault_ownership.is_markdown(path)]
+            # A page that kept its text while its relations changed is not among the paths: the audit log has no row for it.
+            pages = [path for path in dict.fromkeys((*paths, *governed)) if vault_ownership.is_markdown(path)]
             try:
                 batch = due_state_queue.Batch(points)
                 # Every page of a commit is refreshed. Python counts, reviews and observes only the one that the save was for.

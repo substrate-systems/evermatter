@@ -431,6 +431,20 @@ def test_a_remark_with_links_is_put_to_the_core_in_the_tools_own_words() -> None
     assert surface.spell(command, leaf) == ("add_observation", said)
 
 
+@pytest.mark.parametrize("links", [[{"relation": "supports", "page": "Heron pool"}], []], ids=["some", "none"])
+@pytest.mark.parametrize("more", [{}, {"preview": True}], ids=["saved", "preview"])
+def test_a_claim_edited_with_its_links_is_put_to_the_core_in_the_tools_own_words(
+    links: list[dict[str, str]], more: dict[str, bool],
+) -> None:
+    """Catches a route of `edit_note` without a word for the links: Python then makes each such edit itself, and the core never
+    gets one."""
+    surface = public_surface.public_surface()
+    said = {"note": "Willow bank", "action": "edit_observation", "observation": "oak", "text": "The oak bends", "links": links,
+            "why": "An invented change.", **more}
+    command, leaf = surface.tools["edit_note"].translate(said, public_surface._CONTEXT)
+    assert surface.spell(command, leaf) == ("edit_note", said)
+
+
 if __name__ == "__main__":
     from write_conformance import child as oracle
 

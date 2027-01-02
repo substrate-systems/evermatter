@@ -235,7 +235,7 @@ EDITS: dict[str, tuple] = {
         "of one line with a verdict": (
             "#dim", "The lamp was lit", {"verdict": "confirmed"}, _changed(LAMP, "- [finding] The lamp was lit ^dim"), PYTHON_REFUSES),
         "with links": ("#dim", "The lamp was lit", {"links": [{"relation": "supports", "page": "Rope log"}]},
-                       _changed(LAMP, "- [finding] The lamp was lit ^dim"), "no_rule_for_edit_observation links"),
+                       _changed(LAMP, "- [finding] The lamp was lit ^dim"), LINKS_LOST),
         "of a kind of the vault's own": (
             "#knot", "The knot held.", {"kind": "tide_mark"}, _changed("The knot holds.", "The knot held."), "unit_kind"),
         "that no page has": ("#gull", "A gull sat there", {}, UNITS, "unit_unknown"),
@@ -315,7 +315,8 @@ ONE_OF_EACH = {
 def test_each_edit_that_the_core_may_make_has_a_case_here():
     """Catches an edit that a release opens without a page that its rule finds wrong."""
     opened = {each.partition(" ")[0] for each in save_audit.JUDGED["edit_note"].operations}
-    assert opened == ONE_OF_EACH.keys() | {"replace_text"}
+    # The links of an observation have their wrong saves in test_save_audit_links.py.
+    assert opened == ONE_OF_EACH.keys() | {"replace_text", "link_observation"}
 
 
 @pytest.mark.parametrize("case", ONE_OF_EACH.values())

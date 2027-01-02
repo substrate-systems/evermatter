@@ -42,11 +42,14 @@ import logging
 import re
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import held_fs
 from . import vault as vault_module
 from .kbdir import Layout, managed_root
+
+if TYPE_CHECKING:
+    from .vault_store import read as store_read
 
 log = logging.getLogger(__name__)
 
@@ -467,6 +470,20 @@ def read_kept(
                     return None
 
 
+def _stored_names(view: store_read.StoreSnapshot, relative: str) -> list[str]:
+    """The file name of every kept version that the store holds below ``relative``, newest first."""
+    prefix = f"{relative}/"
+    return sorted(
+        (
+            name
+            for meta in view.pages(prefix)
+            # One file level, as the disk listing sees the directory's children.
+            if "/" not in (name := meta.path[len(prefix) :]) and _is_snapshot_name(name)
+        ),
+        reverse=True,
+    )
+
+
 def _prune_in_store(root: Path, stem: str, writer: Any) -> None:
     """Delete the snapshots beyond `HISTORY_KEEP` from the store, listed from the store.
 
@@ -478,17 +495,7 @@ def _prune_in_store(root: Path, stem: str, writer: Any) -> None:
     relative = history_dir(root, stem).relative_to(root).as_posix()
     try:
         with read.snapshot(root) as view:
-            names = sorted(
-                (
-                    meta.path
-                    for meta in view.pages(f"{relative}/")
-                    # One file level, as the disk listing sees the directory's children.
-                    if "/" not in meta.path[len(relative) + 1 :]
-                    and _is_snapshot_name(meta.path[len(relative) + 1 :])
-                ),
-                reverse=True,
-            )
-        stale = names[HISTORY_KEEP:]
+            stale = [f"{relative}/{name}" for name in _stored_names(view, relative)[HISTORY_KEEP:]]
         if stale:
             batch.commit_batch(
                 writer,
@@ -543,10 +550,63 @@ def _split(text: str) -> tuple[dict[str, Any], str]:
     return (header if isinstance(header, dict) else {}), rest
 
 
+def _described(path: str, raw: bytes) -> dict[str, Any] | None:
+    """What `versions` says of the kept version at ``path``, or None when its bytes are no text."""
+    try:
+        header, _ = _split(raw.decode("utf-8"))
+    except UnicodeDecodeError:
+        return None
+    version = Path(path).stem
+    return {
+        "version": version,
+        "at": header.get("at"),
+        "operation": header.get("operation"),
+        "why": header.get("why") or None,
+        "before_hash": header.get("before") or version.rsplit("-", 1)[-1],
+        "after_hash": header.get("after"),
+        "principal_kind": header.get("principal_kind"),
+        "principal": header.get("principal"),
+        "added": _read_added(header.get("added")),
+        "path": path,
+    }
+
+
+def stored_names(vault_root: Path, stem: str) -> list[str] | None:
+    """The file name of every version that the store holds, newest first. None where the files answer (`kept_names`)."""
+    from .vault_store import read as store_read
+
+    root = Path(vault_root)
+    relative = history_dir(root, stem).relative_to(root).as_posix()
+    if not store_read.serves(root, f"{relative}/{stem}.yaml"):
+        return None
+    with store_read.snapshot(root) as view:
+        return _stored_names(view, relative)
+
+
+def _stored_versions(root: Path, relative: str) -> list[dict[str, Any]]:
+    """`versions` of a vault whose store holds them. The file of a version that was just kept may not exist yet."""
+    from .vault_store import read as store_read
+
+    with store_read.snapshot(root) as view:
+        paths = [f"{relative}/{name}" for name in _stored_names(view, relative)[:HISTORY_KEEP]]
+        bodies = view.bodies(paths)
+    out = []
+    for path in paths:
+        _require_snapshot_admission(root, path, bodies[path])
+        if (item := _described(path, bodies[path])) is not None:
+            out.append(item)
+    return out
+
+
 def versions(vault_root: Path, *, stem: str) -> list[dict[str, Any]]:
     """The kept versions, newest first. Each names the state a save replaced:
     `version` restores it, `why` and the hashes say which save replaced it."""
+    from .vault_store import read as store_read
+
     root = Path(vault_root)
+    relative = history_dir(root, stem).relative_to(root).as_posix()
+    if store_read.serves(root, f"{relative}/{stem}.yaml"):
+        return _stored_versions(root, relative)
     out: list[dict[str, Any]] = []
     acquired = held_fs.acquire(root)
     if not acquired.ok:
@@ -567,29 +627,11 @@ def versions(vault_root: Path, *, stem: str) -> list[dict[str, Any]]:
                     if not read.ok:
                         continue
                     raw = read.require()
-                    path = (history_dir(root, stem) / name).relative_to(root).as_posix()
-                    _require_snapshot_admission(root, path, raw)
+                    _require_snapshot_admission(root, f"{relative}/{name}", raw)
                     if not filesystem.validate_directory(directory).ok:
                         continue
-                    try:
-                        header, _ = _split(raw.decode("utf-8"))
-                    except UnicodeDecodeError:
-                        continue
-                version = name[:-5]
-                out.append(
-                    {
-                        "version": version,
-                        "at": header.get("at"),
-                        "operation": header.get("operation"),
-                        "why": header.get("why") or None,
-                        "before_hash": header.get("before") or version.rsplit("-", 1)[-1],
-                        "after_hash": header.get("after"),
-                        "principal_kind": header.get("principal_kind"),
-                        "principal": header.get("principal"),
-                        "added": _read_added(header.get("added")),
-                        "path": (history_dir(root, stem) / name).relative_to(root).as_posix(),
-                    }
-                )
+                if (item := _described(f"{relative}/{name}", raw)) is not None:
+                    out.append(item)
     return out
 
 
@@ -628,13 +670,27 @@ def _read_added(value: Any) -> dict[str, list[str]]:
 
 
 def read_version(vault_root: Path, *, stem: str, version: str) -> str:
-    """The override bytes one kept version holds, without its header line."""
+    """The override bytes one kept version holds, without its header line.
+
+    Where the store holds the version, it is read there: a save that was just made has no file yet, and a restore
+    would be refused as one of an unknown version.
+    """
+    from .vault_store import read as store_read
+
     clean = str(version or "").strip()
     if not VERSION_RE.match(clean):
         raise ValueError(f"UNKNOWN_REGISTRY_VERSION: {version!r} is not a kept version")
     root = Path(vault_root)
     relative = history_dir(root, stem).relative_to(root).as_posix()
-    text = read_kept(root, relative, f"{clean}.yaml", _admit_raw=_require_snapshot_admission)
+    try:
+        page = store_read.owned_page(root, f"{relative}/{clean}.yaml")
+        if page is None:
+            text = read_kept(root, relative, f"{clean}.yaml", _admit_raw=_require_snapshot_admission)
+        else:
+            _require_snapshot_admission(root, f"{relative}/{clean}.yaml", page.body)
+            text = page.body.decode("utf-8")
+    except (FileNotFoundError, UnicodeDecodeError):
+        text = None
     if text is None:
         raise ValueError(f"UNKNOWN_REGISTRY_VERSION: {version!r} is not a kept version")
     return _split(text)[1]

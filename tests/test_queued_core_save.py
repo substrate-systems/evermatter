@@ -70,7 +70,7 @@ class _Core:
 def _beside(core: _Core, monkeypatch: pytest.MonkeyPatch) -> _Core:
     """The service's saves go to ``core``."""
     monkeypatch.setenv("EVERMATTER_SAVE_AUDIT", "on")
-    route = SimpleNamespace(client=core, grant=lambda _manager: {}, state=lambda _owners, _asked: {}, heard=lambda _reason: None)
+    route = SimpleNamespace(client=core, grant=lambda _manager: {}, state=lambda _owners, _asked, _files: {}, heard=lambda _reason: None)
     monkeypatch.setattr(connection, "wal_reset_fixed", lambda *_: True)
     monkeypatch.setattr(save_route, "_route", lambda _root: route)
     monkeypatch.setattr(save_rebuild, "admit", lambda *_: True)  # no service holds this vault's store

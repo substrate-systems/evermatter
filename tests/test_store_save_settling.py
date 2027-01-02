@@ -620,3 +620,29 @@ def test_an_export_whose_process_died_is_made_once_or_its_file_is_named(
     assert ((served / path).read_bytes() == made_by_the_core) == (since != "nothing")
     assert [zip_file.name for zip_file in (served / path).parent.iterdir()] == [Path(path).name]
     assert followed == ([leaf] if since == "it had landed" else [])
+
+
+def test_a_file_is_taken_back_only_once_the_cancelling_of_its_save_is_committed(
+    served: Path, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+) -> None:
+    """Catches a save that stands without its file. A core that is killed in its COMMIT can leave a commit that only the next
+    opening of the store finds, and the file was gone when this process died before its own commit."""
+    path, token = record.export_rel("lamp-care", "1.0.0"), save_protocol.new_token()
+    monkeypatch.setattr(save_protocol, "new_token", lambda: token)
+    monkeypatch.setattr(writer_lease.get_manager().idempotency, "ask_core", lambda *_arguments: True)
+    _journalled(served, "key", "manage_packs", path, b"an invented zip", is_placed=True)
+    take_back, seen = save_settle._take_back, []
+
+    def dying(*arguments: Any) -> tuple[str, ...]:
+        with sqlite3.connect(connection.store_path(served)) as other:
+            seen.extend(other.execute("SELECT value FROM store_meta WHERE key = ?", (save_settle.OUTCOME + token,)))
+        raise _Death
+
+    monkeypatch.setattr(save_settle, "_take_back", dying)
+    with pytest.raises(_Death):
+        save_settle.settle(served, token)
+    assert seen == [(save_settle.CANCELLED,)]
+    assert (served / path).exists()
+    monkeypatch.setattr(save_settle, "_take_back", take_back)
+    assert save_settle.settle(served, token).left == ()
+    assert not (served / path).exists(), "the next settling takes it back"

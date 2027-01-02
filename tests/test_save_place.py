@@ -58,7 +58,7 @@ class Vault:
         return save_place.place(self.root, self.made, list(moves), time.monotonic() + seconds)
 
     def cancel(self) -> tuple[str, ...]:
-        """What the transaction that cancels the token does with the files, and which of them stand all the same."""
+        """What the settling that cancelled the token does with the files, and which of them stand all the same."""
         journal = connection.store_path(self.root).with_name(save_audit.JOURNAL_DIRNAME) / f"{T}.jsonl"
         journal.parent.mkdir(parents=True, exist_ok=True)
         journal.write_text("".join(json.dumps(line) + "\n" for line in self.lines), encoding="utf-8")

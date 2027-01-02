@@ -200,9 +200,10 @@ def _changed(
     return [with_body(units.before, units.now, each, clock) for each in placed()], said
 
 
-def with_unit_linked(units: NamedUnits, args: Mapping[str, Any], clock: Clock) -> tuple[str, str]:
-    """The page once one of its claims got links, and the name of the claim. A line becomes a unit with a heading at the end of
-    the page, and a unit that has one keeps every byte (`observe_memory`, ``assess``)."""
+def with_unit_linked(units: NamedUnits, args: Mapping[str, Any], clock: Clock) -> tuple[str, str, bool]:
+    """The page once one of its claims got links, the name of the claim, and whether it is a line then. A line gets a name when
+    it has none, or becomes a unit with a heading at the end of the page under another kind. A unit that has a heading keeps
+    every byte (`observe_memory`, ``assess``)."""
     try:
         claim = units.claim(args)
         kind = None if args.get("kind") is None else _kind(args["kind"])
@@ -211,9 +212,14 @@ def with_unit_linked(units: NamedUnits, args: Mapping[str, Any], clock: Clock) -
                 raise Unsettled("unit_links")  # Python gives the unit a name, or keeps the links in its text
             if kind not in (None, claim.kind):
                 raise Wrong(PYTHON_REFUSES)
-            return units.before.whole, unit.anchor
+            return units.before.whole, unit.anchor, False
         if kind in (None, semantic_kinds.compact_kind()):
-            raise Wrong(PYTHON_REFUSES)  # a line has no place for links
+            if unit is None:
+                raise Wrong(PYTHON_REFUSES)  # a text that is no unit can only become one with a heading
+            if not claim.edits:
+                return units.before.whole, claim.anchor, True
+            named = semantic_units.apply_splices(units.before.body, claim.edits)
+            return with_body(units.before, units.now, named, clock), claim.anchor, True
         rendered = observe_memory._render_unit(
             kind=kind, category=claim.category, content=observe_memory._preserve_block_names(claim.content, unit),
             tags=() if unit is None else tuple(unit.tags), context=None if unit is None else unit.context, relations=(),
@@ -221,7 +227,7 @@ def with_unit_linked(units: NamedUnits, args: Mapping[str, Any], clock: Clock) -
         body = observe_memory._append_rich(observe_memory._remove_unit(units.before.body, *claim.span), rendered)
     except observe_memory.ObserveMemoryError:
         raise Wrong(PYTHON_REFUSES) from None
-    return with_body(units.before, units.now, body, clock), claim.anchor
+    return with_body(units.before, units.now, body, clock), claim.anchor, False
 
 
 @dataclasses.dataclass(frozen=True)

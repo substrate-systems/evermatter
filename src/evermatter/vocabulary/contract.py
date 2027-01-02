@@ -515,9 +515,12 @@ def history_refusal(
     level, absent = _history_storage_level(root, spec, policy=policy, tombstones=tombstones)
     if level < egress.LEVEL_FULL:
         return {"subject": spec.name, "available": False, "reason": "audience_restricted"}
-    if absent:
-        return None
-    names = registry_history.kept_names(root, directory, suffix=".yaml")
+    # A version that only the store holds yet is listed and restored from there, so it is admitted by that name here.
+    names = registry_history.stored_names(root, spec.stem)
+    if names is None:
+        if absent:
+            return None
+        names = registry_history.kept_names(root, directory, suffix=".yaml")
     if names is None or any(
         egress.release_level_for_path_only(
             root, f"{directory}/{name}", policy=policy, tombstones=tombstones,

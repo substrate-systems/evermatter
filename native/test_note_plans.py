@@ -851,7 +851,7 @@ CALLS[EDIT] = {
         # A claim under a heading keeps its kind and its rows, and may take several lines.
         corrected("Gated pier", shown(1, "unit_ref"), f"Keep two bells.\n\nThe [[{TIDE}]] says why.", tags=["pier"]),
         corrected("Gated pier", shown(1, "unit_ref"), "One bell.\n\n## Finding\n\nIt rang", "page_unported"),
-        corrected("Gated pier", shown(1, "unit_ref"), "Keep one bell", "args_unported", links=[]),
+        corrected("Gated pier", shown(1, "unit_ref"), "Keep one bell", links=[]),
         add("Gated pier", "A bell with a day", as_of="2026-01-02"),
         corrected("Gated pier", shown(17, "unit_ref"), "Another day"),
     ],

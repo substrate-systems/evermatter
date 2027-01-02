@@ -1,8 +1,8 @@
 //! A claim of a stored note that gains relations (`observe_memory` with `assess` and relations only).
 //!
-//! A line has no place for a relation, so Python writes it anew at the end of the note, under a heading of its kind and
-//! with the name that it had. A claim that has a heading already keeps every byte, and only the rows of its relations
-//! are new.
+//! A line stays a line, and only gets a name when it has none. Under another kind than its own Python writes it anew at the
+//! end of the note, below a heading of that kind and with the name that it had. A claim that has a heading already keeps
+//! every byte. The relations are rows beside the text.
 
 use rusqlite::Connection;
 use serde::Deserialize;
@@ -17,6 +17,7 @@ use super::relations::{self, Earlier, Link, Others};
 use super::terminal::{Added, Note};
 use super::unlinked::{is_told, without};
 use super::{back, clock, is_reserved, observed_archive, require, stated, units, Namer, Vault, COMMAND, OPERATION};
+use crate::derive::parse::split;
 use crate::derive::text::lines;
 use crate::derive::unicode::strip;
 use crate::derive::units::{Form, Unit};
@@ -107,14 +108,22 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         // Such a claim keeps its kind, and Python refuses another one.
         require(!names_kind || kind.as_ref() == Some(&old.unit.kind), ArgsUnported)?;
         Some(Body::kept(held.text.stored.as_str()))
+    } else if kind.is_none() {
+        // This engine does not write the sources of a line into the header of its page.
+        require(!relations::are_citations(&links, inputs, rules), ArgsUnported)?;
+        match &unnamed {
+            None => Some(Body::kept(held.text.stored.as_str())),
+            Some((name, _)) => {
+                let named = old.with_name(&held.text, name)?;
+                observation::rebuilt(&held.text.stored, split(&named).body, &given.day)
+            }
+        }
     } else {
         let words = old.words()?;
         // The mark of a line that had a name goes with it, to the end of the block's one paragraph.
         let is_named = unnamed.is_none();
         require(!is_named || is_paragraph(&words.content), PageUnported)?;
         let content = if is_named { format!("{} ^{anchor}", words.content) } else { words.content.clone() };
-        // Python refuses a line without a kind.
-        let kind = Some(kind.ok_or_else(|| back(ArgsUnported))?);
         let claim = moved.insert(Observation { kind, content, ..words });
         observation::added(&without(&held.text, old.unit)?, claim, false, &anchor, &given.day)
     };
@@ -129,13 +138,16 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     if let Some(moved) = &moved {
         require(says(added, old.unit, moved), PageUnported)?;
         require(added.block_names.iter().eq(unnamed.is_none().then_some(&anchor)), PageUnported)?;
+    } else if !has_heading {
+        require(added.form == Form::Compact && has_words(added, old.unit), PageUnported)?;
     }
     let note = Side::of(&after, rules)?;
     let (mut ids, mut others) = (given.ids(), Others::new(store, inputs, rules));
     let told = (given.audience.as_str(), Some(claim.why.as_str()));
     let relations = relations::changed(store, &note, (&anchor, Earlier::Stay), &links, &mut others, &mut ids, told)?;
     // Python saves nothing for a claim that has all of them.
-    let relations = relations.filter(|gained| !has_heading || !gained.edges.is_empty()).ok_or_else(|| back(ArgsUnported))?;
+    let is_written = moved.is_some() || unnamed.is_some();
+    let relations = relations.filter(|gained| is_written || !gained.edges.is_empty()).ok_or_else(|| back(ArgsUnported))?;
 
     let note = Note { rules, inputs, side: &note, units: &units };
     let added = Added {
@@ -149,7 +161,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         body: &new.text.body,
         before: &held.base.sha256,
         after: &after.source_hash,
-        removed: (!has_heading).then(|| (old.unit, held.text.body.as_str(), old.name.clone())),
+        removed: moved.is_some().then(|| (old.unit, held.text.body.as_str(), old.name.clone())),
     };
     let [_, second] = clock(given)?;
     let archive = observed_archive(act.step(), &held, &after, Some(&relations.digest));
@@ -180,13 +192,17 @@ fn is_paragraph(line: &str) -> bool {
     lines(line).len() == 1 && opens && !is_item
 }
 
+/// Whether the unit has the words of the line.
+fn has_words(unit: &Unit, line: &Unit) -> bool {
+    let keys = |unit: &Unit| -> Vec<String> { unit.categories.iter().map(|(_, key)| key.clone()).collect() };
+    (&unit.content, &unit.tags, &unit.context) == (&line.content, &line.tags, &line.context) && keys(unit) == keys(line)
+}
+
 /// Whether the block says what the line said, and no more.
 fn says(block: &Unit, line: &Unit, asked: &Observation) -> bool {
-    let keys = |unit: &Unit| -> Vec<String> { unit.categories.iter().map(|(_, key)| key.clone()).collect() };
     block.form == Form::Rich
         && asked.kind.as_ref() == Some(&block.kind)
-        && (&block.content, &block.tags, &block.context) == (&line.content, &line.tags, &line.context)
-        && keys(block) == keys(line)
+        && has_words(block, line)
         && block.relations.is_empty()
         && ROWS[4..].iter().all(|row| block.metadata.get(row).is_none())
 }

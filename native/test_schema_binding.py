@@ -20,7 +20,7 @@ import sqlite3
 import subprocess
 import sys
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -582,25 +582,42 @@ def test_a_session_is_told_the_goals_of_the_project_that_the_engine_bound(shippe
         assert _saves(shipped) - made == {"core": 2, "answered": 2}
 
 
+def _until_met(service: Any, fault: str, save: Callable[[int], None]) -> None:
+    """Call ``save`` with a new number until one meets the fault. The core may give a save back before that, and Python then makes
+    it: nothing failed there, so such a save proves nothing."""
+    planted = service.root / "fault"
+    for number in range(5):
+        made = _saves(service)
+        save(number)
+        if not planted.exists():
+            return
+        planted.unlink()  # or a save that leads up to the next one meets it
+        print(f"{fault}: Python made save {number}", dict(_saves(service) - made))
+    raise AssertionError(f"no save met the fault; the saves of this worker by writer: {dict(_saves(service))}")
+
+
 @pytest.mark.parametrize("fault", ["gone", "lost", "before", "after"])
 def test_a_bind_over_a_crash_is_saved_once_and_answered_the_same(shipped, fault):
     """The engine ends before it reads the save (``gone``) or with its reply unsent (``lost``), or the worker ends right
     before or after the engine's commit. The same call is sent again."""
-    target = f"example.org/tools/{fault}"
-    _by_core(shipped, "example.org/tools/warmth")
-    before = _stored(shipped)
-    worker = shipped.pid("worker")
-    (shipped.root / "fault").write_text(fault)
+    target, first, before, worker = "", None, ("", 0), None
 
     def sent() -> dict[str, Any] | None:
         reply = result_of(shipped.post_mcp("manage_memory", {"operation": OPERATION[BIND], "arguments": {
-            "project": "atlas", "target": target}}, shipped.owner, key=f"bind-{fault}"))
+            "project": "atlas", "target": target}}, shipped.owner, key=f"bind-{target}"))
         found = reply.get("structuredContent", {})
         return found if "outcome" in found or "user_summary" in found and "target" in found else None
 
-    first = None
-    with contextlib.suppress(httpx.HTTPError, OSError, KeyError, ValueError, AssertionError):
-        first = sent()
+    def save(number: int) -> None:
+        nonlocal target, first, before, worker
+        target = f"example.org/tools/{fault}-{number}"
+        _by_core(shipped, "example.org/tools/warmth")
+        first, before, worker = None, _stored(shipped), shipped.pid("worker")
+        (shipped.root / "fault").write_text(fault)
+        with contextlib.suppress(httpx.HTTPError, OSError, KeyError, ValueError, AssertionError):
+            first = sent()
+
+    _until_met(shipped, fault, save)
     if fault in ("before", "after"):
         assert first is None
         shipped.until(lambda: shipped.pid("worker") not in (None, worker), 60)
@@ -695,31 +712,44 @@ def test_the_service_reads_the_registry_that_the_engine_saved_at_once(shipped):
 def test_a_registry_is_saved_once_over_a_crash_and_answered_the_same(shipped, operation, fault):
     """The faults of `test_a_bind_over_a_crash_is_saved_once_and_answered_the_same`, for the registry: a second save would be refused
     as one of an older text, and a person told that a save failed which stands."""
-    _forms_by_core(shipped)
-    key = f"{fault}-chart"
-    if operation == "save":
-        arguments = {"proposal": _form(key), "expected_hash": _known(shipped)[0]}
-    else:
-        _saved(shipped, "save", f"{key}-in", proposal=_form(key), expected_hash=_known(shipped)[0])
-        left = _saved(shipped, "save", f"{key}-out", proposal={"remove": [key]}, expected_hash=_known(shipped)[0])
-        arguments = {"version": left["saved"]["history"]["version"], "expected_hash": _known(shipped)[0]}
-    before, worker = _forms(shipped), shipped.pid("worker")
-    (shipped.root / "fault").write_text(fault)
+    key, arguments, before, worker = "", {}, _forms(shipped), None
     replies: list[dict[str, Any]] = []
 
     def answered() -> bool:
+        """Whether the service answered the call at last. A client sends it again after a refusal that says so, which a worker
+        gives while it still warms up."""
         with contextlib.suppress(httpx.HTTPError, OSError, KeyError, ValueError, AssertionError):
-            replies.append(_saved(shipped, operation, f"{operation}-{fault}", **arguments))
-        return bool(replies)
+            reply = _saved(shipped, operation, f"{operation}-{key}", **arguments)
+            if (reply.get("error") or {}).get("status") != "retryable":
+                replies.append(reply)
+                return True
+        return False
 
-    is_answered = answered()
+    def save(number: int) -> None:
+        nonlocal key, arguments, before, worker
+        _forms_by_core(shipped)
+        key = f"{fault}-{operation}-{number}"
+        if operation == "save":
+            arguments = {"proposal": _form(key), "expected_hash": _known(shipped)[0]}
+        else:
+            _saved(shipped, "save", f"{key}-in", proposal=_form(key), expected_hash=_known(shipped)[0])
+            left = _saved(shipped, "save", f"{key}-out", proposal={"remove": [key]}, expected_hash=_known(shipped)[0])
+            arguments = {"version": left["saved"]["history"]["version"], "expected_hash": _known(shipped)[0]}
+        before, worker = _forms(shipped), shipped.pid("worker")
+        replies.clear()
+        (shipped.root / "fault").write_text(fault)
+        answered()
+
+    _until_met(shipped, fault, save)
+    is_answered = bool(replies)
     if fault in ("before", "after"):
-        assert not is_answered
+        assert not is_answered, replies
         shipped.until(lambda: shipped.pid("worker") not in (None, worker), 60)
         if fault == "before":
             assert _forms(shipped) == before, "a worker that ended before the commit left something"
+    if not is_answered:
+        shipped.until(answered, 120)
     shipped.until(answered, 120)
-    replies.append(_saved(shipped, operation, f"{operation}-{fault}", **arguments))
     told = [{name: (reply.get(name), replies[0].get(name)) for name in {*reply, *replies[0]} if reply.get(name) != replies[0].get(name)}
             for reply in replies]
     assert not any(told), json.dumps(told, default=str)[:3000]

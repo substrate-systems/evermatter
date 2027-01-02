@@ -517,14 +517,14 @@ CASES: tuple[Case, ...] = (
     )),
     # A claim under a heading by its name, with everything that a call can name, and one of a line by the id of a read.
     Case("edit_note/supersede_by_name", (
-        _create("Hoist log", "It is checked at noon.\n\n## Observations\n- [finding] The hoist jammed #harbor (at noon)\n\n"
-                "## Hypothesis\n- category: finding\n- id: salt\n\nSalt got into the hoist."),
-        _edit("Hoist log", "supersede_observation", unit="salt", text="Sand got into the hoist", category="rule",
+        _create("Winch log", "It is checked at noon.\n\n## Observations\n- [finding] The winch jammed #harbor (at noon)\n\n"
+                "## Hypothesis\n- category: finding\n- id: salt\n\nSalt got into the winch."),
+        _edit("Winch log", "supersede_observation", unit="salt", text="Sand got into the winch", category="rule",
               kind="finding", tags=["Tides"], context="by day", as_of="2026-02-03",
               links=[{"relation": "supports", "page": _TIDE}]),
-        _read("Hoist log", "units"),
-        _edit("Hoist log", "supersede_observation", unit=_unit(0), text="The hoist ran"),
-        _read("Hoist log"), _read("Hoist log", "units"), _read(_TIDE),
+        _read("Winch log", "units"),
+        _edit("Winch log", "supersede_observation", unit=_unit(0), text="The winch ran"),
+        _read("Winch log"), _read("Winch log", "units"), _read(_TIDE),
     )),
     # A page says in its header and in lines of its prose what it relates to. The answer to an edit of it, and to one of a
     # page at the other end, has every one of these, although the save changes none. Another hand wrote relations that a save
@@ -804,7 +804,7 @@ CASES: tuple[Case, ...] = (
         Step("save_source", {"title": "Keeper's letter", "source_kind": "letter",
                              "content": "Dear harbor,\r\n\tthe lamp is lit — 港口.\n\n\nYours  \n"}, SAVED),
         _read("Keeper's letter"),
-    ), python=_PYTHONS),
+    )),
     Case("save_evidence/original", (
         Step("save_evidence", {"scope": "harbor", "category": "logs", "name": KEPT_ORIGINAL, "text": "watch,bells\r\n1,8\r\n"},
              SAVED),

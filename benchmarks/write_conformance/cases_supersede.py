@@ -185,7 +185,7 @@ CASES: tuple[Case, ...] = (
         _other_hand("Sick bell", 0xEB, "sensitivity: health"), _replaced("Sick bell"), _old("Sick bell"), _new("Sick bell"),
     )),
     Case("supersede_note/entity", (_replaced("Guild bell", note="Marlowe Tide Cooperative"), _new("Guild bell")), python=_PYTHONS),
-    Case("supersede_note/source", (_letter_of("Maker bell"), _replaced("Maker bell", "INVALID_REPLACE", note=_reply(0, "path"))), python=_REFUSED),
+    Case("supersede_note/source", (_letter_of("Maker bell"), _replaced("Maker bell", "INVALID_REPLACE", note=_reply(0, "path")))),
     Case("supersede_note/withheld", (
         _replaced("Outside bell", "WRITE_REFUSED", note="Dockside mooring checklist")._replace(external=True),
         _read("Dockside mooring checklist"),

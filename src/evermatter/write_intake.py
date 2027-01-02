@@ -3517,7 +3517,7 @@ class Admission:
         One read has a bound that a loaded process can miss, so a miss is read again until `until`, and for a moment
         even after that. An answer budget ends the repeats with its own wait, which is spent by a refusal, and that moment.
         """
-        from .collection_refs import TitleAmbiguity
+        from .collection_refs import CreateRunning, TitleAmbiguity
         from .writer_lease import ClaimState, get_manager
 
         answer_by = save_answer.wait_deadline()
@@ -3528,6 +3528,10 @@ class Admission:
                 return ClaimState.FREE if claimed is None else get_manager().idempotency.claim_state(claimed)
             except TitleAmbiguity:
                 raise  # the call names no one collection, so it cannot run either
+            except CreateRunning:
+                # The collection is being made, so it holds no row of an earlier send. One that an earlier send saved into a
+                # collection of this title went with that collection, or stands where it was renamed to.
+                return ClaimState.FREE
             except (OSError, sqlite3.Error, OpError, RuntimeError, request_budget.ReadBudgetExhausted) as error:
                 if isinstance(error, request_budget.ReadBudgetExhausted) or time.monotonic() >= until:
                     log.warning("write intake could not read the claim of a %s save", self.command.name, exc_info=True)

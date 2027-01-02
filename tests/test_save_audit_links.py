@@ -6,6 +6,7 @@ wrong one the journal has another request than the one that Python carried out, 
 
 from __future__ import annotations
 
+import itertools
 import json
 import re
 from collections.abc import Mapping
@@ -55,13 +56,15 @@ from evermatter.save_audit_pages import REPLACED_TEXT
 
 pytestmark = pytest.mark.timeout(900)
 
+_CHANGES = itertools.count(1)
 CLAIM = "\n## Hypothesis\n- category: finding\n- id: strong\n\nThe crane lifts a boat.\n"
 
 
 def edited(harbour: Harbour, page: str, action: str, *, asked: Mapping[str, Any] | None = None, **given: Any) -> str:  # noqa: F811
     """Have Python make an edit of ``page``, and leave what the core leaves with it, whose journal has ``asked`` for the
     arguments that differ."""
-    args = {"note": page, "action": action, "why": "An invented change.", **given}
+    # A reason of its own: the log takes the same entry once in a minute, and a link changes no page beside it.
+    args = {"note": page, "action": action, "why": f"The invented change {next(_CHANGES)}.", **given}
     mark = marked(harbour.root)
     tool, wire = public_surface.public_surface().unspell("edit_note", args)
     with request_scope(owner_principal(surface="mcp")):
@@ -127,6 +130,22 @@ def test_right_links_of_an_observation_have_no_difference(harbour):  # noqa: F81
     edited(harbour, rope, "edit_observation", observation=claim_of(harbour, rope), text="The rope is new.")
     audit = audited(harbour.root)
     assert (judged(audit), elsewhere(audit)) == (({}, {}, 7), {})
+
+
+def test_a_line_that_gets_links_stays_a_line(harbour):  # noqa: F811
+    """Catches a rule that wants a heading over a line that only got a link: the first one names it, the next one leaves every
+    byte. A line under a name that the save did not give is a difference."""
+    crane, winch = pages(harbour, "Crane", "Winch")
+    words = line_of(harbour, crane)
+    edited(harbour, crane, "link_observation", span=words, **links(("supports", "Quay")))
+    named = harbour.text(crane)
+    assert re.search(rf"^- \[finding\] {re.escape(words)} #harbor \^\S+$", named, re.MULTILINE), named
+    edited(harbour, crane, "link_observation", span=words, kind="observation", **links(("refines", "Jetty")))
+    assert harbour.text(crane) == named
+    wrong = edited(harbour, winch, "link_observation", span=line_of(harbour, winch), asked=links(("refines", "Quay")),
+                   **links(("supports", "Quay")))
+    audit = audited(harbour.root)
+    assert (judged(audit), elsewhere(audit)) == (({wrong: [LINKS_LOST]}, {}, 3), {})
 
 
 #: What the journal says the caller asked for, in place of one link to "Quay" on the claim "strong".
@@ -331,18 +350,30 @@ def test_a_line_that_nobody_accepted_is_found(harbour, asked, found):  # noqa: F
     assert found in judged(audit)[0].get(wrong, ()), (judged(audit), elsewhere(audit))
 
 
-@pytest.mark.usefixtures("corpus_cache_on")
-def test_an_accepted_suggestion_changes_one_line_of_its_page(harbour):  # noqa: F811
-    """Catches a core that loses or changes a line of the page beside the one that it writes."""
+def _accepted_as(harbour: Harbour, link: str, *, text: str = "The round follows") -> list[str]:  # noqa: F811
+    """What the audit says of an accepted suggestion whose page has ``link`` in its new line, and ``text`` in its first one."""
     (round_,) = naming(harbour, "Round")
     item = suggested(harbour, round_, harbour.at("Quay"))
     args = {"ref": item["ref"], "path": round_, "expected_hash": item["source_content_hash"], "expected_fingerprint": item["fingerprint"],
             "why": "The text says so.", "requested_relation": "supports"}
-    text, mark = harbour.text(round_), marked(harbour.root)
-    harbour.write({round_: text.replace("The round follows", "The rounds follow").rstrip("\n") + "\n\n## Relations\n- supports [[Quay]]\n"})
+    page, mark = harbour.text(round_), marked(harbour.root)
+    harbour.write({round_: page.replace("The round follows", text).rstrip("\n") + f"\n\n## Relations\n- supports {link}\n"})
     token = left_by_core(harbour, save_state_accept.OPERATION, args, {"path": round_}, mark)
     restated(harbour, token, "connect_memory", {"operation": save_state_accept.OPERATION, "arguments": args}, round_, mark)
-    assert judged(audited(harbour.root))[0] == {token: [REPLACED_TEXT]}
+    return judged(audited(harbour.root))[0][token]
+
+
+@pytest.mark.usefixtures("corpus_cache_on")
+def test_an_accepted_suggestion_changes_one_line_of_its_page(harbour):  # noqa: F811
+    """Catches a core that loses or changes a line of the page beside the one that it writes."""
+    assert _accepted_as(harbour, "[[Quay]]", text="The rounds follow") == [REPLACED_TEXT]
+
+
+@pytest.mark.usefixtures("corpus_cache_on")
+@pytest.mark.parametrize(("link", "is_another"), [("[[Quay]]", False), ("[[Quay#Care]]", True)], ids=["the page", "a part of it"])
+def test_an_accepted_suggestion_names_the_whole_page(harbour, link, is_another):  # noqa: F811
+    """Catches a core whose new line names a part of the page that was suggested."""
+    assert (OTHER_SUGGESTION in _accepted_as(harbour, link)) is is_another
 
 
 def test_the_rule_knows_each_way_in_which_a_suggestion_is_found():

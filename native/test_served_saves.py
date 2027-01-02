@@ -63,7 +63,9 @@ CORE = {"manage_memory_file/append": "manage_memory_file/append_archived"}
                         "Python: create_note vault_layout"}),
     ("save_episode", {"args_unported", "derivation_behind", "registry_skew", "Python: add_observation args_unported",
                       # Another writer's page comes or goes in the meantime.
-                      "Python: add_observation registry_skew"}),
+                      "Python: add_observation registry_skew",
+                      # The cases correct a source, which needs `options`.
+                      "Python: save_source args_unported"}),
     ("add_record", {"args_unported", "path_held"}),  # one case asks for a new collection in a folder that has one
     ("edit_record", {"args_unported"}),
     ("add_plan_item", {"args_unported", "registry_skew"}),

@@ -23,7 +23,7 @@ import traceback
 import uuid
 from collections import Counter
 from collections.abc import AsyncIterator, Collection, Mapping, Sequence
-from contextlib import AsyncExitStack, asynccontextmanager, closing
+from contextlib import AsyncExitStack, asynccontextmanager, closing, nullcontext
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -592,10 +592,13 @@ async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, An
                     await asyncio.to_thread(between.before, vault, step.meanwhile)
                     outcome = serve.Outcome(False, {})
                 else:
-                    if step.meanwhile and not arguments.served:
+                    # Such a call names its item by an id that says which text of the page it is about.
+                    is_late = bool(step.meanwhile) and not arguments.served and step.tool == "decide_review_item"
+                    if step.meanwhile and not arguments.served and not is_late:
                         await asyncio.to_thread(between.before, vault, step.meanwhile)
                         await asyncio.to_thread(_titles_at_hand, vault)
-                    outcome = await asyncio.wait_for(candidate.call(at, step, sent), CALL_SECONDS)
+                    with between.as_the_save_begins(vault, step.meanwhile) if is_late else nullcontext():
+                        outcome = await asyncio.wait_for(candidate.call(at, step, sent), CALL_SECONDS)
                     # A large vault can still build its index when a save comes. Python saves nothing then and asks for the
                     # same call again, as a client sends it. Without it every later save starts from another store.
                     while arguments.real and _saves_later(outcome) and again < AGAIN:

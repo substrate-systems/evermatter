@@ -400,8 +400,11 @@ class Asked:
             yield OTHER_VERSION
         units = NamedUnits(before, now, save.path, *held)
         if args["action"] == "link_observation":
-            page, name = with_unit_linked(units, args, clock)
-            yield from self._has_links(save, name, _links(args), left, revision, is_all=False)
+            page, name, is_line = with_unit_linked(units, args, clock)
+            asked = _links(args)
+            if is_line and not self._relations_of(revision) and self._only_cites(asked, now, revision):
+                raise Unsettled("unit_links")  # Python adds the sources of a line to those of its page
+            yield from self._has_links(save, name, asked, left, revision, is_all=False)
             left.extend(units.unread)
             yield from self._one_of([page], now, left)
             return
@@ -443,13 +446,7 @@ class Asked:
                for path, anchor, action, relation in changed):
             yield LINKS_LOST  # another unit lost or got one, or this one lost what the request leaves alone
             return
-        held = self._conn.execute(
-            "SELECT r.relation_type, coalesce(u.parent_path, r.target_page_path), coalesce(u.anchor, ''), r.created_revision "
-            "FROM store_unit_ids AS s JOIN store_relationships AS r ON r.source_unit_id = s.id "
-            "LEFT JOIN store_unit_ids AS u ON u.id = r.target_unit_id WHERE s.parent_path = ? AND s.anchor = ? "
-            "AND r.created_revision <= ? AND (r.retired_revision IS NULL OR r.retired_revision > ?)",
-            (save.path, name, revision, revision)).fetchall()
-        found, earlier = [each[:3] for each in held if each[3] == revision], [each[:3] for each in held if each[3] != revision]
+        found, earlier = self._held_by(save.path, name, revision)
         if is_all:
             if any(shipped.resolve(label).definition is None for label, *_ in earlier):
                 left.append("links")  # only the vault's registry knows whether an edit leaves it, or what the request calls it
@@ -465,6 +462,19 @@ class Asked:
             yield from self._relations(asked, found, left, revision)
         elif found:
             yield LINKS_LOST
+
+    def _held_by(
+        self, path: str | None, name: str, revision: int | None,
+    ) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str]]]:
+        """The kind, the page and the unit of each relation that the unit ``name`` of ``path`` had after the commit of
+        ``revision``: those that this commit added, and the others."""
+        held = self._conn.execute(
+            "SELECT r.relation_type, coalesce(u.parent_path, r.target_page_path), coalesce(u.anchor, ''), r.created_revision "
+            "FROM store_unit_ids AS s JOIN store_relationships AS r ON r.source_unit_id = s.id "
+            "LEFT JOIN store_unit_ids AS u ON u.id = r.target_unit_id WHERE s.parent_path = ? AND s.anchor = ? "
+            "AND r.created_revision <= ? AND (r.retired_revision IS NULL OR r.retired_revision > ?)",
+            (path, name, revision, revision)).fetchall()
+        return [each[:3] for each in held if each[3] == revision], [each[:3] for each in held if each[3] != revision]
 
     def _replaces(
         self, units: NamedUnits, made: Replacement, asked: set[tuple[str, str]], left: list[str], revision: int | None,

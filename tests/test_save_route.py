@@ -179,7 +179,7 @@ def test_no_setting_sends_a_command_to_the_core_that_the_release_does_not_open(
     assert save_route.status()["commands"] == {
         **dict.fromkeys(PORTED, {"state": "off", "reason": "not_open"}), **dict.fromkeys(OPEN, {"state": "on"}),
         **dict.fromkeys(SETTINGS, {"state": "off"})}
-    for closed in ("connect_memory", "change_records"):
+    for closed in sorted({*PORTED} - {*OPEN}):
         with pytest.raises(SystemExit) as refused:
             cli.main(["save-core", "on", "add_observation", closed])
         assert refused.value.code == 2 and f"keeps {closed} in the service" in capsys.readouterr().err
