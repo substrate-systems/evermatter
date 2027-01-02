@@ -8,14 +8,14 @@ A rule in code that recognises a complaint would need a list of words for each l
 
 `always` joins the closed set of modes, so the catalogue needs no new column. `disable-model-invocation: true` and a status that switches the skill off win over it.
 
-## D3. The reply lifts the skill from the released list
+## D3. The marked skills stand beside the list, as the turn's own items do
 
-The connector's last step moves the marked items out of the list that the terminal filter released. It can therefore show nothing that the list did not hold. Both engines sort the marked skills first, so the list holds them.
+The list is sent once in a conversation: a caller that holds it gets none of it again. The turn that needs a marked skill is often a late one, so these skills stay outside the list and its generation, and both engines send them on every turn. The release check decides them like every other item of the block.
 
 ## D4. The marked skills yield last
 
 A reply gives up every other optional block before them, except the first lead, which is the message's own find. Where the caller's size holds only the status, they go too: a recall that answered before still answers.
 
-## D5. At most three
+## D5. They have a room of their own, 1200 characters
 
-Each costs a line in every reply. The fourth and later ones stay in the list in their first places.
+What they take, the finds of the turn lose, so the room holds two or three skills. Each has up to 400 characters for its summary and as many for when to use it, because a skill that nobody may miss must say in the recall itself what it is for. A further one stands first in the list, and the reply says so: a mark that does nothing in silence would mislead its owner.

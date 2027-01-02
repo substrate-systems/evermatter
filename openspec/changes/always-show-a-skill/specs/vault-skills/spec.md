@@ -2,25 +2,35 @@
 
 ### Requirement: The owner can mark a skill as always shown
 
-A skill page with `always-show: true` SHALL have the invocation mode `always`, unless another key or its status keeps it from being offered. The listing SHALL hold such skills before all others.
+A skill page with `always-show: true` SHALL have the invocation mode `always`, unless another key or its status keeps it from being offered. Marked skills SHALL come in `always`, within 1200 characters, and a marked skill without room there SHALL stand first in the listing, which `always_advice` then says.
 
 #### Scenario: A marked skill that is switched off
 
 - **WHEN** a marked skill also has `disable-model-invocation: true` or a status that switches it off
 - **THEN** no recall shows it
 
-#### Scenario: A list with no room for every skill
+#### Scenario: More marked skills than `always` has room for
 
-- **WHEN** the list has room for one line and the marked skill is the last by name
-- **THEN** that line is the marked skill's
+- **WHEN** the owner marks four skills and two of them fit
+- **THEN** `always` holds two, the other two stand first in the listing, and `always_advice` says so
 
-### Requirement: A recall shows the marked skills at any size
+#### Scenario: A caller who cannot see the page
 
-A recall through the connector SHALL move at most three marked skills from the released listing to `always`, each with its name, when to use it and its reference. It SHALL say beside them that the owner wants them used unasked. A reply that is cut to its size SHALL give up every other optional block before these, except the first lead that the message found.
+- **WHEN** a caller may not see a marked skill
+- **THEN** the reply neither shows it nor says that one exists
+
+### Requirement: A recall shows the marked skills on every turn and at any size
+
+`always` SHALL stay outside `generation` and SHALL be sent on every turn, also when the listing is `unchanged`. `always_advice` SHALL say that the owner wants these skills used unasked. A reply that is cut to its size SHALL give up every other optional block before these, except the first lead that the message found.
+
+#### Scenario: A later turn of a conversation
+
+- **WHEN** a caller that holds the listing sends a turn that names no skill
+- **THEN** the listing comes back `unchanged` and the reply carries the marked skill with its reference
 
 #### Scenario: A short reply to a message that names no skill
 
-- **WHEN** the owner marked a skill, the whole list does not fit the reply, and the message shares no word with the skill
+- **WHEN** the whole list does not fit the reply, and the message shares no word with the marked skill
 - **THEN** the reply carries the marked skill with its reference, and `omitted` still names the skills list
 
 #### Scenario: The size holds only the status
@@ -28,7 +38,14 @@ A recall through the connector SHALL move at most three marked skills from the r
 - **WHEN** a caller asks for a size that holds the status of a recall and nothing more
 - **THEN** the recall answers without the marked skill and is not refused because of it
 
-#### Scenario: A caller who cannot see the page
+## MODIFIED Requirements
 
-- **WHEN** the released listing does not hold a marked skill
-- **THEN** the reply neither shows it nor says that one exists
+### Requirement: The catalogue's listing does not depend on the turn
+
+Whole items SHALL fit within `skills_max_chars`: skills before collections, each in name order, but marked skills without room in `always` before all others.
+The listing, `omitted` and `generation` SHALL NOT depend on the turn.
+
+#### Scenario: A catalogue that fits ignores the turn
+
+- **WHEN** every visible item fits within `skills_max_chars`
+- **THEN** the catalogue lists them all in fit order, whatever the turn touches
