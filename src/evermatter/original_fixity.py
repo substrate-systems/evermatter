@@ -1615,7 +1615,7 @@ def _trash_changed(vault: Path, filesystem, parent, damaged_name: str, written: 
     with filesystem.parent(planned.parent.as_posix(), create=True, access="mutate").require() as folder:
         leaf = free_trash_path(planned, lambda slot: _exists(filesystem, folder, slot.name)).name
         metadata = {
-            "original_path": row.path, "trashed_at": now.isoformat(), "deleted_by": "exomem",
+            "original_path": row.path, "trashed_at": now.isoformat(), "deleted_by": "evermatter",
             "reason": "original_fixity", "cause": cause,
             "expected_sha256": row.sha256, "found_sha256": hashed.sha256,
         }
