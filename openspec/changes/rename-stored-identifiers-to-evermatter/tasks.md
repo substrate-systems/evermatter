@@ -44,9 +44,10 @@
 
 ## 8. Names that a new install still creates (D8)
 
-- [x] 8.1 Release one: every reader in the D8 table accepts both names, with a test for each old and new name Done 2027-01-01: tests/test_renamed_sealed_version.py, test_renamed_view_stamp.py, test_renamed_managed_install.py, test_renamed_log_names.py, test_canary_systemd.py, test_upload_block.py. `upload_sender.sh` still reads three headers under the old spelling only; it ships with the server that writes them, and writers emit both, so decide it before the old spelling is dropped.
+- [x] 8.1 Release one: every reader in the Python package and the scripts for a name in the D8 table accepts both names, with a test for each old and new name Done 2027-01-01: tests/test_renamed_sealed_version.py, test_renamed_view_stamp.py, test_renamed_managed_install.py, test_renamed_log_names.py, test_canary_systemd.py, test_upload_block.py. `upload_sender.sh` still reads three headers under the old spelling only; it ships with the server that writes them, and writers emit both, so decide it before the old spelling is dropped.
 - [x] 8.2 Release one: a test reads a collection page that carries either view stamp, and replans a history entry and a fold sealed with either key Done 2027-01-01: test_renamed_view_stamp.py and test_renamed_sealed_version.py.
-- [ ] 8.3 Release two, after 8.1 has shipped: writers follow the D8 table; a fresh temporary home holds nothing under an old name from this table after setup, one save and one history read
+- [ ] 8.3 Release two, after 8.1 and 8.4 have shipped: writers follow the D8 table; a fresh temporary home holds nothing under an old name from this table after setup, one save and one history read
+- [ ] 8.4 Before 8.3: the Rust engine under `native/` accepts both view stamps and both version keys, and reserves both stamp names, shipped in a release before any writer moves
 
 ## 7. Compatibility window (optional for archive)
 

@@ -752,13 +752,10 @@ an install on its own, and after a move `upgrade.sh` and the unattended upgrade
 use the new names. The state directory that `evermatter move-state` handles and the in-vault `.exomem`
 directory are untouched by this move.
 
-These names are boundary decisions and do not move:
-
-- `%LOCALAPPDATA%\Exomem\managed-install.json`
-- `~/Library/Logs/Exomem`
-- `~/.cache/exomem`
-- the temp-dir `exomem/logs` fallback
-- the recall canary units `exomem-recall-canary.service` and `exomem-recall-canary.timer`
+`~/.cache/exomem` is a boundary decision and does not move. The Windows managed install record
+(`%LOCALAPPDATA%\Exomem\managed-install.json`), the log folder (`~/Library/Logs/Exomem` and the
+temp-dir `exomem/logs` fallback) and the recall canary units keep an existing name; what a new
+install creates for them changes in a later release.
 
 This release still creates the record, the two log folders and the canary units
 under these names. When only the `evermatter` name exists, as after a return from a
