@@ -10,7 +10,7 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 
-from . import freshness, layout, lexstore, reserved_paths, source_custody, state_paths
+from . import freshness, layout, lexstore, privacy_log, reserved_paths, source_custody, state_paths
 from .log_events import log_event
 from .state_migration import vault_store_recorded
 from .vault import VaultLockError, _InterprocessFileLock
@@ -215,7 +215,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--vault", type=Path, required=True)
     args = parser.parse_args()
-    outcome = build(args.vault.resolve())
+    # Only a cell's Job runs this module, and the cluster's admission rule fixes that Job's settings without the cell flag.
+    with privacy_log.redacted_whatever_the_settings():
+        outcome = build(args.vault.resolve())
     print(f"Catalogue build: {outcome}.")
     return 1 if outcome == "unavailable" else 0
 

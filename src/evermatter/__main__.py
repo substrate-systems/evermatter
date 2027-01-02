@@ -160,7 +160,8 @@ def _main(argv: list[str] | None) -> int:
         privacy_log.install_hosted_log_redaction()
     if raw[:1] and raw[0] in _LEAN_COMMANDS:
         env_compat.refuse_process_conflicts()
-        return _run_command(raw[0], raw[1:])
+        with privacy_log.redacted_whatever_the_settings():
+            return _run_command(raw[0], raw[1:])
     from .runtime_resources import bootstrap, preload_local_dotenv_policy
 
     preload_local_dotenv_policy()

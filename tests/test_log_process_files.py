@@ -81,10 +81,13 @@ def test_every_role_of_a_cell_keeps_content_out_of_its_log_file(tmp_path: Path, 
         assert written and ("Harbour notes.pdf" in written) is kept, role
 
 
-@pytest.mark.parametrize("command", ["cell-media-census", "cell-import"])
-@pytest.mark.parametrize(("flag", "kept"), [("1", False), (None, True)])
+@pytest.mark.parametrize(
+    ("command", "flag", "kept"),
+    [("cell-backup", "1", False), ("cell-backup", None, False), ("cell-import", "1", False), ("cell-import", None, True)],
+)
 def test_a_cell_job_keeps_content_out_of_what_it_prints(monkeypatch, command, flag, kept) -> None:
-    """A Job opens no log file: its warnings go to stderr, and the pod's log keeps them."""
+    """A Job opens no log file: its warnings go to stderr, and the pod's log keeps them. The backup Jobs run without
+    the cell flag; an import also runs on a personal install, where its text stays."""
     for name in ("EVERMATTER_CLOUD_CELL", "EVERMATTER_HOSTED_CELL"):
         monkeypatch.delenv(name, raising=False)
     if flag:

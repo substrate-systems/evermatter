@@ -107,6 +107,22 @@ def test_adoption_and_catalogue_route_survive_the_cloud_cells_log_redaction(vaul
     assert events["staged_catalogue_adoption"] == {"outcome": "adopted", "staged": 1, "cleanup": "done"}
 
 
+def test_cli_build_names_no_damaged_page_in_the_pod_log(vault, monkeypatch):
+    """The admission rule fixes the build Job's settings, and they hold no cell flag."""
+    for name in ("EVERMATTER_CLOUD_CELL", "EVERMATTER_HOSTED_CELL"):
+        monkeypatch.delenv(name, raising=False)
+    page = vault / "Knowledge Base" / "Notes" / "Harbour lease questions.md"
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text("---\ntitle: [unclosed\n---\n\ntext\n", encoding="utf-8")
+    run = subprocess.run(
+        [sys.executable, "-m", "evermatter.catalogue_prewarm", "--vault", str(vault)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert run.returncode == 0, run.stderr
+    assert "HOSTED_CONTENT_REDACTED" in run.stderr
+    assert "Harbour" not in run.stderr
+
+
 def test_second_process_declines_without_replacing_stable_build_lock(vault):
     """A second pod must not remove files owned by an active builder or split the stable lock inode."""
     store = lexstore.LexicalStore(vault)
