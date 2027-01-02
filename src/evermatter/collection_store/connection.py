@@ -1517,6 +1517,10 @@ class _ReadReaders:
     def close(self) -> None:
         with self._lock:
             self._closed = True
+        self.close_idle()
+
+    def close_idle(self) -> None:
+        with self._lock:
             idle = [reader for readers in self._idle.values() for reader in readers]
             self._idle.clear()
         for reader in idle:
@@ -1678,6 +1682,12 @@ class ReaderPool:
         self._budgeted.close()
         with self._lock:
             self._closed = True
+        self.close_idle()
+
+    def close_idle(self) -> None:
+        """Close the idle readers, whose page caches may hold what the file no longer does; the next lend opens its own."""
+        self._budgeted.close_idle()
+        with self._lock:
             idle = [reader for readers in self._idle.values() for reader in readers]
             for readers in self._idle.values():
                 readers.clear()

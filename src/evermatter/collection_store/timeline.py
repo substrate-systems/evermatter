@@ -650,14 +650,14 @@ def stored_member(conn, txn) -> list[dict[str, Any]]:
     return event_member(entries.values())
 
 
-def unmarked_facts(conn, collection_id: str, through: int) -> frozenset[int]:
-    """The transactions after ``through`` that hold a timeline fact but carry no marker, read set-based.
+def unmarked_facts(conn, collection_id: str, through: int, until: int = (1 << 63) - 1) -> frozenset[int]:
+    """The transactions after ``through``, up to ``until``, that hold a timeline fact but carry no marker, read set-based.
 
     The read starts from the collection's transactions after ``through`` and looks up each one's facts by key,
     so it costs what the verification walk over those transactions costs, never a scan of the store's versions.
     """
     return frozenset(txn_id for (txn_id,) in conn.execute(
-        "SELECT t.txn_id FROM txns t WHERE t.collection_id=? AND t.txn_id>? AND t.timeline_version IS NULL "
-        "AND (EXISTS(SELECT 1 FROM timeline_points p WHERE p.txn_id=t.txn_id) OR EXISTS(SELECT 1 FROM "
+        "SELECT t.txn_id FROM txns t WHERE t.collection_id=? AND t.txn_id>? AND t.txn_id<=? "
+        "AND t.timeline_version IS NULL AND (EXISTS(SELECT 1 FROM timeline_points p WHERE p.txn_id=t.txn_id) OR EXISTS(SELECT 1 FROM "
         "audit_effects e JOIN version_effective v ON v.row_id=e.row_id AND v.row_version=e.version_after "
-        "WHERE e.txn_id=t.txn_id))", (collection_id, through)))
+        "WHERE e.txn_id=t.txn_id))", (collection_id, through, until)))

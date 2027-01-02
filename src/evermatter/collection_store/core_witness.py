@@ -42,8 +42,6 @@ class Witness:
     mixed: int
     revision: int
     txn: int
-    #: How many of the core's commits moved the store revision.
-    revisions: int
 
     def free_since(self, before: Witness) -> bool:
         """Whether every commit after ``before`` was a collection-free one of the core.
@@ -57,18 +55,6 @@ class Witness:
         return (made > 0 and self.mixed == before.mixed and self.txn == before.txn
                 and self.revision - before.revision == made)
 
-    def alone_since(self, before: Witness) -> bool:
-        """Whether the core's commits after ``before`` account for every revision and records transaction since.
-
-        The core counted every revision, and it made no fewer commits than there are new records transactions,
-        which also move ``core.mixed``. Page and record commits are not counted apart, so a record commit of
-        another process could still hide beside a page commit of the core. The owner's lease excludes that one,
-        as it excludes the commit without page or record that `free_since` names.
-        """
-        made, recorded = self.commits - before.commits, self.txn - before.txn
-        return (made > 0 and self.revision - before.revision == self.revisions - before.revisions
-                and 0 <= recorded <= made and (not recorded or self.mixed > before.mixed))
-
 
 def counts(conn: sqlite3.Connection) -> tuple[int, int]:
     """How many commits the core has made in the store that ``conn`` reads, and how many moved its revision."""
@@ -81,7 +67,7 @@ def counts(conn: sqlite3.Connection) -> tuple[int, int]:
 def read(conn: sqlite3.Connection) -> Witness | None:
     """The witness at ``conn``'s snapshot, or None when the core never committed or its rows cannot be read."""
     try:
-        made, moved = counts(conn)
+        made, _moved = counts(conn)
         if not made:
             return None
         mixed, revision, txn = conn.execute(
@@ -90,7 +76,7 @@ def read(conn: sqlite3.Connection) -> Witness | None:
         ).fetchone()
         if revision is None:
             return None
-        return Witness(made, 0 if mixed is None else _number(mixed), revision, txn, moved)
+        return Witness(made, 0 if mixed is None else _number(mixed), revision, txn)
     except (sqlite3.Error, WitnessUnreadable):
         return None
 

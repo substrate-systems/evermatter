@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import sqlite3
 from collections import OrderedDict, deque
 from dataclasses import dataclass, replace
 from itertools import islice
@@ -22,6 +23,8 @@ MAX_READER_WINDOWS = 16
 MAX_ROW_KINDS = 1024
 # The transactions whose effects one statement of a walk reads.
 WALK_BATCH = 64
+# The most events, and the most numbers of a row, that one piece of `verify_piece` looks through.
+PIECE_EVENTS, PIECE_ROWS = 100, 5000
 
 
 class Paused(Exception):
@@ -53,6 +56,37 @@ class PrefixProofs:
         self.collections.move_to_end(cid)
         while len(self.collections) > 128:
             self.collections.popitem(last=False)
+
+
+@dataclass
+class Position:
+    """Where a check of one collection's history stands, between two pieces that each have a snapshot of their own."""
+
+    #: The proved prefix, as `PrefixProofs` keeps it.
+    through: int = 0
+    business: str | None = None
+    generation: int = 0
+    #: The transaction and sequence number of a file import whose rows are being checked, and the last version that passed.
+    importing: dict | None = None
+    version: tuple[int, int] = (0, 0)
+    #: The sequence number of the event that was read last, which says where an error came up.
+    commit_seq: int | None = None
+
+
+def is_read_fault(error):
+    """Whether a check raised ``error`` for what the store holds or how the disk gives it back.
+
+    Not so where the database is busy, closed or cannot be opened, or memory is short: that says nothing about the rows.
+    """
+    if not isinstance(error, sqlite3.Error):
+        return isinstance(error, Exception) and not isinstance(error, MemoryError)
+    code = getattr(error, "sqlite_errorcode", None)
+    if code is None:
+        # Python's own module raised it: an OperationalError for a stored text that is not UTF-8, and a
+        # ProgrammingError for a closed database.
+        return isinstance(error, sqlite3.OperationalError)
+    return code & 0xff in (sqlite3.SQLITE_ERROR, sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_TOOBIG, sqlite3.SQLITE_IOERR,
+                           sqlite3.SQLITE_NOTADB)
 
 
 def _refuse_unbound_effects(conn, txn):
@@ -170,8 +204,20 @@ def effects(conn, txn, *, check=None):
     return material if txn["operation"] == "bulk_upsert" else material[0] if material else None
 
 
-def verify_event(conn, txn, *, check=None):
-    """Verify one immutable envelope without reading any activity file."""
+def _imports_rows(txn):
+    """Whether ``txn`` is the one event to which a file import binds every row of its collection."""
+    return txn["operation"] == "legacy_import" and txn["legacy_event_json"] is None
+
+
+def _verify_imported_version(conn, txn, version):
+    row_id, key, row_version, payload, schema_version = version
+    values, body = typed_storage.version_values(conn, row_id, row_version)
+    if tokens.payload_hash(schema_version, key, values, body) != payload:
+        _fail(txn, "imported version payload differs")
+
+
+def verify_event(conn, txn, *, check=None, rows=True):
+    """Verify one immutable envelope without reading any activity file; without ``rows``, not the rows of an import."""
     try:
         if txn["operation"] == "legacy_import":
             from . import legacy_import
@@ -195,15 +241,13 @@ def verify_event(conn, txn, *, check=None):
                 _fail(txn, "imported time binding differs")
             if txn.get("timeline_version") is not None:
                 _fail(txn, "an imported event carries a timeline marker")
-            if original is None:
-                for row_id, key, version, payload, schema_version in conn.execute(
+            if rows and original is None:
+                for version in conn.execute(
                     "SELECT v.row_id,i.item_key,v.row_version,v.payload_hash,v.schema_version FROM version_identity v "
                     "JOIN item_rows i ON i.row_id=v.row_id WHERE v.txn_id=?", (txn["txn_id"],)):
                     if check is not None:
                         check()
-                    values, body = typed_storage.version_values(conn, row_id, version)
-                    if tokens.payload_hash(schema_version, key, values, body) != payload:
-                        _fail(txn, "imported version payload differs")
+                    _verify_imported_version(conn, txn, version)
         else:
             manifest = conn.execute(
                 "SELECT manifest_hash FROM collection_manifests WHERE collection_id=? AND manifest_version=?",
@@ -228,18 +272,12 @@ def verify_event(conn, txn, *, check=None):
         _fail(txn, f"invalid event material ({type(error).__name__})")
 
 
-def verify(conn, cid, *, proofs=None, pending=None, check=None, pause=None):
-    """Verify a collection prefix and store chain, optionally including the writer's final insert.
-
-    The persisted watermark is derived evidence. A cold handle verifies from genesis;
-    an invalid watermark never turns intact canonical history into a reported gap.
-    ``check`` raises to stop between events; ``proofs`` then keeps only what an earlier whole pass proved.
-    Where ``pause`` answers true, the pass raises `Paused` and ``proofs`` keeps each event that it verified, for the
-    next pass to go on from. Only a pass that ends compares the recorded heads, so a kept prefix answers nothing alone.
-    """
-    proofs = proofs if proofs is not None else PrefixProofs()
+def verify_chain(conn, proofs, *, check=None, pause=None):
+    """Verify the store's chain from the prefix in ``proofs`` to its recorded head, and return that head."""
     sequence, head = proofs.store
-    for txn in _rows(conn.execute("SELECT * FROM txns WHERE commit_seq>? ORDER BY commit_seq", (sequence,))):
+    # Only the chain's own columns: a fault in another one belongs to the collection of that event.
+    for txn in _rows(conn.execute("SELECT commit_seq,event_hash,store_head_hash FROM txns WHERE commit_seq>? ORDER BY commit_seq",
+                                  (sequence,))):
         if check is not None:
             check()
         if pause is not None and pause():
@@ -256,6 +294,88 @@ def verify(conn, cid, *, proofs=None, pending=None, check=None, pause=None):
             _fail(txn, "store head differs")
     if chain.recorded_head(conn) != (sequence, head):
         raise chain.StoreChainError(sequence, "store_meta head disagrees with txns")
+    return sequence, head
+
+
+def _follow(txn, business, generation):
+    """The collection's head and generation after ``txn``, which has to follow from those before it."""
+    if txn["prev_event_hash"] != business or txn["generation_before"] != generation:
+        _fail(txn, "collection predecessor differs")
+    if txn["generation_after"] != generation:
+        if txn["generation_after"] != generation + 1:
+            _fail(txn, "collection generation gap")
+        return txn["event_hash"], txn["generation_after"]
+    return business, generation
+
+
+def verify_piece(conn, cid, at, *, stop):
+    """Check the history of ``cid`` on from ``at``, in the caller's snapshot, and return whether it came to the end.
+
+    It makes the checks that `verify` makes of a collection, and ends after the first event or imported row at which
+    ``stop`` answers true, so each piece gets on. `verify_chain` is the caller's.
+    """
+    if at.importing is not None and not _verify_imported_piece(conn, at, stop):
+        return False
+    last = conn.execute("SELECT txn_id FROM txns WHERE collection_id=? AND txn_id>? ORDER BY txn_id LIMIT 1 OFFSET ?",
+                        (cid, at.through, PIECE_EVENTS - 1)).fetchone()
+    until = (1 << 63) - 1 if last is None else last[0]
+    unmarked = timeline.unmarked_facts(conn, cid, at.through, until)
+    for txn in _rows(conn.execute("SELECT * FROM txns WHERE collection_id=? AND txn_id>? AND txn_id<=? "
+                                  "ORDER BY txn_id", (cid, at.through, until))):
+        at.commit_seq = txn["commit_seq"]
+        verify_event(conn, txn, rows=False)
+        if txn["txn_id"] in unmarked:
+            _fail(txn, "a timeline fact without its marker")
+        at.business, at.generation = _follow(txn, at.business, at.generation)
+        at.through = txn["txn_id"]
+        if _imports_rows(txn):
+            at.importing, at.version = {"txn_id": txn["txn_id"], "commit_seq": txn["commit_seq"]}, (0, 0)
+            return False
+        if stop():
+            return False
+    if last is not None:
+        return False
+    current = conn.execute("SELECT audit_head,generation FROM collections WHERE collection_id=?", (cid,)).fetchone()
+    if tuple(current) != (at.business, at.generation):
+        raise chain.StoreChainError(at.commit_seq or 0, "collection head disagrees with transactions")
+    return True
+
+
+def _verify_imported_piece(conn, at, stop):
+    """Check the rows of the import on from ``at.version``. The store finds them by row alone, so it looks through a
+    bounded range of rows at a time."""
+    while (first := conn.execute("SELECT row_id FROM version_identity WHERE (row_id,row_version)>(?,?) "
+                                 "ORDER BY row_id LIMIT 1", at.version).fetchone()) is not None:
+        end = first[0] + PIECE_ROWS
+        for version in conn.execute(
+                "SELECT v.row_id,i.item_key,v.row_version,v.payload_hash,v.schema_version FROM version_identity v "
+                "JOIN item_rows i ON i.row_id=v.row_id WHERE v.txn_id=? AND (v.row_id,v.row_version)>(?,?) AND v.row_id<? "
+                "ORDER BY v.row_id,v.row_version", (at.importing["txn_id"], *at.version, end)):
+            try:
+                _verify_imported_version(conn, at.importing, version)
+            except (KeyError, IndexError, TypeError, ValueError) as error:
+                _fail(at.importing, f"invalid event material ({type(error).__name__})")
+            at.version = version[0], version[2]
+            if stop():
+                return False
+        at.version = end, 0
+        if stop():
+            return False
+    at.importing = None
+    return True
+
+
+def verify(conn, cid, *, proofs=None, pending=None, check=None, pause=None):
+    """Verify a collection prefix and store chain, optionally including the writer's final insert.
+
+    The persisted watermark is derived evidence. A cold handle verifies from genesis;
+    an invalid watermark never turns intact canonical history into a reported gap.
+    ``check`` raises to stop between events; ``proofs`` then keeps only what an earlier whole pass proved.
+    Where ``pause`` answers true, the pass raises `Paused` and ``proofs`` keeps each event that it verified, for the
+    next pass to go on from. Only a pass that ends compares the recorded heads, so a kept prefix answers nothing alone.
+    """
+    proofs = proofs if proofs is not None else PrefixProofs()
+    sequence, head = verify_chain(conn, proofs, check=check, pause=pause)
     prefix = proofs.collections.get(cid, (0, None, 0))
     through, business, generation = prefix
     watermark = conn.execute("SELECT verified_through_txn FROM collections WHERE collection_id=?", (cid,)).fetchone()[0]
@@ -276,12 +396,7 @@ def verify(conn, cid, *, proofs=None, pending=None, check=None, pause=None):
         verify_event(conn, txn, check=check)
         if txn["txn_id"] in unmarked:
             _fail(txn, "a timeline fact without its marker")
-        if txn["prev_event_hash"] != business or txn["generation_before"] != generation:
-            _fail(txn, "collection predecessor differs")
-        if txn["generation_after"] != generation:
-            if txn["generation_after"] != generation + 1:
-                _fail(txn, "collection generation gap")
-            business, generation = txn["event_hash"], txn["generation_after"]
+        business, generation = _follow(txn, business, generation)
         through = txn["txn_id"]
     if pending is not None:
         verify_event(conn, pending)

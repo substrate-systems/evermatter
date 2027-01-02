@@ -223,6 +223,7 @@ def collect(vault_root: Path | None = None) -> dict[str, Any]:
     """Collect process-local resource status without allocating heavy resources."""
     from . import (
         dreamer,
+        history_check,
         media_brakes,
         media_engines,
         media_jobs,
@@ -262,6 +263,7 @@ def collect(vault_root: Path | None = None) -> dict[str, Any]:
         "vault_backup": vault_backup.status(vault_root),
         "save_audit": save_audit.status(vault_root),
         "save_check": save_check.status(vault_root),
+        "history_check": history_check.status(vault_root),
     }
 
 

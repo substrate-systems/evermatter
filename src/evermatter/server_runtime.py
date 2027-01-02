@@ -281,6 +281,7 @@ class LocalRuntimeActivation:
         self.dreamer: Any | None = None
         self.graph_drain: threading.Thread | None = None
         self.original_fixity: threading.Thread | None = None
+        self.history_check: threading.Thread | None = None
         self.media_replicas: threading.Thread | None = None
         self.review_pass: threading.Thread | None = None
         self.vault_backup: threading.Thread | None = None
@@ -462,6 +463,7 @@ class LocalRuntimeActivation:
             ("vault backup", self._start_vault_backup),
             ("receipt history", self._start_receipt_warmup),
             ("save audit", self._start_save_audit),
+            ("history check", self._start_history_check),
             ("import filer", self._start_import_filer),
             ("link acquirer", self._start_link_acquirer),
             ("source schedule", self._start_source_schedule),
@@ -676,6 +678,10 @@ class LocalRuntimeActivation:
             from . import save_check
 
             save_check.stop(worker=self.save_check)
+        if self.history_check is not None:
+            from . import history_check
+
+            history_check.stop(worker=self.history_check)
         if self.media_discovery is not None:  # `_shutdown` ends it between two files
             self.media_discovery.join(timeout=MEDIA_DISCOVERY_JOIN_SECONDS)
             if self.media_discovery.is_alive():
@@ -744,8 +750,8 @@ class LocalRuntimeActivation:
         return producers_stopped and all(
             worker is None or (isinstance(worker, threading.Thread) and not worker.is_alive())
             for worker in (self.original_fixity, self.media_replicas, self.review_pass,
-                           self.vault_backup, self.save_audit, self.save_check, self.vocabulary_recovery, self.dreamer,
-                           self.receipt_warmup)
+                           self.vault_backup, self.save_audit, self.save_check, self.history_check, self.vocabulary_recovery,
+                           self.dreamer, self.receipt_warmup)
         )
 
     def _join_vocabulary_recovery(self) -> None:
@@ -848,6 +854,12 @@ class LocalRuntimeActivation:
 
         self.save_audit = save_audit.start(vault_root)
         self.save_check = save_check.start(vault_root)
+
+    def _start_history_check(self, vault_root: Path) -> None:
+        """Check every collection's history once a day, wherever a service keeps proofs of them, on Cloud too."""
+        from . import history_check
+
+        self.history_check = history_check.start(vault_root)
 
     def _start_media_replicas(self, vault_root: Path) -> None:
         """Its own thread: copying to a replica store is long bulk work that fixity and extraction must not wait on."""
