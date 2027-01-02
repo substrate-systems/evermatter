@@ -413,18 +413,25 @@ def _require_new_successor(tx: Connection, check: SupersessionCheck) -> None:
 
 
 def same_page_pairs(
-    tx: Connection, paths: Iterable[str], types: Iterable[str],
+    tx: Connection, paths: Iterable[str] | None, types: Iterable[str],
 ) -> Iterator[tuple[str, str, str, str, str]]:
-    """Read same-page relation endpoints shaped like (path, source ref, source anchor, target ref, target anchor)."""
+    """Read same-page relation endpoints shaped like (path, source ref, source anchor, target ref, target anchor).
+
+    `paths` of None asks for every page, and then the active relations lead the read, not the pages.
+    """
+    units, edges = unit_source(tx), edge_source(tx)
+    source = (
+        f"{edges} AS r CROSS JOIN {units} AS src ON src.id=r.source_unit_id" if paths is None else
+        f"json_each(?) AS pages CROSS JOIN {units} AS src ON src.parent_path=pages.value"
+        f" CROSS JOIN {edges} AS r ON r.source_unit_id=src.id"
+    )
     try:
         rows = tx.execute(
             "SELECT src.parent_path,src.parent_ref,src.anchor,dst.parent_ref,dst.anchor"
-            f" FROM json_each(?) AS pages CROSS JOIN {unit_source(tx)} AS src ON src.parent_path=pages.value"
-            f" CROSS JOIN {edge_source(tx)} AS r ON r.source_unit_id=src.id"
-            f" JOIN {unit_source(tx)} AS dst ON dst.id=r.target_unit_id AND dst.parent_path=src.parent_path"
+            f" FROM {source} JOIN {units} AS dst ON dst.id=r.target_unit_id AND dst.parent_path=src.parent_path"
             " WHERE r.retired_revision IS NULL AND r.relation_type IN (SELECT value FROM json_each(?))"
             " AND src.parent_ref IS NOT NULL AND dst.parent_ref IS NOT NULL AND src.id != dst.id",
-            (json.dumps(sorted(set(paths))), json.dumps(sorted(set(types)))),
+            (*(() if paths is None else (json.dumps(sorted(set(paths))),)), json.dumps(sorted(set(types)))),
         )
     except OperationalError:
         if tx.execute("SELECT 1 FROM sqlite_schema WHERE name='store_relationships'").fetchone():

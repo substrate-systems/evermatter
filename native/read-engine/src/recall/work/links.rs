@@ -4,7 +4,9 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::LazyLock;
 
+use regex::Regex;
 use rusqlite::Connection as Store;
 use serde::Deserialize;
 
@@ -39,6 +41,7 @@ pub struct Rules {
     /// The most characters of a reason, and what stands between the relation and its words.
     most: usize,
     separator: String,
+    correction: Notice,
     /// The most characters of a page's first paragraph (`working_set_index.LEDE_MAX_CHARS`).
     lede: usize,
 }
@@ -266,6 +269,122 @@ impl Basis<'_> {
 /// How many edges one read of `by_name` takes.
 const SEEK: usize = 64;
 
+/// What words owe their reader when they state a claim that their page corrected (`page_preview.notice`).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Notice {
+    /// What stands before the text that holds now.
+    lead_in: String,
+    /// What counts the corrected lines where nothing can be quoted: one, or more with their number for `{}`.
+    one: String,
+    more: String,
+}
+
+/// What stands for each character of a link's name in words that are compared (`page_preview.UNNAMED`).
+const UNNAMED: &str = "\0";
+
+/// How many characters the text has.
+fn count(text: &str) -> usize {
+    text.chars().count()
+}
+
+impl Notice {
+    /// `page_preview.noted` of one quoted line: the longest start of the words that has room for its own notice, with that
+    /// notice after it, in at most `limit` characters, or none where the words owe nothing. So a correction is quoted only
+    /// where the claim that it replaced starts inside the words that are shown. Words of a third of the limit always stay,
+    /// and a quoted correction that does not fit beside them is cut. `quoted` is the line as the page writes it, and
+    /// `unnamed` the words with `UNNAMED` for each character of a link's name. `row` holds each replaced text with the
+    /// text that holds now, both folded, and what can be quoted of it.
+    fn noted(&self, text: &str, unnamed: &str, row: &str, quoted: &str, limit: usize) -> Result<Option<String>, Reason> {
+        let least = marked(text, limit / 3);
+        let room = limit.saturating_sub(count(&least) + 1);
+        if row.is_empty() || text.is_empty() || room < 1 {
+            return Ok(None);
+        }
+        let corrections: Vec<(String, String, String)> = serde_json::from_str(row).map_err(|_| Reason::PageUnported)?;
+        let folded = |text: &str| fold::casefold(&unlinked(text)).ok_or(Reason::PageUnported);
+        let said = folded(quoted)?;
+        let full = marked(text, limit);
+        let mut words = full.clone();
+        loop {
+            let end = if words == text { count(text) } else { count(&words) - 1 };
+            let shown: String = unnamed.chars().take(end).collect();
+            let seen = count(folded(&shown.replace(UNNAMED, ""))?.trim_end_matches([' ', '.']));
+            let mark = marked(&self.of(&corrections, &said, seen, room), room);
+            if mark.is_empty() {
+                return Ok((words != full).then_some(words));
+            }
+            if count(&words) + 1 + count(&mark) <= limit {
+                return Ok(Some(format!("{words} {mark}")));
+            }
+            let shorter = marked(text, count(&words) - 1);
+            words = if count(&shorter) > count(&least) { shorter } else { least.clone() };
+        }
+    }
+
+    /// `page_preview.notice` of one quoted line, cut to `room` characters where it quotes. `said` is the folded line, of
+    /// which the reader sees the first `seen` characters: a text that starts behind them is not stated.
+    fn of(&self, corrections: &[(String, String, String)], said: &str, seen: usize, room: usize) -> String {
+        let mut lines: HashSet<&str> = HashSet::new();
+        let mut stated: Vec<(&str, &str)> = Vec::new();
+        let seen = |old: &str, now: &str| stated_at(said, old, now).is_some_and(|at| count(&said[..at]) < seen);
+        for (replaced, current, shown) in corrections.iter().rev().filter(|(old, now, _)| seen(old, now)) {
+            lines.insert(replaced);
+            if stated.iter().all(|(known, _)| known != current) {
+                stated.push((current, shown));
+            }
+        }
+        let mut texts = stated.iter().map(|(_, shown)| *shown).filter(|shown| !shown.is_empty());
+        let Some(first) = texts.next() else {
+            return match lines.len() {
+                0 => String::new(),
+                1 => self.one.clone(),
+                more => self.more.replace("{}", &more.to_string()),
+            };
+        };
+        let mark = |quote: &str, named: usize| {
+            let left = stated.len() - named;
+            let rest = if left > 0 { format!(" (+{left} more)") } else { String::new() };
+            format!("{}{quote}{rest}", self.lead_in)
+        };
+        let (mut quote, mut named) = (first.to_owned(), 1);
+        for text in texts {
+            let longer = format!("{quote}; {text}");
+            if count(&mark(&longer, named + 1)) > room {
+                break;
+            }
+            (quote, named) = (longer, named + 1);
+        }
+        mark(&marked(&quote, room.saturating_sub(count(&mark("", named)))), named)
+    }
+}
+
+/// `page_preview._stated_at`: where the words first state the replaced text, other than inside the text that holds now.
+fn stated_at(said: &str, replaced: &str, current: &str) -> Option<usize> {
+    if !replaced.is_empty() && current.contains(replaced) {
+        place_of(&said.replace(current, &UNNAMED.repeat(current.len())), replaced)
+    } else {
+        place_of(said, replaced)
+    }
+}
+
+/// `page_preview._place_of`: where the text first stands in the words without a part of a word or a number at either end.
+fn place_of(words: &str, text: &str) -> Option<usize> {
+    let (first, last) = (text.chars().next()?, text.chars().next_back()?);
+    words.char_indices().map(|(at, _)| at).find(|at| {
+        words[*at..].strip_prefix(text).is_some_and(|after| {
+            let joins = |left: Option<char>, right: Option<char>| left.is_some_and(letter) && right.is_some_and(letter);
+            !joins(words[..*at].chars().next_back(), Some(first)) && !joins(Some(last), after.chars().next())
+        })
+    })
+}
+
+/// `str.isalnum()` of one character: a combining mark is none there.
+fn letter(character: char) -> bool {
+    static LETTER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{L}\p{N}]").expect("the pattern is fixed"));
+    LETTER.is_match(character.encode_utf8(&mut [0; 4]))
+}
+
 struct Mention {
     place: (String, i64),
     other: Option<String>,
@@ -323,27 +442,42 @@ impl<'a> Reasons<'a> {
         let Connection { relation, direction, path, .. } = connection;
         let (author, other) = if *direction == "outbound" { (lead, path.as_str()) } else { (path.as_str(), lead) };
         let body = self.body(author)?;
-        let (mut words, mut named) = match self.line(&body, other)? {
-            Some(line) => self.said(line, relation)?,
-            None => Default::default(),
-        };
-        if words.is_empty() {
+        let line = self.line(&body, other)?.unwrap_or_default();
+        let (mut words, mut named) = self.said(line, relation)?;
+        // The page that the words are of, the words as it writes them, and their part that is shown.
+        let own = !words.is_empty();
+        let (page, quoted, written) = if own {
+            let line = &line[marker(line)?..];
+            (author, line.to_owned(), line.to_owned())
+        } else {
             let body = self.body(path)?;
-            words = lede(&body, self.basis.rules.lede);
+            let whole = lede(&body);
+            let written: String = whole.chars().take(self.basis.rules.lede).collect();
+            words.clone_from(&written);
             if words.contains("[[") {
-                (words, named) = if self.shows(&words)? { self.displayed(&words)? } else { Default::default() };
+                (words, named) = if self.shows(&words)? { self.displayed(&words, false)? } else { Default::default() };
             }
             if words.contains("[[") {
                 words.clear();
             }
-        }
+            (path.as_str(), whole, written)
+        };
         if words.is_empty() {
             return Ok((format!("{relation} ({direction})"), Vec::new()));
         }
         named.retain(|page| page != lead && page != path);
         let prefix = format!("{relation} ({direction}){}", self.basis.rules.separator);
         let room = self.basis.rules.most.checked_sub(prefix.chars().count()).ok_or(Reason::PageUnported)?;
-        Ok((prefix + cut(&words, room), named))
+        let corrections = self.basis.carriers.get(page).map_or("", |carrier| carrier.corrections.as_str());
+        let mut unnamed = words.clone();
+        if !corrections.is_empty() && written.contains("[[") {
+            unnamed = self.displayed(&written, true)?.0;
+            if own {
+                unnamed = closed_up(unnamed);
+            }
+        }
+        let noted = self.basis.rules.correction.noted(&words, &unnamed, corrections, &quoted, room)?;
+        Ok((prefix + noted.as_deref().unwrap_or_else(|| cut(&words, room)), named))
     }
 
     fn body(&mut self, path: &str) -> Result<Rc<str>, Reason> {
@@ -403,10 +537,8 @@ impl<'a> Reasons<'a> {
         if left.is_empty() || same(&left, relation)? {
             return Ok(Default::default());
         }
-        let (mut prose, named) = self.displayed(line)?;
-        for mark in ['.', ',', ';', ':', '!', '?'] {
-            prose = prose.replace(&format!(" {mark}"), &mark.to_string());
-        }
+        let (prose, named) = self.displayed(line, false)?;
+        let prose = closed_up(prose);
         // A link in a code span keeps its target.
         Ok(if prose.contains("[[") { Default::default() } else { (prose, named) })
     }
@@ -424,8 +556,8 @@ impl<'a> Reasons<'a> {
     }
 
     /// `link_display_prose` with its space collapsed: each link as the title of its page, or else the last part of its
-    /// target. Beside it the paths of those pages.
-    fn displayed(&mut self, text: &str) -> Result<(String, Vec<String>), Reason> {
+    /// target. Beside it the paths of those pages. With `unnamed`, `UNNAMED` stands for each character of a name.
+    fn displayed(&mut self, text: &str, unnamed: bool) -> Result<(String, Vec<String>), Reason> {
         let mut shown = String::new();
         let mut named = Vec::new();
         let mut past = 0;
@@ -439,12 +571,14 @@ impl<'a> Reasons<'a> {
                 Named::Nothing => None,
                 Named::Unsure(_) => return Err(Reason::PageUnported),
             };
-            match title {
-                Some(title) => shown.push_str(&title),
-                None => {
-                    let page = part(target).trim_end_matches(space);
-                    shown.push_str(page.rsplit('/').next().unwrap_or(page));
-                }
+            let name = title.unwrap_or_else(|| {
+                let page = part(target).trim_end_matches(space);
+                page.rsplit('/').next().unwrap_or(page).to_owned()
+            });
+            if unnamed {
+                shown.push_str(&UNNAMED.repeat(count(&collapsed(name.split(space)))));
+            } else {
+                shown.push_str(&name);
             }
             past = end;
         }
@@ -473,6 +607,14 @@ fn part(target: &str) -> &str {
     target.split_once('#').map_or(target, |(page, _)| page)
 }
 
+/// `working_set._closed_up`: the words without the space that stands before a punctuation mark.
+fn closed_up(mut words: String) -> String {
+    for mark in ['.', ',', ';', ':', '!', '?'] {
+        words = words.replace(&format!(" {mark}"), &mark.to_string());
+    }
+    words
+}
+
 /// The words with one space between them.
 fn collapsed<'t>(words: impl Iterator<Item = &'t str>) -> String {
     words.filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
@@ -490,6 +632,17 @@ fn cut(words: &str, room: usize) -> &str {
     }
 }
 
+/// `page_preview.cut`: at most `limit` characters, ending after a whole word with a mark.
+fn marked(text: &str, limit: usize) -> String {
+    let at = |count: usize| text.char_indices().nth(count).map_or(text.len(), |(at, _)| at);
+    if at(limit) == text.len() {
+        return text.to_owned();
+    }
+    let kept = &text[..at(limit.saturating_sub(1))];
+    let kept = kept.rfind(' ').filter(|end| *end > 0).map_or(kept, |end| &kept[..end]);
+    format!("{}\u{2026}", kept.trim_end_matches(space))
+}
+
 /// `stripped.casefold().rstrip(":") == relation.casefold()`.
 fn same(text: &str, relation: &str) -> Result<bool, Reason> {
     let relation = fold::casefold(relation).ok_or(Reason::PageUnported)?;
@@ -501,8 +654,8 @@ fn same(text: &str, relation: &str) -> Result<bool, Reason> {
     }
 }
 
-/// `working_set_index.lede`: the first paragraph that is no heading.
-fn lede(body: &str, most: usize) -> String {
+/// `working_set_index.lede`: the whole first paragraph that is no heading.
+fn lede(body: &str) -> String {
     for block in body.split("\n\n") {
         let text = collapsed(block.split(breaks).map(|line| line.trim_matches(space)));
         if text.is_empty() || text.starts_with('#') || text.starts_with("---") {
@@ -511,7 +664,7 @@ fn lede(body: &str, most: usize) -> String {
         let bullet = text.starts_with("- ") || text.starts_with("* ");
         let text = if bullet { text.trim_start_matches(['-', '*', ' ']).trim_matches(space) } else { &text };
         if !text.is_empty() {
-            return text.chars().take(most).collect();
+            return text.to_owned();
         }
     }
     String::new()
@@ -686,6 +839,93 @@ mod tests {
         assert_eq!(targets("[[a|b]] [[[c]] [[]] [[d]"), ["a", "[c"]);
     }
 
+    fn notice() -> Notice {
+        let text = str::to_owned;
+        Notice {
+            lead_in: text("Later correction: "),
+            one: text("(1 corrected line on this page)"),
+            more: text("({} corrected lines on this page)"),
+        }
+    }
+
+    /// The same cases stand in `tests/test_preview_after_a_correction.py` for the worker.
+    #[test]
+    fn a_correction_stands_beside_the_words_that_it_is_about() {
+        let row = r#"[["it lifts 400 kg","it lifts 250 kg after the frame test","It lifts 250 kg after the frame test."]]"#;
+        for (words, quoted, limit, shown) in [
+            ("It lifts 400 kg.", "", 80, "It lifts 400 kg. Later correction: It lifts 250 kg after the frame test."),
+            ("It lifts 400 kg.", "", 68, "It lifts 400 kg. Later correction: It lifts 250 kg after the frame\u{2026}"),
+            (
+                "The winch has one drum. It lifts 400 kg.", "", 84,
+                "The winch has one drum. It\u{2026} Later correction: It lifts 250 kg after the frame test.",
+            ),
+            (
+                "It is red. It lifts 400 kg.", "", 84,
+                "It is red. It lifts 400 kg. Later correction: It lifts 250 kg after the frame test.",
+            ),
+            (
+                "On the quay it", "On the quay it lifts 400 kg.", 80,
+                "On the quay it Later correction: It lifts 250 kg after the frame test.",
+            ),
+            (
+                "\u{d5}htul it lifts 400 kg.", "", 78,
+                "\u{d5}htul it lifts 400 kg. Later correction: It lifts 250 kg after the frame test.",
+            ),
+            ("It has one drum.", "It has one drum. It lifts 400 kg.", 90, ""),
+            (
+                "One hand runs it from the north quay, and it lifts 400 kg.", "", 84,
+                "One hand runs it from the north quay, and\u{2026}",
+            ),
+            ("It is red.", "", 80, ""),
+            ("It lifts 400 kg.", "", 0, ""),
+            (
+                "The Old North Quay Winch is red, and it lifts 400 kg.", "The [[w]] is red, and it lifts 400 kg.", 84,
+                "The Old North Quay Winch is red, and\u{2026}",
+            ),
+            (
+                "The Old North Quay Winch: it lifts 400 kg.", "The [[w]]: it lifts 400 kg.", 86,
+                "The Old North Quay Winch: it\u{2026} Later correction: It lifts 250 kg after the frame test.",
+            ),
+        ] {
+            let quoted = if quoted.is_empty() { words } else { quoted };
+            let name = "Old North Quay Winch";
+            let unnamed = words.replace(name, &UNNAMED.repeat(name.len()));
+            let noted = notice().noted(words, &unnamed, row, quoted, limit).expect("the row reads");
+            assert_eq!(noted.as_deref().unwrap_or_default(), shown, "{words}");
+        }
+    }
+
+    /// The same cases stand in `tests/test_preview_after_a_correction.py` for the worker.
+    #[test]
+    fn a_quoted_line_owes_only_the_correction_of_what_it_states() {
+        let row = r#"[["it lifts 400 kg","it lifts 250 kg","It lifts 250 kg."],["room 1","room 1 and 2","Room 1 and 2."],["run by","now run by",""],["õu is open","õu is shut",""],["six hands","no hands","No hands."],["six men","no hands","No hands."],["one bell","no bell",""],["one horn","no bell",""]]"#;
+        let corrections: Vec<(String, String, String)> = serde_json::from_str(row).expect("the row reads");
+        for (quoted, room, mark) in [
+            ("- [fact] It  LIFTS 400 kg. ^load", 60, "Later correction: It lifts 250 kg."),
+            ("A winch for the quay.", 60, ""),
+            ("It lifts 250 kg.", 60, ""),
+            ("It lifts 400 kgm.", 60, ""),
+            ("It stands in room 1.", 60, "Later correction: Room 1 and 2."),
+            ("It stands in room 12.", 60, ""),
+            ("It stands in room 1 and 2.", 60, ""),
+            ("Run by [[Quay Crew]].", 60, "(1 corrected line on this page)"),
+            ("Now run by [[Dock Crew]].", 60, ""),
+            ("Run by [[Quay Crew]]. The Õu is open.", 60, "(2 corrected lines on this page)"),
+            ("One bell. One horn.", 60, "(2 corrected lines on this page)"),
+            ("Six hands. Six men.", 60, "Later correction: No hands."),
+            ("It lifts 400 kg. It stands in room 1.", 60, "Later correction: Room 1 and 2.; It lifts 250 kg."),
+            ("It lifts 400 kg. It stands in room 1.", 48, "Later correction: Room 1 and 2. (+1 more)"),
+            ("It lifts 400 kg. It stands in room 1.", 38, "Later correction: Room 1\u{2026} (+1 more)"),
+            ("Run by us. It lifts 400 kg.", 60, "Later correction: It lifts 250 kg. (+1 more)"),
+        ] {
+            let said = fold::casefold(&unlinked(quoted)).expect("the words fold");
+            assert_eq!(notice().of(&corrections, &said, usize::MAX, room), mark, "{quoted}");
+        }
+        let words = "It lifts 400 kg.";
+        assert_eq!(notice().noted(words, words, "", words, 60), Ok(None));
+        assert_eq!(notice().noted(words, words, "no row", words, 60), Err(Reason::PageUnported));
+    }
+
     /// A bullet that repeats its relation gives no reason. The relation is folded as in the worker.
     #[test]
     fn a_relation_is_the_same_in_any_case() {
@@ -739,7 +979,7 @@ mod tests {
         assert_eq!(cut("one two three", 8), "one two");
         assert_eq!(cut("one two three", 7), "one two");
         assert_eq!(cut("õnnelik", 3), "õnn");
-        assert_eq!(lede("# Title\n\n---\n\n- one\n  two\n\nthree", 240), "one two");
-        assert_eq!(lede("\n\n#a", 240), "");
+        assert_eq!(lede("# Title\n\n---\n\n- one\n  two\n\nthree"), "one two");
+        assert_eq!(lede("\n\n#a"), "");
     }
 }

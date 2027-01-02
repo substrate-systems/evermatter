@@ -37,6 +37,7 @@ from . import (
     metrics,
     note_types,
     page_names,
+    page_preview,
     recall_policy,
     relation_registry,
     request_budget,
@@ -49,6 +50,7 @@ from . import (
     vault,
     working_set,
     working_set_currency,
+    working_set_index,
 )
 from .context_views import INDEX_WARMING, READY, UNAVAILABLE
 from .governance import connector_boundary, egress, principal, trusted_views
@@ -764,10 +766,13 @@ def _compile(
             page.definitions.snapshots["relations"].typed if page.definitions is not None
             else relation_registry.core_registry()
         )
-        summary = page.frontmatter.get("summary") or page.frontmatter.get("question") or ""
+        summary = str(page.frontmatter.get("summary") or page.frontmatter.get("question") or "")
+        mark = page_preview.notice(
+            page_preview.of_page(root, node.path, page.frontmatter, page.body), summary, working_set_index.LEDE_MAX_CHARS,
+        ) if summary else ""
         headers[node.path] = {
             "section": CONCLUSIONS, "kind": "note", "ref": node.ref, "path": node.path, "updated": node.updated,
-            "title": _unlinked(page.title), "text": names(str(summary)), "distance": distance,
+            "title": _unlinked(page.title), "text": " ".join(filter(None, (names(summary), mark))), "distance": distance,
             "omitted": {"superseded": 0, "closed": 0, "expired": 0},
         }
         for link in _external_links(text_hash, page.body):

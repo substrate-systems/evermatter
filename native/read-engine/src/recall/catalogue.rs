@@ -117,6 +117,9 @@ pub struct Offer {
     pub domains: BTreeSet<String>,
 }
 
+/// What a full fold that notes corrections leaves under `entry_tags_filled` (`context_catalogue.CORRECTIONS_FILLED`).
+const CORRECTIONS_FILLED: &str = "2";
+
 /// A page as the catalogue's entry for it names it (`context_catalogue.CatalogueRow`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Carrier {
@@ -128,6 +131,8 @@ pub struct Carrier {
     pub skill: String,
     pub skill_mode: String,
     pub class: Option<String>,
+    /// What the page corrected, for a reader that quotes one line of it (`page_preview.to_row`), or nothing.
+    pub corrections: String,
 }
 
 /// The rules that a fold reads the kind and the class of a page by. They can change without a write of a page, as with a
@@ -212,6 +217,7 @@ struct Entry {
     skill: String,
     skill_mode: String,
     skill_when: String,
+    corrections: String,
     thread_key: String,
     thread_order: String,
     projects: Vec<String>,
@@ -245,6 +251,7 @@ impl Entry {
             skill: self.skill.clone(),
             skill_mode: self.skill_mode.clone(),
             class: class.clone(),
+            corrections: self.corrections.clone(),
         }
     }
 }
@@ -292,7 +299,7 @@ pub fn lag(
         return Err(Reason::VersionMismatch);
     }
     let is = |key: &str, expected: &str| Ok(meta(conn, key).map_err(lost)?.as_deref() == Some(expected));
-    if !is("built", &placement.built)? || !is("entry_tags_filled", "1")? {
+    if !is("built", &placement.built)? || !is("entry_tags_filled", CORRECTIONS_FILLED)? {
         return Err(Reason::IndexMissing);
     }
     let read = |key: &str| meta(conn, key).map_err(lost);
@@ -323,7 +330,8 @@ fn entries(conn: &Connection) -> Result<Vec<(Entry, Vec<String>)>, Reason> {
     let mut statement = conn
         .prepare(
             "SELECT entry_id, kind, anchor_kind, path, ref, title, description, description_origin, \
-             lifecycle_class, activity, thread_key, thread_order, collection_profile, status, skill, skill_mode, skill_when FROM entries ORDER BY entry_id",
+             lifecycle_class, activity, thread_key, thread_order, collection_profile, status, skill, skill_mode, skill_when, corrections \
+             FROM entries ORDER BY entry_id",
         )
         .map_err(lost)?;
     let mut rows = statement.query([]).map_err(lost)?;
@@ -347,6 +355,7 @@ fn entries(conn: &Connection) -> Result<Vec<(Entry, Vec<String>)>, Reason> {
             skill: text(14)?,
             skill_mode: text(15)?,
             skill_when: text(16)?,
+            corrections: text(17)?,
             row: Row {
                 kind: text(1)?,
                 anchor_kind: text(2)?,
@@ -645,9 +654,10 @@ mod tests {
                  CREATE TABLE entry_tags (entry_id TEXT, tag TEXT);
                  CREATE TABLE entries (entry_id TEXT, kind TEXT, anchor_kind TEXT, path TEXT, ref TEXT, title TEXT,
                      description TEXT, description_origin TEXT, lifecycle_class TEXT, activity TEXT, thread_key TEXT,
-                     thread_order TEXT, collection_profile TEXT, status TEXT, skill TEXT, skill_mode TEXT, skill_when TEXT);
+                     thread_order TEXT, collection_profile TEXT, status TEXT, skill TEXT, skill_mode TEXT, skill_when TEXT,
+                     corrections TEXT);
                  INSERT INTO entries VALUES
-                     ('oil', 'anchor', 'entity', 'oil.md', NULL, '{title}', '', '', NULL, '', '', '', '', '', '', '', '');
+                     ('oil', 'anchor', 'entity', 'oil.md', NULL, '{title}', '', '', NULL, '', '', '', '', '', '', '', '', '');
                  PRAGMA schema_version = {schema};",
             ))
             .unwrap();
@@ -689,6 +699,7 @@ mod tests {
                 skill: String::new(),
                 skill_mode: String::new(),
                 skill_when: String::new(),
+                corrections: String::new(),
                 thread_key: String::new(),
                 thread_order: String::new(),
                 projects: vec!["pier".into()],
@@ -727,7 +738,7 @@ mod tests {
              CREATE TABLE pending (path TEXT);
              INSERT INTO meta VALUES ('schema_version', 7);
              INSERT INTO catalogue_meta VALUES
-                 ('entry_tags_filled', '1'), ('freshness_key', 'pages 2'), ('activation_token', 'index 2'),
+                 ('entry_tags_filled', '2'), ('freshness_key', 'pages 2'), ('activation_token', 'index 2'),
                  ('conventions_hash', 'conventions 2'), ('status_dependency', '[\"public\", \"pack 2\"]');",
         )
         .unwrap();

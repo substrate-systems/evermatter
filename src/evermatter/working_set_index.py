@@ -988,8 +988,8 @@ def learned_alias_verdicts(
 # --------------------------------------------------------------------------- #
 
 
-def lede(body: str) -> str:
-    """The first authored paragraph that is not a heading, capped.
+def lede(body: str, limit: int | None = LEDE_MAX_CHARS) -> str:
+    """The first authored paragraph that is not a heading, capped, or whole with no `limit`.
 
     Structural extraction: the page's own first sentences, never a summary the
     server produced. Shared with the entity lane, which quotes it verbatim.
@@ -1002,7 +1002,7 @@ def lede(body: str) -> str:
             text = text.lstrip("-* ").strip()
         if not text:
             continue
-        return text[:LEDE_MAX_CHARS]
+        return text[:limit]
     return ""
 
 

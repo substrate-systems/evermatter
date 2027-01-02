@@ -2056,13 +2056,15 @@ def released_link_targets(
     return frozenset(targets)
 
 
-def link_display_prose(vault_root: Path, text: str, *, resolver: Any) -> str:
+def link_display_prose(vault_root: Path, text: str, *, resolver: Any, unnamed: bool = False) -> str:
     """`text` with each wikilink shown as the name a reader sees: the alias, else the resolved
     title, else the target's last path segment. Callers quote a line only once every link on
     it resolves to a page the caller may see, so each rendered name is visible.
-    `resolver` must be borrowed, never None (see `_connection_context`)."""
+    `resolver` must be borrowed, never None (see `_connection_context`).
+    With `unnamed`, `page_preview.UNNAMED` stands for each character of a name."""
     if resolver is None:
         return text
+    from . import page_preview
     from . import vault as vault_module
 
     pieces: list[str] = []
@@ -2077,6 +2079,8 @@ def link_display_prose(vault_root: Path, text: str, *, resolver: Any) -> str:
             )
             title = getattr(candidate, "display_title", None) if candidate is not None else None
             display = str(title) if title else vault_module.split_wikilink_target(inner)[0].rsplit("/", 1)[-1]
+        if unnamed:
+            display = page_preview.UNNAMED * len(" ".join(display.split()))
         pieces.append(text[cursor : match.start()])
         pieces.append(display)
         cursor = match.end()
@@ -2084,20 +2088,32 @@ def link_display_prose(vault_root: Path, text: str, *, resolver: Any) -> str:
     return "".join(pieces)
 
 
+def _closed_up(prose: str) -> str:
+    """`prose` without the space that stands before a punctuation mark, which a link in it can leave."""
+    for mark in ".,;:!?":
+        prose = prose.replace(f" {mark}", mark)
+    return prose
+
+
 def _connection_why(
     vault_root: Path, *, relation: str, direction: str, authoring_rel: str,
     target_rel: str, authoring_body: str | None, lede_body: str | None,
     resolver: Any, seen: Callable[[str], bool], sees_all: bool = False,
+    authoring_corrections: str = "", lede_corrections: str = "",
 ) -> str:
     """`relation (direction): context`, at most CONNECTION_WHY_MAX_CHARS on a word boundary.
 
     Both bodies arrive as the caller's prose, each egressed under the page it was read from,
     so a line inside an origin carrier is never a quoted line and the lede holds no carrier.
+    Words that state a claim which their page corrected say so (`context_catalogue.Entry.corrections`). They are
+    compared as the page writes them, before they are cut and before a link is shown by its name. A claim that
+    starts behind the cut is not one of them.
     """
-    from . import markdown_relations
+    from . import markdown_relations, page_preview
     from .governance import egress
 
-    context = ""
+    context = quoted = unnamed = ""
+    corrections = authoring_corrections
     if authoring_body:
         line = _connection_context(
             vault_root, authoring_body, other_rel=target_rel, resolver=resolver, seen=seen, sees_all=sees_all
@@ -2114,35 +2130,46 @@ def _connection_why(
                 # A bullet that is only links carries no prose of its own, so the lede stands in.
                 stripped = " ".join(egress.without_wikilinks(line[marker:]).split())
                 if stripped and stripped.casefold().rstrip(":") != relation.casefold():
-                    prose = " ".join(
-                        link_display_prose(vault_root, line[marker:], resolver=resolver).split()
-                    )
-                    for mark in ".,;:!?":
-                        prose = prose.replace(f" {mark}", mark)
+                    quoted = line[marker:]
+                    prose = _closed_up(" ".join(link_display_prose(vault_root, quoted, resolver=resolver).split()))
                     context = egress.prose_for_caller(vault_root, prose, owner_path=authoring_rel)
                     # As for the lede below: a code-span link keeps its raw name through the display pass,
                     # so the line is not quoted and the lede stands in.
                     if "[[" in context:
                         context = ""
+                    elif corrections:
+                        unnamed = _closed_up(" ".join(
+                            link_display_prose(vault_root, quoted, resolver=resolver, unnamed=True).split()
+                        ))
     if not context and lede_body:
-        context = working_set_index.lede(lede_body)
+        corrections = lede_corrections
+        quoted = working_set_index.lede(lede_body, None)
+        context = quoted[:working_set_index.LEDE_MAX_CHARS]
         # A lede link is shown by its display name only when it names a page the caller sees;
         # otherwise the bare relation stands, so no path or withheld name reaches the reason.
         # The wikilink opener is a fixed syntax token: the display pass renders only the links the
         # body grammar reads, so a code-span link, or one the lede's cut left open, still holds it.
         if "[[" in context:
+            written = context
             context = (
-                " ".join(link_display_prose(vault_root, context, resolver=resolver).split())
-                if _links_released(vault_root, context, resolver=resolver, seen=seen, sees_all=sees_all)
+                " ".join(link_display_prose(vault_root, written, resolver=resolver).split())
+                if _links_released(vault_root, written, resolver=resolver, seen=seen, sees_all=sees_all)
                 else ""
             )
             if "[[" in context:
                 context = ""
+            elif context and corrections:
+                unnamed = " ".join(link_display_prose(vault_root, written, resolver=resolver, unnamed=True).split())
     if not context:
         return f"{relation} ({direction})"
     # The release guard uses this protocol separator to recognize quoted reasons.
     prefix = f"{relation} ({direction}){_CONNECTION_WHY_SEPARATOR}"
     room = CONNECTION_WHY_MAX_CHARS - len(prefix)
+    noted = page_preview.noted(
+        context, page_preview.from_row(corrections), room, said=quoted, unnamed=unnamed, whole_page=False,
+    )
+    if noted:
+        return prefix + noted
     if len(context) > room:
         cut = context[: room + 1].rpartition(" ")[0]
         context = cut or context[:room]
@@ -2307,6 +2334,9 @@ def read_connections(
             return None
         return egress.prose_for_caller(Path(vault_root), str(page.body or ""), owner_path=rel)
 
+    def _corrections(rel: str) -> str:
+        return str(getattr(by_path.get(rel), "corrections", "") or "")
+
     def _reason(seed: str, connection: Connection) -> str:
         bare = f"{connection.relation} ({connection.direction})"
         if not quote_prose or budget_exhausted("working_set.connection_why"):
@@ -2321,6 +2351,7 @@ def read_connections(
                 Path(vault_root), relation=connection.relation, direction=connection.direction,
                 authoring_rel=authoring_rel, target_rel=target_rel,
                 authoring_body=authoring_body, lede_body=lede_body,
+                authoring_corrections=_corrections(authoring_rel), lede_corrections=_corrections(connection.target_path),
                 resolver=resolver, seen=_seen, sees_all=visible is None,
             )
         except egress.ReaderViewUnavailable:
@@ -3318,8 +3349,8 @@ def _entity_lane(
     *,
     anchors: Sequence[Any],
 ) -> tuple[LaneItem, ...]:
-    """The anchor page's own lede — its identity in its own words."""
-    from . import find_corpus
+    """The anchor page's own lede — its identity in its own words, with its later correction if it has one."""
+    from . import find_corpus, page_preview
     from .governance import egress
 
     out: list[LaneItem] = []
@@ -3331,9 +3362,12 @@ def _entity_lane(
         if page is None:
             continue
         frontmatter = page.frontmatter if isinstance(page.frontmatter, dict) else {}
-        lede = working_set_index.lede(egress.prose_for_caller(vault_root, page.body, owner_path=rel))
+        lede = working_set_index.lede(egress.prose_for_caller(vault_root, page.body, owner_path=rel), None)
         if not lede:
             continue
+        limit = working_set_index.LEDE_MAX_CHARS
+        corrections = page_preview.of_page(Path(vault_root), rel, frontmatter, page.body)
+        lede = page_preview.noted(lede, corrections, limit) or lede[:limit]
         out.append(
             LaneItem(
                 role=role.id,
@@ -7490,11 +7524,20 @@ def _recent_episode_fields(vault_root: Path, rel: str) -> dict[str, str]:
         fields["title"] = " ".join(title.split())
     summary = frontmatter.get("summary")
     if isinstance(summary, str) and summary.strip():
-        fields["statement"] = working_set_state.bounded_statement(f"summary: {summary.strip()}")
+        fields["statement"] = _summary_statement(vault_root, page, f"summary: {summary.strip()}")
     key = frontmatter.get("episode")
     if isinstance(key, str) and episode_capture.EPISODE_KEY_RE.fullmatch(key):
         fields["episode"] = key
     return fields
+
+
+def _summary_statement(vault_root: Path, page: Any, statement: str) -> str:
+    """A `summary: ...` line, with the page's later correction where the summary may be older than it."""
+    from . import page_preview
+
+    corrections = page_preview.of_page(Path(vault_root), page.rel_path, page.frontmatter, page.body)
+    noted = page_preview.noted(" ".join(statement.split()), corrections, working_set_state.STATEMENT_MAX_CHARS)
+    return working_set_state.bounded_statement(noted or statement)
 
 
 def _recent_frontmatter_statement(
@@ -7531,7 +7574,10 @@ def _recent_frontmatter_statement(
             classification.require()
             if not classification.unregistered:
                 continue
-        return working_set_state.bounded_statement(f"{name}: {str(value).strip()}")
+        statement = f"{name}: {str(value).strip()}"
+        if name == "summary":
+            return _summary_statement(vault_root, page, statement)
+        return working_set_state.bounded_statement(statement)
     return ""
 
 

@@ -12,11 +12,15 @@ import logging
 import test_vault_store_read_write as read_write
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import ALPHA, BETA, vault  # noqa: F401
+from test_vault_store_read_write import writer  # noqa: F401
+from test_vault_store_write_path import served  # noqa: F401
 
-from evermatter import access, freshness, working_set_runtime
+from evermatter import access, commands, freshness, unit_edges, working_set_runtime
 from evermatter import context_catalogue as cc
+from evermatter import vault as vault_module
 from evermatter.collection_store import connection
 from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance.principal import library_scope
 from evermatter.vault_store import read, relationships, write
 
 stored = read_write.stored
@@ -150,3 +154,73 @@ def test_a_policy_change_folds_the_whole_vault_and_logs_that_the_policy_changed(
     assert len(folds) == 1
     assert "context catalogue folds the whole vault reason=policy_changed" in caplog.text
     assert _description(stored) == "Second store write."
+
+
+TIDE = "Knowledge Base/Notes/Observations/Tide.md"
+
+
+def _tide_row(root) -> str:
+    return next(entry for entry in cc.ContextCatalogue(root).entries() if entry.path == TIDE).description
+
+
+def _two_claims(root, store_writer, monkeypatch) -> None:
+    """A page with two claims of which neither replaces the other, folded by a server."""
+    monkeypatch.setattr(cc, "_managed", lambda: True)
+    _background_fold(root)
+    write.commit(store_writer, read_write.put(TIDE, (
+        b"---\ntitle: Tide\ntype: insight\nstatus: active\nupdated: 2026-07-15\n"
+        b"exomem_id: 03b68654-8da6-433f-82fa-b8239668e43a\n---\n\n# Tide\n\n"
+        b"## Claim\n- category: rule\n- id: nine\n\nThe ferry arrives at nine.\n\n"
+        b"## Claim\n- category: rule\n- id: eleven\n\nThe ferry arrives at eleven.\n"
+    )))
+    _background_fold(root)
+    assert _tide_row(root) == "The ferry arrives at nine."
+
+
+def _mark_replaced(root) -> None:
+    """The later claim replaces the earlier one, recorded as a relation alone: the page's bytes stay."""
+    before = read_write.stored_body(root, TIDE)
+    with library_scope():
+        commands.op_observe_memory(
+            root, path=TIDE, operation="assess", unit="eleven", reason="The timetable changed.",
+            relations=[{"kind": "supersedes", "target": "[[#nine]]"}],
+        )
+    assert read_write.stored_body(root, TIDE) == before
+
+
+def test_a_correction_recorded_as_a_relation_alone_reaches_the_row_and_leaves_it_again(served, writer, monkeypatch):  # noqa: F811
+    """Defect that this guards: rows were folded again by the page's signature or by the store's page log, and a
+    commit of a relation moves neither, so the preview kept stating the replaced claim until the page changed."""
+    _two_claims(served, writer, monkeypatch)
+    folds = _whole_vault_folds(monkeypatch)
+    _mark_replaced(served)
+    _background_fold(served)
+    assert _tide_row(served) == "The ferry arrives at nine. Later correction: The ferry arrives at eleven."
+
+    ((edge,),) = read_write.rows(
+        served, "SELECT id FROM store_relationships WHERE relation_type = 'supersedes' AND retired_revision IS NULL",
+    )
+    vault_module.batch_atomic_write((), vault_root=served, _relationship_change=relationships.Change(
+        actor="owner", retired=(relationships.Retirement(edge),), reason="The claims are about two ferries.",
+    ))
+    _background_fold(served)
+    assert _tide_row(served) == "The ferry arrives at nine."
+    assert folds == [], "a relation alone folded the whole vault"
+
+
+def test_replacements_that_could_not_be_read_are_noted_by_the_next_fold(served, writer, monkeypatch):  # noqa: F811
+    """A store that cannot list its relations costs the row its notice for one fold, and no row is lost."""
+    _two_claims(served, writer, monkeypatch)
+    _mark_replaced(served)
+    with monkeypatch.context() as broken:
+        def unreadable(*_arguments):
+            raise OSError("unreadable")
+
+        broken.setattr(unit_edges, "current_supersessions", unreadable)
+        rows = len(cc.ContextCatalogue(served).entries())
+        cc.ContextCatalogue(served).rebuild()
+        assert _tide_row(served) == "The ferry arrives at nine."
+        assert len(cc.ContextCatalogue(served).entries()) == rows
+
+    cc.ContextCatalogue(served).update()
+    assert _tide_row(served) == "The ferry arrives at nine. Later correction: The ferry arrives at eleven."

@@ -370,6 +370,83 @@ def test_each_page_that_the_reason_of_a_link_names_has_a_record(
 TALKS = "Evidence/Talks/audio"
 
 
+def quay(winch, plan="- depends_on [[Harbour Winch]]"):
+    """A thing, and a note that depends on it and says so in this line."""
+    return {
+        "Knowledge Base/Entities/Concepts/Harbour Winch.md": page("Harbour Winch", winch, type="entity", entity_type="concept"),
+        f"{NOTES}/quay-work-plan.md": page("Quay work plan", f"The plan for the quay.\n\n## Relations\n\n{plan}"),
+    }
+
+
+def replaced(old, new, until=""):
+    """A claim of a page and the later claim that replaces it."""
+    ends = f"- until: {until}\n" if until else ""
+    return f"\n\n## Claim\n- id: old\n\n{old}\n\n## Claim\n- id: new\n- relations: supersedes: [[#old]]\n{ends}\n{new}\n"
+
+
+OLD_LIFT, NEW_LIFT = "The winch lifts 400 kg.", "The winch lifts 250 kg after the frame test."
+LONG_LIFT = "The winch lifts 400 kg when " + "one hand runs it from the north quay and " * 6 + "the frame holds."
+LATE_LIFT = "After the frame test, with the quay's own weights on the drum for a day, the winch lifts 250 kg."
+RUNS = "One hand runs it from the north quay. " * 7
+LUNCH, LATER_LUNCH = "Lunch is at noon.", "Lunch is at one from March."
+#: name -> (the pages, what the reason of the connection says, what no part of the reply says)
+CORRECTED_WINCH = {
+    "the opening line is corrected": (
+        quay(OLD_LIFT + replaced(OLD_LIFT, NEW_LIFT)), f"{OLD_LIFT} Later correction: {NEW_LIFT}", "corrected line",
+    ),
+    "the opening claim is longer than the preview": (
+        quay(LONG_LIFT + replaced(LONG_LIFT, NEW_LIFT)), f"\u2026 Later correction: {NEW_LIFT}", "corrected line",
+    ),
+    "the correction is longer than the reason": (
+        quay(OLD_LIFT + replaced(OLD_LIFT, LATE_LIFT)), f"{OLD_LIFT} Later correction: After the frame test,", "corrected line",
+    ),
+    "a claim behind the cut is corrected": (
+        quay(f"The small winch lifts 90 kg. {RUNS}{OLD_LIFT}" + replaced(OLD_LIFT, NEW_LIFT)),
+        "The small winch lifts 90 kg. One hand runs it", "Later correction",
+    ),
+    "a claim behind the cut is corrected after the one in view": (
+        quay(
+            f"{OLD_LIFT} {RUNS}{LUNCH}" + replaced(OLD_LIFT, NEW_LIFT)
+            + replaced(LUNCH, LATER_LUNCH).replace("id: old", "id: lunch").replace("#old", "#lunch").replace("id: new", "id: lunch-2")
+        ),
+        f"\u2026 Later correction: {NEW_LIFT}", f"Later correction: {LATER_LUNCH}",
+    ),
+    "the notice has no room beside the claim of the linking line": (
+        quay(
+            "A winch for the quay.",
+            "- At the [[Harbour Winch]] the work of the whole north quay starts at six in the morning. Four hands work there."
+            + replaced("Four hands work there.", "Two hands work there from March."),
+        ),
+        "At the Harbour Winch the work of the whole north quay starts at six in the morning.\u2026", "Later correction",
+    ),
+    "something else is corrected": (
+        quay("A winch for the quay." + replaced("The winch is red.", "The winch is blue.")),
+        "A winch for the quay.", "Later correction",
+    ),
+    "the text that holds is a link": (
+        quay("Run by [[Quay Crew]]." + replaced("Run by [[Quay Crew]].", "Now run by [[Dock Crew]].")),
+        "Run by Quay Crew. (1 corrected line on this page)", "Later correction",
+    ),
+    "the text that holds ends": (
+        quay(OLD_LIFT + replaced(OLD_LIFT, NEW_LIFT, until="2026-09-30")),
+        f"{OLD_LIFT} (1 corrected line on this page)", "Later correction",
+    ),
+    "the linking line is corrected": (
+        quay("A winch for the quay.", "- At the [[Harbour Winch]]: four hands work." + replaced("Four hands work.", "Two hands work.")),
+        "four hands work. Later correction: Two hands work.", "corrected line",
+    ),
+}
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+@pytest.mark.parametrize("form", CORRECTED_WINCH)
+def test_both_engines_quote_a_corrected_page_with_its_correction(vault_root, engine, tmp_path, packets, form):  # noqa: F811
+    pages, reason, never = CORRECTED_WINCH[form]
+    served = same_parts(vault_root, engine, tmp_path, packets, pages, ("What are the Harbour Winch constraints?",))
+    assert [place for place in places(served[0], reason) if place.endswith(".why")], served
+    assert not places(served[0], never), served
+
+
 def talk(name, line, kind="audio", status="active"):
     """The page of a recording, with one timed line of its transcript."""
     return (
