@@ -164,7 +164,7 @@ def record_memory(
         date_column: Query date property.
         expand_children: Expand the one unambiguous child container for backward compatibility.
         expand_child: Exact declared child table/container to project and expand.
-        continuation: Snapshot-bound query continuation.
+        continuation: Snapshot-bound query continuation; for inspect, the one its `presentation.next` names.
         include_agent_history: Include bounded governed agent mutation history.
         output_format: Query output format.
         detail: "full" returns every released column of a flat structured query exactly, including the
@@ -509,7 +509,7 @@ def record_memory(
                 return record_governance.inventory_collections(vault_root)
             if _is_direct_legacy_tracker_selector(collection):
                 return record_governance.inspect_legacy_tracker(vault_root, collection)
-            return record_governance.inspect_collection(vault_root, collection)
+            return record_governance.inspect_collection(vault_root, collection, continuation=continuation)
         if action == "create":
             assert manifest_path is not None
             assert manifest_text is not None
@@ -1918,6 +1918,8 @@ def _validate_arguments(action: object, values: dict[str, Any]) -> None:
         )
     if action == "history":
         _require_one_history_selector(values)
+    if action == "inspect" and values["continuation"] is not None and values["collection"] is None:
+        _invalid_arguments("continuation on inspect needs the collection whose drifted pages it lists")
     if action == "append" and values["item"] is None and values["held"] is None:
         _invalid_arguments("append requires item or held")
     if (

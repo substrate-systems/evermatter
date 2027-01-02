@@ -749,7 +749,7 @@ RECORDS = CommandOperations(
     ),
     entries=(
         _entry("describe", READ_RECORDS, ("collection",), effect="read"),
-        _entry("inspect", READ_RECORDS, ("collection",), effect="read"),
+        _entry("inspect", READ_RECORDS, ("collection", "continuation"), effect="read"),
         _entry(
             "validate", READ_RECORDS,
             ("collection", "manifest_path", "manifest_text", "scaffold"), ("manifest_text",),
@@ -911,7 +911,7 @@ PLANS = CommandOperations(
         ),
     ),
     entries=(
-        _entry("inspect", READ_PLANS, ("collection",), effect="read"),
+        _entry("inspect", READ_PLANS, ("collection", "continuation"), effect="read"),
         _entry(
             "validate", READ_PLANS, ("collection", "manifest_path", "manifest_text"),
             ("manifest_text",), effect="read",

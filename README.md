@@ -673,13 +673,13 @@ Every other command takes its vault from the environment. See
 | `EVERMATTER_ASR_LANGUAGE` | Language code to force for speech transcripts, such as `et`. Unset means the engine detects the language on speech. A `reprocess` request with a `language` takes precedence. A code the speech model does not publish fails the job. |
 | `EVERMATTER_MLX_WHISPER_MODEL` | HF repo for the MLX ASR model (default `mlx-community/whisper-large-v3-mlx`; use `mlx-community/whisper-large-v3-turbo` for speed). |
 | `EVERMATTER_TESSERACT_CMD` | Path to the `tesseract` binary if not auto-discovered. |
-| `EVERMATTER_CLAIM_LEVEL` | `1` enables the claim-level subsystem (default off). |
-| `EVERMATTER_CLAIM_POLARITY_NLI` | `1` opts into the frozen stance verifier (default off). It still runs only if the exact repository-pinned revision and declared artifact manifest are resident and verified. |
-| `EVERMATTER_CONTRADICTION_TOP_N` | Caps the surfaced contradiction queue and therefore verifier enrichment (default `40`; `0` is uncapped). This is the sole polarity-work bound. |
+| `EVERMATTER_SENSING` | `on` lets the background worker read pairs of pages with the pinned local model and label the contradiction queue (default `off`). The label appears only if the exact repository-pinned revision and its declared files are on this machine and verified. Config file key: `sensing`. |
+| `EVERMATTER_CONTRADICTION_TOP_N` | Caps the surfaced contradiction queue (default `40`; `0` is uncapped). |
 
-`EVERMATTER_CLAIM_NLI_MODEL` is **retired**. Model identity comes only from the
-in-repo pin registry; a value left in it selects nothing and is reported as
-ignored by `evermatter doctor`.
+`EVERMATTER_CLAIM_LEVEL`, `EVERMATTER_CLAIM_POLARITY_NLI` and `EVERMATTER_CLAIM_NLI_MODEL`
+are **retired**: a value left in one does nothing. Model identity comes only from the
+in-repo pin registry. The claim index that the first one built, `.claims.sqlite`, had no
+reader, and Evermatter removes the file when it finds it.
 
 The shipped pin is the multilingual
 [`MoritzLaurer/mDeBERTa-v3-base-xnli-multilingual-nli-2mil7`](https://huggingface.co/MoritzLaurer/mDeBERTa-v3-base-xnli-multilingual-nli-2mil7)
@@ -700,7 +700,7 @@ substitute. What "absent" means, per tier:
 | Semantic search | `--extra embeddings` | Keyword/BM25 retrieval; every surface still answers. |
 | Media extraction | `--extra media` | Server-side OCR/ASR/PDF extraction is skipped; the model-driven upload `text` path still works. |
 | Vector KNN (`sqlite-vec`) | with `embeddings` | Exact in-memory scan over the same vectors; identical results, more work. |
-| Frozen stance verifier | `--extra nli` | Review-queue entries carry **no** model polarity label — never a differently-produced label under the verifier's name. Write responses, rankings, and every other surface are byte-identical to a build with no verifier tier at all; only `evermatter doctor` names the absence. The verifier runs only under an exact pinned revision and artifact-manifest digest, a versioned label map, and a green bounded multilingual fixture set, and it labels review-queue entries only. Hosted cells do not install or enable it. |
+| Frozen stance verifier | `--extra nli` | Review-queue entries carry **no** model polarity label — never a differently-produced label under the verifier's name. Write responses, rankings, and every other surface are byte-identical to a build with no verifier tier at all; only the sensing worker's status file names a refusal. The verifier runs only under an exact pinned revision and artifact-manifest digest, a versioned label map, and a green bounded multilingual fixture set, and it labels review-queue entries only. Hosted cells do not install or enable it. |
 
 Every setting takes the `EVERMATTER_` prefix. The earlier `EXOMEM_` and `KB_MCP_`
 prefixes still work as aliases, so an existing `.env` or service file needs no

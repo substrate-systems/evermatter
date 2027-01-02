@@ -152,7 +152,7 @@ def plan_memory(
             return structured_collections.note_assigned_id(result, action, assigned_id)
         if action == "inspect":
             assert collection is not None
-            return planning.inspect(vault_root, collection)
+            return planning.inspect(vault_root, collection, continuation=continuation)
         if action == "validate":
             assert manifest_text is not None
             return structured_collections.note_assigned_id(
@@ -469,6 +469,8 @@ def _validate_arguments(action: object, values: dict[str, Any]) -> None:
                 action, _ACTION_FIELDS[action], _REQUIRED_FIELDS[action]
             ),
         )
+    if action == "inspect" and values["continuation"] is not None and values["collection"] is None:
+        _invalid_arguments("continuation on inspect needs the collection whose drifted pages it lists")
     if action == "query" and values["view"] is not None and supplied & _VIEW_SHAPING_FIELDS:
         offending = sorted(supplied & _VIEW_SHAPING_FIELDS)
         _invalid_arguments("view excludes shaping fields: " + ", ".join(offending))

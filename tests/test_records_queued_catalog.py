@@ -42,8 +42,9 @@ def test_queued_items_bounds_the_cold_catalog_before_building_subjects(store, mo
             with pytest.raises(collections.CollectionError) as failure:
                 query(store, **arguments)
         assert failure.value.code == "QUERY_COST_LIMIT"
-        assert collections.collection_remediation(failure.value) == (
-            "This collection holds more rows than one Records query may read.")
+        remediation = collections.collection_remediation(failure.value)
+        assert remediation.startswith("This collection holds more rows than the 1 that one Records query may read.")
+        assert '"execution_profile": "analytics"' in remediation
         assert len(seen) <= 1
 
     with queued_records_allowance():
@@ -140,8 +141,9 @@ def test_queued_partial_summary_stays_bounded_and_returns_only_visible_rows(stor
             with pytest.raises(collections.CollectionError) as failure:
                 query(store, **arguments)
         assert failure.value.code == "QUERY_COST_LIMIT"
-        assert collections.collection_remediation(failure.value) == (
-            "This collection holds more rows than one Records query may read.")
+        remediation = collections.collection_remediation(failure.value)
+        assert remediation.startswith("This collection holds more rows than the 1 that one Records query may read.")
+        assert '"execution_profile": "analytics"' in remediation
 
     with queued_records_allowance():
         complete = query(store, **arguments)

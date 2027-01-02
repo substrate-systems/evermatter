@@ -3574,7 +3574,6 @@ def test_sqlite_index_connections_acquire_only_their_named_subsystem_authority(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from evermatter import (
-        claims,
         clip_index,
         deferred_index,
         embedding_index,
@@ -3591,7 +3590,6 @@ def test_sqlite_index_connections_acquire_only_their_named_subsystem_authority(
         ("embedding_index", embedding_index, embedding_index.EmbeddingIndex(tmp_path)._connect),
         ("clip_index", clip_index, clip_index.ClipIndex(tmp_path)._connect),
         ("lexstore", lexstore, lexstore.LexicalStore(tmp_path)._connect),
-        ("claims", claims, claims.ClaimIndex(tmp_path)._connect),
         ("epistemic_graph", epistemic_graph, graph._connect),
         (
             "deferred_index",
@@ -3643,7 +3641,6 @@ def test_primary_sqlite_connections_retain_their_owner_target_through_open(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from evermatter import (
-        claims,
         clip_index,
         deferred_index,
         embedding_index,
@@ -3707,7 +3704,6 @@ def test_primary_sqlite_connections_retain_their_owner_target_through_open(
     cases = (
         ("embeddings-store", lambda: embedding_index.EmbeddingIndex(tmp_path)._connect()),
         ("clip-store", lambda: clip_index.ClipIndex(tmp_path)._connect()),
-        ("claims-store", lambda: claims.ClaimIndex(tmp_path)._connect()),
         ("graph-store", graph._connect),
         (
             "deferred-index-store",
@@ -4320,7 +4316,6 @@ def test_private_sqlite_read_probes_retain_their_named_owner_targets(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from evermatter import (
-        claims,
         deferred_index,
         epistemic_graph,
         graph_sync,
@@ -4333,9 +4328,6 @@ def test_private_sqlite_read_probes_retain_their_named_owner_targets(
     references = memory_refs.ReferenceIndex(tmp_path)
     references_connection = references._connect()
     references_connection.close()
-    claims_index = claims.ClaimIndex(tmp_path)
-    claims_connection = claims_index._connect()
-    claims_connection.close()
     deferred_connection = deferred_index._connect(tmp_path, create=True)
     deferred_connection.close()
     graph = epistemic_graph.EpistemicGraphIndex(
@@ -4376,7 +4368,6 @@ def test_private_sqlite_read_probes_retain_their_named_owner_targets(
     )
 
     assert references.available() is False
-    assert claims_index._recall_identity_current() is False
     assert deferred_index.semantic_isolation_signature(tmp_path) == "semantic:0"
     assert graph.reads_suspended() is False
     observational = lexical._connect_observational_main()
@@ -4387,7 +4378,6 @@ def test_private_sqlite_read_probes_retain_their_named_owner_targets(
 
     assert observed == [
         "refs-store",
-        "claims-store",
         "deferred-index-store",
         "graph-store",
         "lexical-store",
@@ -4423,7 +4413,6 @@ def test_reference_drift_reports_a_late_retained_target_refusal(
 
 def test_private_sqlite_modules_have_one_raw_owned_connection_seam() -> None:
     from evermatter import (
-        claims,
         clip_index,
         deferred_index,
         embedding_index,
@@ -4434,7 +4423,6 @@ def test_private_sqlite_modules_have_one_raw_owned_connection_seam() -> None:
     )
 
     modules = (
-        claims,
         clip_index,
         deferred_index,
         embedding_index,
@@ -4482,7 +4470,6 @@ def test_private_sqlite_raw_connection_seams_acquire_exact_owner_authority(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from evermatter import (
-        claims,
         clip_index,
         deferred_index,
         embedding_index,
@@ -4493,7 +4480,6 @@ def test_private_sqlite_raw_connection_seams_acquire_exact_owner_authority(
     )
 
     cases = (
-        ("claims", claims),
         ("clip_index", clip_index),
         ("deferred_index", deferred_index),
         ("embedding_index", embedding_index),
@@ -4590,21 +4576,21 @@ def test_owner_identity_is_published_before_wal_temp_index_or_receipt_reachabili
     ]
 
 
-def test_claims_owner_publication_skips_vault_identity_publication(
+def test_an_external_index_publication_skips_vault_identity_publication(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from evermatter import claims, held_fs
+    from evermatter import embedding_index, held_fs
 
     monkeypatch.setattr(
         held_fs,
         "publish_sqlite_identities",
         lambda *_args, **_kwargs: pytest.fail(
-            "external claims storage reached vault identity publication"
+            "external index storage reached vault identity publication"
         ),
     )
 
-    index = claims.ClaimIndex(tmp_path)
+    index = embedding_index.EmbeddingIndex(tmp_path)
     connection = index._connect()
     try:
         # Use the producer's ordinary WAL lifecycle: external storage has no
@@ -4625,7 +4611,6 @@ def test_primary_sqlite_owners_publish_under_exact_authority_and_coordination(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from evermatter import (
-        claims,
         clip_index,
         deferred_index,
         embedding_index,
@@ -4648,7 +4633,7 @@ def test_primary_sqlite_owners_publish_under_exact_authority_and_coordination(
 
         assert reserved_paths.owner_authorized(descriptor_id)
         assert reserved_paths._identity_coordination_active(vault_root)
-        # Every machine-local SQLite owner, including claims, lives in the
+        # Every machine-local SQLite owner lives in the
         # external per-vault state root. Authority and coordination stay exact.
         expected_parent = state_paths.vault_state_dir(tmp_path)
         assert database.parent == expected_parent
@@ -4668,7 +4653,6 @@ def test_primary_sqlite_owners_publish_under_exact_authority_and_coordination(
     cases = (
         ("embeddings-store", lambda: embedding_index.EmbeddingIndex(tmp_path)._connect()),
         ("clip-store", lambda: clip_index.ClipIndex(tmp_path)._connect()),
-        ("claims-store", lambda: claims.ClaimIndex(tmp_path)._connect()),
         ("graph-store", graph._connect),
         (
             "deferred-index-store",
@@ -4696,7 +4680,6 @@ def test_primary_sqlite_owner_publications_are_consumable_by_stable_identity(
     tmp_path: Path,
 ) -> None:
     from evermatter import (
-        claims,
         clip_index,
         deferred_index,
         embedding_index,
@@ -4723,11 +4706,6 @@ def test_primary_sqlite_owner_publications_are_consumable_by_stable_identity(
             "clip-store",
             index_paths.clip_sidecar_path(tmp_path),
             lambda: clip_index.ClipIndex(tmp_path)._connect(),
-        ),
-        (
-            "claims-store",
-            claims.sidecar_path(tmp_path),
-            lambda: claims.ClaimIndex(tmp_path)._connect(),
         ),
         (
             "graph-store",

@@ -545,6 +545,25 @@ def _inspection_key(value: Any) -> bool:
         and all(type(name) is str and _inspection_scalar(part) for name, part in value.items()))
 
 
+def valid_call_route(value: Any) -> bool:
+    """Whether ``value`` has a shape of `capabilities.active_call_route`: a call, or the app that can make it."""
+    if not isinstance(value, Mapping):
+        return False
+    if set(value) == {"use"}:
+        return type(value["use"]) is str
+    return set(value) == {"tool", "args"} and type(value["tool"]) is str and isinstance(value["args"], Mapping)
+
+
+def _unresolved_rest(value: Any) -> bool:
+    """Whether a cut list of unresolved values names its remaining rows by closed entries of one call each."""
+    return isinstance(value, list) and len(value) <= 16 and all(
+        isinstance(item, Mapping) and set(item) == {"reference", "shows", "call"}
+        and type(item["reference"]) is str and type(item["shows"]) is str
+        and valid_call_route(item["call"])
+        for item in value
+    )
+
+
 def inspection_references(value: Any) -> list[dict[str, Any]] | None:
     """Bounded declared-reference report entries: scalars and one level of bounded containers."""
     if not isinstance(value, list) or len(value) > 64:
@@ -567,6 +586,8 @@ def inspection_references(value: Any) -> list[dict[str, Any]] | None:
                 nested = {}
                 for k2, v2 in entry.items():
                     if _inspection_scalar(v2):
+                        nested[k2] = v2
+                    elif k2 == "rest" and _unresolved_rest(v2):
                         nested[k2] = v2
                     elif isinstance(v2, list) and len(v2) <= 64 and all(
                         isinstance(v3, Mapping) and set(v3) - {"value", "rows", "reference", "key"} == set()
@@ -694,7 +715,7 @@ def _validate_record_inspection(payload: Mapping[str, Any]) -> dict[str, Any] | 
     presentation = payload.get("presentation")
     if presentation is not None and (
         not isinstance(presentation, Mapping)
-        or set(presentation) != {"items", "counts", "truncated"}
+        or not valid_presentation_shape(presentation)
     ):
         return None
     items, counts = (
@@ -717,7 +738,7 @@ def _validate_record_inspection(payload: Mapping[str, Any]) -> dict[str, Any] | 
     }
     if (
         not isinstance(items, list)
-        or len(items) > 128
+        or len(items) > _PRESENTATION_FINDING_LIMIT
         or not isinstance(counts, Mapping)
         or (presentation is not None and type(presentation.get("truncated")) is not bool)
     ):
@@ -955,6 +976,7 @@ def _validate_record_inspection(payload: Mapping[str, Any]) -> dict[str, Any] | 
                     "items": normalized_presentation,
                     "counts": normalized_counts,
                     "truncated": presentation["truncated"],
+                    **{name: presentation[name] for name in _PRESENTATION_REST if name in presentation},
                 }
             }
             if presentation is not None
@@ -1538,6 +1560,11 @@ class _LinkProjector:
                 complete = self._walk_candidate_index()
                 measured["walk" if complete else "incomplete"] = 1
             self.candidate_index_complete, self.walk_stopped_short = complete, not complete
+            if not complete:
+                # The walk's caps hold for every reader. What the walk could not cover, one shared build does.
+                from . import semantic_contract
+
+                self.corpus_coming = semantic_contract.request_link_corpus(self.root)
         return self.candidate_index_complete
 
     def index_available(self) -> bool:
@@ -2266,7 +2293,8 @@ def query_collection_and_links(
     references and bare titles are left out, the result names each returned field that lost one
     in `unresolved_links`, and a query that filters, sorts or aggregates on a link field is refused
     with the retryable `LINK_INDEX_WARMING`. When the walk stops at its cap, the same fields are
-    named, and a selection on a field that lost a value is refused with `LINK_INDEX_INCOMPLETE`.
+    named and the published index is asked for: a selection on a field that lost a value is refused
+    with `LINK_INDEX_WARMING` while it is built, and with `LINK_INDEX_INCOMPLETE` where none can be.
     This is the flat query grammar only: a version-1 query (`query_engine.route`) keeps building
     its index inside its own deadline.
     """
@@ -2393,7 +2421,7 @@ def query_collection_and_links(
             # Only a field that lost a value to a missing index can answer wrongly or be marked.
             unchecked = _link_fields(readable, result.query, links.unchecked)
             if lost := tuple(name for name in selected if name in unchecked):
-                raise _link_index_incomplete(lost)
+                raise _link_index_refusal(links, lost)
             result = annotated(result)
         egress.emit_boundary_receipt(collector)
         return result, links
@@ -2529,13 +2557,20 @@ def _link_index_warming(fields: Sequence[str]) -> collections.CollectionError:
     )
 
 
-def _link_index_incomplete(fields: Sequence[str]) -> collections.CollectionError:
-    """The refusal of a query that selected on link fields after its walk for the link index stopped at a cap."""
+def _link_index_refusal(links: _LinkProjector, fields: Sequence[str]) -> collections.CollectionError:
+    """The refusal of a query that selected on link fields after its walk for the link index stopped at a cap.
+
+    A walk that stops short asks for the published index, so the query is told to retry when one is being
+    built. Only a process that can publish none refuses for good.
+    """
+    if links.corpus_coming:
+        return _link_index_warming(fields)
     return collections.CollectionError(
         "LINK_INDEX_INCOMPLETE",
-        f"the link index covers only part of this vault, so this query cannot filter, sort or "
-        f"aggregate on {collections.listed_within(fields)}",
-        {"remediation": "Query without selecting on those link fields; a published link index covers every page."},
+        f"this query may read at most {_link_index_limits()[0]:,} pages to find what the links name, which does not "
+        f"cover this vault, so it cannot filter, sort or aggregate on {collections.listed_within(fields)}",
+        {"remediation": "Query without selecting on those link fields. An Evermatter service that runs on this vault "
+                        "with its corpus cache on builds an index of every page, and then answers this same query."},
     )
 
 
@@ -2654,6 +2689,9 @@ def _authorize_saved_view(
         # A child column's spec is built afresh, so `id` holds it and it follows the child-column rule.
         holder = column if spec is manifest.schema.fields.get(column) else id(spec)
         if not _saved_view_filter_links_are_authorized(raw["value"], spec, links, holder):
+            if holder in links.unchecked:
+                # The value was left out for want of the index, not found unreadable.
+                raise _link_index_refusal(links, (column,))
             raise collections.CollectionError(
                 "SAVED_VIEW_NOT_AVAILABLE", "saved view is not available"
             )
@@ -2745,8 +2783,13 @@ def _saved_view_filter_links_are_authorized(
 def inspect_collection(
     vault_root: Path,
     collection: str | Path | collections.CollectionManifest,
+    *,
+    continuation: str | None = None,
 ) -> dict[str, Any]:
-    """Return bounded, report-only evidence for one fully released collection."""
+    """Return bounded, report-only evidence for one fully released collection.
+
+    `continuation` is the one a truncated `presentation` part gave; the reply then lists the findings after it.
+    """
     root = Path(vault_root)
     # `records` already imports this governance boundary for mutations.
     from . import records
@@ -2870,8 +2913,11 @@ def inspect_collection(
                     else {}
                 ),
                 **(
-                    {"presentation": _presentation_inspection(inspection.presentation, manifest)}
+                    {"presentation": _presentation_inspection(
+                        inspection.presentation, manifest, continuation=continuation)}
                     if (
+                        continuation is not None
+                        or
                         manifest.record_presentation is not None
                         or manifest.item_presentation is not None
                         or manifest.item_filename is not None
@@ -3265,10 +3311,74 @@ def _inventory_coverage(
     }, None, accounted
 
 
+#: What a presentation part adds while findings are left: their number, and the call that lists the next ones.
+_PRESENTATION_REST = ("omitted", "next")
+
+
+def valid_presentation_shape(part: Mapping[str, Any]) -> bool:
+    """Whether a presentation part carries its closed keys: the rest and its call exactly when it is truncated."""
+    expected = {"items", "counts", "truncated"}
+    if part.get("truncated") is not True:
+        return set(part) == expected
+    following = part.get("next")
+    return (
+        set(part) == expected | set(_PRESENTATION_REST)
+        and type(part["omitted"]) is int
+        and part["omitted"] > 0
+        and valid_call_route(following)
+    )
+
+
+def _finding_place(finding: Mapping[str, Any]) -> tuple[str, str]:
+    """The sort key of one finding, the one `record_formats` orders them by."""
+    return str(finding["item_key"]), str(finding["state"])
+
+
+def _findings_after(findings: Sequence[dict[str, Any]], continuation: str) -> list[dict[str, Any]]:
+    """The findings that follow the one a continuation names.
+
+    It names a place in the order and not an offset, so a page repaired between two calls moves nothing
+    that was not listed yet. One item can hold two findings of one state, so it also counts those listed.
+    """
+    parts = continuation.split(":", 3) if isinstance(continuation, str) else []
+    if len(parts) != 4 or parts[0] != "drift" or not parts[1].isascii() or not parts[1].isdecimal():
+        raise collections.CollectionError(
+            "INVALID_RECORD_CONTINUATION",
+            "inspect takes only the continuation from the `next` call of its own `presentation` part; "
+            "inspect the collection without one to start again",
+        )
+    place, listed = (parts[3], parts[2]), int(parts[1])
+    return [
+        *[finding for finding in findings if _finding_place(finding) == place][listed:],
+        *[finding for finding in findings if _finding_place(finding) > place],
+    ]
+
+
+def _presentation_rest(
+    findings: Sequence[dict[str, Any]], last: Mapping[str, Any], omitted: int,
+    manifest: collections.CollectionManifest,
+) -> dict[str, Any]:
+    """How many findings a cut list left out, and the call that lists the next ones after `last`."""
+    place = _finding_place(last)
+    same = [finding for finding in findings if _finding_place(finding) == place]
+    listed = next(index for index, finding in enumerate(same, 1) if finding is last)
+    tool = "plan_memory" if manifest.semantic_profile == "planning" else "record_memory"
+    return {
+        "omitted": omitted,
+        "next": capabilities.active_call_route(tool, {
+            "action": "inspect", "collection": manifest.path,
+            "continuation": f"drift:{listed}:{place[1]}:{place[0]}",
+        }),
+    }
+
+
 def _presentation_inspection(
     findings: tuple[dict[str, Any], ...],
     manifest: collections.CollectionManifest,
+    *,
+    continuation: str | None = None,
 ) -> dict[str, Any]:
+    """The state counts of every finding, and one bounded list of them with the way to the rest."""
     states = (
         ("missing", "stale", "malformed", "unrenderable")
         if manifest.record_presentation is not None
@@ -3286,10 +3396,14 @@ def _presentation_inspection(
         )
     )
     counts = {state: sum(item.get("state") == state for item in findings) for state in states}
+    left = list(findings) if continuation is None else _findings_after(findings, continuation)
+    listed = left[:_PRESENTATION_FINDING_LIMIT]
+    omitted = len(left) - len(listed)
     return {
-        "items": list(findings[:_PRESENTATION_FINDING_LIMIT]),
+        "items": listed,
         "counts": counts,
-        "truncated": len(findings) > _PRESENTATION_FINDING_LIMIT,
+        "truncated": omitted > 0,
+        **(_presentation_rest(findings, listed[-1], omitted, manifest) if omitted else {}),
     }
 
 
@@ -4971,9 +5085,7 @@ def _require_mutation_visibility(
                     check()
                 candidates += 1
                 if candidates > _MAX_ITEM_ENTRIES:
-                    raise collections.CollectionError(
-                        "RECORD_ITEM_LIMIT", "collection has too many item entries"
-                    )
+                    raise record_formats.item_limit_refusal(root)
                 if not item_allowed(entry.relative_path):
                     raise collections.CollectionError(
                         "COLLECTION_NOT_FOUND", "collection was not found"
@@ -4988,9 +5100,7 @@ def _require_mutation_visibility(
                 check()
             candidates += 1
             if candidates > _MAX_ITEM_ENTRIES:
-                raise collections.CollectionError(
-                    "RECORD_ITEM_LIMIT", "collection has too many item entries"
-                )
+                raise record_formats.item_limit_refusal(root)
             if not item_allowed(entry.relative_path):
                 raise collections.CollectionError(
                     "COLLECTION_NOT_FOUND", "collection was not found"
@@ -5005,9 +5115,7 @@ def _item_census(root: Path, relative: str) -> vault.DirectoryCensusGuard:
         return vault.DirectoryCensusGuard.capture(root, relative, max_entries=_MAX_ITEM_ENTRIES)
     except vault.PathGuardError as error:
         if error.code == vault.PATH_GUARD_LIMIT:
-            raise collections.CollectionError(
-                "RECORD_ITEM_LIMIT", "collection has too many item entries"
-            ) from error
+            raise record_formats.item_limit_refusal(root) from error
         raise
 
 

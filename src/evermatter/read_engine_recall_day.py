@@ -74,6 +74,7 @@ def _plans(root: Path) -> dict[str, Any] | None:
             "status_field": planning.STATUS_FIELD,
             "read_plan": _compact(capabilities.active_call_route("plan_memory", read_plan)),
             "read_records": _compact(capabilities.active_call_route("record_memory", {"action": "query"})),
+            "read_all": _compact(agenda.read_all()),
         },
         "title_field": planning.TITLE_FIELD,
         "window_start": planning.WINDOW_START,

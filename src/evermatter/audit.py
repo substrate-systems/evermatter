@@ -2459,9 +2459,9 @@ def semantic_recall_isolation_census(
 
     This deliberately inspects persisted state rather than the ordinary recall
     APIs: those APIs correctly fail closed, while reconcile needs a complete
-    maintenance census even with embeddings, graph, claims, or CLIP disabled.
+    maintenance census even with embeddings, graph, or CLIP disabled.
     """
-    from . import claims, deferred_index, epistemic_graph, index_paths, lexstore
+    from . import deferred_index, epistemic_graph, index_paths, lexstore
 
     cursors = after or {}
     sources = (
@@ -2494,12 +2494,6 @@ def semantic_recall_isolation_census(
             epistemic_graph.sidecar_path(vault_root),
             "SELECT DISTINCT path FROM {source} WHERE path > ? ORDER BY path",
             "graph_nodes",
-        ),
-        (
-            "claims",
-            claims.sidecar_path(vault_root),
-            "SELECT DISTINCT file_path FROM claims WHERE file_path > ? ORDER BY file_path",
-            None,
         ),
         (
             "deferred_semantic",
@@ -2739,7 +2733,7 @@ def purge_corrupt_semantic_recall_isolation_rows(
     vault_root: Path, rows: tuple[_SemanticIsolationRow, ...]
 ) -> dict[str, int]:
     """Purge quarantined values through each sidecar's exact-row model seam."""
-    from . import claims, deferred_index, embeddings, epistemic_graph, index_paths, lexstore
+    from . import deferred_index, embeddings, epistemic_graph, index_paths, lexstore
 
     grouped: dict[str, set[str]] = {}
     graph_edges: dict[str, set[str]] = {}
@@ -2808,13 +2802,6 @@ def purge_corrupt_semantic_recall_isolation_rows(
         ).purge_exact_persisted_rows(
             sorted(grouped.get("vector", set()) | grouped.get("vector_units", set())),
             connection_path=connection_path,
-        ),
-    )
-    purge(
-        "claims",
-        claims.sidecar_path(vault_root),
-        lambda connection_path: claims.get_claim_index(vault_root).purge_exact_persisted_rows(
-            sorted(grouped.get("claims", set())), connection_path=connection_path
         ),
     )
     purge(

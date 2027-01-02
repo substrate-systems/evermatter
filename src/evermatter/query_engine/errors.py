@@ -17,8 +17,12 @@ class QueryError(RuntimeError):
         super().__init__(f"{code}: {message}")
 
 
-class RecordVisitLimit(QueryError):
-    """The Records request has insufficient row visits for another scan."""
+class RowVisitLimit(QueryError):
+    """The query needs more row visits than its profile allows."""
 
     def __init__(self) -> None:
         super().__init__("QUERY_COST_LIMIT")
+
+
+class RecordVisitLimit(RowVisitLimit):
+    """The Records request has insufficient row visits for another scan."""

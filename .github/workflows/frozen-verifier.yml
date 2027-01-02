@@ -17,7 +17,6 @@ on:
       - scripts/prove-sensing-transport.py
       - tests/test_audit_contradiction_order.py
       - tests/test_sensing_real_pin.py
-      - tests/test_frozen_verifier_real.py
       - tests/test_frozen_verifiers.py
       - pyproject.toml
       - uv.lock
@@ -35,7 +34,6 @@ on:
       - scripts/prove-sensing-transport.py
       - tests/test_audit_contradiction_order.py
       - tests/test_sensing_real_pin.py
-      - tests/test_frozen_verifier_real.py
       - tests/test_frozen_verifiers.py
       - pyproject.toml
       - uv.lock
@@ -107,14 +105,13 @@ jobs:
           PY
       - name: Exercise production admission against the exact local bytes
         env:
-          EVERMATTER_CLAIM_POLARITY_NLI: "1"
           EVERMATTER_RUN_REAL_NLI: "1"
           HF_HUB_OFFLINE: "1"
           TRANSFORMERS_OFFLINE: "1"
           EVERMATTER_TEST_NLI_ADMISSION_OUTPUT: ${{ runner.temp }}/sensing-admission.json
         run: >-
           uv run --frozen --extra nli python -m pytest
-          tests/test_frozen_verifier_real.py tests/test_sensing_real_pin.py -q -vv -s
+          tests/test_sensing_real_pin.py -q -vv -s
 
       - name: Prove installed worker, ledger and audit transport
         run: |

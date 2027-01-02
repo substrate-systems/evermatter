@@ -23,7 +23,6 @@ def test_real_verifier_workflow_is_revision_keyed_and_downloads_the_pin_manifest
     assert "_hash_resident_snapshot(pin)" in text
     assert "--extra nli" in text
     assert "EVERMATTER_RUN_REAL_NLI: \"1\"" in text
-    assert "tests/test_frozen_verifier_real.py" in text
     assert "tests/test_sensing_real_pin.py" in text
 
 
@@ -35,7 +34,6 @@ def test_real_verifier_workflow_is_scoped_to_identity_and_behavior_changes() -> 
         "src/evermatter/sensing.py",
         "src/evermatter/sensing_nli.py",
         "tests/test_sensing_real_pin.py",
-        "tests/test_frozen_verifier_real.py",
         "tests/test_frozen_verifiers.py",
         "pyproject.toml",
         "uv.lock",

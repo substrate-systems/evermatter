@@ -20,7 +20,7 @@ from .. import structured_collections as collections
 from ..collection_store import connection, derived_rows, governance, reader_gate, typed_storage
 from ..governance import membership
 from ..governance.principal import effective_principal
-from .errors import QueryError, RecordVisitLimit
+from .errors import QueryError, RecordVisitLimit, RowVisitLimit
 from .wire import wire_bytes  # noqa: F401  (re-exported: callers import it from here)
 
 _log = logging.getLogger(__name__)
@@ -278,6 +278,21 @@ def charge_queued_record_visits(count: int) -> None:
         deadline.charge_record_visits(count, PROFILES["records"]["max_row_visits"])
 
 
+def _larger_than_one_query() -> str:
+    """What reads a collection whose rows pass one Records query's row visits."""
+    from . import budget_advice
+
+    return (f"This collection holds more rows than the {PROFILES['records']['max_row_visits']:,} that one Records query "
+            'may read. A query {"version": 1} with group_by or aggregates can read them with "execution_profile": '
+            f'"analytics". {budget_advice.wider_rows()}')
+
+
+#: The way past a flat Records query that spent its time. It counts every match, so a lower limit saves little.
+RECORDS_SPENT = ('A lower limit saves little, because this query also counts every match. Filter on a field that fewer rows '
+                 'share, or, for a Records collection, send query {"version": 1, "select": ["<field>"], "page": {"limit": 20}}, '
+                 "which reads one page at a time.")
+
+
 def records_refusal(error: QueryError, deadline: Deadline, *,
                     rows_fit: bool | None = None) -> collections.CollectionError:
     """The refusal of a Records query that ``error`` stopped, the same on every route it takes.
@@ -291,9 +306,11 @@ def records_refusal(error: QueryError, deadline: Deadline, *,
         details["max_row_visits"] = PROFILES["records"]["max_row_visits"]
         details["remediation"] = (
             "Retry once the collection store is not busy." if rows_fit
-            else "This collection holds more rows than one Records query may read." if rows_fit is False
+            else _larger_than_one_query() if rows_fit is False
             else "This query needs more row visits than one Records query may make."
         )
+    elif error.code == "QUERY_TIMEOUT":
+        details["remediation"] = RECORDS_SPENT
     return collections.CollectionError(error.code, f"the records query stopped: {error.message}", details)
 
 
@@ -652,7 +669,7 @@ class ReadSession:
         """Write the id of every row that this session releases into a TEMP table; more than ``most`` rows refuse."""
         released = self._authorization.released_versions(collection_id, visit=self.check)
         if len(released) > most:
-            raise QueryError("QUERY_COST_LIMIT")
+            raise RowVisitLimit
         for offset in range(0, len(released), _ADMISSION_BATCH):
             batch = json.dumps([row_id for row_id, _version in released[offset:offset + _ADMISSION_BATCH]])
             self.connection.execute(f"INSERT INTO temp.{table} SELECT value FROM json_each(?)", (batch,))
@@ -685,7 +702,7 @@ class ReadSession:
         if self.limits.profile == "records":
             self._deadline.charge_record_visits(count, self.limits.max_row_visits)
         elif count > self._visits_remaining():
-            raise QueryError("QUERY_COST_LIMIT")
+            raise RowVisitLimit
         self._estimated_visits += count
 
     def _visits_remaining(self) -> int:

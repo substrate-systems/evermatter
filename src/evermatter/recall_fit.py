@@ -185,7 +185,18 @@ def fit(
             best, held = candidate, wanted
         if held == work.wants:
             break
-    return best
+    return _with_rest(best, packet, limit) if best is not None else None
+
+
+def _with_rest(fitted: Fitted, packet: Mapping[str, Any], limit: int) -> Fitted:
+    """`fitted` with the call that reads the cut rows of the agenda, where the shortest status lacks it and has room."""
+    block = fitted.reply.get("agenda")
+    if not isinstance(block, Mapping) or "read_all" in block:
+        return fitted
+    if not ((block.get("cut") or {}).get("rows") or "read_all" in packet["agenda"]):
+        return fitted
+    named = {**fitted.reply, "agenda": {**block, "read_all": agenda.read_all()}}
+    return fitted._replace(reply=named) if text_chars(named) <= limit else fitted
 
 
 class _Cutting:
@@ -541,7 +552,7 @@ def _marks(block: Any) -> bool:
 def _agenda_in(block: Any, form: int) -> dict[str, Any] | None:
     """The agenda in this form of the status, or None when the form takes nothing from it."""
     if form >= _COUNTS or not _marks(block):
-        return _agenda_counts(block)
+        return _agenda_counts(block, rest=form < _SHORT)
     dated = {part: [row for row in block[part] if row.get("raise")] for part in agenda.PARTS if isinstance(block.get(part), list)}
     gone = sum(len(block[part]) - len(rows) for part, rows in dated.items())
     if form == _MARKED:
@@ -551,22 +562,30 @@ def _agenda_in(block: Any, form: int) -> dict[str, Any] | None:
     short.pop("cut", None)
     if cut := {**(block.get("cut") or {}), **({"rows": int((block.get("cut") or {}).get("rows") or 0) + gone} if gone else {})}:
         short["cut"] = cut
+    if gone:
+        short["read_all"] = agenda.read_all()
     short |= {part: rows for part, rows in dated.items() if rows}
     return short if short != dict(block) else None
 
 
-def _agenda_counts(block: Any) -> dict[str, Any] | None:
-    """The agenda without its rows, or None when it shows none. The rows that leave join its count of cut rows."""
+def _agenda_counts(block: Any, rest: bool = True) -> dict[str, Any] | None:
+    """The agenda without its rows, or None when it shows none. The rows that leave join its count of cut rows.
+
+    `rest` keeps or adds the call that reads them. The shortest status
+    has none, and `_with_rest` adds it where the room is left: the call alone must never make a recall refused.
+    """
     if not isinstance(block, Mapping):
         return None
     rows = sum(len(block[part]) for part in agenda.PARTS if isinstance(block.get(part), list))
-    short = {key: value for key, value in block.items() if key in _AGENDA_COUNTS}
+    short = {key: value for key, value in block.items() if key in _AGENDA_COUNTS or rest and key == "read_all"}
     if len(short) == len(block):
         return None
     if isinstance(short.get("counts"), Mapping):
         short["counts"] = {name: count for name, count in short["counts"].items() if name != agenda.AGREED_UNDATED}
     if rows:
         short["cut"] = {"rows": int((block.get("cut") or {}).get("rows") or 0) + rows}
+        if rest:
+            short["read_all"] = agenda.read_all()
     return short
 
 

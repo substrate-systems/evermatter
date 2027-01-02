@@ -226,6 +226,8 @@ def test_a_stopped_query_refuses_alike_on_both_routes(store, monkeypatch):
     assert (routed.value.code, routed.value.reason, routed.value.details) == \
         (whole.value.code, whole.value.reason, whole.value.details)
     assert routed.value.code == "QUERY_TIMEOUT" and "CPU budget" in routed.value.reason
+    # A lower limit does not lower the cost, so the refusal names a query that reads one page at a time.
+    assert '"page": {"limit": 20}' in routed.value.details["remediation"]
 
 
 def test_converted_summary_rows_keep_their_item_key_order(store):

@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 from test_vocabulary_authority import NOW, _Control, _Custody, _floor, _owner_decision, _store
 
-from evermatter import audit, claims, deferred_index, held_fs, index_paths
+from evermatter import audit, deferred_index, embedding_index, held_fs, index_paths
 
 pytestmark = pytest.mark.skipif(
     not sys.platform.startswith("linux"),
@@ -131,7 +131,7 @@ def test_lock_observer_detects_actual_shm_lock_loss(tmp_path: Path) -> None:
 
 def test_owner_bound_connect_keeps_an_open_readers_snapshot(tmp_path: Path) -> None:
     """Opening another owned connection must not let a checkpoint invalidate an active reader."""
-    index = claims.ClaimIndex(tmp_path)
+    index = embedding_index.EmbeddingIndex(tmp_path)
     database = index.path
     setup = index._connect()
     setup.execute("CREATE TABLE probe (n INTEGER)")

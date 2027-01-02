@@ -34,7 +34,12 @@ from . import (
 )
 from . import structured_collections as collections
 from .collection_profiles import profile_for
-from .collection_store import link_declarations, reference_declarations, unit_declarations
+from .collection_store import (
+    import_operation,
+    link_declarations,
+    reference_declarations,
+    unit_declarations,
+)
 from .kbdir import managed_join
 
 log = logging.getLogger(__name__)
@@ -529,7 +534,7 @@ def append_record(
                 "RECORD_ID_CONFLICT", "record ID already has different data"
             )
         if manifest.storage.strategy == "markdown-items":
-            _require_item_room(snapshot, 1)
+            _require_item_room(root, snapshot, 1)
         audit_correlation = _transition_id()
         after_manifest_text = record_formats.render_manifest_audit_head(
             manifest_text, audit_correlation, semantic_profile=manifest.semantic_profile
@@ -1739,7 +1744,7 @@ def bulk_upsert_records(
 
         inserts = sum(1 for plan in plans if plan.kind == "insert")
         if not is_log:
-            _require_item_room(snapshot, inserts)
+            _require_item_room(root, snapshot, inserts)
         used, depth_known = _bulk_used_depth(root, manifest)
         if not depth_known:
             # The history hit a read ceiling or a malformed line: the depth cannot be
@@ -6373,7 +6378,7 @@ def _presentation_relationship_resolver(
     )
 
 
-def _require_item_room(snapshot: record_formats.AdapterSnapshot, adding: int) -> None:
+def _require_item_room(root: Path, snapshot: record_formats.AdapterSnapshot, adding: int) -> None:
     """Refuse new item files that the reader would refuse afterwards, and with them every row of the collection.
 
     The reader counts each file and folder below the item folder, so files that are no rows count too."""
@@ -6382,7 +6387,8 @@ def _require_item_room(snapshot: record_formats.AdapterSnapshot, adding: int) ->
         raise collections.CollectionError(
             "COLLECTION_ITEM_LIMIT",
             f"the collection's folder would hold more than {record_formats._MAX_ITEM_FILES} files and folders, and nothing was saved; "
-            "add these rows to a new collection, or take files that are no rows out of the folder",
+            "add these rows to a new collection, or take files that are no rows out of the folder, or have the owner move "
+            f"the collection into the collection store, which holds more rows: {import_operation.route(root)}",
             {"items": entries, "adding": adding, "maximum": record_formats._MAX_ITEM_FILES},
         )
 

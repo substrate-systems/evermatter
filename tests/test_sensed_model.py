@@ -361,12 +361,11 @@ def test_the_cosine_proposer_is_a_fixed_per_pair_threshold(tmp_path: Path, monke
 def test_the_dreamer_thread_never_loads_a_model_with_sensing_on(
     tmp_path: Path, monkeypatch
 ) -> None:
-    from evermatter import claims, sensing_nli
+    from evermatter import sensing_nli
 
     sf.enable(monkeypatch)
     loads: list[str] = []
     monkeypatch.setattr(sensing_nli, "admit", lambda: loads.append("admit"))
-    monkeypatch.setattr(claims, "_load_verifier_predictor", lambda pin: loads.append("claims"))
     vault = sf.build(tmp_path)
     sf.settle(vault)
     dreamer._loop_once(vault, dreamer.Clock())

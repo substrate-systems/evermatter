@@ -1101,9 +1101,23 @@
     }
   },
   "query_plan_items": {
-    "description": "Read the person's plans: tasks, goals and intentions. Without collection, list the plans; with one, filter its items.",
+    "description": "Read the person's plans: tasks, goals and intentions. Without collection, list the plans; with one, filter its items. due reads across all of them.",
     "inputSchema": {
       "properties": {
+        "due": {
+          "enum": [
+            "all",
+            "today",
+            "waiting",
+            "overdue",
+            "next_days",
+            "ended_open",
+            "agreed_undated",
+            "open"
+          ],
+          "type": "string",
+          "description": "What is due in plans and dated lists. Only limit and more go with it. all leaves out open."
+        },
         "collection": {
           "type": "string",
           "description": "Omit to list plan collections."

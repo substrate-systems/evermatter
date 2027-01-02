@@ -66,8 +66,8 @@ links cannot answer: no declared link, a computed value, a window or a set opera
 with no collection: `query_records(options={"query": {"version": 1, "sql": "SELECT ..."}})`. Each collection you can
 read is a table named by its title and by `ref:<collection id>`; `{"version": 1, "describe": {}}` in place of `sql`
 lists them and the rules. Keep the JSON grammar for paged listing, saved views and telling a null from a missing
-field: SQL reads both as NULL. SQL is on for supported personal Linux installs and opt-in elsewhere
-(`collections.sql_queries`). If SQL returns `QUERY_UNAVAILABLE`, use the JSON grammar
+field: SQL reads both as NULL. SQL is on by default for supported personal Linux installs and in Cloud
+cells, and opt-in elsewhere (`collections.sql_queries`). If SQL returns `QUERY_UNAVAILABLE`, use the JSON grammar
 and explain what it cannot answer. On Windows and macOS one statement can exhaust the service's memory. A result
 holds only the rows you may read and cannot show whether others exist: never tell the user that nothing was withheld
 or offer a readable row as the one they asked about, and when an entry they ask for does not appear, say it is not
@@ -92,7 +92,8 @@ one.
 
 **Planning recall or change.**
 
-1. Call `query_plan_items()` to list the admitted collections.
+1. Call `query_plan_items()` to list the admitted collections. For what is due across all of them, call
+   `query_plan_items(due="all")` instead.
 2. Copy the chosen `manifest_path` into `collection`. If collection titles repeat, use their separate manifest
    paths.
 3. Inspect that collection with `inspect_memory(operation="plans.inspect", arguments={"collection": ...})`, and

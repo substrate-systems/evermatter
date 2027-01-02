@@ -19,7 +19,7 @@
 - **Why PyTorch stays out.** On the same model, PyTorch imports 399 MiB against ONNX Runtime's 40 MiB (`swap-embedding-runtime-to-onnx` proposal). The `ml` and `cuda` images and development environments keep it.
 - **The models that Cloud lacks.**
   - **Reranker.** `BAAI/bge-reranker-base` through the sentence-transformers `CrossEncoder` on PyTorch (`embeddings.py`); `EXOMEM_RERANKER_MODEL` overrides it. `find_policy` declares script coverage for `bge-reranker-base` and `bge-reranker-v2-m3`.
-  - **NLI stance verifier.** `claims.VERIFIER_PINS` admits `MoritzLaurer/mDeBERTa-v3-base-xnli-multilingual-nli-2mil7` at revision `b5113eb3…`, as safetensors, label map `v2`, fixture set `stance-v2-multilingual`. The `nli` extra installs sentence-transformers and PyTorch. `docs/hosted-inference-boundary.md` records that the upstream quantised ONNX export (about 323 MiB) failed a genuine-contradiction fixture.
+  - **NLI stance verifier.** `claims.VERIFIER_PINS` admits `MoritzLaurer/mDeBERTa-v3-base-xnli-multilingual-nli-2mil7` at revision `b5113eb3…`, as safetensors; `sensing.QUESTIONS` gives it label map `relation-v1` and fixture set `relation-v1-multilingual`. The `nli` extra installs sentence-transformers and PyTorch. `docs/hosted-inference-boundary.md` records why the upstream quantised ONNX export is not admitted.
   - **Named entities, and small language-model instruments.** Nothing ships today.
 
 ## Goals / Non-Goals
@@ -72,9 +72,9 @@ The owner of `add-sensed-epistemic-model` ruled on 2026-10-09 that Cloud instrum
   - the digest of the output manifest.
 - The artifact is published immutably. A host fetches it by digest from that publication, checks the digest at load, and loads it from local files only.
 - Only bytes that match the published digest load, and hosts do not build the artifact locally. `onnxruntime` is not pinned, and the quantiser's output can differ by host, so a local build may not reproduce the published bytes. A host without the published bytes refuses the verifier until it fetches them, as the `frozen-verifiers` refusal scenario states. This is deliberately stricter than `ensure_artifact`, which builds the recall encoder locally when no download is available; that path stays with `swap-embedding-runtime-to-onnx`.
-- This needs a MODIFIED delta to the canonical `frozen-verifiers` requirement "A frozen verifier runs only under a pinned identity", which today requires the "exact repository-pinned upstream revision" to be resident. The delta adds "or a derived artifact named by its digest and recipe and built from that revision", and the same allowance where the constructor receives the artifact. It adds one scenario for a rebuilt artifact, and changes nothing else.
-- `add-sensed-epistemic-model` also modifies that requirement. Whichever change archives second refreshes its MODIFIED block onto the other's result and keeps both changes' additions.
-- Admission is the existing fixture gate at the new pin: `stance-v2-multilingual`, and `relation-v1-multilingual` at 20 of 20 including the negative twins, in the dedicated `nli` CI lane.
+- This needs a MODIFIED delta to the canonical `frozen-verifiers` requirement "A frozen verifier runs only under a pinned identity", which today requires the "exact repository-pinned upstream revision" to be resident. The delta adds "or a derived artifact named by its digest and recipe and built from that revision", and the same allowance where the constructor receives the artifact. It adds one scenario for a rebuilt artifact. It also keeps the sensing setting as the gate and the retired-switch scenario, as the other changes of this requirement do.
+- `add-sensed-epistemic-model` and `settle-finished-switches` also modify that requirement. Each later archive refreshes its MODIFIED block onto the earlier result and keeps every change's additions.
+- Admission is the existing fixture gate at the new pin: `relation-v1-multilingual` at 20 of 20 including the negative twins, in the dedicated `nli` CI lane.
 - If the int8 build misses any fixture, the fp32 ONNX conversion becomes the candidate pin. The upstream quantised export already failed a contradiction fixture (`docs/hosted-inference-boundary.md`), so this fallback is likely to be used.
 - The PyTorch pin stays admitted until the new pin passes. Stored readings move through the existing instrument migration and lazy re-sense (`add-sensed-epistemic-model` D3).
 - This change adds no separate label-agreement bound for instruments.
@@ -85,7 +85,7 @@ Each artifact records its artifact identity: model, upstream revision, quantisat
 
 - `embedding_backend.ServedArtifact` holds revision, source files, quantisation, file format, artifact digest and asset digest, and `ensure_artifact` checks the digest on every load.
 - `EncoderProfile.fingerprint()` hashes model, pooling, prefixes, sequence limit and normalisation, plus revision, quantisation, format and digest for a served model. It leaves out the backend, so a runtime swap is not a model change.
-- `claims.VerifierPin` holds model, revision, artifact files, weights digest, label-map version and fixture set.
+- `claims.VerifierPin` holds model, revision, artifact files and weights digest. The label-map version and the fixture set belong to the question in `sensing.QUESTIONS`.
 
 Two things key on this record:
 
@@ -113,7 +113,7 @@ A small sanity check catches a broken conversion. A capability that selects a mo
 Each switch is off by default. A shipped artifact with its switch off does not load.
 
 - **(a) Reranker.** The reranker model is chosen under D6, and its script coverage stays declared for the `multilingual-recall` rerank gate. Its Cloud switch turns on only after its acceptance on a real cell: the parity gate, measured sharing, and the Cloud service profile's outcome and capacity gates with reranking on.
-- **(b) NLI stance verifier.** The artifact is a new derived pin under D3. Activation stays with `EXOMEM_CLAIM_POLARITY_NLI` and the no-nudge programme's S9. Hosted keeps its own resource admission (`hosted-tenant-cell`).
+- **(b) NLI stance verifier.** The artifact is a new derived pin under D3. Activation stays with the sensing setting (`EXOMEM_SENSING`) and the no-nudge programme's S9. Hosted keeps its own resource admission (`hosted-tenant-cell`).
 - **(c) Multilingual named entities, GLiNER class.** The artifact and its runtime are available as an instrument runtime. Its outputs are instrument readings recorded in the ledger under rulings R1 and R2 of `add-sensed-epistemic-model`; "sensors" stay the deterministic families only. Whether and how entity recurrence (S5) consumes those readings belongs to `add-sensed-epistemic-model`. The artifact ships in an image only when an admitted instrument question uses it.
 - **(d) Small language-model instruments, ONNX Runtime GenAI class.** The runtime path returns the label-token logits at one fixed position. The instrument's label map reads them under the `frozen-verifiers` output rule. Sampled text is never an instrument output. Templates, label maps, the ledger and governance stay with `add-sensed-epistemic-model`. The artifact ships in an image only when an admitted instrument question uses it.
 - **(e) Device-side preparation.** The owner approved it. The same artifacts may run on the tenant's device, in the browser through onnxruntime-web or in the CLI, so that OCR and vectors can be prepared before upload. The cell trusts nothing it cannot check cheaply:

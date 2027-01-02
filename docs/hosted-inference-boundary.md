@@ -40,8 +40,8 @@ The frozen stance verifier (claim polarity on the contradiction review queue) wa
 - **A pinned identity.** A repository pin names:
   - the model and its exact upstream revision;
   - the ordered artifact manifest, and the sha256 digest of those declared names and bytes;
-  - the label-map version;
-  - the fixture set that verified the pair.
+
+  The question that the pin answers names the label-map version and the fixture set that verified the pair.
 
   Extra cache files and revisions do not alter that identity. No runtime configuration, environment value or vault content may add, select or alter a pin.
 - **API instruments.** An API instrument is an opt-in placement per vault or per tenant, off by default. It is identified by provider, model id and snapshot date, and flagged `unpinned_weights`.
@@ -52,7 +52,7 @@ The admitted local checkpoint is multilingual, but Evermatter's acceptance claim
 
 ## What the Cloud placement must measure before the NLI pin serves cells
 
-Today the Hosted image adds no `nli` extra or verifier weights, carries no verifier capability grant, and passes no `EVERMATTER_CLAIM_POLARITY_NLI` gate to a cell. The sizes to plan around:
+Today the Hosted image adds no `nli` extra or verifier weights, carries no verifier capability grant, and does not turn sensing (`EVERMATTER_SENSING`) on in a cell. The sizes to plan around:
 
 - The selected safetensors checkpoint is about 532 MiB before Torch/runtime overhead.
 - The available full ONNX export is about 1,064 MiB.

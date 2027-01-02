@@ -925,13 +925,94 @@ def test_a_supported_personal_install_can_query_without_config(world, sql_config
     assert sql(world, "SELECT 1")["rows"] == [[1]]
 
 
-@pytest.mark.parametrize("cell", ["EVERMATTER_CLOUD_CELL", "EVERMATTER_HOSTED_CELL"])
-def test_a_managed_cell_requires_explicit_sql_opt_in(sql_config, monkeypatch, cell):
-    monkeypatch.setenv(cell, "1")
+@pytest.mark.parametrize("cells", [("EVERMATTER_HOSTED_CELL",), ("EVERMATTER_HOSTED_CELL", "EVERMATTER_CLOUD_CELL")])
+def test_a_hosted_cell_requires_explicit_sql_opt_in(sql_config, monkeypatch, cells):
+    for cell in cells:
+        monkeypatch.setenv(cell, "1")
     assert governed_sql.setting()["on"] is True
     sql_config.unlink()
     assert governed_sql.setting()["default"] == "off"
     assert governed_sql.availability_error().code == "QUERY_UNAVAILABLE"
+
+
+@pytest.fixture
+def cloud_cell(sql_config, monkeypatch, tmp_path):
+    """A Cloud cell as it is deployed: its marker, its resource policy, its own scratch folder, no SQL setting."""
+    scratch = tmp_path / "cell-scratch"
+    scratch.mkdir()
+    monkeypatch.delenv("EVERMATTER_HOSTED_CELL", raising=False)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.setenv("TMPDIR", str(scratch))
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    sql_config.unlink()
+    return scratch
+
+
+_needs_limits = pytest.mark.skipif(not sql_worker.ENFORCES_LIMITS, reason="this platform has no verified worker limits")
+
+
+@_needs_limits
+def test_a_cloud_cell_answers_sql_without_a_setting(world, cloud_cell):
+    assert governed_sql.setting()["default"] == "on"
+    assert sql(world, "SELECT count(*) FROM Diary")["rows"] == [[len(DIARY_ROWS)]]
+
+
+@_needs_limits
+@pytest.mark.parametrize("config", ['{"collections": {"sql_queries": false}}', '{"collections": {"sql_queries"', "[]"],
+                         ids=["turned-off", "unreadable", "not-an-object"])
+def test_a_cloud_cell_keeps_sql_off_when_its_owner_said_so_or_the_config_is_unreadable(
+        world, cloud_cell, sql_config, config):
+    sql_config.write_text(config)
+    assert refused(world, "SELECT 1")["code"] == "QUERY_UNAVAILABLE"
+
+
+@_needs_limits
+def test_a_cloud_cell_kills_a_statement_past_its_time_and_caps_its_worker(
+        world, cloud_cell, workers, short_budget, monkeypatch):
+    import resource
+
+    caps = []
+    kill = sql_worker.Worker.kill
+
+    def read_caps_then_kill(worker):
+        # The statement still runs here, so these are the limits that it runs under.
+        pid = worker._process.pid
+        caps.append((resource.prlimit(pid, resource.RLIMIT_AS), resource.prlimit(pid, resource.RLIMIT_FSIZE)))
+        kill(worker)
+
+    monkeypatch.setattr(sql_worker.Worker, "kill", read_caps_then_kill)
+    started = time.monotonic()
+    # No progress check runs between a few virtual-machine steps, so only the wall-clock kill can end this. A fast
+    # machine finishes one such call inside the backstop, so the statement holds four distinct ones.
+    calls = (f"instr(printf('%.900000c', 'a'), printf('%.450000c', 'a') || '{end}')" for end in "bcde")
+    error = refused(world, "SELECT " + " + ".join(calls))
+    assert (error["code"], error["at"]) == ("QUERY_COST_LIMIT", "sql"), error
+    assert time.monotonic() - started < _KILLED_BY
+    [(memory, file_size)] = caps
+    assert max(memory) <= sql_worker.ADDRESS_SPACE_BYTES
+    assert max(file_size) <= runtime.QueryLimits(profile="interactive").max_temp_bytes
+    assert all(process.poll() is not None for process in workers)
+    assert all(Path(process.given_cwd).is_relative_to(cloud_cell) for process in workers)
+    assert not any(Path(process.given_cwd).exists() for process in workers)
+
+
+@_needs_limits
+def test_a_cloud_cell_refuses_a_statement_past_its_memory(world, cloud_cell, workers, monkeypatch):
+    # Every term holds its own value of about 900,000 characters until the statement ends.
+    held = " + ".join(f"length(max(printf('%.900000c', 'a') || '{n}'))" for n in range(100, 200))
+    statement = f"SELECT {held} FROM Diary"
+    assert sql(world, statement)["rows"] == [[100 * 900_003]]
+
+    limits = runtime.QueryLimits(profile="interactive")
+    with sql_worker.Worker(limits, runtime.Deadline(limits.timeout_ms)) as worker:
+        worker.directory  # Start the worker, to read what it maps before it runs anything.
+        pages = int(Path(f"/proc/{workers[-1].pid}/statm").read_text().split()[0])
+    # Room to start and compile, and less than the statement holds.
+    monkeypatch.setattr(sql_worker, "ADDRESS_SPACE_BYTES", pages * os.sysconf("SC_PAGE_SIZE") + 40 * 1024 * 1024)
+    error = refused(world, statement)
+    assert (error["code"], error["at"]) == ("QUERY_COST_LIMIT", "sql"), error
+    assert all(process.poll() is not None for process in workers)
 
 
 @pytest.mark.parametrize("feature", ["limits", "strict_names"])

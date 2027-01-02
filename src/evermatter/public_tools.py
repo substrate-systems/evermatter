@@ -1604,6 +1604,9 @@ def _read_public_page(wire: dict[str, Any], ctx: Context) -> Translated:
 
 
 class QueryPlanItems(Wire):
+    due: Literal["all", "today", "waiting", "overdue", "next_days", "ended_open", "agreed_undated", "open"] | None = Field(
+        default=None, description="What is due in plans and dated lists. Only limit and more go with it. "
+                                  "all leaves out open.")
     collection: str | None = Field(default=None, description="Omit to list plan collections.")
     filters: Filters = None
     columns: list[str] | None = None
@@ -1612,6 +1615,26 @@ class QueryPlanItems(Wire):
     limit: int | None = None
     more: str | None = Field(default=None, description="Continuation token.")
     options: dict[str, Any] | None = Field(default=None, description="Rare settings: lifecycle, hierarchy_mode, aggregate, view, output_format.")
+
+
+def _query_plan_items(wire: dict[str, Any], ctx: Context) -> Translated:
+    due, more = wire.get("due"), wire.get("more")
+    if due is None and (more is None or wire.get("collection") is not None):
+        return _query_collection("plan_memory", "query_plan_items", "plan_id")(wire, ctx)
+    # A continuation with no collection can only go on with an agenda page: a plan's own needs its collection.
+    extra = sorted(name for name, value in wire.items() if name not in {"due", "limit", "more"} and sent(value))
+    if extra:
+        raise Refusal("INVALID_ARGUMENT", f"`due` reads every plan at once. Leave out {', '.join(extra)}, or leave "
+                      "out `due` and give `collection` to filter one plan." if due is not None else
+                      f"`more` needs the `collection` or the `due` of the call that gave it, beside {', '.join(extra)}.")
+    return "read_agenda", _given({"part": due, "limit": wire.get("limit"), "continuation": more})
+
+
+def _spell_agenda(arguments: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The agenda by page is the query tool's; the whole of it in one reply is for a script, and no tool carries it."""
+    spelled = _given({"due": arguments.get("part"), "limit": arguments.get("limit"),
+                      "more": arguments.get("continuation")})
+    return spelled or None
 
 
 #: The shipped kinds and statuses, read from their registry pack. A vault adds its own, which a refusal and the help list.
@@ -2027,10 +2050,12 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           claims=(("record_memory", "update"),),
           captures=True),
     _tool("query_plan_items", "Query plan items",
-          "Read the person's plans: tasks, goals and intentions. Without collection, list the plans; with one, filter its items.",
-          QueryPlanItems, "read", _query_collection("plan_memory", "query_plan_items", "plan_id"),
+          "Read the person's plans: tasks, goals and intentions. Without collection, list the plans; with one, filter its items. "
+          "due reads across all of them.",
+          QueryPlanItems, "read", _query_plan_items,
           [Route("plan_memory", when={"action": "query"}, inverse={"continuation": "more"}, bag="options"),
-           Route("plan_memory", when={"action": "inspect"}, reverse=_spell_collection_list)], idempotent=True,
+           Route("plan_memory", when={"action": "inspect"}, reverse=_spell_collection_list),
+           Route("read_agenda", inverse={"part": "due", "continuation": "more"}, reverse=_spell_agenda)], idempotent=True,
           claims=(("plan_memory", "query"),)),
     _tool("add_plan_item", "Add plan item",
           "Add to a plan. Dates: window_start/window_end. Date a thing that ends (a voucher) on the day to act by, "

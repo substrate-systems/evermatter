@@ -147,9 +147,9 @@ def main():
     os.environ["EVERMATTER_VAULT_PATH"] = str(vault)
     patch = pytest.MonkeyPatch()
     helper._install(vault, patch, [("Notes/Insights/cache-a.md", "Notes/Insights/cache-b.md", 0.8)])
-    fixture = claims.VERIFICATION_FIXTURES["stance-v2-multilingual"][0]
+    fixture = sensing.RELATION_FIXTURES["relation-v1-multilingual"][0]
     # The pair comes from the shipped public admission fixture, before any generation.
-    texts = [fixture.claim_a, fixture.claim_b]
+    texts = [fixture.text_a, fixture.text_b]
     paths = [
         vault / "Knowledge Base/Notes/Insights" / name for name in ("cache-a.md", "cache-b.md")
     ]
@@ -239,7 +239,7 @@ def main():
     original_rows = rows()
     assert len(original_rows) == 1, original_rows
     labelled = audit()
-    assert labelled.meta["polarity"] == fixture.expected, labelled.meta
+    assert labelled.meta["polarity"] == "contradict", labelled.meta
     assert labelled.meta["polarity_reading"]
     for key in ("signal_version", "priority", "cosine", "dormancy", "same_family"):
         assert labelled.meta[key] == first.meta[key], key

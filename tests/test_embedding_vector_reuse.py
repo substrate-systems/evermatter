@@ -204,125 +204,6 @@ def test_a_rewrite_with_no_new_text_encodes_nothing(live, monkeypatch) -> None:
     assert [(i, t) for i, t, _ in _chunk_rows(vault)] == [(0, "beta"), (1, "alpha"), (2, "beta")]
 
 
-def test_service_claims_need_their_own_publication_after_being_enabled(live, monkeypatch) -> None:
-    """A vector proof cannot acknowledge optional claims that were never indexed."""
-    from evermatter import claims
-
-    vault, target, _encoder = live
-    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
-    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
-    monkeypatch.delenv("EVERMATTER_CLAIM_LEVEL", raising=False)
-    target.write_text(_source(["- [config_rule] Keep WAL enabled #sqlite ^obs-aaaa1111"]), encoding="utf-8")
-    proof = embeddings.upsert_after_write_status(vault, [target]).publication
-    assert proof is not None and proof.current(vault)
-    monkeypatch.setenv("EVERMATTER_CLAIM_LEVEL", "1")
-    assert not proof.current(vault, claims_required=True)
-    cold = embeddings.reconstruct_publication(vault, target)
-    assert cold is not None and not cold.current(vault, claims_required=True)
-    proof = embeddings.upsert_after_write_status(vault, [target]).publication
-    assert proof is not None and proof.current(vault, claims_required=True)
-    with sqlite3.connect(claims.sidecar_path(vault)) as connection:
-        connection.execute("DELETE FROM claims")
-    assert not proof.current(vault, claims_required=True)
-    cold = embeddings.reconstruct_publication(vault, target)
-    assert cold is not None and not cold.current(vault, claims_required=True)
-
-
-def test_a_vault_claim_kind_publishes_the_checksum_its_claim_row_holds(live, monkeypatch) -> None:
-    """The write path checks the claim with the vault's kinds, as the claim row does.
-
-    A vault kind with the `page_claim` trait names the page's claim. When the write path read
-    the shipped kinds only, it computed another checksum than the row, so every publish of
-    such a page reported `embedding_auxiliary_failed`.
-    """
-    from evermatter import claims, semantic_language_registry
-
-    vault, target, _encoder = live
-    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
-    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
-    monkeypatch.setenv("EVERMATTER_CLAIM_LEVEL", "1")
-    semantic_language_registry.save_registry(vault, {
-        "schema_version": 1,
-        "categories": {},
-        "kinds": {"thesis": {"description": "A page's one claim", "traits": ["page_claim"]}},
-    })
-    target.write_text(
-        _source(["- [config_rule] Keep WAL enabled #sqlite ^obs-aaaa1111"])
-        + "\n## Thesis\n\nWarm caches cut tail latency.\n",
-        encoding="utf-8",
-    )
-
-    status = embeddings.upsert_after_write_status(vault, [target])
-
-    assert (status.status, status.code) == ("completed", "embedding_upsert_completed")
-    with sqlite3.connect(claims.sidecar_path(vault)) as connection:
-        claim, checksum = connection.execute(
-            "SELECT claim_text, checksum FROM claims WHERE file_path = ?", (PAGE,)
-        ).fetchone()
-    assert "Warm caches cut tail latency." in claim
-    assert status.publication.claim_checksum == checksum
-
-
-def test_cold_claim_publication_refuses_another_encoder_space(live, monkeypatch) -> None:
-    """A matching checksum/width cannot complete claims rejected by recall."""
-    from evermatter import claims, recall_space
-
-    vault, target, _encoder = live
-    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
-    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
-    monkeypatch.setenv("EVERMATTER_CLAIM_LEVEL", "1")
-    target.write_text(_source(["- [config_rule] Keep WAL enabled #sqlite ^obs-aaaa1111"]), encoding="utf-8")
-    assert embeddings.upsert_after_write_status(vault, [target]).status == "completed"
-    cold = embeddings.reconstruct_publication(vault, target)
-    assert cold is not None and cold.current(vault, claims_required=True)
-    with sqlite3.connect(claims.sidecar_path(vault)) as connection:
-        connection.execute("UPDATE meta SET value = 'other-model' WHERE key = ?", (recall_space.META_MODEL,))
-    cold = embeddings.reconstruct_publication(vault, target)
-    assert cold is not None and not cold.current(vault, claims_required=True)
-
-
-def test_claim_publication_and_reuse_follow_their_own_space_during_migration(live, monkeypatch) -> None:
-    """A current new-space claim must complete while chunks still serve the old space."""
-    from evermatter import claims, freshness, recall_space
-
-    vault, target, _encoder = live
-    old_model = "test/previous-384"
-    new_model = "test/current-768"
-    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
-    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
-    monkeypatch.setattr(embeddings, "MODEL_NAME", old_model)
-    calls = []
-
-    def encode(texts, *, is_query=False):
-        model = recall_space.encoding_model()
-        calls.append(model)
-        return np.ones((len(texts), 384 if model == old_model else 768), dtype=np.float32)
-
-    monkeypatch.setattr(embeddings, "embed_texts", encode)
-    target.write_text(_source(["- [config_rule] Keep WAL enabled #sqlite ^obs-aaaa1111"]), encoding="utf-8")
-    original = embeddings.upsert_after_write_status(vault, [target]).publication
-    assert original is not None
-    monkeypatch.setattr(embeddings, "MODEL_NAME", new_model)
-    monkeypatch.setenv("EVERMATTER_CLAIM_LEVEL", "1")
-    page = find_module._CACHE.get(target, vault)
-    pages = {target: (page, freshness.stat_signature(target))}
-    claims.upsert_claims_after_write(vault, [target], pages=pages)
-    assert embeddings.get_embedding_index(vault).dim == 384
-    proof = dataclasses.replace(original, claims_enabled=True, claim_checksum=claims.claim_checksum_for_page(page, vault_root=vault))
-    assert proof.current(vault, claims_required=True)
-    cold = embeddings.reconstruct_publication(vault, target)
-    assert cold is not None and cold.current(vault, claims_required=True)
-    calls.clear()
-    claims.upsert_claims_after_write(vault, [target], pages=pages)
-    assert calls == []  # The claim's own current space controls reuse.
-    with sqlite3.connect(claims.sidecar_path(vault)) as connection:
-        connection.execute("UPDATE claims SET vector = ? WHERE file_path = ?", (np.ones(384, dtype=np.float32).tobytes(), PAGE))
-    assert not proof.current(vault, claims_required=True)
-    claims.upsert_claims_after_write(vault, [target], pages=pages)
-    assert calls == [new_model]
-    assert proof.current(vault, claims_required=True)
-
-
 def test_cold_publication_refuses_malformed_semantic_unit_metadata(live, monkeypatch) -> None:
     """A row with current text/generation must still identify its exact unit."""
     from evermatter import semantic_drain
@@ -493,8 +374,7 @@ def test_service_reports_a_timed_transcript_over_the_budget_as_such(live, monkey
     assert runtime_resources.status()["semantic_preparation"]["reserved_bytes"] == 0
 
 
-@pytest.mark.parametrize("claims_enabled", [False, True])
-def test_service_snapshot_parse_stays_bounded_during_cache_reload_race(live, monkeypatch, claims_enabled) -> None:
+def test_service_snapshot_parse_stays_bounded_cache_reload_race(live, monkeypatch) -> None:
     from evermatter import find_corpus
 
     vault, target, _encoder = live
@@ -502,10 +382,6 @@ def test_service_snapshot_parse_stays_bounded_during_cache_reload_race(live, mon
     target.write_text(original, encoding="utf-8")
     monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
-    if claims_enabled:
-        monkeypatch.setenv("EVERMATTER_CLAIM_LEVEL", "1")
-    else:
-        monkeypatch.delenv("EVERMATTER_CLAIM_LEVEL", raising=False)
     cache_get = find_module._CACHE.get
     parse_page = find_corpus.parse_page
     parsed_bytes: list[int] = []
@@ -1112,7 +988,6 @@ def test_derived_batch_larger_than_proof_cache_finishes_without_reencoding(live,
     vault, target, encoder = live
     monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
-    monkeypatch.delenv("EVERMATTER_CLAIM_LEVEL", raising=False)
     owner = semantic_drain.SemanticDrain(vault)
     monkeypatch.setitem(semantic_drain._ACTIVE, str(vault.resolve()), owner)
     paths = []

@@ -246,7 +246,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # (2026-12-28, warn-before-things-end): a chat app without the skill reads nothing else. The longer rule is in
 # read_instructions, which costs no wire. The wire is 46,352 bytes.
 # With `voice_prints.answer` as well it is 46,358 bytes.
-TOTAL_BUDGET = 46_358
+# `query_plan_items.due` reads what is due across every plan (let-agents-read-whats-due): with no such field an agent
+# read a count in recall and had to open each plan. It names its eight values, 262 B. The wire is 46,620 bytes.
+TOTAL_BUDGET = 46_620
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -284,7 +286,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # `voice_prints.answer` joined it (name-voices-and-terms-in-recordings): 3,190 B with the operations that joined before it.
     "manage_memory": 3190,
     "memory_settings": 1080,
-    "query_plan_items": 1050,
+    "query_plan_items": 1315,
     # `options` names `query`, the typed version-1 query that a derived collection also answers, added 32 B on
     # 2026-11-25 (legacy arguments on a derived collection).
     "query_records": 1380,

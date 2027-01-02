@@ -174,8 +174,19 @@ A memory reference whose owner an unpublished outside edit may have changed SHAL
 - **WHEN** no corpus generation can be borrowed and none is coming, as with the corpus cache off, background warms off, or vault change events that are not live
 - **THEN** the projector runs the bounded synchronous walk with its existing caps
 - **AND** a vault over the cap withholds the bare titles and memory references that the walk could not index
-- **AND** a query names each returned link field that lost a value in `unresolved_links`, and refuses a selection on such a field with the code `LINK_INDEX_INCOMPLETE` instead of answering without those values
+- **AND** a query names each returned link field that lost a value in `unresolved_links`, and refuses a selection on such a field instead of answering without those values
 - **AND** a link field whose values all name a page by path loses no value, so a selection on it answers
+
+#### Scenario: A walk over the cap asks for the published index
+
+- **WHEN** a flat query's walk stops at its cap in a process that can publish a corpus generation, and the query selects on a link field that lost a value
+- **THEN** the process starts one background build of that generation or joins the one that runs, whoever the caller is
+- **AND** the query is refused with the retryable code `LINK_INDEX_WARMING`, and the same query answers once the generation is published
+
+#### Scenario: No process publishes the index
+
+- **WHEN** the walk stops at its cap and no generation can be published, as in a one-shot process or with background warms off
+- **THEN** a selection on a link field that lost a value is refused with the code `LINK_INDEX_INCOMPLETE`, which says how many pages one walk reads and what to do instead
 
 #### Scenario: A stale memory reference is withheld
 

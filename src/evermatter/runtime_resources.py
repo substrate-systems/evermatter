@@ -714,16 +714,13 @@ class SemanticPreparation:
         `vectors` is for a caller that only prepares the page's vectors. It is charged what reading
         and cutting such a page takes, where that is less than the bound that covers every reader.
         """
-        from . import claims, find_corpus, provenance, semantic_blocks
+        from . import find_corpus, provenance, semantic_blocks
 
         self.source = source.decode("utf-8")
         frontmatter = find_corpus.FRONTMATTER_PATTERN.match(self.source)
-        # The claim reader, the reader of an origin comment and the one of block names each parse the Markdown of the
-        # page. The lower charge does not count that, so a page that one of them may parse keeps the general one.
-        parsed = (
-            claims.claim_level_enabled() or provenance.may_have_origin(self.source)
-            or semantic_blocks.may_read_block_names(self.source)
-        )
+        # The reader of an origin comment and the one of block names each parse the Markdown of the page. The lower
+        # charge does not count that, so a page that one of them may parse keeps the general one.
+        parsed = provenance.may_have_origin(self.source) or semantic_blocks.may_read_block_names(self.source)
         vector_page = _vector_page_bytes(self.source) if vectors and not parsed else None
         self.reserve_parser(self.source, yaml_text=frontmatter.group(1) if frontmatter else None, vector_page=vector_page)
 

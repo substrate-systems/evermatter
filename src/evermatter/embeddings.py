@@ -29,7 +29,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Sequence
 from contextvars import ContextVar
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, BinaryIO, NamedTuple
 
@@ -2084,19 +2084,12 @@ class EmbeddingPublication:
     parent_source_hash: str
     policy_identity: tuple[str, str]
     registry_identity: tuple[int, str, str]
-    claims_enabled: bool = False
-    claim_checksum: str | None = None
 
-    def current(self, vault_root: Path, *, claims_required: bool = False) -> bool:
-        from . import claims, semantic_index, vault
+    def current(self, vault_root: Path) -> bool:
+        from . import semantic_index, vault
 
         try:
             self.guard.recheck(vault_root)
-            if claims_required and (
-                not self.claims_enabled
-                or not claims.publication_current(vault_root, self.guard.target, self.claim_checksum)
-            ):
-                return False
             return (
                 recall_policy.recall_policy_identity(vault_root) == self.policy_identity
                 and semantic_index.current_registry_identity(vault_root) == self.registry_identity
@@ -2113,7 +2106,7 @@ class EmbeddingPublication:
 
 def reconstruct_publication(vault_root: Path, path: Path) -> EmbeddingPublication | None:
     """Recheck an evicted/restarted proof from one bounded current parent."""
-    from . import claims, find_corpus, runtime_resources, semantic_index, vault
+    from . import find_corpus, runtime_resources, semantic_index, vault
 
     index = get_embedding_index(vault_root)
     if not index.path.exists() or not recall_policy.is_recall_candidate(vault_root, path):
@@ -2143,12 +2136,6 @@ def reconstruct_publication(vault_root: Path, path: Path) -> EmbeddingPublicatio
                 prepared.guard, index, identity, token, len(chunks), len(units),
                 state.parent_generation, state.parent_source_hash, policy,
                 (state.parser_version, state.language_registry_hash, state.relation_registry_hash),
-                claims_enabled=claims.claim_level_enabled(),
-                claim_checksum=(
-                    claims.claim_checksum_for_page(page, vault_root=vault_root)
-                    if claims.claim_level_enabled()
-                    else None
-                ),
             )
             return proof if proof.current(vault_root) else None
     except (OSError, UnicodeError, ValueError, sqlite3.Error, vault.PathGuardError,
@@ -2656,33 +2643,6 @@ def _upsert_after_write_status(
             flush_prepared()
     flush_prepared()
 
-    # Claim-level sidecar (.claims.sqlite) rides the same write seam — opt-in via
-    # EVERMATTER_CLAIM_LEVEL, no-op otherwise. Local import avoids a module cycle
-    # (claims imports embeddings at load; embeddings reaches claims only here, at
-    # runtime). Best-effort: a claim-sidecar miss must never fail a vector write.
-    try:
-        from . import claims
-
-        if claims.claim_level_enabled() and published_paths:
-            if preparation is None:
-                claims.upsert_claims_after_write(vault_root, published_paths)
-            else:
-                pages = {md: (page, signature) for md, page, _chunks, _mtime, signature, _state in per_file}
-                type_basis = claims.producer_basis(vault_root)
-                claims.upsert_claims_after_write(
-                    vault_root, published_paths, pages=pages, type_basis=type_basis
-                )
-                if publication is not None:
-                    publication = replace(publication, claims_enabled=True,
-                                          claim_checksum=claims.claim_checksum_for_page(
-                                              pages[published_paths[0]][0],
-                                              vault_root=vault_root, type_basis=type_basis,
-                                          ))
-                    if not publication.current(vault_root, claims_required=True):
-                        failure_code = failure_code or "embedding_auxiliary_failed"
-    except Exception as e:  # noqa: BLE001
-        log.debug("claim sidecar upsert skipped (%s)", e)
-        failure_code = failure_code or "embedding_auxiliary_failed"
     return finish(
         EmbeddingSyncStatus(
             "completed" if failure_code is None else "degraded",
@@ -2699,9 +2659,7 @@ def upsert_after_write(vault_root: Path, written_paths: list[Path]) -> bool:
     # Preserve the legacy memoized-import-failure precedence: historically a
     # stripped install returned ``False`` even for a batch containing no
     # embeddable paths.
-    return not _IMPORT_FAILED and (
-        status.status == "completed" or status.code == "embedding_auxiliary_failed"
-    )
+    return not _IMPORT_FAILED and status.status == "completed"
 
 
 class ParentRows(NamedTuple):

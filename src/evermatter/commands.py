@@ -12689,14 +12689,24 @@ def op_approve_procedure(
     )
 
 
-def op_read_agenda(vault_root: Path) -> dict:
-    """Read the whole agenda of the owner's store collections in one reply, for a script.
+def op_read_agenda(
+    vault_root: Path, part: str | None = None, limit: int | None = None, continuation: str | None = None,
+) -> dict:
+    """Read the whole agenda of the owner's store collections: in one reply for a script, or by page for an agent.
 
     Owner only. It serves every open item by part, with exact counts, and names what it could not check.
+
+    Args:
+        part: Serve pages of this part: today, waiting, overdue, next_days, ended_open, agreed_undated, open, or all
+            for every part but open. Without it, limit and continuation, the reply holds the whole agenda.
+        limit: The most rows of a page.
+        continuation: The last page's continuation, unchanged.
     """
     from . import agenda_census
 
-    return agenda_census.census(vault_root)
+    if part is None and limit is None and continuation is None:
+        return agenda_census.census(vault_root)
+    return agenda_census.page(vault_root, part, limit, continuation)
 
 
 def op_session_profile(
@@ -21438,9 +21448,10 @@ _RC = frozenset({"rest", "cli"})
 # `get_video_frames` returns MCP image content blocks (a FastMCP ToolResult) —
 # meaningless through the REST/CLI JSON envelopes, so it is mcp-only.
 _M = frozenset({"mcp"})
-# `read_agenda` serves a script and `session_profile` the session-start hook, both through the running service; no agent
-# or registry CLI route offers them.
+# `session_profile` serves the session-start hook through the running service; no agent or registry CLI route offers it.
 _R = frozenset({"rest"})
+# `read_agenda` serves a script on REST, and on MCP it is what `query_plan_items` calls for `due`. It is no tool of its own.
+_MR = frozenset({"mcp", "rest"})
 _SPEC: tuple[tuple, ...] = (
     ("served_context", op_served_context, 2, False, False, None, _RC),
     ("configure_memory", op_configure_memory, 1, True, False, None, _RC),
@@ -21496,7 +21507,7 @@ _SPEC: tuple[tuple, ...] = (
     # MCP only: REST and the CLI keep `configure_memory` and triage with their revision arguments.
     ("memory_settings", memory_settings_module.op_memory_settings, 1, True, False, None, _M),
     # A leaf, as `record_memory` is: its rows take the content commands' projector and receipt outcome.
-    ("read_agenda", op_read_agenda, 1, False, False, None, _R),
+    ("read_agenda", op_read_agenda, 1, False, False, None, _MR),
     ("session_profile", op_session_profile, 1, False, False, None, _R),
 )
 
@@ -22079,9 +22090,9 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
         False,
         False,
         None,
-        _R,
+        _MR,
         ("read_agenda",),
-        {"public_title": "Read the whole agenda for a script", "surface": "service", "actions": (), "first_run_safe": True},
+        {"public_title": "Read the whole agenda", "surface": "service", "actions": (), "first_run_safe": True},
     ),
     (
         "session_profile",

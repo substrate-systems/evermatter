@@ -4,11 +4,11 @@
 
 A model-backed verifier or instrument SHALL run only when all of these hold:
 
-- its opt-in gate has a truthy value: `EXOMEM_CLAIM_POLARITY_NLI` (default off) for remaining legacy stance-verifier consumers, or the sensing setting (`EXOMEM_SENSING`, else the config key `sensing`, default off) for a sensing instrument;
+- the sensing setting is `on` (`EXOMEM_SENSING`, else the config key `sensing`, default `off`);
 - its exact repository-pinned upstream revision is resident;
 - every file in the pin's artifact manifest is present;
 - the manifest's names and bytes match the pinned sha256 digest;
-- its label map carries the version the pin names;
+- its label map carries the version the question names;
 - that exact artifact and label-map pair has a green verification fixture set.
 
 The pin registry SHALL be a repository artifact: no runtime configuration, environment value, vault content, cache ref, or additional resident revision may add, select, or alter a pin. Files and revisions not named by the pin SHALL NOT affect the digest or loaded identity.
@@ -16,7 +16,7 @@ The pin registry SHALL be a repository artifact: no runtime configuration, envir
 An API instrument is the one exception to resident weights, and it SHALL run only as an explicit opt-in placement (per vault for personal vaults, per tenant for Cloud, off by default). Its identity SHALL be provider, model id and version or snapshot date, flagged `unpinned_weights`. It SHALL pass the same fixture set before its readings are consumed.
 
 Audit enrichment SHALL consume current ledger readings under the sensing setting.
-Legacy claim flags SHALL NOT enable inline audit inference or a synchronous fallback.
+No setting SHALL enable inline audit inference or a synchronous fallback.
 
 The gate being unset, a digest mismatch, a missing artifact, a missing dependency, or an unverified pair SHALL refuse the verifier for the process. The verifier's constructor SHALL receive only the exact resident revision whose declared files matched the pin, with local-only loading forced. A local load failure SHALL refuse, and SHALL NOT retry a repository model name or access the hub. Non-finite model logits SHALL refuse that output.
 
@@ -39,8 +39,7 @@ The input SHALL be either a fixed classification shape over the texts it compare
 
 - **WHEN** an environment value names a model absent from the repository pin
   registry
-- **THEN** no verifier runs under that name, and the ignored value is reported
-  on the diagnostic surface
+- **THEN** no verifier runs under that name
 
 #### Scenario: The admitted bytes are the loaded bytes
 
@@ -63,14 +62,19 @@ The input SHALL be either a fixed classification shape over the texts it compare
 
 #### Scenario: Conventional false values keep the opt-in gate off
 
-- **WHEN** the gate is unset, empty, `0`, `false`, `no`, or `off`, ignoring case
-  and surrounding whitespace
+- **WHEN** neither the variable nor the config key holds `on`: each is unset, empty,
+  `0`, `false`, `no`, `off` or an unknown value
 - **THEN** the verifier remains refused as gate-off
 
 #### Scenario: Invalid numeric output never becomes a label
 
 - **WHEN** either direction's logits contain NaN or infinity
 - **THEN** the label map refuses the output and no polarity label is attached
+
+#### Scenario: A retired claim switch does nothing
+
+- **WHEN** `EXOMEM_CLAIM_POLARITY_NLI`, `EXOMEM_CLAIM_LEVEL` or `EXOMEM_CLAIM_NLI_MODEL` holds any value
+- **THEN** no verifier loads, no claim index is built, and every reply is the same as with the variable unset
 
 #### Scenario: A generative instrument never returns text
 

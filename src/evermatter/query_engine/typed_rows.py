@@ -16,9 +16,16 @@ from ..collection_store import (
 )
 from ..collection_store.native_projections import NativeProjectionPlan
 from ..collection_store.query_indexes import ProjectionPlan
-from . import ir, typed_sql, validation
+from . import budget_advice, ir, typed_sql, validation
 from .ordered_seeks import Seek
-from .runtime import _MAX_DECODE_BYTES, MAX_RESULT_BYTES, QueryError, ReadSession, wire_bytes
+from .runtime import (
+    _MAX_DECODE_BYTES,
+    MAX_RESULT_BYTES,
+    QueryError,
+    ReadSession,
+    RowVisitLimit,
+    wire_bytes,
+)
 from .scalars import MISSING
 
 _SEAL = object()
@@ -253,7 +260,7 @@ def _refuse_request(query) -> None:
             or query.text is not None or query.graph is not None):
         raise QueryError("QUERY_UNSUPPORTED")
     if query.execution_profile != "interactive":
-        raise QueryError("QUERY_UNSUPPORTED", "row pages run under the interactive profile")
+        raise budget_advice.rows_profile()
 
 
 def check_shape(query, manifest, basis, *, item_key_withheld=False) -> None:
@@ -341,7 +348,7 @@ def admit_query(session: ReadSession, query: ir.Query, *, as_of: str) -> Admitte
             # Charge the copy, both temporary indexes and the bounded page before writing TEMP.
             cost += count * (2 + 2 * max(1, count.bit_length())) + query.page.limit + 1
         if cost + session._estimated_visits > session.limits.max_row_visits:
-            raise QueryError("QUERY_COST_LIMIT")
+            raise RowVisitLimit
         session._estimated_visits += cost
         membership = "1" if uniform else f"EXISTS (SELECT 1 FROM temp.{ids} a WHERE a.row_id=i.row_id)"
         stored = f"{source.schema}.{projection.table_name}"

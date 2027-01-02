@@ -150,6 +150,7 @@
         "query_dataset": {"classification": "probe", "probe": "dataset-query"},
         "record_memory": {"classification": "excluded", "reason": "raw Records are intentionally structured-only and the graph-value corpus has no Record collection; dedicated Records acceptance tests cover this command"},
         "plan_memory": {"classification": "excluded", "reason": "raw Planning is intentionally structured-only and the graph-value corpus has no Planning collection; dedicated Planning acceptance tests cover this command"},
+        "read_agenda": {"classification": "excluded", "reason": "the agenda reads dated Planning and Records rows and no knowledge-graph content; the graph-value corpus has no such collection, and dedicated agenda tests cover this command"},
         "read_media": {"classification": "probe", "probe": "media-video"}
       },
       "cli": {

@@ -361,7 +361,7 @@ def _row_marker(name: str) -> tuple[Column, ...]:
 
 def _copy_rows(session, sandbox, need: Need, columns, text_columns, *, root) -> Copied:
     from ..governance import egress
-    from ..record_governance import _link_index_incomplete, _link_index_warming, _LinkProjector
+    from ..record_governance import _link_index_refusal, _link_index_warming, _LinkProjector
 
     gated = egress.stored_values_by_view(root, rows=True)
     relation = need.relation
@@ -495,7 +495,7 @@ def _copy_rows(session, sandbox, need: Need, columns, text_columns, *, root) -> 
             pending = []
     flush(pending)
     if links and (lost := [name for name in links if name in projector.unchecked]):
-        raise _link_index_incomplete(lost)
+        raise _link_index_refusal(projector, lost)
     return copied
 
 

@@ -3042,7 +3042,7 @@ def _coerce_legacy_void_index_callbacks(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr(lexstore, "upsert_after_write", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(memory_refs, "delete_after_remove", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(memory_refs, "upsert_after_write", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(claims, "delete_after_remove", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(claims, "discard_retired_index", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
         deferred_index, "clear_semantic_receipts", lambda *_args, **_kwargs: None
     )
