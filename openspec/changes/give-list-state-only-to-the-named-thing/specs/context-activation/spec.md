@@ -94,9 +94,10 @@ remains the only `due_state` carrier.
 - **THEN** the statement shows the state and, before it, the row's value in the field
   that says whose a row is, where the collection has one
 
-#### Scenario: A short collection is about one thing
-- **WHEN** the collection holds no more rows for the caller than the few that are read
-  for its state, and each of them is known to be about the same one thing
+#### Scenario: A collection is about one thing
+- **WHEN** the collection dates its rows, and it holds one row for the caller, or its
+  title holds the name of the thing that its newest row is about and each row that the
+  caller may read is known to be about that thing
 - **THEN** the statement shows the state alone
 
 #### Scenario: A truncated lane is reported, not hidden

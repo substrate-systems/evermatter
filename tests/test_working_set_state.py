@@ -414,16 +414,21 @@ LOG_FIELDS = (
 )
 
 
-@pytest.mark.parametrize(("items", "said"), [
-    (["loft-boiler"], False),
-    (["Loft boiler", "loft-boiler"], False),
+@pytest.mark.parametrize(("title", "items", "said"), [
+    ("Repairs", ["loft-boiler"], False),
+    ("Loft boiler log", ["Loft boiler", "loft-boiler"], False),
     # Another thing has rows too, so the newest one could be read as that thing's.
-    (["cellar-boiler", "loft-boiler"], True),
+    ("Loft boiler log", ["cellar-boiler", "loft-boiler"], True),
     # An older row that is not read may be about another thing.
-    (["cellar-boiler", *["loft-boiler"] * 6], True),
+    ("Loft boiler log", ["cellar-boiler", *["loft-boiler"] * 2], True),
+    # The title does not tell which boiler.
+    ("Boiler log", ["loft-boiler", "loft-boiler"], True),
 ])
-def test_a_list_about_one_thing_does_not_say_whose_row_it_is(tmp_path: Path, items: list[str], said: bool) -> None:
-    coll = _write_collection(tmp_path, "Repairs", LOG_ID, LOG_FIELDS)
+def test_a_list_about_one_thing_does_not_say_whose_row_it_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, title: str, items: list[str], said: bool,
+) -> None:
+    monkeypatch.setattr(working_set_state, "_SUBJECT_ROWS", 2)
+    coll = _write_collection(tmp_path, title, LOG_ID, LOG_FIELDS)
     for at, item in enumerate(items, 1):
         _write_item(
             coll / "Items" / f"r{at}.md", type="record", collection_id=LOG_ID, schema_version=1, item=item,
@@ -660,11 +665,14 @@ def test_a_collections_own_state_is_led_by_its_declared_key(tmp_path: Path) -> N
         "    seen_on: {type: date, required: true}\n"
         "    location: {type: string}\n",
     )
-    _write_item(
-        coll / "Items" / "2026-05-01.md", type="record", collection_id="12345678-1234-4234-8234-123456789012",
-        record_id="aaaaaaaa-aaaa-4aaa-8aaa-000000000001", schema_version=1, code="q", thing="Tent",
-        seen_on="2026-05-01", location="attic",
-    )
+    for number, code, thing, seen_on, location in (
+        (1, "p", "Lamp", "2026-04-01", "shed"), (2, "q", "Tent", "2026-05-01", "attic"),
+    ):
+        _write_item(
+            coll / "Items" / f"{seen_on}.md", type="record", collection_id="12345678-1234-4234-8234-123456789012",
+            record_id=f"aaaaaaaa-aaaa-4aaa-8aaa-{number:012d}", schema_version=1, code=code, thing=thing,
+            seen_on=seen_on, location=location,
+        )
     manifest = collections.load_manifest(tmp_path, coll / "_collection.md")
 
     entry = working_set_state._from_records(
