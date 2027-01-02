@@ -156,14 +156,14 @@ def test_a_hub_brief_serves_conclusions_sources_and_open_questions(tmp_path, mon
     assert brief["seed"]["ref"] == _ref("hub")
     conclusions = [item for item in brief["items"] if item["section"] == "conclusions"]
     assert [(item["kind"], item["text"]) for item in conclusions] == [
-        ("note", "Everything about the quay. Later correction: Berths close at nightfall."),
+        ("note", "Everything about the quay. (1 corrected line on this page)"),
         ("claim", "Berths close at nightfall."),
         ("observation", "The outer quay has eight berths."),
         ("note", ""),
         ("finding", "The harbour master keeps the key."),
     ]
     (hub_header,) = [item for item in conclusions if item["ref"] == _ref("hub")]
-    assert hub_header["text"] == "Everything about the quay. Later correction: Berths close at nightfall."
+    assert hub_header["text"] == "Everything about the quay. (1 corrected line on this page)"
     assert hub_header["omitted"] == {"superseded": 1, "closed": 1, "expired": 0}
     assert _refs(brief, "open_questions") == [f"{_ref('hub')}#thread-two"]
     (source,) = [item for item in brief["items"] if item["kind"] == "source"]
