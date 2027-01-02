@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import hashlib
 import logging
 import os
 import re
 import threading
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 
 _FALSE = frozenset({"", "0", "false", "no", "off"})
 _INSTALL_LOCK = threading.Lock()
+_WHATEVER_THE_SETTINGS = False
 _INSTALLED = False
 _HOSTED_RESERVED_VAULT_NAMES = frozenset({".exomem-hosted-cell.json"})
 
@@ -25,6 +27,8 @@ def content_private_logging_enabled(env: Mapping[str, str] | None = None) -> boo
     (design D1.2) share this same content-free boundary with hosted cells.
     """
 
+    if env is None and _WHATEVER_THE_SETTINGS:
+        return True
     values = os.environ if env is None else env
     hosted_raw = str(values.get("EVERMATTER_HOSTED_CELL", "")).strip().lower()
     if hosted_raw not in _FALSE:
@@ -275,6 +279,19 @@ def _redact_for_hosted_cell(record: logging.LogRecord) -> logging.LogRecord:
     record.exc_text = None
     record.stack_info = None
     return record
+
+
+@contextlib.contextmanager
+def redacted_whatever_the_settings() -> Iterator[None]:
+    """Redact while a command runs that only a cell's Job starts: its pod may lack the cell flag."""
+
+    global _WHATEVER_THE_SETTINGS
+    install_hosted_log_redaction()
+    before, _WHATEVER_THE_SETTINGS = _WHATEVER_THE_SETTINGS, True
+    try:
+        yield
+    finally:
+        _WHATEVER_THE_SETTINGS = before
 
 
 def install_hosted_log_redaction() -> None:

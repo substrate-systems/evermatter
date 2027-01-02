@@ -60,6 +60,53 @@ def test_reconfiguring_for_a_new_process_drops_the_old_handler(tmp_path: Path) -
     assert len(rotating) == 1
 
 
+@pytest.mark.parametrize(("flag", "kept"), [("EVERMATTER_CLOUD_CELL", False), ("EVERMATTER_HOSTED_CELL", False), (None, True)])
+def test_every_role_of_a_cell_keeps_content_out_of_its_log_file(tmp_path: Path, monkeypatch, flag, kept) -> None:
+    """Each role is a process of its own, and the redaction is installed once for a whole process."""
+    for name in ("EVERMATTER_CLOUD_CELL", "EVERMATTER_HOSTED_CELL"):
+        monkeypatch.delenv(name, raising=False)
+    if flag:
+        monkeypatch.setenv(flag, "true")
+    code = dedent("""
+        import logging, sys
+        from pathlib import Path
+        from evermatter import logging_config
+        logging_config.configure_logging(Path(sys.argv[1]), process=sys.argv[2])
+        logging.getLogger("evermatter.media").warning("could not read %s", "Harbour notes.pdf")
+    """)
+    for role in logging_config._LOG_FILENAMES:
+        folder = tmp_path / role
+        subprocess.run([sys.executable, "-c", code, str(folder), role], check=True, timeout=120)
+        written = "".join(path.read_text(encoding="utf-8") for path in folder.iterdir())
+        assert written and ("Harbour notes.pdf" in written) is kept, role
+
+
+@pytest.mark.parametrize(
+    ("command", "flag", "kept"),
+    [("cell-backup", "1", False), ("cell-backup", None, False), ("cell-import", "1", False), ("cell-import", None, True)],
+)
+def test_a_cell_job_keeps_content_out_of_what_it_prints(monkeypatch, command, flag, kept) -> None:
+    """A Job opens no log file: its warnings go to stderr, and the pod's log keeps them. The backup Jobs run without
+    the cell flag; an import also runs on a personal install, where its text stays."""
+    for name in ("EVERMATTER_CLOUD_CELL", "EVERMATTER_HOSTED_CELL"):
+        monkeypatch.delenv(name, raising=False)
+    if flag:
+        monkeypatch.setenv("EVERMATTER_CLOUD_CELL", flag)
+    code = dedent("""
+        import logging, sys
+        from evermatter import __main__, runtime_resources
+        def work(*args, **kwargs):
+            logging.getLogger("evermatter.job").warning("could not read %s", "Harbour notes.pdf")
+            return 0
+        __main__._run_command = __main__._run_cli = work
+        runtime_resources.bootstrap = lambda *args, **kwargs: None
+        sys.exit(__main__.main([sys.argv[1]]))
+    """)
+    done = subprocess.run([sys.executable, "-c", code, command], capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    assert ("Harbour notes.pdf" in done.stderr) is kept
+
+
 def test_configured_log_file_is_jsonl(tmp_path: Path) -> None:
     logging_config.configure_logging(tmp_path, process="server")
     logging.getLogger("exomem.test").info("a plain message")

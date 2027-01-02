@@ -229,8 +229,9 @@ says, administrator access to the server that runs your cell can reach your data
   the cluster administrator included.
 - The role and the policy act only on requests to the cluster API.
 
-**Operator's statement.** Operators and their agents do everyday work with the routine reader's token. The
-operator revokes that token when it deletes the token's Secret. The role above limits what the token can do.
+**Operator's statement.** The role above limits what the routine reader's token can do. It does not limit a
+cluster administrator, and nothing in the chart makes an operator use the routine reader. This page therefore
+does not claim that everyday work goes through it.
 
 **Check.** Read the role, the binding and the admission policy.
 
@@ -289,7 +290,9 @@ signing cap shares its server restart with the backend switch of `encrypt-cloud-
 emergency credential. The record is not tamper-proof evidence.
 
 **Public code.** `install_hosted_log_redaction` in [privacy_log.py](../src/evermatter/privacy_log.py) keeps
-content out of the cell's logs.
+content out of what a cell's processes write through Python's logging. The backup, restore and
+catalogue build Jobs switch it on themselves. It does not cover an uncaught error's traceback or what a tool
+that the cell starts, such as restic, prints itself.
 
 **Operator's statement.** The cluster's audit policy records metadata for every request except system lease
 renewals. It records full bodies for namespace, volume claim and StatefulSet changes. The log stays on the

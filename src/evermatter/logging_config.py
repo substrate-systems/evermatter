@@ -11,7 +11,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from queue import Full, Queue
 
-from . import machine_paths
+from . import machine_paths, privacy_log
 from .log_events import JsonLinesFormatter
 
 # Windows cannot share a single RotatingFileHandler across processes (the
@@ -358,7 +358,11 @@ def configure_logging(
     `process` selects the per-process-role log file
     (`server`/`cli`/`media`/`door`, default `server`) under `log_dir`.
     HTTP callers select `queued` and close the returned handler after serving.
+
+    In a hosted or cloud cell, each role that opens a log file here redacts content before it reaches the file.
     """
+    if privacy_log.content_private_logging_enabled():
+        privacy_log.install_hosted_log_redaction()
     level = _resolve_level(level)
     filename = _LOG_FILENAMES.get(process, _LOG_FILENAMES["server"])
     max_bytes = int(_positive_float_env("EVERMATTER_LOG_MAX_MB", 5.0) * 1024 * 1024)
