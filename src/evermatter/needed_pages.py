@@ -194,6 +194,18 @@ def awaits_starter_pages(vault_root: Path) -> bool:
     return kb_root(vault_root).is_dir() and not mode.store_mode_active(vault_root) and not _holds_a_page(vault_root)
 
 
+def refuse_known_emptied(vault_root: Path) -> None:
+    """Raise for a folder without pages that held a vault on this machine: its drive or its sync may bring them back."""
+    from . import state_migration
+    from .cli_ops import OpError
+
+    if state_migration.migration_completed(vault_root):
+        raise OpError(VAULT_NOT_CONNECTED, (
+            "This folder held a vault and has no page now, so set-up adds none. "
+            "Connect its drive or let its sync finish, then run set-up again."
+        ), "If you want to start a new vault in it, run `evermatter init --force`.")
+
+
 def require_vault_here(vault_root: Path) -> None:
     """Raise `VaultNotConnected` unless the rest of the vault is there, before a missing page is built again.
 

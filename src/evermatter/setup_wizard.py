@@ -845,7 +845,8 @@ def run_setup(
     from .collection_store import admission
 
     try:
-        pageless = needed_pages.awaits_starter_pages(vault_path)
+        if pageless := needed_pages.awaits_starter_pages(vault_path):
+            needed_pages.refuse_known_emptied(vault_path)
         created = init_module.init_vault(vault_path, only_missing=pageless)
         if pageless:
             init_module.refresh_shipped_schema(vault_path)

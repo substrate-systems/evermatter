@@ -573,7 +573,7 @@ def init_vault(
         folder.mkdir(parents=True, exist_ok=True)
     for src, dest in files:
         dest.parent.mkdir(parents=True, exist_ok=True)
-        if dest.exists() and (
+        if (dest.exists() or only_missing and dest.is_symlink()) and (
             not force
             or dest == kb / _entity_area(chosen) / "index.md"
             or _is_owner_setting(dest.relative_to(vault_root).as_posix())

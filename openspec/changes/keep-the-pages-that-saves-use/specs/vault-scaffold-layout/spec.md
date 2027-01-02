@@ -28,7 +28,7 @@ Before a service start checks its folder, it SHALL put back the missing shipped 
 
 ### Requirement: Set-up starts a vault in a folder without pages
 
-Where the managed folder is there and holds no page, `evermatter setup` SHALL add the pages of a new vault, so that the first save finds the lists it needs. It SHALL leave every other file as it is. Where the folder holds a page, set-up SHALL add no list.
+Where the managed folder is there and holds no page, `evermatter setup` SHALL add the pages of a new vault, so that the first save finds the lists it needs. It SHALL write only files that are not there, also behind a linked folder. Where the folder holds a page, set-up SHALL add no list. Where this machine has a completed state record for the folder, set-up SHALL write nothing in it, and SHALL say how to bring the pages back and how to start a new vault.
 
 #### Scenario: A person made the folder by hand
 
@@ -40,6 +40,16 @@ Where the managed folder is there and holds no page, `evermatter setup` SHALL ad
 
 - **WHEN** the folder holds a page and none of the lists
 - **THEN** set-up adds no list, and the page stays as it is
+
+#### Scenario: A linked folder holds the owner's own list
+
+- **WHEN** `Sources` in an otherwise empty folder is a link to a folder with its own `index.md`, and a person runs set-up
+- **THEN** that page keeps its text
+
+#### Scenario: The drive of a known vault is away
+
+- **WHEN** this machine has a completed state record for the folder, and the folder is empty
+- **THEN** set-up writes nothing in it and names the drive, the sync and `evermatter init --force`
 
 ### Requirement: A forced overlay keeps the owner's settings
 

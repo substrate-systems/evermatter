@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -115,6 +116,20 @@ def test_setup_gives_a_folder_without_pages_what_a_first_save_needs(tmp_path, mo
     (kb / "index.md").write_text("# My own index\n", encoding="utf-8")
     _setup(vault, home, Recorder())
     assert (kb / "index.md").read_text(encoding="utf-8").startswith("# My own index")
+
+
+def test_setup_builds_no_second_vault_where_the_content_of_a_known_one_is_away(tmp_path) -> None:
+    vault, home = tmp_path / "vault", tmp_path / "home" / "claude"
+    home.mkdir(parents=True)
+    init.init_vault(vault, vault_layout="nested", initialize_state=False)
+    initialize_vault_state_offline(vault, source="a vault whose drive goes away")
+    shutil.rmtree(vault / "Knowledge Base")
+    (vault / "Knowledge Base").mkdir()
+
+    code, out = _setup(vault, home, Recorder())
+
+    assert code == 1 and "Connect its drive" in out and "evermatter init --force" in out
+    assert not any((vault / "Knowledge Base").iterdir())
 
 
 def test_default_claude_config_path_honors_relocated_config_dir(tmp_path: Path) -> None:
