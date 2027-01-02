@@ -1047,10 +1047,13 @@ def _iter_governed_media(vault: Path, kb_root: Path):
             if child.name.startswith(".") or (directory == kb_root and outside_managed_root(child.name)):
                 continue
             try:
+                info = child.lstat()
+                # Most files are notes: leave them before their place and reserved names are worked out.
+                if stat.S_ISREG(info.st_mode) and not classify_media(child):
+                    continue
                 rel = child.relative_to(vault).as_posix()
                 if reserved_paths.classify_logical(rel).blocked:
                     continue
-                info = child.lstat()
                 if stat.S_ISLNK(info.st_mode) or bool(
                     getattr(os.path, "isjunction", lambda _path: False)(child)
                 ):
@@ -1058,7 +1061,7 @@ def _iter_governed_media(vault: Path, kb_root: Path):
                 if stat.S_ISDIR(info.st_mode):
                     if child.name not in VAULT_SCAN_SKIP_DIRS:
                         directories.append(child)
-                elif stat.S_ISREG(info.st_mode) and classify_media(child):
+                elif stat.S_ISREG(info.st_mode):
                     try:
                         if info.st_nlink != 1:
                             continue

@@ -11,21 +11,40 @@ Add one note when a person using Evermatter would notice your change: something 
 1. Create `user-notes/<short-name>.md`. People never see the file name.
 2. Start the file with front matter that holds the title, between two `---` lines.
 3. Write the title in plain words, on one line, at most 48 characters, with no full stop at the end.
-4. Below the front matter, write one paragraph on one line, at most 200 characters.
-5. Use plain words in both. Name no module, tool, file, setting or internal term.
-6. Use no Markdown in either: no bold, links, code or lists.
-7. Say what the person gets, not what the code did.
+4. Below the title, write the group that the change belongs to. See "Groups".
+5. Below the front matter, write one paragraph on one line, at most 200 characters.
+6. Use plain words in both. Name no module, tool, file, setting or internal term.
+7. Use no Markdown in either: no bold, links, code or lists.
+8. Say what the person gets, not what the code did.
 
 Example file:
 
 ```
 ---
 title: Batch moves and renames finish
+group: save
 ---
 Asking your assistant to move or rename a batch of pages now finishes, instead of stopping partway and repeating itself.
 ```
 
-The title is about four or five words and says what the person gets. The front matter takes no other key. If the title has a colon, a `#`, or starts with a word such as Yes, On or a quote or `@`, put it in double quotes, for example `title: "Imports: faster"`. The check tells you when a title needs quotes. The assistant's one-time line after an update uses the sentence only.
+The title is about four or five words and says what the person gets. The front matter takes no key other than `title` and `group`. If the title has a colon, a `#`, or starts with a word such as Yes, On or a quote or `@`, put it in double quotes, for example `title: "Imports: faster"`. The check tells you when a title needs quotes. The assistant's one-time line after an update uses the sentence only.
+
+## Groups
+
+Home keeps the newest changes open and puts the rest behind one row for each group, so people can find what matters to them.
+
+| `group` | The row on Home | Use it for |
+| --- | --- | --- |
+| `find` | Finding things | search, recall, the map, links between pages |
+| `save` | Saving and editing | saving, correcting, moving and reviewing pages |
+| `lists` | Lists and plans | collections, records, plans and their views |
+| `media` | Pictures, files and recordings | photos, documents, audio, video, uploads |
+| `apps` | Apps and your own server | connections, plugins, skills, running and updating your own server |
+| `privacy` | Privacy and sharing | what an app or a person may see |
+| `speed` | Speed and reliability | something is faster or stops less |
+| `fix` | Smaller fixes | something that should have worked and now does |
+
+Use `fix` for an ordinary repair, whatever it is about. Use another group when a person would be glad to hear of the change. A note without a group shows under "Other changes".
 
 ## When to add no note
 
@@ -35,7 +54,7 @@ A `feat`, `fix` or `perf` pull request must either add a note or state that it h
 User note: none
 ```
 
-The pull-request check reads the title type, the note files the pull request adds or changes, and that line. It checks each note's shape, including the title, and never judges its words.
+The pull-request check reads the title type, the note files the pull request adds or changes, and that line. It checks each note's shape, including the title and the group, and never judges its words or your choice of group.
 
 ## How notes reach people
 
