@@ -40,8 +40,8 @@ The frozen stance verifier (claim polarity on the contradiction review queue) wa
 - **A pinned identity.** A repository pin names:
   - the model and its exact upstream revision;
   - the ordered artifact manifest, and the sha256 digest of those declared names and bytes;
-  - the label-map version;
-  - the fixture set that verified the pair.
+
+  The question that the pin answers names the label-map version and the fixture set that verified the pair.
 
   Extra cache files and revisions do not alter that identity. No runtime configuration, environment value or vault content may add, select or alter a pin.
 - **API instruments.** An API instrument is an opt-in placement per vault or per tenant, off by default. It is identified by provider, model id and snapshot date, and flagged `unpinned_weights`.

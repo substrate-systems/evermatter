@@ -16,4 +16,4 @@
 
 ## 4. Delivery
 
-- [ ] 4.1 After release, run a saved view and a governed SQL query in a Cloud cell that has no SQL setting, and record the date and the result.
+- [ ] 4.1 After release, run a saved view, a governed SQL query and one heavy statement in a Cloud cell that has no SQL setting, and record the date, the result and the cell's memory.

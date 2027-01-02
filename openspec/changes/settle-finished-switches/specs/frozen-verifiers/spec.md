@@ -160,11 +160,11 @@ affect the digest or the loaded identity.
 
 ### Requirement: A verifier loads and reads closed inputs only
 
-The verifier's constructor SHALL receive only the resident revision whose files
-matched the pin, with local-only loading; a load failure SHALL refuse and SHALL NOT
+The verifier's constructor SHALL receive only files that matched the pin, with
+local-only loading; a load failure SHALL refuse and SHALL NOT
 retry a repository name or reach the hub. Non-finite logits SHALL refuse that output.
-The input SHALL be a fixed classification shape over the two texts, never an assembled
-prompt, and the output SHALL come from the label map's closed set.
+The input SHALL have a shape fixed in the repository, with vault text only in its
+delimited data slots, never a prompt assembled from vault text, and the output SHALL come from the label map's closed set.
 
 #### Scenario: The local load fails
 
