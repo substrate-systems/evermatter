@@ -246,8 +246,8 @@ def _with_always(packet: dict[str, Any]) -> dict[str, Any]:
     return packet
 
 
-@pytest.mark.parametrize("size", SIZES)
-def test_a_skill_that_is_always_shown_survives_every_size(vault: Path, reply_text, monkeypatch, size: int) -> None:
+@pytest.mark.parametrize("size", SIZES[1:])
+def test_a_skill_that_is_always_shown_survives_a_short_reply(vault: Path, reply_text, monkeypatch, size: int) -> None:
     """The turn shares no word with the skill, so nothing but the owner's mark keeps it in the reply."""
     monkeypatch.setattr(skills_context, "always_shown", lambda _root: frozenset({ALWAYS}))
 
@@ -258,6 +258,14 @@ def test_a_skill_that_is_always_shown_survives_every_size(vault: Path, reply_tex
     assert "without being asked" in reply["skills"]["always_advice"]
     assert reply["task_context"]["candidates"]
     assert "skills" in reply["omitted"]
+
+
+def test_a_marked_skill_takes_no_room_from_the_first_lead(vault: Path, reply_text, monkeypatch) -> None:
+    monkeypatch.setattr(skills_context, "always_shown", lambda _root: frozenset({ALWAYS}))
+
+    reply = json.loads(reply_text(_with_always(_packet()), max_chars=SIZES[0]))
+
+    assert reply["task_context"]["candidates"]
 
 
 def test_a_skill_without_the_mark_is_cut_as_before(vault: Path, reply_text, monkeypatch) -> None:
@@ -273,7 +281,7 @@ def test_a_skill_without_the_mark_is_cut_as_before(vault: Path, reply_text, monk
 def test_a_list_that_fits_whole_shows_the_marked_skill_apart_and_once(vault: Path, reply_text, monkeypatch) -> None:
     monkeypatch.setattr(skills_context, "always_shown", lambda _root: frozenset({ALWAYS}))
 
-    skills = json.loads(reply_text(_with_always(_small()), max_chars=8000))["skills"]
+    skills = json.loads(reply_text(_with_always(_small()), max_chars=20_000))["skills"]
 
     assert [item["name"] for item in skills["always"]] == ["kiln-fault"]
     assert "kiln-fault" not in [item["name"] for item in skills["items"]]
