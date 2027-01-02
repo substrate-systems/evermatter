@@ -785,6 +785,8 @@ def test_the_audit_reports_a_correction_that_leads_nowhere(vault, source_schema,
     [finding] = reported()
     assert finding["path"] == receipt.relative_to(vault).as_posix()
     assert says in finding["detail"] and never_says not in finding["detail"]
+    if fault == "gone":
+        assert "unless its owner had it removed for good" in finding["proposed_fix"]
     assert (new in json.dumps(commands.op_find(vault, query="Odile dinner", limit=10), default=str)) == (fault == "damaged")
     (vault / old.path).unlink()
     assert reported() == []

@@ -79,7 +79,10 @@ def main() -> int:
         save()
 
     save()
-    process = subprocess.Popen(["bash", "/release/infra/scripts/cloud_restore.sh", "run", "restore", sys.argv[1], *sys.argv[3:]])
+    cases = state_dir / "cases.json"  # the record of an account that never removed an item
+    cases.write_text('{"number": 0, "rows": 0, "cases": []}')
+    process = subprocess.Popen(["bash", "/release/infra/scripts/cloud_restore.sh", "run", "restore", sys.argv[1], *sys.argv[3:],
+                                str(cases)])
     state["bash_pid"] = process.pid
     save()
     try:

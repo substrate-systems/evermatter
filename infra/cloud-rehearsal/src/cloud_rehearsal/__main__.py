@@ -74,8 +74,8 @@ class ObjectStorageShape:
 def object_storage_shape(args: argparse.Namespace, *, native_cli: bool) -> ObjectStorageShape:
     """Keep each mode's HTTPS and versioning requirements in one place, so a new mode cannot split them."""
 
-    tls = native_cli or args.operator_restore_abort or args.owner_export or args.original_fixity or args.relay_throughput
-    return ObjectStorageShape(tls=tls, versioned=native_cli or args.owner_export or args.relay_throughput)
+    tls = native_cli or args.operator_restore_abort or args.owner_export or args.original_fixity or args.relay_throughput or args.item_removal
+    return ObjectStorageShape(tls=tls, versioned=native_cli or args.owner_export or args.relay_throughput or args.item_removal)
 
 
 def relay_executor_image(run_id: str, workdir: Path, ca_path: Path, *, tls_storage: bool) -> str:
@@ -151,6 +151,8 @@ def _parser() -> argparse.ArgumentParser:
         help="seed stored originals, time the fixity table rebuild and passes in the cell, then restore one "
         "damaged original by the restore runbook's blocks; runs after provisioning (partial proof; never gates a node)",
     )
+    run_parser.add_argument("--item-removal", action="store_true",
+                            help="remove one saved item from a disposable cell by the runbook after provisioning (needs age and psql)")
     run_parser.add_argument("--original-fixity-originals", type=int, default=original_fixity.DEFAULT_ORIGINALS,
                             help="with --original-fixity: the number of stored originals to seed")
     run_parser.add_argument("--original-fixity-mean-kib", type=int, default=original_fixity.DEFAULT_MEAN_KIB,
@@ -253,6 +255,16 @@ def main(argv: list[str] | None = None) -> int:
         if args.original_fixity_originals * args.original_fixity_mean_kib * 1024 > original_fixity.MAX_SEED_BYTES:
             parser.error(f"--original-fixity seeds at most {original_fixity.MAX_SEED_BYTES // 1024**3} GiB "
                          "(originals times mean size)")
+    if args.command == "run" and args.item_removal:
+        others = [flag for flag, chosen in (
+            ("--cloud-import", args.cloud_import), ("--owner-export", args.owner_export),
+            ("--relay-throughput", args.relay_throughput), ("--operator-restore-abort", args.operator_restore_abort),
+            ("--large-import", args.large_import), ("--raw-import", args.raw_import), ("--home-import", args.home_import),
+            ("--original-fixity", args.original_fixity), ("--release", args.release),
+            ("--catalogue-prewarm", args.catalogue_prewarm),
+            ("--local-storage-coexistence", args.local_storage_coexistence), ("--steps", args.steps)) if chosen]
+        if others:
+            parser.error(f"--item-removal runs alone; remove {', '.join(others)}")
     if args.command == "run" and (args.release or args.catalogue_prewarm):
         # Each of these modes runs alone, without the other or any other mode.
         mode = "--release" if args.release else "--catalogue-prewarm"
@@ -307,6 +319,7 @@ async def _run(args: argparse.Namespace) -> int:
         "home_import": args.home_import,
         "home_import_mailbox": args.home_import_mailbox,
         "original_fixity": args.original_fixity,
+        "item_removal": args.item_removal,
         "release_rollout": args.release,
         "catalogue_prewarm": args.catalogue_prewarm,
     }
@@ -321,7 +334,7 @@ async def _run(args: argparse.Namespace) -> int:
     if not report.inputs["exomem_worktree_clean"]:
         report.notes.append("the exomem checkout had uncommitted changes")
     only = {int(part) for part in args.steps.split(",")} if args.steps else None
-    if args.large_import or args.raw_import or args.home_import or args.original_fixity or args.catalogue_prewarm:
+    if args.large_import or args.raw_import or args.home_import or args.original_fixity or args.catalogue_prewarm or args.item_removal:
         # The cell must exist and be paid for; every later step is a P3 lifecycle check this mode does not make.
         only = {1, 2}
     if args.release:
@@ -334,6 +347,7 @@ async def _run(args: argparse.Namespace) -> int:
             else "the raw-import mode runs steps 1 and 2, then its own scenario" if args.raw_import
             else "the home-import mode runs steps 1 and 2, then its own scenario" if args.home_import
             else "the original-fixity mode runs steps 1 and 2, then its own scenario" if args.original_fixity
+            else "the item-removal mode runs steps 1 and 2, then its own scenario" if args.item_removal
             else "the release mode runs steps 1 to 3, then its own proofs" if args.release
             else "the catalogue-prewarm mode runs steps 1 and 2, then its own scenarios" if args.catalogue_prewarm
             else f"only steps {sorted(only)} were selected")
@@ -343,7 +357,7 @@ async def _run(args: argparse.Namespace) -> int:
     # These modes need a dedicated filesystem, not the runner's shared filesystem under a hostPath.
     mailbox_gib = large_import_fixture.MIN_VOLUME_GIB if args.home_import_mailbox else None
     mailbox_deadline = started + home_import.MAILBOX_RUN_BUDGET_SECONDS if args.home_import_mailbox else None
-    local_domain = args.large_import or args.release or mailbox_gib is not None
+    local_domain = args.large_import or args.release or args.item_removal or mailbox_gib is not None
     node_storage: infra.NodeStorage | None = None
     node: drill_cluster.Agent | None = None
     plan: large_import.LargeImportPlan | None = None
@@ -360,6 +374,10 @@ async def _run(args: argparse.Namespace) -> int:
                 pool_gib = large_import.MAX_POOL_GIB if args.large_import else release_rollout.POOL_GIB
                 if mailbox_gib is not None:
                     pool_gib = drill_cluster.pool_gib_for(mailbox_gib)
+                if args.item_removal:
+                    # The cell has the size that the control database gives it. A run adds a clean volume and a scratch
+                    # volume, and a backup a snapshot and a copy, each of that size. The disk behind the pool is sparse.
+                    pool_gib = large_import.MAX_POOL_GIB
                 node_storage, node = drill_cluster.prepare_node_storage(run_id, workdir, pool_gib)
         with stage(report, "substrate_source"):
             source = substrate.fetch_source(args.cache, args.substrate_commit)
@@ -442,6 +460,9 @@ async def _run(args: argparse.Namespace) -> int:
             with stage(report, "release_storage"):
                 report.stages["release_storage"]["volume_group"] = drill_cluster.create_volume_group(
                     node, release_rollout.POOL_GIB)
+        if args.item_removal:
+            with stage(report, "item_removal_storage"):
+                report.stages["item_removal_storage"]["volume_group"] = drill_cluster.create_volume_group(node, pool_gib)
         if args.raw_import:
             raw_plan = raw_import.RawImportPlan(run_id=run_id, workdir=workdir, cli_image=v1, python=args.raw_import_python)
         if args.home_import:
@@ -473,8 +494,8 @@ async def _run(args: argparse.Namespace) -> int:
                     public_base_url=substrate.PUBLIC_BASE_URL, mcp_path=substrate.MCP_PATH,
                     trusted_ingress_source_value=control.secrets.ingress_source_value,
                     local_storage_coexistence=args.local_storage_coexistence,
-                    local_storage_cell_gib=plan.volume_gib if plan else release_rollout.CELL_GIB if args.release else mailbox_gib,
-                    operator_restore_abort=args.operator_restore_abort,
+                    local_storage_cell_gib=plan.volume_gib if plan else release_rollout.CELL_GIB if args.release or args.item_removal else mailbox_gib,
+                    operator_openings=args.operator_restore_abort or args.item_removal,
                     upgrade_idle_minutes=release_rollout.IDLE_MINUTES if args.release else None,
                     upgrade_force_minutes=release_rollout.FORCE_MINUTES if args.release else None,
                     gateway_hold_budget_seconds=release_rollout.HOLD_BUDGET_SECONDS if args.release else None,
@@ -509,6 +530,7 @@ async def _run(args: argparse.Namespace) -> int:
                       original_fixity=original_fixity.FixityPlan(
                           originals=args.original_fixity_originals, mean_bytes=args.original_fixity_mean_kib * 1024,
                           notes=args.original_fixity_notes) if args.original_fixity else None,
+                      item_removal=args.item_removal,
                       catalogue_prewarm=catalogue_prewarm.CataloguePlan(
                           notes=args.catalogue_prewarm_notes, images=catalogue_images,
                           scenarios=args.catalogue_prewarm_scenarios,
@@ -540,7 +562,7 @@ async def _run(args: argparse.Namespace) -> int:
             code = 0 if report.stages["raw_import"]["verdict"] == raw_import.PASS else 1
         elif args.home_import:
             code = 0 if report.stages["home_import"]["verdict"] == home_import.PASS else 1
-        elif args.original_fixity or args.catalogue_prewarm:
+        elif args.original_fixity or args.catalogue_prewarm or args.item_removal:
             # Its stage passed, or StageFailed would have ended the run; steps 3 to 12 did not run.
             code = 0
         elif args.release:

@@ -274,6 +274,13 @@ The stage's `runbook_deviations` list each place where the rehearsal differs fro
 Seeding costs about 3 seconds per original on a GitHub runner, so the default 1,000 originals take about an hour of the job's 150 minutes.
 Set the workflow inputs `original_fixity_originals` and `original_fixity_mean_kib` to change the fixture.
 
+## Remove one saved item
+
+`--item-removal` proves the steps of `docs/runbooks/cloud-item-removal.md` for `remove-item-from-cloud-cell` task 8. It runs only on demand, as the `item-removal` mode of the `Cloud rehearsal` workflow, after steps 1 and 2. It needs `age` and `psql` on the runner.
+A client saves an item, a page that quotes it and the request note through the cell's own tools. The stage answers the plan as the owner would, and runs `infra/scripts/cloud_item_removal.py` step by step.
+The first run stops after `apply` and takes the way back. The second run goes to its end. Then no file of the cell and no file that the node wrote since then may hold the word that only the item had.
+The stage's `deviations` list each place where the rehearsal differs from an operator's run. The volumes are not encrypted here, so it does not show that a destroyed volume cannot be read.
+
 ## Release rollout
 
 `--release` proves `automate-cloud-releases` tasks 1.13, 1.15, 2.1 and 3.1. It runs only on demand, as the `release` mode of the `Cloud rehearsal` workflow, after steps 1 to 3. Dispatch it with `gh workflow run cloud-rehearsal.yml -f mode=release`.

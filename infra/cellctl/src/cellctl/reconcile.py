@@ -2842,9 +2842,13 @@ async def reconcile_once(
             _image_to_render(row, observations[row.cell_id], rollout, cell_image),
         )
     }
-    refused = frozenset(refusal_records)
-    parked = frozenset(cell_id for cell_id, record in refusal_records.items() if now < record.retry_at)
-    statefulset_blocked = frozenset(cell_id for cell_id in parked if refusal_records[cell_id].statefulset_blocked)
+    # remove-item-from-cloud-cell: the operator's run owns these cells. Nothing starts on them, and the loop below
+    # leaves them as they are. They keep their rows here, so their room on a node stays counted.
+    removing = await db.cells_under_removal(connection)
+    refused = frozenset(refusal_records) | removing
+    parked = frozenset(cell_id for cell_id, record in refusal_records.items() if now < record.retry_at) | removing
+    statefulset_blocked = removing | frozenset(
+        cell_id for cell_id in parked - removing if refusal_records[cell_id].statefulset_blocked)
 
     upgrade_candidates: set[str] = set()
     store_move: str | None = None
@@ -2857,7 +2861,7 @@ async def reconcile_once(
     # be the owner's, which must relocate first. Started ones continue.
     relocation_candidates = (
         set() if fleet_unobserved
-        else _select_relocation_candidates(non_deleted_rows, observations, cluster_config.storage, config)
+        else _select_relocation_candidates(non_deleted_rows, observations, cluster_config.storage, config) - removing
     )
     backup_candidates: set[str] = set()
     render_digest_candidate: str | None = None
@@ -3028,6 +3032,9 @@ async def reconcile_once(
         await _vault_store_census(cluster, non_deleted_rows, observations, now, memory, answers=readiness_answers)
     for row in rows:
         try:
+            if row.cell_id in removing:
+                await _leave_to_the_removal(connection, row, observations.get(row.cell_id))
+                continue
             fast |= await _reconcile_row(
                 connection,
                 cluster,
@@ -3070,7 +3077,7 @@ async def reconcile_once(
     fast |= await _sync_restic_work(
         cluster, cluster_config, rows, observations, now, runtime=memory.restic_verification,
         conflicts=(backup_candidates | upgrade_candidates | relocation_candidates | packing_cells | pending_starts
-                   | managed_work
+                   | managed_work | removing
                    | ({render_digest_candidate} if render_digest_candidate else set())),
         allow_start=not fleet_unobserved,
     )
@@ -4437,6 +4444,15 @@ def _log_upgrade_step(cell_id: str, observation: ClusterObservation, decision: D
         observation.target_pod_restarts, decision.run_backup_job, restore,
         decision.create_snapshot or decision.create_clone or decision.pre_upgrade_snapshot is not None
         or decision.pre_upgrade_volume_snapshot is not None, error)
+
+
+async def _leave_to_the_removal(
+    connection: asyncpg.Connection, row: CellRow, observation: ClusterObservation | None,
+) -> None:
+    """Change nothing of a cell that a removal holds. Only say that it does not serve, once its pod is gone: the gateway
+    then tells the owner to wait. The next ordinary pass, after the run, says that it serves again."""
+    if row.ready and observation is not None and not observation.pod_ready:
+        await db.write_observed(connection, row.cell_id, {"ready": False})
 
 
 async def _reconcile_row(

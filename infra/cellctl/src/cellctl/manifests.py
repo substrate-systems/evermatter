@@ -179,7 +179,7 @@ CATALOGUE_BUILD_JOB_ANNOTATION = "exomem.io/catalogue-build-job"
 JOB_KIND_ORIGINAL_OFFER = "original-offer"
 ORIGINAL_OFFER_NAME = "original-offer"
 ORIGINAL_OFFER_REQUEST_DIR = "/run/exomem/original-offer"
-ORIGINAL_OFFER_REQUEST_FIELDS = ("snapshot", "path", "kind", "sha256")
+ORIGINAL_OFFER_REQUEST_FIELDS = ("snapshot", "path", "kind", "sha256", "not_before")
 ORIGINAL_OFFER_DEADLINE_SECONDS = 3600
 # automate-cloud-releases D9: the kubelet pulls the image; the pod needs no
 # egress of its own.

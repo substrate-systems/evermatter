@@ -22,7 +22,7 @@ The version view selects the object name and version that applied at the chosen 
 
 1. Load a read-only B2 key restricted to the exact bucket and repository prefix.
 2. Set `RCLONE_CONFIG_RECOVERY_TYPE` to `b2` and load its `ACCOUNT` and `KEY` settings from custody.
-3. Load `RESTIC_PASSWORD_FILE` through the repository's existing custody path.
+3. Load `RESTIC_PASSWORD_FILE` through the repository's existing custody path, after step 2 of the copy below.
 4. Set `recovered_repo` and `recovered_tree` to empty directories on operator-only encrypted scratch.
 5. Set `recovery_tmp` to a separate empty directory on the same encrypted scratch.
 6. Set `recovery_remote`, `recovery_at` and `snapshot_id` from the recovery record.
@@ -45,7 +45,12 @@ Keep file names, snapshot IDs and receipts in the private recovery record.
 
    `TMPDIR="${recovery_tmp:?}" restic --no-cache --no-lock --repo "${recovered_repo:?}" check --read-data`
 
-4. Restore the recorded snapshot into the empty restore directory. Expect verification of the restored files.
+4. Check that no item was removed from the account after this snapshot. Read the snapshot's own time, then follow [Before an older copy opens](cloud-item-removal.md#before-an-older-copy-opens).
+   Stop when the check refuses, and delete the repository copy as that runbook says. Expect `no removal is later than this copy`.
+
+   `TMPDIR="${recovery_tmp:?}" restic --no-cache --no-lock --repo "${recovered_repo:?}" cat snapshot "${snapshot_id:?}" | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["time"])'`
+
+5. Restore the recorded snapshot into the empty restore directory. Expect verification of the restored files.
 
    `TMPDIR="${recovery_tmp:?}" restic --no-cache --no-lock --repo "${recovered_repo:?}" restore "${snapshot_id:?}" --target "${recovered_tree:?}" --verify`
 

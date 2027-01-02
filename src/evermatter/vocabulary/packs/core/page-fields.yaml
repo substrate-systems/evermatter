@@ -13,7 +13,12 @@ registry: page-fields
 # a relocation rewrites it. A field that `carries: page-link` holds links to other pages, so
 # disclosure removes each link that names a page its reader may not see. A field with
 # `shape: list` holds a list of values; any other
-# field holds one. A `provenance` field records where an imported file came from: filing
+# field holds one. Each pointer says in `erase` what the removal of a Source does over it:
+# `with-parent` (the page goes with the page that the field names), `with-last-owner` (the page
+# that the field names goes, unless another Source points to it), `copied-text` (the page holds
+# text of the page that the field names: the text goes and the page stays) or `stays` (nothing
+# goes because of the field). `link_key` names the key that holds the link when the value is a
+# mapping. A `provenance` field records where an imported file came from: filing
 # writes it onto each Source of a stage that states an origin, and `item-time` onto a Source
 # derived from an app export's item. Its `source` is `envelope` (the value is the named
 # `envelope` key of the stage's series file), `member-time` (the staged member's modification
@@ -25,46 +30,46 @@ registry: page-fields
 entries:
   project:
     label: Project
-    attributes: {field: project, role: pointer, carries: project-key}
+    attributes: {field: project, role: pointer, carries: project-key, erase: stays}
   projects:
     label: Projects
-    attributes: {field: projects, role: pointer, carries: project-key, shape: list}
+    attributes: {field: projects, role: pointer, carries: project-key, shape: list, erase: stays}
   domain:
     label: Domain
-    attributes: {field: domain, role: pointer, writer: reclassify}
+    attributes: {field: domain, role: pointer, writer: reclassify, erase: stays}
   source-type:
     label: Source type
-    attributes: {field: source_type, role: pointer, writer: reclassify}
+    attributes: {field: source_type, role: pointer, writer: reclassify, erase: stays}
   ingested-into:
     label: Ingested into
-    attributes: {field: ingested_into, role: pointer, writer: closure}
+    attributes: {field: ingested_into, role: pointer, writer: closure, erase: stays}
   evidence-file:
     label: Evidence file
-    attributes: {field: evidence_file, role: pointer, writer: custody}
+    attributes: {field: evidence_file, role: pointer, writer: custody, erase: stays}
   data-file:
     label: Data file
-    attributes: {field: data_file, role: pointer, writer: custody}
+    attributes: {field: data_file, role: pointer, writer: custody, erase: stays}
   artifact-path:
     label: Artifact path
-    attributes: {field: artifact_path, role: pointer, writer: custody}
+    attributes: {field: artifact_path, role: pointer, writer: custody, erase: stays}
   parent-media:
     label: Parent media
-    attributes: {field: parent_media, role: pointer, writer: relayout}
+    attributes: {field: parent_media, role: pointer, writer: relayout, erase: with-parent}
   part-of:
     label: Part of
-    attributes: {field: part_of, role: pointer, writer: relayout}
+    attributes: {field: part_of, role: pointer, writer: relayout, erase: with-parent}
   next-part:
     label: Next part
-    attributes: {field: next_part, role: pointer, writer: relayout}
+    attributes: {field: next_part, role: pointer, writer: relayout, erase: stays}
   container-member:
     label: Container member
-    attributes: {field: container_member, role: pointer, writer: relayout}
+    attributes: {field: container_member, role: pointer, writer: relayout, erase: with-parent, link_key: parent_page}
   governance-companion:
     label: Governance companion
-    attributes: {field: governance_companion, role: pointer, writer: relayout}
+    attributes: {field: governance_companion, role: pointer, writer: relayout, erase: stays}
   raw-protection:
     label: Raw protection
-    attributes: {field: raw_protection, role: pointer, writer: relayout}
+    attributes: {field: raw_protection, role: pointer, writer: relayout, erase: stays}
   origin-label:
     label: Origin label
     attributes: {field: origin_label, role: provenance, source: envelope, envelope: label}
@@ -96,23 +101,23 @@ entries:
   # (`save_source` option `discussion`). Disclosure removes the link for a reader who may not see that page.
   discussion:
     label: Discussion
-    attributes: {field: discussion, role: pointer, carries: page-link}
+    attributes: {field: discussion, role: pointer, carries: page-link, erase: with-last-owner}
   # A recording's links to the transcripts of its speech, which arrived as their own files
   # (`transcript_links`). `transcripts` holds every link and projects `transcript_of`; the
   # automatic comparison names the links it added in `transcripts-matched`, and `text-from`
   # names the transcript whose text the recording holds.
   transcripts:
     label: Transcripts
-    attributes: {field: transcripts, role: pointer, carries: page-link, shape: list}
+    attributes: {field: transcripts, role: pointer, carries: page-link, shape: list, erase: stays}
   transcripts-matched:
     label: Transcripts matched
-    attributes: {field: transcripts_matched, role: pointer, carries: page-link, shape: list}
+    attributes: {field: transcripts_matched, role: pointer, carries: page-link, shape: list, erase: stays}
   text-from:
     label: Text from
-    attributes: {field: text_from, role: pointer, carries: page-link}
+    attributes: {field: text_from, role: pointer, carries: page-link, erase: copied-text}
   sensitivity:
     label: Sensitivity
-    attributes: {field: sensitivity, role: pointer, writer: classify, shape: list}
+    attributes: {field: sensitivity, role: pointer, writer: classify, shape: list, erase: stays}
   self:
     label: Self
     attributes: {field: self, role: identity}

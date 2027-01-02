@@ -45,6 +45,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ..vault_store import store_guard
+
 if TYPE_CHECKING:
     from alembic.config import Config
     from sqlalchemy.engine import Connection
@@ -181,7 +183,10 @@ APPEND_ONLY_TABLES = (*_V1_APPEND_ONLY_TABLES, "version_identity", "import_membe
 #: The declared-reference inverse index (schema 17), the per-field span index (timeline schema) and the dated-row
 #: index (schema 24). They derive from items, so the replica leaves them empty and warms a rebuilt state instead
 #: of trusting a copied one. ``item_date_state`` copies and resets to warming, as ``item_reference_state`` does.
-DERIVED_INDEX_TABLES = ("item_references", "field_spans", "field_span_state", "item_dates")
+#: The store's table registry says which tables are derived. Those of ``VAULT_STORE_TABLES`` stay out of the replica anyway.
+DERIVED_INDEX_TABLES = tuple(
+    name for name in TABLES if name not in VAULT_STORE_TABLES and store_guard.REGISTRY[name].derived
+)
 
 _TABLES_V1 = (
     """

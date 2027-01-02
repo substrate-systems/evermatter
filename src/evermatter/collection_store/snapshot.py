@@ -19,7 +19,7 @@ from pathlib import Path
 
 from .. import held_fs, reserved_paths
 from ..cli_ops import OpError
-from . import authority, connection, legacy_originals, reader_gate, schema, tokens
+from . import authority, connection, legacy_originals, reader_gate, schema, table_copy, tokens
 
 _PREFIX = ".exomem-collection-snapshot-"
 _TOKEN = re.compile(r"[0-9a-f]{32}", re.ASCII)
@@ -195,10 +195,6 @@ def _backup_fill(source_path: Path, *, preserve_schema: bool):
     return fill
 
 
-def _quoted(name: str) -> str:
-    return '"' + name.replace('"', '""') + '"'
-
-
 #: The holder label of a collection copy's read snapshot (``connection.pinned_read``). While one is open,
 #: the store thread's WAL bound skips its truncating attempt, which cannot finish past that snapshot.
 COPY_HOLDER = "collection store copy"
@@ -253,30 +249,10 @@ def _collection_fill(source_path: Path):
             copied = [name for name in tables
                       if name not in (*schema.VAULT_STORE_TABLES, *schema.DERIVED_INDEX_TABLES)]
             for name in copied:
-                columns = destination.execute(
-                    "SELECT name, type, pk FROM pragma_table_xinfo(?, 'live') WHERE hidden = 0 ORDER BY cid", (name,)).fetchall()
-                names = [_quoted(column) for column, _type, _pk in columns]
-                without_rowid = destination.execute(
-                    "SELECT wr FROM pragma_table_list WHERE schema = 'live' AND name = ?", (name,)).fetchone()[0]
-                keyed = [column for column in columns if column[2]]
-                # A rowid table keeps its rowids, which an INTEGER PRIMARY KEY column already carries.
-                if not without_rowid and not (len(keyed) == 1 and keyed[0][1].upper() == "INTEGER"):
-                    names.insert(0, "rowid")
-                listed = ", ".join(names)
-                destination.execute(f"INSERT INTO main.{_quoted(name)}({listed}) SELECT {listed} FROM live.{_quoted(name)}")
+                table_copy.copy_rows(destination, name)
                 check()
-            # A copied index's state rows would read as built on the restored store; the
-            # declarations copy as warming so the restored store's backfill builds them.
-            if "item_reference_state" in copied:
-                destination.execute("UPDATE item_reference_state SET built_through=0, ready=0")
-            if "item_date_state" in copied:
-                destination.execute("UPDATE item_date_state SET built_through=0, ready=0")
-            # An AUTOINCREMENT counter outlives the rows it numbered (a dropped rollup keeps its id), so a copy that
-            # derived it from its rows would reissue an id. The counters of the tables left empty stay out with them.
-            destination.execute("DELETE FROM main.sqlite_sequence")
-            destination.execute(
-                f"INSERT INTO main.sqlite_sequence(name, seq) SELECT name, seq FROM live.sqlite_sequence "
-                f"WHERE name IN ({', '.join('?' * len(copied))})", copied)
+            # The counters of the tables left empty stay out with them (a dropped rollup keeps its id).
+            table_copy.copy_counters(destination, copied)
             for sql in indexes.values():
                 destination.execute(sql)
             for sqls in by_kind.values():

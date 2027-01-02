@@ -6,7 +6,10 @@ the failure it catches.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
+
+import pytest
 
 from evermatter import page_fields
 from evermatter.vocabulary import registry
@@ -49,6 +52,17 @@ def test_an_overlay_that_adds_a_provenance_field_is_reported_and_ignored(vault: 
     assert [finding["code"] for finding in snapshot.findings] == ["invalid_registry_overlay"]
     assert page_fields.WIDENING_CODE in snapshot.findings[0]["detail"]
     assert "uploader_ip" not in {field.field for field in page_fields.provenance_fields(vault)}
+
+
+def test_a_pointer_field_that_says_nothing_of_a_removal_is_refused(monkeypatch) -> None:
+    """Defect: a new pointer field ships without `erase`, and the removal of a Source leaves its pages behind."""
+    shipped = registry.pack_entries(page_fields.PACK)
+    silent = [replace(entry, attributes={name: value for name, value in entry.attributes.items() if name != "erase"})
+              if entry.attributes["field"] == "part_of" else entry for entry in shipped]
+    monkeypatch.setattr(registry, "pack_entries", lambda pack: silent)
+
+    with pytest.raises(RuntimeError, match="erase must be one of"):
+        page_fields.SPEC.adapter.parse_document({"entries": {}})
 
 
 def test_an_overlay_may_retire_one_origin_field(vault: Path) -> None:

@@ -167,6 +167,7 @@ class Context:
     home_import: HomeImportPlan | None = None
     # The original-fixity mode (original_fixity.py): what to seed after provisioning.
     original_fixity: FixityPlan | None = None
+    item_removal: bool = False
     # The catalogue-prewarm mode (catalogue_prewarm.py): the scenarios to run after provisioning.
     catalogue_prewarm: CataloguePlan | None = None
     a: Tenant = field(default_factory=lambda: Tenant("A", f"owner-{secrets.token_hex(3)}@rehearsal.test", paid=True))
@@ -1429,6 +1430,13 @@ async def run_steps(ctx: Context, *, only: set[int] | None = None) -> None:
                 if record.status != PASSED:
                     raise StepFailure("the original-fixity mode needs the provisioned cell, and step 2 did not pass")
                 await run_original_fixity(ctx, ctx.original_fixity)
+        if number == 2 and ctx.item_removal:
+            from .item_removal import run_item_removal
+
+            with stage(ctx.report, "item_removal"):
+                if record.status != PASSED:
+                    raise StepFailure("the item-removal mode needs the provisioned cell, and step 2 did not pass")
+                await run_item_removal(ctx)
         if number == 3 and ctx.release_rollout:
             from .release_rollout import run_release_rollout
 
@@ -1463,6 +1471,9 @@ async def run_steps(ctx: Context, *, only: set[int] | None = None) -> None:
     if ctx.original_fixity is not None and "original_fixity" not in ctx.report.stages:
         with stage(ctx.report, "original_fixity"):
             raise StepFailure("the requested original-fixity stage requires provisioning at step 2")
+    if ctx.item_removal and "item_removal" not in ctx.report.stages:
+        with stage(ctx.report, "item_removal"):
+            raise StepFailure("the requested item-removal stage requires provisioning at step 2")
     if ctx.release_rollout and "release_rollout" not in ctx.report.stages:
         with stage(ctx.report, "release_rollout"):
             raise StepFailure("the requested release proofs require the canary's connector at step 3")

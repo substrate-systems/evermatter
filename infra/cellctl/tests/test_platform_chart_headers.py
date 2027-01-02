@@ -2117,6 +2117,7 @@ def _cel_patterns(expression: str) -> set[str]:
 def test_the_admission_floor_vectors_equal_the_chart_literals() -> None:
     """The failure: the chart's backup, restore or verification command, or cellctl's original-offer command, changes
     and the copy in infra/image-admission keeps the old one. Under the floor, admission then refuses every legitimate Job."""
+    from cellctl import item_removal
     from cellctl.manifests import CellManifestSpec, render_original_offer_job
 
     documents = _helm_template(
@@ -2144,7 +2145,8 @@ def test_the_admission_floor_vectors_equal_the_chart_literals() -> None:
     floor_vectors = _cel_vectors(floor_rule)
     chart_vectors = [vector for rule in chart_rules for vector in _cel_vectors(rule)]
     assert chart_vectors and all(vector in floor_vectors for vector in chart_vectors)
-    assert [vector for vector in floor_vectors if vector not in chart_vectors] == [offer_command]
+    assert [vector for vector in floor_vectors if vector not in chart_vectors] == [
+        offer_command, *map(item_removal.command_of, item_removal.REPOSITORY_PHASES)]
     # The chart adds the slice and deadline checks, which the credential holder's vector does not need.
     assert set().union(*(_cel_patterns(rule) for rule in chart_rules)) <= _cel_patterns(floor_rule)
     assert "['hourly', 'none', 'restore-point']" in floor_rule and "daily" not in floor_rule

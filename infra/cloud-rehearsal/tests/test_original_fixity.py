@@ -20,7 +20,7 @@ from cloud_rehearsal.report import StepFailure
 
 CELL_ID = "a" * 16
 VARIABLES = {"CELL_ID": CELL_ID, "SNAPSHOT": "0" * 64, "ORIGINAL": "Evidence/private-name.bin", "KIND": "file",
-             "EXPECTED": "1" * 64}
+             "EXPECTED": "1" * 64, "NOT_BEFORE": "1970-01-01T00:00:00+00:00"}
 
 
 def test_the_shipped_runbook_yields_the_two_blocks_whose_behaviour_the_rehearsal_reads():

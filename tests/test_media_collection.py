@@ -190,6 +190,22 @@ def test_a_name_that_a_retained_snapshot_references_is_hidden_only_after_that_sn
     assert second  # the snapshot that released the name stays retained throughout
 
 
+def test_a_repeated_pass_hides_nothing_twice_and_touches_no_other_name(cell: Cell):
+    """An operator repeats the pass after one that stopped. A second hide would start the grace of a name again, and an
+    error for a name that is gone already would stop every later one."""
+    paths = [cell.original(f"{name}.txt", name.encode() * 8) for name in ("removed", "kept")]
+    removed, kept = (_offload(cell.vault, path) for path in paths)
+    cell.discard(paths[0])
+    last = cell.hold()
+    assert cell.hides() == 1 and cell.head(removed).condemned
+
+    assert cell.collect(last) == 0 and cell.hides() == 1
+    cell.harness.fake.lifecycle_tick(cell.harness.fake.hiding_days)
+    assert cell.head(removed) is None
+    assert cell.collect(last) == 0 and cell.hides() == 1
+    assert not cell.head(kept).condemned
+
+
 def test_a_deletion_after_the_clone_condemns_nothing_in_that_hold(cell: Cell):
     """(b) A hold that read its own reach from the live cell, not from the snapshot that it just wrote, would hide a
     name that this snapshot still restores."""

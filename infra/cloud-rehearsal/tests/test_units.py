@@ -658,7 +658,7 @@ def test_abort_only_renders_the_one_cell_break_glass_role_and_the_mint_values(mo
 
     monkeypatch.setattr(platform, "render_chart", render)
     config = platform.PlatformConfig("controller", "gateway", "cell", "0-1", "https://example.test", "/mcp", "source",
-                                     operator_restore_abort=requested)
+                                     operator_openings=requested)
     stack = SimpleNamespace(postgres=SimpleNamespace(ip="192.0.2.3"), workdir=tmp_path, k3s=SimpleNamespace(ip="192.0.2.5"),
                             object_store=SimpleNamespace(endpoint=lambda **_kwargs: "https://192.0.2.4"))
     rendered = platform._render(stack, config).rendered

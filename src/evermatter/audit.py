@@ -1331,7 +1331,7 @@ def _check_unanswered_corrections(vault_root: Path) -> list[AuditFinding]:
                 "still answers by itself"
             ),
             proposed_fix=(
-                "Restore the replacement page from the trash or a backup." if readable else
+                "Restore the replacement page from the trash or a backup, unless its owner had it removed for good." if readable else
                 "Restore the named file from a backup."
             ),
             meta={"source_ref": reference},

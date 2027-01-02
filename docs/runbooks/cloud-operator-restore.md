@@ -285,7 +285,7 @@ An owner import that kept only a vault cannot provide the missing host reference
 **Warning:** do not deploy the platform chart (the `helm upgrade` in [platform deploy](cloud-platform-deploy.md)) while a restore runs. The chart sets cellctl back to one replica, and cellctl then starts the cell on a half-restored volume. The script cannot prevent this.
 
 1. Run a drill against `live` first. Expect `verdict=pass` and a count line for each root.
-2. Start the restore: `infra/scripts/cloud_restore.sh restore "$CELL_ID" "$SNAPSHOT"`.
+2. Get the record of the items that were removed for good, as [Before an older copy opens](cloud-item-removal.md#before-an-older-copy-opens) says. Put it at `$CASES` on the K3s server. Then start the restore: `infra/scripts/cloud_restore.sh restore "$CELL_ID" "$SNAPSHOT" "$CASES"`. The run refuses a snapshot from before a removal. Choose a later one then.
 3. Note the `run_id` it prints.
 4. Show progress with `infra/scripts/cloud_restore.sh follow "$RUN_ID"`. Repeat until `ActiveState=inactive`.
 5. Read the last log line. Expect `phase=finished verdict=pass scratch_cleanup=yes rc=0`.
@@ -396,7 +396,7 @@ The kind decides what the expected SHA-256 covers:
 1. Get the original's vault-relative path, kind and expected SHA-256 from the owner. Keep them out of every record.
 2. Set up `kubectl` and `ADMIN_KUBECONFIG` as the export runbook's setup block does.
 3. Set `CELLCTL_PYTHON` as the export runbook does, and run every block from the reviewed release's checkout root.
-4. Set `CELL_ID`, `SNAPSHOT`, `ORIGINAL` (the vault-relative path), `KIND` (`file` or `blob`) and `EXPECTED` (the SHA-256). Choose a snapshot that holds the original.
+4. Set `CELL_ID`, `SNAPSHOT`, `ORIGINAL` (the vault-relative path), `KIND` (`file` or `blob`) and `EXPECTED` (the SHA-256). Choose a snapshot that holds the original. Set `NOT_BEFORE` to the time that the `floor` command prints in [Before an older copy opens](cloud-item-removal.md#before-an-older-copy-opens). When it prints none, stop.
 5. Read the cell's `originals.unresolved` and note it: `kubectl get --raw "/api/v1/namespaces/exo-cell-$CELL_ID/pods/cell-0:8766/proxy/health/ready" | "$CELLCTL_PYTHON" -I -c 'import json, sys; print("originals", json.dumps(json.load(sys.stdin).get("originals")))'`. Expect `originals` with an `unresolved` count.
 6. Run the first block. Expect `offer ready`. The block refuses inside cellctl's backup window, because the backup's prune takes restic's exclusive lock.
 7. Wait for the cell's next fixity pass, up to one hour. A pass that was already running can miss the offer, so allow a second pass.
@@ -413,6 +413,7 @@ The Job tries the snapshot's pool object for the digest first, then the file at 
 It prints one line: `offer ready`, or `offer refused: <code>`. Read it with `kubectl -n "exo-cell-$CELL_ID" logs job/original-offer`.
 
 - `no_matching_copy`: the snapshot holds no copy that matches. Run the second block, choose another snapshot, and run again.
+- `older_than_removal`: the owner removed an item for good after this snapshot. Run the second block, then choose a later snapshot. When every snapshot with the original is older, the original cannot be restored.
 - `snapshot_unreadable`: restic cannot read the snapshot. Check `SNAPSHOT`, then check that no prune or other exclusive lock holds the repository.
 - `not_enough_space`: the cell's volume has too little free space for the copy. Grow the volume first.
 - `interrupted`: the cell's server restarted and cleared the offer's staging file. Run the Job again.
@@ -420,7 +421,7 @@ It prints one line: `offer ready`, or `offer refused: <code>`. Read it with `kub
 
 ```bash
 : "${CELLCTL_PYTHON:?reviewed cellctl Python required}"
-: "${CELL_ID:?}" "${SNAPSHOT:?}" "${ORIGINAL:?}" "${KIND:?}" "${EXPECTED:?}"
+: "${CELL_ID:?}" "${SNAPSHOT:?}" "${ORIGINAL:?}" "${KIND:?}" "${EXPECTED:?}" "${NOT_BEFORE:?}"
 NS="exo-cell-$CELL_ID"
 manifests() { "$CELLCTL_PYTHON" -I infra/scripts/cloud_restore_manifests.py "$@"; }
 wait_for_offer() {
@@ -434,6 +435,7 @@ wait_for_offer() {
 }
 manifests outside-backup-window --kubeconfig "$ADMIN_KUBECONFIG" \
   && OFFER_SNAPSHOT="$SNAPSHOT" OFFER_PATH="$ORIGINAL" OFFER_KIND="$KIND" OFFER_SHA256="$EXPECTED" \
+     OFFER_NOT_BEFORE="$NOT_BEFORE" \
      manifests original-offer-job --kubeconfig "$ADMIN_KUBECONFIG" --cell-id "$CELL_ID" \
        --field-manager cloud-operator-restore \
   && wait_for_offer

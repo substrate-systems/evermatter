@@ -1777,6 +1777,35 @@ async def _pass(connection, cluster, now, secrets=None, memory=None) -> None:
     )
 
 
+async def test_a_cell_that_a_removal_holds_is_left_as_it_is(cell_db: CellDatabase) -> None:
+    """Defect: cellctl starts the cell, backs it up or opens its routes while an operator's run changes its volume."""
+    cell_id = "aaaaaaaaaaaaaaaa"
+    await _seed_cell(cell_db, cell_id, "tenant-a")
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    owner = await asyncpg.connect(cell_db.dsn(role="substrate_owner"))
+    cluster = FakeClusterGateway()
+    now = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    try:
+        assert await db.cells_under_removal(connection) == frozenset()
+        await _converge(connection, cluster, cell_id, now)
+        assert (await db.select_all_rows(connection))[0].ready
+        await owner.execute("ALTER TABLE exomem_cloud_cells ADD COLUMN IF NOT EXISTS removal_active boolean "
+                            "NOT NULL DEFAULT false")
+        await owner.execute("UPDATE exomem_cloud_cells SET removal_active = true, storage_gib = storage_gib + 5")
+        cluster.applied.clear()
+        cluster.observations[cell_id] = dataclasses.replace(cluster.observations[cell_id], pod_ready=False)
+        # Past the time of every backup, and with a new size waiting.
+        await _pass(connection, cluster, now + timedelta(days=2))
+        assert not cluster.applied and not cluster.jobs
+        assert not (await db.select_all_rows(connection))[0].ready, "the gateway must tell the owner to wait"
+        await owner.execute("UPDATE exomem_cloud_cells SET removal_active = false")
+        await _pass(connection, cluster, now + timedelta(days=2, seconds=5))
+        assert cluster.applied, "after the run the cell is cellctl's again"
+    finally:
+        await owner.close()
+        await connection.close()
+
+
 async def _set_cell_image(cell_db: CellDatabase, image: str) -> None:
     owner = await asyncpg.connect(cell_db.dsn(role="substrate_owner"))
     try:
