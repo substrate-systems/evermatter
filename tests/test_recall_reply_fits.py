@@ -252,7 +252,10 @@ def test_marked_skills_take_no_rule_lead_or_word_of_the_status(vault: Path, repl
                          "always": [_skill(f"kiln-{n}", "Log a kiln fault, unasked, when a firing goes wrong. " * 7) for n in range(3)]}
     plain, reply = (json.loads(reply_text(packet, max_chars=size, turn="what did the potter say on tuesday")) for packet in (_packet(), marked))
 
-    shown = (reply.get("skills") or {}).get("always") or []
+    block = reply.get("skills") or {}
+    shown = block.get("always") or []
+    assert reply["next_action"] == plain["next_action"]
+    assert not shown or ("lists the others first" in block["always_advice"]) is (len(shown) < 3)
     assert reply["user_summary"] == plain["user_summary"] or shown
     for name in ("standing_rules", "task_context"):
         assert (name in reply) is (name in plain), name
@@ -277,6 +280,20 @@ def test_a_marked_skill_comes_when_the_caller_holds_the_list(vault: Path, reply_
     reply = json.loads(reply_text(packet, max_chars=6000))
 
     assert [item["name"] for item in reply["skills"]["always"]] == ["kiln-fault"]
+
+
+@pytest.mark.parametrize("size", [1650, 2500])
+def test_a_held_list_stays_held_where_a_marked_skill_has_no_room(vault: Path, reply_text, size: int) -> None:
+    """Catches a short reply that takes back the whole list, which the next recall would then send again."""
+    plain = _packet()
+    plain["skills"] = {"state": "unchanged", "generation": "g", "items": [], "omitted": 0}
+    marked = copy.deepcopy(plain)
+    marked["skills"] |= {"always": [_skill("kiln-fault", "Log a kiln fault, unasked. " * 30)], "always_advice": "Use these."}
+
+    expected, reply = (json.loads(reply_text(packet, max_chars=size)) for packet in (plain, marked))
+
+    assert "skills" not in reply
+    assert reply == expected
 
 
 def test_a_marked_skill_takes_no_room_from_the_first_lead(vault: Path, reply_text) -> None:

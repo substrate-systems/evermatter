@@ -285,7 +285,8 @@ def _always_advice() -> str:
 
 
 def _always_more() -> str:
-    return "More skills are marked than have room here. The list of skills names the others first: ask with a larger max_chars for it."
+    whole = capabilities.active_call_text("activate_context", {"turn": "<turn>", "response_detail": "full"})
+    return f"More skills are marked than are shown here: {whole} lists the others first."
 
 
 class Listing(NamedTuple):

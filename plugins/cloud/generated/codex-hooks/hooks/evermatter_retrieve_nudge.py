@@ -4299,18 +4299,24 @@ def _skill_names_only(block: object, *, complete: bool = False) -> str:
     return "\n".join([_SKILLS_FRAME + advice, *lines]) + " A name works in place of a ref."
 
 
+def _always_lines(block: dict) -> list[str]:
+    """The skills that the owner marked as always shown, under the sentence that says to use them unasked."""
+    lines = _skill_lines(block.get("always"))
+    return [_SKILLS_FRAME + " ".join(str(block.get("always_advice") or "").split()), *lines] if lines else []
+
+
 def _format_skills_block(block: object) -> str:
     """The skills and collections the service lists, whole lines under one framing line, then the turn's unlisted items.
 
-    A held (unchanged) or empty listing renders no listing; `always` and `turn_items` render on every turn that has them. The block
+    A held (unchanged) or empty listing renders no listing, and the client then holds the `always` skills too: the token
+    that says so goes with a compaction. `turn_items` render on every turn that has them. The block
     has its own bounds beside the working set's, so it takes nothing from the map's room.
     """
     if not isinstance(block, dict):
         return ""
     parts: list[str] = []
-    always = _skill_lines(block.get("always"))
-    if always:
-        parts.extend([_SKILLS_FRAME + " ".join(str(block.get("always_advice") or "").split()), *always])
+    if block.get("state") != "unchanged":
+        parts.extend(_always_lines(block))
     # A `behind` block lists what the service holds and says that a recent skill write may be missing from it.
     listed = block.get("state") in ("ready", "behind")
     lines = _skill_lines(block.get("items")) if listed else []
@@ -4783,8 +4789,12 @@ def _format_session_context(
                 skills_floor_shown = True
             if parts["skills"]:
                 # The descriptions come back as far as they fit, below the names.
-                items = "\n".join(_skill_lines(packet["skills"].get("items")))
-                parts["skills"] = "\n".join(filter(None, (parts["skills"], _fit_lines(items, budget - shown() - 1))))
+                always = "\n".join(_always_lines(packet["skills"]))
+                items = "\n".join(filter(None, (always, *_skill_lines(packet["skills"].get("items")))))
+                back = _fit_lines(items, budget - shown() - 1)
+                parts["skills"] = "\n".join(filter(None, (parts["skills"], back)))
+                # A name does not stand in for the text of a marked skill: without it, the next prompt gets the list.
+                skills_floor_shown = skills_floor_shown and back.startswith(always)
             else:
                 parts["skills"] = _fit_lines(whole["skills"], budget - shown() - 1)
     body = [text for text in parts.values() if text]  # `parts` is built in render order

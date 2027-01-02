@@ -16,7 +16,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from . import agenda, capabilities, prominence, read_next_action, recall_summary
+from . import agenda, capabilities, prominence, read_next_action, recall_summary, skills_context
 
 #: The reply's field that names each block the fit cut, in part or whole.
 OMITTED = "omitted"
@@ -233,11 +233,10 @@ class _Cutting:
 
     def _with_always(self, steps: list[tuple[str, str]]) -> list[tuple[str, str]]:
         """The steps with the one that takes the always shown skills: behind all but what yields last, from a rule in
-        force, the row of the title and the first lead on."""
+        force, the row of the title and the first lead on, and a method that is selected for this message."""
         kept = {*_STEPS[_STEPS.index((_RULES, _NO_RULE)):], ("records", _LEAD), ("task_context", _LEAD)}
         at = next((index for index, step in enumerate(steps) if step in kept), len(steps) - ("records" in self.forms))
-        lead = [("task_context", _LEAD)] if self.leads else []
-        return [*steps[:at], *lead, ("skills", _ALL), *steps[at:]]
+        return [*steps[:at], ("skills", _ALL), *steps[at:]]
 
     def _fullest(self, name: str) -> int:
         if name in self.forms:
@@ -342,7 +341,9 @@ class _Cutting:
 
     def _compose(self, levels: Mapping[str, int], form: int) -> Fitted:
         # The text that a rules block explains itself with is not something left out; a rule or the block itself is.
-        cut = [name for name in dict.fromkeys(name for name, _ in self.steps) if levels[name] < self._complete(name)]
+        cut = [name for name in dict.fromkeys(name for name, _ in self.steps) if levels[name] < self._complete(name)
+               # A caller that holds the list lacks none of it where only a marked skill, which it was sent before, has no room.
+               and not (name == "skills" and self.packet[name].get("state") == "unchanged")]
         trimmed: dict[str, Any] = {}
         for name, value in self.packet.items():
             if name not in levels:
@@ -369,7 +370,10 @@ class _Cutting:
             return self.forms[name][level - 1]
         if name == "skills":
             if level <= self.always:
-                return {"always_advice": block["always_advice"], "always": block["always"][:level]}
+                more = skills_context._always_more()  # noqa: SLF001 - one sentence, whoever left a marked skill out
+                advice = block["always_advice"].removesuffix(more).rstrip()
+                return {"always_advice": f"{advice} {more}" if level < self.always or advice != block["always_advice"] else advice,
+                        "always": block["always"][:level]}
             return _own_block(block, self.own[:level - self.always])
         items = _items(block, name)
         kept = items[:level]

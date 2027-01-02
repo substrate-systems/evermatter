@@ -2,7 +2,7 @@
 
 ### Requirement: The owner can mark a skill as always shown
 
-A skill page with `always-show: true` SHALL have the invocation mode `always`, unless another key or its status keeps it from being offered. Marked skills SHALL come in `always`, within 1200 characters, and a marked skill without room there SHALL stand first in the listing, which `always_advice` then says.
+A skill page with `always-show: true` SHALL have the invocation mode `always`, unless another key or its status keeps it from being offered. Marked skills SHALL come in `always`, within 1200 characters, and a marked skill without room there SHALL stand first in the listing, which `always_advice` then says, with the call that lists it.
 
 #### Scenario: A marked skill that is switched off
 
@@ -30,12 +30,12 @@ A skill page with `always-show: true` SHALL have the invocation mode `always`, u
 
 #### Scenario: A client whose hook injects the recall
 
-- **WHEN** the hook renders a recall whose listing the client holds
+- **WHEN** the hook renders a recall whose listing the client does not hold
 - **THEN** the injected text has the marked skill with its reference
 
 ### Requirement: A short reply gives up the marked skills late and one at a time
 
-A reply that is cut to its size SHALL give up the listing and the later finds before these, and a rule in force, a row whose title the message writes and the first lead after them. It SHALL give these up one at a time, the last first. It SHALL NOT shorten its status or an agenda row to raise for them.
+A reply that is cut to its size SHALL give up the listing and the later finds before these, and a rule in force, a row whose title the message writes, a selected method and the first lead after them. It SHALL give these up one at a time, the last first. It SHALL NOT shorten its status or an agenda row to raise for them.
 
 #### Scenario: A short reply to a message that names no skill
 

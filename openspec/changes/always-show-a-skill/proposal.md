@@ -7,8 +7,8 @@ Some skills must be known in every conversation, because nothing in the person's
 ## What Changes
 
 - **A key on the skill page.** `always-show: true` marks a skill that the owner wants shown in every recall. The key is off by default, and the owner or an agent sets it as it sets the other invocation keys.
-- **A place of its own in the reply.** The marked skills stand apart from the long list, in every recall of a conversation, with their name, when to use them and the page to open. One sentence says to use them unasked, within existing authority. A short reply gives up the list and most of what it found before them, and only a rule in force, a row that the message names and the first lead stay longer.
-- **The hook shows them too.** A client whose hook injects the recall gets them on every turn.
+- **A place of its own in the reply.** The marked skills stand apart from the long list, in every recall of a conversation, with their name, when to use them and the page to open. One sentence says to use them unasked, within existing authority. A short reply gives up the list and most of what it found before them, and only a rule in force, a row that the message names, a method selected for it and the first lead stay longer.
+- **The hook shows them too.** A client whose hook injects the recall gets them with the list.
 - **A room of their own.** It holds two or three skills. A further marked skill stands first in the list, and the reply says so.
 - **No skill is marked by this change.** The owner marks one, or asks an assistant to.
 

@@ -44,8 +44,8 @@ def test_a_block_with_nothing_new_to_say_renders_no_skills(state):
     assert "skills" not in _render({"map": MAP, "skills": _skills(state)})
 
 
-@pytest.mark.parametrize("state", ["ready", "unchanged", "behind"])
-def test_a_marked_skill_renders_on_every_turn_and_keeps_its_name_where_only_names_fit(state):
+@pytest.mark.parametrize("state", ["ready", "behind"])
+def test_a_marked_skill_renders_with_the_list_and_keeps_its_name_where_only_names_fit(state):
     """Catches a client with this hook losing the very skill that its owner marked as never to be missed."""
     always = [{"kind": "skill", "name": "log-a-fault", "summary": "Log a fault, unasked.", "ref": "Skills/log-a-fault/SKILL.md"}]
     block = _skills(state, always=always, always_advice="Use these in every turn where one applies.")
@@ -53,7 +53,8 @@ def test_a_marked_skill_renders_on_every_turn_and_keeps_its_name_where_only_name
     text = _render({"map": MAP, "skills": block})
 
     assert "Use these in every turn where one applies.\n- skill log-a-fault: Log a fault, unasked. [Skills/log-a-fault/SKILL.md]" in text
-    assert state == "unchanged" or "- skills, by name: log-a-fault" in hook._skill_names_only(block)
+    assert "- skills, by name: log-a-fault" in hook._skill_names_only(block)
+    assert "log-a-fault" not in _render({"map": MAP, "skills": {**block, "state": "unchanged"}})
 
 
 def test_a_behind_block_still_lists_its_skills_and_says_they_may_be_out_of_date():
@@ -333,3 +334,15 @@ def test_names_at_the_largest_bound_a_vault_may_set_are_all_rendered():
     text = hook._format_skills_block({"state": "ready", "items": [], "names": names, "names_advice": "Open one by name.", "omitted": 0})
 
     assert vault_skills.names_text(names) in text and len(names["collection"]) > 250
+
+
+def test_a_session_start_without_room_for_a_marked_skills_text_does_not_call_the_list_held():
+    """Catches a start that shows the name of a marked skill alone, after which no later prompt brings its text."""
+    always = [{"kind": "skill", "name": "log-a-fault", "summary": "Log a fault, unasked. " * 20, "ref": "Skills/log-a-fault/SKILL.md"}]
+    packet = {"map": MAP, "skills": _skills(always=always, always_advice="Use these in every turn where one applies.")}
+
+    (small, *_, small_held), (large, *_, large_held) = (
+        hook._format_session_context(packet, 4000, "", client_max_chars=size) for size in (900, 1700))
+
+    assert "log-a-fault" in small and always[0]["ref"] not in small and not small_held
+    assert always[0]["ref"] in large and "Use these in every turn" in large and large_held

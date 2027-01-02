@@ -95,7 +95,7 @@ impl Next {
             Some("review_due")
         } else if items(methods, "items").iter().any(fits) {
             Some("method_selected")
-        } else if listed && ["items", "always"].iter().any(|held| !items(skills, held).is_empty()) {
+        } else if listed && !items(skills, "items").is_empty() {
             Some("skill_check")
         } else if !items(task, "candidates").is_empty() || !items(methods, "items").is_empty() {
             Some("task_read")

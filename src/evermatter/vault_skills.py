@@ -139,7 +139,7 @@ ALWAYS_SHOW = "always-show"
 
 #: The closed set of invocation modes. `default` is offered everywhere; `explicit-only` only when the person names it;
 #: `agent-only` to the model and not in a client's command list; `disabled` nowhere until the person switches it on.
-#: `always` is offered as `default` is, and a recall shows it apart from the list and never cuts it for space.
+#: `always` is offered as `default` is, and a recall shows it apart from the list, and a short one gives it up late.
 MODE_DEFAULT = "default"
 MODE_EXPLICIT_ONLY = "explicit-only"
 MODE_AGENT_ONLY = "agent-only"
