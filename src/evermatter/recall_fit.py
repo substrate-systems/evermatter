@@ -27,6 +27,8 @@ OMITTED = "omitted"
 #: without a rule, and leaves one with a rule. `_ROW` leaves the rows of the title that the message writes.
 _ABOUT, _USE, _OWN, _METHODS, _LEAD, _NO_RULE, _GONE = "about", "use", "own", "methods", "lead", "no_rule", "gone"
 _ROW = "row"
+#: Away whole, with the skills that the owner wants always shown: only where nothing else but the first lead is left to cut.
+_ALL = "all"
 _POLICY, _RULES = "capture_policy", "standing_rules"
 #: The optional blocks in the order they yield, first to go first. A block that this names nowhere goes before all of
 #: them. What rides on every call goes before what the turn reached: the owner reads the first again on any call.
@@ -197,6 +199,8 @@ class _Cutting:
     ) -> None:
         self.packet, self.appended, self.limit, self.grows = packet, appended, limit, grows
         self.own = _own_skills(packet, turn, own_chars) if "skills" in uncut else []
+        #: The level of the skills block that holds only the skills that the owner wants always shown; 0 without one.
+        self.always = int("skills" in uncut and bool(packet["skills"].get("always")))
         # Only blocks that the reply carries: one that the projection already left out is not a cut.
         named = [name for name in uncut if name in packet and name not in _STATUS]
         #: The forms of each block that shortens by form, the shortest first: the policy's shortest is status.
@@ -223,13 +227,17 @@ class _Cutting:
         if "records" in self.forms:
             self.steps = [*self.steps, ("records", _GONE)]
             self.last = [*self.last, ("records", _GONE)]
+        if self.always:
+            # Before the first lead alone: what the turn found is worth more than what rides on every call.
+            at = self.last.index(gone) if self.leads else len(self.last)
+            self.last = [*self.last[:at], ("skills", _ALL), *self.last[at:]]
         self.wants = self._held(self.full, _WHOLE)
 
     def _fullest(self, name: str) -> int:
         if name in self.forms:
             return len(self.forms[name])
         if name == "skills":
-            return max(len(self.own), 1) + 1
+            return self.always + max(len(self.own), 1) + 1
         items = max(len(_items(self.packet[name], name)), 1)
         # A rules block has one level above its rules: beside its whole text, not only the sentence that replaces it.
         return items + (name == _RULES and len(str(self.packet[name].get("about") or "")) > len(_RULES_USE))
@@ -257,7 +265,7 @@ class _Cutting:
         never a marked one or the words of the status, and it never stands in for a find.
         """
         reached = [name for name in self.reached if levels[name]]
-        own = bool(self.own and levels["skills"]) and form < (_COUNTS if self.marks else _SHORT) and (
+        own = bool(self.own) and levels["skills"] > self.always and form < (_COUNTS if self.marks else _SHORT) and (
             bool(reached) or not self.reached)
         # The first lead is the block's first item, so any level holds it.
         lead = self.leads and "task_context" in reached
@@ -279,7 +287,9 @@ class _Cutting:
             return 1
         if how == _ROW:
             return 2
-        return max(len(self.own), 1) if how == _OWN else 0
+        if name == "skills" and how != _ALL:
+            return self.always + (max(len(self.own), 1) if how == _OWN else 0)
+        return 0
 
     def fitted(self, form: int) -> tuple[Fitted, tuple[int, bool, bool]] | None:
         """The fullest reply with this form of the status, and how much of what is wanted it holds."""
@@ -351,7 +361,9 @@ class _Cutting:
         if name in self.forms:
             return self.forms[name][level - 1]
         if name == "skills":
-            return _own_block(block, self.own[:level])
+            if level == self.always:
+                return {key: block[key] for key in ("always_advice", "always")}
+            return _own_block(block, self.own[:level - self.always])
         items = _items(block, name)
         kept = items[:level]
         if isinstance(block, list):

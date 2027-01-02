@@ -26,6 +26,8 @@ const NATIVE_LONGEST: usize = 128;
 pub struct Modes {
     /// The modes that keep a skill from being offered on its own, and the lifecycle classes that switch it off.
     withheld: HashSet<String>,
+    /// The modes whose skills the listing holds before all others.
+    first: HashSet<String>,
     off: HashSet<String>,
 }
 
@@ -184,7 +186,11 @@ impl Skills {
                 item(1, &offer.title, "");
             }
         }
-        items.sort_by_key(|item| (item.kind, item.name, &item.offer.path));
+        // A collection's page can be a skill too, and its place among the collections does not follow the skill's mode.
+        items.sort_by_key(|item| {
+            let later = item.kind == 0 && !rules.modes.first.contains(&item.offer.mode);
+            (item.kind, later, item.name, &item.offer.path)
+        });
         items
     }
 

@@ -35,6 +35,7 @@ from evermatter import (
     reporting_detail,
     served_context,
     serving_vault,
+    skills_context,
     standing_rules,
     working_set,
     working_set_runtime,
@@ -235,6 +236,66 @@ def test_the_skill_that_fits_the_turn_survives_the_general_list(vault: Path, rep
     assert len(longest.replace(read_next_action.SKILLS_LISTED, recall_fit._SKILLS_SOME)) <= read_next_action.MAX_CHARS
     assert read_next_action.SKILLS_LISTED not in reply["next_action"]["say"] and "Only some" in reply["next_action"]["say"]
     assert reply["task_context"]["candidates"]
+
+
+ALWAYS = "evermatter://memory/skill-kiln-fault"
+
+
+def _with_always(packet: dict[str, Any]) -> dict[str, Any]:
+    packet["skills"]["items"].insert(0, _skill("kiln-fault", "Log a kiln fault, unasked, when a firing goes wrong."))
+    return packet
+
+
+@pytest.mark.parametrize("size", SIZES)
+def test_a_skill_that_is_always_shown_survives_every_size(vault: Path, reply_text, monkeypatch, size: int) -> None:
+    """The turn shares no word with the skill, so nothing but the owner's mark keeps it in the reply."""
+    monkeypatch.setattr(skills_context, "always_shown", lambda _root: frozenset({ALWAYS}))
+
+    reply = json.loads(reply_text(_with_always(_packet()), max_chars=size, turn="what did the potter say on tuesday"))
+
+    assert reply["skills"]["always"] == [
+        {"name": "kiln-fault", "when": "Log a kiln fault, unasked, when a firing goes wrong.", "ref": ALWAYS}]
+    assert "without being asked" in reply["skills"]["always_advice"]
+    assert reply["task_context"]["candidates"]
+    assert "skills" in reply["omitted"]
+
+
+def test_a_skill_without_the_mark_is_cut_as_before(vault: Path, reply_text, monkeypatch) -> None:
+    monkeypatch.setattr(skills_context, "always_shown", lambda _root: frozenset())
+    ask = {"max_chars": 2500, "turn": "what did the potter say on tuesday"}
+
+    reply = json.loads(reply_text(_with_always(_packet()), **ask))
+
+    assert "kiln-fault" not in json.dumps(reply)
+    assert reply == json.loads(reply_text(_with_always(_packet()), **ask))
+
+
+def test_a_list_that_fits_whole_shows_the_marked_skill_apart_and_once(vault: Path, reply_text, monkeypatch) -> None:
+    monkeypatch.setattr(skills_context, "always_shown", lambda _root: frozenset({ALWAYS}))
+
+    skills = json.loads(reply_text(_with_always(_small()), max_chars=8000))["skills"]
+
+    assert [item["name"] for item in skills["always"]] == ["kiln-fault"]
+    assert "kiln-fault" not in [item["name"] for item in skills["items"]]
+
+
+def test_a_mark_shows_no_skill_that_the_released_list_does_not_hold(vault: Path, reply_text, monkeypatch) -> None:
+    monkeypatch.setattr(skills_context, "always_shown", lambda _root: frozenset({ALWAYS}))
+
+    reply = json.loads(reply_text(_packet(), max_chars=6000))
+
+    assert "always" not in reply["skills"] and "kiln-fault" not in json.dumps(reply)
+
+
+def test_a_marked_skill_never_makes_a_small_recall_fail(vault: Path, reply_text, monkeypatch) -> None:
+    plain = next(size for size in range(500, 3000, 25) if _answers(reply_text, _with_always(_packet()), size))
+    monkeypatch.setattr(skills_context, "always_shown", lambda _root: frozenset({ALWAYS}))
+
+    assert _answers(reply_text, _with_always(_packet()), plain)
+
+
+def _answers(reply_text: Callable[..., str], packet: dict[str, Any], size: int) -> bool:
+    return "RECALL_NEEDS_ROOM" not in reply_text(packet, max_chars=size)
 
 
 def test_the_step_to_the_skills_names_no_missing_ones_when_the_reply_holds_them_all(vault: Path, reply_text) -> None:

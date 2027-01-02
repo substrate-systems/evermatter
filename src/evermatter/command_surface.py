@@ -2169,6 +2169,7 @@ def fitted_recall(
         recall_fit,
         release_notes,
         reporting_detail,
+        skills_context,
         working_set,
         write_intake,
         write_intake_recall,
@@ -2193,6 +2194,7 @@ def fitted_recall(
     policy_in_full = "capture_policy" in released
     released = capture_carrier.with_owed(
         released, vault_root, arguments.get("continuity"), purpose=arguments.get("purpose"))
+    released = skills_context.lift_always(released, skills_context.always_shown(vault_root))
     fit = functools.partial(
         recall_fit.fit, released, added, turn=str(arguments.get("turn") or ""),
         own_chars=recall_fit.own_skills_chars(vault_root), grows=size < working_set.MAX_BUDGET_CHARS,

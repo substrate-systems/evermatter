@@ -18,10 +18,18 @@ from test_skills_context import (  # noqa: F401 - the fixture
     _activate,
     _names,
     _refresh,
+    _set_budgets,
     skills_vault,
 )
 
-from evermatter import memory_refs, server, skill_block, skills_extension, vault_skills
+from evermatter import (
+    memory_refs,
+    server,
+    skill_block,
+    skills_context,
+    skills_extension,
+    vault_skills,
+)
 from evermatter import vault as vault_module
 from evermatter.governance import principal
 from evermatter.vault import parse_frontmatter
@@ -53,6 +61,47 @@ def _read(root: Path, rel: str) -> dict:
     from test_skill_block import _read as read
 
     return read(root, rel)
+
+
+def test_a_skill_that_is_always_shown_is_listed_first_and_keeps_its_line_in_a_full_list(keyed_vault):
+    """A long list names its last skills only or leaves them out; the one that must never be missed would be among them."""
+    rel = f"{KB}/Skills/zz-log-a-fault/SKILL.md"
+    _keyed(keyed_vault, rel, "zz-log-a-fault", "always-show: true\nuser-invocable: false\n")
+    _refresh(keyed_vault)
+    whole = _activate(keyed_vault)["skills"]
+    _set_budgets(keyed_vault, skills_max_chars=vault_skills.chars({"items": whole["items"][:1]}), skills_names_max_chars=0)
+
+    assert _names(whole)[0] == "zz-log-a-fault"
+    assert _names(_activate(keyed_vault)["skills"]) == ["zz-log-a-fault"]
+    block = _read(keyed_vault, rel)["skill"]
+    assert block["mode"] == "always" and "`always-show: true`" in block["mode_change"]
+
+
+def test_a_recall_lifts_the_marked_skill_out_of_the_list(keyed_vault):
+    rel = f"{KB}/Skills/log-a-fault/SKILL.md"
+    _keyed(keyed_vault, rel, "log-a-fault", "always-show: true\nwhen_to_use: A firing went wrong.\n")
+    _refresh(keyed_vault)
+    packet = _activate(keyed_vault)
+    marked = skills_context.always_shown(keyed_vault)
+
+    block = skills_context.lift_always(packet, marked)["skills"]
+
+    assert marked == {block["always"][0]["ref"]}
+    assert [(item["name"], item["when"]) for item in block["always"]] == [("log-a-fault", "A firing went wrong.")]
+    assert "log-a-fault" not in _names(block) and "log-a-fault" in _names(packet["skills"])
+
+
+@pytest.mark.parametrize("keys", [
+    "always-show: false\n",
+    "always-show: true\ndisable-model-invocation: true\n",
+    "always-show: true\nstatus: archived\n",
+])
+def test_a_skill_that_is_switched_off_or_runs_only_by_name_is_not_always_shown(keyed_vault, keys):
+    _keyed(keyed_vault, f"{KB}/Skills/log-a-fault/SKILL.md", "log-a-fault", keys)
+    _refresh(keyed_vault)
+    packet = _activate(keyed_vault)
+
+    assert "always" not in skills_context.lift_always(packet, skills_context.always_shown(keyed_vault))["skills"]
 
 
 def test_an_explicit_only_skill_is_left_out_of_the_listing_but_served_to_a_client_and_read_with_its_line(keyed_vault):

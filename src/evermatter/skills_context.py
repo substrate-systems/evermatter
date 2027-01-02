@@ -12,6 +12,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import sqlite3
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -259,6 +260,48 @@ def _of_the_turn(root: Path, candidates: list[_Candidate], domains: Collection[s
     return [candidates[at] for at in sorted(range(len(candidates)), key=tiers.__getitem__) if tiers[at] < 2]
 
 
+#: How many skills a recall shows whatever its size. Each is at most one summary long, so they stay a small part of it.
+ALWAYS_MAX = 3
+
+
+def _always_advice() -> str:
+    read = capabilities.active_call_text("read_memory", {"path": "<ref>"})
+    return (
+        "The owner wants these skills used in every turn where one applies, without being asked. "
+        f"Open it with {read} and follow it in that same turn."
+    )
+
+
+def always_shown(root: Path) -> frozenset[str]:
+    """The references of the skills that the owner marked as always shown, whoever asks; empty when none can be read."""
+    if not vault_skills.enabled():
+        return frozenset()
+    catalogue = context_catalogue.ContextCatalogue(root)
+    try:
+        return catalogue.skill_refs_in_mode(vault_skills.MODE_ALWAYS)
+    except sqlite3.Error:
+        return frozenset()
+    finally:
+        catalogue.close()
+
+
+def lift_always(packet: dict[str, Any], refs: Collection[str]) -> dict[str, Any]:
+    """`packet` with the listed skills of `refs` in `skills.always`, apart from the long list and its advice.
+
+    Only an item that the released list holds is lifted, so this shows a caller nothing that the list did not.
+    """
+    block = packet.get("skills")
+    if not refs or not isinstance(block, Mapping):
+        return packet
+    listed = [item for item in block.get("items") or () if isinstance(item, Mapping)]
+    lifted = [item for item in listed if item.get("kind") == vault_skills.KIND_SKILL and item.get("ref") in refs][:ALWAYS_MAX]
+    if not lifted:
+        return packet
+    always = [{"name": item["name"], "when": item.get("when") or item.get("summary") or "", "ref": item["ref"]} for item in lifted]
+    rest = [item for item in listed if item not in lifted]
+    return {**packet, "skills": {"always_advice": _always_advice(), "always": always, **block, "items": rest}}
+
+
 class Listing(NamedTuple):
     """A compiled listing that `finish` has not yet completed with the turn's items and recorded."""
 
@@ -325,6 +368,8 @@ def compile_listing(
         authored = f"{entry.description} {entry.skill_when}" if item.get("when") else entry.description
         return _Candidate(item, entry.path, entry.topics, entry.source_signature, uncut=" ".join(authored.split()))
 
+    # A skill that is always shown keeps its line however long the list is: `lift_always` takes it from there.
+    skills.sort(key=lambda entry: entry.skill_mode != vault_skills.MODE_ALWAYS)
     # Native omission is the caller's own listing, so it follows the visibility test and counts nowhere.
     candidates = [
         candidate_of(_skill_item(entry, summary_chars), entry) for entry in skills if entry.skill not in native

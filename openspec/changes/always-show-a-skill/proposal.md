@@ -1,0 +1,23 @@
+# Proposal
+
+## Why
+
+Some skills must be known in every conversation, because nothing in the person's message names the moment to use them. A skill that logs a fault, unasked, is one: the person says that something went wrong, and no word of it matches the skill. A recall lists the owner's skills, but the list is long and gives way first when the reply is short. A client without hooks or a skill list of its own then never learns that the skill exists.
+
+## What Changes
+
+- **A key on the skill page.** `always-show: true` marks a skill that the owner wants shown in every recall. The key is off by default, and the owner or an agent sets it as it sets the other invocation keys.
+- **A place of its own in the reply.** The marked skills, at most three, stand apart from the long list with their name, when to use them and the page to open, and one sentence says to use them unasked. A short reply gives up only its first lead after them.
+- **First in the list.** A marked skill keeps its line in a list that has no room for every skill.
+
+## Capabilities
+
+### Modified Capabilities
+
+- `vault-skills`: a skill can be marked as always shown.
+
+## Impact
+
+The list, its place in the reply and the key are general: the change knows no kind of skill and reads no word of a message. A skill that is switched off, or that runs only when the person names it, is not shown. A caller sees a marked skill only when it may see the page. A memory without a marked skill gets the same replies as before.
+
+Undo: remove the key from the page, or revert the change. It changes no stored schema.

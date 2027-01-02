@@ -172,7 +172,7 @@ BLOCK_KEEP: Mapping[str, frozenset[str]] = {
     "task_context": frozenset({"candidates", "methods"}),
     "turn_slice": frozenset({"description", "items"}),
     "map": frozenset({"description", "items"}),
-    "skills": frozenset({"advice", "names_advice", "names", "items", "turn_items", "note"}),
+    "skills": frozenset({"always_advice", "always", "advice", "names_advice", "names", "items", "turn_items", "note"}),
     # A served line's `categories` stay on it, inside the kept `lines`; their meanings and the count left out stay too.
     # `omitted` names each profile a cap or the budget cut, so a cut is never silent in the compact reply.
     "domain_profiles": frozenset({
