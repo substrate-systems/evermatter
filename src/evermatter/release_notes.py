@@ -85,7 +85,7 @@ def payload() -> dict[str, Any]:
     """`{"whats_new": {version, releases, notes_available}}`: the running version and the notes of each recent release.
 
     Each release lists `notes`, the sentences as on every earlier version, and `items`, the same notes in the
-    same order as `{"title", "text"}`; `title` is null for a note written without one. The payload only adds
+    same order as `{"title", "text", "group"}`; `title` and `group` are null for a note written without one. The payload only adds
     `items`, so a reader that knows `notes` alone keeps working.
     `releases` is empty both when the image has no notes and when it has none to give; `notes_available`
     tells the two apart, so Home never reads an unknown list as an empty one.

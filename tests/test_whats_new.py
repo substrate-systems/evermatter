@@ -20,27 +20,27 @@ from evermatter import cloud_cell, commands, release_notes, state_paths
 APP = "11111111-1111-4111-8111-111111111111"
 OTHER_APP = "22222222-2222-4222-8222-222222222222"
 
-def note(text: str, title: str | None = None) -> dict:
-    return {"title": title, "text": text}
+def note(text: str, title: str | None = None, group: str | None = None) -> dict:
+    return {"title": title, "text": text, "group": group}
 
 
 RELEASES = [
     {
         "version": "1.3.0",
         "released_on": "2026-11-20",
-        "notes": [note("Newest change.", "Newest"), note("Second change.", "Second")],
+        "notes": [note("Newest change.", "Newest", "find"), note("Second change.", "Second")],
     },
     {"version": "1.2.1", "released_on": "2026-11-10", "notes": [note("Third change.", "Third")]},
     {"version": "1.2.0", "released_on": "2026-11-01", "notes": [note("Old change.")]},  # a note merged without the check: no title
 ]
 
-#: What Home receives for RELEASES: `notes` stays the list of sentences that every earlier Home reads, `items` adds the titles.
+#: What Home receives for RELEASES: `notes` stays the list of sentences that every earlier Home reads, `items` adds the titles and the groups.
 SERVED = [
     {
         "version": "1.3.0",
         "released_on": "2026-11-20",
         "notes": ["Newest change.", "Second change."],
-        "items": [note("Newest change.", "Newest"), note("Second change.", "Second")],
+        "items": [note("Newest change.", "Newest", "find"), note("Second change.", "Second")],
     },
     {"version": "1.2.1", "released_on": "2026-11-10", "notes": ["Third change."], "items": [note("Third change.", "Third")]},
     {"version": "1.2.0", "released_on": "2026-11-01", "notes": ["Old change."], "items": [note("Old change.")]},
@@ -66,7 +66,7 @@ def image(monkeypatch, tmp_path):
             if releases is None:
                 path.unlink(missing_ok=True)
             else:
-                path.write_text(releases if isinstance(releases, str) else json.dumps({"schema": 2, "releases": releases}))
+                path.write_text(releases if isinstance(releases, str) else json.dumps({"schema": 3, "releases": releases}))
             release_notes.releases.cache_clear()
 
         def read(self) -> str:
@@ -276,9 +276,9 @@ def test_the_whats_new_section_is_served_to_home_through_the_cell(run_cell, imag
         None,
         "{not json",
         json.dumps({"schema": 1, "releases": [{**RELEASES[0], "notes": ["Newest change."]}]}),
-        json.dumps({"schema": 3, "releases": RELEASES}),
-        json.dumps({"schema": 2, "releases": [*RELEASES, {"version": "next", "released_on": "x", "notes": [note("A.")]}]}),
-        json.dumps({"schema": 2, "releases": [{**RELEASES[0], "notes": ["Newest change."]}]}),
+        json.dumps({"schema": 2, "releases": RELEASES}),
+        json.dumps({"schema": 3, "releases": [*RELEASES, {"version": "next", "released_on": "x", "notes": [note("A.")]}]}),
+        json.dumps({"schema": 3, "releases": [{**RELEASES[0], "notes": ["Newest change."]}]}),
     ],
     ids=["no file", "not JSON", "schema 1 file", "unknown schema", "a release the cell cannot read", "a note that is a bare string"],
 )
@@ -328,14 +328,16 @@ def test_the_notes_file_round_trips_titles_and_refuses_a_note_it_cannot_read_who
     of a note, with a null title kept and any other shape refused rather than served in part."""
     from evermatter import release_notes_format as fmt
 
-    release = fmt.Release("1.3.0", (1, 3, 0), "2026-11-20", (fmt.Note("Newest", "Newest change."), fmt.Note(None, "Old change.")))
+    release = fmt.Release("1.3.0", (1, 3, 0), "2026-11-20", (fmt.Note("Newest", "Newest change.", "find"), fmt.Note(None, "Old change.")))
 
     assert fmt.parse_document(json.dumps(fmt.document([release]))) == (release,)
     for broken in (
-        {"title": "", "text": "A."},  # an empty title is null or text, never blank
-        {"title": "T", "text": ""},
-        {"title": "T", "text": "A.", "kind": "fixed"},
-        {"text": "A."},
+        {"title": "", "text": "A.", "group": None},  # an empty title is null or text, never blank
+        {"title": "T", "text": "", "group": None},
+        {"title": "T", "text": "A.", "group": None, "kind": "fixed"},
+        {"title": "T", "text": "A.", "group": "search"},  # not one of the groups
+        {"title": "T", "text": "A."},
+        {"text": "A.", "group": None},
     ):
         with pytest.raises(ValueError):
-            fmt.parse_document(json.dumps({"schema": 2, "releases": [{**RELEASES[0], "notes": [broken]}]}))
+            fmt.parse_document(json.dumps({"schema": 3, "releases": [{**RELEASES[0], "notes": [broken]}]}))
