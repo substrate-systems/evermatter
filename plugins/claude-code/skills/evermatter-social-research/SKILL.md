@@ -2,7 +2,7 @@
 name: evermatter-social-research
 description: 'Study public social media from what is really there: which posts of an account did unusually well and why, what people say or complain about in comments, how two accounts or competitors compare, which ads a company runs, what is trending, whether people want a product, which creators fit. Use when the answer needs several public posts, comments, profiles, videos or ads read and compared. For one saved item, or for what one video says, use evermatter-media.'
 metadata:
-  skill_contract: 0.268.0
+  skill_contract: 0.269.0
   version: "0.1.0"
 ---
 
