@@ -21559,7 +21559,7 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
     (
         "inspect_captured_sources", op_inspect_captured_sources, 1, False, False, None,
         _MCRC, ("inspect_captured_sources",),
-        {"public_title": "Inspect captured Source inventory", "surface": "service", "actions": (), "first_run_safe": True,
+        {"public_title": "Inspect captured Source inventory", "surface": "service", "actions": ("ask",), "first_run_safe": True,
          "mcp_meta": {capabilities_module.SERVICE_CAPABILITIES_META_KEY: ("captured_source_inventory",)}},
     ),
     (
@@ -21750,7 +21750,7 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
         guarded_notes_module.op_read_guarded_note,
         1, False, False, None, _MCRC, ("get",),
         # A direct read by path, as read_memory is: a restricted caller's refusal waits for the same floor.
-        {"public_title": "Read a note for a guarded write", "surface": "service", "actions": (), "first_run_safe": True,
+        {"public_title": "Read a note for a guarded write", "surface": "service", "actions": ("ask",), "first_run_safe": True,
          "restricted_refusal_floor": True,
          "mcp_meta": {capabilities_module.SERVICE_CAPABILITIES_META_KEY: (guarded_notes_module.FEATURE, read_view_module.FEATURE)}},
     ),

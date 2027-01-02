@@ -7,15 +7,18 @@ file. Each case names what an owner would see wrongly if it broke.
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import json
 import os
 from pathlib import Path
 
 import pytest
+from fastmcp import Client
 from test_call_ledger import version_1_row
 
-from evermatter import activity, call_ledger, command_surface, commands
+from evermatter import activity, call_ledger, command_surface, commands, operation_entries, writer_lease
+from evermatter import server as server_module
 from evermatter.cli_ops import OpError
 from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 
@@ -468,3 +471,67 @@ def test_no_client_name_hides_a_read_from_the_owner(vault, ledger, monkeypatch, 
     assert [(event["app_id"], event["action"]) for event in answer["events"]] == [
         (None, "recalled"), (reader, "recalled")]
     assert "own_reads_left_out" not in answer
+
+
+@pytest.mark.parametrize(("operation", "arguments"), [
+    ("notes.read", {"path": "Knowledge Base/Notes/Insights/spare-key.md"}),
+    ("sources.inventory", {"system": "invented-mail"}),
+])
+def test_a_service_read_over_mcp_is_a_recall(vault, tmp_path, monkeypatch, operation, arguments):
+    """No agent listing names these operations, yet every app can call them and get what the owner saved."""
+    monkeypatch.setattr(server_module, "load_dotenv", lambda *args, **kwargs: None)
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
+    call_ledger.reset_chain_cache()
+    note = vault / "Knowledge Base/Notes/Insights/spare-key.md"
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_text("---\ntitle: Spare key\ntype: insight\n---\n\n# Spare key\n\nUnder the blue pot.\n", encoding="utf-8")
+
+    async def call():
+        async with Client(server_module.build_server(require_auth=False)) as client:
+            return await client.call_tool(
+                "inspect_memory", {"operation": operation, "arguments": arguments}, raise_on_error=False)
+
+    try:
+        result = asyncio.run(call())
+    finally:
+        writer_lease.reset_managers_for_tests()
+
+    assert not result.is_error, result
+    assert [event["action"] for event in _activity(vault)["events"]] == ["recalled"]
+
+
+#: Commands open over MCP whose reads make no event, and why the owner's list leaves them out.
+_READS_WITHOUT_EVENT = {
+    "bootstrap": "instructions and settings, and the activity list itself",
+    "coordination_status": "the writer's own state",
+    "inspect_capture_erasure_policy": "a policy, no page",
+    "manage_packs": "packs of types and field names",
+    "manage_faces": "settings and counts",
+    "govern_memory": "access rules; an explanation names the page that the caller asked about",
+    "schema_memory": "types and field names",
+    "observe_transfer": "the state of an import or export",
+    "process_media": "the state of a media job",
+    "transfer_artifact": "a download link for one file that the caller already names",
+    "adopt_vault": "a scan of files that are not in the memory yet",
+    "adoption_studio": "an import under way",
+    "maintain_memory": "upkeep reports, which name pages",
+    "inspect_name_drift": "an upkeep report, which names pages",
+    "inspect_source_url": "whether an address is already saved, asked before a save",
+    "compile_source": "the first step of a save, which then makes its own event",
+    "episode_memory": "session recaps, read to save the next one",
+    "observe_memory": "the check before a change of one entry, which then makes its own event",
+}
+
+
+def test_every_read_open_over_mcp_makes_an_event_or_has_a_reason():
+    """A new command that hands out the owner's text must not stay out of the owner's list unnoticed."""
+    silent = set()
+    for command in commands.PRODUCT_COMMANDS:
+        operations = operation_entries.OPERATIONS.get(command.name)
+        reads = command.read_only or (
+            operations is not None and any(entry.effect == "read" for entry in operations.entries))
+        if "mcp" in command.surfaces and reads and activity._action(command, "read") is None:
+            silent.add(command.name)
+    assert silent == set(_READS_WITHOUT_EVENT)
