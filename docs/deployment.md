@@ -2079,6 +2079,24 @@ you switch the lookup on again, the service builds a new index. With the lookup 
 from an earlier period is not read, updated or deleted. It keeps the words that the rows
 held then, also of rows that you changed or retracted since, until you delete it.
 
+### An optional recall library
+
+`EVERMATTER_RECALL_LIBRARY` names a shared library on the service's machine that orders the pages of a recall's task
+context. No library is included, and without the setting nothing changes. Add the absolute path to the service environment
+and restart the service as described for the turn slice:
+
+```bash
+EVERMATTER_RECALL_LIBRARY=/srv/evermatter/recall.so
+```
+
+The library runs inside the service with your rights, and a crash in it stops the service. So name only a file that you
+trust. The service loads it only on Linux and macOS, and only when the file and its folder belong to the user that runs the
+service, or to root, and no one else may write them. Only a recall with full access to the vault uses it. To stop, remove
+the line and restart.
+
+The module `recall_library.py` describes the three C functions that the library exports, and their JSON. When an answer is
+missing, late or not usable, recall serves its own pages. The service log names each cause the first time it occurs.
+
 ### Optional context-fit interpretation
 
 Interpretation is disabled unless the process environment names an operator-owned
