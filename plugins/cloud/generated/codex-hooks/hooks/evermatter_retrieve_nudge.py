@@ -4299,9 +4299,9 @@ def _skill_names_only(block: object, *, complete: bool = False) -> str:
     return "\n".join([_SKILLS_FRAME + advice, *lines]) + " A name works in place of a ref."
 
 
-def _always_lines(block: dict) -> list[str]:
-    """The skills that the owner marked as always shown, under the sentence that says to use them unasked."""
-    lines = _skill_lines(block.get("always"))
+def _always_lines(block: object) -> list[str]:
+    """The skills that the owner marked as always shown, under the sentence that says to use them unasked; none for a held list."""
+    lines = _skill_lines(block.get("always")) if isinstance(block, dict) and block.get("state") != "unchanged" else []
     return [_SKILLS_FRAME + " ".join(str(block.get("always_advice") or "").split()), *lines] if lines else []
 
 
@@ -4315,8 +4315,7 @@ def _format_skills_block(block: object) -> str:
     if not isinstance(block, dict):
         return ""
     parts: list[str] = []
-    if block.get("state") != "unchanged":
-        parts.extend(_always_lines(block))
+    parts.extend(_always_lines(block))
     # A `behind` block lists what the service holds and says that a recent skill write may be missing from it.
     listed = block.get("state") in ("ready", "behind")
     lines = _skill_lines(block.get("items")) if listed else []
@@ -4769,7 +4768,9 @@ def _format_session_context(
             return sum(_client_size(text) + 1 for name, text in (("", _SESSION_CONTEXT_HEADER), *parts.items()) if text and name != without)
 
         if shown() > client_max_chars:
-            parts["skills"] = _skill_names_only(packet.get("skills"))
+            # A name does not stand in for the text of a marked skill, so that text has its room before the other parts.
+            always = "\n".join(_always_lines(packet.get("skills")))
+            parts["skills"] = "\n".join(filter(None, (always, _skill_names_only(packet.get("skills")))))
             for name in _SHED_ORDER:
                 if shown() <= budget:
                     break
@@ -4783,18 +4784,16 @@ def _format_session_context(
                 if name == "stance" and parts["stance"] != whole["stance"]:
                     stance_complete = False
             catalogue_names = _skill_names_only(packet.get("skills"), complete=True)
+            if catalogue_names and always:
+                catalogue_names = f"{always}\n{catalogue_names}"
             if catalogue_names and _client_size(catalogue_names) + 1 <= budget - shown(without="skills"):
                 # The preview can already omit names. Only the complete compact catalogue can attest the listing.
                 parts["skills"] = catalogue_names
                 skills_floor_shown = True
             if parts["skills"]:
                 # The descriptions come back as far as they fit, below the names.
-                always = "\n".join(_always_lines(packet["skills"]))
-                items = "\n".join(filter(None, (always, *_skill_lines(packet["skills"].get("items")))))
-                back = _fit_lines(items, budget - shown() - 1)
-                parts["skills"] = "\n".join(filter(None, (parts["skills"], back)))
-                # A name does not stand in for the text of a marked skill: without it, the next prompt gets the list.
-                skills_floor_shown = skills_floor_shown and back.startswith(always)
+                items = "\n".join(_skill_lines(packet["skills"].get("items")))
+                parts["skills"] = "\n".join(filter(None, (parts["skills"], _fit_lines(items, budget - shown() - 1))))
             else:
                 parts["skills"] = _fit_lines(whole["skills"], budget - shown() - 1)
     body = [text for text in parts.values() if text]  # `parts` is built in render order

@@ -21,7 +21,7 @@ A skill page with `always-show: true` SHALL have the invocation mode `always`, u
 
 ### Requirement: Every recall shows the marked skills
 
-`always` SHALL stay outside `generation` and SHALL be sent with every recall, also when the listing is `unchanged`. `always_advice` SHALL say that these skills are marked for use unasked, within existing authority.
+`always` SHALL be sent with every recall, also when the listing is `unchanged`. A change to a marked skill SHALL change `generation`. `always_advice` SHALL say that these skills are marked for use unasked, within existing authority.
 
 #### Scenario: A later turn of a conversation
 

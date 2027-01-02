@@ -325,7 +325,7 @@ def compile_listing(
     `skills_turn_max_chars`: first those whose topics resolve to one of `domains` (the registered domains the turn touches, with their
     ancestors), then those on a page of `reached` (the paths the turn's task context reached). They sit outside the
     generation and are sent on every turn that has them, held catalogue or not.
-    The skills that the owner marked with `always-show` come in `always`, on every turn and outside the generation.
+    The skills that the owner marked with `always-show` come in `always` on every turn, held catalogue or not.
     With `behind`, the caller cannot confirm that the stored rows show every committed skill write: the block lists
     what they hold in state `behind`, with a `note` saying so, and is never `unchanged`, so a caller holds none of it.
     A listing that the request's deadline cut takes the same state.
@@ -415,7 +415,9 @@ def compile_listing(
     if named:
         block["names"] = names
     block["state"] = "ready" if block["items"] or named or always else "empty"
-    block["generation"] = _digest({"items": block["items"], "names": names, "omitted": block["omitted"]})
+    # A change to a marked skill changes it too: the hook shows these with the list and not again while the client holds it.
+    marked = {"always": [candidate.item for candidate in always]} if always else {}
+    block["generation"] = _digest({"items": block["items"], "names": names, "omitted": block["omitted"], **marked})
     # What this generation offers, held before an unchanged block empties its items: the served-context record keeps
     # it once per generation, and an unchanged response is the first to see a generation that a release left unrecorded.
     offered = [c.item["ref"] for c in (*always, *listed, *named) if c.item["kind"] == vault_skills.KIND_SKILL]
@@ -434,7 +436,7 @@ def compile_listing(
         # Terminal egress decides the whole unit each name comes from, so a name never outlives its page's release.
         served.extend(candidate.unit() for candidate in named)
     if always:
-        # Outside the generation and on every turn, also for a caller that holds the list: the turn that needs such a
+        # On every turn, also for a caller that holds the list: the turn that needs such a
         # skill is often a late one.
         block["always"] = [candidate.item for candidate in always]
         block["always_advice"] = f"{_always_advice()} {_always_more()}" if more else _always_advice()

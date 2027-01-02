@@ -141,7 +141,12 @@ impl Part for Skills {
         let names = J::Obj(names);
         let omitted = J::Int((unlisted.len() - named.len()) as i64);
         let items = J::Arr(listed.iter().map(|item| self.served(item)).collect());
-        let digested = J::obj([("items", items.clone()), ("names", names.clone()), ("omitted", omitted.clone())]);
+        let marked = J::Arr(always.iter().map(|item| self.served(item)).collect());
+        let mut digested = vec![("items", items.clone()), ("names", names.clone()), ("omitted", omitted.clone())];
+        if !always.is_empty() {
+            digested.push(("always", marked.clone()));
+        }
+        let digested = J::obj(digested);
         let generation = sha256::hex_digest(pyjson::sorted_as_written(&digested)?.as_bytes())[..24].to_owned();
         let some = !(listed.is_empty() && named.is_empty() && always.is_empty());
         // A caller that holds exactly these items gets none of them again, but still those that follow its turn.
@@ -165,9 +170,9 @@ impl Part for Skills {
             delivered.extend(listed.iter().chain(named.iter().map(|(at, _)| &unlisted[*at])));
         }
 
-        // Outside the generation: a caller that holds the list still gets these on every turn.
+        // A caller that holds the list still gets these on every turn.
         if !always.is_empty() {
-            block.push(("always", J::Arr(always.iter().map(|item| self.served(item)).collect())));
+            block.push(("always", marked));
             let advice = &rules.always.advice;
             block.push(("always_advice", J::str(if more { format!("{advice} {}", rules.always.more) } else { advice.clone() })));
             delivered.extend(&always);

@@ -336,13 +336,15 @@ def test_names_at_the_largest_bound_a_vault_may_set_are_all_rendered():
     assert vault_skills.names_text(names) in text and len(names["collection"]) > 250
 
 
-def test_a_session_start_without_room_for_a_marked_skills_text_does_not_call_the_list_held():
-    """Catches a start that shows the name of a marked skill alone, after which no later prompt brings its text."""
+def test_a_crowded_session_start_shows_a_marked_skills_text_before_the_other_parts():
+    """Catches a start that shows the name of a marked skill alone, and one that is never held and comes on every prompt."""
     always = [{"kind": "skill", "name": "log-a-fault", "summary": "Log a fault, unasked. " * 20, "ref": "Skills/log-a-fault/SKILL.md"}]
-    packet = {"map": MAP, "skills": _skills(always=always, always_advice="Use these in every turn where one applies.")}
+    lines = [{"text": f"Line {at} of what the owner is like.", "ref": f"evermatter://memory/stance-{at}"} for at in range(60)]
+    packet = {"map": MAP, "stance": {"state": "ready", "generation": "s1", "items": lines},
+              "skills": _skills(always=always, always_advice="Use these in every turn where one applies.")}
 
-    (small, *_, small_held), (large, *_, large_held) = (
-        hook._format_session_context(packet, 4000, "", client_max_chars=size) for size in (900, 1700))
+    shown, *_ = hook._format_session_context(packet, 4000, "", client_max_chars=2500)
 
-    assert "log-a-fault" in small and always[0]["ref"] not in small and not small_held
-    assert always[0]["ref"] in large and "Use these in every turn" in large and large_held
+    assert always[0]["ref"] in shown and "Use these in every turn" in shown
+    assert "skills, by name: log-a-fault; alpha; zeta" in shown
+    assert len(shown) <= 2500

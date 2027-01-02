@@ -82,6 +82,9 @@ def test_a_marked_skill_comes_on_every_turn_also_to_a_caller_that_holds_the_list
         assert "without being asked" in packet["skills"]["always_advice"]
         assert "log-a-fault" not in _names(packet["skills"])
         assert recall_summary._compact_block("skills", packet["skills"])["always"] == packet["skills"]["always"]
+    _keyed(keyed_vault, rel, "log-a-fault", "always-show: true\nuser-invocable: false\nwhen_to_use: A glaze ran.\n")
+    _refresh(keyed_vault)
+    assert _activate(keyed_vault, continuity=later["continuity"])["skills"]["state"] == "ready"
     block = _read(keyed_vault, rel)["skill"]
     assert block["mode"] == "always" and "`always-show: true`" in block["mode_change"]
 
