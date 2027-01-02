@@ -4273,13 +4273,20 @@ Every capture surface SHALL save a source that names no source kind, in the firs
 
 ### Requirement: A vault whose source kinds give privacy labels asks for the kind
 
-Where a kind of the vault gives its sources a privacy label, a call that names no kind and states no sensitivity SHALL be refused with `SOURCE_KIND_REQUIRED` before any byte is fetched or written, so that no source stands without the label that its kind gives. The refusal SHALL say what to send. An upload without a kind SHALL be stored in such a vault too, and every other vault SHALL save a source without a kind at once.
+Where a kind of the vault gives its sources a privacy label, a call that names no kind and states no sensitivity SHALL be refused with `SOURCE_KIND_REQUIRED` before any byte is fetched or written, so that no source stands without the label that its kind gives. The refusal SHALL say what to send. Every other vault SHALL save a source without a kind at once.
+
+An upload without a kind, and a text that a person types in the terminal screens, SHALL be stored in such a vault too. A correction that names no kind SHALL keep the kind of the source that it corrects. An empty sensitivity counts as stated.
 
 #### Scenario: A kind of the vault gives a privacy label
 
 - **WHEN** the registry of a vault gives the kind `lab-report` a sensitivity, and an agent captures a text with no kind and no sensitivity
 - **THEN** the capture is refused with `SOURCE_KIND_REQUIRED`, and nothing is written
 - **AND** the same call with a kind, or with a sensitivity, is saved
+
+#### Scenario: A person types a thought in such a vault
+
+- **WHEN** a person saves a thought in the terminal screens of that vault
+- **THEN** it is saved with the kind `unclassified`
 
 ### Requirement: The reply asks for an open source kind
 

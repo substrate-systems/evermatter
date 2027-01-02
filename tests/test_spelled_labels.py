@@ -451,6 +451,21 @@ def test_a_slip_of_a_source_kind_under_a_wildcard_rule_is_refused(vault) -> None
         taxonomy.resolve_kind_for_write("recpt", vault)
 
 
+def test_a_retired_source_kind_is_no_slip_of_itself(vault) -> None:
+    """Defect: with a rule on a part of its folder the kind was refused, and the advice was to send the same word."""
+    registry = vault / KB / "_Schema" / "source-taxonomy.yaml"
+    front = yaml.safe_load(registry.read_text(encoding="utf-8")) if registry.exists() else {"version": 1}
+    front.setdefault("source_kinds", {})["tidebook"] = {
+        "description": "a book of tides", "path_label": "Tidebooks", "status": "deprecated"}
+    registry.write_text(yaml.safe_dump(front), encoding="utf-8")
+    _closed_folder(vault, "Sources/Tidebooks/Private")
+    taxonomy = source_taxonomy.load_taxonomy(vault)
+
+    assert taxonomy.resolve_kind_for_write("tidebook", vault).key == "tidebook"
+    with pytest.raises(source_taxonomy.KindTypoError, match="'tidebook'"):
+        taxonomy.resolve_kind_for_write("tidebok", vault)
+
+
 def test_a_slip_of_a_source_kind_under_a_folder_rule_is_refused(vault) -> None:
     taxonomy = source_taxonomy.load_taxonomy(vault)
     assert taxonomy.resolve_kind_for_write("recipe", vault).key == "recipe"

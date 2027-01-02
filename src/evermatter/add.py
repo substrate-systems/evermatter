@@ -1741,9 +1741,10 @@ def ask_for_labelling_kind(vault_root: Path) -> None:
     """Refuse a capture that names no kind in a vault where a kind gives its sources a privacy label.
 
     Saved with its kind open, such a source would stand without the label that its kind gives until somebody names
-    the kind. Every other vault saves at once. An upload without a kind is always stored: its bytes can be gone.
+    the kind. Every other vault saves at once. An upload without a kind is always stored, because its bytes can be
+    gone, and so is what a person types in a screen that has no field for the kind.
     """
-    if not source_taxonomy.load_taxonomy(vault_root).kinds_give_labels():
+    if source_taxonomy.is_human_capture() or not source_taxonomy.load_taxonomy(vault_root).kinds_give_labels():
         return
     raise cli_ops.OpError(
         "SOURCE_KIND_REQUIRED",
