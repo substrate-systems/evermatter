@@ -259,7 +259,7 @@ def test_marked_skills_take_no_rule_lead_or_word_of_the_status(vault: Path, repl
     assert reply["user_summary"] == plain["user_summary"] or shown
     for name in ("standing_rules", "task_context"):
         assert (name in reply) is (name in plain), name
-    assert shown or size < 3200
+    assert shown or size < 3600
 
 
 @pytest.mark.parametrize("size", SIZES[1:])

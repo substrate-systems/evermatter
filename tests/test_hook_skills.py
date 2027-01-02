@@ -344,7 +344,10 @@ def test_a_crowded_session_start_shows_a_marked_skills_text_before_the_other_par
               "skills": _skills(always=always, always_advice="Use these in every turn where one applies.")}
 
     shown, *_ = hook._format_session_context(packet, 4000, "", client_max_chars=2500)
+    (*_, held), (*_, cut_held) = (
+        hook._format_session_context({**packet, "stance": None}, 4000, "", client_max_chars=size) for size in (1500, 900))
 
+    assert held and not cut_held
     assert always[0]["ref"] in shown and "Use these in every turn" in shown
     assert "skills, by name: log-a-fault; alpha; zeta" in shown
     assert len(shown) <= 2500
