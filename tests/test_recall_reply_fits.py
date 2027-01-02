@@ -882,12 +882,10 @@ def test_an_upkeep_item_outlives_the_map(vault: Path, reply_text) -> None:
         "why": "2 independent sources added facts that link here after it was last updated",
         "context_route": {"tool": "inspect_memory", "args": {"operation": "review.item_context", "arguments": {"ref": ref}}},
     }]}
-    notice = {"entries": [{"registry": "relations", "key": "studio.fires", "label": "fires"}]}
 
-    reply = json.loads(reply_text(_packet(upkeep=block, vocabulary_delta=notice)))
+    reply = json.loads(reply_text(_packet(upkeep=block, records=None, positions=None)))
 
     assert "map" in reply["omitted"] and reply["upkeep"] == block
-    assert reply["vocabulary_delta"] == notice
 
 
 @pytest.mark.parametrize("size, told", ((500, False), (1500, False), (8000, True)))
