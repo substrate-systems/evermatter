@@ -34,11 +34,19 @@ A correction SHALL be a unit of the page whose relation has the registry behavio
 
 ### Requirement: The notice of a correction
 
-A preview whose words state a replaced text SHALL keep them and add a notice: a fixed lead-in and the text that holds now, the newest correction first, with a count of the corrections that it leaves out. Words state a text when they hold it whole, apart from letter case, spaces, links and a full stop at its end, and not as a part of a longer word or number.
+A preview whose words state a replaced text SHALL keep them and add a notice: a fixed lead-in and the text that holds now, the newest correction first, with a count of the corrections that it leaves out. Words state a text when the summary, paragraph or line that they are cut from holds it whole, apart from letter case, spaces, links and a full stop at its end, and not as a part of a longer word or number, and when it starts inside the words that the preview shows.
 
 #### Scenario: Two claims were corrected
 - **WHEN** a page corrected two claims and its description states one of them
 - **THEN** the notice shows the correction of that one and counts the other
+
+#### Scenario: A later sentence was corrected
+- **WHEN** the words that a preview shows still hold, and a sentence behind its cut was corrected
+- **THEN** a preview of the whole page ends with the number of corrected lines, a connection's reason is what it was before the correction, and neither quotes it
+
+#### Scenario: A hidden claim was corrected after the one in view
+- **WHEN** the claim that a preview shows was corrected, and later also a claim behind its cut
+- **THEN** the notice quotes the correction of the claim in view
 
 #### Scenario: A longer number is not the corrected one
 - **WHEN** a page corrected "Room 1" and its first paragraph says "room 12"
@@ -66,7 +74,7 @@ The number of corrected lines SHALL count each replaced text of the page once, a
 
 ### Requirement: A reason answers for its line
 
-A connection's reason SHALL be judged on the line or the first paragraph that it quotes. Where that states no replaced text, the reason SHALL be what it is without the correction.
+A connection's reason SHALL be judged on the line or the first paragraph that it quotes. Where the words that it shows without a notice state no replaced text, the reason SHALL be what it is without the correction.
 
 #### Scenario: A connection quotes another line
 - **WHEN** the line that links two pages states no corrected text, and another line of its page was corrected
@@ -82,7 +90,7 @@ Where the text that holds now has a link, or has an end date, a preview SHALL co
 
 ### Requirement: A notice keeps the preview's limit
 
-A preview with a notice SHALL stay within the limit that its field has without one. Where the words and the notice do not both fit, the preview's own words SHALL give way first, down to a third of the limit, and only then the quoted text. The notice SHALL have no smaller limit of its own. What the words state SHALL be judged on the whole summary, paragraph or line that the preview is cut from.
+A preview with a notice SHALL stay within the limit that its field has without one. Where the words and the notice do not both fit, the preview SHALL show the longest start of its words that has room for its own notice. Words of a third of the limit SHALL always stay, and only a quoted text that does not fit beside them SHALL be cut. The notice SHALL have no smaller limit of its own.
 
 #### Scenario: The words and the notice do not both fit
 - **WHEN** a first paragraph fills the whole description and the page corrected a claim
@@ -97,8 +105,12 @@ A preview with a notice SHALL stay within the limit that its field has without o
 - **THEN** the description gives that text whole
 
 #### Scenario: The cut falls inside the corrected claim
-- **WHEN** a summary is longer than the description, and the corrected claim stands where the cut falls
-- **THEN** the description still gives the text that holds now
+- **WHEN** a summary is longer than the description, and a corrected claim starts in the words that stay beside its notice
+- **THEN** the description shows the start of the claim and gives the text that holds now
+
+#### Scenario: The claim has no room for its correction
+- **WHEN** a corrected claim starts in the last words of a full description, and its correction does not fit beside it
+- **THEN** the words end before the claim, and the number of corrected lines follows them
 
 ### Requirement: Corrections in the catalogue and the engines
 

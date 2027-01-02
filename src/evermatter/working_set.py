@@ -2056,13 +2056,15 @@ def released_link_targets(
     return frozenset(targets)
 
 
-def link_display_prose(vault_root: Path, text: str, *, resolver: Any) -> str:
+def link_display_prose(vault_root: Path, text: str, *, resolver: Any, unnamed: bool = False) -> str:
     """`text` with each wikilink shown as the name a reader sees: the alias, else the resolved
     title, else the target's last path segment. Callers quote a line only once every link on
     it resolves to a page the caller may see, so each rendered name is visible.
-    `resolver` must be borrowed, never None (see `_connection_context`)."""
+    `resolver` must be borrowed, never None (see `_connection_context`).
+    With `unnamed`, `page_preview.UNNAMED` stands for each character of a name."""
     if resolver is None:
         return text
+    from . import page_preview
     from . import vault as vault_module
 
     pieces: list[str] = []
@@ -2077,11 +2079,20 @@ def link_display_prose(vault_root: Path, text: str, *, resolver: Any) -> str:
             )
             title = getattr(candidate, "display_title", None) if candidate is not None else None
             display = str(title) if title else vault_module.split_wikilink_target(inner)[0].rsplit("/", 1)[-1]
+        if unnamed:
+            display = page_preview.UNNAMED * len(" ".join(display.split()))
         pieces.append(text[cursor : match.start()])
         pieces.append(display)
         cursor = match.end()
     pieces.append(text[cursor:])
     return "".join(pieces)
+
+
+def _closed_up(prose: str) -> str:
+    """`prose` without the space that stands before a punctuation mark, which a link in it can leave."""
+    for mark in ".,;:!?":
+        prose = prose.replace(f" {mark}", mark)
+    return prose
 
 
 def _connection_why(
@@ -2095,12 +2106,13 @@ def _connection_why(
     Both bodies arrive as the caller's prose, each egressed under the page it was read from,
     so a line inside an origin carrier is never a quoted line and the lede holds no carrier.
     Words that state a claim which their page corrected say so (`context_catalogue.Entry.corrections`). They are
-    compared as the page writes them, before they are cut and before a link is shown by its name.
+    compared as the page writes them, before they are cut and before a link is shown by its name. A claim that
+    starts behind the cut is not one of them.
     """
     from . import markdown_relations, page_preview
     from .governance import egress
 
-    context = quoted = ""
+    context = quoted = unnamed = ""
     corrections = authoring_corrections
     if authoring_body:
         line = _connection_context(
@@ -2118,17 +2130,17 @@ def _connection_why(
                 # A bullet that is only links carries no prose of its own, so the lede stands in.
                 stripped = " ".join(egress.without_wikilinks(line[marker:]).split())
                 if stripped and stripped.casefold().rstrip(":") != relation.casefold():
-                    prose = " ".join(
-                        link_display_prose(vault_root, line[marker:], resolver=resolver).split()
-                    )
-                    for mark in ".,;:!?":
-                        prose = prose.replace(f" {mark}", mark)
+                    quoted = line[marker:]
+                    prose = _closed_up(" ".join(link_display_prose(vault_root, quoted, resolver=resolver).split()))
                     context = egress.prose_for_caller(vault_root, prose, owner_path=authoring_rel)
                     # As for the lede below: a code-span link keeps its raw name through the display pass,
                     # so the line is not quoted and the lede stands in.
                     if "[[" in context:
                         context = ""
-                    quoted = line[marker:]
+                    elif corrections:
+                        unnamed = _closed_up(" ".join(
+                            link_display_prose(vault_root, quoted, resolver=resolver, unnamed=True).split()
+                        ))
     if not context and lede_body:
         corrections = lede_corrections
         quoted = working_set_index.lede(lede_body, None)
@@ -2138,19 +2150,24 @@ def _connection_why(
         # The wikilink opener is a fixed syntax token: the display pass renders only the links the
         # body grammar reads, so a code-span link, or one the lede's cut left open, still holds it.
         if "[[" in context:
+            written = context
             context = (
-                " ".join(link_display_prose(vault_root, context, resolver=resolver).split())
-                if _links_released(vault_root, context, resolver=resolver, seen=seen, sees_all=sees_all)
+                " ".join(link_display_prose(vault_root, written, resolver=resolver).split())
+                if _links_released(vault_root, written, resolver=resolver, seen=seen, sees_all=sees_all)
                 else ""
             )
             if "[[" in context:
                 context = ""
+            elif context and corrections:
+                unnamed = " ".join(link_display_prose(vault_root, written, resolver=resolver, unnamed=True).split())
     if not context:
         return f"{relation} ({direction})"
     # The release guard uses this protocol separator to recognize quoted reasons.
     prefix = f"{relation} ({direction}){_CONNECTION_WHY_SEPARATOR}"
     room = CONNECTION_WHY_MAX_CHARS - len(prefix)
-    noted = page_preview.noted(context, page_preview.from_row(corrections), room, said=quoted, whole_page=False)
+    noted = page_preview.noted(
+        context, page_preview.from_row(corrections), room, said=quoted, unnamed=unnamed, whole_page=False,
+    )
     if noted:
         return prefix + noted
     if len(context) > room:

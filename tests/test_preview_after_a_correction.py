@@ -269,13 +269,70 @@ def test_a_timeline_does_not_state_a_corrected_claim_alone(vault: Path) -> None:
     ]
 
 
+RUNS = "One hand runs it from the north quay. "
+
+
+def _described(vault: Path, summary: str, claim: str) -> str:
+    _seed(vault, _winch("A quay winch.\n" + _claim("load", claim) + _claim("load-2", NEW, replaces="load"), summary=summary))
+    return _previews(vault)["catalogue"]
+
+
 def test_a_claim_that_the_cut_shortens_still_gets_its_correction(vault: Path) -> None:
-    """The words are compared before they are cut, so a part of the old claim never stands alone."""
-    opening = "One hand runs it from the north quay. " * 6
-    assert len(opening) < LIMIT < len(opening + OLD)
-    _seed(vault, _winch("A quay winch.\n" + _claim("load", OLD) + _claim("load-2", NEW, replaces="load"), summary=opening + OLD))
-    description = _previews(vault)["catalogue"]
-    assert description.endswith(f"Later correction: {NEW}") and len(description) <= LIMIT
+    """The words are compared before they are cut, so the start of the old claim never stands alone."""
+    description = _described(vault, f"{RUNS * 3}{LONG}", LONG)
+    assert description.startswith(f"{RUNS * 3}{OLD[:-1]} when one hand") and description.endswith(f"\u2026 Later correction: {NEW}")
+    assert len(description) <= LIMIT
+
+
+def test_words_that_make_room_for_a_notice_do_not_lose_the_claim_that_it_corrects(vault: Path) -> None:
+    """The claim starts in the last words, so its correction does not fit beside it. Then the words end before it."""
+    assert len(RUNS * 5) < LIMIT < len(RUNS * 5 + OLD) + len(NEW)
+    description = _described(vault, RUNS * 5 + OLD, OLD)
+    assert description == f"{(RUNS * 5).strip()}\u2026 {ONE}"
+
+
+SMALL = "The small winch lifts 90 kg."
+LUNCH, LATER_LUNCH = "Lunch is at noon.", "Lunch is at one from March."
+
+
+def _page_with(text: str, place: str, corrections: str) -> str:
+    """The winch's page, which opens with this text or has it as its summary."""
+    return _winch(f"{text}\n{corrections}") if place == "paragraph" else _winch(f"A quay winch.\n{corrections}", summary=text)
+
+
+@pytest.mark.parametrize("place", ["paragraph", "summary"])
+def test_a_claim_behind_the_cut_is_never_quoted_as_the_correction_of_the_words_in_view(vault: Path, place: str) -> None:
+    """The words in view still hold. Only a later sentence of the same text was corrected."""
+    text = f"{SMALL} {RUNS * 7}{OLD}"
+    claim = _claim("load", OLD)
+    _seed(vault, _page_with(text, place, claim))
+    before = _previews(vault)
+    _write(vault, WINCH, _page_with(text, place, claim + _claim("load-2", NEW, replaces="load")))
+    _index(vault)
+    previews = _previews(vault)
+    assert set(previews) >= {"catalogue", "turn_slice", "map", "identity", "connection", "pack", "neighbour"}
+    assert ("recent" in previews) == (place == "summary")
+    assert {field: text for field, text in previews.items() if page_preview.LEAD_IN in text} == {}
+    assert previews.pop("connection") == before["connection"]
+    assert {field: text for field, text in previews.items() if not text.endswith(ONE)} == {}
+    assert SMALL in previews["catalogue"] and len(previews["catalogue"]) > LIMIT - 20
+    if place == "paragraph":
+        assert previews["neighbour"] == f"{SMALL} {ONE}"
+
+
+@pytest.mark.parametrize("place", ["paragraph", "summary"])
+def test_the_claim_in_view_keeps_its_correction_when_a_hidden_one_was_corrected_later(vault: Path, place: str) -> None:
+    corrections = (
+        _claim("load", OLD) + _claim("lunch", LUNCH) + _claim("load-2", NEW, replaces="load")
+        + _claim("lunch-2", LATER_LUNCH, replaces="lunch")
+    )
+    _seed(vault, _page_with(f"{OLD} {RUNS * 7}{LUNCH}", place, corrections))
+    previews = _previews(vault)
+    assert {field: text for field, text in previews.items() if LATER_LUNCH in text} == {}
+    stating = {field: text for field, text in previews.items() if OLD[:-1] in text}
+    assert set(stating) >= ({"catalogue", "identity", "connection", "pack", "neighbour"} if place == "paragraph" else {"catalogue", "recent"})
+    assert stating.pop("connection", f"Later correction: {NEW}").endswith(f"Later correction: {NEW}")
+    assert {field: text for field, text in stating.items() if not text.endswith(f"Later correction: {NEW} (+1 more)")} == {}
 
 
 def test_a_page_without_a_correction_keeps_its_preview(vault: Path) -> None:
@@ -568,6 +625,30 @@ def test_a_connection_whose_own_line_was_corrected_says_so(vault: Path) -> None:
     assert why.endswith("Four hands work there. Later correction: Two hands work there.")
 
 
+def test_a_link_at_the_cut_does_not_bring_the_claim_behind_it_into_view():
+    """A pack and the recent summaries show a link as the page writes it, and the corrections are found without links."""
+    text = "The quay has [[Projects/Old North Quay Winch by the third shed]] and it lifts 400 kg."
+    corrections = (page_preview.Correction.of("it lifts 400 kg", "It lifts 250 kg after the frame test."),)
+
+    assert page_preview.noted(text, corrections, 90) == "The quay has\u2026 (1 corrected line on this page)"
+    assert page_preview.noted(text, corrections, 110) == (
+        "The quay has [[Projects/Old North Quay Winch by the third shed]] and\u2026 (1 corrected line on this page)"
+    )
+    assert page_preview.noted(text, corrections, 150) == f"{text} Later correction: It lifts 250 kg after the frame test."
+
+
+def test_a_linking_line_is_judged_on_the_words_that_it_shows(vault: Path) -> None:
+    """The name of a link takes room in the reason, and the claim is compared without it."""
+    link = f"[[{WINCH.removesuffix('.md')}]]"
+    line = f"At the {link} the work of the whole north quay starts at six in the morning. {{}} work there."
+    # The correction does not fit beside the claim, so the words end before it.
+    assert _reason(vault, _winch("A quay winch.\n"), line.format("Four hands")).endswith(
+        "): At the Harbour Winch the work of the whole north quay starts at six in the morning.\u2026"
+    )
+    # Nobody corrected this one, so the line is what it was.
+    assert _reason(vault, _winch("A quay winch.\n"), line.format("Six hands")).endswith("in the morning. Six hands work there.")
+
+
 def _noted(*rows: tuple[str, str] | tuple[str, str, bool]) -> tuple[page_preview.Correction, ...]:
     return tuple(page_preview.Correction.of(*row[:2], quotable=len(row) == 2) for row in rows)
 
@@ -611,6 +692,10 @@ def test_a_notice_of_a_page_counts_the_corrections_that_it_does_not_quote() -> N
     assert page_preview.notice(corrections, "A winch.", LIMIT) == page_preview.MORE_LINES.format(2)
     assert page_preview.notice(corrections, f"{NEW} It is blue.", LIMIT) == ""
     assert page_preview.notice((), OLD, LIMIT) == page_preview.notice(corrections, "", LIMIT) == ""
+    # The reader sees only the first words, so what starts behind them is counted like any other line.
+    assert page_preview.notice(corrections, f"{OLD} It is red.", LIMIT, seen=len(OLD)) == f"Later correction: {NEW} (+1 more)"
+    assert page_preview.notice(corrections, f"A winch. {OLD}", LIMIT, seen=8) == page_preview.MORE_LINES.format(2)
+    assert page_preview.notice(corrections, f"A winch. {NEW}", LIMIT, seen=8) == page_preview.MORE_LINES.format(2)
 
 
 def test_a_lede_that_is_served_whole_or_not_at_all_goes_only_when_it_states_the_corrected_claim() -> None:
@@ -626,16 +711,24 @@ def test_a_lede_that_is_served_whole_or_not_at_all_goes_only_when_it_states_the_
 WEIGHED = _noted(("It lifts 400 kg.", "It lifts 250 kg after the frame test."))
 
 
+#: The name of the link in the last two cases is "Old North Quay Winch".
 @pytest.mark.parametrize(("text", "said", "limit", "shown"), [
     ("It lifts 400 kg.", "", 80, "It lifts 400 kg. Later correction: It lifts 250 kg after the frame test."),
     ("It lifts 400 kg.", "", 68, "It lifts 400 kg. Later correction: It lifts 250 kg after the frame\u2026"),
     ("The winch has one drum. It lifts 400 kg.", "", 84, "The winch has one drum. It\u2026 Later correction: It lifts 250 kg after the frame test."),
+    ("It is red. It lifts 400 kg.", "", 84, "It is red. It lifts 400 kg. Later correction: It lifts 250 kg after the frame test."),
     ("On the quay it", "On the quay it lifts 400 kg.", 80, "On the quay it Later correction: It lifts 250 kg after the frame test."),
     ("\u00d5htul it lifts 400 kg.", "", 78, "\u00d5htul it lifts 400 kg. Later correction: It lifts 250 kg after the frame test."),
+    ("It has one drum.", "It has one drum. It lifts 400 kg.", 90, ""),
+    ("One hand runs it from the north quay, and it lifts 400 kg.", "", 84, "One hand runs it from the north quay, and\u2026"),
     ("It is red.", "", 80, ""),
     ("It lifts 400 kg.", "", 0, ""),
+    ("The Old North Quay Winch is red, and it lifts 400 kg.", "The [[w]] is red, and it lifts 400 kg.", 84, "The Old North Quay Winch is red, and\u2026"),
+    ("The Old North Quay Winch: it lifts 400 kg.", "The [[w]]: it lifts 400 kg.", 86, "The Old North Quay Winch: it\u2026 Later correction: It lifts 250 kg after the frame test."),
 ])
 def test_words_and_notice_share_the_room(text: str, said: str, limit: int, shown: str) -> None:
     """The native engine holds the same cases (`native/read-engine/src/recall/work/links.rs`)."""
-    assert page_preview.noted(text, WEIGHED, limit, said=said, whole_page=False) == shown
+    name = "Old North Quay Winch"
+    unnamed = text.replace(name, page_preview.UNNAMED * len(name))
+    assert page_preview.noted(text, WEIGHED, limit, said=said, unnamed=unnamed, whole_page=False) == shown
     assert len(shown) <= limit

@@ -387,6 +387,8 @@ def replaced(old, new, until=""):
 OLD_LIFT, NEW_LIFT = "The winch lifts 400 kg.", "The winch lifts 250 kg after the frame test."
 LONG_LIFT = "The winch lifts 400 kg when " + "one hand runs it from the north quay and " * 6 + "the frame holds."
 LATE_LIFT = "After the frame test, with the quay's own weights on the drum for a day, the winch lifts 250 kg."
+RUNS = "One hand runs it from the north quay. " * 7
+LUNCH, LATER_LUNCH = "Lunch is at noon.", "Lunch is at one from March."
 #: name -> (the pages, what the reason of the connection says, what no part of the reply says)
 CORRECTED_WINCH = {
     "the opening line is corrected": (
@@ -397,6 +399,25 @@ CORRECTED_WINCH = {
     ),
     "the correction is longer than the reason": (
         quay(OLD_LIFT + replaced(OLD_LIFT, LATE_LIFT)), f"{OLD_LIFT} Later correction: After the frame test,", "corrected line",
+    ),
+    "a claim behind the cut is corrected": (
+        quay(f"The small winch lifts 90 kg. {RUNS}{OLD_LIFT}" + replaced(OLD_LIFT, NEW_LIFT)),
+        "The small winch lifts 90 kg. One hand runs it", "Later correction",
+    ),
+    "a claim behind the cut is corrected after the one in view": (
+        quay(
+            f"{OLD_LIFT} {RUNS}{LUNCH}" + replaced(OLD_LIFT, NEW_LIFT)
+            + replaced(LUNCH, LATER_LUNCH).replace("id: old", "id: lunch").replace("#old", "#lunch").replace("id: new", "id: lunch-2")
+        ),
+        f"\u2026 Later correction: {NEW_LIFT}", f"Later correction: {LATER_LUNCH}",
+    ),
+    "the notice has no room beside the claim of the linking line": (
+        quay(
+            "A winch for the quay.",
+            "- At the [[Harbour Winch]] the work of the whole north quay starts at six in the morning. Four hands work there."
+            + replaced("Four hands work there.", "Two hands work there from March."),
+        ),
+        "At the Harbour Winch the work of the whole north quay starts at six in the morning.\u2026", "Later correction",
     ),
     "something else is corrected": (
         quay("A winch for the quay." + replaced("The winch is red.", "The winch is blue.")),

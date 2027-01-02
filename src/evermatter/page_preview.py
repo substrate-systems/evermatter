@@ -32,6 +32,8 @@ log = logging.getLogger(__name__)
 
 #: What stands between a preview's own words and the text that holds now.
 LEAD_IN = "Later correction: "
+#: What stands for each character of a link's name in words that are compared (`noted`): no page holds it.
+UNNAMED = "\0"
 #: What a preview says of corrections that it does not quote.
 ONE_LINE = "(1 corrected line on this page)"
 MORE_LINES = "({} corrected lines on this page)"
@@ -137,25 +139,29 @@ def _one_view(root: Path) -> Iterator[None]:
         yield
 
 
-def notice(corrections: Sequence[Correction], quoted: str, room: int, *, whole_page: bool = True) -> str:
+def notice(
+    corrections: Sequence[Correction], quoted: str, room: int, *, seen: int | None = None, whole_page: bool = True,
+) -> str:
     """What the words `quoted` owe their reader, or empty. The native engine has the same rule (`links.rs`).
 
     Where they state a replaced text, it is the lead-in and the text that holds now, the newest first, cut to `room`
     characters with the number of the corrections that it leaves out. Otherwise a preview that stands for the whole
     page counts the lines that were corrected, without the ones whose current text it already states. A quoted line
-    (`whole_page=False`) stands for itself, so it owes nothing for the rest of its page.
+    (`whole_page=False`) stands for itself, so it owes nothing for the rest of its page. Of the folded words the
+    reader sees the first `seen` characters, or all: a text that starts behind them is not stated.
     """
     from .governance import egress
 
     said = _folded(egress.without_wikilinks(quoted)) if corrections else ""
     if not said:
         return ""
+    seen = len(said) if seen is None else seen
     owed: list[Correction] = []
     stated: dict[str, str] = {}
     for correction in reversed(corrections):
-        if _states(said, correction):
+        if 0 <= _stated_at(said, correction) < seen:
             stated.setdefault(correction.current, correction.shown)
-        elif not whole_page or (correction.replaced != correction.current and _stands(said, correction.current)):
+        elif not whole_page or (correction.replaced != correction.current and 0 <= _place_of(said, correction.current) < seen):
             continue
         owed.append(correction)
     texts = [shown for shown in stated.values() if shown]
@@ -180,7 +186,7 @@ def states_a_replaced_text(corrections: Iterable[Correction], quoted: str) -> bo
     from .governance import egress
 
     said = _folded(egress.without_wikilinks(quoted))
-    return any(_states(said, correction) for correction in corrections)
+    return any(_stated_at(said, correction) >= 0 for correction in corrections)
 
 
 def to_row(corrections: Sequence[Correction]) -> str:
@@ -193,18 +199,35 @@ def from_row(text: str) -> tuple[Correction, ...]:
     return tuple(Correction(*row) for row in json.loads(text)) if text else ()
 
 
-def noted(text: str, corrections: Sequence[Correction], limit: int, *, said: str = "", whole_page: bool = True) -> str:
+def noted(
+    text: str, corrections: Sequence[Correction], limit: int, *, said: str = "", unnamed: str = "", whole_page: bool = True,
+) -> str:
     """`text` with its notice after it, in at most `limit` characters, or empty where it owes none.
 
-    `said` is the text as the page writes it, where `text` is a part of it or shows its links by name: a claim that
-    the preview cuts short is still stated. Where both do not fit, the text gives way down to a third of the room,
-    and then the quoted correction. The native engine has the same rule (`links.rs`).
+    The result is the longest start of `text` that has room for its own notice. So a correction is quoted only where
+    the claim that it replaced starts inside the words that are shown, and a claim that the cut shortens is still
+    stated. Words of a third of the limit always stay, and a quoted correction that does not fit beside them is cut.
+
+    `said` is the text as the page writes it, where `text` is a part of it or shows its links by name. In the second
+    case `unnamed` is `text` with `UNNAMED` for each character of such a name, because `said` is compared without its
+    links. The native engine has the same rule (`links.rs`).
     """
-    room = limit - len(cut(text, limit // 3)) - 1
+    from .governance import egress
+
+    least = cut(text, limit // 3)
+    room = limit - len(least) - 1
     if not corrections or not text or room < 1:
         return ""
-    mark = cut(notice(corrections, said or text, room, whole_page=whole_page), room)
-    return f"{cut(text, limit - len(mark) - 1)} {mark}" if mark else ""
+    words = full = cut(text, limit)
+    while True:
+        shown = (unnamed or text)[: len(text) if words == text else len(words) - 1].replace(UNNAMED, "")
+        seen = len(_folded(egress.without_wikilinks(shown)))
+        mark = cut(notice(corrections, said or text, room, seen=seen, whole_page=whole_page), room)
+        if mark and len(words) + 1 + len(mark) <= limit:
+            return f"{words} {mark}"
+        if not mark:
+            return "" if words == full else words
+        words = max(least, cut(text, len(words) - 1), key=len)
 
 
 def cut(text: str, limit: int) -> str:
@@ -235,24 +258,24 @@ def _folded(text: str) -> str:
     return " ".join(text.split()).casefold().rstrip(" .")
 
 
-def _states(said: str, correction: Correction) -> bool:
-    """Whether the words state the replaced text, other than inside the text that holds now."""
+def _stated_at(said: str, correction: Correction) -> int:
+    """Where the words first state the replaced text, other than inside the text that holds now, or -1."""
     if correction.replaced and correction.replaced in correction.current:
-        said = said.replace(correction.current, " ")
-    return _stands(said, correction.replaced)
+        said = said.replace(correction.current, UNNAMED * len(correction.current))
+    return _place_of(said, correction.replaced)
 
 
-def _stands(words: str, text: str) -> bool:
-    """Whether `text` stands in `words` without a part of a word or a number at either end."""
+def _place_of(words: str, text: str) -> int:
+    """Where `text` first stands in `words` without a part of a word or a number at either end, or -1."""
     at = words.find(text) if text else -1
     while at >= 0:
         end = at + len(text)
         if not (words[max(at - 1, 0):at].isalnum() and text[0].isalnum()) and not (
             text[-1].isalnum() and words[end:end + 1].isalnum()
         ):
-            return True
+            return at
         at = words.find(text, at + 1)
-    return False
+    return -1
 
 
 def _names_a_replacement(body: str, registry: relation_registry.RelationRegistry) -> bool:

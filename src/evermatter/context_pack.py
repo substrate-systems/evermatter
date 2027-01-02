@@ -264,7 +264,8 @@ def _outline(lines: list[str]) -> list[str]:
 def _noted_lede(
     text: str, corrections: Sequence[page_preview.Correction], limit: int, *, whole: bool, paragraph: str = "",
 ) -> str:
-    """The lede with the page's later correction beside it (`page_preview`), judged on the `paragraph` it is cut from.
+    """The lede with the page's later correction beside it (`page_preview`). The corrected claims are looked for in the
+    `paragraph` that the lede is cut from, and only one that starts in the lede is quoted.
 
     `whole` withholds a value that would be cut, as `_cap` does. A lede that states a corrected claim is then
     withheld too where its notice does not fit. Any other lede stands without the count that does not fit.
