@@ -1151,7 +1151,8 @@ def test_an_activation_stops_at_its_own_deadline_inside_a_longer_request_budget(
 
     monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
-    monkeypatch.setenv("EVERMATTER_ACTIVATION_BUDGET_SECONDS", "2")
+    # At 2 s the block of matching lines has no time to start, and the recall rightly says that time limited it.
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_BUDGET_SECONDS", "3")
     _seed_structure(vault)
     manifest = "Knowledge Base/Records/Depot Stock/_collection.md"
     _built(vault).close()
@@ -1168,8 +1169,8 @@ def test_an_activation_stops_at_its_own_deadline_inside_a_longer_request_budget(
     def stalls_past_the_activation_deadline(self, conn, *args, **kwargs):
         # Only the task text query keeps raw material and leaves navigation out; no other lane asks for that pair.
         if kwargs.get("exclude_navigation") and not kwargs.get("exclude_raw_material"):
-            # 3 s: past the activation's 2 s, 47 s short of what the request allows.
-            clock[0] += 3.0
+            # 4 s: past the activation's 3 s, 46 s short of what the request allows.
+            clock[0] += 4.0
             try:
                 conn.execute(
                     "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 500000) "
@@ -1188,14 +1189,14 @@ def test_an_activation_stops_at_its_own_deadline_inside_a_longer_request_budget(
     assert packet.get("abstained") is False and packet["map"]
     assert task["state"] == "partial"
     assert {"role": "task_context", "reason": "budget"} in task["missing"]
-    assert packet["request_budget"]["seconds"] == 2.0
+    assert packet["request_budget"]["seconds"] == 3.0
     assert budget.remaining() > 40.0
     assert "working_set.task_context_text" in budget.truncated
     served, limited = _rows(activation_log)
     assert served["activation_result"]["budget_limited"] is False
     assert limited["outcome"] == "served"
     assert limited["activation_result"] == {"abstained": False, "reason": None, "budget_limited": True}
-    assert limited["budget"]["seconds"] == 2.0
+    assert limited["budget"]["seconds"] == 3.0
     assert "working_set.task_context_text" in limited["budget"]["truncated"]
 
 
