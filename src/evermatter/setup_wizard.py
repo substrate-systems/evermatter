@@ -846,7 +846,11 @@ def run_setup(
 
     try:
         if pageless := needed_pages.awaits_starter_pages(vault_path):
-            needed_pages.refuse_known_emptied(vault_path)
+            try:
+                needed_pages.refuse_known_emptied(vault_path)
+            except OpError as error:
+                report("init", f"[failed: {error.message} {error.remediation}]")
+                return finish()  # the later steps would write in the emptied folder
         created = init_module.init_vault(vault_path, only_missing=pageless)
         if pageless:
             init_module.refresh_shipped_schema(vault_path)
