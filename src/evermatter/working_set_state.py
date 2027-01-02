@@ -30,7 +30,7 @@ from .collection_store.preview import (
     selected_projection_writer,
     selected_writer,
 )
-from .list_row_names import parts_of, spellings
+from .list_row_names import parts_of, said_in, spellings
 from .working_set_index import normalize, terms_of, tokens_of
 
 log = logging.getLogger(__name__)
@@ -661,7 +661,7 @@ def _from_records(
     own = str(manifest.path) == str(getattr(anchor, "path", "") or "")
     try:
         # One unfiltered read: a filter would leave the bounded link projection for the eager one.
-        rows, _more = _governed_rows(vault_root, manifest, date_column, 1 if own else _SUBJECT_ROWS)
+        rows, more = _governed_rows(vault_root, manifest, date_column, 1 if own else _SUBJECT_ROWS)
     except Exception:  # noqa: BLE001 - a refused or unreadable collection costs its state entry
         log.debug("current state: records query failed", exc_info=True)
         # A list that the caller may not see is none at all. One that only cannot be read now may hold this thing's row.
@@ -693,7 +693,10 @@ def _from_records(
     if own and (field := _tie_field(manifest, date_column, date_fields)):
         # A collection's newest row is about one of its things: say which, so nobody reads its state as another's.
         whose = _statement_from(row, [field], state_fields=())
-        if whose and whose not in statement.split(" · "):
+        if whose and whose not in statement.split(" · ") and not (
+            _title_names(anchor, row.get(field))
+            and (not more or _all_about_one(vault_root, manifest, date_column, field, row.get(field)))
+        ):
             statement = bounded_statement(f"{whose} · {statement}")
     if not date_column:
         # Without a day the rows have no order, so the one read is neither the newest nor the current one.
@@ -705,6 +708,27 @@ def _from_records(
         "as_of": str(row.get(date_column) or "") if date_column else "",
         "statement": statement,
     }
+
+
+def _names_in(value: Any) -> frozenset[tuple[str, ...]]:
+    """The names in a row's value, each as its words, a hyphen between two of them or not."""
+    return frozenset(parts_of(tokens_of(spelling)) for spelling in spellings(value)) - {()}
+
+
+def _title_names(anchor: Any, value: Any) -> bool:
+    """Whether a list's title holds the name in `value`, as "Loft boiler log" holds `loft-boiler`. Several are no one name."""
+    return isinstance(value, str) and not _names_in(value).isdisjoint(said_in(str(getattr(anchor, "title", "") or "")))
+
+
+def _all_about_one(vault_root: Path, manifest: Any, date_column: str | None, field: str, value: str) -> bool:
+    """Whether every row of a list is about the thing that `value` names, and no where that is not known."""
+    try:
+        rows, more = _governed_rows(vault_root, manifest, date_column, _SUBJECT_ROWS)
+    except Exception:  # noqa: BLE001 - the statement then says whose row it is
+        log.debug("current state: a list's subjects could not be read", exc_info=True)
+        return False
+    subjects = [row.get(field) for row in rows]
+    return not more and all(isinstance(subject, str) and _names_in(subject) & _names_in(value) for subject in subjects)
 
 
 def _released(vault_root: Path, path: str) -> bool:
@@ -770,7 +794,7 @@ def _names_thing(value: Any, wanted: set[tuple[str, ...]], ref: str) -> bool:
         return False
     if ref and value.strip() == ref:
         return True
-    return any(parts_of(tokens_of(spelling)) in wanted for spelling in spellings(value))
+    return not wanted.isdisjoint(_names_in(value))
 
 
 def _statement_from(

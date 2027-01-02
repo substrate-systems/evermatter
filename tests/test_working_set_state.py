@@ -403,6 +403,43 @@ def test_a_collections_own_state_says_whose_row_it_is(tmp_path: Path) -> None:
     assert entry is not None and entry["statement"] == "item: Tent · location: attic"
 
 
+LOG_ID = "12345678-1234-4234-8234-123456789012"
+LOG_FIELDS = (
+    "  natural_key: [item, seen_on]\n"
+    "  fields:\n"
+    "    item: {type: string, required: true}\n"
+    "    seen_on: {type: date, required: true}\n"
+    "    status: {type: string}\n"
+)
+
+
+@pytest.mark.parametrize(("title", "items", "said"), [
+    ("Loft boiler log", ["loft-boiler", "Loft boiler"], False),
+    ("Loft boiler log", ["loft-boiler"], False),
+    # Another thing has rows too, so the newest one could be read as that thing's.
+    ("Loft boiler log", ["cellar-boiler", "loft-boiler"], True),
+    ("Loft boiler log", [*["loft-boiler"] * 2, *["cellar-boiler"], *["loft-boiler"] * 100], True),
+    # The title does not tell which boiler.
+    ("Boiler log", ["loft-boiler"], True),
+])
+def test_a_list_named_after_its_one_thing_does_not_say_whose_row_it_is(
+    tmp_path: Path, title: str, items: list[str], said: bool,
+) -> None:
+    coll = _write_collection(tmp_path, title, LOG_ID, LOG_FIELDS)
+    for at, item in enumerate(items, 1):
+        _write_item(
+            coll / "Items" / f"r{at}.md", type="record", collection_id=LOG_ID, schema_version=1, item=item,
+            record_id=f"aaaaaaaa-aaaa-4aaa-8aaa-{at:012d}", status=f"locked out {at}",
+            seen_on=f"2026-{at // 28 + 1:02d}-{at % 28 + 1:02d}",
+        )
+    manifest = collections.load_manifest(tmp_path, coll / "_collection.md")
+
+    entry = working_set_state._from_records(tmp_path, _anchor(manifest), [manifest], purpose=None, date_fields=("seen_on",))
+
+    assert entry is not None
+    assert entry["statement"] == (f"item: {items[-1]} · " if said else "") + f"status: locked out {len(items)}"
+
+
 def test_a_field_the_collection_declares_for_nothing_gives_no_state(tmp_path: Path) -> None:
     """A value that only mentions the thing, as a note of where something else stands, is not its row."""
     coll = _write_collection(
@@ -493,19 +530,11 @@ def test_a_list_longer_than_the_rows_read_lets_no_older_page_state_pass(tmp_path
 
 def _boiler(root: Path, *items: str) -> tuple[Path, object]:
     """A page that says it is active, and a list that claims the thing, with one dated row per item, oldest first."""
-    coll = _write_collection(
-        root, "Repairs", "12345678-1234-4234-8234-123456789012",
-        "  natural_key: [item, seen_on]\n"
-        "  fields:\n"
-        "    item: {type: string, required: true}\n"
-        "    seen_on: {type: date, required: true}\n"
-        "    status: {type: string}\n"
-        "claims:\n  terms: [loft, boiler]\n",
-    )
+    coll = _write_collection(root, "Repairs", LOG_ID, f"{LOG_FIELDS}claims:\n  terms: [loft, boiler]\n")
     (coll / "Items").mkdir(exist_ok=True)
     for number, item in enumerate(items, start=1):
         _write_item(
-            coll / "Items" / f"r{number}.md", type="record", collection_id="12345678-1234-4234-8234-123456789012",
+            coll / "Items" / f"r{number}.md", type="record", collection_id=LOG_ID,
             record_id=f"aaaaaaaa-aaaa-4aaa-8aaa-{number:012d}", schema_version=1, item=item, seen_on=f"2026-05-0{number}",
             status=f"locked out {number}",
         )

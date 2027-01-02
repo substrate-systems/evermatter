@@ -93,6 +93,11 @@ remains the only `due_state` carrier.
 - **THEN** the statement shows the state and, before it, the row's value in the field
   that says whose a row is, where the collection has one
 
+#### Scenario: A collection is named after its one thing
+- **WHEN** the collection's title holds the name of the thing that its newest row is
+  about, and each row that the caller may read is known to be about that thing
+- **THEN** the statement shows the state alone
+
 #### Scenario: A truncated lane is reported, not hidden
 - **WHEN** a role lane's read limit is reached while in-neighbourhood units remain
 - **THEN** `missing[]` carries `{role, reason: "lane_truncated"}` for that lane
