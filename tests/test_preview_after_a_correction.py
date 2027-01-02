@@ -11,6 +11,7 @@ field that previews it.
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -246,28 +247,81 @@ def test_the_slice_says_what_its_description_is(vault: Path) -> None:
     assert item["description_origin"] == context_catalogue.ORIGIN_AUTHORED
 
 
-def test_a_catalogue_from_before_the_corrections_notes_them_in_one_fold(vault: Path) -> None:
-    """An upgrade keeps the rows, and the first full fold notes what each page corrected."""
+STAMP = "unmoved"
+
+
+def _older_release(vault: Path, *, columns: bool, filled: str | None = "1") -> None:
+    """The catalogue as a release before the corrections leaves it: its rows, its mark of a full fold, no notice.
+
+    With `columns`, this release had added its own before, and the older one left them at their default.
+    """
+    with sqlite3.connect(context_catalogue.sidecar_path(vault)) as conn:
+        for column in ("corrections", "replacements"):
+            conn.execute(f"UPDATE entries SET {column} = ''" if columns else f"ALTER TABLE entries DROP COLUMN {column}")
+        conn.execute("UPDATE entries SET description = ?, entry_digest = 'older' WHERE path = ?", (OLD, WINCH))
+        conn.execute("DELETE FROM catalogue_meta WHERE key = 'entry_tags_filled'")
+        if filled:
+            conn.execute("INSERT INTO catalogue_meta (key, value) VALUES ('entry_tags_filled', ?)", (filled,))
+
+
+def _ready(vault: Path, fold: str = context_catalogue.FOLD_INLINE) -> tuple[bool, str, int]:
+    """What a reader gets of the catalogue while the vault stands still: whether it lags, the winch's row, the rows."""
+    state, catalogue, unlisted = context_catalogue.ensure_unlisted(vault, freshness_stamp=STAMP, fold=fold)
+    assert state == context_catalogue.READY and catalogue is not None
+    entries = catalogue.entries()
+    catalogue.close()
+    return unlisted, next(entry.description for entry in entries if entry.path == WINCH), len(entries)
+
+
+@pytest.mark.parametrize("filled", ["1", None])
+@pytest.mark.parametrize("fold", [context_catalogue.FOLD_INLINE, context_catalogue.FOLD_DEFER])
+def test_an_upgraded_server_schedules_the_fold_that_notes_the_corrections(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, fold: str, filled: str | None,
+) -> None:
+    """No page moved since the older release folded, so nothing but the upgrade asks for the fold."""
     _before, corrected, now = CORRECTED["the opening line is the corrected observation"]
     _seed(vault, corrected)
-    catalogue = context_catalogue.ContextCatalogue(vault)
-    conn = catalogue._connect()
-    assert conn is not None
-    with conn:
-        conn.execute("ALTER TABLE entries DROP COLUMN correction")
-        conn.execute("UPDATE entries SET description = ?, entry_digest = 'older' WHERE path = ?", (OLD, WINCH))
-        conn.execute("UPDATE catalogue_meta SET value = '1' WHERE key = 'entry_tags_filled'")
-    catalogue.close()
+    _stale_rows, _noted, rows = _ready(vault)
+    _older_release(vault, columns=False, filled=filled)
+    scheduled: list[str] = []
+    monkeypatch.setattr(context_catalogue, "_managed", lambda: True)
+    monkeypatch.setattr(context_catalogue, "_schedule", lambda _root, _stamp, reason, **_options: scheduled.append(reason))
 
-    catalogue = context_catalogue.ContextCatalogue(vault)
-    rows = len(catalogue.entries())
-    assert (catalogue.tags_filled(), catalogue.corrections_filled()) == (True, False)
-    assert next(entry for entry in catalogue.entries() if entry.path == WINCH).description == OLD
-    catalogue.update(fill_tags=True)
+    # A reader that defers starts no pass here: told that the rows lag, it starts its own.
+    assert _ready(vault, fold) == (True, OLD, rows)
+    assert scheduled == (["corrections_not_filled"] if fold == context_catalogue.FOLD_INLINE else [])
 
-    assert catalogue.corrections_filled() is True
-    assert len(catalogue.entries()) == rows
-    assert now in next(entry for entry in catalogue.entries() if entry.path == WINCH).description
+    # The scheduled pass.
+    lags, description, kept = _ready(vault, context_catalogue.FOLD_BACKGROUND)
+    assert (lags, now in description, kept) == (False, True, rows)
+    scheduled.clear()
+    assert _ready(vault, fold) == (False, description, rows)
+    assert scheduled == []
+
+
+def test_an_upgrade_without_a_server_notes_the_corrections_at_the_first_read(vault: Path) -> None:
+    _before, corrected, now = CORRECTED["the opening line is the corrected observation"]
+    _seed(vault, corrected)
+    _ready(vault)
+    _older_release(vault, columns=False)
+    assert now in _ready(vault)[1]
+
+
+def test_going_back_to_an_older_release_and_forward_again_notes_the_corrections_again(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _before, corrected, now = CORRECTED["the opening line is the corrected observation"]
+    _seed(vault, corrected)
+    assert now in _ready(vault)[1]
+    with sqlite3.connect(context_catalogue.sidecar_path(vault)) as conn:
+        ((mark,),) = conn.execute("SELECT value FROM catalogue_meta WHERE key = 'entry_tags_filled'")
+    # The older release asks for "1", so it folds every page itself and never serves a row that it cannot read.
+    assert mark != "1"
+    _older_release(vault, columns=True)
+    monkeypatch.setattr(context_catalogue, "_managed", lambda: True)
+    monkeypatch.setattr(context_catalogue, "_schedule", lambda *_arguments, **_options: None)
+    assert _ready(vault)[:2] == (True, OLD)
+    assert now in _ready(vault, context_catalogue.FOLD_BACKGROUND)[1]
 
 
 def test_one_page_whose_units_cannot_be_read_does_not_stop_the_fold(
@@ -296,8 +350,7 @@ def test_replacements_that_the_store_cannot_list_at_once_are_read_page_by_page(
     read = unit_edges.current_supersessions
 
     def one_page_only(root: Path, paths, registry):
-        paths = tuple(paths)
-        if len(paths) > 1:
+        if paths is None or len(tuple(paths)) > 1:
             raise OSError("too many")
         return read(root, paths, registry)
 
@@ -318,7 +371,7 @@ def _corrections(vault: Path, body: str, stored_by_anchor: tuple[tuple[str, str]
 def test_a_replacement_that_only_the_store_holds_is_a_correction(vault: Path) -> None:
     body = _claim("load", OLD) + _claim("load-2", NEW)
     assert _corrections(vault, body) == ()
-    assert _corrections(vault, body, (("load-2", "load"),)) == (page_preview.Correction(OLD, NEW),)
+    assert _corrections(vault, body, (("load-2", "load"),)) == (page_preview.Correction.of(OLD, NEW),)
 
 
 def test_observations_that_replace_each_other_have_no_text_that_holds_now(vault: Path) -> None:
@@ -326,11 +379,159 @@ def test_observations_that_replace_each_other_have_no_text_that_holds_now(vault:
     assert _corrections(vault, body) == ()
 
 
-def test_a_notice_names_the_correction_of_what_the_preview_states() -> None:
-    corrections = (page_preview.Correction(OLD, NEW), page_preview.Correction("It is red.", "It is blue."))
+ONE = page_preview.ONE_LINE
+#: name -> (the page, field -> what the field says)
+NEUTRAL = {
+    "the summary was written again after the correction": (
+        _winch(
+            "A quay winch.\n" + _claim("load", OLD) + _claim("load-2", NEW, replaces="load"),
+            summary=f"North quay winch. {NEWEST}",
+        ),
+        {
+            "catalogue": f"North quay winch. {NEWEST} {ONE}",
+            "recent": f"summary: North quay winch. {NEWEST} {ONE}",
+            "identity": f"A quay winch. {ONE}",
+            "pack": f"A quay winch. {ONE}",
+            "neighbour": f"A quay winch. {ONE}",
+            "connection": "depends_on (outbound): A quay winch.",
+        },
+    ),
+    "the correction is about something else": (
+        _winch(f"A quay winch. {NEWEST}\n" + _claim("colour", "It is red.") + _claim("colour-2", "It is blue.", replaces="colour")),
+        {
+            "catalogue": f"A quay winch. {NEWEST} {ONE}",
+            "identity": f"A quay winch. {NEWEST} {ONE}",
+            "connection": f"depends_on (outbound): A quay winch. {NEWEST}",
+        },
+    ),
+    "two corrections are about something else": (
+        _winch(
+            "A quay winch.\n" + _claim("colour", "It is red.") + _claim("colour-2", "It is blue.", replaces="colour")
+            + _claim("load", OLD) + _claim("load-2", NEW, replaces="load")
+        ),
+        {
+            "catalogue": "A quay winch. (2 corrected lines on this page)",
+            "connection": "depends_on (outbound): A quay winch.",
+        },
+    ),
+    "the corrected number is a part of the number that the page opens with": (
+        _winch("The winch stands in room 12.\n" + _claim("room", "Room 1.") + _claim("room-2", "Room 7.", replaces="room")),
+        {
+            "catalogue": f"The winch stands in room 12. {ONE}",
+            "connection": "depends_on (outbound): The winch stands in room 12.",
+        },
+    ),
+    "the text that holds now has an end date": (
+        _winch(
+            f"{OLD}\n" + _claim("load", OLD)
+            + _claim("load-2", NEW, replaces="load").replace("- id: load-2\n", "- id: load-2\n- until: 2026-09-30\n")
+        ),
+        {"catalogue": f"{OLD} {ONE}", "connection": f"depends_on (outbound): {OLD} {ONE}"},
+    ),
+}
+
+
+@pytest.mark.parametrize("form", NEUTRAL)
+def test_words_that_nobody_corrected_are_not_called_corrected(vault: Path, form: str) -> None:
+    """The count says that the page holds a correction. It names no value, and no time before or after."""
+    page, expected = NEUTRAL[form]
+    _seed(vault, page)
+    previews = _previews(vault)
+    assert {field: previews[field] for field in expected} == expected
+    assert [field for field, text in previews.items() if page_preview.LEAD_IN.strip() in text] == []
+
+
+def test_a_text_that_holds_now_as_a_link_is_counted_and_not_quoted(vault: Path) -> None:
+    _seed(vault, _winch(
+        "- [fact] The winch is run by [[Quay Crew]]. ^run\n"
+        + _claim("run-2", "The winch is now run by [[Dock Crew]].", replaces="run")
+    ))
+    previews = _previews(vault)
+    assert [field for field, text in previews.items() if "Dock Crew" in text or "now run by" in text] == []
+    assert all(text.endswith(ONE) for field, text in previews.items() if field != "connection"), previews
+    (entry,) = [entry for entry in context_catalogue.ContextCatalogue(vault).entries() if entry.path == WINCH]
+    assert entry.corrections and "Crew" not in entry.corrections
+
+
+def _reason(vault: Path, winch: str, line: str) -> str:
+    """Why the work plan is linked to the winch, when it says so in this line."""
+    _seed(vault, winch)
+    _write(
+        vault, LINKING,
+        f"---\ntype: insight\nstatus: active\nupdated: 2026-09-03\n---\n\n# Quay work plan\n\nThe plan.\n\n{line}\n"
+        + _claim("crew", "Four hands work there.") + _claim("crew-2", "Two hands work there.", replaces="crew"),
+    )
+    _index(vault)
+    find_module._get_query_resolver(vault)  # a reader only borrows it
+    with request_scope(owner_principal(surface="library")):
+        entries = {entry.path: entry for entry in context_catalogue.ContextCatalogue(vault).entries()}
+        links = working_set.read_connections(vault, [LINKING], by_path=entries, visible=None, per_seed=5, quote_prose=True)
+    assert links is not None
+    return next(link.why for link in links[LINKING][0] if link.target_path == WINCH)
+
+
+def test_a_connection_answers_only_for_the_line_that_it_quotes(vault: Path) -> None:
+    corrected = CORRECTED["the opening line is the corrected observation"][1]
+    link = f"[[{WINCH.removesuffix('.md')}]]"
+    # The line is the plan's. Neither the winch's correction nor the plan's other one is about it.
+    untouched = _reason(vault, corrected, f"The heavy lift uses the {link}.")
+    assert untouched.endswith("The heavy lift uses the Harbour Winch.")
+
+
+def test_a_connection_whose_own_line_was_corrected_says_so(vault: Path) -> None:
+    link = f"[[{WINCH.removesuffix('.md')}]]"
+    why = _reason(vault, _winch("A quay winch.\n"), f"At the {link}: Four hands work there.")
+    assert why.endswith("Four hands work there. Later correction: Two hands work there.")
+
+
+def _noted(*rows: tuple[str, str] | tuple[str, str, bool]) -> tuple[page_preview.Correction, ...]:
+    return tuple(page_preview.Correction.of(*row[:2], quotable=len(row) == 2) for row in rows)
+
+
+#: The native engine holds the same cases of a quoted line (`native/read-engine/src/recall/work/links.rs`).
+LINE = _noted(
+    ("It lifts 400 kg.", "It lifts 250 kg."), ("Room 1.", "Room 1 and 2."), ("run by", "now run by", False),
+    ("\u00d5u is open.", "\u00d5u is shut.", False),
+)
+
+
+@pytest.mark.parametrize(("quoted", "mark"), [
+    ("- [fact] It  LIFTS 400 kg. ^load", "Later correction: It lifts 250 kg."),
+    ("A winch for the quay.", ""),
+    ("It lifts 250 kg.", ""),
+    ("It lifts 400 kgm.", ""),
+    ("It stands in room 1.", "Later correction: Room 1 and 2."),
+    ("It stands in room 12.", ""),
+    ("It stands in room 1 and 2.", ""),
+    ("Run by [[Quay Crew]].", ONE),
+    ("Now run by [[Dock Crew]].", ""),
+    ("Run by [[Quay Crew]]. The \u00d5u is open.", "(2 corrected lines on this page)"),
+    ("It lifts 400 kg. It stands in room 1.", "Later correction: Room 1 and 2.; It lifts 250 kg."),
+    ("Run by us. It lifts 400 kg.", "Later correction: It lifts 250 kg. (+1 more)"),
+])
+def test_a_quoted_line_owes_only_the_correction_of_what_it_states(quoted: str, mark: str) -> None:
+    assert page_preview.notice(LINE, quoted, whole_page=False) == mark
+    assert page_preview.notice(page_preview.from_row(page_preview.to_row(LINE)), quoted, whole_page=False) == mark
+
+
+def test_a_notice_of_a_page_counts_the_corrections_that_it_does_not_quote() -> None:
+    corrections = _noted((OLD, NEW), ("It is red.", "It is blue."))
     assert page_preview.notice(corrections, OLD) == f"Later correction: {NEW} (+1 more)"
     assert page_preview.notice(corrections, "It is red.") == "Later correction: It is blue. (+1 more)"
-    assert page_preview.notice((), OLD) == ""
+    assert page_preview.notice(corrections, f"{OLD} It is red.") == f"Later correction: It is blue.; {NEW}"
+    assert page_preview.notice(corrections, "A winch.") == page_preview.MORE_LINES.format(2)
+    assert page_preview.notice(corrections, f"{NEW} It is blue.") == ""
+    assert page_preview.notice((), OLD) == page_preview.notice(corrections, "") == ""
+
+
+def test_a_lede_that_is_served_whole_or_not_at_all_goes_only_when_it_states_the_corrected_claim() -> None:
+    corrections = _noted((OLD, NEW))
+    noted = f"{OLD} Later correction: {NEW}"
+    assert context_pack._noted_lede(OLD, corrections, len(noted), whole=True) == noted
+    assert context_pack._noted_lede(OLD, corrections, len(noted) - 1, whole=True) == ""
+    assert context_pack._noted_lede("A quay winch.", corrections, 20, whole=True) == "A quay winch."
+    assert context_pack._noted_lede("A quay winch.", corrections, 80, whole=True) == f"A quay winch. {ONE}"
+    assert context_pack._noted_lede("A quay winch.", corrections, 12, whole=True) == ""
 
 
 @pytest.mark.parametrize(("text", "mark", "limit", "shown"), [

@@ -131,8 +131,8 @@ pub struct Carrier {
     pub skill: String,
     pub skill_mode: String,
     pub class: Option<String>,
-    /// What a reader of the page's first paragraph is owed when the page corrected a claim, or nothing.
-    pub correction: String,
+    /// What the page corrected, for a reader that quotes one line of it (`page_preview.to_row`), or nothing.
+    pub corrections: String,
 }
 
 /// The rules that a fold reads the kind and the class of a page by. They can change without a write of a page, as with a
@@ -217,7 +217,7 @@ struct Entry {
     skill: String,
     skill_mode: String,
     skill_when: String,
-    correction: String,
+    corrections: String,
     thread_key: String,
     thread_order: String,
     projects: Vec<String>,
@@ -251,7 +251,7 @@ impl Entry {
             skill: self.skill.clone(),
             skill_mode: self.skill_mode.clone(),
             class: class.clone(),
-            correction: self.correction.clone(),
+            corrections: self.corrections.clone(),
         }
     }
 }
@@ -330,7 +330,7 @@ fn entries(conn: &Connection) -> Result<Vec<(Entry, Vec<String>)>, Reason> {
     let mut statement = conn
         .prepare(
             "SELECT entry_id, kind, anchor_kind, path, ref, title, description, description_origin, \
-             lifecycle_class, activity, thread_key, thread_order, collection_profile, status, skill, skill_mode, skill_when, correction \
+             lifecycle_class, activity, thread_key, thread_order, collection_profile, status, skill, skill_mode, skill_when, corrections \
              FROM entries ORDER BY entry_id",
         )
         .map_err(lost)?;
@@ -355,7 +355,7 @@ fn entries(conn: &Connection) -> Result<Vec<(Entry, Vec<String>)>, Reason> {
             skill: text(14)?,
             skill_mode: text(15)?,
             skill_when: text(16)?,
-            correction: text(17)?,
+            corrections: text(17)?,
             row: Row {
                 kind: text(1)?,
                 anchor_kind: text(2)?,
@@ -655,7 +655,7 @@ mod tests {
                  CREATE TABLE entries (entry_id TEXT, kind TEXT, anchor_kind TEXT, path TEXT, ref TEXT, title TEXT,
                      description TEXT, description_origin TEXT, lifecycle_class TEXT, activity TEXT, thread_key TEXT,
                      thread_order TEXT, collection_profile TEXT, status TEXT, skill TEXT, skill_mode TEXT, skill_when TEXT,
-                     correction TEXT);
+                     corrections TEXT);
                  INSERT INTO entries VALUES
                      ('oil', 'anchor', 'entity', 'oil.md', NULL, '{title}', '', '', NULL, '', '', '', '', '', '', '', '', '');
                  PRAGMA schema_version = {schema};",
@@ -699,7 +699,7 @@ mod tests {
                 skill: String::new(),
                 skill_mode: String::new(),
                 skill_when: String::new(),
-                correction: String::new(),
+                corrections: String::new(),
                 thread_key: String::new(),
                 thread_order: String::new(),
                 projects: vec!["pier".into()],

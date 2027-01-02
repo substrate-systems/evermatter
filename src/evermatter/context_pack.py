@@ -264,15 +264,17 @@ def _outline(lines: list[str]) -> list[str]:
 def _noted_lede(text: str, corrections: Sequence[page_preview.Correction], limit: int, *, whole: bool) -> str:
     """The lede with the page's later correction beside it (`page_preview`).
 
-    `whole` withholds a value that would be cut, as `_cap` does. A lede whose notice does not fit is then
-    withheld too, as it would state the corrected claim alone.
+    `whole` withholds a value that would be cut, as `_cap` does. A lede that states a corrected claim is then
+    withheld too where its notice does not fit. Any other lede stands without the count that does not fit.
     """
     mark = page_preview.notice(corrections, text)
     if not mark:
         return _cap(text, limit, whole=whole)
     if whole:
-        full = f"{text} {mark}".strip()
-        return "" if "…" in mark or len(full) > limit else full
+        full = f"{text} {mark}"
+        if "…" not in mark and len(full) <= limit:
+            return full
+        return "" if page_preview.states_a_replaced_text(corrections, text) else _cap(text, limit, whole=True)
     return page_preview.noted(text, mark, limit)
 
 

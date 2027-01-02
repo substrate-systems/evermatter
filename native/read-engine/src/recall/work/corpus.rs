@@ -241,7 +241,7 @@ mod tests {
                 skill: empty(),
                 skill_mode: empty(),
                 class: None,
-                correction: empty(),
+                corrections: empty(),
             };
             (format!("page {at}"), carrier)
         };

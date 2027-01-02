@@ -4,7 +4,9 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::LazyLock;
 
+use regex::Regex;
 use rusqlite::Connection as Store;
 use serde::Deserialize;
 
@@ -39,8 +41,7 @@ pub struct Rules {
     /// The most characters of a reason, and what stands between the relation and its words.
     most: usize,
     separator: String,
-    /// What a notice of a later correction starts with (`page_preview.LEAD_IN`).
-    lead_in: String,
+    correction: Notice,
     /// The most characters of a page's first paragraph (`working_set_index.LEDE_MAX_CHARS`).
     lede: usize,
 }
@@ -268,6 +269,82 @@ impl Basis<'_> {
 /// How many edges one read of `by_name` takes.
 const SEEK: usize = 64;
 
+/// What words owe their reader when they state a claim that their page corrected (`page_preview.notice`).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Notice {
+    /// What stands before the text that holds now, and the most characters of that text.
+    lead_in: String,
+    most: usize,
+    /// What counts the corrections that cannot be quoted: one, or more with their number for `{}`.
+    one: String,
+    more: String,
+}
+
+impl Notice {
+    /// `page_preview.notice` of one quoted line. `row` holds each replaced text with the text that holds now, both
+    /// folded, and what can be quoted of it.
+    fn of(&self, row: &str, quoted: &str) -> Result<String, Reason> {
+        if row.is_empty() {
+            return Ok(String::new());
+        }
+        let corrections: Vec<(String, String, String)> = serde_json::from_str(row).map_err(|_| Reason::PageUnported)?;
+        let said = fold::casefold(&unlinked(quoted)).ok_or(Reason::PageUnported)?;
+        let mut stated: Vec<(&str, &str)> = Vec::new();
+        for (replaced, current, shown) in corrections.iter().rev() {
+            if states(&said, replaced, current) && stated.iter().all(|(known, _)| known != current) {
+                stated.push((current, shown));
+            }
+        }
+        let count = |text: &str| text.chars().count();
+        let mut texts = stated.iter().map(|(_, shown)| *shown).filter(|shown| !shown.is_empty());
+        let Some(first) = texts.next() else {
+            return Ok(match stated.len() {
+                0 => String::new(),
+                1 => self.one.clone(),
+                more => self.more.replace("{}", &more.to_string()),
+            });
+        };
+        let (mut quote, mut named) = (first.to_owned(), 1);
+        for text in texts {
+            if count(&quote) + count(text) + 2 > self.most {
+                break;
+            }
+            quote = format!("{quote}; {text}");
+            named += 1;
+        }
+        let left = stated.len() - named;
+        let rest = if left > 0 { format!(" (+{left} more)") } else { String::new() };
+        Ok(format!("{}{quote}{rest}", self.lead_in))
+    }
+}
+
+/// `page_preview._states`: whether the words state the replaced text, other than inside the text that holds now.
+fn states(said: &str, replaced: &str, current: &str) -> bool {
+    if !replaced.is_empty() && current.contains(replaced) {
+        stands(&said.replace(current, " "), replaced)
+    } else {
+        stands(said, replaced)
+    }
+}
+
+/// `page_preview._stands`: whether the text stands in the words without a part of a word or a number at either end.
+fn stands(words: &str, text: &str) -> bool {
+    let (Some(first), Some(last)) = (text.chars().next(), text.chars().next_back()) else { return false };
+    words.char_indices().any(|(at, _)| {
+        words[at..].strip_prefix(text).is_some_and(|after| {
+            let joins = |left: Option<char>, right: Option<char>| left.is_some_and(letter) && right.is_some_and(letter);
+            !joins(words[..at].chars().next_back(), Some(first)) && !joins(Some(last), after.chars().next())
+        })
+    })
+}
+
+/// `str.isalnum()` of one character: a combining mark is none there.
+fn letter(character: char) -> bool {
+    static LETTER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{L}\p{N}]").expect("the pattern is fixed"));
+    LETTER.is_match(character.encode_utf8(&mut [0; 4]))
+}
+
 struct Mention {
     place: (String, i64),
     other: Option<String>,
@@ -325,34 +402,35 @@ impl<'a> Reasons<'a> {
         let Connection { relation, direction, path, .. } = connection;
         let (author, other) = if *direction == "outbound" { (lead, path.as_str()) } else { (path.as_str(), lead) };
         let body = self.body(author)?;
-        let (mut words, mut named) = match self.line(&body, other)? {
-            Some(line) => self.said(line, relation)?,
-            None => Default::default(),
-        };
-        let mut quoted = author;
-        if words.is_empty() {
-            quoted = path;
+        let line = self.line(&body, other)?.unwrap_or_default();
+        let (mut words, mut named) = self.said(line, relation)?;
+        // The page that the words are of, and the words as it writes them.
+        let (page, quoted) = if words.is_empty() {
             let body = self.body(path)?;
-            words = lede(&body, self.basis.rules.lede);
+            let written = lede(&body, self.basis.rules.lede);
+            words.clone_from(&written);
             if words.contains("[[") {
                 (words, named) = if self.shows(&words)? { self.displayed(&words)? } else { Default::default() };
             }
             if words.contains("[[") {
                 words.clear();
             }
-        }
+            (path.as_str(), written)
+        } else {
+            (author, line[marker(line)?..].to_owned())
+        };
         if words.is_empty() {
             return Ok((format!("{relation} ({direction})"), Vec::new()));
         }
         named.retain(|page| page != lead && page != path);
         let prefix = format!("{relation} ({direction}){}", self.basis.rules.separator);
         let room = self.basis.rules.most.checked_sub(prefix.chars().count()).ok_or(Reason::PageUnported)?;
-        let mark = self.basis.carriers.get(quoted).map_or("", |carrier| carrier.correction.as_str());
-        let said = mark.strip_prefix(self.basis.rules.lead_in.as_str()).unwrap_or(mark);
-        if mark.is_empty() || words.contains(said) {
+        let corrections = self.basis.carriers.get(page).map_or("", |carrier| carrier.corrections.as_str());
+        let mark = self.basis.rules.correction.of(corrections, &quoted)?;
+        if mark.is_empty() {
             return Ok((prefix + cut(&words, room), named));
         }
-        Ok((prefix + &noted(&words, mark, room), named))
+        Ok((prefix + &noted(&words, &mark, room), named))
     }
 
     fn body(&mut self, path: &str) -> Result<Rc<str>, Reason> {
@@ -726,6 +804,31 @@ mod tests {
         assert_eq!(noted("one two three four", "Later: five", 24), "one two\u{2026} Later: five");
         assert_eq!(noted("one two three four", "Later: five six seven", 24), "one\u{2026} Later: five six\u{2026}");
         assert_eq!(noted("\u{f5}\u{f5}\u{f5}\u{f5}\u{f5}\u{f5}\u{f5}\u{f5}\u{f5}", "Later: \u{f5}", 14), "\u{f5}\u{f5}\u{f5}\u{f5}\u{2026} Later: \u{f5}");
+    }
+
+    /// The same cases stand in `tests/test_preview_after_a_correction.py` for the worker.
+    #[test]
+    fn a_quoted_line_owes_only_the_correction_of_what_it_states() {
+        let notice = Notice { lead_in: "Later: ".into(), most: 20, one: "(1 line)".into(), more: "({} lines)".into() };
+        let row = r#"[["it lifts 400 kg","it lifts 250 kg","It lifts 250 kg."],["room 1","room 1 and 2","Room 1 and 2."],["run by","now run by",""],["õu is open","õu is shut",""]]"#;
+        for (quoted, mark) in [
+            ("- [fact] It  LIFTS 400 kg. ^load", "Later: It lifts 250 kg."),
+            ("A winch for the quay.", ""),
+            ("It lifts 250 kg.", ""),
+            ("It lifts 400 kgm.", ""),
+            ("It stands in room 1.", "Later: Room 1 and 2."),
+            ("It stands in room 12.", ""),
+            ("It stands in room 1 and 2.", ""),
+            ("Run by [[Quay Crew]].", "(1 line)"),
+            ("Now run by [[Dock Crew]].", ""),
+            ("Run by [[Quay Crew]]. The Õu is open.", "(2 lines)"),
+            ("It lifts 400 kg. It stands in room 1.", "Later: Room 1 and 2. (+1 more)"),
+            ("Run by us. It lifts 400 kg.", "Later: It lifts 250 kg. (+1 more)"),
+        ] {
+            assert_eq!(notice.of(row, quoted).as_deref(), Ok(mark), "{quoted}");
+        }
+        assert_eq!(notice.of("", "It lifts 400 kg.").as_deref(), Ok(""));
+        assert_eq!(notice.of("no row", "It lifts 400 kg."), Err(Reason::PageUnported));
     }
 
     /// A bullet that repeats its relation gives no reason. The relation is folded as in the worker.

@@ -703,16 +703,25 @@ def load_admitted(
 
 
 def load_for_page(
-    vault_root: Path, rel_path: str, frontmatter: Mapping[str, Any]
+    vault_root: Path, rel_path: str, frontmatter: Mapping[str, Any], *,
+    kept: dict[str | None, RelationRegistry] | None = None,
 ) -> RelationRegistry:
-    """The registry the page's instance defines; core meanings when this caller cannot admit it."""
+    """The registry the page's instance defines; core meanings when this caller cannot admit it.
+
+    An operation that asks for many pages as one caller gives `kept`, and each instance's registry is then loaded once.
+    """
     from .vocabulary import instances
 
     try:
         scope = instances.page_scope(Path(vault_root), rel_path, dict(frontmatter))
     except vocabulary_registry.RegistryError:
         return core_registry()
-    return load_admitted(vault_root, scope) or core_registry()
+    registry = None if kept is None else kept.get(scope)
+    if registry is None:
+        registry = load_admitted(vault_root, scope) or core_registry()
+        if kept is not None:
+            kept[scope] = registry
+    return registry
 
 
 def authored_label(registry: RelationRegistry, requested: str, canonical: str) -> str:

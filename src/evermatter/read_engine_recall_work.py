@@ -92,7 +92,12 @@ def _links(root: Path) -> dict[str, Any]:
         "open": sorted(state for state in states if plans.planning_class(state) == "open"),
         "most": working_set.CONNECTION_WHY_MAX_CHARS,
         "separator": working_set._CONNECTION_WHY_SEPARATOR,
-        "lead_in": page_preview.LEAD_IN,
+        "correction": {
+            "lead_in": page_preview.LEAD_IN,
+            "most": page_preview.NOTICE_MAX_CHARS,
+            "one": page_preview.ONE_LINE,
+            "more": page_preview.MORE_LINES,
+        },
         "lede": working_set_index.LEDE_MAX_CHARS,
     }
 

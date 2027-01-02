@@ -1068,14 +1068,14 @@ def _bound_unit(
 
 
 def current_supersessions(
-    root: Path, paths: Iterable[str], registry: relation_registry.RelationRegistry,
+    root: Path, paths: Iterable[str] | None, registry: relation_registry.RelationRegistry,
 ) -> dict[str, list[tuple[str, str]]]:
-    """Read current same-page replacement references in one keyed store query."""
+    """Read current same-page replacement references in one store query, of these pages or, for None, of every page."""
     from . import semantic_units
     from .vault_store import mode, read
 
-    paths = tuple(paths)
-    if not paths or not mode.store_mode_for_reads(root):
+    paths = None if paths is None else tuple(paths)
+    if paths == () or not mode.store_mode_for_reads(root):
         return {}
     found: dict[str, list[tuple[str, str]]] = {}
     with read.snapshot(root) as view:

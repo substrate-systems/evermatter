@@ -2088,19 +2088,20 @@ def _connection_why(
     vault_root: Path, *, relation: str, direction: str, authoring_rel: str,
     target_rel: str, authoring_body: str | None, lede_body: str | None,
     resolver: Any, seen: Callable[[str], bool], sees_all: bool = False,
-    authoring_correction: str = "", lede_correction: str = "",
+    authoring_corrections: str = "", lede_corrections: str = "",
 ) -> str:
     """`relation (direction): context`, at most CONNECTION_WHY_MAX_CHARS on a word boundary.
 
     Both bodies arrive as the caller's prose, each egressed under the page it was read from,
     so a line inside an origin carrier is never a quoted line and the lede holds no carrier.
-    A page that corrected a claim later says so beside its quoted words (`context_catalogue.Entry.correction`).
+    Words that state a claim which their page corrected say so (`context_catalogue.Entry.corrections`). They are
+    compared as the page writes them, before a link is shown by its name.
     """
     from . import markdown_relations, page_preview
     from .governance import egress
 
-    context = ""
-    correction = authoring_correction
+    context = quoted = ""
+    corrections = authoring_corrections
     if authoring_body:
         line = _connection_context(
             vault_root, authoring_body, other_rel=target_rel, resolver=resolver, seen=seen, sees_all=sees_all
@@ -2127,9 +2128,10 @@ def _connection_why(
                     # so the line is not quoted and the lede stands in.
                     if "[[" in context:
                         context = ""
+                    quoted = line[marker:]
     if not context and lede_body:
-        correction = lede_correction
-        context = working_set_index.lede(lede_body)
+        corrections = lede_corrections
+        context = quoted = working_set_index.lede(lede_body)
         # A lede link is shown by its display name only when it names a page the caller sees;
         # otherwise the bare relation stands, so no path or withheld name reaches the reason.
         # The wikilink opener is a fixed syntax token: the display pass renders only the links the
@@ -2147,8 +2149,9 @@ def _connection_why(
     # The release guard uses this protocol separator to recognize quoted reasons.
     prefix = f"{relation} ({direction}){_CONNECTION_WHY_SEPARATOR}"
     room = CONNECTION_WHY_MAX_CHARS - len(prefix)
-    if correction and correction.removeprefix(page_preview.LEAD_IN) not in context:
-        return prefix + page_preview.noted(context, correction, room)
+    mark = page_preview.notice(page_preview.from_row(corrections), quoted, whole_page=False) if corrections else ""
+    if mark:
+        return prefix + page_preview.noted(context, mark, room)
     if len(context) > room:
         cut = context[: room + 1].rpartition(" ")[0]
         context = cut or context[:room]
@@ -2313,8 +2316,8 @@ def read_connections(
             return None
         return egress.prose_for_caller(Path(vault_root), str(page.body or ""), owner_path=rel)
 
-    def _correction(rel: str) -> str:
-        return str(getattr(by_path.get(rel), "correction", "") or "")
+    def _corrections(rel: str) -> str:
+        return str(getattr(by_path.get(rel), "corrections", "") or "")
 
     def _reason(seed: str, connection: Connection) -> str:
         bare = f"{connection.relation} ({connection.direction})"
@@ -2330,7 +2333,7 @@ def read_connections(
                 Path(vault_root), relation=connection.relation, direction=connection.direction,
                 authoring_rel=authoring_rel, target_rel=target_rel,
                 authoring_body=authoring_body, lede_body=lede_body,
-                authoring_correction=_correction(authoring_rel), lede_correction=_correction(connection.target_path),
+                authoring_corrections=_corrections(authoring_rel), lede_corrections=_corrections(connection.target_path),
                 resolver=resolver, seen=_seen, sees_all=visible is None,
             )
         except egress.ReaderViewUnavailable:

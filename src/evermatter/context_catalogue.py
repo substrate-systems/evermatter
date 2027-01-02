@@ -31,7 +31,7 @@ import sqlite3
 import threading
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from contextlib import closing, nullcontext
+from contextlib import AbstractContextManager, closing, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -50,6 +50,7 @@ from . import (
     page_fields,
     page_preview,
     recap_folder,
+    relation_registry,
     request_budget,
     reserved_paths,
     sidecar_store,
@@ -153,8 +154,8 @@ class TaskEntry:
     thread_order: str = ""
     #: The page's signature when the catalogue read it (`Entry.source_signature`).
     source_signature: str = ""
-    #: `Entry.correction`.
-    correction: str = ""
+    #: `Entry.corrections`.
+    corrections: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -198,8 +199,11 @@ class Entry:
     profile: bool = False
     #: The manifest's semantic profile, carried only for collection entries.
     collection_profile: str = ""
-    #: What a reader of this page's first paragraph is owed when the page corrected a claim (`page_preview.notice`).
-    correction: str = ""
+    #: What the page corrected, for a reader that quotes one line of it (`page_preview.to_row`), empty for most pages.
+    corrections: str = ""
+    #: The replacements that the store held for the page when it was folded (`_replacement_state`). A commit that moves
+    #: only such a relation changes no page, so neither the page's signature nor the store's page log tells of it.
+    replacements: str = ""
 
     def digest(self) -> str:
         """Identity of everything this entry stores, to diff a stored row without loading it."""
@@ -211,7 +215,7 @@ class Entry:
                 self.topics, self.projects, self.sources, self.tags, self.stance, self.skill, self.profile,
                 self.self_mark, self.entity_type, self.collection_profile, self.skill_mode, self.skill_when,
                 # Only where there is one, so that the rows of every other page keep their digest.
-                *([self.correction] if self.correction else ()),
+                *([self.corrections, self.replacements] if self.corrections or self.replacements else ()),
             ],
             separators=(",", ":"),
         )
@@ -247,6 +251,7 @@ class _Stored:
     lifecycle_class: str | None
     source_signature: str
     collection_profile: str
+    replacements: str
 
 
 def disabled() -> bool:
@@ -359,7 +364,8 @@ class ContextCatalogue:
                 collection_profile TEXT NOT NULL DEFAULT '',
                 skill_mode TEXT NOT NULL DEFAULT '',
                 skill_when TEXT NOT NULL DEFAULT '',
-                correction TEXT NOT NULL DEFAULT '',
+                corrections TEXT NOT NULL DEFAULT '',
+                replacements TEXT NOT NULL DEFAULT '',
                 entry_digest TEXT NOT NULL
             )
             """
@@ -425,12 +431,13 @@ class ContextCatalogue:
                         "INSERT OR IGNORE INTO pending (path, reason) SELECT path, ? FROM entries WHERE skill != ''",
                         (PENDING_DEFERRED,),
                     )
-        if "correction" not in columns:
+        if "corrections" not in columns:
             # Added in place. The rows stay, and one background fold notes the corrections (`corrections_filled`).
             with conn:
                 conn.execute("BEGIN IMMEDIATE")
-                if "correction" not in {row[1] for row in conn.execute("PRAGMA table_info(entries)")}:
-                    conn.execute("ALTER TABLE entries ADD COLUMN correction TEXT NOT NULL DEFAULT ''")
+                if "corrections" not in {row[1] for row in conn.execute("PRAGMA table_info(entries)")}:
+                    conn.execute("ALTER TABLE entries ADD COLUMN corrections TEXT NOT NULL DEFAULT ''")
+                    conn.execute("ALTER TABLE entries ADD COLUMN replacements TEXT NOT NULL DEFAULT ''")
         sidecar_store.ensure_meta_table(conn, "entries", self.path.name)
         stored = conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
         if stored is None:
@@ -580,7 +587,7 @@ class ContextCatalogue:
         opened = self._opened()
         rows = (TaskEntry(*row) for row in conn.execute(
             "SELECT entry_id, anchor_kind, path, ref, title, status, kind, thread_key, thread_order, source_signature,"
-            " correction FROM entries ORDER BY entry_id",
+            " corrections FROM entries ORDER BY entry_id",
         ))
         return tuple(row for row in rows if opened is None or not row.path or opened(row.path))
 
@@ -1143,7 +1150,8 @@ class ContextCatalogue:
 _ENTRY_COLUMNS = (
     "entry_id", "kind", "anchor_kind", "path", "ref", "title", "description", "description_origin",
     "status", "lifecycle_class", "activity", "thread_key", "thread_order", "source_signature", "stance", "skill",
-    "profile", "self_mark", "entity_type", "collection_profile", "skill_mode", "skill_when", "correction",
+    "profile", "self_mark", "entity_type", "collection_profile", "skill_mode", "skill_when", "corrections",
+    "replacements",
 )
 
 #: The values of the meta key `entry_tags_filled`: how much the last full fold stored. A release from before the
@@ -1280,8 +1288,10 @@ class _Fold:
         self.folded = 0
         self.deferred = 0
         self.entry_count = 0
-        #: The stored replacements of the pages this fold reads; None asks for each page (`page_preview.of_page`).
+        #: The replacements that the store holds, by page; None asks for each page (`_replacements_of`).
         self.replacements: Mapping[str, Sequence[tuple[str, str]]] | None = None
+        #: The relation registry of each instance whose pages a whole fold reads, loaded once.
+        self.relations: dict[str | None, relation_registry.RelationRegistry] | None = {} if self.only is None else None
         self.full = False
         self.edge_state = ""
         self.edges_read = False
@@ -1346,6 +1356,8 @@ class _Fold:
         basis = _basis_state(self.basis, self.meta.get("status_dependency"))
         self.expected = {self._relative(path): signature for path, signature in (expected or {}).items()}
         self.full = full or self._owes_full(basis, fill_tags=fill_tags)
+        # Read before the pages: a replacement that moves from here on differs from its row at the next fold.
+        self.replacements = self._stored_replacements()
         walked: dict[str, Path] | None = None
         if self.full or changed is None:
             # The activation index's listing: the store's pages in store mode, as that index lists them.
@@ -1365,6 +1377,8 @@ class _Fold:
             candidates = self._diff_candidates(walked or {})
         else:
             candidates = self._delta_candidates(changed)
+        if not self.full:
+            candidates |= self._replacement_candidates()
         if basis == "unclassified":
             # The status registry was unreadable at the last fold: retry the entries it left unclassified.
             candidates.update(row.path for row in self.stored.values() if row.lifecycle_class is None and row.path)
@@ -1382,7 +1396,6 @@ class _Fold:
         for rel in ordered[len(to_fold):]:
             self.pending[rel] = PENDING_DEFERRED
             self.deferred += 1
-        self.replacements = self._stored_replacements(to_fold)
         for rel in foreground_priority.yielding_in_bulk(to_fold):
             foreground_priority.check_cancelled()
             self._fold_path(rel)
@@ -1418,23 +1431,54 @@ class _Fold:
         self.removed.difference_update(self.new)
         return True
 
-    def _stored_replacements(self, paths: Collection[str]) -> Mapping[str, Sequence[tuple[str, str]]] | None:
-        """The replacements that the store holds for these pages, read at once; None to ask for each page instead."""
-        from . import relation_registry, unit_edges
+    def _as_producer(self) -> AbstractContextManager[None]:
+        """A whole fold reads as the owner, as every audience shares its rows (`hold_manifest`)."""
+        from .governance import principal
+
+        return principal.owner_local_producer(self.root, "context_catalogue") if self.only is None else nullcontext()
+
+    def _stored_replacements(self) -> Mapping[str, Sequence[tuple[str, str]]] | None:
+        """Every replacement that the store holds, by page, read at once; None when it cannot be read."""
+        from . import unit_edges
 
         try:
-            return unit_edges.current_supersessions(self.root, paths, relation_registry.load_registry(self.root))
-        except Exception:  # noqa: BLE001 - each page then asks for itself, and reports its own failure
+            with self._as_producer():
+                return unit_edges.current_supersessions(self.root, None, relation_registry.load_registry(self.root))
+        except Exception:  # noqa: BLE001 - each page that is folded then asks for itself
             log.warning("context catalogue: the stored replacements could not be read at once", exc_info=True)
             return None
 
-    def _corrections(self, rel: str, frontmatter: Mapping[str, Any], body: str) -> tuple[page_preview.Correction, ...]:
-        """The page's corrections. A whole fold reads as the owner, as every audience shares its rows (`hold_manifest`)."""
-        from .governance import principal
+    def _replacements_of(self, rel: str) -> Sequence[tuple[str, str]] | None:
+        """The replacements that the store holds for one page; None when they cannot be read."""
+        from . import unit_edges
 
-        reader = principal.owner_local_producer(self.root, "context_catalogue") if self.only is None else nullcontext()
-        with reader:
-            return page_preview.of_page(self.root, rel, frontmatter, body, stored=self.replacements)
+        if self.replacements is not None:
+            return self.replacements.get(rel, ())
+        try:
+            with self._as_producer():
+                return unit_edges.current_supersessions(
+                    self.root, (rel,), relation_registry.load_registry(self.root),
+                ).get(rel, ())
+        except Exception:  # noqa: BLE001 - the row says that they were not read, and a later fold reads them
+            log.warning("context catalogue: the stored replacements of a page could not be read", exc_info=True)
+            return None
+
+    def _replacement_candidates(self) -> set[str]:
+        """Pages whose stored replacements are not the ones that their row was made with."""
+        if self.replacements is None:
+            return set()
+        return {
+            row.path for entry_id, row in self.stored.items()
+            if entry_id == row.path and row.replacements != _replacement_state(self.replacements.get(row.path, ()))
+        }
+
+    def _corrections(
+        self, rel: str, frontmatter: Mapping[str, Any], body: str, replacements: Sequence[tuple[str, str]] | None,
+    ) -> tuple[page_preview.Correction, ...]:
+        with self._as_producer():
+            return page_preview.of_page(
+                self.root, rel, frontmatter, body, stored={rel: replacements or ()}, registries=self.relations,
+            )
 
     def _owes_full(self, basis: str, *, fill_tags: bool) -> bool:
         """Whether only a fold of every page brings the rows to the vault."""
@@ -1442,7 +1486,7 @@ class _Fold:
             # A moved status registry or conventions file can change any row's class or kind.
             basis == "moved"
             or self.meta.get("conventions_hash") != self.registry.conventions_hash
-            # Rows from before `entry_tags` or `correction` lack them: one full fold stores them, with no wipe.
+            # Rows from before `entry_tags` or `corrections` lack them: one full fold stores them, with no wipe.
             or (fill_tags and self.meta.get("entry_tags_filled") != CORRECTIONS_FILLED)
         )
 
@@ -1675,7 +1719,8 @@ class _Fold:
         title = _title(*titles)
         skill = vault_skills.recognise(rel, frontmatter)
         # A skill's description says what the page is for; its observations do not correct that.
-        corrections = () if skill else self._corrections(rel, frontmatter, page.body)
+        replacements = self._replacements_of(rel)
+        corrections = () if skill else self._corrections(rel, frontmatter, page.body, replacements)
         # A skill's authored description is what the page says it is for, so it leads the row.
         description, origin = _describe(
             skill.description if skill else frontmatter.get("summary"),
@@ -1716,7 +1761,8 @@ class _Fold:
             skill_when=vault_skills.when_to_use(frontmatter) if skill else "",
             profile=self.types.selects(activation.normalized_page_type(frontmatter.get("type")), note_types.profile),
             collection_profile=self._collection_profile(rel),
-            correction=page_preview.notice(corrections, _plain_lede(page.body, rel), keep_stated=True) if corrections else "",
+            corrections=page_preview.to_row(corrections),
+            replacements=_replacement_state(replacements),
         )
 
     def _mirror_other_anchors(self) -> None:
@@ -2032,7 +2078,7 @@ def _graph_token(vault_root: Path, prove: bool | str = True) -> str:
 
 def _membership_edges(vault_root: Path, prove: bool | str = True) -> tuple[str, list[tuple[str, str]]]:
     """The authored edges of every relation kind with the membership behaviour, or why there are none to read."""
-    from . import epistemic_graph, relation_registry
+    from . import epistemic_graph
 
     registry = relation_registry.load_registry(vault_root)
     keys = sorted(registry.keys_with("membership"))
@@ -2044,8 +2090,18 @@ def _membership_edges(vault_root: Path, prove: bool | str = True) -> tuple[str, 
     return result.status, list(result.edges)
 
 
+def _replacement_state(replacements: Sequence[tuple[str, str]] | None) -> str:
+    """Identity of the replacements that the store holds for a page: empty for none, and a mark of its own for unread."""
+    if replacements is None:
+        return "unread"
+    return hashlib.sha256(json.dumps(sorted(replacements)).encode("utf-8")).hexdigest()[:16] if replacements else ""
+
+
 def _stored(conn: sqlite3.Connection, ids: list[str] | None = None, *, yielding: bool = False) -> list[_Stored]:
-    sql = "SELECT entry_id, kind, anchor_kind, path, status, lifecycle_class, source_signature, collection_profile FROM entries"
+    sql = (
+        "SELECT entry_id, kind, anchor_kind, path, status, lifecycle_class, source_signature, collection_profile,"
+        " replacements FROM entries"
+    )
     return [_Stored(*row) for row in _selected(conn, sql, "entry_id", ids, yielding=yielding)]
 
 
@@ -2313,7 +2369,7 @@ def ensure_unlisted(
             freshness_stamp and catalogue.freshness_stamp() == freshness_stamp
             # A new project moves the activation index and no page, so the stamp alone does not tell of it.
             and catalogue.mirrored_activation_token() == json.dumps(list(index.token()))
-            and not catalogue.pending() and catalogue.tags_filled() and not catalogue.edges_owed()
+            and not catalogue.pending() and catalogue.corrections_filled() and not catalogue.edges_owed()
             and _rules_hold(root, catalogue)
         ):
             return READY, catalogue, index_stale
@@ -2336,10 +2392,11 @@ def _advance(
     with `visible` is not told of a movement that shows nothing it may see (`view_lag.catalogue_only_withheld`): it
     would learn that something else changed. The two folds that every row needs, moved by no page, are told to all.
     """
-    # A catalogue from before `entry_tags` serves its rows, marked stale, while one background fold stores the tags.
-    if not catalogue.tags_filled():
+    # A catalogue from before `entry_tags` or the corrections serves its rows, marked stale, while one background fold
+    # stores them.
+    if not catalogue.corrections_filled():
         # The fill is a full fold, so it also brings in the freshness delta.
-        return _catch_up(root, freshness_stamp, fold, "tags_not_filled", cold=cold)
+        return _catch_up(root, freshness_stamp, fold, "corrections_not_filled", cold=cold)
     if not _rules_hold(root, catalogue):
         return _catch_up(root, freshness_stamp, fold, "rules_moved", cold=cold)
     if fold == FOLD_BACKGROUND and _graph_arrived(root, catalogue):
