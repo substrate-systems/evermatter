@@ -244,6 +244,21 @@ def _with_always(packet: dict[str, Any]) -> dict[str, Any]:
     return packet
 
 
+@pytest.mark.parametrize("size", range(2000, 6001, 400))
+def test_marked_skills_take_no_rule_lead_or_word_of_the_status(vault: Path, reply_text, size: int) -> None:
+    """Catches marked skills that do not fit but still shorten the reply, and ones that cost what the turn itself found."""
+    marked = _packet()
+    marked["skills"] |= {"always_advice": "Use these in every turn where one applies.",
+                         "always": [_skill(f"kiln-{n}", "Log a kiln fault, unasked, when a firing goes wrong. " * 7) for n in range(3)]}
+    plain, reply = (json.loads(reply_text(packet, max_chars=size, turn="what did the potter say on tuesday")) for packet in (_packet(), marked))
+
+    shown = (reply.get("skills") or {}).get("always") or []
+    assert reply["user_summary"] == plain["user_summary"] or shown
+    for name in ("standing_rules", "task_context"):
+        assert (name in reply) is (name in plain), name
+    assert shown or size < 3200
+
+
 @pytest.mark.parametrize("size", SIZES[1:])
 def test_a_skill_that_is_always_shown_survives_a_short_reply(vault: Path, reply_text, size: int) -> None:
     reply = json.loads(reply_text(_with_always(_packet()), max_chars=size, turn="what did the potter say on tuesday"))

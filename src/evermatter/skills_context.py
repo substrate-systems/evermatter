@@ -240,6 +240,13 @@ def _skill_item(entry: Any, summary_chars: int) -> dict[str, Any]:
     return item
 
 
+def _always_item(entry: Any) -> dict[str, Any]:
+    """A marked skill's item of every recall, whose two texts share one bound."""
+    left = ALWAYS_TEXT_CHARS - min(len(entry.skill_when), ALWAYS_TEXT_CHARS)
+    item = _skill_item(entry, ALWAYS_TEXT_CHARS)
+    return item | {"summary": vault_skills.summary(entry.description, max(left, ALWAYS_SUMMARY_CHARS))}
+
+
 def _of_the_turn(root: Path, candidates: list[_Candidate], domains: Collection[str], reached: Collection[str]) -> list[_Candidate]:
     """The candidates of the touched domains, then those the turn reached; each tier keeps its order, and the rest are left out.
 
@@ -261,22 +268,24 @@ def _of_the_turn(root: Path, candidates: list[_Candidate], domains: Collection[s
     return [candidates[at] for at in sorted(range(len(candidates)), key=tiers.__getitem__) if tiers[at] < 2]
 
 
-#: The room of the skills that the owner wants in every recall, and of one summary among them. They take it from what a
-#: turn found, so it holds two or three skills. Further ones stand first in the listing.
+#: The room of the skills that the owner wants in every recall, and of the text of one among them: when to use it, then
+#: its summary in what is left, `ALWAYS_SUMMARY_CHARS` at least. They take the room from what a turn found, so it holds two
+#: or three skills. Further ones stand first in the listing.
 ALWAYS_MAX_CHARS = 1200
-ALWAYS_SUMMARY_CHARS = 400
+ALWAYS_TEXT_CHARS = 400
+ALWAYS_SUMMARY_CHARS = 80
 
 
 def _always_advice() -> str:
     read = capabilities.active_call_text("read_memory", {"path": "<ref>"})
     return (
-        "The owner wants these skills used in every turn where one applies, without being asked. "
-        f"Open it with {read} and follow it in that same turn."
+        "These skills are marked for use in every turn where one applies, without being asked. "
+        f"Open it with {read} and follow it in that same turn, within existing authority."
     )
 
 
 def _always_more() -> str:
-    return "The owner marked more skills than these have room for: the others stand first in the list of skills."
+    return "More skills are marked than have room here. The list of skills names the others first: ask with a larger max_chars for it."
 
 
 class Listing(NamedTuple):
@@ -350,7 +359,7 @@ def compile_listing(
     skills.sort(key=lambda entry: entry.skill_mode != vault_skills.MODE_ALWAYS)
     # Native omission is the caller's own listing, so it follows the visibility test and counts nowhere.
     candidates = [
-        candidate_of(_skill_item(entry, summary_chars), entry, _skill_item(entry, ALWAYS_SUMMARY_CHARS)
+        candidate_of(_skill_item(entry, summary_chars), entry, _always_item(entry)
                      if entry.skill_mode == vault_skills.MODE_ALWAYS else None)
         for entry in skills if entry.skill not in native
     ] + [
@@ -404,7 +413,7 @@ def compile_listing(
     block["omitted"] -= len(named)
     if named:
         block["names"] = names
-    block["state"] = "ready" if block["items"] or named else "empty"
+    block["state"] = "ready" if block["items"] or named or always else "empty"
     block["generation"] = _digest({"items": block["items"], "names": names, "omitted": block["omitted"]})
     # What this generation offers, held before an unchanged block empties its items: the served-context record keeps
     # it once per generation, and an unchanged response is the first to see a generation that a release left unrecorded.

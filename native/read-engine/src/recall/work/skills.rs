@@ -40,8 +40,9 @@ impl Modes {
 #[serde(deny_unknown_fields)]
 struct Always {
     mode: String,
-    /// The most characters of their lines, and of one summary.
+    /// The most characters of their lines, of the text of one, and what its summary has at least.
     lines: usize,
+    text: usize,
     summary: usize,
     advice: String,
     /// Said where the lines have no room for all of them.
@@ -109,7 +110,12 @@ impl Part for Skills {
         let (mut used, mut used_always, mut more) = (0, 0, false);
         for item in self.items(recall) {
             if self.marked(&item) {
-                let longer = self.skill(item.offer, item.name, rules.always.summary);
+                let text = rules.always.text;
+                let left = text - length(&item.offer.when).min(text);
+                let longer = Item {
+                    summary: summary(&item.offer.description, left.max(rules.always.summary)),
+                    ..self.skill(item.offer, item.name, text)
+                };
                 if fits(&mut used_always, length(&self.line(&longer)) + 1, rules.always.lines) {
                     always.push(longer);
                     continue;
@@ -137,7 +143,7 @@ impl Part for Skills {
         let items = J::Arr(listed.iter().map(|item| self.served(item)).collect());
         let digested = J::obj([("items", items.clone()), ("names", names.clone()), ("omitted", omitted.clone())]);
         let generation = sha256::hex_digest(pyjson::sorted_as_written(&digested)?.as_bytes())[..24].to_owned();
-        let some = !(listed.is_empty() && named.is_empty());
+        let some = !(listed.is_empty() && named.is_empty() && always.is_empty());
         // A caller that holds exactly these items gets none of them again, but still those that follow its turn.
         let unchanged = some && recall.asked.token.skills.as_ref() == Some(&generation);
         let state = if unchanged { "unchanged" } else if some { "ready" } else { "empty" };

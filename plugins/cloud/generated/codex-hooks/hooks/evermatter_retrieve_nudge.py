@@ -4275,7 +4275,7 @@ def _skill_names_only(block: object, *, complete: bool = False) -> str:
     if not isinstance(block, dict) or block.get("state") not in ("ready", "behind"):
         return ""
     named = block.get("names") or {}
-    items = block.get("items") or ()
+    items = (*(block.get("always") or ()), *(block.get("items") or ()))
     lines = []
     for kind, label in (_SKILLS_NAMES_GROUPS if complete else _SKILLS_NAMES_GROUPS[:1]):
         listed = [
@@ -4302,12 +4302,15 @@ def _skill_names_only(block: object, *, complete: bool = False) -> str:
 def _format_skills_block(block: object) -> str:
     """The skills and collections the service lists, whole lines under one framing line, then the turn's unlisted items.
 
-    A held (unchanged) or empty listing renders no listing; `turn_items` render on every turn that has them. The block
+    A held (unchanged) or empty listing renders no listing; `always` and `turn_items` render on every turn that has them. The block
     has its own bounds beside the working set's, so it takes nothing from the map's room.
     """
     if not isinstance(block, dict):
         return ""
     parts: list[str] = []
+    always = _skill_lines(block.get("always"))
+    if always:
+        parts.extend([_SKILLS_FRAME + " ".join(str(block.get("always_advice") or "").split()), *always])
     # A `behind` block lists what the service holds and says that a recent skill write may be missing from it.
     listed = block.get("state") in ("ready", "behind")
     lines = _skill_lines(block.get("items")) if listed else []

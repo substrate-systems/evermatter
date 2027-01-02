@@ -27,7 +27,7 @@ OMITTED = "omitted"
 #: without a rule, and leaves one with a rule. `_ROW` leaves the rows of the title that the message writes.
 _ABOUT, _USE, _OWN, _METHODS, _LEAD, _NO_RULE, _GONE = "about", "use", "own", "methods", "lead", "no_rule", "gone"
 _ROW = "row"
-#: Away whole, with the skills that the owner wants always shown: only where nothing else but the first lead is left to cut.
+#: Away whole, with the skills that the owner wants always shown.
 _ALL = "all"
 _POLICY, _RULES = "capture_policy", "standing_rules"
 #: The optional blocks in the order they yield, first to go first. A block that this names nowhere goes before all of
@@ -175,7 +175,7 @@ def fit(
     work = _Cutting(packet, reply, dict(appended), limit, turn=turn, own_chars=own_chars, grows=grows,
                     policy_in_full=policy_in_full)
     best: Fitted | None = None
-    held = (0 if work.reached else -1, False, False)
+    held = (0 if work.reached else -1, False, 0, False)
     for form in _FORMS:
         if form in (_MARKED, _RAISED) and not work.marks:
             continue
@@ -199,8 +199,8 @@ class _Cutting:
     ) -> None:
         self.packet, self.appended, self.limit, self.grows = packet, appended, limit, grows
         self.own = _own_skills(packet, turn, own_chars) if "skills" in uncut else []
-        #: The level of the skills block that holds only the skills that the owner wants always shown; 0 without one.
-        self.always = int("skills" in uncut and bool(packet["skills"].get("always")))
+        #: How many skills the owner wants always shown: the first levels of the skills block hold these alone.
+        self.always = len(packet["skills"].get("always") or ()) if "skills" in uncut else 0
         # Only blocks that the reply carries: one that the projection already left out is not a cut.
         named = [name for name in uncut if name in packet and name not in _STATUS]
         #: The forms of each block that shortens by form, the shortest first: the policy's shortest is status.
@@ -228,10 +228,16 @@ class _Cutting:
             self.steps = [*self.steps, ("records", _GONE)]
             self.last = [*self.last, ("records", _GONE)]
         if self.always:
-            # Before the first lead alone: what the turn found is worth more than what rides on every call.
-            at = self.last.index(gone) if self.leads else len(self.last)
-            self.last = [*self.last[:at], ("skills", _ALL), *self.last[at:]]
+            self.steps, self.last = self._with_always(self.steps), self._with_always(self.last)
         self.wants = self._held(self.full, _WHOLE)
+
+    def _with_always(self, steps: list[tuple[str, str]]) -> list[tuple[str, str]]:
+        """The steps with the one that takes the always shown skills: behind all but what yields last, from a rule in
+        force, the row of the title and the first lead on."""
+        kept = {*_STEPS[_STEPS.index((_RULES, _NO_RULE)):], ("records", _LEAD), ("task_context", _LEAD)}
+        at = next((index for index, step in enumerate(steps) if step in kept), len(steps) - ("records" in self.forms))
+        lead = [("task_context", _LEAD)] if self.leads else []
+        return [*steps[:at], *lead, ("skills", _ALL), *steps[at:]]
 
     def _fullest(self, name: str) -> int:
         if name in self.forms:
@@ -257,20 +263,21 @@ class _Cutting:
         partial = block.get("state") not in ("ready", "empty") or block.get("overflow_refs") or block.get("omitted")
         return level < self.rules or bool(partial)
 
-    def _held(self, levels: Mapping[str, int], form: int) -> tuple[int, bool, bool]:
+    def _held(self, levels: Mapping[str, int], form: int) -> tuple[int, bool, int, bool]:
         """How much a reply holds of what it should, the most wanted first, to compare the forms of the status by.
 
         That is how many of four it holds: something that the turn reached, the first lead, a rule in force, the row whose
-        title the message writes. Then the lead before the others, and an own skill last: it is worth the agenda's rows,
-        never a marked one or the words of the status, and it never stands in for a find.
+        title the message writes. Then the lead before the others, the always shown skills, and an own skill last: a skill is
+        worth the agenda's rows, never a marked one or the words of the status, and it never stands in for a find.
         """
         reached = [name for name in self.reached if levels[name]]
-        own = bool(self.own) and levels["skills"] > self.always and form < (_COUNTS if self.marks else _SHORT) and (
-            bool(reached) or not self.reached)
+        skills = form < (_COUNTS if self.marks else _SHORT) and (bool(reached) or not self.reached)
+        always = min(levels["skills"], self.always) if self.always and skills else 0
+        own = bool(self.own) and levels["skills"] > self.always and skills
         # The first lead is the block's first item, so any level holds it.
         lead = self.leads and "task_context" in reached
         row = self.row and levels["records"] > 1
-        return bool(reached) + lead + (_RULES in reached) + row, lead, own
+        return bool(reached) + lead + (_RULES in reached) + row, lead, always, own
 
     def _floor(self, name: str, how: str) -> int:
         if how == _NO_RULE:
@@ -291,7 +298,7 @@ class _Cutting:
             return self.always + (max(len(self.own), 1) if how == _OWN else 0)
         return 0
 
-    def fitted(self, form: int) -> tuple[Fitted, tuple[int, bool, bool]] | None:
+    def fitted(self, form: int) -> tuple[Fitted, tuple[int, bool, int, bool]] | None:
         """The fullest reply with this form of the status, and how much of what is wanted it holds."""
         steps = self.last if form == _SHORT else self.steps
         low, high = 0, len(steps)
@@ -361,8 +368,8 @@ class _Cutting:
         if name in self.forms:
             return self.forms[name][level - 1]
         if name == "skills":
-            if level == self.always:
-                return {key: block[key] for key in ("always_advice", "always")}
+            if level <= self.always:
+                return {"always_advice": block["always_advice"], "always": block["always"][:level]}
             return _own_block(block, self.own[:level - self.always])
         items = _items(block, name)
         kept = items[:level]

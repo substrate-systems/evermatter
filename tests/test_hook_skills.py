@@ -44,6 +44,18 @@ def test_a_block_with_nothing_new_to_say_renders_no_skills(state):
     assert "skills" not in _render({"map": MAP, "skills": _skills(state)})
 
 
+@pytest.mark.parametrize("state", ["ready", "unchanged", "behind"])
+def test_a_marked_skill_renders_on_every_turn_and_keeps_its_name_where_only_names_fit(state):
+    """Catches a client with this hook losing the very skill that its owner marked as never to be missed."""
+    always = [{"kind": "skill", "name": "log-a-fault", "summary": "Log a fault, unasked.", "ref": "Skills/log-a-fault/SKILL.md"}]
+    block = _skills(state, always=always, always_advice="Use these in every turn where one applies.")
+
+    text = _render({"map": MAP, "skills": block})
+
+    assert "Use these in every turn where one applies.\n- skill log-a-fault: Log a fault, unasked. [Skills/log-a-fault/SKILL.md]" in text
+    assert state == "unchanged" or "- skills, by name: log-a-fault" in hook._skill_names_only(block)
+
+
 def test_a_behind_block_still_lists_its_skills_and_says_they_may_be_out_of_date():
     """A listing the service cannot confirm is still the owner's skills; dropping it would hide every skill."""
     items = _skills()["items"]

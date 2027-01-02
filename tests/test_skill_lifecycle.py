@@ -98,7 +98,7 @@ def test_a_marked_skill_without_room_stands_first_in_the_list_and_the_reply_says
     shown = _always(block)
     assert shown == names[:len(shown)] and 0 < len(shown) < len(names)
     assert _names(block)[:len(names) - len(shown)] == names[len(shown):]
-    assert "first in the list" in block["always_advice"]
+    assert "names the others first" in block["always_advice"]
     assert vault_skills.chars({"items": block["always"]}) <= skills_context.ALWAYS_MAX_CHARS
 
 
