@@ -58,6 +58,8 @@ pub struct Rules {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
     pub reference: String,
+    /// The key of its occurrence in the index (`unit_ref`).
+    pub key: String,
     /// The unit as its author wrote it: its sentence, then its tags and its `(context)`.
     pub text: String,
     /// Its sentence alone.
@@ -234,6 +236,26 @@ impl<'a> Session<'a> {
         Ok(found)
     }
 
+    /// The units of `paths` that hold a word of `query`, best first, each by its page and its key: the ranked read of
+    /// `lexstore._semantic_unit_query` by the text index's own statistics.
+    pub fn matched(&self, query: &str, paths: &BTreeSet<&str>, limit: usize) -> Result<Vec<(String, String)>, Reason> {
+        let lost = |error| self.reader.fail(Reason::StoreError)(error);
+        let paths = serde_json::to_string(paths).map_err(|_| Reason::StoreError)?;
+        let mut statement = self
+            .reader
+            .conn
+            .prepare_cached(
+                "SELECT u.parent_path, u.unit_ref FROM unit_fts CROSS JOIN semantic_units u ON u.rowid = unit_fts.rowid \
+                 WHERE unit_fts MATCH ? AND u.in_kb = 1 AND u.parent_path IN (SELECT value FROM json_each(?)) \
+                 ORDER BY bm25(unit_fts), u.parent_path, u.source_order LIMIT ?",
+            )
+            .map_err(lost)?;
+        let rows = statement
+            .query_map((query, paths, limit as i64), |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(lost)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(lost)
+    }
+
     /// `session_units.admit`, for every unit of the pages that `accepts` takes.
     pub fn admit<'p>(
         &self,
@@ -341,6 +363,7 @@ impl<'a> Session<'a> {
             found.push(Candidate {
                 line: Line {
                     reference,
+                    key: unit.key.clone(),
                     text: authored(content, tags, said).trim_matches(space).to_owned(),
                     sentence: content.trim_matches(space).to_owned(),
                     title: self.pages.page(path)?.title.clone(),
@@ -771,6 +794,7 @@ mod tests {
     fn line(text: &str, check_by: Option<&str>, live: bool, ended: bool) -> Line {
         Line {
             reference: format!("ref#{text}"),
+            key: text.to_owned(),
             text: text.to_owned(),
             sentence: text.to_owned(),
             title: String::new(),

@@ -23,9 +23,18 @@ from test_working_set_carry import (  # noqa: F401
     budget_free,
 )
 
-from evermatter import bm25, commands, find, lexstore, working_set, working_set_runtime
+from evermatter import (
+    bm25,
+    commands,
+    find,
+    lexstore,
+    matching_lines,
+    working_set,
+    working_set_index,
+    working_set_runtime,
+)
 from evermatter.governance import egress
-from evermatter.governance.principal import request_scope
+from evermatter.governance.principal import owner_principal, request_scope
 from evermatter.vault_store import read
 
 SECRET_TAG = "tags: [secret]\n"
@@ -92,6 +101,49 @@ def test_a_restricted_unit_query_weighs_words_as_if_the_withheld_pages_were_abse
 
     assert [path for path, _ref, _score in present] == [pruning, orchard]
     assert present == absent
+
+
+def test_withheld_lines_do_not_move_the_matching_lines_of_a_recall(vault, monkeypatch):
+    """A recall counts words over the released pages alone. Counted over withheld ones too, the order of a guest's own
+    lines would tell that those pages exist."""
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    lantern = "Knowledge Base/Notes/Insights/Mast lantern.md"
+    turn = "Is the mast lantern or the mast flag the older one?"
+    released = {
+        lantern: "---\ntitle: Mast lantern\ntype: insight\nstatus: active\n---\n\n# Mast lantern\n\n"
+        "- [fact] The mast lantern burns oil. ^oil\n- [fact] The mast flag is torn. ^torn\n",
+        **{
+            f"Knowledge Base/Notes/Grove/Ladder {n:02d}.md": unit_page(f"Ladder {n:02d}", f"Orchard ladder {n}. ^c")
+            for n in range(6)
+        },
+    }
+    withheld = {
+        f"Knowledge Base/Notes/Shed/Ship {n:02d}.md":
+        unit_page(f"Ship {n:02d}", f"The lantern of ship {n} burns oil. ^s", SECRET_TAG)
+        for n in range(12)
+    }
+    store_vault(vault, released, withheld)
+
+    compile_block = matching_lines.compile_block
+    monkeypatch.setattr(  # the page joins the reach as the link of a served lead would
+        matching_lines, "compile_block",
+        lambda root, caller, *, reach, **kwargs: compile_block(root, caller, reach={*reach, lantern}, **kwargs),
+    )
+
+    def lines(caller):
+        clear_reader_caches(vault)
+        working_set_runtime.reset_caches_for_tests()
+        working_set_index.WorkingSetIndex(vault).rebuild()
+        with request_scope(caller):
+            return commands.op_activate_context(vault, turn=turn, max_chars=8000)["matching_lines"]
+
+    present = lines(EXTERNAL)
+    owner = lines(owner_principal(surface="library"))
+    delete_pages(vault, withheld)
+
+    assert [item["text"] for item in present["items"]] == ["The mast lantern burns oil.", "The mast flag is torn."]
+    assert "Shed" not in str(present) and owner["items"] != present["items"]
+    assert lines(EXTERNAL) == present
 
 
 def test_a_restricted_unit_query_over_more_matches_than_one_transport_batch_completes(vault, monkeypatch):

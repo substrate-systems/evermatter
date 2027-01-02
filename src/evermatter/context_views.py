@@ -2020,6 +2020,7 @@ def activation_packet(
     known_profiles: Mapping[str, str] | None = None, turn: str = "", focus: str = "", snapshot: Any = None,
     positions: Callable[[CallerView], dict[str, Any]] | None = None,
     standing_rules: Callable[[CallerView, Mapping[str, Any]], dict[str, Any]] | None = None,
+    matching_lines: Callable[[CallerView, Mapping[str, Any], Any], dict[str, Any] | None] | None = None,
     reached: Callable[[], Collection[str]] | None = None,
     repository: str | None = None, workspace: str | None = None, repositories: Sequence[str] = (),
 ) -> dict[str, Any]:
@@ -2063,6 +2064,10 @@ def activation_packet(
     `standing_rules` compiles the rules-in-force block from the caller view and the turn slice, right after the
     slice, inside the hold that keeps task discovery's reserve, so a deadline that cuts discovery still serves it.
     It has its own bound and takes nothing from `max_chars`. With the slice turned off it is `unavailable`.
+
+    `matching_lines` compiles the lines that match the turn on the pages it reached, from the caller view, the packet so
+    far and the reading of the domain profiles. It runs after every block whose lines it must not repeat, has its own
+    bound, and gives None when no line matches.
     """
     with working_set_runtime.turn_vector_scope():
         if purpose is not None:
@@ -2072,16 +2077,16 @@ def activation_packet(
                     packet_limit=packet_limit, task_context=task_context, spent_after=spent_after,
                     native_skills=native_skills, known_skills=known_skills, known_stance=known_stance,
                     known_profiles=known_profiles, turn=turn, focus=focus, snapshot=snapshot, positions=positions,
-                    standing_rules=standing_rules, reached=reached, repository=repository, workspace=workspace,
-                    repositories=repositories,
+                    standing_rules=standing_rules, matching_lines=matching_lines, reached=reached, repository=repository,
+                    workspace=workspace, repositories=repositories,
                 )
         return _activation_packet(
             vault_root, max_chars, purpose, generation, timings, turn_leads, known_generation,
             packet_limit=packet_limit, task_context=task_context, spent_after=spent_after,
             native_skills=native_skills, known_skills=known_skills, known_stance=known_stance,
             known_profiles=known_profiles, turn=turn, focus=focus, snapshot=snapshot, positions=positions,
-            standing_rules=standing_rules, reached=reached, repository=repository, workspace=workspace,
-            repositories=repositories,
+            standing_rules=standing_rules, matching_lines=matching_lines, reached=reached, repository=repository,
+            workspace=workspace, repositories=repositories,
         )
 
 
@@ -2112,6 +2117,7 @@ def _activation_packet(
     known_profiles: Mapping[str, str] | None = None, turn: str = "", focus: str = "", snapshot: Any = None,
     positions: Callable[[CallerView], dict[str, Any]] | None = None,
     standing_rules: Callable[[CallerView, Mapping[str, Any]], dict[str, Any]] | None = None,
+    matching_lines: Callable[[CallerView, Mapping[str, Any], Any], dict[str, Any] | None] | None = None,
     reached: Callable[[], Collection[str]] | None = None,
     repository: str | None = None, workspace: str | None = None, repositories: Sequence[str] = (),
 ) -> dict[str, Any]:
@@ -2378,6 +2384,12 @@ def _activation_packet(
         elif "domain_profiles" in packet:
             # Read first, but served in its usual place: the read engine gives the same reply in the same order.
             packet["domain_profiles"] = packet.pop("domain_profiles")
+        if matching_lines is not None and not says_nothing:
+            # After the profiles, the last block whose lines it must not repeat.
+            with find_types.timing_span(timings, "working_set.matching_lines"):
+                matching_block = matching_lines(prepared.caller, packet, reading)
+            if matching_block is not None:
+                packet["matching_lines"] = matching_block
         # Recurrence pointers use only the space remaining after the map and leads.
         with request_budget.optional_read("working_set.recurrence") as run:
             if run and not working_set.budget_exhausted("working_set.recurrence"):

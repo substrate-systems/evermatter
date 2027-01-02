@@ -487,7 +487,7 @@ impl<'a> Reach<'a> {
                 Ok(self.best(corpus, ask, &stems, &test))
             });
         }
-        let Some((stems, test)) = asked(ask, test, |least| self.select(ask.units, least))? else { return Ok(Vec::new()) };
+        let Some((stems, test)) = asked(ask, test, |least| self.select(ask.units, &self.rules.budget(), least))? else { return Ok(Vec::new()) };
         let mut sql = "SELECT fts.rowid, bm25(fts) FROM fts WHERE fts MATCH ?".to_owned();
         let mut values = vec![Value::Text(any(&stems))];
         if let Some(among) = ask.among {
@@ -522,14 +522,25 @@ impl<'a> Reach<'a> {
         best.into_iter().map(|(path, score)| (path.to_string(), score)).collect()
     }
 
+    /// What the unit search matches lines with: the stems of the rarest words, in the order in which they are said
+    /// (`search_semantic_units_result` with `query_units`). None when no page holds a word.
+    pub fn line_query(&self, units: &[Unit], most_units: usize, most_stems: usize) -> Result<Option<String>, Reason> {
+        let budget = Budget { most_units, most_stems, ..self.rules.budget() };
+        let (kept, _) = self.select(units, &budget, 1)?;
+        let mut seen = HashSet::new();
+        let stems: Vec<String> =
+            kept.into_iter().flat_map(|unit| unit.stems).filter(|stem| seen.insert(stem.clone())).collect();
+        Ok((!stems.is_empty()).then(|| any(&stems)))
+    }
+
     /// `select` over the whole scope.
-    fn select(&self, units: &[Unit], least: usize) -> Result<(Vec<Unit>, Vec<Unit>), Reason> {
+    fn select(&self, units: &[Unit], budget: &Budget, least: usize) -> Result<(Vec<Unit>, Vec<Unit>), Reason> {
         // Counted without a read of each hit's row in `pages`.
         let holding = "SELECT COUNT(*) FROM fts \
                        WHERE fts MATCH ? AND +fts.rowid NOT IN (SELECT rowid FROM pages WHERE in_kb < 1)";
         select(
             units,
-            &self.rules.budget(),
+            budget,
             least,
             |stem| self.count(holding, vec![Value::Text(any(&[stem.to_owned()]))]),
             || self.count("SELECT COUNT(*) FROM pages p WHERE p.in_kb = 1", Vec::new()),

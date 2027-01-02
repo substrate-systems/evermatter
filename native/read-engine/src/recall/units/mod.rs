@@ -1,11 +1,12 @@
-//! The parts that serve single units of a page (the stance, the rules in force, the positions and the profiles), and
-//! those that open and close the packet.
+//! The parts that serve single units of a page (the stance, the rules in force, the positions, the profiles and the lines
+//! that match the message), and those that open and close the packet.
 
 use crate::json::J;
 
 use super::parts::Entry;
 
 mod closing;
+mod matching;
 mod moves;
 mod positions;
 mod profiles;
@@ -21,6 +22,7 @@ pub const PARTS: &[Entry] = &[
     standing::PART,
     positions::PART,
     profiles::PART,
+    matching::PART,
     registers::PART,
     moves::PART,
     moves::SETTLED,

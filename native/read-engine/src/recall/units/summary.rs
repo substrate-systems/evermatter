@@ -19,7 +19,7 @@ use super::{items, truthy};
 
 pub const PART: Entry = Entry::ported(
     "user_summary",
-    &["next_action", "next_action_settled", "agenda", "records", "registry_notice"],
+    &["matching_lines", "next_action", "next_action_settled", "agenda", "records", "registry_notice"],
     admit,
 );
 
@@ -29,6 +29,8 @@ const RECORDS: &str = "records";
 const UNAVAILABLE: &str = "unavailable";
 /// The most names that one sentence gives.
 const NAMES: usize = 3;
+/// How a lead that the message names was found.
+const NAMED: &str = "named";
 
 /// `read_engine_recall_units._user_summary`.
 #[derive(Deserialize)]
@@ -285,7 +287,10 @@ impl Summary {
         let mut summary = if leads.is_empty() {
             self.say(if self.unchanged(draft) { "_SUMMARY_HELD" } else { "_SUMMARY_NONE" })?.to_owned()
         } else {
-            let titles: Vec<&str> = leads.iter().map(|item| titled(item)).filter(|title| !title.is_empty()).take(NAMES).collect();
+            // A page that the message names comes first: with many leads, the names could leave it out.
+            let (named, rest): (Vec<&J>, Vec<&J>) = leads.iter().copied().partition(|item| text(item, "match") == NAMED);
+            let titles = named.into_iter().chain(rest).map(titled).filter(|title| !title.is_empty());
+            let titles: Vec<&str> = titles.take(NAMES).collect();
             let (name, one) = if leads.len() == 1 { ("_SUMMARY_LEAD_ONE", "it") } else { ("_SUMMARY_LEADS", "one") };
             let said = self.say(name)?.replace("<n>", &leads.len().to_string()).replace("<titles>", &joined(&titles));
             if leads.iter().any(|item| text(item, "collection_profile") != PLANNING) {
@@ -338,12 +343,22 @@ fn capped(fired: Vec<(Cause, String)>, most: usize) -> Vec<(Cause, String)> {
     kept
 }
 
-/// `_leads`: the leads that the summary counts.
+/// `_leads`: the leads that the summary counts. Without one, the pages of the matching lines are.
 fn leads(draft: &Draft) -> Vec<&J> {
-    [("task_context", "candidates"), ("turn_slice", "items"), ("positions", "items")]
+    let leads: Vec<&J> = [("task_context", "candidates"), ("turn_slice", "items"), ("positions", "items")]
         .into_iter()
         .flat_map(|(block, list)| items(draft.get(block), list))
-        .collect()
+        .collect();
+    if !leads.is_empty() {
+        return leads;
+    }
+    let mut pages: Vec<&J> = Vec::new();
+    for line in items(draft.get("matching_lines"), "items") {
+        if !pages.iter().any(|known| text(known, "page_ref") == text(line, "page_ref")) {
+            pages.push(line);
+        }
+    }
+    pages
 }
 
 /// `_collection_names`: the titles of up to three collections whose rows the reply does not hold.
@@ -390,7 +405,7 @@ fn items_of(list: Option<&J>) -> &[J] {
     if let Some(J::Arr(items)) = list { items } else { &[] }
 }
 
-fn text<'j>(value: &'j J, key: &str) -> &'j str {
+pub(super) fn text<'j>(value: &'j J, key: &str) -> &'j str {
     if let Some(J::Str(text)) = value.get(key) { text } else { "" }
 }
 

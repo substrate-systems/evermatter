@@ -263,6 +263,12 @@ class Reading:
         return None
 
 
+def touched_pages(reading: Reading) -> set[str]:
+    """The profile pages of the domains that the profiles block reads for `reading`, also of those that a cap cut."""
+    domains = {*reading.domains(), *reading.cut_selected, *reading.cut_subjects}
+    return {page.path for page in reading.pages if page.domain in domains}
+
+
 def read(
     root: Path, caller: Any, *, turn: str = "", turn_vector: Any = None, catalogue: Any = None,
     lexical: domain_profile_selection.LexicalBasis | None = None, subject_domains: Sequence[str] = (),

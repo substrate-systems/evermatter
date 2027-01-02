@@ -10,7 +10,7 @@ use crate::json::J;
 use crate::protocol::{Reason, Record};
 use crate::recall::asked::{Asked, Token};
 use crate::recall::catalogue::Placement;
-use crate::recall::handed::{HeldProfiles, Touched};
+use crate::recall::handed::{HeldProfiles, Profiled, Touched};
 use crate::recall::map::length;
 use crate::recall::parts::{rules, Draft, Entry, Part};
 use crate::recall::reach::Reach;
@@ -111,6 +111,7 @@ impl Part for Profiles {
         if !self.enabled {
             draft.hold(Touched(Vec::new()));
             draft.hold(HeldProfiles(Vec::new()));
+            draft.hold(Profiled(BTreeSet::new()));
             return Ok(());
         }
         let pages = self.pages(recall)?;
@@ -229,7 +230,9 @@ impl Part for Profiles {
             block.push(("about", J::str(&self.about)));
         }
         let reached = reached.into_iter().map(str::to_owned).collect();
+        let read = domains.into_keys().cloned().collect();
         draft.put("domain_profiles", J::obj(block))?;
+        draft.hold(Profiled(read));
         draft.hold(HeldProfiles(held));
         draft.hold(Touched(reached));
         Ok(())

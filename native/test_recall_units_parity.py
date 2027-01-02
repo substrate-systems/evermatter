@@ -1,5 +1,5 @@
 """Compare the recall parts that serve single units of a page with Python's: the stance, the rules in
-force, the profiles and the registers.
+force, the positions, the profiles, the lines that match the message and the registers.
 
 ``PYTHONPATH=tests pytest -p conftest native/test_recall_units_parity.py`` runs it.
 """
@@ -248,6 +248,57 @@ def test_the_positions_and_the_next_move_are_python_s(vault_root, engine, tmp_pa
     assert [packet.get("initiator") for packet in served][1:3] == [None, "studio-agent"], served[0].get("initiator")
     late = [[*packet].index("next_action") > [*packet].index("agenda") for packet in served if "next_action" in packet]
     assert {*late} == {False, True}, [(packet.get("next_action"), packet["user_summary"]) for packet in served]
+
+
+#: Pages with one line that answers, near lines beside it and lines that no reply may show as current.
+ANSWERS = {
+    f"{SCHEMA}/source-taxonomy.yaml": VOCABULARY[f"{SCHEMA}/source-taxonomy.yaml"],
+    **profile("orchard", "cooking", *(f"[goal] Press apple crate {number} {'with the same crew ' * 9}first" for number in range(1, 9)),
+              "[fact] The cider press was greased after the orchard harvest"),
+    **page("Orchard beehive", "type: insight\nstatus: active\nupdated: 2026-08-04\n", (
+        "- [context] The orchard beehive stands by the wall, and the orchard queen is told of every death in the house. "
+        + "The boxes are counted, painted and stacked. " * 12 + "^long\n\n"
+        "- [preference] I prefer a shallow super on the orchard beehive ^super\n"
+        "- [decision] The orchard beehive is opened before noon ^noon\n"
+        "- [observation] The queen was laying again nine days after the swarm left (2026-05-20) ^laying\n"
+        "- [fact] The queen of \u201cthe wall hive\u201d was marked\tblue\n\n"
+        "## Claim\n- id: ended\n- until: 2020-01-01\n\nThe queen of the orchard beehive was laying all winter.\n\n"
+        "## Claim\n- id: due\n- check_by: 2020-02-02\n\nThe queen starts laying in the orchard when the plum flowers.\n"
+        f"\n- [fact] The swarm log {'says when the queen was laying, and ' * 240}it ends ^swarm\n"
+    )),
+    **{path: text for number in range(5) for path, text in page(
+        f"Orchard diary {number}", "type: insight\nstatus: active\n",
+        "".join(f"- [fact] The queen was seen laying in orchard row {number}{line} (2026-06-0{line + 1})\n" for line in range(4)),
+    ).items()},
+    **page("Old orchard beehive", "type: insight\nstatus: superseded\n", "- [fact] The queen was laying in the old orchard ^old\n"),
+}
+ASKED = (
+    "When did the queen in the orchard beehive start laying again?",
+    {"turn": "When did it start again?", "conversation": {"focus": "the orchard beehive queen laying"}},
+    "Was the Harbinhold cider press greased in the orchard?",
+    "Orchard beehive zymurgy",
+    "Thanks!",
+    {"turn": "When did the queen in the orchard beehive start laying again?", "max_chars": 500},
+)
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_the_lines_that_match_the_message_are_python_s(vault_root, engine, tmp_path, packets):  # noqa: F811
+    """Catches another order, a line that another block of the reply shows already, one served as current after it ended,
+    and a bound that one engine keeps and the other does not."""
+    served = same_parts(vault_root, engine, tmp_path, packets, ANSWERS, ASKED)
+    blocks = [packet.get("matching_lines", {"items": []}) for packet in served]
+    assert all(block["items"] for block in blocks[:3]), blocks
+    assert "matching_lines" not in served[4], served[4]
+    texts = str(blocks)
+    assert "laying all winter" not in texts and "old orchard" not in texts, blocks
+    assert any("review_due" in item for block in blocks for item in block["items"]), blocks
+    assert any(block.get("overflow_refs") for block in blocks), blocks
+    assert any("cider press was greased" in item["text"] for item in blocks[2]["items"]), blocks[2]
+    for packet, block in zip(served, blocks, strict=True):
+        shown = [item["ref"] for name in ("positions", "standing_rules") for item in packet[name]["items"]]
+        assert not {item["ref"] for item in block["items"]} & {*shown}, packet
+        assert len(block["items"]) <= 6, block
 
 
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)
