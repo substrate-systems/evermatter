@@ -148,6 +148,24 @@ def test_setup_writes_nothing_where_a_sync_has_brought_the_first_files(tmp_path,
     assert _names(vault) == before
 
 
+@pytest.mark.parametrize("vault_layout", ["root", "nested"])
+@pytest.mark.parametrize("left", ["an empty folder", "an empty wrapper"])
+def test_the_command_that_setup_names_starts_a_new_vault_in_an_emptied_one(tmp_path, monkeypatch, vault_layout, left) -> None:
+    vault, home = tmp_path / "vault", tmp_path / "home" / "claude"
+    home.mkdir(parents=True)
+    init.init_vault(vault, vault_layout=vault_layout)
+    shutil.rmtree(vault)
+    (vault / "Knowledge Base" if left == "an empty wrapper" else vault).mkdir(parents=True)
+    assert _setup(vault, home, Recorder())[0] == 1
+
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    assert main(["init", str(vault), "--force"]) == 0
+    with library_scope():
+        saved = commands.op_capture_source(
+            vault, load_source_schema(vault), content="High water at six.", title="Tide table", source_kind="session")
+    assert (vault / saved["source"]["path"]).is_file()
+
+
 def test_setup_says_when_a_folder_with_pages_lacks_every_list(tmp_path) -> None:
     vault, home = tmp_path / "vault", tmp_path / "home" / "claude"
     home.mkdir(parents=True)
