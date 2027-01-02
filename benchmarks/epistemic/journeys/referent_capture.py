@@ -30,6 +30,7 @@ from typing import Any
 
 import yaml
 from membench.scoring.gates import states_value
+from membench.starting_list import remove_starting_list
 
 from .collection_replay import StoreBearingUtterance, assert_no_store_bearing_utterance
 
@@ -202,6 +203,7 @@ def seed_inputs(root: Path, *, repo_root: Path | str = REPO_ROOT) -> None:
 
     seed = json.loads(_read_verified(SEED_PATH, repo_root))
     init_vault(root, vault_layout="nested")
+    remove_starting_list(root)
     for page in seed["pages"]:
         path = root / page["path"]
         path.parent.mkdir(parents=True, exist_ok=True)

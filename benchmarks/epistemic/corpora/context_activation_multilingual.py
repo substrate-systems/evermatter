@@ -68,6 +68,8 @@ from dataclasses import asdict, dataclass, fields
 from datetime import UTC, datetime
 from pathlib import Path
 
+from membench.starting_list import remove_starting_list
+
 from epistemic.corpora.context_activation import (
     EXPECTED_STATUSES,
     FixtureError,
@@ -846,6 +848,7 @@ def _build_corpus_in_process(root: Path) -> MultilingualCorpusManifest:
 
     root = Path(root)
     init_vault(root, vault_layout="nested")
+    remove_starting_list(root)
     key_to_path: dict[str, str] = {}
     for key, _language, name, slug, summary, tags in ENTITIES:
         key_to_path[key] = _entity(root, name=name, slug=slug, summary=summary, tags=tags)

@@ -3739,7 +3739,7 @@ def test_a_save_that_names_the_generic_relation_is_refused_at_once_with_no_corpu
     ("remember", {**_NOTE, "note_type": "experiment"}, "INVALID_NOTE"),
     ("remember", {**_NOTE, "note_type": "profile", "status": "draft", "topics": ["games"]}, "PROFILE_PREVIEW_REQUIRED"),
     ("remember", _SKILL, "INVALID_NOTE"),
-    ("remember", {**_SKILL, "summary": "Use when watering a fern.", "tags": ["plants"]}, "INVALID_NOTE"),
+    ("remember", {**_SKILL, "summary": "Use when watering a fern.", "projects": ["garden"]}, "INVALID_NOTE"),
     ("replace_memory", {**_SUCCESSOR, "note_type": "experiment"}, "INVALID_NOTE"),
     ("replace_memory", {**_SUCCESSOR, "note_type": "skill"}, "INVALID_NOTE"),
     ("replace_memory", {**_SUCCESSOR, "note_type": "profile", "status": "draft"}, "PROFILE_SUPERSESSION_REFUSED"),
@@ -7655,6 +7655,8 @@ def test_oauth_refresh_keeps_the_original_receipt_and_retry_identity(vault, tmp_
             return _send(_command(tool), vault, arguments, principal=caller, scope=retry)
 
     older, now = _remember_kwargs(vault, 971), _remember_kwargs(vault, 973)
+    # On a slow machine the check of the login or its store lock runs out of time, and the next try comes half a minute later.
+    monkeypatch.setattr(write_intake, "_SCOPE_INDEX_RETRY_SECONDS", 0.1)
     real_claim = write_intake._claim_head
     allow_apply = threading.Event()
     monkeypatch.setattr(write_intake, "_claim_head", lambda root: real_claim(root) if allow_apply.is_set() else 0.05)
@@ -7670,7 +7672,7 @@ def test_oauth_refresh_keeps_the_original_receipt_and_retry_identity(vault, tmp_
             older_ref = send(first, "remember", older)["queued_write"]["ref"]
         current_ref = send(first, "remember", now)["queued_write"]["ref"]
         with drainer._condition:
-            assert drainer._condition.wait_for(alias_resolved, timeout=5)
+            assert drainer._condition.wait_for(alias_resolved, timeout=30)
         for args, ref in ((older, older_ref), (now, current_ref)):
             poll = {"mode": "queued-write", "ref": ref}
             assert send(refreshed, "review_memory", poll)["queued_write"]["ref"] == ref

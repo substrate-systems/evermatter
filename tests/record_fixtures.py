@@ -8,6 +8,16 @@ from pathlib import Path
 FIXTURES = Path(__file__).with_name("fixtures") / "records"
 
 
+def init_vault_without_lists(root: Path, **options) -> dict:
+    """A new vault without the plan list it starts with, for a test that names each collection it holds."""
+    from evermatter.init import init_vault
+    from evermatter.kbdir import managed_root
+
+    report = init_vault(root, **options)
+    shutil.rmtree(managed_root(root) / "Planning")
+    return report
+
+
 def copy_x3_fixture(destination: Path) -> Path:
     target = _copy_fixture_at("x3", destination, "Health/X3")
     template_target = x3_template_directory(destination)

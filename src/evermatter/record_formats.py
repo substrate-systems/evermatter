@@ -2182,6 +2182,8 @@ class RecordQueryResult:
     unresolved_units: Mapping[str, str] = field(default_factory=dict)
     # Set only on a flat structured MCP page: its query fingerprint, projection and fragment progress.
     page: record_page.PageInfo | None = None
+    # What the query's names were read as, and which columns it asked for that the collection does not have.
+    column_note: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

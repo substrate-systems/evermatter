@@ -1,8 +1,8 @@
 ## Decisions
 
-### 1. Only query columns get a new reading
+### 1. Only query columns and the one field of a read get a new reading
 
-Labels have their own change. Ids, keys, titles, privacy classes, argument names and SQL text resolve as their own specifications say, and this change adds no reading to them. `INV-1041` is one letter away from `INV-1042`, and both can exist, so a reading there could change the wrong row.
+Labels have their own change. Ids, keys, titles, privacy classes and SQL text resolve as their own specifications say, and this change adds no reading to them. An argument name gets one new reading: a listed read that cannot run without one field takes it under a longer or shorter name. A read joins the list only when it writes, previews and queues nothing, and when it refuses a value that names nothing. A read that answers "nothing found" stays out, because the agent would take a misread name for a fact. A second name that a tool declares for a field, such as `path` for `page`, stays as it is. `INV-1041` is one letter away from `INV-1042`, and both can exist, so a reading there could change the wrong row.
 
 A column is safer: a wrong reading changes nothing and the reply names it. A changed letter is no slip, and a letter added or left out counts only in a long word, because two short real names can be one letter apart, such as `contact` and `contract`. Only columns that the caller may see count. A reply that names two candidates could otherwise show a name that is withheld.
 

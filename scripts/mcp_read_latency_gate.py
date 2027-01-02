@@ -303,6 +303,7 @@ asyncio.run(main())
 # Release boundary: each arm is a release with its own interpreter, and the base arm can predate the rename; the D5 removal review flips it.
 INIT_VAULT = """
 import inspect
+import shutil
 import sys
 from pathlib import Path
 from exomem import init
@@ -312,6 +313,8 @@ layout = {'vault_layout': 'nested'} if 'vault_layout' in inspect.signature(init.
 # Trusted offline fixture setup needs an explicit owner binding.
 with library_scope():
     init.init_vault(Path(sys.argv[1]), force=sys.argv[2:] == ['overlay'], **layout)
+# Both arms hold only the collections of the fixture: a release that starts a vault with a plan list loses it here.
+shutil.rmtree(Path(sys.argv[1]) / 'Knowledge Base' / 'Planning' / 'Inbox', ignore_errors=True)
 """
 # Release boundary: each arm is a release with its own interpreter, and the base arm can predate the rename; the D5 removal review flips it.
 INIT_STATE = ("import sys; from pathlib import Path; from exomem import state_migration as m; "
@@ -364,7 +367,7 @@ class Arm:
         environment.update({
             "EVERMATTER_VAULT_PATH": str(self.vault), "EVERMATTER_STATE_ROOT": str(self.state),
             "EVERMATTER_WRITER_LEASE_STATE_DIR": str(self.lease), "EVERMATTER_LOG_DIR": str(self.logs),
-            "EVERMATTER_MODE": "quiet", "EVERMATTER_AUTO_QUIET": "0", "EVERMATTER_FAST_DURABLE_ACK": "1",
+            "EVERMATTER_MODE": "quiet", "EVERMATTER_FAST_DURABLE_ACK": "1",
             "EVERMATTER_DISABLE_WORKING_SET": "0", "EVERMATTER_SEMANTIC_SEGMENTS": "1", "CUDA_VISIBLE_DEVICES": "",
             "EVERMATTER_DISABLE_MEDIA_EXTRACTION": "1", "EVERMATTER_DISABLE_FILE_WATCHER": "1",
             "EVERMATTER_WRITER_LEASE_URL": f"http://127.0.0.1:{self.coordinator_port}",

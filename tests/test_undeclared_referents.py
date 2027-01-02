@@ -30,8 +30,10 @@ from evermatter import (
     init,
     kbdir,
     latency_watch,
+    memory_refs,
     prominence,
     review_state,
+    structured_collections,
 )
 from evermatter import vault as vault_module
 from evermatter.governance import egress, membership, policy
@@ -353,6 +355,7 @@ VOLATILE = re.compile(
     r"|\b[a-z2-7]{7}\.[a-z2-7]{4}\b"
 )
 SCOPE_ID, RULE_ID = "01ARZ3NDEKTSV4RRFFQ69G5FAV", "01ARZ3NDEKTSV4RRFFQ69G5FB0"
+PLAN_LIST_ID = "5f0c1f4e-7c1b-4f0e-9a52-3d1f6a2b8c90"
 
 
 def _withhold_from_external(vault: Path, glob: str) -> None:
@@ -427,6 +430,11 @@ def test_a_restricted_caller_gets_the_same_receipt_and_activation_whether_a_same
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The twin of a withheld entity at another path, at the entity's own default path, and none."""
+    # A new vault may start with a plan list. Its id is drawn at random and the map's digest covers it, so the three
+    # vaults share one. The digest itself stays compared: it must not cover what this caller may not see.
+    monkeypatch.setattr(structured_collections, "assign_missing_id", lambda text: (
+        memory_refs.add_id_to_markdown(text, PLAN_LIST_ID)[0], PLAN_LIST_ID,
+    ))
     seen: dict[str, dict] = {}
     # Compare governance at the same graph readiness, including the twin with no entity write.
     for variant, entity_type in (("other-path", "organization"), ("same-path", "concept"), ("absent", None)):

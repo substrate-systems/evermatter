@@ -834,6 +834,7 @@ def incomplete_save(arguments: Mapping[str, Any], result: Any, *,
         input_not_recorded,
         not_recorded_step,
         omitted_input,
+        planning_left_out,
         recap_links_not_saved,
         relations_not_saved,
     )
@@ -851,6 +852,10 @@ def incomplete_save(arguments: Mapping[str, Any], result: Any, *,
         return {"code": write_intake.INCOMPLETE_SAVE, "committed": True,
                 "message": "the recap was saved without some of the links it was given",
                 "remediation": "Compare the kept links with the recap. Add the missing links that the vault can resolve."}
+    if said := planning_left_out(result):
+        return {"code": write_intake.INCOMPLETE_SAVE, "committed": True, "message": said,
+                "remediation": "Tell the person what was left out. To set it, edit the saved plan item; do not add it again. "
+                               f"{_closing_step()}"}
     if not (names := omitted_input(result)):
         return None
     step = (not_recorded_step(result) if input_not_recorded(result) else
@@ -1415,7 +1420,7 @@ def _settled(vault_root: Path, intake_id: str, stands: str, found: Any) -> _Endi
 def _unproved_input(vault_root: Path, intake_id: str, found: Any) -> dict[str, Any] | None:
     """The failure of a landed redeem whose stored reply does not show that the vault holds the whole kept save."""
     from . import write_intake, write_intake_kept
-    from .mutation_terminal import whole_landing
+    from .mutation_terminal import planning_left_out, whole_landing
 
     with write_intake._store(vault_root, mode="read") as conn:  # noqa: SLF001
         row = conn.execute("SELECT file_states, redeem_key, generation, principal FROM intake "
@@ -1424,6 +1429,8 @@ def _unproved_input(vault_root: Path, intake_id: str, found: Any) -> dict[str, A
             return None
         sent, custody = write_intake_kept.landing_requirements(conn, intake_id)
     can_leave_out = bool(sent and custody is not None and custody.finds_copies)
+    if planning_left_out(found):
+        return incomplete_save({}, found)
     if not whole_landing(custody, found, committed=True, full_reply=True, files=sent):
         return lost_reply(files=can_leave_out)
     if not isinstance(found, Mapping):

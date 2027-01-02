@@ -85,6 +85,8 @@ def store_mode_service(root, engine, layout: str = "nested") -> Iterator[Service
         for name, value in settings.items():
             patch.setenv(name, value)
         patch.setattr(capability, "RELEASED", capability.RELEASED | {capability.VAULT_STORE_DEFAULT_V1})
+        # Without the plan list of a new vault, for the reason that `test_read_page_parity.store_vault` gives.
+        patch.setattr("evermatter.planning.write_first_collection", lambda _root: None)
         with library_scope():
             made = init_vault(root / "vault", vault_layout=layout)
             assert made["store_mode"] is True and mode.store_mode_active(root / "vault")

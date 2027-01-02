@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from array import array
+from collections.abc import Sequence
 from contextlib import closing
 from typing import Any
 
@@ -73,6 +74,15 @@ def _candidates(heads: Heads, head: str) -> list[int]:
 def readable_matches(writer, manifest, head: str) -> tuple[list[tuple[str, str]], str] | None:
     """The `(item_key, item_version)` of each readable row with this id head, and the query snapshot.
 
+    None where `readable_rows` has no answer.
+    """
+    found = readable_rows(writer, manifest, [head])
+    return None if found is None else (found[0].get(head, []), found[1])
+
+
+def readable_rows(writer, manifest, asked: Sequence[str]) -> tuple[dict[str, list[tuple[str, str]]], str] | None:
+    """The `(item_key, item_version)` of each readable row under each of these id heads, and the query snapshot.
+
     None where only the generic scan can answer: a derived collection holds no row here, a caller
     limited to some fields sees public versions, and a very large collection keeps no head map.
     """
@@ -84,18 +94,22 @@ def readable_matches(writer, manifest, head: str) -> tuple[list[tuple[str, str]]
     heads = _heads(writer, cid)
     if heads is None:
         return None
-    candidates = _candidates(heads, head)
+    if len(asked) == 1:
+        candidates = _candidates(heads, asked[0])
+    else:
+        wanted = set(map(hash, asked))  # One pass over the map, however many heads are asked for.
+        candidates = [row_id for number, row_id in zip(*heads, strict=True) if number in wanted]
     if not candidates:
-        return [], snapshot
+        return {}, snapshot
     marks = ",".join("?" * len(candidates))
     found = writer.connection.execute(
         f"SELECT row_id,item_key,row_version,payload_hash FROM items WHERE row_id IN ({marks})", candidates
     ).fetchall()
-    return [
-        (key, tokens.item_version(cid, key, version, payload_hash))
-        for row_id, key, version, payload_hash in found
-        if page_ids.part_head(key) == head and readable(row_id, key)
-    ], snapshot
+    rows: dict[str, list[tuple[str, str]]] = {}
+    for row_id, key, version, payload_hash in found:
+        if (head := page_ids.part_head(key)) in asked and readable(row_id, key):
+            rows.setdefault(head, []).append((key, tokens.item_version(cid, key, version, payload_hash)))
+    return rows, snapshot
 
 
 def named_version(writer, row, item_id: str, *, written, body_given: bool, corrects: str | None) -> str | None:

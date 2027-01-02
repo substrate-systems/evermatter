@@ -482,7 +482,13 @@ class Failure:
 
 
 _SAVE_TEXT = "save the text with content and keep url"
-_TRY_LATER = "call save_source again later"
+#: Nothing is kept of a link whose fetch fails. A model that is not told so writes its recap without the address.
+_KEEP_ADDRESS = (
+    "when the person gave this address, nothing holds it yet, so save it now as content with a source_kind, with what "
+    "they said about it and what it is for"
+)
+_TRY_LATER = f"call save_source again later; {_KEEP_ADDRESS}"
+_CHECK_OR_KEEP = f"check the address, or give a different one; {_KEEP_ADDRESS}"
 
 
 def retry_after_seconds(headers: Mapping[str, str], *, now: dt.datetime | None = None) -> int | None:
@@ -523,34 +529,34 @@ def classify(error: artifacts.SafeFetchError, *, cap: int | None = None) -> Fail
         if status == 403:
             return Failure("failed", "the site is refusing automated access", f"open the page yourself and {_SAVE_TEXT}")
         if status in (404, 410):
-            return Failure("failed", "the item is gone", "check the address, or give a different one")
+            return Failure("failed", "the item is gone", _CHECK_OR_KEEP)
         if status in (429, 503) and "retry-after" in headers:
             seconds = retry_after_seconds(headers)
-            return Failure("failed", "the site is throttling requests", "call save_source again after the wait",
+            return Failure("failed", "the site is throttling requests", f"call save_source again after the wait; {_KEEP_ADDRESS}",
                            None if seconds is None else seconds * 1000)
         if status == 451:
             return Failure("refused", "the site blocks this address for legal reasons", f"{_SAVE_TEXT}, or give a different address")
         if status >= 500:
             seconds = retry_after_seconds(headers)
-            return Failure("failed", "the site had an error; try again later", "call save_source again after the wait",
+            return Failure("failed", "the site had an error; try again later", f"call save_source again after the wait; {_KEEP_ADDRESS}",
                            (seconds or 60) * 1000, diagnostics={"status": status})
-        return Failure("unclassified", "the site answered with an unexpected status", "check the address, or try again later",
+        return Failure("unclassified", "the site answered with an unexpected status", _CHECK_OR_KEEP,
                        diagnostics={"status": status})
     if cause == "too_large":
         named = f"the {cap // (1024 * 1024)} MiB limit for this kind of link" if cap else "the size limit for this kind of link"
         return Failure("refused", f"the file is over {named}", f"give a smaller file, or {_SAVE_TEXT}")
     if cause == "dns":
-        return Failure("failed", "address not found", "check the address, or give a different one")
+        return Failure("failed", "address not found", _CHECK_OR_KEEP)
     if cause == "not_public":
         return Failure("refused", "the address is not a public one", "give the item's public web address")
     if cause == "redirects":
-        return Failure("failed", "the address redirects too many times", "give the final address of the item")
+        return Failure("failed", "the address redirects too many times", f"give the final address of the item; {_KEEP_ADDRESS}")
     if cause == "downgrade":
         return Failure("refused", "the link redirects to a plain http address", "give the item's https address")
     if cause == "timeout":
         return Failure("failed", "try again later", _TRY_LATER, 60_000)
     if cause == "tls":
-        return Failure("failed", "the site's secure connection failed", "check the address, or give a different one")
+        return Failure("failed", "the site's secure connection failed", _CHECK_OR_KEEP)
     if cause == "reset":
         return Failure("failed", "the site closed the connection", _TRY_LATER, 60_000)
     if cause == "robots":
@@ -558,10 +564,10 @@ def classify(error: artifacts.SafeFetchError, *, cap: int | None = None) -> Fail
     if cause == "robots_unavailable":
         return Failure("failed", "the site's fetch rules could not be read; try again later", _TRY_LATER, 60_000)
     if cause == "not_expected":
-        return Failure("failed", "the address did not serve the expected content", "check that the address names the file itself")
+        return Failure("failed", "the address did not serve the expected content", f"check that the address names the file itself; {_KEEP_ADDRESS}")
     if cause == "busy":
         return Failure("failed", "the service is busy; call again", "call save_source again shortly", 30_000)
     if cause == "restarted":
         return Failure("failed", "the service restarted; call again", "call save_source again", 5_000)
-    return Failure("unclassified", "the fetch failed for a reason the service cannot name", "try again later",
+    return Failure("unclassified", "the fetch failed for a reason the service cannot name", _TRY_LATER,
                    diagnostics={"code": error.code, "cause": cause})

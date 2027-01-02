@@ -2121,7 +2121,7 @@ def _dreamer_main(argv: list[str]) -> int:
 
     parser = argparse.ArgumentParser(
         prog="evermatter dreamer",
-        description="Show or set the dreamer, the default-off background worker that "
+        description="Show or set the dreamer, the background worker that "
         "proposes bounded upkeep. on | off | pause | resume write the `dreamer` key in "
         "the per-machine config file, which a running server's worker re-reads within one "
         "poll; a server started with the dreamer off starts its worker within one config "

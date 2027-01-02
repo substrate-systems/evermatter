@@ -1214,7 +1214,8 @@ def dispatch(
                     # The ids go on before the projection is sealed: a sealed payload that changes is refused.
                     from .. import collection_refs
 
-                    projected = collection_refs.mark_rows(projected, profile="records")
+                    projected = collection_refs.mark_rows(
+                        projected, profile="records", declared=writer._operation.field_plan(manifest).manifest.schema.fields)
                     projected = row_ages.mark_reply(vault_root, writer, manifest, projected)
                     projected = writer._operation.query_metadata_evidence(projected, writer, manifest, result)
                 if key is not None and projected.get("rows"):

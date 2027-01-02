@@ -1592,7 +1592,7 @@ and an abstained packet that carries no `map` SHALL keep their shape.
 - **THEN** the packet carries the anchors arrays as before, empty or not
 
 ### Requirement: Activation carries the owner's lowered domains
-When a domain carries a `proactive_capture` value below the vault-wide one, `activate_context` SHALL attach a `capture_scopes` block beside `capture_policy`: one plain sentence per such domain, when the caller's view admits the domain registry. It SHALL name each domain by its key, never its label, and say it outranks the capture policy and every keep-unasked rule. It SHALL NOT depend on the turn, SHALL stay within 600 characters, and SHALL follow the policy's digest delivery.
+When a domain carries a `proactive_capture` value below the vault-wide one, `activate_context` SHALL attach a `capture_scopes` block beside `capture_policy`, when the caller's view admits the domain registry: one plain sentence for each value, the lowest first, with its domains by key, never by label. It SHALL say it outranks the capture policy and every keep-unasked rule. It SHALL NOT depend on the turn, SHALL stay within 600 characters, and SHALL follow the policy's digest delivery.
 
 #### Scenario: A lowered domain is listed
 - **WHEN** the vault-wide value is silent and the domain `health` carries advisory
@@ -1612,7 +1612,7 @@ When a domain carries a `proactive_capture` value below the vault-wide one, `act
 
 #### Scenario: An over-long list ends with a pointer
 - **WHEN** the sentences exceed the bound
-- **THEN** the block ends with the count left out and the settings call that lists them
+- **THEN** the block names the domains of the lowest value first, and ends with the count left out and the settings call that lists them
 
 #### Scenario: A changed value is served once
 - **WHEN** a domain's value changes after the caller received the block
@@ -2061,3 +2061,32 @@ When a `task_context` lead is a collection manifest that declares `capture.metho
 #### Scenario: A failure on the method page costs only the method
 - **WHEN** projecting the declared page fails transiently
 - **THEN** the packet is served with its leads and without the method
+
+### Requirement: A recall that did not finish never reads as absence
+
+When a recall ran out of time or could not read part of memory, found no lead and kept nothing from an earlier recall, `user_summary` SHALL open by saying that memory did not finish searching and cannot say whether it holds this. `user_summary` SHALL name `search_memory` with the names or key words in the message as the next call, and so SHALL `next_action`, in place of `task_refresh`. A search that finished SHALL keep the plain sentence for no match.
+
+#### Scenario: The deadline cuts a recall before it finds a lead
+
+- **WHEN** a message matches only the text of one page, and the deadline arrives before task context is built
+- **THEN** `user_summary` opens with "Memory did not finish searching" and does not say that nothing matches
+- **AND** `next_action` points at `search_memory`
+
+#### Scenario: A cut recall that found a lead
+
+- **WHEN** the deadline cuts a recall that already found a lead
+- **THEN** `user_summary` names the lead and `next_action` keeps `task_refresh`
+
+#### Scenario: A finished search finds nothing
+
+- **WHEN** a recall searched all of memory and found no lead
+- **THEN** `user_summary` says that nothing in the part of memory that was searched matches
+
+### Requirement: An unfinished recall keeps the moves that are not about leads
+
+When a recall did not finish and found no lead, `next_action` SHALL keep a method reset, a review-due stance, a selected method and the catalogue's `skill_check`. `user_summary` SHALL still name `search_memory`.
+
+#### Scenario: Another part failed on the turn that receives the catalogue
+
+- **WHEN** a recall finds no lead, lists the skill catalogue, and an optional block other than task context, positions or topic profiles is unavailable
+- **THEN** `user_summary` names `search_memory` and `next_action` stays `skill_check`

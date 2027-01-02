@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import datetime as dt
+import itertools
 import json
 import re
+import shutil
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
@@ -31,6 +33,7 @@ from . import structured_collections as collections
 from .collection_store import ownership
 from .collection_store.preview import QUERY_RECEIPT_BOUNDARY
 from .governance import egress
+from .kbdir import managed_join
 from .planning_values import PlanningValues, Unavailable
 from .structured_collections import CollectionError, parse_plan_ref
 
@@ -103,6 +106,11 @@ def default_dated(schema: collections.ItemSchema) -> collections.DatedDeclaratio
         starts=WINDOW_START, ends=WINDOW_END if WINDOW_END in schema.fields else None
     )
 
+
+#: What an add with a day may leave out (`without_unfit_state`), the value that says least about the promise first: of
+#: two equally small sets, the one that comes first in this order goes.
+_STATE_FIELDS = ("horizon", STATUS_FIELD, COMMITMENT_FIELD)
+_STARTS_AS_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 #: The one type of both window fields: `_date` reads them as calendar dates, so a plan that lacks them gains this.
 WINDOW_FIELD_TYPE = "date"
@@ -228,6 +236,98 @@ def require_valid_item(
         refusal = records.supplied_value_refusal(manifest, changed)
     if refusal is not None:
         raise refusal
+
+
+def without_unfit_state(
+    vault_root: Path, manifest: collections.CollectionManifest, item: Mapping[str, Any], *, body: str | None = None,
+) -> tuple[Mapping[str, Any], str | None]:
+    """An add's item without the planning values that alone refuse it, and the sentence that says so, or None.
+
+    It applies to an item with a day (`_names_a_day`) whose every other value is right under ``manifest``, which holds
+    the fields that the add declares. The day is then kept as a plain item with a day, and no promise is lost for a
+    horizon that nobody named. What to leave out comes from the commit's own checks (`_new_item_refusal`): the smallest
+    set of `_STATE_FIELDS` without which they pass, and of two equal sets the one that comes first in that order.
+
+    The item comes back as it was sent, for the commit to refuse, where no such set exists, where the vault's own
+    values cannot be read, and for an area, which carries no such values. So does one with a status that the registry
+    does not class as open: without it, something finished would be stored as still to do.
+    """
+    if not leaves_state_out(item) or _is_area(item) or not _names_a_day(manifest, item):
+        return item, None
+    if _new_item_refusal(vault_root, manifest, item, body) is None:
+        return item, None
+    planning_values = PlanningValues(vault_root)
+    supplied = [name for name in _STATE_FIELDS if name in item]
+    refused: dict[str, str] = {}
+    for name in supplied:
+        if (refusal := _governed_refusal(planning_values, item, None, name)) is not None:
+            if refusal.code != "INVALID_PLAN":
+                return item, None
+            refused[name] = refusal.reason
+    if STATUS_FIELD in item and planning_values.planning_class(item[STATUS_FIELD]) != "open":
+        supplied.remove(STATUS_FIELD)
+    for size in range(1, len(supplied) + 1):
+        for left_out in itertools.combinations(supplied, size):
+            kept = {name: value for name, value in item.items() if name not in left_out}
+            if _new_item_refusal(vault_root, manifest, kept, body) is None:
+                return kept, _left_out_text(planning_values, item, left_out, refused)
+    return item, None
+
+
+def leaves_state_out(item: object) -> bool:
+    """Whether an add's item may be one that `without_unfit_state` changes, so that no other add reads the plan for it.
+
+    It names a planning value and holds some date. Which of its fields hold the day, only the plan can say.
+    """
+    return isinstance(item, Mapping) and any(name in item for name in _STATE_FIELDS) and any(
+        isinstance(value, dt.date) or (type(value) is str and _STARTS_AS_DATE.match(value)) for value in item.values())
+
+
+def _names_a_day(manifest: collections.CollectionManifest, item: Mapping[str, Any]) -> bool:
+    """Whether an item sets a window date or a date that its plan declares in `dated`, such as a due day."""
+    dated = manifest.dated
+    names = WINDOW_FIELDS if dated is None else (*WINDOW_FIELDS, dated.starts, dated.ends, dated.due)
+    return any(name is not None and item.get(name) is not None for name in names)
+
+
+def _new_item_refusal(
+    vault_root: Path, manifest: collections.CollectionManifest, item: Mapping[str, Any], body: str | None,
+) -> CollectionError | None:
+    """What refuses an add for its own values, the parent that it lacks included; no other item of the plan is read."""
+    try:
+        if body is not None:
+            _validate_public_text(body, "body")
+        values, _ = _checked_new_item(vault_root, manifest, item)
+        records.validate_new_row(manifest, values, body=body)
+    except CollectionError as refusal:
+        return refusal
+    return _lacking_parent_refusal(PlanningValues(vault_root), values)
+
+
+def _left_out_text(
+    planning_values: PlanningValues, item: Mapping[str, Any], left_out: Sequence[str], refused: Mapping[str, str],
+) -> str:
+    """What the reply of an add says of the values it left out: which, and what the commit's rules ask for them."""
+    values = {name: value for name, value in _with_defaults(item).items() if name not in refused}
+    needs = _status_needs(planning_values, values, {}, None)
+    reason = "; ".join(needs or refused.values())
+    outside = (name for name in planning_values.values("horizon") if not _in_inbox({"horizon": name}))
+    if any(
+        not _status_needs(planning_values, placed, {}, None)
+        and _lacking_parent_refusal(planning_values, placed) is not None
+        for placed in ({**values, "horizon": name} for name in outside)
+    ):
+        reason = f"{reason}, and a parent item" if needs else (
+            f"{reason}; outside the inbox the item also needs a parent item" if reason
+            else f"{'it needs' if len(left_out) == 1 else 'they need'} a parent item")
+    *others, last = [_shown(name, item[name]) for name in item if name in left_out]
+    named = f"{', '.join(others)} and {last}" if others else last
+    return f"Saved with its day. {named} {'was' if len(left_out) == 1 else 'were'} left out: {reason}"
+
+
+def _shown(name: str, value: Any) -> str:
+    """A left-out value in the person's sentence, or its field's name where the value is no short word."""
+    return f"'{value}'" if type(value) is str and value.isprintable() and 0 < len(value) <= 64 else f"the {name}"
 
 
 def _checked_new_item(
@@ -667,12 +767,18 @@ def new_item_parent_refusal(
         values, _ = _checked_new_item(vault_root, manifest, supplied)
     except CollectionError:
         return None
+    if values.get("area") is not None:
+        return None
+    return _lacking_parent_refusal(PlanningValues(vault_root), values)
+
+
+def _lacking_parent_refusal(planning_values: PlanningValues, values: Mapping[str, Any]) -> CollectionError | None:
+    """The refusal of a new committed active item outside the inbox that names no parent and whose kind takes one."""
     if (
         _is_area(values) or not _committed(values) or _in_inbox(values) or values["lifecycle"] != "active"
-        or values.get("parent") is not None or values.get("area") is not None
+        or values.get("parent") is not None
     ):
         return None
-    planning_values = PlanningValues(vault_root)
     try:
         definition = planning_values.find("kind", values["kind"])
     except Unavailable:
@@ -791,6 +897,42 @@ def create_collection(
         receipt,
         [*receipt.get("warnings", ()), *(f"{w['code']}: {w['message']}" for w in core_fields_warnings(supplied))],
     )
+
+
+def write_first_collection(vault_root: Path) -> Path | None:
+    """Write the plan list that a new vault starts with, so that the first plan is an ordinary add.
+
+    Only for a vault that is being created: it is a plain file write, as for the scaffold's pages. The create call
+    takes the writer's lease, and then the new vault's own migration to the store would refuse. None where the folder
+    is there already: a second setup at the same time may have put a list with a plan in it.
+    """
+    root = Path(vault_root)
+    relative = managed_join(f"{record_governance.FIRST_PLANNING_FOLDER}/_collection.md")
+    example = collections.manifest_authoring_contract()["examples"]["planning_work"]["manifest_text"]
+    # A plan that names nobody, or the person as `me`, is their own here. A list made later from the example asks.
+    example = example.replace("title: Intended work", "title: Inbox", 1).replace(
+        "\nfollow_up: {", "\nfollow_up: {vault_owner: [me], vault_owner_default: true, ", 1,
+    )
+    text, _ = collections.assign_missing_id(example)
+    manifest = collections.parse_manifest_bytes(root, relative, text.encode("utf-8"))
+    path = root / relative
+    folder = path.parent
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        folder.mkdir()
+    except FileExistsError:
+        return None
+    # The list appears last and whole: a list without its items folder refuses every plan, and a repeated init does not
+    # mend half a list. Where a write fails, nothing stays that would refuse the list that a person then creates here.
+    try:
+        partial = path.with_name(f"{path.name}.partial")
+        partial.write_text(_with_default_scaffold(text, manifest, vault_root=root), encoding="utf-8", newline="\n")
+        (root / manifest.storage.source).mkdir(parents=True)
+        partial.replace(path)
+    except OSError:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    return path
 
 
 def validate(
@@ -1326,6 +1468,7 @@ def query(
                 )
             projected = _project_query(
                 {
+                **({"column_note": result.column_note} if result.column_note is not None else {}),
                 "collection_id": result.collection_id,
                 "snapshot": result.snapshot,
                 "rows": result.rows,
@@ -1361,7 +1504,8 @@ def query(
                 manifest,
             )
             # The ids go on before the projection is sealed: a sealed payload that changes is refused.
-            projected = collection_refs.mark_rows(projected, profile="planning")
+            readable = manifest if writer is None else writer._operation.field_plan(manifest).manifest
+            projected = collection_refs.mark_rows(projected, profile="planning", declared=readable.schema.fields)
             if writer is not None:
                 projected = writer._operation.query_metadata_evidence(
                     projected, writer, manifest, result, contributors=hierarchy_contributors)
@@ -1409,6 +1553,8 @@ _QUERY_EGRESS_KEYS = frozenset(
         "links_without_page",
     }
 )
+#: The part that stands in a reply only when a name of the query was read as another or has no column.
+_QUERY_NOTE_KEY = "column_note"
 _QUERY_DESCRIPTOR_KEYS = frozenset(
     {
         "filters",
@@ -1434,7 +1580,7 @@ _PLANNING_SYSTEM_FIELDS = frozenset(
 def _valid_query_payload(
     payload: Mapping[str, Any], manifest: collections.CollectionManifest
 ) -> bool:
-    if set(payload) != _QUERY_EGRESS_KEYS:
+    if set(payload) - {_QUERY_NOTE_KEY} != _QUERY_EGRESS_KEYS or type(payload.get(_QUERY_NOTE_KEY, "")) is not str:
         return False
     unresolved = payload["unresolved_links"]
     if unresolved is not None and (
@@ -2101,7 +2247,7 @@ def _valid_audit_discontinuity(value: Any) -> bool:
 
 
 def _validate_query_egress(value: Mapping[str, Any]) -> dict[str, Any] | None:
-    if set(value) != _QUERY_EGRESS_KEYS or not _json_value(value):
+    if set(value) - {_QUERY_NOTE_KEY} != _QUERY_EGRESS_KEYS or not _json_value(value):
         return None
     hierarchy = value.get("hierarchy")
     if hierarchy is not None and (
@@ -2981,7 +3127,7 @@ def _about(reason: str, fields: Iterable[str], code: str = "INVALID_PLAN") -> Co
     return CollectionError(code, reason, {"issues": [{"field": name, "code": code, "reason": reason} for name in fields]})
 
 
-egress.register_projector("planning_query", _QUERY_EGRESS_KEYS, validator=_validate_query_egress)
+egress.register_projector("planning_query", _QUERY_EGRESS_KEYS | {_QUERY_NOTE_KEY}, validator=_validate_query_egress)
 egress.register_projector(
     "planning_inspection",
     (

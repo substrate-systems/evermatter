@@ -6,6 +6,7 @@
 - [x] 1.4 The exact text finds a line that is itself a correction, a line without a space and an anchor with one, and the refusals name no field of another tool.
 - [x] 1.5 The reply quotes the replaced line.
 - [x] 1.6 The active changes that named the earlier action name this one.
+- [x] 1.7 A kept correction of a one-word line finds it, a word that names one line and is another is refused, a text that is no line of its own gets its own refusal, and the capture check names this call.
 
 ## 2. Proof
 

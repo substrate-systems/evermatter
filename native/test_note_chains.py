@@ -433,6 +433,10 @@ def own_cases() -> list[Any]:
                         _read("Dated", "units"),
                         _change("Dated", "edit_observation", text="It holds well",
                                 observation=lambda replies: replies[2]["units"][-1]["unit_ref"])],
+        "named_and_said": [
+            _note("Named and said", "# Named and said\n\n## Observations\n- [finding] The winch is dry ^one\n- one\n"
+                  "- [finding] The buoy is long ^two\n- [finding] The rudder holds ^three\n- [finding] three ^four\n"),
+            *(_change("Named and said", "supersede_observation", unit=name, text="It creaks") for name in ("one", "three", "two"))],
     }
     return [Case(f"own/{name}", steps) for name, steps in cases.items()]
 
@@ -542,7 +546,7 @@ def compared(vault: int, layout: str, names: list[str], out: Path) -> tuple[list
 def served(tmp_path_factory: pytest.TempPathFactory) -> dict[str, tuple[list[str], dict[tuple[str, int], str | None]]]:
     """The written-out cases, each group on a vault of its own, at the same time."""
     groups = {"own/fullwidth": (0, "nested"), "own/forgets": (0, "nested"),
-              "own/keeps_until": (0, "root")}
+              "own/keeps_until": (0, "root"), "own/named_and_said": (0, "root")}
     with ThreadPoolExecutor(len(groups)) as pool:
         runs = {name: pool.submit(compared, seed, layout, [name], tmp_path_factory.mktemp("own") / "run")
                 for name, (seed, layout) in groups.items()}
@@ -572,6 +576,18 @@ def test_a_save_that_no_other_case_makes_is_pythons(served: Any, case: str, by_e
     told, makers = served[case]
     assert not told, "\n".join(told[:12])
     assert {number for _, number in makers if makers[_, number] is None} >= by_engine, makers
+
+
+@needs_engine
+@pytest.mark.timeout(600)
+def test_a_name_that_is_also_what_a_line_says_is_pythons(served: Any) -> None:
+    """Python refuses a word that names one line and is all that another line says. The engine gives such a call back and
+    still makes the one whose name no line says."""
+    told, makers = served["own/named_and_said"]
+    assert not told, "\n".join(told[:12])
+    made = {number: maker for (_, number), maker in makers.items()}
+    assert made[1] and made[2], made
+    assert made[3] is None, made
 
 
 @needs_engine

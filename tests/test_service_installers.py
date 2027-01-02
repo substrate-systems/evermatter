@@ -1338,7 +1338,7 @@ def test_seamless_bootstrap_keeps_installed_environment_authoritative(tmp_path: 
     first = _invoke(env, service_root, env_file, "--profile", "lean")
     assert first.returncode == 0, first.stderr
     service_env = Path(env["FAKE_SERVICE_ENV_FILE"])
-    original = service_env.read_bytes() + b'FASTMCP_HOME="/isolated/issuer"\nEVERMATTER_AUTO_QUIET="1"\n'
+    original = service_env.read_bytes() + b'FASTMCP_HOME="/isolated/issuer"\nEVERMATTER_MODE="quiet"\n'
     service_env.write_bytes(original)
     env_file.write_text("EVERMATTER_VAULT_PATH=/stale/checkout/vault\n", encoding="utf-8")
 

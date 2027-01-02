@@ -31,7 +31,10 @@ Tests come before the code they cover. All fixtures use invented products and li
 
 ## 6. Delivery
 
+- [x] 6.0 A start whose request failed, came too late or found the profile unreadable leaves a record, and the next prompt asks once more.
 - [x] 6.1 Add one file under `user-notes/`.
 - [ ] 6.2 Run the OpenSpec strict gate, the public-artifact gate and the changed test modules, and get the blind review.
 - [ ] 6.3 After the release, read the last 20 `session profile` rows per client whose outcome is not `none`. Report the complete starts under one second, the misses by outcome, and the number of `none` rows beside them. In the client's transcripts, compare the printed product with the folder of each of these starts.
+- [x] 6.3.1 Log why a session profile could not be read: the reply says only `unavailable`.
+- [ ] 6.3.2 Once a logged reason exists, choose the repair: serve the stored rows while the index is behind, or ask again at the next message.
 - [ ] 6.4 Open the change that brings the whole profile through `recall_context`, for clients without hooks, and name it here. Then archive this change.

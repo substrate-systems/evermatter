@@ -32,10 +32,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-#: The operator settings. `off` (the default) means no thread and no sidecar;
-#: `paused` keeps the thread and its checkpoint but runs no tick.
+#: The operator settings. `on` is the default; `off` means no thread and no sidecar; `paused` keeps the thread and its
+#: checkpoint but runs no tick.
 SETTINGS: tuple[str, ...] = ("off", "on", "paused")
-DEFAULT_SETTING = "off"
+DEFAULT_SETTING = "on"
 
 #: Seconds since the last foreground request before a tick may start. Prevents
 #: competing with a person mid-conversation.
@@ -106,7 +106,6 @@ class TickSignals:
 
     setting: str
     standby: bool
-    pressure: bool | None
     #: Seconds since the last foreground request ended; 0 while one is live.
     idle_seconds: float
     #: Seconds since the vault's freshness generation last moved.
@@ -134,15 +133,15 @@ class Decision:
 
 
 def resolve_setting(env_value: str | None, config: dict[str, Any] | None) -> str:
-    """`EVERMATTER_DREAMER`, else the config key `dreamer`, else `off`.
+    """`EVERMATTER_DREAMER`, else the config key `dreamer`, else `on`.
 
-    An unknown value at either tier falls through to the next rather than
-    enabling anything: the safe reading of a typo is the default.
+    An unknown value at either tier reads as `off`: nobody has to write a value to get the default, so a typo most
+    likely meant to stop the worker.
     """
     for raw in (env_value, (config or {}).get("dreamer")):
-        value = str(raw or "").strip().lower()
-        if value in SETTINGS:
-            return value
+        value = "" if raw is None else str(raw).strip().lower()
+        if value:
+            return value if value in SETTINGS else "off"
     return DEFAULT_SETTING
 
 
@@ -211,7 +210,7 @@ def decide(signals: TickSignals) -> Decision:
     """Whether a tick may run now, and why not when it may not.
 
     Checked in a fixed order so the reported reason is stable: operator
-    posture first, then host posture, then the foreground, then the vault and
+    posture first, then the foreground, then the vault and
     the graph, then the dreamer's own budgets. Only the idle, settle and
     index-backlog preferences yield to `MAX_DEFER_SECONDS`; every other gate
     stays hard.
@@ -219,8 +218,6 @@ def decide(signals: TickSignals) -> Decision:
     posture = _posture_hold(signals)
     if posture is not None:
         return posture
-    if signals.pressure is True:
-        return _wait("pressure")
     if signals.idle_seconds <= 0.0:
         # A request is live: the one hold no bound waives.
         return _wait("foreground", IDLE_SECONDS)
@@ -257,7 +254,6 @@ def sensor_gate(signals: TickSignals) -> Decision:
     The operator's posture only. The child is a separate CPU-only process at
     the lowest priority with its own CPU, judgement and memory budgets, so quiet
     mode, the foreground, a settling vault, graph debt, an index backlog and the
-    tick's own CPU budget do not stop it. Pressure is not read: it measures GPU
-    headroom, and the child never uses the GPU.
+    tick's own CPU budget do not stop it.
     """
     return _posture_hold(signals) or Decision(True, "ready", 0, 0.0)

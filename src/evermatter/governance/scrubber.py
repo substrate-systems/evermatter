@@ -238,6 +238,25 @@ def _is_structural_field(name: str) -> bool:
         return False
     return lowered in _STRUCTURAL_FIELDS or lowered.endswith(_STRUCTURAL_SUFFIXES)
 
+#: The signs of a key that names its kind in its first letters, and the fewest of them that such a key has.
+_RUN_SIGNS = frozenset(b"abcdefghijklmnopqrstuvwxyz0123456789_-./+=:")
+_RUN_LENGTH = 20
+_RUN = b"x" * _RUN_LENGTH
+_AS_RUN = bytes(ord("x") if sign in _RUN_SIGNS else ord(" ") for sign in range(256))
+
+
+def _runs(lowered: str) -> str:
+    """The unbroken runs of `_RUN_LENGTH` and more signs in the text, one per line. Prose has next to none."""
+    marked = lowered.encode("ascii", "replace").translate(_AS_RUN)
+    runs, at = [], marked.find(_RUN)
+    while at >= 0:
+        end = marked.find(b" ", at)
+        end = len(marked) if end < 0 else end
+        runs.append(lowered[at:end])
+        at = marked.find(_RUN, end)
+    return "\n".join(runs)
+
+
 @dataclass(frozen=True, slots=True)
 class CredentialPattern:
     """One alternative of the credential union, with its prescan contract.
@@ -271,6 +290,15 @@ class CredentialPattern:
     #: condition is what turns the common case from "run the alternation" into
     #: "skip it".
     also_requires: tuple[str, ...] = ()
+    #: A part of the pattern that is cheap to search for and that each match holds, run on the lower-cased text. For a
+    #: form whose words are ordinary English: most texts hold the words and no value behind them.
+    gate: str = ""
+    #: The pass in which the form is searched for, from 0. In one pass the form that starts first would take a label that
+    #: stands later in the same run ("sk-gate_2031-token=...", "API key: vault/one/api_key=...") and leave the value. So
+    #: the labels that end at their value go first, then a key's own first letters, then a label in other words.
+    turn: int = 1
+    #: Whether each match is one run of `_runs`, so that its anchors are looked for in those alone.
+    unbroken: bool = False
 
     def __post_init__(self) -> None:
         if not self.anchors:
@@ -289,6 +317,10 @@ class CredentialPattern:
                 f"credential pattern {self.name!r} carries no sample; its anchor "
                 "claim cannot be verified"
             )
+        if self.unbroken and not all(_runs(sample.lower()) for sample in self.samples):
+            raise ValueError(f"credential pattern {self.name!r}: a sample is no unbroken run")
+        if self.gate and not all(re.search(self.gate, sample.lower()) for sample in self.samples):
+            raise ValueError(f"credential pattern {self.name!r}: its gate does not let each sample through")
         for sample in self.samples:
             lowered = sample.lower()
             if not any(anchor in lowered for anchor in self.anchors):
@@ -305,6 +337,25 @@ class CredentialPattern:
                 )
 
 
+#: The words that call a value a key. A bare "key" is not one: a sort key, a licence key or a key finding is no secret.
+#: They are the labels of consoles and settings files and decide what is never stored, so they stand here, beside the forms
+#: and under the same tests, and not in a registry that a person's memory can change.
+_KEY_LABEL = (
+    r"(?:access|account|api|app|auth|client|consumer|encryption|master|private|refresh|secret|secret[ _-]?access|service"
+    r"|session|shared[ _-]?access|signing)"
+    r"[ _-]?(?:key|token|secret|password)|secret|password|passwd|token"
+)
+#: A value has a letter beside a digit. A slug or a path of whole words and whole numbers ("gate-2031-north") has none
+#: and stays, and so does a sentence. What follows a further label in the same run goes with it.
+_KEY_RUN = r"[A-Za-z0-9._~+/-]"
+_KEY_VALUE = (
+    rf"[\"'`*]{{0,3}}(?![~./])(?={_KEY_RUN}*(?:[A-Za-z][0-9]|[0-9][A-Za-z])){_KEY_RUN}{{16,}}={{0,2}}(?!{_KEY_RUN})"
+    rf"(?:\s?[=:]\s?[\"']?{_KEY_RUN}{{16,}}={{0,2}}(?!{_KEY_RUN}))*[\"'`*]{{0,3}}"
+)
+_KEY_SIGN = r"[=:|][\"'`*]{0,3}\s*"
+#: The gate's view of a value: a run of its signs, before which the quotes may stand.
+_KEY_GATE = r"[A-Za-z0-9._~+/\"'`*-]{16}"
+
 #: The credential shapes, one named alternative each. Adding a shape here is
 #: the ONLY way to add one to the scrubber, and the dataclass refuses an entry
 #: that cannot be checked.
@@ -320,12 +371,14 @@ CREDENTIAL_PATTERNS: tuple[CredentialPattern, ...] = (
         pattern=_AUTHORIZATION_BEARER_CANDIDATE_RE.pattern,
         anchors=("as1.",),
         samples=("as1." + "A" * 22 + "." + "A" * 43,),
+        unbroken=True,
     ),
     CredentialPattern(
         name="pem_private_key",
         pattern=r"-----BEGIN[ A-Z]*PRIVATE KEY-----.*?-----END[ A-Z]*PRIVATE KEY-----",
         anchors=("-----begin",),
         samples=("-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----",),
+        turn=0,
     ),
     CredentialPattern(
         name="pgp_private_key",
@@ -338,12 +391,14 @@ CREDENTIAL_PATTERNS: tuple[CredentialPattern, ...] = (
             "-----BEGIN PGP PRIVATE KEY BLOCK-----\nlQOYBF\n"
             "-----END PGP PRIVATE KEY BLOCK-----",
         ),
+        turn=0,
     ),
     CredentialPattern(
         name="aws_access_key_id",
         pattern=r"\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b",
         anchors=("akia", "asia", "abia", "acca"),
         samples=("AKIA" + "A" * 16, "ASIA" + "B" * 16),
+        unbroken=True,
     ),
     CredentialPattern(
         name="aws_secret_access_key",
@@ -352,18 +407,21 @@ CREDENTIAL_PATTERNS: tuple[CredentialPattern, ...] = (
         samples=("aws_secret_access_key = " + "A" * 40,),
         # `[=:]` is mandatory in the pattern.
         also_requires=("=", ":"),
+        turn=0,
     ),
     CredentialPattern(
         name="github_token",
         pattern=r"\bgh[pousr]_[A-Za-z0-9]{36,}\b",
         anchors=("ghp_", "gho_", "ghu_", "ghs_", "ghr_"),
         samples=("ghp_" + "A" * 36,),
+        unbroken=True,
     ),
     CredentialPattern(
         name="github_fine_grained_pat",
         pattern=r"\bgithub_pat_[A-Za-z0-9_]{60,}\b",
         anchors=("github_pat_",),
         samples=("github_pat_" + "1A" * 31,),
+        unbroken=True,
     ),
     CredentialPattern(
         name="compact_jwt",
@@ -371,6 +429,7 @@ CREDENTIAL_PATTERNS: tuple[CredentialPattern, ...] = (
         pattern=r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b",
         anchors=("eyj",),
         samples=("eyJ" + "A" * 12 + "." + "B" * 12 + "." + "C" * 12,),
+        unbroken=True,
     ),
     CredentialPattern(
         name="bearer_credential",
@@ -384,6 +443,8 @@ CREDENTIAL_PATTERNS: tuple[CredentialPattern, ...] = (
         pattern=r"(?i:(?:\bbearer\s+[A-Za-z0-9._~+/-]{16,}={0,2}))",
         anchors=("bearer",),
         samples=("Authorization: Bearer " + "A" * 40,),
+        gate=r"bearer\s+[A-Za-z0-9._~+/-]{16}",
+        turn=0,
     ),
     CredentialPattern(
         name="labelled_secret_assignment",
@@ -404,12 +465,105 @@ CREDENTIAL_PATTERNS: tuple[CredentialPattern, ...] = (
         # the mandatory `[=:]`, so requiring an assignment operator to be
         # present anywhere in the text is a free, sound second gate.
         also_requires=("=", ":"),
+        gate=r"[=:]\s*[\"']?[A-Za-z0-9._~+/-]{16}",
+        turn=0,
+    ),
+    CredentialPattern(
+        name="labelled_key_phrase",
+        # A label in the words of a console or a settings file: "Access key:", "API key |", "client_secret=".
+        pattern=rf"(?i:(?:(?<![A-Za-z0-9])(?:{_KEY_LABEL})[\"'`*]{{0,3}}\s*{_KEY_SIGN}{_KEY_VALUE}))",
+        anchors=("key", "token", "secret", "password", "passwd"),
+        samples=(
+            "Access key: " + "Ab1" * 7,
+            "client_secret=" + "Ab1" * 7,
+            '"apiKey": "' + "Ab1" * 7 + '"',
+            "| Secret key | " + "Ab1" * 7 + " |",
+        ),
+        also_requires=("=", ":", "|"),
+        gate=_KEY_SIGN + _KEY_GATE,
+        turn=2,
+    ),
+    CredentialPattern(
+        name="spoken_key_phrase",
+        pattern=rf"(?i:(?:(?<![A-Za-z0-9])(?:{_KEY_LABEL}) is:? {_KEY_VALUE}))",
+        anchors=("key is", "token is", "secret is", "password is", "passwd is"),
+        samples=("my API key is " + "Ab1" * 7,),
+        gate=" is:? " + _KEY_GATE,
+        turn=2,
+    ),
+    # A key of these providers names its kind in its first letters, so it needs no label. Each form is the provider's own.
+    CredentialPattern(
+        name="stripe_key",
+        pattern=r"\b(?:(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b|whsec_[A-Za-z0-9+/]{16,}={0,2})",
+        anchors=("sk_live_", "sk_test_", "rk_live_", "rk_test_", "whsec_"),
+        samples=("sk" + "_test_" + "A1" * 12, "whsec_" + "A1+/" * 8),
+        unbroken=True,
+    ),
+    CredentialPattern(
+        name="gitlab_token",
+        pattern=r"\bgl(?:pat|dt|rt|cbt|ptt|ft|soat|agent|oas|ffct|imt)-[A-Za-z0-9_-]{20,}",
+        anchors=("glpat-", "gldt-", "glrt-", "glcbt-", "glptt-", "glft-", "glsoat-", "glagent-", "gloas-", "glffct-", "glimt-"),
+        samples=("glpat-" + "A1" * 10,),
+        unbroken=True,
+    ),
+    CredentialPattern(
+        name="package_registry_token",
+        pattern=r"\b(?:npm_[A-Za-z0-9]{36}\b|pypi-AgE[A-Za-z0-9_-]{47,}|dckr_pat_[A-Za-z0-9_-]{20,})",
+        anchors=("npm_", "pypi-age", "dckr_pat_"),
+        samples=("npm_" + "A1" * 18, "pypi-AgE" + "A1" * 30, "dckr_pat_" + "A1" * 12),
+        unbroken=True,
+    ),
+    CredentialPattern(
+        name="model_provider_token",
+        pattern=r"\b(?:hf_[A-Za-z0-9]{30,}\b|gsk_[A-Za-z0-9]{40,}\b|xai-[A-Za-z0-9]{40,}\b|r8_[A-Za-z0-9]{36,}\b)",
+        anchors=("hf_", "gsk_", "xai-", "r8_"),
+        samples=("hf_" + "A1" * 17, "gsk_" + "A1" * 26, "xai-" + "A1" * 40, "r8_" + "A1" * 18),
+        unbroken=True,
+    ),
+    CredentialPattern(
+        name="sendgrid_key",
+        pattern=r"\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{32,}",
+        anchors=("sg.",),
+        samples=("SG." + "A1" * 11 + "." + "B2" * 21,),
+        unbroken=True,
+    ),
+    CredentialPattern(
+        name="hosting_token",
+        pattern=r"\b(?:do[opr]_v1_[a-f0-9]{64}|shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}|dapi[a-f0-9]{32})\b",
+        anchors=("doo_v1_", "dop_v1_", "dor_v1_", "shpat_", "shpca_", "shppa_", "shpss_", "dapi"),
+        samples=("dop_v1_" + "a1" * 32, "shpat_" + "a1" * 16, "dapi" + "a1" * 16),
+        unbroken=True,
+    ),
+    CredentialPattern(
+        name="workspace_token",
+        pattern=r"\b(?:lin_api_[A-Za-z0-9]{32,}\b|ntn_[A-Za-z0-9]{40,}\b|PMAK-[a-f0-9]{24}-[a-f0-9]{34}\b)",
+        anchors=("lin_api_", "ntn_", "pmak-"),
+        samples=("lin_api_" + "A1" * 20, "ntn_" + "A1" * 23, "PMAK-" + "a1" * 12 + "-" + "a1" * 17),
+        unbroken=True,
+    ),
+    CredentialPattern(
+        name="telegram_bot_token",
+        # Also in the address of a bot, where the word "bot" stands right before the number.
+        pattern=r"(?<![0-9])[0-9]{8,10}:AA[A-Za-z0-9_-]{33}(?![A-Za-z0-9_-])",
+        anchors=(":aa",),
+        samples=("123456789:AA" + "b1C" * 11,),
+        unbroken=True,
+    ),
+    CredentialPattern(
+        # Before `sk_provider_token`, which ends at an underscore and would leave the rest of such a key in the text.
+        name="sk_provider_token_with_underscores",
+        pattern=r"\bsk-(?=[A-Za-z0-9_-]{0,200}[0-9])[A-Za-z0-9_-]{20,}",
+        anchors=("sk-",),
+        samples=("sk-proj-" + "A1" * 10 + "_" + "B2" * 20,),
+        also_requires=("_",),
+        unbroken=True,
     ),
     CredentialPattern(
         name="sk_provider_token",
         pattern=r"\bsk-[A-Za-z0-9-]{20,}\b",
         anchors=("sk-",),
         samples=("sk-proj-" + "A" * 40,),
+        unbroken=True,
     ),
     CredentialPattern(
         name="slack_token",
@@ -425,6 +579,7 @@ CREDENTIAL_PATTERNS: tuple[CredentialPattern, ...] = (
         pattern=r"\bAIza[0-9A-Za-z_-]{35}\b",
         anchors=("aiza",),
         samples=("AIza" + "B" * 35,),
+        unbroken=True,
     ),
 )
 
@@ -460,6 +615,8 @@ _ENTROPY_MIN_BITS = 3.6
 #: The characters of a token run.
 TOKEN_CHARACTER = "[A-Za-z0-9+]"
 _TOKEN_PATTERN = re.compile(rf"\b{TOKEN_CHARACTER}{{{_ENTROPY_MIN_LEN},}}={{0,2}}\b")
+_TOKEN_RUN = b"x" * _ENTROPY_MIN_LEN
+_AS_TOKEN = bytes(ord("x") if re.match(TOKEN_CHARACTER, chr(sign)) else ord(" ") for sign in range(256))
 _MIXED_CASE = re.compile(r"(?=.*[a-z])(?=.*[A-Z])(?=.*[0-9])")
 
 
@@ -493,10 +650,20 @@ def _is_high_entropy_token(value: str) -> bool:
 _ANCHORS: tuple[str, ...] = tuple(
     dict.fromkeys(anchor for spec in CREDENTIAL_PATTERNS for anchor in spec.anchors)
 )
+#: The anchors to look for in the whole text. The others are only in the runs of a text that has one.
+_WORD_ANCHORS = tuple(dict.fromkeys(a for spec in CREDENTIAL_PATTERNS if not spec.unbroken for a in spec.anchors))
 
 
-def _active_alternatives(lowered: str) -> tuple[int, ...]:
-    """Indices of the alternatives that COULD match this text.
+def _passes(gate: str, lowered: str, text: str | None) -> bool:
+    """Whether the text may hold the part of a form that is cheap to search for."""
+    if text is None or lowered.isascii():
+        return re.search(gate, lowered) is not None
+    # Lower case can split a run, because the lower case of one letter outside ASCII is two signs.
+    return re.search(f"(?i:{gate})", text) is not None
+
+
+def _active_alternatives(lowered: str, text: str | None = None) -> tuple[int, ...]:
+    """Indices of the alternatives that COULD match this text, given in lower case and as it is.
 
     The union used to be all-or-nothing: one anchor hit anywhere and all
     twelve alternatives ran over the whole text. But the anchors that fire on
@@ -508,7 +675,8 @@ def _active_alternatives(lowered: str) -> tuple[int, ...]:
     granularity where it actually pays.
     """
     # The same derived superset cheaply rejects clean short identifiers.
-    if len(lowered) <= 1024 and not any(anchor in lowered for anchor in _ANCHORS):
+    runs = _runs(lowered) if len(lowered) >= _RUN_LENGTH else ""
+    if len(lowered) <= 1024 and not any(anchor in lowered for anchor in (_ANCHORS if runs else _WORD_ANCHORS)):
         return ()
     seen: dict[str, bool] = {}
 
@@ -523,6 +691,8 @@ def _active_alternatives(lowered: str) -> tuple[int, ...]:
 
     active = []
     for index, spec in enumerate(CREDENTIAL_PATTERNS):
+        if spec.unbroken and not (runs and any(anchor in runs for anchor in spec.anchors)):
+            continue
         # `also_requires` is checked FIRST because it is the narrower, shorter
         # condition. The spec with the most anchors is exactly the one whose
         # anchors are ordinary English (`secret`, `password`, `token`), and it
@@ -531,7 +701,9 @@ def _active_alternatives(lowered: str) -> tuple[int, ...]:
         # from paying for seven sweeps it was always going to fail.
         if spec.also_requires and not any(present(x) for x in spec.also_requires):
             continue
-        if not any(present(anchor) for anchor in spec.anchors):
+        if not spec.unbroken and not any(present(anchor) for anchor in spec.anchors):
+            continue
+        if spec.gate and not _passes(spec.gate, lowered, text):
             continue
         active.append(index)
     return tuple(active)
@@ -577,7 +749,7 @@ def _scrub_canonical_authorization_bearers(text: str, notice: str = NOTICE) -> t
 
 def _scrub_explicit(text: str, notice: str = NOTICE) -> tuple[str, int]:
     """Run only the alternatives this text can possibly match."""
-    indices = _active_alternatives(text.lower())
+    indices = _active_alternatives(text.lower(), text)
     if not indices:
         return text, 0
     replacements = 0
@@ -591,14 +763,12 @@ def _scrub_explicit(text: str, notice: str = NOTICE) -> tuple[str, int]:
             text, notice
         )
         replacements += authorization_replacements
-    ordinary_indices = tuple(
-        index
-        for index in indices
-        if CREDENTIAL_PATTERNS[index].name != "authorization_bearer"
-    )
-    if ordinary_indices:
+    ordinary = [index for index in indices if CREDENTIAL_PATTERNS[index].name != "authorization_bearer"]
+    for turn in range(3):
+        if not (chosen := tuple(index for index in ordinary if CREDENTIAL_PATTERNS[index].turn == turn)):
+            continue
         # A callable replacement keeps the notice literal: `subn` reads backslashes in a string as escapes.
-        text, ordinary_replacements = _union_for(ordinary_indices).subn(lambda _match: notice, text)
+        text, ordinary_replacements = _union_for(chosen).subn(lambda _match: notice, text)
         replacements += ordinary_replacements
     return text, replacements
 
@@ -619,6 +789,9 @@ def _scrub_plain_text(text: str) -> tuple[str, bool]:
         return text, False
     cleaned, replacements = _scrub_explicit(text)
     blocked = replacements > 0
+    # A text without so long a run holds no such token, and finding that out costs far less than the search.
+    if _TOKEN_RUN not in cleaned.encode("ascii", "replace").translate(_AS_TOKEN):
+        return cleaned, blocked
     # Second pass: bare, unlabelled high-entropy tokens. Applied after the
     # explicit patterns so an already-replaced credential is not rescanned.
     def _maybe_entropy(match: re.Match[str]) -> str:

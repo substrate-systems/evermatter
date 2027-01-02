@@ -454,6 +454,14 @@ def test_an_unknown_section_names_the_accepted_ones(monkeypatch):
         assert name in str(raised.value)
 
 
+def test_the_saving_setting_answers_with_the_rules_for_saving(monkeypatch):
+    # Failure caught: a policy text says "save under proactive_capture", and the reader that asked for it got a refusal.
+    reply = _bootstrap(monkeypatch, "maximal", None, section="proactive_capture")
+
+    assert reply["engagement"] == _bootstrap(monkeypatch, "maximal", None, section="envelope")["engagement"]
+    assert "proactive_capture" in str(reply["engagement"])
+
+
 def test_a_section_requires_the_compact_profile(monkeypatch):
     with pytest.raises(ValueError, match="section requires profile='compact'"):
         _bootstrap(monkeypatch, "balanced", None, profile="full", section="authoring")

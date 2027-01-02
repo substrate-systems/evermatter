@@ -1,4 +1,4 @@
-"""The dreamer: one default-off background thread that proposes bounded upkeep.
+"""The dreamer: one background thread that proposes bounded upkeep.
 
 What it is. A worker inside the managed local service that reads derived state
 and pages and writes ONLY its own disposable sidecar (`dreamer_store`) in the
@@ -37,8 +37,8 @@ also reads the Records store read-only, through the store's read sessions, for
 the pages that rows link.
 
 Controls. `EVERMATTER_DREAMER` (a kill switch that overrides the file), else the
-config key `dreamer` in the per-machine config file: `off` (default: no thread,
-no sidecar), `on`, or `paused` (the thread lives, runs no tick and keeps its
+config key `dreamer` in the per-machine config file: `on` (the default), `off` (no thread,
+no sidecar), or `paused` (the thread lives, runs no tick and keeps its
 checkpoint). The worker re-reads the setting once per poll, so pause and resume
 take effect without a restart. A serving process started with the dreamer off
 starts the worker when the setting turns on, from the compute-mode config poll
@@ -202,7 +202,7 @@ _RESOLVER: dict[str, Any] = {}
 
 
 def setting() -> str:
-    """The resolved operator setting: env, then config file, then `off`."""
+    """The resolved operator setting: env, then config file, then `on`."""
     from . import mode
 
     return policy.resolve_setting(os.environ.get(ENV), mode.read_config())
@@ -471,7 +471,7 @@ def _loop_once(vault_root: Path, clock: Clock, stop_event: threading.Event | Non
     sensor_worker.supervise(vault_root, gate_run=sensor.run, gate_reason=sensor.reason)
     if not decision.run:
         _note_waiting(decision.reason, clock)
-        if signals.setting != "on" or signals.standby or signals.pressure:
+        if signals.setting != "on" or signals.standby:
             _RESOLVER.clear()
         if signals.setting == "on" and not signals.standby:
             # Off and paused create no sidecar, and a standby owns no state.
@@ -585,7 +585,6 @@ def gather_signals(vault_root: Path, clock: Clock | None = None) -> policy.TickS
     signals = policy.TickSignals(
         setting=current,
         standby=service_standby.in_standby(),
-        pressure=None,
         idle_seconds=foreground_activity.idle_seconds(vault_root),
         vault_quiet_seconds=quiet,
         last_whole_vault_pass=last_pass,
@@ -602,20 +601,16 @@ def gather_signals(vault_root: Path, clock: Clock | None = None) -> policy.TickS
         return signals
     from dataclasses import replace
 
-    from . import auto_quiet, graph_drain, index_sync
+    from . import graph_drain, index_sync
 
     try:
         backlog = int(index_sync.deferred_work_status(vault_root)["full_upserts"]["count"])
     except Exception:  # noqa: BLE001 - an unreadable backlog only delays a tick
         backlog = 1
-    pressure: bool | None = None
-    if auto_quiet.enabled():
-        pressure = auto_quiet.pressure_active()
     return replace(
         signals,
         graph_debt=graph_drain.debt_pending(vault_root),
         full_upsert_backlog=backlog,
-        pressure=pressure,
     )
 
 

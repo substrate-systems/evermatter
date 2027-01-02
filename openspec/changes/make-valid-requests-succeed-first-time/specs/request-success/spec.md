@@ -80,6 +80,43 @@ A query SHALL accept the id of a row as a column to return and to filter on, und
 - **WHEN** a collection declares its own field "id" and its replies show the id of the row as "row_id"
 - **THEN** "id" means the declared field and "row_id" means the id of the row
 
+### Requirement: A listed read takes its one field under a longer or shorter name
+
+Each read on a closed list SHALL take the one field that it needs from an argument whose name adds words to the field's name or leaves some out. The field SHALL be absent, and exactly one argument SHALL be unknown and hold a text, with no other text or list in the call. The reply SHALL say how the name was read. When the value names nothing that exists, the reply SHALL be the ordinary refusal, which names the right field.
+
+#### Scenario: A longer name
+
+- **WHEN** `media.preview` is called with "file_path" alone and the file exists
+- **THEN** the read answers, and the reply says that "file_path" was read as "path"
+
+#### Scenario: The value names nothing
+
+- **WHEN** `media.preview` is called with "file_path" and no such file exists
+- **THEN** the call is refused as before, and the refusal names "path"
+
+### Requirement: A read joins the list only when a misread name cannot mislead
+
+A read SHALL be on the closed list only when it cannot run without one field, writes, previews and queues nothing, and refuses a value that names nothing.
+
+#### Scenario: A read that answers that nothing was found
+
+- **WHEN** a read that answers "nothing found" gets its field under another name
+- **THEN** the call is refused, because the agent would take the answer for a fact
+
+### Requirement: Every other unknown argument name stays refused
+
+A name that differs from a field of the operation only by spelling, and a name that any operation or tool takes, SHALL stay refused, except a second name that the tool itself declares for the field. An operation that writes, queues a write or previews a write MUST NOT read an argument under another name.
+
+#### Scenario: Another spelling
+
+- **WHEN** `media.preview` is called with "paths"
+- **THEN** the call is refused, and the refusal names "path"
+
+#### Scenario: A preview of a write
+
+- **WHEN** `files.reclassify` is called with "file_path"
+- **THEN** the call is refused
+
 ### Requirement: A call is counted by the outcome that its result states
 
 The service SHALL count each tool call once as `done`, `partial`, `preview`, `accepted`, `not_done` or `unknown`, read from the result of this call's own work before the reply is shortened. A read that leaves out a column that the caller asked for SHALL count as `partial`. A read that returns one page of its answer and a committed save whose acknowledgement is uncertain SHALL count as `done`. The count SHALL hold the tool and the outcome and no content.

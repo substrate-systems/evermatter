@@ -34,8 +34,10 @@ from . import (
     measurement_units,
     memory_refs,
     mutation_terminal,
+    page_ids,
     query_compat,
     query_data,
+    query_names,
     record_formats,
     record_page,
     request_budget,
@@ -149,7 +151,7 @@ _INSPECTION_INVALID = object()
 
 #: Where the first Planning collection goes when a vault has none. A path, not a vocabulary: the agent may
 #: name its own collection, and this is only the ready default it can call without guessing the layout.
-_FIRST_PLANNING_FOLDER = "Planning/Inbox"
+FIRST_PLANNING_FOLDER = "Planning/Inbox"
 
 
 def _first_planning_collection_route() -> dict[str, Any]:
@@ -165,7 +167,7 @@ def _first_planning_collection_route() -> dict[str, Any]:
             "state": "no_planning_collection",
             "say": f"No plan collection exists yet. To keep a commitment, create one with {create}, then add the item.",
         }
-    path = managed_join(f"{_FIRST_PLANNING_FOLDER}/_collection.md")
+    path = managed_join(f"{FIRST_PLANNING_FOLDER}/_collection.md")
     describe = capabilities.active_call_text("record_memory", {"action": "describe"})
     create = capabilities.active_tools_text("plan_memory", "write")
     return {
@@ -1065,6 +1067,7 @@ def _observation_count(count: Any, references: Any) -> bool:
 egress.register_projector(
     "record_query",
     (
+        "column_note",
         "collection_id",
         "snapshot",
         "rows",
@@ -2238,6 +2241,33 @@ def project_keyed_row(writer, manifest, row, columns):
     return result.rows[0]
 
 
+def _keys_of(
+    root: Path, manifest: collections.CollectionManifest, item_ids: Sequence[str], *, writer: Any,
+    authorize_path: Callable[[str], bool],
+) -> dict[str, list[str]]:
+    """The keys of the rows that the caller may read, under each of `item_ids` whose head they carry.
+
+    The store's head map finds the rows by their heads. Where it has no answer, one read of the collection finds them
+    all, however many ids there are.
+    """
+    from . import collection_refs
+    from .collection_store import row_binding
+
+    heads = {item_id: collection_refs.id_head(item_id) for item_id in item_ids}
+    wanted = list(dict.fromkeys(heads.values()))
+    keys: dict[str, list[str]] = {}
+    if writer is not None and (found := row_binding.readable_rows(writer, manifest, wanted)) is not None:
+        keys = {head: [key for key, _ in rows] for head, rows in found[0].items()}
+    else:
+        adapter = record_formats.load_adapter(root, manifest, authorize_path=authorize_path)
+        if (begin_query := getattr(adapter, "begin_query", None)) is not None:
+            begin_query()  # a store read is bounded by one Records query deadline
+        for record in adapter.read().records:
+            if (head := page_ids.part_head(record.identity.key)) in wanted:
+                keys.setdefault(head, []).append(record.identity.key)
+    return {item_id: keys.get(head, []) for item_id, head in heads.items()}
+
+
 def query_collection_and_links(
     vault_root: Path,
     collection: str | Path | collections.CollectionManifest,
@@ -2330,6 +2360,11 @@ def query_collection_and_links(
             # Without a store there is no field plan: a collection released to the caller is read whole.
             plan = None if writer is None else writer._operation.field_plan(manifest)
             readable = manifest if plan is None else plan.manifest
+            read_scan = authorize_path if writer is not None else authorize_item
+            named = query_names.read(
+                readable, kwargs, row_ids=writer is not None or manifest.storage.strategy != "dataset",
+                keys_of=lambda item_ids: _keys_of(root, manifest, item_ids, writer=writer, authorize_path=read_scan))
+            kwargs = named.query
             view = kwargs.get("view")
             shaping = kwargs
             if view is not None:
@@ -2346,7 +2381,9 @@ def query_collection_and_links(
                        and links.link_text.allowed() else 0)
 
             def annotated(candidate: record_formats.RecordQueryResult) -> record_formats.RecordQueryResult:
-                """`candidate` with the link notes that its own rows earn."""
+                """`candidate` with the notes that its query and its own rows earn."""
+                if named.note is not None:
+                    candidate = replace(candidate, column_note=named.note)
                 unchecked = _link_fields(readable, candidate.query, links.unchecked)
                 if unresolved := tuple(name for name in _returned_link_fields(candidate, readable)
                                        if name in unchecked):
@@ -2366,8 +2403,8 @@ def query_collection_and_links(
                 kwargs["page"] = replace(
                     page, reserve=record_page.wrapper_reserve(),
                     rows_reserve=2 * reserve,
-                    measure=lambda candidate: _released_page_bytes(manifest, annotated(candidate),
-                                                                   stored=writer is not None),
+                    measure=lambda candidate: _released_page_bytes(
+                        manifest, annotated(candidate), stored=writer is not None, readable=readable),
                 )
             # A restricted caller's filter, sort and aggregate read marked text, so each row is marked before them.
             by_view = egress.stored_values_by_view(root, policy=policy, rows=True)
@@ -2376,7 +2413,7 @@ def query_collection_and_links(
                     root,
                     manifest,
                     readable=readable,
-                    authorize_path=authorize_path if writer is not None else authorize_item,
+                    authorize_path=read_scan,
                     project_values=links if by_view is None else marked_by_view(links, by_view),
                     project_child_value=links.project_presentation_value,
                     late_link_projection=late_link_projection and by_view is None,
@@ -2387,7 +2424,7 @@ def query_collection_and_links(
             except collections.CollectionError as error:
                 if error.code != "INVALID_RECORD_QUERY_FIELD":
                     raise
-                raise _with_readable_columns(error, readable, kwargs) from error
+                raise _with_readable_columns(error, readable, kwargs, hints=named.hints) from error
             # Only a field that lost a value to a missing index can answer wrongly or be marked.
             unchecked = _link_fields(readable, result.query, links.unchecked)
             if lost := tuple(name for name in selected if name in unchecked):
@@ -2418,7 +2455,7 @@ LINKS_WITHOUT_PAGE_MAX_BYTES = (
 
 
 def _released_page_bytes(manifest: collections.CollectionManifest, candidate: record_formats.RecordQueryResult, *,
-                         stored: bool = True) -> int:
+                         stored: bool = True, readable: collections.CollectionManifest | None = None) -> int:
     """The bytes of the MCP result that a flat page `candidate` releases, with the row ids that a reply adds.
 
     It runs the page through the release that the reply takes (the default-deny envelope and the terminal
@@ -2430,7 +2467,7 @@ def _released_page_bytes(manifest: collections.CollectionManifest, candidate: re
     if not isinstance(reply.get("rows"), list):
         # A refusal has no row list. Halve the candidate when retrying its prefix.
         return 2 * record_page.BUDGET_BYTES
-    marked = collection_refs.mark_rows(reply, profile="records")
+    marked = collection_refs.mark_rows(reply, profile="records", declared=(readable or manifest).schema.fields)
     if not stored:
         marked = {**marked, "row_ages": record_currency.UNKNOWN}
     cleaned, _blocked = scrubber.scrub_value(marked)
@@ -2581,16 +2618,23 @@ def _with_readable_columns(
     error: collections.CollectionError,
     readable: collections.CollectionManifest,
     query: Mapping[str, Any],
+    *,
+    hints: Mapping[str, str] | None = None,
 ) -> collections.CollectionError:
     """The refused-field error plus the columns the caller can read, from the caller's own field plan.
 
     `readable` is the manifest after the caller's field plan, so a withheld field never
     appears in the list. The refusal's own details stay out: it carries only the reason.
+    `hints` holds what the refusal of each unknown name adds, and only the name that is refused gives its own.
     A child expansion changes which columns a query may name, so it gets no list. A path through a link names a
     readable column already, so its refusal gets none either.
     """
     if query.get("expand_children") or query.get("expand_child") is not None or "link" in error.details:
         return collections.CollectionError(error.code, error.reason)
+    hint = next((hint for name, hint in (hints or {}).items()
+                 if record_formats.undeclared_field(name).reason == error.reason), None)
+    if hint is not None:
+        error = collections.CollectionError(error.code, f"{error.reason}; {hint}")
     return _listing_columns(error, collections.listed_within(record_formats.query_columns(readable)))
 
 
@@ -4202,6 +4246,7 @@ def project_query_result(
         or not isinstance(result.links_without_page, tuple)
         or not all(type(text) is str for text in result.links_without_page)
         or not all(_is_name_map(names) for names in (result.units, result.unresolved_units))
+        or not (result.column_note is None or type(result.column_note) is str)
         or (
             isinstance(result.continuation, str)
             and not record_formats.validate_continuation(
@@ -4262,6 +4307,7 @@ def project_query_result(
         units=dict(result.units),
         unresolved_units=dict(result.unresolved_units),
         page=result.page,
+        column_note=result.column_note,
     )
     rendered = None
     if output_format is not None:
@@ -4275,6 +4321,7 @@ def project_query_result(
             return _withheld_query()
     payload = _RecordEnvelope(
         {
+            **({"column_note": typed.column_note} if typed.column_note is not None else {}),
             "collection_id": typed.collection_id,
             "snapshot": typed.snapshot,
             "rows": typed.rows,

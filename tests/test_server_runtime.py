@@ -237,7 +237,7 @@ def test_stopped_warmup_finishes_its_forward_without_loading_the_next_model(tmp_
 
 def test_concurrent_warmup_cannot_replace_an_activations_owned_worker(tmp_path, monkeypatch):
     """A later compute failure must retain this activation's warm, even if another one starts."""
-    from evermatter import auto_quiet, mode, warmup
+    from evermatter import mode, warmup
 
     monkeypatch.delenv("EVERMATTER_DISABLE_WARMUP", raising=False)
     monkeypatch.delenv("EVERMATTER_EAGER_BOOT", raising=False)
@@ -267,7 +267,6 @@ def test_concurrent_warmup_cannot_replace_an_activations_owned_worker(tmp_path, 
     monkeypatch.setattr(warmup, "start_background", warm)
     monkeypatch.setattr(mode, "release_when_idle", lambda: False)
     monkeypatch.setattr(mode, "start_config_watch", config_watch)
-    monkeypatch.setattr(auto_quiet, "start_if_enabled", lambda: None)
     setup = threading.Thread(target=first._start_component,
                              args=("retrieval", first._start_compute_runtime), name="first-setup")
     setup.start()

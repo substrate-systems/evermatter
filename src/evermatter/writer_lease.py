@@ -10131,7 +10131,7 @@ class LeaseManager:
 
         custody, files = write_intake_kept.save_requirements(command, kwargs)
         whole = whole_landing(custody, stored_result, committed=effect is WriteEffect.COMPLETE,
-                              files=files, full_reply=True)
+                              files=files, full_reply=True, heard=True)
         already_stored = files_already_stored(stored_result) if whole and effect is WriteEffect.NO_WRITE else None
         if resend_commit is not None:
             resend_commit.complete = whole and already_stored is None

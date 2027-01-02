@@ -138,6 +138,8 @@ _PLAN_RECEIPT_FIELDS = (
     "coerced",
     # Only a write that added the plan's window fields carries this: the owner reviews the schema change.
     "added_fields",
+    # Only an add that kept its day without a planning value that did not fit: what was left out, and what it needs.
+    "planning_left_out",
 )
 
 #: The closed mutation state machine. A client may branch on exactly these values and
@@ -790,6 +792,16 @@ def recap_links_not_saved(result: Any) -> int:
     return skipped if type(skipped) is int and skipped > 0 else 0
 
 
+def planning_left_out(result: Any) -> str | None:
+    """The sentence of an add that kept its day without a planning value (`planning.without_unfit_state`), or None.
+
+    The reply tells the person, so the save is whole only for a caller who reads that reply (`whole_landing`, `heard`).
+    """
+    leaf = result["leaf_result"] if is_canonical_terminal(result) else result
+    said = leaf.get("planning_left_out") if isinstance(leaf, Mapping) else None
+    return said if isinstance(said, str) else None
+
+
 def omitted_input(result: Any) -> list[str]:
     """Names of omitted input, including the structured details in older saved replies."""
     leaf = result["leaf_result"] if is_canonical_terminal(result) else result
@@ -814,14 +826,22 @@ def left_input_out(result: Any) -> bool:
 
 
 def whole_landing(custody: operation_entries.Custody | None, result: Any = None, *,
-                  committed: bool, files: int = 0, full_reply: bool = False, receipt: bool = False) -> bool:
-    """Whether a commit or an already satisfied write accounts for all the input it received."""
-    if left_input_out(result):
+                  committed: bool, files: int = 0, full_reply: bool = False, receipt: bool = False,
+                  heard: bool = False, matched: bool = False) -> bool:
+    """Whether a commit or an already satisfied write accounts for all the input it received.
+
+    `heard`: the caller of this save reads `result` now. Only then does a planning value that the save left out, and
+    that the reply names, count as accounted for. `matched`: the saved row was read back and holds every value that was
+    sent (`write_intake_target.check`), which proves for a save of one row that nothing was left out.
+    """
+    if left_input_out(result) or (not heard and planning_left_out(result)):
         return False
     leaf = result["leaf_result"] if is_canonical_terminal(result) else result
     if not committed:
         return (isinstance(leaf, Mapping) and leaf.get("input_already_present") is True
                 or files_already_stored(result) == files)
+    if matched and custody is not None and custody.values is not None:
+        return True
     if custody is None or custody.omits_parts:
         return full_reply and has_save_reply(result)
     if custody.finds_copies:
@@ -3152,6 +3172,8 @@ def project_terminal(
             # The person hears of the schema change that the write made to their plan, not only the agent.
             # Plain words, since the agent repeats this to the person; Planning fixes these fields.
             compact["user_summary"] += f". This plan now has {added}"
+        if valid_planning_receipt(leaf) and isinstance(left_out := leaf.get("planning_left_out"), str):
+            compact["user_summary"] += f". {left_out}"
     flagged = _identity_findings(artifact_receipt)
     if flagged and "user_summary" in compact:
         compact["user_summary"] += f". {flagged[0][1]}"

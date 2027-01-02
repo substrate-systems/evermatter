@@ -15,3 +15,4 @@
 - [ ] 3.2 Add to the same test a changed letter, a changed digit, `contact` beside `contract`, two near columns and a withheld column, and expect a refusal that shows no withheld name.
 - [ ] 3.3 Add a test for an unknown name among the columns to return, on a second page, as the only column, and in a filter, a grouping, a sort, a date range and an aggregate.
 - [ ] 3.4 Add a test that queries the id of a row under the name that the reply shows.
+- [x] 3.5 Let the six listed reads take their one field under another name, and refuse every other case (`tests/test_read_field_names.py`).

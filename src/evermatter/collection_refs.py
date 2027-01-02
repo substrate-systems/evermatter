@@ -289,11 +289,12 @@ def row_reference(item_id: str, *, profile: str) -> str:
     )
 
 
-def mark_rows(result: Any, *, profile: str) -> Any:
+def mark_rows(result: Any, *, profile: str, declared: Container[str]) -> Any:
     """`result` with an `id` on each row that carries its key and version.
 
-    A field the collection declares is stored data and stays. The id goes under the first of
-    `ROW_ID_SLOTS` that the collection does not declare, and a row that declares both has no short id.
+    `declared` names the fields of the collection that the caller can read. Such a field is stored data and stays. The
+    id goes under the first of `ROW_ID_SLOTS` that is no such field, also where the row leaves the field out, and a
+    collection with both has no short id.
     The one row of a Records `latest` aggregate, which comes back outside the page, carries its id too.
     """
     if not isinstance(result, Mapping):
@@ -301,14 +302,14 @@ def mark_rows(result: Any, *, profile: str) -> Any:
     rows = record_currency.returned_rows(result) if profile == "records" else result.get("rows") or ()
     for row in rows:
         if isinstance(row, dict) and (found := row_id(profile, row)) is not None:
-            place_row_id(row, found)
+            place_row_id(row, found, declared=declared)
     return result
 
 
 def place_row_id(row: dict[str, Any], found: str, *, declared: Container[str] = ()) -> None:
     """Put a row's id under the first of `ROW_ID_SLOTS` that neither the row nor a ``declared`` field holds.
 
-    ``declared`` names the collection's fields where a row can leave one out, as a version-1 row does.
+    ``declared`` names the collection's fields, because a row can leave one out.
     """
     slot = next((name for name in page_ids.ROW_ID_SLOTS if name not in row and name not in declared), None)
     if slot is not None:
@@ -376,6 +377,10 @@ def stale_row(item_id: str, current: str, moved: Sequence[str] = ()) -> tuple[st
 
     `moved` names what an edit by that id writes and a later change also wrote, where the store can tell.
     """
+    if item_id == id_head(current):
+        # It names the row and no version of it, so nothing tells whether the row changed since the caller read it.
+        return (f"id {item_id} lacks its last part, which names the version of the row that you read. The row's id "
+                f"now is {current}. Query it again and retry with the whole id."), {"current_id": current}
     if not moved:
         return (f"id {item_id} is stale: the row has changed and now has id {current}. "
                 "Query it again and retry with the current id."), {"current_id": current}

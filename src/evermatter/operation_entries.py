@@ -931,7 +931,9 @@ PLANS = CommandOperations(
             "add", CHANGE_PLANS,
             ("collection", "item", "plan_id", "expected_container_hash", "body", "why"),
             ("collection", "item", "why"), effect="write", outcome_verb="saved",  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
-            custody=_custody("append", "collection", "plan_id", profile="planning", values="item", pins=("expected_container_hash",)),
+            custody=_custody("append", "collection", "plan_id", profile="planning", values="item", pins=("expected_container_hash",),
+                             # A value of an item with a day that does not fit is left out (`planning.without_unfit_state`).
+                             omits_parts_with=("item.status", "item.commitment", "item.horizon")),
         ),
         _entry(
             "update", CHANGE_PLANS,

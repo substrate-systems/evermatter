@@ -28,7 +28,7 @@ LEXICAL, PRODUCTION = "lexical", "production"
 PROFILES = (LEXICAL, PRODUCTION)
 _AMBIENT = (
     "MODE", "QUIET_MODE", "DEVICE", "GPU_MIN_FREE_GB", "PRELOAD_MODELS", "PRELOAD_RERANKER", "RELEASE_GPU_WHEN_IDLE",
-    "MODEL_OFFLINE", "OWNER_OAUTH_SUBJECT", "DREAMER", "ACTIVATION_PACKET", "SEMANTIC_SEGMENTS", "VIDEO_SCENE_FRAMES",
+    "MODEL_OFFLINE", "OWNER_OAUTH_SUBJECT", "ACTIVATION_PACKET", "SEMANTIC_SEGMENTS", "VIDEO_SCENE_FRAMES",
 )
 
 
@@ -90,7 +90,10 @@ def isolate(
         os.environ.pop("EVERMATTER_DISABLE_EMBEDDINGS", None)
         os.environ.update({"HF_HUB_OFFLINE": "1", "HF_HUB_CACHE": str(model_cache_dir)})
     # The warm of the due-state runs inline here, and the daily ownership rotation never starts.
-    os.environ.update({"EVERMATTER_SYNC_DUE_STATE_WARM": "1", "EVERMATTER_OWNERSHIP_ROTATION_DAILY": "0"})
+    # Background upkeep runs unless it is switched off, and its notes would say how far each of two servers had come.
+    os.environ.update({
+        "EVERMATTER_SYNC_DUE_STATE_WARM": "1", "EVERMATTER_OWNERSHIP_ROTATION_DAILY": "0", "EVERMATTER_DREAMER": "off",
+    })
     for name in _AMBIENT:
         os.environ.pop(f"EVERMATTER_{name}", None)
     return locations(root, state_root)

@@ -61,6 +61,9 @@ def test_a_template_is_made_once_and_every_later_unit_gets_its_files(tmp_path) -
     assert (first["state"], second["state"]) == ("built", "reused")
     assert planting.runs == 1
     assert first["key"] == second["key"] and first["digest"] == second["digest"]
+    # Each unit keeps the starting plan list of its own vault: the template never lays another vault's id.
+    lists = [(vault / "Knowledge Base/Planning/Inbox/_collection.md").read_text(encoding="utf-8") for vault in (vault_one, vault_two)]
+    assert lists[0] != lists[1]
     for vault in (vault_one, vault_two):
         assert (vault / "Knowledge Base/Sources/Episodes/recap.md").read_text(
             encoding="utf-8"
@@ -126,6 +129,26 @@ def test_a_unit_that_already_holds_pages_of_its_own_gets_no_template(tmp_path) -
     assert (vault / "Knowledge Base/Notes/own.md").read_text(
         encoding="utf-8"
     ) == "seeded before the plant"
+
+
+@pytest.mark.parametrize("change", ["another collection", "an edited starting list"])
+def test_only_the_id_of_the_starting_plan_list_may_differ_from_the_template(tmp_path, change) -> None:
+    """Each new vault's list has an id of its own; a unit that seeded or changed a collection still gets no template."""
+    starting = "Knowledge Base/Planning/Inbox/_collection.md"
+    first, vault_one = _lay(tmp_path, "one", Planting())
+    vault = _unit(tmp_path, "seeded")
+    own = (vault / starting).read_bytes()
+    assert first["state"] == "built" and own != (vault_one / starting).read_bytes()
+    if change == "another collection":
+        other = vault / "Knowledge Base/Planning/Errands/_collection.md"
+        other.parent.mkdir()
+        other.write_bytes(own)
+    else:
+        (vault / starting).write_bytes(own.replace(b"title: Inbox", b"title: Errands", 1))
+    record = distractor_template.lay(
+        PARTS, vault, lambda root: fresh_vault(root, REPO_ROOT), Planting()
+    )
+    assert record["state"] == "direct" and "more than the scaffold" in record["reason"]
 
 
 def test_a_laid_template_holds_the_files_the_writers_add_to_a_vault(tmp_path) -> None:

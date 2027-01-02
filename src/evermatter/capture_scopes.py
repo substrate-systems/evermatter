@@ -24,6 +24,7 @@ snapshots that a save already holds, never the vault.
 
 from __future__ import annotations
 
+import itertools
 import logging
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
@@ -499,8 +500,8 @@ def block(vault_root: Path) -> dict[str, str] | None:
     """The activation block naming each lowered domain, or None when the owner lowered none.
 
     It names the canonical key, never the entry's label, which an agent's own save may rewrite. One sentence
-    per domain, within `BLOCK_MAX_CHARS`; past it the block says how many it left out and the call that lists
-    them. A registry that cannot be read is served as such, never as no lowered domain, and a domain whose value
+    names every domain of one value, the strictest value first, within `BLOCK_MAX_CHARS`; past it the block says how
+    many it left out and the call that lists them. A registry that cannot be read is served as such, never as no lowered domain, and a domain whose value
     could not be read says so beside the repair. It reads the registry snapshot only, never the turn.
     """
     taxonomy = _taxonomy(Path(vault_root))
@@ -509,18 +510,25 @@ def block(vault_root: Path) -> dict[str, str] | None:
     items = _lowered(taxonomy, vault_wide())
     if not items:
         return None
-    sentences = [
-        f"{key}: {PHRASE[value]}." if not unread else f"{key}: {PHRASE[value]}; its saving setting could not be read."
-        for key, value, unread in items
-    ]
+    items.sort(key=lambda item: (rank(item[1]), item[2]))
     repair = [REPAIR] if any(unread for _key, _value, unread in items) else []
-    for shown in range(len(sentences), 0, -1):
-        left_out = len(sentences) - shown
+    for shown in range(len(items), 0, -1):
+        left_out = len(items) - shown
         tail = [f"{left_out} more not shown: call memory_settings."] if left_out else []
-        text = " ".join([BLOCK_LEAD, *sentences[:shown], *tail, *repair])
+        text = " ".join([BLOCK_LEAD, *_block_sentences(items[:shown]), *tail, *repair])
         if len(text) <= BLOCK_MAX_CHARS:
             return {"say": text}
-    return {"say": f"{BLOCK_LEAD} {len(sentences)} not shown: call memory_settings."}
+    return {"say": f"{BLOCK_LEAD} {len(items)} not shown: call memory_settings."}
+
+
+def _block_sentences(items: list[tuple[str, str, bool]]) -> list[str]:
+    """One sentence for each run of `items` that share their value and whether it could be read."""
+    sentences = []
+    for (value, unread), run in itertools.groupby(items, key=lambda item: item[1:]):
+        keys = [key for key, _value, _unread in run]
+        said = f"{', '.join(keys)}: {PHRASE[value]}"
+        sentences.append(f"{said}; {'their' if len(keys) > 1 else 'its'} saving setting could not be read." if unread else f"{said}.")
+    return sentences
 
 
 def changed_values(before: Any, after: Any) -> list[tuple[str, str | None, str | None]]:

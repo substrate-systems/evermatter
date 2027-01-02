@@ -147,6 +147,7 @@ from . import link_summary as link_summary_module
 from . import list_directory as list_directory_module
 from . import list_inbound_links as list_inbound_links_module
 from . import list_trash as list_trash_module
+from . import log_events as log_events_module
 from . import memory_context as memory_context_module
 from . import memory_refs as memory_refs_module
 from . import memory_schema as memory_schema_module
@@ -5495,7 +5496,7 @@ def op_get(
                 measured["entries"] = len(out["history"] or [])
     if links:
         with call_spans_module.span("read.links", {}) as measured:
-            out["links"] = _link_summary(vault_root, out.get("path", ""), out.get("body", ""))
+            out["links"] = _link_summary(vault_root, out.get("path", ""), result.body)
             if measured is not None:
                 inbound = (out["links"] or {}).get("inbound")
                 measured["inbound"] = None if inbound is None else len(inbound)
@@ -11537,7 +11538,7 @@ def _kept_observation_text(content: Any, context: Any) -> tuple[Any, Any, list[s
     if isinstance(context, str) and context:
         kept_context, _caption, _text, context_warnings = _preserve_module().redact_capture_text(content=context)
         context = context if kept_context is None else kept_context
-        warnings += [warning.replace("from the text", "from the context") for warning in context_warnings]
+        warnings += [warning.replace(" text ", " context ") for warning in context_warnings]
     return content, context, warnings
 
 
@@ -12699,6 +12700,7 @@ def op_read_agenda(vault_root: Path) -> dict:
     return agenda_census.census(vault_root)
 
 
+@build_record_module.warming_scoped
 def op_session_profile(
     vault_root: Path,
     repositories: _TouchedRepositories = None,
@@ -12743,7 +12745,8 @@ def op_session_profile(
                     store_read.request_snapshot(Path(vault_root)),
                     store_read.serving_answers(),
                 ):
-                    reply = unread
+                    # What stands when neither the compile nor an exception says more: the read ran out of time.
+                    reply, cause = unread, "the time ran out"
                     with request_budget_module.optional_read("session_profile") as run:
                         if run:
                             try:
@@ -12753,8 +12756,17 @@ def op_session_profile(
                                     repositories=touched,
                                 )
                                 reply = egress_module.guard_session_profile(vault_root, compiled, caller)
-                            except Exception:  # noqa: BLE001 - said as `unavailable`, never as `none`
-                                log.warning("session profile unavailable", exc_info=True)
+                                cause = compiled.cause or "its release was refused"
+                            except Exception as error:  # noqa: BLE001 - said as `unavailable`, never as `none`
+                                # Its type alone: the text of an error can name a page.
+                                cause = f"an error, {type(error).__name__}"
+                                log.debug("session profile unavailable", exc_info=True)
+                    if reply["state"] == domain_profiles.SESSION_UNAVAILABLE:
+                        # Which kind of wait or failure, never a page, a domain or a folder.
+                        log_events_module.log_event(
+                            log, logging.WARNING, "session_profile_unread",
+                            fields={"cause": cause, "waiting_on": build_record_module.warming_cause()},
+                        )
                     return _in_emitted_scheme(reply)
             finally:
                 egress_module.emit_boundary_receipt(collector)

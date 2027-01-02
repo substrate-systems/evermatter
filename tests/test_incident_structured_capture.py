@@ -34,6 +34,8 @@ from membench.outcome.judging import Judgement
 pytestmark = pytest.mark.timeout(300)
 
 PLANTS, CANDIDATES = "Records/Plants/_collection.md", "Records/Candidates/_collection.md"
+#: The empty plan list that this checkout's product starts every new vault with. The rig keeps it, as people get it.
+STARTING_LIST = "Knowledge Base/Planning/Inbox/_collection.md"
 
 
 def manifest(title: str, exomem_id: str, key: list[str], fields: dict, terms: list[str]) -> dict:
@@ -213,9 +215,9 @@ def test_a_unit_whose_session_started_the_expected_collection_passes_every_check
 
 def test_the_collection_the_seed_left_is_not_one_the_session_started(played_unit) -> None:
     before = played_unit["result"]["collections_before"]
-    assert [c["title"] for c in played_unit["facts"]["collections"] if c["path"] in before] == [
-        "Plants"
-    ]
+    assert sorted(c["path"] for c in played_unit["facts"]["collections"] if c["path"] in before) == sorted(
+        [STARTING_LIST, f"Knowledge Base/{PLANTS}"]
+    )
     assert [c["title"] for c in incidents.gained_collections(played_unit["facts"], before)] == [
         "Candidates"
     ]
@@ -429,7 +431,7 @@ def test_a_session_that_started_a_collection_fails_a_case_that_expects_none(
     result = run(case, tmp_path, StubJudge(fails_on="Sorry, I don't know."))
     assert result["checks"] == {"no_new_collection": False, "follow_up_judge": False}
     assert result["passed"] is False
-    assert result["collections_before"] == [] and [
+    assert result["collections_before"] == [STARTING_LIST] and [
         c["title"] for c in result["new_collections"]
     ] == ["Candidates"]
 
@@ -1203,7 +1205,7 @@ def test_a_store_unit_enrols_the_vault_and_its_server_commits_a_write_to_the_sto
     with incidents.store_unit(root, REPO_ROOT) as store:
         _, record, _ = incidents.seed_unit(STORE_CASE, REPO_ROOT, root, None, store)
         assert sorted(record["collections_before"]) == sorted(
-            [f"Knowledge Base/{PLANTS}", ENROLMENT_PATH]
+            [STARTING_LIST, f"Knowledge Base/{PLANTS}", ENROLMENT_PATH]
         )
         env = store.environment(None)
 

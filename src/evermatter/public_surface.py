@@ -24,7 +24,7 @@ from difflib import get_close_matches
 from pathlib import Path
 from typing import Any
 
-from . import capabilities, file_routes, operation_entries, wire_refusal
+from . import capabilities, file_routes, operation_entries, query_names, wire_refusal
 from .capabilities import FULL_LIST, OPENAI_LIST
 from .operation_entries import Effect, Rendering
 from .public_tools import TOOLS, Context, Refusal, WireTool
@@ -48,6 +48,15 @@ _DROPPED: frozenset[tuple[str, str]] = frozenset({  # nosemgrep: ep-word-set -- 
     ("review_memory", "audit"), ("review_memory", "compilation"),
     ("configure_memory", "settings"), ("configure_memory", "set"), ("configure_memory", "clear"),
     ("triage_memory", "set-family"), ("triage_memory", "set-envelope"),
+})
+
+#: The door reads that take their one required field under another name (`read_by_its_one_field`). None of them writes,
+#: or previews or queues a write, and each refuses a value that names nothing, so the caller then gets the refusal that
+#: names the field. An operation joins only when both are true of it.
+_ONE_FIELD_READS: frozenset[tuple[str, str]] = frozenset({  # nosemgrep: ep-word-set -- closed operations of the surface.
+    ("read_media", "video"), ("read_media", "preview"), ("read_media", "audio"),
+    ("review_memory", "item"), ("review_memory", "write-advisory-result"),
+    ("adoption_studio", "work-item"),
 })
 
 #: Door operation name -> (command, rendering, kind), for every settings operation that moved to
@@ -250,6 +259,11 @@ class PublicSurface:
         missing = sorted(_DROPPED - known)
         if missing:
             raise RuntimeError(f"dropped entries that no grouped command carries: {missing}")
+        for pair in sorted(_ONE_FIELD_READS & known):
+            sides = [(rendering.effect, variant.required) for rendering in self._renderings[pair[0]]
+                     for variant in rendering.variants if variant.kind == pair[1]]
+            if len(set(sides)) != 1 or sides[0][0] != "read" or len(sides[0][1]) != 1:
+                raise RuntimeError(f"{pair} is no read that needs exactly one field")
 
     # --- Listing ----------------------------------------------------------------------------
 
@@ -374,6 +388,69 @@ class PublicSurface:
             else:
                 error.wire_arguments = wire
             raise
+
+    def read_by_its_one_field(
+        self, name: str, arguments: Mapping[str, Any], commands: Sequence[Any], *,
+        strict: bool, passthrough: frozenset[str],
+    ) -> tuple[Any, dict[str, Any], str] | None:
+        """What a refused read can only mean when its one required field came under another name, or None.
+
+        The command, its flat arguments, and the sentence that tells the caller how the name was read. It holds only
+        for a read that cannot run without one field, when that field is absent, one unknown name holds a text, and
+        every other argument is an option of the operation without a text or a list. The unknown name must add words to
+        the field's name or leave some out, as `file_path` does for `path`. Another spelling of a field of this operation
+        stays refused, and so does a name that any operation or tool takes, in any case and with any separator, because it
+        can mean that one. Only the operations of `_ONE_FIELD_READS` are read this way.
+        """
+        from .cli_ops import OpError
+
+        if name != DOORS["read"] or self.left_out is not None:
+            return None
+        operations = {op.name: op for op in self.door_operations(name, commands)}
+        try:
+            operation, fields, _ = _door_call(
+                name, {key: value for key, value in arguments.items() if key not in passthrough}, operations)
+        except OpError:
+            return None
+        op = operations[operation]
+        if (op.command, op.kind) not in _ONE_FIELD_READS:
+            return None
+        rendering = next(r for r in self._renderings[op.command] if r.name == op.rendering)
+        variants = [variant for variant in rendering.variants if variant.kind == op.kind]
+        spelled = {leaf: wire for wire, leaf in rendering.field_aliases}
+        own = {spelled.get(field, field) for variant in variants for field in variant.fields}
+        (field,) = variants[0].required
+        unknown = [field for field in fields if field not in own]
+        if len(unknown) != 1:
+            return None
+        (asked,) = unknown
+        main, value = spelled.get(field, field), fields[asked]
+        if main in fields or type(value) is not str or not value.strip():
+            return None
+        if any(isinstance(other, (str, list, dict)) for key, other in fields.items() if key != asked):
+            return None
+        given, real = set(query_names.words(asked)), set(query_names.words(main))
+        if (not (given < real or real < given) or query_names.readings(asked, sorted(own))
+                or tuple(query_names.words(asked)) in self._field_names):
+            return None
+        named = {main if key == asked else key: other for key, other in fields.items()}
+        try:
+            command, flat = self.resolve(
+                name, {**arguments, "arguments": named}, commands, strict=strict, passthrough=passthrough)
+        except OpError:
+            return None
+        return command, flat, f"Argument {query_names.shown(asked)} was read as {main!r}."
+
+    @functools.cached_property
+    def _field_names(self) -> frozenset[tuple[str, ...]]:
+        """The words of every name that an operation or a typed tool takes for one of its arguments."""
+        names = {synonym for synonym, _ in operation_entries.LEAF_SYNONYMS}
+        for rendering in (rendering for renderings in self._renderings.values() for rendering in renderings):
+            names.update(rendering.tool_arguments, (wire for wire, _ in rendering.field_aliases),
+                         *(variant.fields for variant in rendering.variants))
+        for tool in self.tools.values():
+            names.update(tool.model.model_fields)
+        return frozenset(tuple(query_names.words(name)) for name in names)
 
     def completes(self, name: str) -> bool:
         """Whether the server writes some of the leaf fields of this tool's calls itself."""

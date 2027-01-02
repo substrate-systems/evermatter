@@ -1961,7 +1961,7 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
     let sources = |count: usize| sources_of(&collection, &parts[..count], in_order);
 
     // A row's id goes on before the count, its last change after it.
-    let marked: Vec<_> = parts.iter().map(with_id).collect();
+    let marked: Vec<_> = parts.iter().map(|part| with_id(&collection, part)).collect();
     let next = |count: usize| Some(offset + count).filter(|next| *next < total);
     let age = age_bytes(&collection);
     let fitting = fill
@@ -1981,15 +1981,18 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
 }
 
 /// `collection_refs.mark_rows`: a row with its id.
-fn with_id(part: &Shown) -> Vec<(String, J)> {
+fn with_id(collection: &Collection, part: &Shown) -> Vec<(String, J)> {
     let mut row = part.row.clone();
     let text = |name| match row.iter().find(|(key, _)| key == name) {
         Some((_, J::Str(text))) => text.as_str(),
         _ => unreachable!("each row carries its key and its version"),
     };
     let id = read::part_id(text(RECORD_ID), text(ITEM_VERSION));
-    // `page_ids.ROW_ID_SLOTS`; a row that holds both names gets no id.
-    let free = ["id", "row_id"].into_iter().find(|slot| row.iter().all(|(key, _)| key != slot));
+    // `page_ids.ROW_ID_SLOTS`. A field of the collection keeps its name also where the row leaves it out, and a
+    // collection with both gets no id.
+    let free = ["id", "row_id"]
+        .into_iter()
+        .find(|slot| collection.field(slot).is_none() && row.iter().all(|(key, _)| key != slot));
     if let Some(free) = free {
         row.push((free.to_owned(), J::Str(id)));
     }

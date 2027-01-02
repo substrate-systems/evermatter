@@ -145,7 +145,7 @@ pub(super) fn serve(query: &Query, collection: &Collection, page: Page) -> Resul
 
     let mut rows = Vec::with_capacity(kept);
     for part in &parts[..kept] {
-        let mut row = with_id(part);
+        let mut row = with_id(collection, part);
         query.mark(collection, part, &mut row)?;
         rows.push(J::Obj(row));
     }
