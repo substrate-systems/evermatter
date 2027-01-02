@@ -31,7 +31,7 @@ use crate::save::{Refusal, Request};
 /// How the log names the save.
 const LOGGED: &str = "delete_file (trash)";
 /// Who the side file says has deleted the page.
-const DELETED_BY: &str = "exomem";
+const DELETED_BY: &str = "evermatter";
 /// The most entries of one name and one second that are looked at.
 const MAX_ENTRIES: usize = 99;
 

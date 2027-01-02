@@ -13,6 +13,8 @@ registry: source-formats
 # the photo beside it. Its naming facts say how Takeout names the pair: the `suffix_word` between a photo's
 # name and `.json`, the characters that Takeout keeps of a sidecar's name (`sidecar_name_limit`, before `.json`) and of a
 # photo's name (`media_name_limit`, before its extension), and the `replaced` characters in a title.
+# `item_names` is optional: the words for one item and for several, for a sentence that counts them.
+# A vault cannot change them on a shipped entry.
 # A vault may retire an entry or change its words (`roles`, `untitled`, `attachment`, `words`) and
 # `skip_labels`; what recognises a vendor's export stays shipped data.
 entries:
@@ -24,6 +26,7 @@ entries:
       item_keys: [mapping, current_node]
       parser: chatgpt-conversations
       item_kind: session
+      item_names: {one: ChatGPT conversation, other: ChatGPT conversations}
       roles: {user: You, assistant: ChatGPT}
       untitled: Untitled conversation
       attachment: Attachment
@@ -35,6 +38,7 @@ entries:
       item_keys: [chat_messages, uuid]
       parser: claude-conversations
       item_kind: session
+      item_names: {one: Claude conversation, other: Claude conversations}
       roles: {human: You, assistant: Claude}
       untitled: Untitled conversation
       attachment: Attachment
@@ -46,6 +50,7 @@ entries:
       root: en-export
       parser: evernote-notes
       item_kind: app-note
+      item_names: {one: Evernote note, other: Evernote notes}
       untitled: Untitled note
       words:
         created: Created
@@ -65,6 +70,7 @@ entries:
       skip_labels: [Spam, Trash]
       parser: gmail-mbox
       item_kind: correspondence
+      item_names: {one: Gmail message, other: Gmail messages}
       untitled: No subject
       words:
         attachments: Attachments
