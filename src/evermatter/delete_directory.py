@@ -106,7 +106,7 @@ def _read_tree(vault_root: Path, rel_path: str) -> tuple[reserved_paths.GenericT
         raise DeleteDirectoryError(code=code, reason="directory could not be acquired through the generic boundary") from None
 
 
-def _refuse_protected(vault_root: Path, rel_path: str, *, allow_curated: bool) -> str | None:
+def _refuse_protected(vault_root: Path, rel_path: str, *, allow_curated: bool, derived: bool) -> str | None:
     """Refuse a folder that no delete may trash; return its curated tree, if any."""
     try:
         lifecycle.assert_not_protected(vault_root, rel_path)
@@ -131,8 +131,9 @@ def _refuse_protected(vault_root: Path, rel_path: str, *, allow_curated: bool) -
         )
 
     # Refuse anywhere in Sources/Evidence — those trees are append-only at
-    # any granularity (whole-folder delete would violate rule 2 wholesale).
-    append_only = in_append_only_tree(rel_path)
+    # any granularity (whole-folder delete would violate rule 2 wholesale). What Evermatter derived from an
+    # original is not captured material.
+    append_only = None if derived else in_append_only_tree(rel_path)
     if append_only:
         raise DeleteDirectoryError(
             code="APPEND_ONLY",
@@ -302,10 +303,13 @@ def delete_directory(
     today: dt.date | None = None,
     now: dt.datetime | None = None,
     include_stored_links: bool = False,
+    derived: bool = False,
 ) -> DeleteDirectoryResult:
+    """Move a folder to Trash. ``derived`` is for Evermatter's own callers: the folder holds only what it made itself
+    from an original, such as a video's scene pictures, so it goes to Trash from Sources and Evidence too."""
     with ExitStack() as originals_context:
         try:
-            return _delete_directory_local(vault_root, path=path, confirm=confirm, recursive=recursive, force_orphan=force_orphan, allow_curated=allow_curated, today=today, now=now, include_stored_links=include_stored_links, originals_context=originals_context)
+            return _delete_directory_local(vault_root, path=path, confirm=confirm, recursive=recursive, force_orphan=force_orphan, allow_curated=allow_curated, today=today, now=now, include_stored_links=include_stored_links, derived=derived, originals_context=originals_context)
         except originals.RetirementUnconfirmed as error:
             raise DeleteDirectoryError(code=error.code, reason=error.reason) from error
 
@@ -321,6 +325,7 @@ def _delete_directory_local(
     today: dt.date | None = None,
     now: dt.datetime | None = None,
     include_stored_links: bool = False,
+    derived: bool = False,
     originals_context: ExitStack,
 ) -> DeleteDirectoryResult:
     if not confirm:
@@ -344,6 +349,7 @@ def _delete_directory_local(
             today=today,
             now=now,
             include_stored_links=include_stored_links,
+            derived=derived,
         )
     try:
         abs_path, rel_path = resolve_under_vault(
@@ -352,7 +358,7 @@ def _delete_directory_local(
     except VaultPathError as e:
         raise DeleteDirectoryError(code=e.code, reason=e.reason) from e
 
-    curated = _refuse_protected(vault_root, rel_path, allow_curated=allow_curated)
+    curated = _refuse_protected(vault_root, rel_path, allow_curated=allow_curated, derived=derived)
 
     # Acquire and classify every child before counts, link scans, markers, or
     # lifecycle planning.  The later lifecycle snapshot rechecks the same
@@ -770,6 +776,7 @@ def _delete_in_store(
     today: dt.date | None,
     now: dt.datetime | None,
     include_stored_links: bool,
+    derived: bool,
 ) -> DeleteDirectoryResult:
     """Trash a folder in one store transaction.
 
@@ -819,7 +826,7 @@ def _delete_in_store(
             ]
         if not pages and not abs_path.is_dir():
             raise DeleteDirectoryError(code="NOT_FOUND", reason=missing_path_reason(rel_path))
-        curated = _refuse_protected(root, rel_path, allow_curated=allow_curated)
+        curated = _refuse_protected(root, rel_path, allow_curated=allow_curated, derived=derived)
         if len(pages) > DIRECTORY_TRANSITION_LIMIT:
             raise DeleteDirectoryError(
                 code="PATH_GUARD_LIMIT",

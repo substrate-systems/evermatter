@@ -1573,8 +1573,13 @@ def fields_left_out(
             post.append(words)
         if post:
             rows.append({"field": "link", "provided": post, "kept": None})
-    if discussion is not None and discussion != kept.get(link_record.DISCUSSION_FIELD):
-        rows.append({"field": "discussion", "provided": discussion, "kept": kept.get(link_record.DISCUSSION_FIELD)})
+    if discussion is not None:
+        from .transcript_links import links_in
+
+        # A later read of the comments puts its page first and keeps the earlier links, so each of them counts.
+        held = kept.get(link_record.DISCUSSION_FIELD)
+        if discussion not in links_in(held):
+            rows.append({"field": "discussion", "provided": discussion, "kept": held})
 
     def worded(value: object) -> str | None:
         if isinstance(value, (list, tuple)):

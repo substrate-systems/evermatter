@@ -73,6 +73,8 @@ When you or the person read text in a region of an image, save it with `manage_m
 ## Discussing a recording
 Keep four kinds of statement apart: what the presenter claims, what viewers say in comments, facts you checked against an independent Source, and your own interpretation. Attribute each claim to the Source it came from, follow the rule "Distinguish attributed accounts from established facts" in [semantic authoring](../evermatter/references/semantic-authoring.md), and give a checked claim its unit `verdict`. When the user asks or the capture disposition allows, record the discussion's conclusions with `save_episode`, so a later session can answer from them.
 
+When you report what viewers say, say where they agree with the video, where they dispute it and what they add, each apart from what the video claims. Say how many comments you read, and how many the site states when `parts` gives it.
+
 ## What you could not reach
 Name every part of the media you could not reach: the recording itself, its frames, its audio or a pending transcript. Never silently fill a gap with general knowledge about the work. When you add background the user asked for, say that it comes from general knowledge, not from the media. A transcript is what was said, not access to the recording: do not describe its sound or picture from the transcript.
 
@@ -80,7 +82,7 @@ Name every part of the media you could not reach: the recording itself, its fram
 What the media shows or says, cited by timestamp, page or frame, and what was kept or written.
 
 ## Save rules
-Media stays in Sources or Evidence. Notes cite it instead of pasting whole transcripts.
+Media stays in Sources or Evidence. Notes cite it instead of pasting whole transcripts. A saved web page names its pictures at the end of its text and does not keep them: when an answer rests on a chart or diagram, save that picture by its address, as "Save a page, document or audio file by its address" in [tools](../evermatter/references/tools.md) says. Never say that a page has no pictures because its text names none.
 
 ## Recordings of other people
 Evermatter starts no recording. It transcribes the audio that a person saves, and it names speakers only from voices that the owner enrolls. When the user saves a recording of other people, or enrolls another person's voice, tell them to tell those people first.

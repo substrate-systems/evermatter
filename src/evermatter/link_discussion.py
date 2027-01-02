@@ -37,6 +37,54 @@ ALLOWED_KEYS = (*_TEXT_KEYS, *_FLAG_KEYS, *_COUNT_KEYS, _TIME_TEXT_KEY, _DATE_KE
 
 
 @dataclass(frozen=True, slots=True)
+class Numbers:
+    """What a discussion file says of itself. A value that the file does not hold, or that is of another form, is None."""
+
+    #: How many comments the file keeps, and how many of them are no reply.
+    kept: int | None = None
+    top_level: int = 0
+    #: The comment count that the site stated at that read.
+    stated: int | None = None
+    #: The time of that read.
+    read_at: dt.datetime | None = None
+    #: Whether the read kept only the first replies of each thread.
+    replies_limited: bool = False
+    #: Whether it was a read of all comments, so a later read can bring newer comments but no more of them.
+    all_comments: bool = False
+
+    def far_more_than(self, new: Numbers) -> bool:
+        """Whether `new` holds fewer than half of these comments, so the site ended its lists early.
+
+        A read that limits replies holds fewer of them than a file without that limit, so then only comments that
+        are no reply are compared. A file without a number of its own is compared with nothing.
+        """
+        if self.kept is None or new.kept is None:
+            return False
+        old, now = (self.kept, new.kept) if self.replies_limited else (self.top_level, new.top_level)
+        return now * 2 < old
+
+
+def numbers_in(document: object) -> Numbers:
+    """The numbers of a discussion file, read as data: an owner may point a Source at any file."""
+    if not isinstance(document, Mapping):
+        return Numbers()
+    listed = document.get("comments")
+    try:
+        read_at = dt.datetime.fromisoformat(str(document.get("captured")))
+    except ValueError:
+        read_at = None
+    return Numbers(
+        kept=_count(document.get("comments_kept")),
+        top_level=sum(1 for comment in listed if isinstance(comment, Mapping) and not _is_reply(comment))
+        if isinstance(listed, list) else 0,
+        stated=_count(document.get("comment_count")),
+        read_at=read_at if read_at is not None and read_at.tzinfo is not None else None,
+        replies_limited=_count(document.get("max_replies_per_thread")) is not None,
+        all_comments=document.get("all_comments") is True,
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class Discussion:
     """The reduced comments of one post: the file's document, and the counts the command reports."""
 
@@ -49,6 +97,10 @@ class Discussion:
     stated: int | None
     #: True when the byte bound, not the comment limit, stopped the file: more comments would make it unreadable.
     bounded: bool = False
+
+    @property
+    def numbers(self) -> Numbers:
+        return numbers_in(self.document)
 
     def to_bytes(self) -> bytes:
         return json.dumps(self.document, ensure_ascii=False, indent=1).encode("utf-8") + b"\n"
@@ -64,6 +116,7 @@ def reduce(
     now: dt.datetime,
     max_bytes: int | None = None,
     max_replies: int | None = None,
+    all_comments: bool = False,
 ) -> Discussion:
     """The discussion file for `metadata`: the first `max_comments` comments in the order the file lists them.
 
@@ -71,13 +124,15 @@ def reduce(
     With `max_bytes`, the file keeps the longest such prefix whose bytes fit, because a comment's text has no length
     bound and a file above the bound that reads it could be kept but never read.
     With `max_replies`, a thread keeps its first `max_replies` replies, and the file states both limits so that a
-    reader knows why a thread ends. Without it the file states no limit, as `evermatter save --file` writes it.
+    reader knows why a thread ends. Beside the limits it states whether this was a read of all comments. Without
+    `max_replies` the file states none of these, as `evermatter save --file` writes it.
     """
     listed = metadata.get("comments")
     comments = [c for c in listed if isinstance(c, Mapping)] if isinstance(listed, list) else []
     candidates = comments if max_replies is None else _within_reply_limit(comments, max_replies)
     kept = [_reduce_comment(comment) for comment in candidates[:max_comments]]
-    limits = None if max_replies is None else {"max_comments": max_comments, "max_replies_per_thread": max_replies}
+    limits = None if max_replies is None else {
+        "max_comments": max_comments, "max_replies_per_thread": max_replies, "all_comments": all_comments}
     stated = _count(metadata.get("comment_count"))
     captured, captured_from = _captured(metadata.get("epoch"), now)
 
@@ -130,13 +185,17 @@ def _within_reply_limit(comments: list[Mapping[str, Any]], max_replies: int) -> 
     seen: dict[object, int] = {}
     chosen: list[Mapping[str, Any]] = []
     for comment in comments:
-        parent = comment.get("parent")
-        if parent not in (None, "root"):
+        if _is_reply(comment):
+            parent = comment["parent"]
             seen[parent] = seen.get(parent, 0) + 1
             if seen[parent] > max_replies:
                 continue
         chosen.append(comment)
     return chosen
+
+
+def _is_reply(comment: Mapping[str, Any]) -> bool:
+    return comment.get("parent") not in (None, "root")
 
 
 def _document(

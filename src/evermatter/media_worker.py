@@ -17,6 +17,7 @@ from __future__ import annotations
 import base64
 import collections
 import contextlib
+import errno
 import functools
 import hashlib
 import importlib.util
@@ -157,7 +158,6 @@ _PREVIEW_SETTLEMENT_ATTEMPTS = 3
 # A hydration failure that returns the job to the queue with no attempt spent (D3, M4).
 _RETURNED = "returned"
 _RENDERER_ACTION = "check the timestamp renderer, then retry"
-_FAILED_ACTION = "repair or replace the media artifact, then retry"
 _TRACKS_ACTION = "reprocess the recording with its tracks"
 _LANGUAGE_ACTION = (
     "choose a language the speech model supports and process the file again with reprocess, "
@@ -1056,7 +1056,9 @@ class MediaWorker:
                     store.finish_preview(job, error=media_jobs.DECODER_WITHHELD)
                 else:
                     log.warning("media preview unavailable (%s)", type(error).__name__)
-                    store.finish_preview(job, error="preview unavailable")
+                    reason = ("preview storage full" if isinstance(error, OSError) and error.errno == errno.ENOSPC
+                              else "preview unavailable")
+                    store.finish_preview(job, error=reason)
             else:
                 return _ProcessOutcome(_PREVIEW_SETTLEMENT, None if installed else "preview unavailable")
         else:
@@ -1260,11 +1262,21 @@ class MediaWorker:
         so segment boundaries can use visual + OCR events. Soft-fails; the
         earlier embed (transcript+speaker signals only) remains valid.
         """
+        from . import mode, semantic_drain
+        from .vault_store import vectors
+
         try:
             # A re-embed changes no canonical byte, so it takes no vault boundary: encoding
             # runs with none held, and the embedding store's own write transaction
             # re-checks the sidecar's signature, admission and policy identity.
             if not self._is_recall_admitted_media_sidecar(job.sidecar_path):
+                return
+            if mode.defer_expensive_indexes():
+                return  # the recording keeps the parts it has, because nothing makes new ones in quiet mode
+            if vectors.in_store_mode(self._vault_root):
+                # Rows written here carry no stamp of the store, so its drain would cut the recording once more.
+                vectors.owe(self._vault_root, [job.sidecar_path.relative_to(self._vault_root).as_posix()])
+                semantic_drain.signal(self._vault_root)
                 return
             outcome = index_sync.refresh_embeddings(self._vault_root, [job.sidecar_path])
             log.info(
@@ -1532,7 +1544,7 @@ class MediaWorker:
                 expected_binary=expected_binary,
                 state=FAILED,
                 error=error,
-                next_action=_FAILED_ACTION,
+                next_action=media_jobs.failed_action(error),
             )
             return self._publication_outcome(committed, FAILED, error)
         if (
@@ -4240,6 +4252,8 @@ class MediaWorker:
                     n += 1
                 elif existing.state == FAILED and self._store.rearm_stale_result(existing):
                     n += 1  # a stale result failed it and left this page waiting, as earlier releases did
+                elif existing.state in (BLOCKED, FAILED):
+                    continue  # no text comes from it at this start that its parent would have to be cut again for
                 if parents := _named_files(text, "parent_media"):
                     pending_parents[tuple(parents)] = True
         # Deduped parent re-embeds AFTER the pending frame children above, so

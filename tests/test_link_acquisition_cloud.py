@@ -351,6 +351,21 @@ def test_a_cell_saves_an_article_through_the_broker(cell, broker, origin, upload
     assert broker.acquisition.pools.in_use == {"small": 0, "large": 0}
 
 
+@pytest.mark.parametrize(("declared", "ending"), [("image/png", "png"), ("image/jpeg", "png")])
+def test_a_cell_keeps_a_picture_through_the_broker(cell, origin, upload_env, declared, ending):
+    """The broker passes the type that the site names, and the cell takes the type from the bytes."""
+    body = b"\x89PNG\r\n\x1a\n" + bytes(64)
+    origin.serve("/media/chart.png", body, content_type=declared)
+    arguments = {"title": "High water by month", "url": origin.url("/media/chart.png")}
+    cell.sign(arguments["url"])
+
+    reply = _save(upload_env, arguments)
+
+    assert reply["outcome"] == "saved"
+    (page,) = _pages(upload_env[0], f".{ending}.md")
+    assert page.with_suffix("").read_bytes() == body
+
+
 @_needs_trafilatura
 def test_a_page_save_completes_while_the_vaults_podcast_download_is_in_progress(cell, broker, origin, upload_env):
     """The lane covers only the in-cluster copy: a large download in flight never blocks a page save in the same vault."""
@@ -461,6 +476,29 @@ def test_a_cell_without_a_grant_refuses_and_fetches_nothing(cell, origin, upload
 
     assert reply["outcome"] == "refused" and "save the text with content and keep url" in reply["next_step"]
     assert origin.requests == [] and not _pages(upload_env[0])
+
+
+@_needs_trafilatura
+@pytest.mark.parametrize("signed", [True, False])
+def test_a_cell_refuses_a_call_for_all_comments_before_it_looks_at_the_grant(cell, origin, upload_env, signed):
+    origin.serve("/article", ARTICLE)
+    url = origin.url("/article")
+    cell.sign(url) if signed else cell.withhold()
+
+    def ask() -> dict:
+        vault, who, *_ = upload_env
+        with principal.request_scope(who):
+            return link_acquisition.acquire(vault, title="Notes on tides", url=url, comments="all")
+
+    reply = ask()
+
+    assert reply["outcome"] == "refused" and "comments are not read on Evermatter Cloud" in reply["reason"]
+    assert url in reply["next_step"] and "'all'" not in reply["next_step"]
+    assert origin.requests == [] and not _pages(upload_env[0])
+
+    cell.sign(url)
+    assert _save(upload_env, {"title": "Notes on tides", "url": url})["outcome"] == "saved"
+    assert ask() == reply  # a link that is saved already gets the same answer
 
 
 def test_the_cell_checks_the_address_bound_before_it_looks_for_a_grant(cell, upload_env):

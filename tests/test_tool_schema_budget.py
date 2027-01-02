@@ -246,7 +246,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # (2026-12-28, warn-before-things-end): a chat app without the skill reads nothing else. The longer rule is in
 # read_instructions, which costs no wire. The wire is 46,352 bytes.
 # With `voice_prints.answer` as well it is 46,358 bytes.
-TOTAL_BUDGET = 46_358
+# `save_source.options` names `comments` (ask-for-more-comments), 38 B on 2027-01-01: an agent that cannot see the option
+# tells the person that more comments cannot be had. The wire is 46,396 bytes.
+TOTAL_BUDGET = 46_396
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {

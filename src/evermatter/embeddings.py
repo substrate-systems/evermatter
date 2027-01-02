@@ -824,16 +824,16 @@ SCENE_HIST_THRESHOLD = 0.35  # `video_scene_hist_threshold`: L1 distance between
 SCENE_MIN_SECS = 4.0  # `video_scene_min_secs`: boundaries closer than this merge
 
 
-_FALSY_ENV = {"", "0", "false", "no", "off"}
-
-
 def scene_frames_enabled() -> bool:
-    """EVERMATTER_VIDEO_SCENE_FRAMES gates scene detection + persisted scene frames.
+    """`video_scene_frames` gates scene detection + persisted scene frames.
 
-    Default OFF: video keyframe selection stays the uniform sampler and no frame
-    files are written.
+    On by default on a personal server. A Cloud or hosted cell needs the setting, because a cell
+    that runs out of memory stops for its owner. Off, keyframe selection is the uniform
+    sampler and no frame files are written.
     """
-    return os.environ.get("EVERMATTER_VIDEO_SCENE_FRAMES", "").strip().lower() not in _FALSY_ENV
+    from . import cloud_cell
+
+    return mode.flag_setting("video_scene_frames", default=cloud_cell.personal_server())
 
 
 def _scene_hash_threshold() -> int:
@@ -1095,7 +1095,7 @@ def embed_video_frames(
     Each vector is 512-d, L2-normalized. Raises ClipUnavailable if CLIP/PyAV/Pillow are
     missing or no frame decodes.
 
-    With `EVERMATTER_VIDEO_SCENE_FRAMES` set, keyframes are chosen by visual-change scene
+    With `scene_frames_enabled`, keyframes are chosen by visual-change scene
     detection (`embed_video_scenes`) instead of the uniform sampler.
 
     `keyframes_out`, when given, receives each embedded keyframe as `(timestamp, PIL image)`, so a caller
@@ -2715,6 +2715,20 @@ class ParentRows(NamedTuple):
     scored_in_batches: bool = False
 
 
+def _cut_before_the_store(vault_root: Path, index: Any, page: Any, mtime: float) -> list[str] | None:
+    """The stored chunks of a recording that did not change since a vault of files embedded it, else None.
+
+    The store's first pass meets each such page once, before the page has a stamp. To cut them all there would hold
+    back the vectors of every note that comes after them.
+    """
+    if getattr(page, "media_type", None) not in ("audio", "video") or index.store_stamps([page.rel_path]):
+        return None
+    if _chunks_for_page(vault_root, page, allow_encode=False) is not None:
+        return None
+    chunks, embedded = index.stored_chunks_for(page.rel_path)
+    return chunks if chunks and embedded is not None and abs(embedded - mtime) < 0.001 else None
+
+
 def parent_rows_from_source(
     vault_root: Path,
     index: Any,
@@ -2748,11 +2762,11 @@ def parent_rows_from_source(
     identity = getattr(index, "identity", None)
     width = identity.dim if identity else recall_space.current_dim()
     preparation.check_page(page, vector_dim=0)  # The first chunk pass encodes nothing.
-    chunks = (
-        [] if statements_only else _chunks_within_reservation(
+    chunks = [] if statements_only else _cut_before_the_store(vault_root, index, page, mtime) if reuse_current else None
+    if chunks is None:
+        chunks = _chunks_within_reservation(
             vault_root, page, preparation, vector_dim=width, before_topics=before_topics
         )
-    )
     state = semantic_index.current_parent_index_state(
         vault_root, rel_path, source=preparation.source
     )
@@ -3243,7 +3257,8 @@ def index_incremental(
     row_states = index.incremental_file_states()
     unit_parent_states = index.semantic_unit_parent_states()
 
-    pending: list[tuple[str, list[str], float]] = []
+    pending: list[tuple[str, list[str] | None, float]] = []
+    to_cut: dict[str, Any] = {}
     legacy_batch: list[tuple[str, list[str], float]] = []
     transcript_paths: set[str] = set()
     picture_paths: set[str] = set()
@@ -3281,8 +3296,9 @@ def index_incremental(
             # Every parsed parent owes a coverage record, even with no occurrence.
             if unit_parent_states.get(page.rel_path) != expected_parent_state(unit_state):
                 pending_units.append((unit_state, page.mtime))
-        chunks = _chunks_for_page(vault_root, page)
-        if not chunks:
+        # None: a recording that is cut by topic. That runs the model, so only one that is embedded below is cut.
+        chunks = _chunks_for_page(vault_root, page, allow_encode=False)
+        if chunks is not None and not chunks:
             continue
         scanned += 1
         seen_on_disk.add(page.rel_path)
@@ -3297,14 +3313,16 @@ def index_incremental(
             if picture and terms_version != picture_terms.PICTURE_TERMS_VERSION:
                 pending.append(row)
                 continue
-            # Same-mtime Sources can still have legacy paragraph chunks.
-            if timed and not verified_layout:
+            # Same-mtime Sources can still have legacy paragraph chunks. A recording keeps its stored cut until it changes.
+            if timed and not verified_layout and chunks is not None:
                 legacy_batch.append(row)
                 if len(legacy_batch) == 16:
                     queue_legacy_batch()
             continue
         if timed:
             transcript_paths.add(page.rel_path)
+        if chunks is None:
+            to_cut[page.rel_path] = page
         pending.append(row)
 
     queue_legacy_batch()
@@ -3333,6 +3351,10 @@ def index_incremental(
     )
     if dry_run:
         return stats
+    pending = [
+        (rel, _chunks_for_page(vault_root, to_cut.pop(rel)) if rel in to_cut else chunks, mtime)
+        for rel, chunks, mtime in pending
+    ]
 
     for rp in stale:
         index.delete_file(rp)

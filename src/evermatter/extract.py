@@ -96,17 +96,13 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-_SEMANTIC_SEGMENTS_FALSY = {"", "0", "false", "no", "off"}
 _TIMED_LINE_RE = re.compile(
     r"^\[(?:(\d+):)?(\d{1,2}):(\d{2})\](?:\s\[([^\]\n]+)\]:)?\s?(.*)$"
 )
 
 
 def _semantic_segments_enabled() -> bool:
-    return (
-        os.environ.get("EVERMATTER_SEMANTIC_SEGMENTS", "").strip().lower()
-        not in _SEMANTIC_SEGMENTS_FALSY
-    )
+    return _semantic_segments_module().semantic_segments_enabled()
 
 
 def _semantic_segments_module():
@@ -1385,7 +1381,7 @@ def _transcribe(
                     voice_prints=(prints or {}).get("found"),
                 )
 
-    # Timed rendering (EVERMATTER_SEMANTIC_SEGMENTS, default OFF): one line per ASR
+    # Timed rendering (asked for by the job, or EVERMATTER_SEMANTIC_SEGMENTS): one line per ASR
     # segment with a `[m:ss]` prefix — the substrate for semantic segmentation
     # and `transcript_match_at`. Soft-fail: any renderer error falls back to the
     # flat join below; gate unset is byte-identical to it.

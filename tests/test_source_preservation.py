@@ -161,6 +161,18 @@ def test_csv_parser_field_limit_preserves_original(vault):
     assert "rows" not in fm
 
 
+@pytest.mark.parametrize("text", ['"half \\ud800 a pair"', '{"half \\ud800 a name": 1}'])
+def test_a_data_file_with_half_a_character_is_inspected_and_its_values_can_be_stored(text):
+    """Defect: the inspection reads the values, and one that no page can store made the whole save fail."""
+    from evermatter.source_inspection import inspect_source, render_values
+
+    data = ('[{"id": 1, "note": ' + text + '}]').encode()
+
+    assert inspect_source(io.BytesIO(data), filename="notes.json", size=len(data)).rows == 1
+    [record] = render_values(data, ".json").records
+    assert "half ? a" in "\n".join(record.lines()).encode().decode()
+
+
 @pytest.mark.parametrize("blank_lines", [0, 10002])
 def test_sparse_wide_csv_cannot_expand_into_unbounded_row_dictionaries(monkeypatch, blank_lines):
     from evermatter import query_data
@@ -185,6 +197,24 @@ def test_headerless_csv_cannot_publish_first_record_as_field_names(vault):
     assert "private-first-value" not in page
     assert "another-secret" not in page
     assert "Observed columns: 2" in page
+
+
+@pytest.mark.parametrize("filename, data, whole", [
+    ("small.csv", b"name,note\nheron,grey\n", True),
+    ("small.json", b'[{"name": "heron"}, {"name": "tern"}]', True),
+    ("long-value.csv", b"name,note\nheron," + b"grey " * 200 + b"\n", False),
+    ("many-rows.csv", b"name,note\n" + b"heron,grey\n" * 9000, False),
+    ("many-rows.json", json.dumps([{"name": "heron", "note": "grey"}] * 3000).encode(), False),
+    ("huge.csv", b"name\n" + b"heron\n" * 200_000, False),
+], ids=["a small table", "a small list", "a long value", "many rows", "a long list", "a file over the bound"])
+def test_a_card_says_when_a_search_does_not_see_all_of_the_file(filename, data, whole):
+    """Defect: a person's table is saved, a search for one of its later rows finds nothing, and nobody is told that the
+    search never looked there."""
+    from evermatter.source_inspection import inspect_source
+
+    card = inspect_source(io.BytesIO(data), filename=filename, size=len(data))
+
+    assert ("does not look into all of this file" in card.body) is not whole
 
 
 def test_literal_preview_cannot_create_graph_relationships(vault):

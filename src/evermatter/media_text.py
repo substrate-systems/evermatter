@@ -17,6 +17,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -42,10 +43,8 @@ _INHERITED = (
 #: The comments that a read asks for when the owner set no limit: what one read brings well inside its time limit.
 DEFAULT_MAX_COMMENTS = 1_000
 _MAX_COMMENTS_READ = 100_000
-#: A description over this is a site's hostile or broken value, not a video's: it is left out like any value that fails its check.
+#: A description over this is a site's hostile or broken value, or the notes of a very long show: its first part is kept.
 _MAX_DESCRIPTION_CHARS = 20_000
-#: What a reply gives of a description; the Source holds the rest.
-REPLY_DESCRIPTION_CHARS = 2_000
 
 
 class ReadFailed(Exception):
@@ -96,7 +95,7 @@ class TextRead:
 
 @dataclass(frozen=True, slots=True)
 class CommentsRead:
-    """The bounded comments and whether the same read explicitly reported that the item is public."""
+    """The bounded comments and whether every pass of the read explicitly reported that the item is public."""
 
     comments: list[dict[str, Any]] = field(default_factory=list)
     public: bool = False
@@ -135,19 +134,39 @@ def read_text(
 
 def read_comments(
     row: link_providers.ProviderRow, address: str, *, scratch: Path, stop: threading.Event, max_comments: int,
+    orders: Sequence[str] = (link_resolver_child.TOP,),
 ) -> CommentsRead:
-    """The video's comments, most relevant first, at most `max_comments`. Raises ReadFailed."""
-    limits = {"max_comments": max_comments, "max_replies": MAX_REPLIES_PER_THREAD}
-    answer = _ask(row, address, "comments", scratch, stop, COMMENTS_TIMEOUT_SECONDS, limits)
-    listed = answer.get("comments")
-    if not isinstance(listed, list) or any(not isinstance(comment, dict) for comment in listed):
-        raise ReadFailed("malformed", "the comments are not a list of objects")
-    return CommentsRead(listed[:_MAX_COMMENTS_READ], public=answer.get("availability") == "public")
+    """The video's comments, one pass for each of `orders`, until `max_comments` are there. Raises ReadFailed.
+
+    All passes share one time limit, and a pass that fails fails the read. A comment that two passes bring counts
+    once, where it first came. Each pass asks for the whole limit, because what it repeats does not count.
+    """
+    deadline = time.monotonic() + COMMENTS_TIMEOUT_SECONDS
+    comments: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    public = True
+    for order in orders:
+        if len(comments) >= max_comments:
+            break
+        request = {"max_comments": max_comments, "max_replies": MAX_REPLIES_PER_THREAD, "comment_sort": order}
+        answer = _ask(row, address, "comments", scratch, stop, max(0.0, deadline - time.monotonic()), request)
+        listed = answer.get("comments")
+        if not isinstance(listed, list) or any(not isinstance(comment, dict) for comment in listed):
+            raise ReadFailed("malformed", "the comments are not a list of objects")
+        public = public and answer.get("availability") == "public"
+        for comment in listed[:_MAX_COMMENTS_READ]:
+            name = comment.get("id")
+            if isinstance(name, str):
+                if name in seen:
+                    continue
+                seen.add(name)
+            comments.append(comment)
+    return CommentsRead(comments, public=public)
 
 
 def _ask(
     row: link_providers.ProviderRow, address: str, step: str, scratch: Path, stop: threading.Event, timeout: float,
-    limits: dict[str, int],
+    limits: dict[str, Any],
 ) -> dict[str, Any]:
     if not installed():
         raise ReadFailed("not_installed", "yt-dlp is not installed in the service's environment")
@@ -191,7 +210,7 @@ def _run(request: dict[str, Any], scratch: Path, stop: threading.Event, timeout:
         _wait(process, stop, time.monotonic() + timeout)
     finally:
         _kill(process)
-    return _answer(answer_path, request["max_bytes"])
+    return _answer(answer_path, request["max_bytes"], process.returncode)
 
 
 def _own_group() -> dict[str, Any]:
@@ -239,11 +258,11 @@ def _kill(process: subprocess.Popen) -> None:
         pass
 
 
-def _answer(path: Path, max_bytes: int) -> dict[str, Any]:
+def _answer(path: Path, max_bytes: int, exit_code: int | None = None) -> dict[str, Any]:
     try:
         size = path.stat().st_size
     except OSError:
-        raise ReadFailed("malformed", "the resolver gave no answer") from None
+        raise ReadFailed("malformed", f"the resolver gave no answer and ended with exit code {exit_code}") from None
     if size > max_bytes:
         raise ReadFailed("malformed", "the answer is over its size limit")
     try:
@@ -285,10 +304,13 @@ def _details(raw: object) -> Details:
             if title := link_values.line(chapter.get("title"), link_values.MAX_CHAPTER_CHARS):
                 chapters.append((start, title))
     description = raw.get("description")
+    if isinstance(description, str) and len(description) > _MAX_DESCRIPTION_CHARS:
+        from .preserve import cut_between_words
+
+        description = f"{cut_between_words(description, _MAX_DESCRIPTION_CHARS - 2)} …"
     return Details(
         title=link_values.line(raw.get("title")), uploader=link_values.line(raw.get("uploader")), published=_date(raw.get("published")),
-        description=description if isinstance(description, str) and description.strip()
-        and len(description) <= _MAX_DESCRIPTION_CHARS else None,
+        description=description if isinstance(description, str) and description.strip() else None,
         duration=link_values.seconds(raw.get("duration")), availability=link_values.line(raw.get("availability"), 32),
         chapters=tuple(chapters[:link_values.MAX_CHAPTERS]), comment_count=_whole(raw.get("comment_count"), 2**40),
     )
@@ -391,11 +413,6 @@ def reply_details(details: Details) -> dict[str, Any]:
     reply: dict[str, Any] = {key: value for key, value in shown.items() if value}
     if details.description:
         reply["description"] = details.description
-        if len(details.description) > REPLY_DESCRIPTION_CHARS:
-            from .preserve import cut_between_words
-
-            reply["description"] = cut_between_words(details.description, REPLY_DESCRIPTION_CHARS)
-            reply["description_cut"] = True
     return reply
 
 

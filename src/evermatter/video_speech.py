@@ -6,6 +6,7 @@ reader, so its release, its withheld spans and its record of the release hold he
 
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
 from typing import Any
@@ -26,14 +27,16 @@ from .vault import markdown_lf, parse_frontmatter, read_guarded_text
 
 log = logging.getLogger(__name__)
 
-#: The most text of one read.
-MOST_CHARS = 2_000
+#: The most characters of `spoken` in one reply, times and names included: as much as one read of the page gives. It only
+#: stops a window of hours, and the reply then says how to go on.
+MOST_CHARS = extraction_parts.WINDOW_CHARS
 #: The longest line before the window that comes with its text. A longer one comes as the call that reads it.
 EARLIER_CHARS = 500
 #: Beside every windowed read outside a Cloud cell, the same for every reader and every video, so it tells nobody
 #: whether there is a transcript.
 ABOUT = ("`spoken` holds the transcript's lines that start in this window, and the last one before it, marked "
-         "`before_window`: it may have ended before the window. A long one comes as the call in `read_with`. The times "
+         "`before_window`: it may have ended before the window. Where a line holds `read_with`, that call gives its words, or the rest of them and what follows. "
+         "When not all lines fit, `spoken_next_sec` is the time from which the next read goes on. `spoken_truncated` with neither of the two means that a part of the stored transcript is missing. The times "
          "are the transcript's own and can differ from the times of the pictures. Without `spoken`, this read found no line; people may still speak "
          "there. If the video has a page that you can open, that page shows the state of its transcript.")
 
@@ -69,34 +72,57 @@ def _in_window(vault_root: Path, video: str, start: float | None, end: float | N
     lines = [line for line in semantic_segments.parse_timed_lines(text) if line.text]
     first = next((index for index, line in enumerate(lines) if line.ts >= start), len(lines))
     spoken: list[dict[str, Any]] = []
-    left = MOST_CHARS
+    left, go_on, inside, cut = MOST_CHARS, None, False, False
     for line in lines[max(0, first - 1):]:
         if line.text == extract.NO_SPEECH_DETECTED or (line.ts < start and spoken) or (
                 end is not None and line.ts >= end):
             continue
-        shown = {"timestamp_sec": line.ts, **({"speaker": line.speaker} if line.speaker else {})}
+        shown = _shown(line)
         if line.ts < start:
             # Only the start of a line is stored, so an earlier one may have ended before the window.
             shown["before_window"] = True
-        if line.ts < start and len(line.text) > EARLIER_CHARS:
-            shown["read_with"] = capabilities.active_call_text(
-                "read_memory", {"path": page, **({"offset": at} if at else {})})
-        elif left > 0:
-            shown["text"] = line.text
-            if len(line.text) > left:
-                # Half a password would pass the filter that masks a whole one.
-                shown["text"] = preserve.whole_words(line.text, left)
-            left -= len(line.text)
-            if not shown["text"]:
-                break
-        else:
-            whole = False
+            if len(line.text) > EARLIER_CHARS:
+                del shown["text"]
+                shown["read_with"] = _page_read(page, at)
+        elif (size := _size(line)) <= (left if inside else MOST_CHARS):
+            left -= size
+        elif inside:
+            cut, go_on = True, line.ts
             break
+        else:
+            # The window's first line is longer than a read, so only the page holds the rest of it, and what follows.
+            # Half a password would pass the filter that masks a whole one.
+            shown["text"] = preserve.whole_words(line.text, max(0, MOST_CHARS - (size - len(line.text))))
+            shown["read_with"], cut = _page_read(page, own), True
+            spoken.append(shown)
+            break
+        inside = inside or line.ts >= start
         spoken.append(shown)
     if not spoken:
         return {}
-    words: dict[str, Any] = {"spoken": spoken, **({"spoken_truncated": True} if left < 0 or not whole else {})}
+    words: dict[str, Any] = {"spoken": spoken}
+    if cut or not whole:
+        words["spoken_truncated"] = True
+        if go_on is not None and go_on > start:
+            words["spoken_next_sec"] = go_on
+        elif go_on is not None:  # more lines than fit carry the one time at which the window starts
+            words["read_with"] = _page_read(page, own)
     return words | speech_terms.beside(vault_root, words)
+
+
+def _shown(line: semantic_segments.TimedLine) -> dict[str, Any]:
+    """A line as the reply holds it."""
+    return {"timestamp_sec": line.ts, **({"speaker": line.speaker} if line.speaker else {}), "text": line.text}
+
+
+def _size(line: semantic_segments.TimedLine) -> int:
+    """How many characters the line takes in the reply, with its time and its speaker."""
+    return len(json.dumps(_shown(line), ensure_ascii=False))
+
+
+def _page_read(page: str, offset: int | None) -> str:
+    """The call that reads the transcript's page from `offset` on."""
+    return capabilities.active_call_text("read_memory", {"path": page, **({"offset": offset} if offset else {})})
 
 
 def _places(vault_root: Path, page: str, stored: str, start: float) -> tuple[int | None, int | None]:
@@ -142,7 +168,7 @@ def _released(vault_root: Path, page: str, at: int, own: int | None, end: float 
             offset, own_starts = own, len(text)
             continue
         # Withheld text can empty a part, so the length decides only over the words that are left.
-        words = sum(len(line.text) for line in semantic_segments.parse_timed_lines(text[own_starts:]))
+        words = sum(map(_size, semantic_segments.parse_timed_lines(text[own_starts:])))
         if words > MOST_CHARS or (
                 end is not None and any(time >= end for _low, _high, time in transcript_passages.timed_lines(text))):
             return text, True

@@ -2,7 +2,7 @@
 
 The CLIP index (`clip_index.py`) holds one vector per image and one per sampled video keyframe, keyed by `(file_path, frame_ts)`, in `.clip.sqlite` under `state_paths.vault_state_dir`. The media worker writes it after extraction (`media_worker.py`, CLIP step), and `backfill.py` fills it for existing media. `find` intersects every caller restriction into one eligible page set before the lanes rank; relation participants already join that set the same way. A search restricted to pictures runs the CLIP lane without the chance band (`add-images-only-search`). A keyframe hit collapses to its parent video through `find_types` parent hints.
 
-Load target: today about 2,215 images and 1,168 keyframes on the owner's desktop; the planned scale is 20,000 pages and 100,000 visual rows. At an assumed two faces per visual row, that is up to 200,000 faces. The governed search profile in `src/exomem/request_latency_contract.json` holds the `filter_eligibility` stage to 6 ms at p95; this change adds a separate face stage with its own budget (D10).
+Load target: the planned scale is 20,000 pages and 100,000 visual rows. At an assumed two faces per visual row, that is up to 200,000 faces. The governed search profile in `src/exomem/request_latency_contract.json` holds the `filter_eligibility` stage to 6 ms at p95; this change adds a separate face stage with its own budget (D10).
 
 Sources consulted, by problem:
 
@@ -40,7 +40,7 @@ No other Cloud-specific path is designed. An enabled cell runs the same worker s
 - Calibration values come from the upstream code, not from this repository: YuNet's demo uses a score threshold of 0.9 and NMS threshold 0.3; SFace's `sface.py` uses a cosine same-identity threshold of 0.363.
 - Embedding width (128) and crop size (112 × 112) are expected from SFace; the artifact build records the graph's real input and output shapes, and the manifest carries them.
 
-Per-picture cost estimate, unverified until task 9.4 measures it: one detection pass at the working resolution (about 15 ms on the benchmark CPU when scaled to 640 px), plus about 5 ms per face. At 3,383 visual rows that is a few CPU-minutes; at 100,000 rows about an hour of one core, spread over the backfill.
+Per-picture cost estimate, unverified until task 9.4 measures it: one detection pass at the working resolution, plus one short pass per face. At the planned 100,000 visual rows that is expected to be about an hour of one core, spread over the backfill.
 
 Both artifacts join `media_models.json` as `face-detect` and `face-embed`, pinned by revision and digest, with licence sources and calibration values, and are acquired through the served-model lifecycle (`media_models.ensure_media_model`). No published YuNet export has dynamic input shapes, so the artifact build makes the 2023mar graph's height and width symbolic with unchanged weights, and ONNX Runtime runs it at each picture's size.
 

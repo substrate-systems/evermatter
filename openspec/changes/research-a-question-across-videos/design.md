@@ -130,7 +130,7 @@ Unless `read` is false, the server reads the captions of the candidates with the
 | Reads at once in a vault | 3 |
 | One read | 20 s |
 | One call | 40 s for the listings and reads and up to 5 s more for the passages, inside the 50 s budget of an MCP call |
-| Passages in a reply | 12, the best one of each video first, at most 3 of one video, each at most 900 characters |
+| Passages in a reply | 12, the best one of each video first, at most 3 of one video, each at most 900 characters. The matches beyond them are counted, and up to 60 are named by video and minute, so that a call with the link and the minute gives their words |
 | One caption line | 1,000 characters; a longer one is cut into pieces |
 | One passage | 45 seconds or 4,000 characters, so no text of a stranger holds up the call |
 | Kept captions | 7 days and 200 MB in a vault's disposable state, the oldest first out |

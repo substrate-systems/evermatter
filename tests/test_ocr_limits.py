@@ -28,6 +28,7 @@ from evermatter import (
     extract,
     face_store,
     media_brakes,
+    media_engines,
     media_jobs,
     media_processing,
     media_store,
@@ -824,6 +825,12 @@ def test_a_notice_names_a_bounded_number_of_pages() -> None:
 
 
 # --- The next try --------------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def no_previews(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests read the ledger whole, so the job that makes a picture's preview would stand beside each reading."""
+    monkeypatch.setattr(media_engines, "preview_generation_enabled", lambda *_args, **_kwargs: False)
 
 
 @pytest.fixture

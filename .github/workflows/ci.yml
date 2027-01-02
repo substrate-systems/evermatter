@@ -763,7 +763,7 @@ jobs:
         # The out-of-memory module runs real media children, which decode through PyAV.
         run: |
           uv sync --frozen --extra media --no-install-package nvidia-cublas-cu12 --no-install-package nvidia-cudnn-cu12 --no-install-package nvidia-cuda-nvrtc-cu12
-          uv run --frozen --no-sync python -m pytest tests/test_batched_speech.py tests/test_media_child_out_of_memory.py tests/test_page_text.py -q
+          uv run --frozen --no-sync python -m pytest tests/test_batched_speech.py tests/test_media_child_out_of_memory.py tests/test_page_text.py tests/test_page_pictures.py -q
           uv run --frozen --no-sync python -m pytest tests/test_link_acquisition.py tests/test_link_acquisition_cloud.py -m page_text -q
       - name: PDF previews with the PDF reader
         # The decoder job installs no PDF reader, so these cases skip there. The step above installed it.

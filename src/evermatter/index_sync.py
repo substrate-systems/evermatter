@@ -1968,12 +1968,29 @@ def _apply_exact_path_custody(
             log.warning("custody fallback invalidation failed", exc_info=True)
 
 
+def _cut_by_topic(vault_root: Path, paths: Iterable[Path]) -> bool:
+    """Whether one of these pages is a recording whose chunks the topic cut makes, which can run the model for minutes.
+
+    Only in the process that takes what is queued. A command line, or a server without its file watcher, embeds the
+    page itself.
+    """
+    from . import embeddings, file_watcher, media_engines, semantic_segments
+    from . import find as find_module
+
+    if not semantic_segments.semantic_segments_enabled() or not file_watcher.reconciling(vault_root):
+        return False
+    pages = (find_module._CACHE.get(path, vault_root) for path in paths if path.suffix.lower() == ".md")
+    return any(
+        page is not None and page.media_type in media_engines.SPEECH_KINDS
+        and embeddings._chunks_for_page(vault_root, page, allow_encode=False) is None for page in pages)
+
+
 @call_spans.timed("index.upsert_after_write")
 def upsert_after_write(
     vault_root: Path,
     written_paths: list[Path],
     *,
-    defer_semantic: bool = False,
+    defer_semantic: bool | None = None,
     semantic_states: Mapping[str, semantic_index.SemanticParentIndexState] | None = None,
     publish_corpus_change: bool = True,
     created_paths: Iterable[Path] = (),
@@ -1982,6 +1999,9 @@ def upsert_after_write(
     semantic_edited: bool = True,
 ) -> IndexSyncReport:
     """Fan a writer's markdown change out to every index sidecar.
+
+    With ``defer_semantic`` unset, a batch that holds a recording cut by topic is
+    queued, so that no edit, move or recovery waits for the cut.
 
     ``replayed`` is set only by the deferred full-index receipt replay: its
     graph dispatch may prove a page outside the recall delta current instead
@@ -1997,6 +2017,8 @@ def upsert_after_write(
     vault-wide: lexstore consumes the complete admitted/suppressed/deleted union,
     while every heavier derived component retains its existing KB-only input.
     """
+    if defer_semantic is None:
+        defer_semantic = not replayed and _cut_by_topic(vault_root, written_paths)
     from .vault import in_excluded_scan_dir
 
     watcher_mode = watcher_deleted_rel_paths is not None
@@ -2250,7 +2272,7 @@ def upsert_after_write(
     return report
 
 
-def drop_media_residue(vault_root: Path, removed_rel_paths: list[str]) -> None:
+def drop_media_residue(vault_root: Path, removed_rel_paths: list[str], *, keep_scene_pictures: bool = False) -> None:
     """Drop previews, speech progress and scene frames for filings that left these paths.
 
     A removed video drops its scene-frame derivatives: clear_scene_frames deletes the
@@ -2274,7 +2296,7 @@ def drop_media_residue(vault_root: Path, removed_rel_paths: list[str]) -> None:
                 onnx_asr_runtime.discard_progress(vault_root, rel)
             except OSError:
                 log.warning("speech progress cleanup failed for %s", rel, exc_info=True)
-        if media_type != "video":
+        if media_type != "video" or keep_scene_pictures:
             continue
         try:
             scene_frames.clear_scene_frames(vault_root, vault_root / rel)

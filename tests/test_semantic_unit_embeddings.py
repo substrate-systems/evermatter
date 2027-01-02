@@ -125,7 +125,7 @@ def test_unit_vector_rebuild_uses_current_markdown_generation(
 ) -> None:
     page = _write_page(tmp_path, "- [config] rebuilt unit ^rebuilt\n")
     monkeypatch.setattr(
-        embeddings, "_chunks_for_page", lambda _root, _page: ["page chunk"]
+        embeddings, "_chunks_for_page", lambda _root, _page, **_kwargs: ["page chunk"]
     )
 
     def _embed(texts, *, is_query):
@@ -214,7 +214,7 @@ Nested recognized content.
         conn.close()
 
     monkeypatch.setattr(
-        embeddings, "_chunks_for_page", lambda _root, _page: ["page chunk"]
+        embeddings, "_chunks_for_page", lambda _root, _page, **_kwargs: ["page chunk"]
     )
     monkeypatch.setattr(
         embeddings,
@@ -238,7 +238,7 @@ def test_incremental_index_repairs_unit_rows_even_when_page_chunks_are_current(
 ) -> None:
     page = _write_page(tmp_path, "- [config] incremental unit ^incremental\n")
     monkeypatch.setattr(
-        embeddings, "_chunks_for_page", lambda _root, _page: ["page chunk"]
+        embeddings, "_chunks_for_page", lambda _root, _page, **_kwargs: ["page chunk"]
     )
     monkeypatch.setattr(
         embeddings,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import errno
 import hashlib
 import json
 import logging
@@ -119,9 +120,9 @@ def read(vault: Path, relative: str, digest: str) -> bytes | None:
 
 
 def stamp_intent(
-    content: str, relative: str, digest: str | None, *, previous: str | None = None,
+    content: str, relative: str, digest: str | None, *, previous: str | None = None, backfill: bool = False,
 ) -> str:
-    """Carry existing demand across media rewrites, and mark a new or rebound filing."""
+    """Carry demand across rewrites, or mark a new, rebound or requested filing."""
     from . import preserve, vault
 
     if digest is None or not supports(relative):
@@ -136,7 +137,7 @@ def stamp_intent(
     binding = originals.binary_binding(fields)
     if fields.get("parent_media") or binding is None or (binding.path, binding.sha256) != (relative, digest):
         return content
-    if (carried or old_binding != binding) and fields.get(_INTENT_DIGEST) != digest:
+    if (carried or backfill or old_binding != binding) and fields.get(_INTENT_DIGEST) != digest:
         return preserve._set_frontmatter_field(content, _INTENT_DIGEST, f'"{digest}"')
     return content
 
@@ -339,16 +340,27 @@ def _draw_pdf(held: reserved_paths.GenericFileCopy, deadline: float) -> tuple[by
         _DECODE.release()
 
 
+class PreviewStorageFull(OSError):
+    """The volume could not make this preview durable and the record was withdrawn."""
+
+
 def _sync_record(path: Path, *, existing: bool) -> None:
-    if existing:
-        # A previous install may have stopped between rename and directory sync.
-        with path.open("rb") as cached:
-            os.fsync(cached.fileno())
-    shard = path.parent
-    root = shard.parent
-    private_state.sync_directory(shard)
-    private_state.sync_directory(root)
-    private_state.sync_directory(root.parent)
+    try:
+        if existing:
+            # A previous install may have stopped between rename and directory sync.
+            with path.open("rb") as cached:
+                os.fsync(cached.fileno())
+        shard = path.parent
+        root = shard.parent
+        private_state.sync_directory(shard)
+        private_state.sync_directory(root)
+        private_state.sync_directory(root.parent)
+    except OSError as error:
+        if error.errno != errno.ENOSPC:
+            raise
+        # Both callers hold the publication guard and have proved this attempt owns the record.
+        path.unlink(missing_ok=True)
+        raise PreviewStorageFull(error.errno, error.strerror) from error
 
 
 def confirm_install(vault: Path, job: MediaJob) -> bool:

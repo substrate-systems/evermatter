@@ -319,3 +319,5 @@ def test_the_licence_of_adapted_text_travels_with_each_copy() -> None:
     payload = package_skills.skill_payload("evermatter-social-research")
     assert "Copyright (c) 2026 ScrapeCreators" in payload["LICENSE.txt"] and "AS IS" in payload["LICENSE.txt"]
     assert "LICENSE.txt" not in package_skills.skill_payload("evermatter-research")
+    shared = package_skills.skill_payload("evermatter-social-research", shared_references=True)
+    assert shared["LICENSE.txt"] == payload["LICENSE.txt"] and set(shared) == {"SKILL.md", "LICENSE.txt"}

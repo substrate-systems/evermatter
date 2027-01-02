@@ -2229,11 +2229,12 @@ def find(
             )
         return key
 
+    names_not_ready: list[str] = []
     if speakers:
         from . import speaker_links
 
         # A person page that a voice profile links to names that profile's speaker by its title or alias.
-        speakers = speaker_links.with_linked_names(vault_root, speakers)
+        speakers = speaker_links.with_linked_names(vault_root, speakers, not_ready=names_not_ready)
     shortcuts = structured_filters.FilterShortcuts(
         types=tuple(types or ()),
         projects=tuple(projects or ()),
@@ -2393,6 +2394,7 @@ def find(
 
     resolved_config = config if config is not None else _active_ranking()
     degraded = degraded_out if degraded_out is not None else []
+    degraded.extend(name for name in names_not_ready if name not in degraded)
     failed = failed_out if failed_out is not None else []
     partial_coverage = partial_coverage_out if partial_coverage_out is not None else []
     pages_waiting: list[int | None] = []

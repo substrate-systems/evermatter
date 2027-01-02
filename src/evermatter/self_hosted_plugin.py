@@ -19,6 +19,7 @@ from .cloud_plugins import (
     PACKAGED_EDITION_DIR,
     _json_bytes,
     _validate_claude_manifest,
+    own_script,
     server_plugin_name,
     skill_files,
     zip_entry,
@@ -90,7 +91,7 @@ def _build(origin: str, release: str, mtime_ns: int, size: int) -> bytes:  # noq
         output = io.BytesIO()
         with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
             for info in template.infolist():
-                archive.writestr(info, personalised.get(info.filename) or template.read(info))
+                archive.writestr(info, personalised.get(info.filename) or own_script(info.filename) or template.read(info))
             for relative, content in skill_files(release).items():
                 archive.writestr(zip_entry(f"skills/{relative}"), content)
     return output.getvalue()

@@ -335,6 +335,19 @@ def test_a_hit_far_down_the_search_is_read_when_its_title_names_the_topic(vault,
     assert [video["link"][-11:] for video in reply["videos"]] == [_id(n) for n in (*range(1, 9), 18, 9)]
 
 
+def test_a_call_that_reads_fewer_videos_than_asked_says_so(vault, site, monkeypatch):
+    """Defect: a call that asked for 40 videos read 16 and did not say that the number was cut."""
+    site.listings["videos"] = ({}, [{"id": _id(n), "title": f"Talk {n}"} for n in range(1, 21)])
+    monkeypatch.setattr(media_text, "read_text", lambda row, address, **_: media_text.TextRead(
+        media_text.Details(title="A talk", published="2026-11-04"),
+        media_text.Captions("automatic", "en", "video-language", _speech((60, "The kettle lid fell off.")))))
+
+    note = _find(vault, topic="kettle lid", limit=40, read=True)["note"]
+
+    assert "limit was 40" in note and "read=false" in note
+    assert "limit was" not in _find(vault, topic="kettle lid", limit=3, read=True).get("note", "")
+
+
 def test_the_reply_names_the_newest_statement_of_a_maker(vault, site, monkeypatch):
     """An answer from an older video, though the maker said something else since, in words that rank lower."""
     _maker_site(site, _channel(MAKER, "Big Maker", "@BigMaker", 5))
@@ -928,6 +941,20 @@ def test_one_video_gives_at_most_three_passages_that_do_not_overlap():
     assert len(starts) == 3 and all(later - earlier >= 45 for earlier, later in zip(starts, starts[1:], strict=False))
 
 
+def test_matches_that_the_reply_does_not_hold_are_named_with_their_minute(vault, site):
+    """Defect: a reply held the best passages, and nothing said that the videos hold more of them."""
+    site.lists(1)
+    site.videos = {_id(1): _speech(*((second, "the pegs held") for second in range(0, 300, 50)))}
+
+    reply = _find(vault, topic="pegs", read=True)
+
+    (video,) = reply["further_matches"]["minutes"]
+    given = {passage["at"] for passage in reply["passages"]}
+    assert reply["further_matches"]["count"] == len(video["at"]) == 3 and not given & set(video["at"])
+    words = _find(vault, link=video["link"], at=video["at"][0])["words"]
+    assert any("the pegs held" in line for line in words)
+
+
 def test_a_long_video_does_not_crowd_out_the_others():
     """Three passages each of the longest talks filled the reply, and the short video with the answer was left out."""
     long = {_id(n): _speech(*((second, "the pegs the pegs held") for second in range(0, 900, 50))) for n in range(6)}
@@ -935,6 +962,8 @@ def test_a_long_video_does_not_crowd_out_the_others():
     ranking = video_research.rank({**long, _id(9): _speech((0, "the pegs snapped"))}, "pegs")
 
     assert len(ranking.passages) == video_research.MAX_PASSAGES
+    places = [(passage.video, passage.start) for passage in (*ranking.passages, *ranking.further)]
+    assert len(places) == len(set(places)) == 6 * 18 + 1  # every match is given or named, none twice
     assert {passage.video for passage in ranking.passages[:7]} == {*long, _id(9)}
 
 

@@ -539,6 +539,45 @@ def test_a_moved_page_takes_its_vectors_to_the_new_path_without_a_model_call(
     assert len(encoder.texts) == seen, "the new path reused the old path's vectors by text"
 
 
+@pytest.mark.parametrize("asked", ["before the first rows", "while they are prepared", "as they are published"])
+def test_a_page_that_is_owed_new_rows_during_its_first_embedding_is_embedded_again(
+    stored, encoder, monkeypatch, asked
+):
+    """Defect: a page without a stamp took no debt, so a video whose pictures were read while its first cut
+    ran kept the parts that were cut without them."""
+    prepared = []
+    prepare, publish, index_path = vectors._prepare, EmbeddingIndex.upsert_batch, index_of(stored).path
+
+    def ask():
+        """As the media process does, with an open sidecar of its own."""
+        with monkeypatch.context() as other:
+            other.setattr(embeddings, "get_embedding_index", lambda root: EmbeddingIndex(root, path=index_path))
+            vectors.owe(stored, [ALPHA])
+
+    def preparing(root, index, rel, *args, **rest):
+        prepared.append(rel)
+        rows = prepare(root, index, rel, *args, **rest)
+        if rel == ALPHA and prepared.count(ALPHA) == 1 and asked == "while they are prepared":
+            ask()
+        return rows
+
+    def publishing(index, *args, **rest):
+        if prepared.count(ALPHA) == 1 and asked == "as they are published":
+            ask()
+        return publish(index, *args, **rest)
+
+    monkeypatch.setattr(vectors, "_prepare", preparing)
+    monkeypatch.setattr(EmbeddingIndex, "upsert_batch", publishing)
+    if asked == "before the first rows":
+        index_of(stored).ask_for_rows([])  # the sidecar is there before its first rows
+        ask()
+    for _ in range(3):
+        catch_up(stored)
+
+    assert prepared.count(ALPHA) == (1 if asked == "before the first rows" else 2)
+    assert not index_of(stored).store_stamps([ALPHA])[ALPHA].owed
+
+
 def test_a_page_whose_encode_fails_is_withheld_then_retried_once_the_encoder_recovers(
     stored, writer, encoder
 ):

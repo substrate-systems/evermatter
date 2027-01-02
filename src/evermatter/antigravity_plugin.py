@@ -140,6 +140,9 @@ def write(folder: Path, server: Mapping[str, object]) -> None:
     release = release_version()
     with zipfile.ZipFile(_TEMPLATE) as template:
         template.extractall(folder)
+        for entry in template.namelist():
+            if (script := cloud_plugins.own_script(entry)) is not None:
+                (folder / entry).write_bytes(script)
     for name in ("plugin.json", "README.md"):
         path = folder / name
         path.write_text(path.read_text("utf-8").replace(RELEASE_PLACEHOLDER, release), "utf-8", newline="\n")

@@ -505,6 +505,41 @@ def on_store_thread(thread, work):
     return results[0]
 
 
+def test_a_moved_and_a_recovered_video_are_read_again_without_a_restart(vault, selected_store, monkeypatch):
+    """Defect: both lost their picture rows at the old path, and a finished video got new ones only at the next start."""
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
+    rel, moved = f"{NOTES}/Media/talk.mp4", f"{NOTES}/Talks/talk.mp4"
+    (vault / rel).parent.mkdir(parents=True)
+    (vault / rel).write_bytes(ORIGINAL_BYTES)
+    with library_scope():
+        media_processing.reconcile_media(vault, vault / rel)
+        preserve.update_sidecar_extraction(vault, vault / f"{rel}.md", text="extracted text", engine="text")
+    jobs = media_jobs.MediaJobStore(vault)
+    jobs.retire_ocr(vault / rel, "text")
+    picture = vault / f"{rel}.frames/scene-000-t5000ms.jpg"
+    picture.parent.mkdir()
+    picture.write_bytes(b"picture")
+    picture.with_name(f"{picture.name}.md").write_text("---\ntype: source\ntitle: Slide\n---\n\nOur own remark.\n", encoding="utf-8")
+    enter_store_mode(vault)
+    thread = StoreThread(vault)
+    serve_through(monkeypatch, thread)
+    asked = []
+    queue = media_processing.queue_frame_vectors
+    monkeypatch.setattr(media_processing, "queue_frame_vectors", lambda root, path, kind: (
+        asked.append(path.relative_to(root).as_posix()), queue(root, path, kind))[1])
+    try:
+        on_store_thread(thread, lambda: move_file.move_file(vault, old_path=rel, new_path=moved))
+        trashed = on_store_thread(thread, lambda: delete_file.delete_file(vault, path=moved, confirm=True))
+        on_store_thread(thread, lambda: recover_from_trash.recover_from_trash(vault, trash_path=trashed.trash_path))
+    finally:
+        thread.close()
+
+    assert asked == [moved, moved]
+    [kept] = rows(vault, "SELECT path FROM store_pages WHERE path LIKE '%scene-000%'")
+    assert "/_trash/" in kept[0] and not picture.exists(), "a page that somebody may have edited goes to Trash"
+    assert jobs.get_by_binary(vault / moved).do_clip
+
+
 def test_an_original_evicted_before_store_mode_comes_back_from_the_trash_without_a_record(
     vault, selected_store, monkeypatch
 ):

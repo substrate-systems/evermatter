@@ -8,6 +8,7 @@ error. Everything a listing or a caption holds is a stranger's text.
 
 from __future__ import annotations
 
+import bisect
 import calendar
 import contextlib
 import datetime as dt
@@ -67,6 +68,8 @@ PASSAGE_SECONDS = 45
 MAX_PASSAGES = 12
 MAX_PER_VIDEO = 3
 MAX_PASSAGE_CHARS = 900
+#: How many further matches a reply names by their minute, when it does not hold their words.
+MAX_FURTHER = 60
 #: What a call with `link` and `at` returns around the minute.
 AROUND_BEFORE_SECONDS, AROUND_AFTER_SECONDS = 60, 120
 #: The text that one reply holds around a minute: about twice what a fast speaker says in that window.
@@ -422,6 +425,8 @@ class Ranking:
     too_common: list[str]
     #: The videos whose words were not looked through, because the time ended.
     left: list[str] = field(default_factory=list)
+    #: The matches that are not among the passages, the best first. None overlaps a passage or another one.
+    further: list[Passage] = field(default_factory=list)
 
 
 def cut(video: str, lines: str, asked: Sequence[str]) -> list[Passage]:
@@ -500,8 +505,18 @@ def rank(texts: Mapping[str, str], topic: str, until: float = math.inf) -> Ranki
             if len(chosen) < MAX_PASSAGES and len(beside) < allowed and all(
                     abs(other.start - passage.start) >= PASSAGE_SECONDS for other in beside):
                 chosen.append(passage)
+    further: list[Passage] = []
+    starts: dict[str, list[float]] = {}
+    for passage in sorted(chosen, key=lambda passage: passage.start):
+        starts.setdefault(passage.video, []).append(passage.start)
+    for passage in ordered:
+        taken = starts.setdefault(passage.video, [])
+        at = bisect.bisect_left(taken, passage.start)
+        if all(abs(other - passage.start) >= PASSAGE_SECONDS for other in taken[max(0, at - 1):at + 1]):
+            taken.insert(at, passage.start)
+            further.append(passage)
     chosen = [replace(passage, held={word: passage.held[word] for word in counting if word in passage.held}) for passage in chosen]
-    return Ranking(chosen, [word for word in asked if not holding[word]], common, left)
+    return Ranking(chosen, [word for word in asked if not holding[word]], common, left, further)
 
 
 # --- the call ---------------------------------------------------------------------------------------------------------
@@ -937,6 +952,9 @@ def _search(call: _Call, topic: str, maker: str | None, read: bool, limit: int |
             reply["maker"] = {**channel.shown(), **choice}
         else:
             videos, notes = call.of_anyone(topic, wanted)
+    if read and (limit or 0) > wanted:
+        notes.append(f"limit was {limit}, and one call reads at most {wanted} videos; with read=false it lists more, "
+                     "and a narrower topic or a maker reaches others")
     if not videos:
         raise _NoAnswer("; ".join(notes), "try broader terms, or fewer words")
     if read:
@@ -1019,10 +1037,12 @@ def _passages(call: _Call, topic: str, videos: Sequence[Video], *, of_maker: boo
     count = len(texts)
     plural = "" if count == 1 else "s"
     more = "" if len(ranking.passages) == 1 else "s"
+    beyond = f", and {len(ranking.further)} more that this reply names by their minute" if 0 < len(ranking.further) <= MAX_FURTHER else (
+        f", and {len(ranking.further)} more, of which this reply names {MAX_FURTHER} by their minute" if ranking.further else "")
     if not count:
         summary = f"None of the {len(videos)} videos found could be read now, so this says nothing about what they hold."
     elif ranking.passages:
-        summary = f"Read {count} video{plural} and found {len(ranking.passages)} passage{more}. Nothing was saved, and it cost nothing."
+        summary = f"Read {count} video{plural} and found {len(ranking.passages)} passage{more}{beyond}. Nothing was saved, and it cost nothing."
     elif ranking.too_common:
         said = ", ".join(f'"{word}"' for word in ranking.too_common)
         summary = (f"Most passages of the {count} videos read hold {said}, and none matches another word of the topic as "
@@ -1038,6 +1058,17 @@ def _passages(call: _Call, topic: str, videos: Sequence[Video], *, of_maker: boo
                       "link": _moment(row, passage.video, passage.start), "text": excerpt(passage.text, passage.held)}
                      for passage in ranking.passages],
         "videos_read": count, "order": "a word match, rarer words first; it does not know what a passage means"}
+    if ranking.further:
+        shown = ranking.further[:MAX_FURTHER]
+        minutes: dict[str, list[float]] = {}
+        for passage in shown:
+            minutes.setdefault(passage.video, []).append(passage.start)
+        reply["further_matches"] = {
+            "count": len(ranking.further),
+            "minutes": [{"title": reading.kept[item].title or "unknown", "link": _link(row, item),
+                         "at": [media_text.clock(int(start)) for start in sorted(starts)]} for item, starts in minutes.items()],
+            "read_with": "the words of one: call again with its `link` and `at`"
+                         + ("" if len(shown) == len(ranking.further) else "; those without a minute here: ask with more exact words")}
     if part := [reading.kept[item].title or "unknown" for item in texts if reading.kept[item].cut]:
         reply["read_in_part"] = part
     if days:

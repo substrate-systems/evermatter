@@ -271,11 +271,12 @@ def _workflow_payload(
         # The directory edition carries one copy of the references, in the core skill, so a
         # workflow skill links there and ships none of its own.
         text = _retarget_shared_references(text)
-        return {"SKILL.md": text}
     payload = {"SKILL.md": text}
     if (notice := source / "LICENSE.txt").is_file():
         # The licence of the text that the skill adapts travels with every copy.
         payload["LICENSE.txt"] = notice.read_text(encoding="utf-8")
+    if shared_references:
+        return payload
     for reference in sorted((_SKILL_SRC / "references").glob("*.md")):
         payload[f"references/{reference.name}"] = render_shipped_markdown(
             reference.read_text(encoding="utf-8"), release

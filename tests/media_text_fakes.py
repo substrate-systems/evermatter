@@ -29,7 +29,9 @@ if scenario.get("sleep"):
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
         open(os.path.join(os.getcwd(), "grandchild.pid"), "w").write(str(child.pid))
     time.sleep(scenario["sleep"])
-answer = scenario.get("answers", {}).get(request["step"])
+answers = scenario.get("answers", {})
+# A read of all comments starts the child once for each order, so a case may give "comments:top" and "comments:new".
+answer = answers.get(request["step"] + ":" + str(request.get("comment_sort")), answers.get(request["step"]))
 if answer is not None and not scenario.get("no_answer"):
     data = json.dumps(answer)
     if scenario.get("pad"):
@@ -92,7 +94,7 @@ def _read_by_the_child(track: str) -> str | None:
         return KEPT_LINES
     from evermatter import link_resolver
 
-    return link_resolver.transcript_from_bytes(track.encode(), max_chars=None)[0]
+    return link_resolver.transcript_from_bytes(track.encode(), max_bytes=None)[0]
 
 
 def captions(**changes) -> dict:
@@ -106,9 +108,9 @@ def text_answer(*, with_captions: bool = True, **detail_changes) -> dict:
             "captions": captions() if with_captions else None}
 
 
-def comments_answer(count: int = 3, *, availability: str | None = "public") -> dict:
+def comments_answer(count: int = 3, *, first: int = 0, availability: str | None = "public") -> dict:
     listed = [{"id": f"c{n}", "parent": "root", "text": f"comment {n}", "author": "A Reader", "like_count": n}
-              for n in range(count)]
+              for n in range(first, first + count)]
     return {"ok": True, "step": "comments", "comments": listed, "availability": availability}
 
 

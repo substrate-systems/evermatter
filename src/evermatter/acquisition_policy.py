@@ -27,8 +27,8 @@ SETTING_ENV = "EVERMATTER_LINK_ACQUISITION"
 #: The agent token that `robots.txt` names this fetcher by, and the `User-Agent` that says what fetches and for whom.
 AGENT_TOKEN = "Evermatter"
 USER_AGENT = "Evermatter/1.0 (fetches one page for one person, on their request; +https://evermatter.ai)"
-#: A page whose main text is longer than this is filed without supplied text (`link-acquisition`).
-MAX_SUPPLIED_TEXT_CHARS = 100_000
+#: A text longer than this, in UTF-8 bytes, is not supplied with its original (`link-acquisition`): it is what a page holds.
+MAX_SUPPLIED_TEXT_BYTES = artifacts.MAX_TRANSCRIPTION_BYTES
 #: Episodes a feed answer lists.
 MAX_FEED_EPISODES = 5
 #: The longest `Retry-After` that a narrow retry waits for, and the most retries one fetch makes.
@@ -50,6 +50,7 @@ REASON_ROBOTS = "the site asks not to be fetched"
 REASON_TDM = "this site reserves its pages"
 REASON_NO_TEXT = "the page has no main text to keep"
 REASON_UNREAD = "the page could not be read"
+REASON_OTHER_BYTES = "the file is not what the site says it is"
 
 
 class SettingError(ValueError):
@@ -414,8 +415,9 @@ def marked_paid(markup: _Markup) -> bool:
 # --- Feeds --------------------------------------------------------------------------------------------------
 
 
-def feed_episodes(body: bytes) -> list[dict[str, str]] | None:
-    """Up to five `{title, enclosure_url}` of an RSS or Atom feed, or None when the body is no such feed."""
+def feed_episodes(body: bytes) -> tuple[list[dict[str, str]], int] | None:
+    """The first `MAX_FEED_EPISODES` episodes that an RSS or Atom feed offers over https, each with its title and the
+    address of its file, and how many more episodes with a file it holds. None when the bytes are no feed."""
     from defusedxml import ElementTree
     from defusedxml.common import DefusedXmlException
 
@@ -431,6 +433,7 @@ def feed_episodes(body: bytes) -> list[dict[str, str]] | None:
     if kind not in ("rss", "feed"):
         return None
     episodes: list[dict[str, str]] = []
+    held = 0
     entries = root.iter() if kind == "feed" else root.iter("item")
     for element in entries:
         if kind == "feed" and local(element.tag) != "entry":
@@ -444,11 +447,10 @@ def feed_episodes(body: bytes) -> list[dict[str, str]] | None:
                 url = child.get("url")
             elif kind == "feed" and name == "link" and child.get("rel") == "enclosure":
                 url = child.get("href")
-        if url and url.startswith("https://"):
+        held += bool(url)
+        if url and url.startswith("https://") and len(episodes) < MAX_FEED_EPISODES:
             episodes.append({"title": title[:200] or url, "enclosure_url": url})
-        if len(episodes) == MAX_FEED_EPISODES:
-            break
-    return episodes
+    return episodes, held - len(episodes)
 
 
 # --- Main text ----------------------------------------------------------------------------------------------
@@ -465,6 +467,16 @@ def main_text(html: bytes) -> str | None:
 
     text = trafilatura.extract(page_text.decode(html), include_comments=False, include_tables=True, output_format="txt")
     return text.strip() if isinstance(text, str) and text.strip() else None
+
+
+def text_fits(text: str) -> bool:
+    """Whether the page of a Source holds `text` whole."""
+    return artifacts.text_bytes(text) <= MAX_SUPPLIED_TEXT_BYTES
+
+
+def room_with(text: str) -> int:
+    """How many characters of a page that starts with `text` fit, whatever the further characters are."""
+    return len(text) + (MAX_SUPPLIED_TEXT_BYTES - artifacts.text_bytes(text)) // 4  # a character takes at most 4 bytes
 
 
 # --- Failures -----------------------------------------------------------------------------------------------

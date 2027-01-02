@@ -319,6 +319,7 @@ def test_a_waiting_photo_is_read_by_the_first_start_with_a_newer_library(vault, 
 
 def test_a_photo_saved_with_its_text_waits_for_picture_search_and_faces(vault, monkeypatch, libheif, reading):
     """Failure caught: a start queues a job for each photo that has text but no vector, although none can be read."""
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "documents,ocr,speech,frames")  # a start also makes the photo's preview
     turn_faces_on(vault)
     libheif(OLD)
     saved = _save(vault, text="A photo.")

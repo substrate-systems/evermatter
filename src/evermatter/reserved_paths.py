@@ -3381,6 +3381,7 @@ def _list_candidate_records(
         _require_current_generic_directory(filesystem, directory)
         def admit_name(name: str) -> bool:
             foreground_priority.yield_in_bulk()
+            foreground_priority.check_stopped()  # a census over files lists the whole tree outside bulk()
             if checkpoint is not None:
                 checkpoint()
             relative = f"{prefix}/{name}" if prefix else name
@@ -3420,6 +3421,7 @@ def _list_candidate_records(
                 raise ReservedPathLeafError("UNSAFE_PATH")
             observed = sorted((*observed, *found), key=lambda record: record.relative_path)
         for record in foreground_priority.yielding_in_bulk(observed):
+            foreground_priority.check_stopped()
             if checkpoint is not None:
                 checkpoint()
             relative = (
@@ -4394,6 +4396,7 @@ class IdentityCatalogue:
             with closing(_identity_scan_children(filesystem, directory, prefix, checkpoint)) as records:
                 entries = foreground_priority.yielding_in_bulk(records) if checkpoint is None else records
                 for record in entries:
+                    foreground_priority.check_stopped()
                     relative = (
                         f"{prefix}/{record.relative_path}"
                         if prefix

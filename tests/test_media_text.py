@@ -12,6 +12,7 @@ import os
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from media_text_fakes import FakeChild, comments_answer, details, failure, text_answer
@@ -106,6 +107,13 @@ def test_an_answer_that_is_missing_too_large_or_wrongly_shaped_fails_the_read(ro
     assert failed.value.cause == cause
 
 
+def test_a_reader_that_ends_without_an_answer_is_named_with_its_exit_code(row, child, tmp_path) -> None:
+    child.behave(no_answer=True, exit=3, answers={"text": text_answer()})
+
+    with pytest.raises(media_text.ReadFailed, match="exit code 3"):
+        _read(row, tmp_path / "scratch")
+
+
 def test_a_detail_that_fails_its_check_is_left_out_and_the_rest_stays(row, child, tmp_path) -> None:
     """One bad value that fails the whole save, or a line break in a title that reaches a frontmatter value. A chapter with a mark in its title keeps its place."""
     child.behave(answers={"text": text_answer(title=7, published="not a date", duration=-5, uploader="A\nChannel",
@@ -141,6 +149,63 @@ def test_the_comments_read_passes_its_limits_and_returns_the_comments(row, child
     assert child.starts(scratch)[0]["request"]["max_replies"] == media_text.MAX_REPLIES_PER_THREAD
 
 
+def _in_both_orders(row, scratch: Path, max_comments: int = 100) -> media_text.CommentsRead:
+    return media_text.read_comments(
+        row, ADDRESS, scratch=scratch, stop=threading.Event(), max_comments=max_comments, orders=("top", "new"))
+
+
+def test_a_read_in_both_orders_keeps_a_comment_that_both_bring_once(row, child, tmp_path) -> None:
+    """The comments that the site ranks highest, twice in the file, or the newest before them."""
+    child.behave(answers={"comments:top": comments_answer(3), "comments:new": comments_answer(4, first=2)})
+
+    read = _in_both_orders(row, tmp_path / "scratch")
+
+    assert [c["id"] for c in read.comments] == ["c0", "c1", "c2", "c3", "c4", "c5"] and read.public
+    assert [s["request"]["comment_sort"] for s in child.all_starts()] == ["top", "new"]
+
+
+def test_a_first_pass_that_reaches_the_limit_needs_no_second(row, child, tmp_path) -> None:
+    child.behave(answers={"comments": comments_answer(3)})
+
+    assert len(_in_both_orders(row, tmp_path / "scratch", 3).comments) == 3
+    assert len(child.all_starts()) == 1
+
+
+@pytest.mark.parametrize("silent", ["comments:top", "comments:new"])
+def test_a_read_is_public_only_when_each_pass_says_so(row, child, tmp_path, silent) -> None:
+    """A video that was made private between the two passes, filed for everybody."""
+    child.behave(answers={"comments:top": comments_answer(1), "comments:new": comments_answer(1, first=1),
+                          silent: comments_answer(1, availability=None)})
+
+    assert not _in_both_orders(row, tmp_path / "scratch").public
+
+
+def test_a_pass_that_fails_fails_the_read(row, child, tmp_path) -> None:
+    child.behave(answers={"comments:top": comments_answer(3), "comments:new": failure("rate_limited")})
+
+    with pytest.raises(media_text.ReadFailed) as failed:
+        _in_both_orders(row, tmp_path / "scratch")
+
+    assert failed.value.cause == "rate_limited"
+
+
+def test_both_passes_share_one_time_limit(row, tmp_path, monkeypatch) -> None:
+    """Two passes with a whole limit each, which hold the lane twice as long as a read may take."""
+    clock, given = [1000.0], []
+
+    def ask(_row, _address, _step, _scratch, _stop, timeout, request):
+        given.append(timeout)
+        clock[0] += 400.0
+        return comments_answer(1, first=len(given))
+
+    monkeypatch.setattr(media_text, "_ask", ask)
+    monkeypatch.setattr(media_text, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+
+    _in_both_orders(row, tmp_path / "scratch")
+
+    assert given == [600.0, 200.0]
+
+
 def test_the_captions_document_names_the_address_the_kind_the_language_and_the_read_date(row) -> None:
     """A document that reads as the speaker's own words when it is automatic, or in another language."""
     read = media_text.TextRead(media_text._details(details()), media_text._captions(
@@ -169,7 +234,7 @@ def test_a_value_the_link_record_refuses_is_left_out_alone(row) -> None:
     notes: list[str] = []
     long_description = "x" * 1_200_000
 
-    # `_details` already drops a description far under the record's limit, so this value reaches the record directly.
+    # `_details` already cuts a description far under the record's limit, so this value reaches the record directly.
     record = media_text.link_record(row, "abcdefghijk", ADDRESS, dataclasses.replace(
         media_text._details(details()), description=long_description), notes)
 
@@ -178,8 +243,12 @@ def test_a_value_the_link_record_refuses_is_left_out_alone(row) -> None:
     assert any("description" in note for note in notes)
 
 
-def test_a_description_past_the_service_limit_is_left_out_before_it_is_filed_or_shown() -> None:
-    assert media_text._details(details(description="x" * 20_001)).description is None
+def test_the_first_part_of_a_very_long_description_is_kept() -> None:
+    """Defect: the notes of a long show were left out whole, and the reply of a shorter one ended after a few lines."""
+    kept = media_text._details(details(description="See https://tides.example/a " * 1_000)).description
+    assert 19_900 < len(kept) <= 20_000 and kept.endswith(" …")
+    assert set(kept.split()) == {"See", "https://tides.example/a", "…"}  # no part of an address
+    assert media_text.reply_details(media_text._details(details(description="word " * 3_000)))["description"] == "word " * 3_000
     assert media_text._details(details(description="x" * 20_000)).description == "x" * 20_000
 
 

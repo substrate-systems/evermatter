@@ -2105,6 +2105,7 @@ def _rebuild_files(vault: Path, ledger, *, drain: DrainSnapshot | None = None) -
                                     "WHERE d.companion_rel = b.companion_rel AND d.binary_rel = b.binary_rel) "
                                     "AND NOT EXISTS(SELECT 1 FROM retired_census r "
                                     "WHERE r.companion_rel = b.companion_rel AND r.binary_rel = b.binary_rel)"):
+                foreground_priority.check_stopped()
                 try:
                     reserved_paths.read_generic_bytes(vault, row[0], physical=True)
                 except reserved_paths.ReservedPathLeafError as error:
@@ -2974,6 +2975,7 @@ def _retire_census(vault: Path, conn: sqlite3.Connection, placements: trash_meta
     prefix = managed_join(f"{trash_metadata.TRASH_SUBPATH}/")
     for row in conn.execute("SELECT * FROM binding_census WHERE binary_rel >= ? AND binary_rel < ? "
                             "AND reference IS NOT NULL ORDER BY binary_rel", (prefix, prefix + "\U0010ffff")).fetchall():
+        foreground_priority.check_stopped()
         retirement = placements.retirement(row["binary_rel"])
         if retirement is None:
             continue

@@ -18,7 +18,7 @@ import threading
 import time
 import uuid
 from bisect import bisect_left, bisect_right
-from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Hashable, Iterable, Iterator, Mapping
 from collections.abc import Set as AbstractSet
 from concurrent.futures import Future
 from concurrent.futures import wait as wait_for_futures
@@ -60,6 +60,8 @@ _FILE_MTIMES = "SELECT file_path, MAX(file_mtime) AS file_mtime FROM chunks GROU
 #: Per picture page, the picture-terms version its chunks were cut with. No trigger deletes it: the
 #: upsert that replaces a page's chunks rewrites or drops it in the same transaction.
 _PICTURE_TERMS_PREFIX = "picture-terms:"
+#: The meta keys of pages that are asked new rows for while their bytes stay the same (`vectors.owe`).
+_ROW_REQUEST_PREFIX = "row-request:"
 #: The stored-state token of a path with no rows, coverage record or change-log entry.
 EMPTY_STORED_STATE = (None, None, (), (), None)
 
@@ -2241,7 +2243,8 @@ class EmbeddingIndex:
                     count += 1
                     removed_paths.append(rel_path)
                 conn.executemany(
-                    "DELETE FROM meta WHERE key = ?", ((_PICTURE_TERMS_PREFIX + path,) for path in selected)
+                    "DELETE FROM meta WHERE key = ?",
+                    ((prefix + path,) for path in selected for prefix in (_PICTURE_TERMS_PREFIX, _ROW_REQUEST_PREFIX)),
                 )
                 # After the row deletes, whose triggers owe the stamp: a purged page has no stamp.
                 if _has_store_stamps(conn):
@@ -2403,6 +2406,29 @@ class EmbeddingIndex:
                         *(((STORE_PICTURE_TERMS, picture_terms),) if picture_terms is not None else ()),
                     ),
                 )
+        finally:
+            conn.close()
+
+    def ask_for_rows(self, paths: Iterable[str]) -> None:
+        """Ask the store's drain for new rows, from any process. The request stays until the drain prepares the page."""
+        conn = self._connect()
+        try:
+            with conn:
+                conn.executemany(
+                    "INSERT OR REPLACE INTO meta(key, value) VALUES (?, 1)", ((_ROW_REQUEST_PREFIX + path,) for path in paths))
+        finally:
+            conn.close()
+
+    def rows_asked_for(self, paths: Collection[str], *, take: bool = False) -> set[str]:
+        """Which of `paths` somebody asked new rows for; `take` ends those requests, because their rows are prepared now."""
+        conn = self._connect()
+        try:
+            asked = {path for path in paths if conn.execute(
+                "SELECT 1 FROM meta WHERE key = ?", (_ROW_REQUEST_PREFIX + path,)).fetchone()}
+            if take and asked:
+                with conn:
+                    conn.executemany("DELETE FROM meta WHERE key = ?", ((_ROW_REQUEST_PREFIX + path,) for path in asked))
+            return asked
         finally:
             conn.close()
 

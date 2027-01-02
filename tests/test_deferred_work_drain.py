@@ -305,7 +305,7 @@ def test_freshness_requires_obsolete_chunk_rows_to_be_pruned(
             "INSERT INTO chunks(file_path, chunk_idx, file_mtime) VALUES (?, 0, ?)",
             (rel, target.stat().st_mtime),
         )
-    monkeypatch.setattr(embeddings, "_chunks_for_page", lambda *_args: [])
+    monkeypatch.setattr(embeddings, "_chunks_for_page", lambda *_args, **_options: [])
 
     result = deferred_index.inspect_embedding_freshness(
         vault, [rel], mtime_slack_seconds=1.0

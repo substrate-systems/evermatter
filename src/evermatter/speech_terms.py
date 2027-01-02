@@ -28,9 +28,9 @@ PACK = "speech-terms.yaml"
 FIELD = "speech_terms"
 #: The front matter key that says of which kind a page's file is.
 KIND_KEY = "media_type"
-#: The most characters of terms one result carries, counted over the terms themselves. About a hundred tokens: the
-#: field rides on every transcript read, so a long list must not crowd out the transcript it serves.
-MAX_CHARS = 400
+#: The most characters of terms one result carries, counted over the terms themselves: some hundreds of names, and far
+#: less than the transcript that they serve. It only stops a list that would crowd out that transcript.
+MAX_CHARS = 4_000
 # The label tells the reader what to write, not only what it may read: a weaker model given only leave to read a
 # misheard name as a term kept the misheard spelling (task 4.3's reading check).
 LABEL = (

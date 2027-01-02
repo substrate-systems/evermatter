@@ -198,6 +198,27 @@ def test_a_link_made_during_the_scan_stays(vault: Path, monkeypatch) -> None:
     assert speaker_links.drop_gone(vault) == [] and _link(vault, store) == other
 
 
+def test_a_search_by_speaker_goes_on_while_the_index_of_ids_catches_up(vault: Path, monkeypatch) -> None:
+    """Catches a search that fails as a whole because one link of a voice leads to no page yet, and a reply that leaves
+    out the lines of a linked name without a word."""
+    _recording(vault, TIMED)
+    _linked(vault)
+
+    def warming(*_args, **_kwargs):
+        raise find.RetrievalIndexWarming(site="reference_sidecar")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(speaker_links.page_names, "resolve_reference", warming)
+        find.clear_cache()
+        assert _hit(vault, "rain barrels", ["Alice"])
+        reply = commands.op_find(vault, query="rain barrels", speakers=["Quillfeather"], mode="keyword")
+        assert reply["hits"] == [] and reply["warming"]["components"] == [speaker_links.NAMES_COMPONENT]
+        assert "known by another name" in commands._search_notice(reply)
+
+    # The answer without the names is no answer to keep.
+    assert _hit(vault, "rain barrels", ["Quillfeather"])
+
+
 @pytest.mark.parametrize("ceiling", [0, 1, 4])
 def test_a_speaker_filter_confirms_no_name_of_a_page_the_caller_may_not_see(vault: Path, ceiling: int) -> None:
     """Catches a restricted caller that learns a person's name or alias by guessing it as a speaker."""

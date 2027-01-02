@@ -95,6 +95,27 @@ def test_a_direct_http_row_lists_the_signatures_of_its_files_and_no_other_row_do
         link_providers.parse([_acquisition(magic=[{"at": 0, "hex": "25504446"}]), _fallback()])
 
 
+@pytest.mark.parametrize("magic", [
+    {"at": 0, "hex": "ffd8ff", "type": "image/jpeg"},
+    {"at": 0, "hex": "ffd8ff", "ending": "jpg"},
+    {"at": 0, "hex": "ffd8ff", "type": "image/png", "ending": "png"},
+    {"at": 0, "hex": "ffd8ff", "type": "image/jpeg", "ending": "../jpg"},
+])
+def test_a_signature_that_decides_the_type_names_a_type_of_its_row_and_an_ending(magic: dict) -> None:
+    """A type that the row does not fetch, or an ending with a path in it, would reach the kept file's name."""
+    with pytest.raises(registry.RegistryError, match="type"):
+        link_providers.parse([_acquisition(route="direct-http", mime=["image/jpeg"], magic=[magic]), _fallback()])
+
+
+def test_every_signature_of_the_shipped_picture_row_decides_a_type_and_svg_has_no_row() -> None:
+    (row,) = [row for row in link_providers.rows() if "image/png" in row.mime]
+
+    assert {(m.type, m.ending) for m in row.magic} == {
+        ("image/jpeg", "jpg"), ("image/png", "png"), ("image/gif", "gif"), ("image/webp", "webp")}
+    assert row.max_bytes == 25 * 1024 * 1024
+    assert not [other for other in link_providers.rows() if "image/svg+xml" in other.mime]
+
+
 def _media_text_row(*, without: tuple[str, ...] = (), **attributes: object) -> registry.Entry:
     base = {"hosts": ["example.com"], "route": "media-text", "max_bytes": 1024, "source_kind": "video",
             "deployments": {"personal": "on", "hosted": "link-only", "business": "link-only"}, "reason": "a reason",

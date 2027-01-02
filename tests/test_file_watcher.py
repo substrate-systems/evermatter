@@ -821,7 +821,7 @@ def test_mixed_vault_batch_uses_one_complete_lexical_handoff(
         (
             [changed, outside_changed],
             {
-                "defer_semantic": False,
+                "defer_semantic": None,
                 "publish_corpus_change": False,
                 "watcher_deleted_rel_paths": [removed_rel, outside_removed_rel],
             },
@@ -875,7 +875,7 @@ def test_outside_kb_delete_only_uses_lexical_handoff(
         (
             [],
             {
-                "defer_semantic": False,
+                "defer_semantic": None,
                 "publish_corpus_change": False,
                 "watcher_deleted_rel_paths": [
                     removed.relative_to(vault).as_posix()
@@ -1586,7 +1586,7 @@ def test_external_batch_retries_the_complete_vault_delta_before_fanout(
         (
             [kb_note, source],
             {
-                "defer_semantic": False,
+                "defer_semantic": None,
                 "publish_corpus_change": False,
                 "watcher_deleted_rel_paths": [],
             },

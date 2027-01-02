@@ -137,7 +137,7 @@ def test_rebuild_encodes_in_bounded_groups_and_keeps_serving_during_staging(root
     index.upsert_file("old.md", ["old"], vectors(1), 1)
     before = token(index)
     calls = []
-    monkeypatch.setattr(embeddings, "_chunks_for_page", lambda *_args: ["chunk"])
+    monkeypatch.setattr(embeddings, "_chunks_for_page", lambda *_args, **_kwargs: ["chunk"])
 
     def encode(texts, **_kwargs):
         calls.append(len(texts))
@@ -156,7 +156,7 @@ def test_rebuild_refuses_intervening_serving_publication(root, monkeypatch, muta
     page(root)
     index = EmbeddingIndex(root)
     index.upsert_file("old.md", ["old"], vectors(1), 1)
-    monkeypatch.setattr(embeddings, "_chunks_for_page", lambda *_args: ["chunk"])
+    monkeypatch.setattr(embeddings, "_chunks_for_page", lambda *_args, **_kwargs: ["chunk"])
 
     def encode(texts, **_kwargs):
         monkeypatch.setattr(embeddings, "embed_texts", lambda texts, **_kw: vectors(len(texts), 3))
@@ -188,7 +188,7 @@ def test_incremental_flush_publishes_one_batch_without_splices(root, monkeypatch
     index.upsert_file("old.md", ["old"], vectors(1), 1)
     index.all_vectors()
     before = token(index)
-    monkeypatch.setattr(embeddings, "_chunks_for_page", lambda *_args: ["chunk"])
+    monkeypatch.setattr(embeddings, "_chunks_for_page", lambda *_args, **_kwargs: ["chunk"])
     monkeypatch.setattr(embeddings, "embed_texts", lambda texts, **_kwargs: vectors(len(texts), 2))
     monkeypatch.setattr(
         index, "_patch_cache", lambda *_args: pytest.fail("incremental per-file splice")
@@ -243,7 +243,7 @@ def test_deferred_replay_retains_all_captured_receipts_after_later_batch_failure
     monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
     monkeypatch.setattr(embeddings, "get_model", lambda: object())
     monkeypatch.setattr(readiness, "defer", lambda *_args: False)
-    monkeypatch.setattr(embeddings, "_chunks_for_page", lambda *_args: ["chunk"])
+    monkeypatch.setattr(embeddings, "_chunks_for_page", lambda *_args, **_kwargs: ["chunk"])
     monkeypatch.setattr(embeddings, "embed_texts", lambda texts, **_kwargs: vectors(len(texts), 2))
     index = embeddings.get_embedding_index(root)
     publish = index.upsert_batch
@@ -287,7 +287,7 @@ def test_rebuild_publication_failure_rolls_back_rows_identity_tokens_and_mirror(
     before = token(index)
     original_identity = index.identity
     page(root)
-    monkeypatch.setattr(embeddings, "_chunks_for_page", lambda *_args: ["chunk"])
+    monkeypatch.setattr(embeddings, "_chunks_for_page", lambda *_args, **_kwargs: ["chunk"])
     monkeypatch.setattr(
         embeddings, "embed_texts", lambda texts, **_kwargs: vectors(len(texts), 2, dim=12)
     )
@@ -443,7 +443,7 @@ def test_rebuild_encoding_failure_cleans_only_own_run_and_keeps_old_generation(r
     for i in range(3):
         page(root, str(i))
     before = token(index)
-    monkeypatch.setattr(embeddings, "_chunks_for_page", lambda *_args: ["chunk"])
+    monkeypatch.setattr(embeddings, "_chunks_for_page", lambda *_args, **_kwargs: ["chunk"])
     calls = 0
 
     def encode(texts, **_kwargs):
@@ -479,7 +479,7 @@ def test_rebuild_source_drift_refuses_publication(root, monkeypatch):
     index = EmbeddingIndex(root)
     index.upsert_file("old.md", ["old"], vectors(1), 1)
     before = token(index)
-    monkeypatch.setattr(embeddings, "_chunks_for_page", lambda *_args: ["chunk"])
+    monkeypatch.setattr(embeddings, "_chunks_for_page", lambda *_args, **_kwargs: ["chunk"])
 
     def encode(texts, **_kwargs):
         path.write_text("# directly edited\n", encoding="utf-8")
@@ -497,7 +497,7 @@ def test_rebuild_refuses_changed_producer_across_encoding_batches(root, monkeypa
     index = EmbeddingIndex(root)
     index.upsert_file("old.md", ["old"], vectors(1), 1)
     before = token(index)
-    monkeypatch.setattr(embeddings, "_chunks_for_page", lambda *_args: ["chunk"])
+    monkeypatch.setattr(embeddings, "_chunks_for_page", lambda *_args, **_kwargs: ["chunk"])
     calls = 0
 
     def encode(texts, **_kwargs):
@@ -579,7 +579,7 @@ def test_live_batch_accepts_legacy_reused_units_with_new_profiled_chunks(root, m
     encoder = Encoder()
     encoder.profile = profile
     monkeypatch.setattr(embeddings, "get_model", lambda: encoder)
-    monkeypatch.setattr(embeddings, "_chunks_for_page", lambda *_args: ["old", "new"])
+    monkeypatch.setattr(embeddings, "_chunks_for_page", lambda *_args, **_kwargs: ["old", "new"])
     monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
     monkeypatch.setattr(readiness, "defer", lambda *_args: False)
@@ -622,7 +622,7 @@ def test_late_publication_keeps_newer_serving_identity_even_with_cold_matrix(
     index.upsert_file("old.md", ["old"], vectors(1), 1)
     if warm is None:
         index.all_vectors()
-    monkeypatch.setattr(embeddings, "_chunks_for_page", lambda *_args: ["chunk"])
+    monkeypatch.setattr(embeddings, "_chunks_for_page", lambda *_args, **_kwargs: ["chunk"])
     monkeypatch.setattr(embeddings, "embed_texts", lambda texts, **_kwargs: vectors(len(texts), 2))
     connect = index._connect
     delayed = False

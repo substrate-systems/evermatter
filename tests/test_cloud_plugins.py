@@ -224,6 +224,17 @@ def test_the_self_hosted_archive_keeps_the_machines_own_level() -> None:
     assert "the level in this machine's Evermatter settings, or `balanced`" in readme
 
 
+@pytest.mark.parametrize("edition", ["claude-server", "antigravity-server"])
+def test_a_packaged_edition_leaves_its_hook_scripts_to_the_server(edition: str) -> None:
+    """Catches two branches that edit a hook script and conflict on the committed archive."""
+    with zipfile.ZipFile(ROOT / f"src/evermatter/_plugins/{edition}.zip") as archive:
+        scripts = [name for name in archive.namelist() if cloud_plugins.own_script(name) is not None]
+        assert scripts == [name for name in archive.namelist() if name.endswith(".py")] != []
+        for name in scripts:
+            assert archive.read(name) == b"", name
+            assert cloud_plugins.own_script(name) == (ROOT / "src/evermatter/_hooks" / name.rpartition("/")[2]).read_bytes()
+
+
 def test_codex_readme_names_the_pinned_install_and_the_retrust_step(codex_build: Path) -> None:
     release = (codex_build / "codex-hooks/.codex-plugin/plugin.json").read_text()
     version = json.loads(release)["version"]

@@ -36,6 +36,7 @@ from . import (
     graph_sync,
     kind_move,
     media_bindings,
+    media_processing,
     original_pool,
     originals,
     page_lineage,
@@ -2728,8 +2729,13 @@ def _move_file_local(
         )
         if moved_binary is not None:
             # The binary's media rows follow its new path; what file mode drops at the old one goes.
-            store_media.after_removal(vault_root, [moved_binary[0]])
+            try:
+                media_processing.retire_scene_pictures(vault_root, moved_binary[0])
+            except Exception:  # noqa: BLE001 - the move is committed
+                log.warning("the scene pictures at a moved video's old path wait for reconcile", exc_info=True)
+            store_media.after_removal(vault_root, [moved_binary[0]], keep_scene_pictures=True)
             store_media.derive(vault_root, [moved_binary[1]])
+            media_processing.look_again(vault_root, [moved_binary[1]])
 
         from . import due_state
 
@@ -2850,6 +2856,8 @@ def _move_file_local(
                 isinstance(report, index_sync.IndexSyncReport) and report.reconcile_required
                 for report in reports
             )
+    if paired_binary is not None:
+        media_processing.pictures_follow_move(vault_root, *paired_binary)
     try:
         raw_delete_report = index_sync.delete_after_remove(vault_root, [old_rel])
     except Exception:  # noqa: BLE001 — move remains authoritative

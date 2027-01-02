@@ -1682,13 +1682,15 @@ def recurring_voice_findings(vault_root: Path) -> list[AuditFinding]:
 
     The caller's walk filter decides which recordings count, so a recording it cannot see is absent and the item
     is not raised for a caller who sees too few. `signal_version` is the count of recordings, so an item the owner
-    put off returns when the voice is heard in one more.
+    put off returns when the voice is heard in one more. The filter is made at the first recording, so a vault that
+    keeps no voice print pays nothing for it.
     """
     from . import voice_print_review
     from .governance import egress
 
+    walk = lru_cache(maxsize=1)(lambda: egress.release_walk_filter(vault_root))
     findings = []
-    for voice in voice_print_review.recurring(vault_root, keep=egress.release_walk_filter(vault_root)):
+    for voice in voice_print_review.recurring(vault_root, keep=lambda path: walk() is None or walk()(path)):
         first, *others = voice.recordings
         findings.append(AuditFinding(
             category=RECURRING_UNKNOWN_VOICE,

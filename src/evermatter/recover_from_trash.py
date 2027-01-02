@@ -39,6 +39,7 @@ from . import (
     held_fs,
     layout,
     media_bindings,
+    media_processing,
     originals,
     relation_review,
     reserved_paths,
@@ -704,6 +705,7 @@ def _recover_from_trash_local(
     if trash_kind == "file" and not trash_rel.lower().endswith(".md"):
         warnings.extend(_withdraw_retirement(vault_root, meta, trash_rel, restore_rel))
 
+    media_processing.pictures_follow_recovery(vault_root, restore_abs)
     index_feedback: dict | None = None
     restored_markdown = (
         sorted(restore_abs.rglob("*.md"))
@@ -742,6 +744,8 @@ def _recover_from_trash_local(
             watcher_outcome = index_sync.IndexComponentOutcome(
                 "watcher", "completed", "self_write_registered"
             )
+        # A restricted recovery settles only on finished index work, so its recording is cut in this call.
+        defer = None if lifecycle_operation is None else False
         try:
             restored_states = {
                 path.relative_to(vault_root).as_posix(): semantic_states[
@@ -755,9 +759,10 @@ def _recover_from_trash_local(
                     vault_root,
                     restored_markdown,
                     semantic_states=restored_states,
+                    defer_semantic=defer,
                 )
             else:
-                report = index_sync.upsert_after_write(vault_root, restored_markdown)
+                report = index_sync.upsert_after_write(vault_root, restored_markdown, defer_semantic=defer)
         except Exception:  # noqa: BLE001 - restore remains authoritative
             log.exception("restored index refresh failed for %s", restore_rel)
             try:
@@ -1712,6 +1717,7 @@ def _recover_in_store(
         # Before the derive, so the page that it writes names no Trash entry.
         warnings.extend(_withdraw_retirement(root, meta, trash_rel, restore_rel))
     store_media.derive(root, destinations)
+    media_processing.look_again(root, destinations)
     from . import due_state
 
     due_state.refresh_placed_pages(root, moves.values())

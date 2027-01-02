@@ -44,10 +44,16 @@ MAX_ROW_BYTES = 200 * 1024 * 1024
 
 @dataclass(frozen=True, slots=True)
 class Magic:
-    """The bytes that a file of a row's types starts with, at `offset`: a signature its format fixes."""
+    """The bytes that a file of a row's types starts with, at `offset`: a signature its format fixes.
+
+    A signature that names one type carries it as `type` with the `ending` of its file names: the file is then kept as
+    that type, whatever the site called it. A signature without them keeps the declared type.
+    """
 
     offset: int
     prefix: bytes
+    type: str | None = None
+    ending: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -260,7 +266,7 @@ def _acquisition_row(entry: registry.Entry) -> ProviderRow:
         extractor=None, keeps=None, fallback=False, source_kind=attributes["source_kind"], key=entry.key,
         hosts=hosts, mime=mime, route=route, max_bytes=max_bytes,
         deployments=tuple((column, states[column]) for column in COLUMNS), reason=reason,
-        magic=_magic(entry, route), canonical_url=canonical_url, id_from=id_from, id_shape=id_shape,
+        magic=_magic(entry, route, mime), canonical_url=canonical_url, id_from=id_from, id_shape=id_shape,
         resolver=resolver, platform=_platform(entry, route), search=_search(entry, hosts),
     )
 
@@ -428,20 +434,24 @@ def _is_query(value: object) -> bool:
     return isinstance(value, str) and bool(value) and not any(c in value for c in "&#=?")
 
 
-def _magic(entry: registry.Entry, route: str) -> tuple[Magic, ...]:
+def _magic(entry: registry.Entry, route: str, mime: tuple[str, ...]) -> tuple[Magic, ...]:
     raw = entry.attributes.get("magic", [])
     if (route == "direct-http") != bool(raw) or not isinstance(raw, list):
         raise _invalid(entry, "a direct-http row lists the signatures `magic` of its files, and no other row does")
     found: list[Magic] = []
     for item in raw:
-        offset, digits = (item.get("at"), item.get("hex")) if isinstance(item, dict) and set(item) == {"at", "hex"} else (None, None)
+        fields = item if isinstance(item, dict) and set(item) in ({"at", "hex"}, {"at", "hex", "type", "ending"}) else {}
+        offset, digits, kind, ending = (fields.get(name) for name in ("at", "hex", "type", "ending"))
         try:
             prefix = bytes.fromhex(digits) if isinstance(digits, str) else b""
         except ValueError:
             prefix = b""
         if type(offset) is not int or not 0 <= offset <= 64 or not prefix:
-            raise _invalid(entry, "each magic entry is {at: byte offset, hex: signature bytes}")
-        found.append(Magic(offset, prefix))
+            raise _invalid(entry, "each magic entry is {at: byte offset, hex: signature bytes}, with type and ending together or neither")
+        if "type" in fields and (
+                kind not in mime or not isinstance(ending, str) or not ending.isascii() or not ending.isalnum() or ending != ending.lower()):
+            raise _invalid(entry, "a magic entry's type is one of the row's mime, and its ending is lower-case letters and digits")
+        found.append(Magic(offset, prefix, kind, ending))
     return tuple(found)
 
 

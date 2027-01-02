@@ -6,6 +6,7 @@ All bytes, names and addresses are synthetic.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 from pathlib import Path
 
@@ -209,6 +210,36 @@ def test_a_source_saved_with_a_discussion_page_holds_the_pointer_to_it(vault: Pa
     front, _text = _page(vault, _save(lease, vault, "with-discussion", link=LINK, discussion=page))
 
     assert front["discussion"] == f"[[{page.removesuffix('.md')}]]"
+
+
+def test_a_repeat_save_that_names_any_page_of_the_list_reports_no_difference(vault: Path, lease) -> None:  # noqa: F811
+    """A later read puts its page first, and the person's own tool still sends the page that it filed."""
+    from evermatter import add, duplicates
+    from evermatter.transcript_links import link_to
+
+    earlier = _discussion_page(vault)
+    source = _save(lease, vault, "first", link=LINK, discussion=earlier)["files"][0]["page"]
+    front, _text = _page(vault, {"files": [{"outcome": "stored", "page": source}]})
+    newest = "Knowledge Base/Evidence/links/discussions/newest-discussion.json.md"
+    stored = preserve._set_frontmatter_field(
+        (vault / source).read_text(encoding="utf-8"), "discussion", json.dumps([link_to(newest), front["discussion"]]))
+    (vault / source).write_text(stored, encoding="utf-8")
+    hit = duplicates.Duplicate(path=source, ref="a-ref", payload=duplicates.stored_payload(vault, source))
+
+    def named(page: str) -> list[str]:
+        rows = add.fields_left_out(vault, hit, title=None, source_type="video", discussion=link_to(page))
+        return [row["field"] for row in rows]
+
+    assert "discussion" not in named(earlier) and "discussion" not in named(newest)
+    assert "discussion" in named("Knowledge Base/Evidence/links/discussions/another.json.md")
+
+
+def test_discussion_is_a_list_and_one_plain_value_is_a_list_of_one() -> None:
+    from evermatter import page_fields
+    from evermatter.transcript_links import links_in
+
+    assert "discussion" in page_fields.list_fields(None)
+    assert links_in("[[a page]]") == ["[[a page]]"]
 
 
 @pytest.mark.parametrize(

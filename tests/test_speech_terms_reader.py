@@ -161,7 +161,7 @@ def test_every_reply_with_a_recordings_words_holds_a_transcript(vault: Path) -> 
 
 def test_a_long_list_ends_at_a_whole_term_and_a_guest_gets_none(vault: Path) -> None:
     """Catches a term cut in half or a list that crowds out the transcript, and the vault's list shown to a guest."""
-    listed = [f"Quellbrook Halvery {n:02d}".ljust(50, "x") for n in range(10)]
+    listed = [f"Quellbrook Halvery {n:03d}".ljust(50, "x") for n in range(speech_terms.MAX_CHARS // 50 + 2)]
     save_terms(vault, listed)
 
     with library_scope():

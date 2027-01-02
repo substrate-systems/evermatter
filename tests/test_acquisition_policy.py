@@ -225,13 +225,13 @@ def test_an_atom_feed_lists_its_episodes_from_enclosure_links() -> None:
     feed = (b'<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>One</title>'
             b'<link rel="enclosure" href="https://example.org/one.mp3"/></entry></feed>')
 
-    assert policy.feed_episodes(feed) == [{"title": "One", "enclosure_url": "https://example.org/one.mp3"}]
+    assert policy.feed_episodes(feed) == ([{"title": "One", "enclosure_url": "https://example.org/one.mp3"}], 0)
 
 
-def test_a_feed_item_whose_enclosure_is_not_https_is_left_out() -> None:
+def test_a_feed_item_whose_enclosure_is_not_https_is_counted_and_not_listed() -> None:
     feed = b'<rss><channel><item><title>One</title><enclosure url="http://example.org/one.mp3"/></item></channel></rss>'
 
-    assert policy.feed_episodes(feed) == []
+    assert policy.feed_episodes(feed) == ([], 1)
 
 
 def test_a_feed_that_declares_an_entity_expansion_is_not_read() -> None:

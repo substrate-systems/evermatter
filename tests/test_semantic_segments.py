@@ -8,15 +8,18 @@ from __future__ import annotations
 
 import contextlib
 import gc
+import os
 import tracemalloc
 import zlib
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from evermatter import embeddings, runtime_resources
+from evermatter import embeddings, file_watcher, index_sync, runtime_resources
 from evermatter import find as find_mod
 from evermatter import semantic_segments as ss
+from evermatter.embedding_index import StoreStamp
 
 # --- format_ts ----------------------------------------------------------------
 
@@ -367,8 +370,17 @@ def test_seam_non_media_page_identical_to_chunk_text(vault, monkeypatch) -> None
     )
 
 
-def test_seam_gate_off_identical_for_timed_media(vault, monkeypatch) -> None:
+@pytest.mark.parametrize("cloud", [False, True], ids=["at home", "on Cloud"])
+def test_a_recording_is_cut_by_topic_at_home_and_by_line_on_cloud(monkeypatch, cloud: bool) -> None:
     monkeypatch.delenv("EVERMATTER_SEMANTIC_SEGMENTS", raising=False)
+    monkeypatch.setattr("evermatter.cloud_cell.cloud_mode_enabled", lambda *_args: cloud)
+    assert ss.semantic_segments_enabled() is not cloud
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1" if cloud else "off")
+    assert ss.semantic_segments_enabled() is cloud
+
+
+def test_seam_gate_off_identical_for_timed_media(vault, monkeypatch) -> None:
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "0")
     body = "## Extracted text\n\n" + _timed_block(["alpha"] * 10)
     page = _page("A video", body, media_type="video")
     assert embeddings._chunks_for_page(vault, page) == embeddings.chunk_text(
@@ -402,6 +414,94 @@ def test_seam_timed_video_gets_segment_chunks(vault, monkeypatch) -> None:
     assert "[1:20]" in seg_chunks[1] and "beta" in seg_chunks[1]
 
 
+def _stored_recording(
+    vault, monkeypatch: pytest.MonkeyPatch, folder: str = "Evidence", page_type: str = "evidence",
+) -> tuple[Path, list[str]]:
+    """A page with a timed transcript, and the list that each topic cut adds its transcript to."""
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
+    monkeypatch.setattr(embeddings, "embed_texts", lambda texts, is_query=False: _topic_embed(texts))
+    monkeypatch.setattr(embeddings, "get_model", lambda: object())
+    monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
+    cuts: list[str] = []
+    cut = ss.segment_transcript
+    monkeypatch.setattr(ss, "segment_transcript", lambda text, **rest: cuts.append(text) or cut(text, **rest))
+    page = vault / "Knowledge Base" / folder / "demo.mp4.md"
+    page.parent.mkdir(parents=True, exist_ok=True)
+    transcript = _timed_block(["alpha"] * 8 + ["beta"] * 8)
+    page.write_text(
+        f"---\ntype: {page_type}\nmedia_type: video\nevidence_file: Evidence/demo.mp4\n---\n\n# Evidence: demo.mp4\n\n"
+        f"## Extracted text\n\n{transcript}\n", encoding="utf-8")
+    return page, cuts
+
+
+def test_an_index_run_cuts_a_recording_once_and_then_only_when_its_page_changes(
+    vault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: each run of `evermatter index`, a dry run too, sent every stored recording through the model again."""
+    page, cuts = _stored_recording(vault, monkeypatch)
+
+    def run(**options) -> dict:
+        cuts.clear()
+        find_mod.clear_cache()
+        return embeddings.index_incremental(vault, log_fn=lambda _message: None, **options)
+
+    assert run(dry_run=True)["files_to_embed"] >= 1 and cuts == []
+    assert run()["files_to_embed"] >= 1 and len(cuts) == 1
+    assert run()["files_to_embed"] == 0 and cuts == []
+    os.utime(page, (page.stat().st_atime, page.stat().st_mtime + 60))
+    assert run()["files_to_embed"] == 1 and len(cuts) == 1
+
+
+def test_an_edit_or_a_move_of_a_recording_does_not_wait_for_its_topic_cut(vault, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Defect: the call that moved or edited a long recording ran its whole topic cut before it answered."""
+    page, cuts = _stored_recording(vault, monkeypatch)
+    rel = page.relative_to(vault).as_posix()
+    index = embeddings.get_embedding_index(vault)
+    monkeypatch.setattr(file_watcher, "reconciling", lambda _vault: True)
+
+    report = index_sync.upsert_after_write(vault, [page])
+
+    assert cuts == [] and not index.stored_chunks_for(rel)[0]
+    assert [part.outcome for part in report.components if part.component == "embeddings"] == ["deferred"]
+    index_sync.drain_deferred_work(vault)
+    assert len(cuts) == 1 and index.stored_chunks_for(rel)[0]
+
+
+def test_a_process_without_the_pass_cuts_the_recording_itself(vault, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Defect: an edit by the command line queued the cut, and with no server nothing ever took it."""
+    page, cuts = _stored_recording(vault, monkeypatch)
+
+    index_sync.upsert_after_write(vault, [page])
+
+    assert len(cuts) == 1
+
+
+def test_the_first_pass_of_the_store_keeps_the_parts_of_an_unchanged_recording(vault, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Defect: after the move into the store, notes had no search by meaning until every old recording was cut again."""
+    page, cuts = _stored_recording(vault, monkeypatch)
+    rel = page.relative_to(vault).as_posix()
+    embeddings.index_incremental(vault, log_fn=lambda _message: None)
+    index = embeddings.get_embedding_index(vault)
+    before = index.stored_chunks_for(rel)[0]
+    cuts.clear()
+
+    def prepared(mtime: float):
+        content = page.read_bytes()
+        with runtime_resources.parser_preparation(len(content)) as preparation:
+            preparation.reserve_source(len(content))
+            preparation.hold(content, vectors=True)
+            return embeddings.parent_rows_from_source(
+                vault, index, rel, content, mtime=mtime, preparation=preparation)
+
+    assert prepared(page.stat().st_mtime).replacement[1] == before and cuts == []
+    prepared(page.stat().st_mtime + 60)
+    assert len(cuts) == 1
+    index.record_store_stamps({rel: StoreStamp("a" * 64, 1, owed=True)})
+    prepared(page.stat().st_mtime)
+    assert len(cuts) == 2
+
+
 def test_seam_declines_a_timed_video_rather_than_encode_when_asked(vault, monkeypatch) -> None:
     """`allow_encode=False` is the read path's contract with the seam.
 
@@ -428,7 +528,7 @@ def test_seam_declines_a_timed_video_rather_than_encode_when_asked(vault, monkey
     assert embeddings._chunks_for_page(vault, flat, allow_encode=False) == embeddings.chunk_text(
         flat.title, flat.body
     )
-    monkeypatch.delenv("EVERMATTER_SEMANTIC_SEGMENTS", raising=False)
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "0")
     assert embeddings._chunks_for_page(vault, timed, allow_encode=False) == embeddings.chunk_text(
         timed.title, timed.body
     )

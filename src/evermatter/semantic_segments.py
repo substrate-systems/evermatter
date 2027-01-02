@@ -22,7 +22,6 @@ Soft-fail ladder: full fusion → events-only when embedding fails → `None`
 from __future__ import annotations
 
 import logging
-import os
 import re
 from collections.abc import Callable
 from pathlib import Path
@@ -34,17 +33,15 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
-_FALSY_ENV = {"", "0", "false", "no", "off"}
-
-
 def semantic_segments_enabled() -> bool:
     """`EVERMATTER_SEMANTIC_SEGMENTS` gates timed rendering AND segment chunking.
 
-    Truthy opt-in (same parse as `EVERMATTER_DIARIZE`): unset, '', '0', 'false',
-    'no', 'off' → OFF. Default OFF: extraction output and chunking stay
-    byte-identical to the pre-feature behavior.
+    On by default on a personal server. A Cloud or hosted cell needs the setting: a cell that runs out of memory stops for its
+    owner. A stored recording keeps its cut until its page is embedded again.
     """
-    return os.environ.get("EVERMATTER_SEMANTIC_SEGMENTS", "").strip().lower() not in _FALSY_ENV
+    from . import cloud_cell, mode
+
+    return mode.flag_setting("semantic_segments", default=cloud_cell.personal_server())
 
 
 # --- Timestamp codec ----------------------------------------------------------

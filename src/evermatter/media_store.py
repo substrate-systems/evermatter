@@ -5737,6 +5737,7 @@ def _physical_drain_census(vault: Path, conn: sqlite3.Connection, *,
     if unrepresented is not None:
         pooled = original_pool.enabled(vault)
         while omitted := tuple(islice(unrepresented, 256)):
+            foreground_priority.check_stopped()
             pool_rows = []
             for binary in omitted:
                 if pooled and originals.may_pool(binary.path):
@@ -5861,6 +5862,7 @@ def drain_census(vault: Path, *, inventory_only: bool = False) -> tuple[int, int
                 blocked = []
                 for row in conn.execute("SELECT c.binary_rel, b.binary_rel AS filing FROM media_cache c "
                                         "LEFT JOIN media_bindings b ON b.object_key = c.binary_rel ORDER BY c.binary_rel"):
+                    foreground_priority.check_stopped()
                     relative = row["filing"] or row["binary_rel"]
                     if reserved_paths.classify_logical(relative).blocked or _on_volume(vault, relative):
                         continue

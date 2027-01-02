@@ -142,6 +142,27 @@ def test_a_request_with_an_address_off_its_hosts_is_refused() -> None:
     assert refused.value.cause == "malformed"
 
 
+def _comments_request(**changes) -> bytes:
+    return json.dumps({"step": "comments", "hosts": HOSTS, "extractor": "Youtube", "max_bytes": 4096, "item_id": ITEM_ID,
+                       "address": ADDRESS, "max_comments": 10, "max_replies": 5, **changes}).encode()
+
+
+@pytest.mark.parametrize(("sent", "order"), [({}, "top"), ({"comment_sort": "top"}, "top"), ({"comment_sort": "new"}, "new")])
+def test_the_order_of_a_comments_request_reaches_the_extractor(sent: dict, order: str) -> None:
+    """A second pass that reads the site's own order again, and so brings nothing new."""
+    options = child._options(child.parse_request(_comments_request(**sent)))
+
+    assert options["extractor_args"]["youtube"]["comment_sort"] == [order]
+
+
+@pytest.mark.parametrize("order", ["oldest", "", None, 1, ["new"]])
+def test_a_comments_request_with_another_order_is_refused(order) -> None:
+    with pytest.raises(child.ChildError) as refused:
+        child.parse_request(_comments_request(comment_sort=order))
+
+    assert refused.value.cause == "malformed"
+
+
 # --- the real child with an invented extractor ----------------------------------------------------------------------
 
 BOOTSTRAP = textwrap.dedent('''

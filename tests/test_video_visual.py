@@ -2,12 +2,24 @@
 
 from __future__ import annotations
 
+import hashlib
+import sqlite3
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from evermatter import backfill, embeddings, extract, media_worker, preserve, scene_frames
+from evermatter import (
+    backfill,
+    embeddings,
+    extract,
+    media_jobs,
+    media_worker,
+    mode,
+    preserve,
+    scene_frames,
+    semantic_segments,
+)
 from evermatter.embeddings import Scene
 from evermatter.vault import yaml_text
 
@@ -30,9 +42,85 @@ def _three_frames():
     ]
 
 
-def test_scene_frame_gate_accepts_falsey_values(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(("variable", "configured", "cloud", "expected"), [
+    (None, None, False, True),
+    ("", None, False, True),
+    (None, False, False, False),
+    ("", "off", False, False),
+    ("1", False, False, True),
+    ("0", True, False, False),
+    (None, None, True, False),
+    ("1", None, True, True),
+])
+def test_scene_pictures_are_on_at_home_and_need_the_setting_on_cloud(
+    monkeypatch: pytest.MonkeyPatch, variable, configured, cloud, expected,
+) -> None:
     monkeypatch.delenv("EVERMATTER_VIDEO_SCENE_FRAMES", raising=False)
-    assert embeddings.scene_frames_enabled() is False
+    if variable is not None:
+        monkeypatch.setenv("EVERMATTER_VIDEO_SCENE_FRAMES", variable)
+    monkeypatch.setattr(mode, "read_config", lambda: {} if configured is None else {"video_scene_frames": configured})
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1" if cloud else "0")
+
+    assert embeddings.scene_frames_enabled() is expected
+
+
+@pytest.mark.parametrize("cell", ["EVERMATTER_CLOUD_CELL", "EVERMATTER_HOSTED_CELL"])
+def test_neither_part_is_on_by_default_in_a_cell(monkeypatch: pytest.MonkeyPatch, cell: str) -> None:
+    """Defect: a hosted cell counted as a server at home and got work that nobody granted it."""
+    for name in ("EVERMATTER_VIDEO_SCENE_FRAMES", "EVERMATTER_SEMANTIC_SEGMENTS"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(mode, "read_config", lambda: {})
+    assert embeddings.scene_frames_enabled() and semantic_segments.semantic_segments_enabled()
+
+    monkeypatch.setenv(cell, "1")
+    assert not embeddings.scene_frames_enabled() and not semantic_segments.semantic_segments_enabled()
+
+
+def test_an_unreadable_config_file_switches_nothing_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Defect: one wrong comma in the file that says "off" turned the part back on."""
+    config = tmp_path / "config.json"
+    monkeypatch.setattr(mode, "config_path", lambda: config)
+    monkeypatch.delenv("EVERMATTER_VIDEO_SCENE_FRAMES", raising=False)
+    assert mode.flag_setting("video_scene_frames", default=True) is True
+
+    config.write_text('{"video_scene_frames": false,}', encoding="utf-8")
+    assert mode.flag_setting("video_scene_frames", default=True) is False
+    monkeypatch.setenv("EVERMATTER_VIDEO_SCENE_FRAMES", "1")
+    assert mode.flag_setting("video_scene_frames", default=True) is True
+
+
+@pytest.mark.parametrize(("state", "cut_again"), [(None, 1), ("pending", 1), ("blocked", 0), ("failed", 0)])
+def test_a_start_cuts_a_video_again_only_when_text_of_its_pictures_can_still_arrive(
+    vault, monkeypatch: pytest.MonkeyPatch, state: str | None, cut_again: int
+) -> None:
+    """Defect: without text recognition, each start sent each video with scene pictures through the topic cut."""
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
+    video = vault / "Knowledge Base/Evidence/Test/clips/demo.mp4"
+    picture = video.with_name(video.name + ".frames") / "scene-000-t1500ms.jpg"
+    picture.parent.mkdir(parents=True)
+    for path, rest in (
+        (video, {"media_type": "video", "text": "Words.", "extracted_by": "test"}),
+        (picture, {"media_type": "image", "extracted_by": "pending", "parent_media": video.relative_to(vault).as_posix(), "frame_ts": 1.5}),
+    ):
+        path.write_bytes(path.name.encode())
+        path.with_name(path.name + ".md").write_text(preserve._render_sidecar(
+            artifact_name=path.name, scope="Test", category="clips", date_iso="2026-12-01",
+            evidence_file=path.relative_to(vault).as_posix(), binary_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+            binary_size=path.stat().st_size, **rest), encoding="utf-8")
+    store = media_jobs.MediaJobStore(vault)
+    worker = media_worker.MediaWorker(vault, execution_mode="process")
+    if state is not None:
+        worker.enqueue(binary_path=picture, sidecar_path=picture.with_name(picture.name + ".md"), media_type="image")
+        with sqlite3.connect(store.path) as jobs:
+            jobs.execute("UPDATE jobs SET state = ?, last_error = 'no text recognition'", (state,))
+
+    worker.scan_pending()
+
+    job = store.get_by_binary(video)
+    assert int(job is not None and job.do_reembed) == cut_again
+
+
+def test_scene_frame_gate_accepts_falsey_values(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("EVERMATTER_VIDEO_SCENE_FRAMES", "0")
     assert embeddings.scene_frames_enabled() is False
     monkeypatch.setenv("EVERMATTER_VIDEO_SCENE_FRAMES", "off")
@@ -126,7 +214,7 @@ def test_worker_gate_off_never_touches_scene_path(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
-    monkeypatch.delenv("EVERMATTER_VIDEO_SCENE_FRAMES", raising=False)
+    monkeypatch.setenv("EVERMATTER_VIDEO_SCENE_FRAMES", "0")
     res = preserve.preserve_bytes(
         vault, scope="Rental", category="clips", filename="demo.mp4", data=b"\x00video", text="x",
     )
@@ -143,6 +231,20 @@ def test_worker_gate_off_never_touches_scene_path(
     ))
     assert not scene_frames.frames_dir_for(vault / res.path).exists()
     assert w._q.empty()
+
+
+def test_a_start_with_the_default_leaves_an_earlier_video_alone(vault, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_VIDEO_SCENE_FRAMES", raising=False)
+    saved = [
+        preserve.preserve_bytes(vault, scope="Rental", category="clips", filename=name, data=data, text="x")
+        for name, data in (("earlier.mp4", b"\x00earlier"), ("new.mp4", b"\x00new"))
+    ]
+    embeddings.ClipIndex(vault).upsert_frames(saved[0].path, _three_frames(), 0.0)
+    w = media_worker.MediaWorker(vault, execution_mode="inline")
+
+    assert w._scan_unindexed_images() == 1
+    assert w._q.get_nowait().binary_path == vault / saved[1].path
 
 
 def test_worker_frame_write_failure_still_upserts_vectors(
@@ -282,7 +384,7 @@ def test_backfill_upgrades_legacy_video_to_scene_frames(
 
 def test_backfill_gate_off_writes_no_frames(vault, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
-    monkeypatch.delenv("EVERMATTER_VIDEO_SCENE_FRAMES", raising=False)
+    monkeypatch.setenv("EVERMATTER_VIDEO_SCENE_FRAMES", "0")
     p, rel = _legacy_video(vault)
     monkeypatch.setattr(
         embeddings, "embed_video_scenes",
@@ -323,7 +425,7 @@ def test_worker_gate_on_enqueues_parent_reembed_after_ocr(
 def test_worker_reembed_gate_off_not_enqueued(vault, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     monkeypatch.setenv("EVERMATTER_VIDEO_SCENE_FRAMES", "1")
-    monkeypatch.delenv("EVERMATTER_SEMANTIC_SEGMENTS", raising=False)
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "0")
     res = preserve.preserve_bytes(
         vault, scope="Rental", category="clips", filename="demo.mp4", data=b"\x00video", text="x",
     )
@@ -355,6 +457,29 @@ def test_process_reembed_calls_upsert(vault, monkeypatch: pytest.MonkeyPatch) ->
         media_type="video", do_ocr=False, do_clip=False, do_reembed=True,
     ))
     assert called["paths"] == [sidecar]
+
+
+@pytest.mark.parametrize("quiet", [False, True])
+def test_a_reembed_in_store_mode_leaves_the_cut_to_the_store(vault, monkeypatch: pytest.MonkeyPatch, quiet: bool) -> None:
+    """Defect: the worker cut the recording, and the store then withheld those rows and cut it once more. In quiet
+    mode the store embeds nothing, so a video that was found by its meaning stopped being found."""
+    monkeypatch.setattr(mode, "defer_expensive_indexes", lambda *_: quiet)
+    from evermatter.vault_store import vectors
+
+    owed = []
+    monkeypatch.setattr(vectors, "in_store_mode", lambda _root: True)
+    monkeypatch.setattr(vectors, "owe", lambda _root, paths: owed.extend(paths))
+    monkeypatch.setattr(media_worker.index_sync, "refresh_embeddings", lambda *_: pytest.fail("the worker cut it"))
+    sidecar = vault / "Knowledge Base/Evidence/T/clips/demo.mp4.md"
+    sidecar.parent.mkdir(parents=True, exist_ok=True)
+    sidecar.write_text("---\nmedia_type: video\n---\n", encoding="utf-8")
+
+    media_worker.MediaWorker(vault, execution_mode="inline")._process(media_worker._Job(
+        binary_path=sidecar.with_suffix(""), sidecar_path=sidecar,
+        media_type="video", do_ocr=False, do_clip=False, do_reembed=True,
+    ))
+
+    assert owed == ([] if quiet else ["Knowledge Base/Evidence/T/clips/demo.mp4.md"])
 
 
 @pytest.mark.parametrize("written", [str, yaml_text], ids=["bare", "quoted"])
