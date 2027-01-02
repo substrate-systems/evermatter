@@ -159,9 +159,13 @@ def test_a_long_address_and_many_images_take_room_in_step_with_the_page(head, co
 
 @needs_parser
 def test_a_page_with_more_images_than_are_read_says_that_it_holds_more():
-    found = _read(_in_article('<img src="/chart.png">' * 2_001 + '<img src="/late.png" alt="Late">'))
+    chart = Picture("", CHART[1])
+    many = '<img src="/chart.png">' * 2_000
 
-    assert found == Found((Picture("", CHART[1]),), more=True)
+    assert _read(_in_article(many + '<img src="/late.png">')) == Found((chart,), more=True)
+    assert _read(_in_article(many + '<img src="/chart.png">')) == Found((chart,), more=False)
+    worded = _read(_in_article(many + '<img src="/late.png" alt="Late">'))
+    assert worded.pictures == (Picture("Late", "https://shore.example/late.png"), chart)
 
 
 @needs_parser

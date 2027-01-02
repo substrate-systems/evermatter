@@ -314,11 +314,11 @@ def _chosen(
     more = False
     # A page with very many pictures without words still names the ones that have words.
     for read_so_far, (written, words) in enumerate((*worded, *bare)):
-        if read_so_far == _MAX_READ:
-            more = more or written not in named
-            break
         # Several images of one `picture` can share one long address, so such an address stays as it is written.
         address = written if len(written) > _MAX_ADDRESS_CHARS else _address(written, base)
+        if read_so_far == _MAX_READ:
+            more = more or address not in named
+            break
         if address is None or address in own or address in named:
             continue
         if len(named) == MAX_PICTURES:
