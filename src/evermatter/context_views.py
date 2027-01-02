@@ -2881,8 +2881,9 @@ def _list_states(
 
     A list's line was built without the turn, so it carries the list's newest row. Where the turn names something that
     stands in rows, the line shows those rows instead. Where it names only the list, the newest stays. On an ask about
-    something else a row would read as an answer to it, so the line carries none. The lookup ends with the recall's own
-    time and at a cap of its own; a list that it did not reach says so, unless the turn names the list.
+    something else a row would read as an answer to it, so the line carries none. A caller from whom something could be
+    withheld gets no lookup in a list's files (`working_set_state.named_rows`). The lookup ends with the recall's own time
+    and at a cap of its own; a list that it did not reach says so, unless the turn names the list.
     """
     said = list_row_names.said_in(turn)
     lists = [
@@ -2895,14 +2896,15 @@ def _list_states(
             out[at] = dict(STATE_UNREAD_FOR_BUDGET) if said else None
     if not lists or not said:
         return out
-    from . import activation_conventions
+    from . import activation_conventions, records_rows
 
     conventions = activation_conventions.load_conventions(vault_root).conventions
     with request_budget.capped(LIST_ROWS_SECONDS), request_budget.optional_read(LIST_ROWS_STAGE) as run:
+        whole = run and records_rows.edits_whole(vault_root)
         for at in lists if run else ():
             state = items[at]["state"]
             found = working_set_state.named_rows(
-                vault_root, str(state["path"]), said=said,
+                vault_root, str(state["path"]), said=said, whole=whole,
                 state_fields=conventions.state_fields, date_fields=conventions.date_fields,
             )
             if found is not None:

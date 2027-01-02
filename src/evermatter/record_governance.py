@@ -1310,19 +1310,6 @@ def path_released(vault_root: Path, relative: str) -> bool:
     return _authorize(Path(vault_root), relative)
 
 
-def any_row_file_released(
-    vault_root: Path, manifest: collections.CollectionManifest, files: Iterable[str],
-) -> bool:
-    """Whether the caller may read one of these files as a row of its collection, decided as the query decides each."""
-    root, items_under = Path(vault_root), _items_under(manifest)
-    with authorization_pass(root):
-        for relative in sorted(files):
-            request_budget.checkpoint()
-            if _authorize(root, relative, items_under=items_under):
-                return True
-    return False
-
-
 @dataclass(frozen=True, slots=True)
 class LinkResolution:
     """What a link value names for one reader: `page` (with its path), `row` (with its label),
@@ -2257,6 +2244,7 @@ def query_collection_and_links(
     *,
     semantic_profile: str = "records",
     late_link_projection: bool = False,
+    only_files: Collection[str] | None = None,
     **kwargs: Any,
 ) -> tuple[record_formats.RecordQueryResult, _LinkProjector]:
     """Query released Records only, with the link projector that decided the reply's links.
@@ -2271,6 +2259,10 @@ def query_collection_and_links(
     current-state lookup, and it asks `record_formats.query_collection` to
     defer link governance until after the row limit; see its docstring for the
     preconditions that must hold before that request is actually honoured.
+
+    `only_files` is such an opt-in too: of a collection that is kept in files, the query reads these files alone,
+    each still decided for the caller. Its totals, its snapshot and its continuation then describe those files and
+    not the collection. A collection that the store holds is read whole.
 
     A query walks the vault for its link index only when no published one is coming
     (`semantic_contract.link_corpus_coming`). While one is coming, a link field's memory
@@ -2299,6 +2291,9 @@ def query_collection_and_links(
                     return _authorize(root, path, receipt=True, policy=policy)
 
                 def authorize_item(path: str) -> bool:
+                    # The reader asks for the collection's own folder first, then for each file in it.
+                    if only_files is not None and path not in only_files and path != manifest.storage.source:
+                        return False
                     return _authorize(root, path, receipt=True, policy=policy, items_under=_items_under(manifest))
 
                 def visible_path(path: str) -> bool:

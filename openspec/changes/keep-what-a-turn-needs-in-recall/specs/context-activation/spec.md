@@ -103,7 +103,9 @@ memory found, and SHALL go before it is no answer, except for a line that says t
 
 ### Requirement: A list shows a row only to a turn that names it
 A recall SHALL give a collection's line a row only when the turn holds, as whole words, the collection's title or a short
-named value of a row other than its state. Otherwise the line SHALL keep its title and reference and no row.
+named value of a row other than its state. Otherwise the line SHALL keep its title and reference and no row. A word with
+hyphens and the same word with spaces SHALL be one name, and a part of it none. Of a list that is kept in files, a
+value of a row SHALL count only for a caller from whom nothing could be withheld.
 
 #### Scenario: Which rows the line shows
 - **WHEN** a turn names values that rows of the list hold
@@ -126,6 +128,10 @@ named value of a row other than its state. Otherwise the line SHALL keep its tit
 - **WHEN** a turn names a value that only older rows of a list hold
 - **THEN** the line shows those rows and not the newest row
 
+#### Scenario: The value is a key with hyphens
+- **WHEN** a row holds a key such as `loft-boiler` and the turn says "loft boiler", or the other way round
+- **THEN** the line shows that row
+
 #### Scenario: More named rows than the line holds
 - **WHEN** more than five rows hold a value that the turn names
 - **THEN** the line shows the five newest of them and says how many there are
@@ -140,8 +146,9 @@ named value of a row other than its state. Otherwise the line SHALL keep its tit
 
 ### Requirement: A recall reads the rows of a list only for a turn that names one
 For a list that is kept in files, a recall SHALL decide and read rows for the list's line only when the turn holds a name
-that stands in a row which the caller may read. The names kept for that question SHALL follow the files as they are at
-the turn, SHALL be shown to nobody, and SHALL end with the recall's time and a cap of their own.
+that stands in a row, SHALL then read only the files that hold it, and SHALL do neither for a caller from whom something
+could be withheld. The names kept for that question SHALL follow the files as they are at the turn, SHALL be shown to
+nobody, and SHALL end with the recall's time and a cap of their own.
 
 #### Scenario: A turn that names nothing in a list
 - **WHEN** a turn names no value of any row of the lists that a reply shows
@@ -151,9 +158,15 @@ the turn, SHALL be shown to nobody, and SHALL end with the recall's time and a c
 - **WHEN** a row's file is written, changed or removed before a turn that names a value of it
 - **THEN** that turn's line follows the files as they are now
 
-#### Scenario: A withheld row holds the name
-- **WHEN** only a row that the caller may not read holds the named value
-- **THEN** the line is the same as when no row holds it, and the list is not read
+#### Scenario: One row of a long list is named
+- **WHEN** a turn names a value that one row holds, and that row is older than the hundred newest
+- **THEN** the line shows that row, and no other row's file is read for the turn
+
+#### Scenario: Something could be withheld from the caller
+- **WHEN** such a caller's turn names a value that no row holds, one that a withheld row or a withheld link holds, or one
+  that a row which the caller may read holds
+- **THEN** the line is the same and the recall does the same reads for each of them, so its time tells none of them apart
+- **AND** the line keeps the newest row that the caller may read if the turn holds the list's title, and otherwise no row
 
 #### Scenario: The time ends first
 - **WHEN** the lookup ends before it reaches a list

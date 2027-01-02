@@ -58,17 +58,26 @@ remains the only `due_state` carrier.
 - **THEN** that item's status, place and date are not attached to the resource
 - **AND** the latest item that names the resource, if there is one, is used instead
 
-#### Scenario: Rows that name the thing only elsewhere give no state at all
-- **WHEN** no item ties to the resource through a declared subject field, and an item
-  names the resource in another field
-- **THEN** the resource gets no current state, from this collection or from an older
-  page or neighbour
+#### Scenario: A list that claims the thing and ties no item to it gives no state at all
+- **WHEN** no item of the claiming collection ties to the resource through a declared
+  subject field: none names it, one names it only in another field, the collection holds
+  no item, or it cannot be read now
+- **THEN** the resource gets no current state, from this collection or from its page or a
+  neighbour, whatever their dates
+
+#### Scenario: A key is the title with hyphens
+- **WHEN** the subject of an item is a key such as `loft-boiler` and the resource's title
+  or alias is "Loft boiler", or the other way round
+- **THEN** the item ties to the resource
+
+#### Scenario: The claiming list is withheld from the caller
+- **WHEN** the caller may not read the collection that claims the resource
+- **THEN** the resource gets the current state that it has where no collection claims it
 
 #### Scenario: A key of several fields ties no item
 - **WHEN** the collection declares no subject and no presentation title, and its natural
   key has more than one field besides a date
-- **THEN** no item of it is tied to the resource, and a resource that an item names gets
-  no current state
+- **THEN** no item of it is tied to the resource, and the resource gets no current state
 
 #### Scenario: A newer item whose subject cannot be read
 - **WHEN** the subject of an item newer than the resource's item is empty or withheld

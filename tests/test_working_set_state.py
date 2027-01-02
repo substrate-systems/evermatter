@@ -491,6 +491,77 @@ def test_a_list_longer_than_the_rows_read_lets_no_older_page_state_pass(tmp_path
     assert entries == ()
 
 
+def _boiler(root: Path, *items: str) -> tuple[Path, object]:
+    """A page that says it is active, and a list that claims the thing, with one dated row per item, oldest first."""
+    coll = _write_collection(
+        root, "Repairs", "12345678-1234-4234-8234-123456789012",
+        "  natural_key: [item, seen_on]\n"
+        "  fields:\n"
+        "    item: {type: string, required: true}\n"
+        "    seen_on: {type: date, required: true}\n"
+        "    status: {type: string}\n"
+        "claims:\n  terms: [loft, boiler]\n",
+    )
+    (coll / "Items").mkdir(exist_ok=True)
+    for number, item in enumerate(items, start=1):
+        _write_item(
+            coll / "Items" / f"r{number}.md", type="record", collection_id="12345678-1234-4234-8234-123456789012",
+            record_id=f"aaaaaaaa-aaaa-4aaa-8aaa-{number:012d}", schema_version=1, item=item, seen_on=f"2026-05-0{number}",
+            status=f"locked out {number}",
+        )
+    page = root / "Knowledge Base" / "Systems" / "loft-boiler-page.md"
+    page.parent.mkdir(parents=True)
+    page.write_text("---\ntype: resource\nstatus: active\nupdated: 2026-12-30\n---\n\n# Loft boiler\n", encoding="utf-8")
+    manifest = collections.load_manifest(root, coll / "_collection.md")
+    anchor = replace(_anchor(manifest), path="Knowledge Base/Systems/loft-boiler-page.md", title="Loft boiler")
+    return coll, anchor
+
+
+def _states(root: Path, anchor: object) -> list[tuple[str, str]]:
+    return [
+        (entry["source"], entry["statement"]) for entry in
+        working_set_state.current_state_for(root, anchors=[anchor], date_fields=("seen_on",), state_fields=("status",))
+    ]
+
+
+@pytest.mark.parametrize("item", ["loft-boiler", "Loft boiler", "LOFT-BOILER", "loft_boiler", "[[Systems/loft-boiler]]"])
+def test_a_key_with_hyphens_names_the_thing_of_that_title(tmp_path: Path, item: str) -> None:
+    """Such a key tied no row, so the page's own "active" passed for the state of a thing that is locked out."""
+    _coll, anchor = _boiler(tmp_path, item, "garden-pump")
+    assert _states(tmp_path, anchor) == [("records", "status: locked out 1")]
+    hyphened = replace(anchor, title="Loft-boiler")
+    assert _states(tmp_path, hyphened) == [("records", "status: locked out 1")]
+
+
+@pytest.mark.parametrize("items", [("boiler",), ("loft-boiler-cover",), ("garden-pump",), ()])
+def test_a_page_does_not_speak_for_a_thing_that_a_list_claims_and_does_not_name(
+    tmp_path: Path, items: tuple[str, ...],
+) -> None:
+    """Nothing shows that the list and the page agree, so neither gives a current state."""
+    _coll, anchor = _boiler(tmp_path, *items)
+    assert _states(tmp_path, anchor) == []
+
+
+def test_a_list_that_cannot_be_read_now_leaves_the_page_to_speak_only_where_the_list_is_withheld(tmp_path: Path) -> None:
+    from test_governance_egress import _external, write_rule, write_scope
+
+    from evermatter.governance.principal import owner_principal, request_scope
+
+    coll, anchor = _boiler(tmp_path, "loft-boiler")
+    (coll / "Items" / "r1.md").write_text("---\nitem: [loft\n---\n", encoding="utf-8")
+    with request_scope(owner_principal(surface="mcp")):
+        assert _states(tmp_path, anchor) == []
+    # To a caller who may not see the list, it is as if there were none, readable or not.
+    write_scope(tmp_path, paths="Records/Repairs/**")
+    write_rule(tmp_path, ceiling=0)
+    with request_scope(_external()):
+        withheld = _states(tmp_path, anchor)
+    for path in sorted(coll.rglob("*"), reverse=True):
+        path.rmdir() if path.is_dir() else path.unlink()
+    with request_scope(_external()):
+        assert withheld == _states(tmp_path, anchor) == [("profile", "status: active")]
+
+
 @pytest.mark.parametrize("natural_key", ["[side_a, side_b, seen_on]", "[side_b, side_a, seen_on]"])
 def test_a_key_of_two_things_ties_a_row_to_neither(tmp_path: Path, natural_key: str) -> None:
     """The location is one side's, and the other was only the pattern: the key does not say which."""

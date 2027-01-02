@@ -30,7 +30,7 @@ from .collection_store.preview import (
     selected_projection_writer,
     selected_writer,
 )
-from .list_row_names import spellings
+from .list_row_names import parts_of, spellings
 from .working_set_index import normalize, terms_of, tokens_of
 
 log = logging.getLogger(__name__)
@@ -319,7 +319,7 @@ def current_state_for(
             date_fields=date_fields,
         )
         if entry is _UNSCOPED:
-            # An older state from the page or a neighbour would read as current beside newer rows.
+            # A list speaks for this thing and says nothing of it, so the page or a neighbour does not say it instead.
             continue
         entry = (
             entry
@@ -538,9 +538,9 @@ def _day_field(manifest: Any, date_fields: Sequence[str]) -> tuple[tuple[str, ..
 
 
 def _governed_rows(
-    vault_root: Path, manifest: Any, date_column: str | None, limit: int, **narrowed: Any,
-) -> list[Mapping[str, Any]]:
-    """The newest released rows of one list."""
+    vault_root: Path, manifest: Any, date_column: str | None, limit: int, *, only_files: frozenset[str] | None = None,
+) -> tuple[list[Mapping[str, Any]], bool]:
+    """The newest released rows of one list, or of `only_files` of it, and whether more of them were left out."""
     from . import record_governance
 
     result = record_governance.query_collection(
@@ -559,51 +559,53 @@ def _governed_rows(
         # never disclose more. See record_formats.query_collection's
         # `late_link_projection` docstring for the exact contract.
         late_link_projection=True,
-        **narrowed,
+        only_files=only_files,
     )
-    return [row for row in getattr(result, "rows", ()) or () if isinstance(row, Mapping)]
+    return [row for row in result.rows if isinstance(row, Mapping)], result.truncated
 
 
-def _names_a_released_row(
+def _files_with_a_name(
     vault_root: Path, path: str, said: frozenset[tuple[str, ...]], state_fields: Sequence[str],
-) -> bool:
-    """Whether a file-held list has a row that this caller may read whose file holds a name from `said`.
-
-    The names are every caller's, so the rows that hold one are decided here. A row that is withheld then costs its own
-    decision and no reading of the list, whose time would tell that the name stands in it.
-    """
-    from . import list_row_names, record_governance
+) -> frozenset[str]:
+    """The files of a file-held list whose rows hold a name from `said`."""
+    from . import list_row_names
 
     try:
-        manifest, files = list_row_names.files_naming(vault_root, path, said, frozenset(state_fields))
-        return bool(files) and record_governance.any_row_file_released(vault_root, manifest, files)
+        return list_row_names.files_naming(vault_root, path, said, frozenset(state_fields))
     except Exception:  # noqa: BLE001 - a list that cannot be read now names nothing, as its query would refuse
         log.debug("current state: a list's names could not be read", exc_info=True)
-        return False
+        return frozenset()
 
 
 def named_rows(
-    vault_root: Path, path: str, *, said: frozenset[tuple[str, ...]],
+    vault_root: Path, path: str, *, said: frozenset[tuple[str, ...]], whole: bool,
     state_fields: Sequence[str], date_fields: Sequence[str],
 ) -> tuple[str, str] | None:
     """The rows of the list at `path` that hold a name from `said`: their statement, and the newest's day.
 
-    None where no row holds one, or the list cannot be read now. A state value names nothing. The list is read only
-    when a row that this caller may read holds such a name in its file.
+    None where no row holds one, or the list cannot be read now. A state value names nothing. Of a list that is kept in
+    files, only the files that hold such a name are read, and only for a `whole` caller, one from whom nothing could be
+    withheld. The index holds every row's names, and the read that follows from one takes time, so for any other caller
+    nothing is looked up or read: every name costs the same, whoever holds it.
     """
-    from . import list_row_names, working_set
+    from . import list_row_names, query_data, working_set
 
     if _store_held_outside_a_bound_request(vault_root, path):
         return None
+    only_files = None
     # A list that this request reads through the store has an index there, and its files may trail it.
-    if selected_writer(vault_root, path) is None and not _names_a_released_row(vault_root, path, said, state_fields):
+    if selected_writer(vault_root, path) is None and not (
+        whole and (only_files := _files_with_a_name(vault_root, path, said, state_fields))
+    ):
         return None
     manifest = _governing_manifest(vault_root, SimpleNamespace(path=path))
     if manifest is None:
         return None
     fields, date_column = _day_field(manifest, date_fields)
+    # A list that is one file is read whole anyway, so a row further back costs little more.
+    limit = query_data.HARD_ROW_CAP if only_files == {manifest.storage.source} else _SUBJECT_ROWS
     try:
-        rows = _governed_rows(vault_root, manifest, date_column, _SUBJECT_ROWS)
+        rows, more = _governed_rows(vault_root, manifest, date_column, limit, only_files=only_files)
     except Exception:  # noqa: BLE001 - a refused or unreadable collection keeps the row it had
         log.debug("current state: records query failed", exc_info=True)
         return None
@@ -622,8 +624,8 @@ def named_rows(
         if len(found) == 1:
             return lines[0] if date_column else f"{UNORDERED_ROW} · {lines[0]}"
         head = f"{len(found)} rows of this list name it"
-        if len(rows) >= _SUBJECT_ROWS:
-            head = f"{head}, counted in {_SUBJECT_ROWS} rows only"
+        if more:
+            head = f"{head}, counted in {len(rows)} rows only"
         if len(found) > shown:
             head = f"{head}, {shown} of them shown"
         return f"{head}: " + " | ".join(f"({number}) {line}" for number, line in enumerate(lines[:shown], 1))
@@ -659,15 +661,16 @@ def _from_records(
     own = str(manifest.path) == str(getattr(anchor, "path", "") or "")
     try:
         # One unfiltered read: a filter would leave the bounded link projection for the eager one.
-        rows = _governed_rows(vault_root, manifest, date_column, 1 if own else _SUBJECT_ROWS)
-    except Exception:  # noqa: BLE001 - a refused or unreadable collection falls through
+        rows, _more = _governed_rows(vault_root, manifest, date_column, 1 if own else _SUBJECT_ROWS)
+    except Exception:  # noqa: BLE001 - a refused or unreadable collection costs its state entry
         log.debug("current state: records query failed", exc_info=True)
-        return None
+        # A list that the caller may not see is none at all. One that only cannot be read now may hold this thing's row.
+        return _UNSCOPED if not own and _released(vault_root, str(manifest.path)) else None
     del purpose  # the release plane decides disclosure; purpose rides the principal
     if not own:
-        # A list that claims a thing holds rows about other things too: only a row whose subject is this
-        # one says anything about it. A name elsewhere in a row shows that the list speaks of the thing
-        # without saying how, and a list longer than the rows read may hold the thing's row further back.
+        # A list that claims a thing holds rows about other things too: only a row whose subject is this one says
+        # anything about it. Without such a row nothing else passes for the thing's current state: the row may stand
+        # further back, name the thing another way, or be one that this caller may not read.
         wanted, ref = _spellings(anchor), getattr(anchor, "ref", "")
         field = _tie_field(manifest, date_column, date_fields)
         tied: list[Mapping[str, Any]] = []
@@ -678,10 +681,7 @@ def _from_records(
             if _names_thing(value, wanted, ref):
                 tied = [candidate]
                 break
-        if not tied and (
-            len(rows) >= _SUBJECT_ROWS
-            or any(_names_thing(value, wanted, ref) for row in rows for value in row.values())
-        ):
+        if not tied:
             return _UNSCOPED
         rows = tied
     if not rows:
@@ -707,10 +707,21 @@ def _from_records(
     }
 
 
+def _released(vault_root: Path, path: str) -> bool:
+    """Whether the caller may read the page at `path`, and no where that cannot be decided now."""
+    from . import record_governance
+
+    try:
+        return record_governance.path_released(vault_root, path)
+    except Exception:  # noqa: BLE001 - an undecided page is none to this caller
+        log.debug("current state: a list's release could not be decided", exc_info=True)
+        return False
+
+
 #: The spellings of one thing that a row is matched against, and the newest rows of a claimed list that are read for them.
 _SUBJECT_NAMES = 4
 _SUBJECT_ROWS = 100
-#: A claimed list speaks of the thing and no row can be tied to it: no other source may then pass for its current state.
+#: A list claims the thing and no row of it can be tied to it: no other source may then pass for its current state.
 _UNSCOPED: dict[str, Any] = {}
 
 
@@ -748,7 +759,7 @@ def _tie_field(manifest: Any, date_column: str | None, date_fields: Sequence[str
 def _spellings(anchor: Any) -> set[tuple[str, ...]]:
     aliases = sorted(getattr(anchor, "exact_alias_phrases", ()) or ())
     names = [name for name in (getattr(anchor, "title", ""), *aliases) if name][:_SUBJECT_NAMES]
-    return {tuple(tokens_of(str(name))) for name in names} - {()}
+    return {parts_of(tokens_of(str(name))) for name in names} - {()}
 
 
 def _names_thing(value: Any, wanted: set[tuple[str, ...]], ref: str) -> bool:
@@ -759,7 +770,7 @@ def _names_thing(value: Any, wanted: set[tuple[str, ...]], ref: str) -> bool:
         return False
     if ref and value.strip() == ref:
         return True
-    return any(tuple(tokens_of(spelling)) in wanted for spelling in spellings(value))
+    return any(parts_of(tokens_of(spelling)) in wanted for spelling in spellings(value))
 
 
 def _statement_from(

@@ -1,9 +1,10 @@
 """The names that the rows of a file-held list hold, so a recall reads the rows of a list only for a turn that names one.
 
 A governed query decides and projects every row of its list, and most turns name nothing in most lists. This index is the
-cheap question before that query: which rows, if any, hold a name that the turn holds. It is never an answer. It holds
-every row's names, for every caller, so a caller of `working_set_state.named_rows` decides the rows that hold a named
-value for its reader first, then reads the list through the governed query, and shows only what that returns.
+cheap question before that query: which files, if any, hold a name that the turn holds. It is never an answer: the
+governed query then reads those files, and only what it returns is shown. The index holds every row's names, so only a
+caller who may read every row asks it. For any other, the time of the lookup and of the read it leads to would tell that
+a name stands in a row or a link that the caller may not see.
 
 Each lookup lists the folder and compares each file's stat generation, so a new, changed or removed row counts in the same
 turn. Only a file whose generation moved is read again. A generation is trusted as `record_item_cache` trusts one: not on
@@ -18,7 +19,7 @@ import stat
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -43,20 +44,25 @@ MAX_LISTS = 256
 Name = tuple[str, ...]
 
 
+def parts_of(words: Iterable[str]) -> Name:
+    """The words with each hyphenated one in its parts, so the key `loft-boiler` and the title "Loft boiler" are one name."""
+    return tuple(part for word in words for part in word.split("-") if part)
+
+
 def name_of(value: str) -> Name:
     """The words of a value that is short enough to be a name and says something, else none."""
     # The cut comes first: a row can hold a page of text, and no name is that long.
     words = tokens_of(value) if len(value) <= 400 else ()
     if len(words) > NAME_WORDS or sum(map(len, words)) < 3 or not any(c.isalpha() for word in words for c in word):
         return ()
-    return words
+    return parts_of(words)
 
 
 def said_in(turn: str) -> frozenset[Name]:
-    """Every run of whole words in a turn that could be a name."""
+    """Every run of whole words in a turn that could be a name. A part of a hyphenated word is no run of its own."""
     words = tokens_of(turn)
     return frozenset(
-        words[at:at + length] for length in range(1, NAME_WORDS + 1) for at in range(len(words) - length + 1)
+        parts_of(words[at:at + length]) for length in range(1, NAME_WORDS + 1) for at in range(len(words) - length + 1)
     )
 
 
@@ -224,17 +230,17 @@ def _now(root: Path, path: str) -> _List:
     return held
 
 
-def files_naming(root: Path, path: str, said: frozenset[Name], skipped: frozenset[str]) -> tuple[Any, frozenset[str]]:
-    """The manifest of the file-held list at `path`, and its files with a row that holds a name from `said`.
+def files_naming(root: Path, path: str, said: frozenset[Name], skipped: frozenset[str]) -> frozenset[str]:
+    """The files of the file-held list at `path` with a row that holds a name from `said`.
 
-    A value of a field that the schema does not declare names nothing, nor does one of a `skipped` field. The files are
-    every caller's: decide them for this one before anything follows from them. Raises what an unreadable folder or
-    manifest raises, and `ReadBudgetExhausted` at the bound deadline.
+    A value of a field that the schema does not declare names nothing, nor does one of a `skipped` field. Ask it only for
+    a caller who may read every row. Raises what an unreadable folder or manifest raises, and `ReadBudgetExhausted` at
+    the bound deadline.
     """
     held = _now(Path(root), path)
     assert held.holders is not None  # `_now` returns a whole list
     fields = held.manifest.schema.fields
-    return held.manifest, frozenset(
+    return frozenset(
         relative for name in said & held.holders.keys() for column, relative in held.holders[name]
         if column in fields and column not in skipped
     )

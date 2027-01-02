@@ -2,18 +2,19 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
 from test_activate_context_maps import _activate
-from test_context_catalogue import _built
-from test_governance_egress import _external
-from test_record_governance import _write_scope_and_ceiling_rule
+from test_context_catalogue import _built, _page
+from test_governance_egress import _external, write_rule, write_scope
 from test_working_set_state import _write_collection, _write_item
 
 from evermatter import (
     context_views,
+    list_row_names,
     record_governance,
     record_item_cache,
     request_budget,
@@ -21,7 +22,7 @@ from evermatter import (
     working_set_state,
 )
 from evermatter import vault as vault_module
-from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 
 CID = "12345678-1234-4234-8234-123456789012"
 MANIFEST = "  natural_key: [code]\n  fields:\n" + "".join(
@@ -80,9 +81,13 @@ def line(vault: Path) -> dict:
             "state": {"statement": "day: 2026-05-09 · subject: Pine", "source": "records", "path": path}}
 
 
-def _state(vault: Path, turn: str, line: dict, *, uncut: bool = False) -> dict | None:
-    """The line's state in a reply that the connector cuts afterwards, or in an `uncut` packet."""
-    with nullcontext() if uncut else working_set.named_size(None):
+def _state(
+    vault: Path, turn: str, line: dict, *, uncut: bool = False, caller: RequestPrincipal | None = None,
+) -> dict | None:
+    """The line's state for the owner, or for `caller`, in a reply that the connector cuts afterwards, or `uncut`."""
+    with request_scope(caller or owner_principal(surface="mcp")), (
+        nullcontext() if uncut else working_set.named_size(None)
+    ):
         (state,) = context_views._list_states(vault, [line], turn)  # noqa: SLF001
     return state
 
@@ -114,6 +119,28 @@ def test_a_packet_that_nobody_cuts_holds_the_newest_named_rows_that_fit_and_coun
     assert len(statement) <= working_set_state.STATEMENT_MAX_CHARS
     shown = statement.count("code: ")
     assert shown and statement.startswith(f"3 rows of this list name it, {shown} of them shown: (1) code: c ")
+
+
+@pytest.mark.parametrize("written", ["Field-maple", "[[Library/Notes/field-maple]]", "field maple"])
+@pytest.mark.parametrize("said", ["Field maple", "field-maple"])
+def test_a_hyphen_is_no_other_name(vault: Path, line: dict, written: str, said: str) -> None:
+    row = (vault / line["state"]["path"]).parent / "Items" / "a.md"
+    row.write_text(row.read_text(encoding="utf-8").replace("Juniper", f"'{written}'"), encoding="utf-8")
+    assert "chain stitch" in _state(vault, f"How did {said} go?", line)["statement"]
+    # A part of a hyphenated word names nothing, as a part of any longer word does.
+    assert _state(vault, "Where do maple-trees grow?", line) is None
+    assert _state(vault, "Is it pine-scented?", line) is None
+
+
+def test_an_older_row_is_found_by_reading_only_the_files_that_name_it(
+    vault: Path, line: dict, decided: list[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nobody reads a whole list for one row, and the row may be older than the newest that a read would return."""
+    monkeypatch.setattr(working_set_state, "_SUBJECT_ROWS", 2)
+    assert "The spine was rounded." in _state(vault, "how did walnut go?", line)["statement"]
+    assert {Path(relative).name for relative in decided} == {"d.md"}
+    many = _state(vault, "Lemon again today", line)["statement"]
+    assert many.startswith("2 rows of this list name it, counted in 2 rows only: ") and "number 6." in many
 
 
 @pytest.mark.parametrize("turn", ["what's newest in my bindery log?", "BINDERY LOG please"])
@@ -250,29 +277,86 @@ def test_a_row_is_found_as_soon_as_it_is_written_changed_or_removed(vault: Path,
     assert _state(vault, "Any news on Rowan?", line) is None
 
 
-def test_a_withheld_row_is_neither_shown_nor_a_reason_to_read_the_list(
-    vault: Path, line: dict, settled: None, monkeypatch: pytest.MonkeyPatch,
+#: A list whose rows name other pages.
+LINKED = "12345678-1234-4234-8234-123456789013"
+
+
+@pytest.fixture
+def shelf(vault: Path) -> dict:
+    """The line of a second list, which a restricted caller reads in part: the link to one page is withheld, and some rows."""
+    coll = _write_collection(vault, "Jam shelf", LINKED, MANIFEST)
+    for number, (folder, subject) in enumerate(
+        (("", "[[Quince]]"), ("", "[[Plum]]"), ("", "Medlar"), *([("hidden/", "Damson")] * 5)), 1,
+    ):
+        _write_item(
+            coll / "Items" / f"{folder}j{number}.md", type="record", collection_id=LINKED,
+            record_id=f"bbbbbbbb-bbbb-4bbb-8bbb-{number:012d}", schema_version=1, code=f"j-{number}",
+            day=f"2026-06-0{number}", subject=subject, entry="Set well.", status="open",
+        )
+    for name in ("Quince", "Plum"):
+        _page(vault, name)
+    write_scope(vault, paths='Notes/Insights/Quince.md", "Records/Jam shelf/Items/hidden/**')
+    write_rule(vault, ceiling=0)
+    items = coll.relative_to(vault).as_posix() + "/Items"
+    with request_scope(_external()):
+        assert [record_governance.path_released(vault, path) for path in (
+            f"{items}/j1.md", "Knowledge Base/Notes/Insights/Quince.md", f"{items}/hidden/j4.md",
+        )] == [True, False, False]
+    return {"kind": context_views.KIND_COLLECTION, "title": "Jam shelf", "ref": "y",
+            "state": {"statement": "subject: Medlar", "source": "records",
+                      "path": (coll / "_collection.md").relative_to(vault).as_posix()}}
+
+
+@pytest.fixture
+def work(monkeypatch: pytest.MonkeyPatch) -> Counter:
+    """How often a recall asks for the names of a list, queries one, decides a path and reads an item."""
+    done: Counter = Counter()
+
+    def count(owner: object, name: str) -> None:
+        real = getattr(owner, name)
+
+        def counted(*args: object, **kwargs: object) -> object:
+            done[name] += 1
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(owner, name, counted)
+
+    count(record_governance, "query_collection_and_links")
+    count(record_governance, "_authorize")
+    count(record_item_cache, "read_item")
+    count(list_row_names, "_now")
+    return done
+
+
+#: Names that no row of `shelf` holds, that a link to a withheld page holds, withheld rows, a row and a link for everyone.
+NAMES = ("Durian", "Quince", "Damson", "Medlar", "Plum")
+
+
+def test_no_work_tells_a_restricted_caller_that_a_name_stands_in_a_list(
+    vault: Path, shelf: dict, settled: None, work: Counter,
 ) -> None:
-    """The names are kept for every caller, so a caller who may not read the row must not learn of it."""
-    folder = (vault / line["state"]["path"]).parent.relative_to(vault / "Knowledge Base").as_posix()
-    _write_scope_and_ceiling_rule(vault, f'paths: ["{folder}/Items/p.md"]')
-    with request_scope(owner_principal(surface="mcp")):
-        assert "waxed twice" in _state(vault, "how did Pine go?", line)["statement"]
-    queried: list[object] = []
-    real = record_governance.query_collection
-    monkeypatch.setattr(
-        record_governance, "query_collection", lambda *args, **kw: queried.append(args) or real(*args, **kw)
-    )
-    with request_scope(_external()):
-        assert _state(vault, "how did Pine go?", line) is None
-        assert queried == []
-        mixed = _state(vault, "how did Pine and Juniper go?", line)["statement"]
-        assert mixed.startswith("3 rows") and "waxed" not in mixed
-    # The rule changes, and the row is there for this caller at once.
-    rule = vault / "Knowledge Base/_Governance/rules/external.yaml"
-    rule.write_text(rule.read_text(encoding="utf-8").replace("ceiling: 0", "ceiling: 6"), encoding="utf-8")
-    with request_scope(_external()):
-        assert "waxed twice" in _state(vault, "how did Pine go?", line)["statement"]
+    """The names are kept for every caller, so the time of a lookup would tell of a row or a link that is withheld."""
+    assert [bool(_state(vault, f"Did the {name} jam set?", shelf)) for name in NAMES] == [False, True, True, True, True]
+    for title, expected in (("", None), ("In my jam shelf, ", shelf["state"])):
+        for name in NAMES:
+            work.clear()
+            assert _state(vault, f"{title}did the {name} jam set?", shelf, caller=_external()) == expected
+            assert not work, name
+
+
+def test_a_whole_recall_does_the_same_work_for_an_absent_and_a_withheld_name(
+    vault: Path, shelf: dict, settled: None, work: Counter, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    _built(vault).close()
+    _activate(vault, caller=_external(), turn="Did the Lychee jam set?", max_chars=8000)
+    done = {}
+    for name in NAMES[:3]:
+        work.clear()
+        packet = _activate(vault, caller=_external(), turn=f"Did the {name} jam set?", max_chars=8000)
+        assert any(item["title"] == "Jam shelf" for item in packet["map"]["items"])
+        done[name] = dict(work)
+    assert done["Durian"] == done["Quince"] == done["Damson"]
 
 
 @pytest.mark.parametrize("seconds", [0.0, request_budget.ACTIVATION_STAGE_RESERVE_SECONDS])
@@ -312,12 +396,15 @@ def test_a_file_that_is_no_row_hides_no_name_of_the_others(vault: Path, line: di
     assert _state(vault, "Any news on Hornbeam?", line) is None
     (items / "broken.md").write_text("---\nsubject: [Hornbeam\n---\n", encoding="utf-8")
     assert _state(vault, "Any news on Hornbeam?", line) is None
+    assert "spine was rounded" in _state(vault, "how did walnut go?", line)["statement"]
 
 
 def test_a_list_kept_in_one_file_shows_its_named_rows(vault: Path) -> None:
     folder = vault / "Knowledge Base" / "Records" / "Glaze tests"
     folder.mkdir(parents=True)
-    (folder / "rows.csv").write_text("code,glaze,note\nt1,Celadon,Ran at the foot.\nt2,Tenmoku,Broke rust.\n", encoding="utf-8")
+    rows = "".join(f"s{number},Shino,Trial {number}.\n" for number in range(120))
+    (folder / "rows.csv").write_text(
+        f"code,glaze,note\nt1,Celadon,Ran at the foot.\n{rows}t2,Tenmoku,Broke rust.\n", encoding="utf-8")
     (folder / "_collection.md").write_text(DATASET, encoding="utf-8")
     line = {"kind": context_views.KIND_COLLECTION, "title": "Glaze tests", "ref": "x",
             "state": {"statement": "code: t1", "source": "records",
