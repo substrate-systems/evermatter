@@ -33,6 +33,7 @@ stays half-moved; on Windows a rename refused over open handles lands in that ro
 from __future__ import annotations
 
 import argparse
+import contextlib
 import errno
 import functools
 import glob
@@ -137,7 +138,46 @@ def classify(move: Move) -> str:
     if machine_paths.links_to(move.found, move.dst) and not machine_paths.links_through(move.dst, move.found):
         return DONE
     # The new path is free, or holds the link a completed `--undo` left there.
-    return MOVE if not os.path.lexists(move.dst) or machine_paths.links_to(move.dst, move.found) else CONFLICT
+    if not os.path.lexists(move.dst) or machine_paths.links_to(move.dst, move.found):
+        return MOVE
+    return MOVE if move.key == "mode-config" and _only_helper_files(move.dst, move.found) else CONFLICT
+
+
+def _is_helper_file(entry: os.DirEntry[str]) -> bool:
+    """A name the Cloud upload and download helper keeps in its folder, `~/.evermatter`: its script or its downloads."""
+    # `downloads` is where the shipped skill of earlier releases put downloaded files.
+    if entry.name == "originals" or entry.name == "downloads":
+        return entry.is_dir(follow_symlinks=False)
+    # A killed hook can leave its script's partial copy, named `<script>.<process id>`.
+    stem, _, suffix = entry.name.rpartition(".")
+    name = stem if suffix.isdigit() else entry.name
+    return name.startswith("upload-block") and name.endswith(".sh") and entry.is_file(follow_symlinks=False)
+
+
+def _only_helper_files(new: Path, old: Path) -> bool:
+    """Whether the new config folder holds the helper's files alone, so the old folder can take its name.
+
+    The helper makes that folder also on a machine whose local install still uses the old name. Both must
+    be real directories, and no name may be in both.
+    """
+    if any(machine_paths.is_link(path) or not os.path.isdir(path) for path in (old, new)):
+        return False
+    try:
+        with os.scandir(new) as entries:
+            return all(_is_helper_file(entry) and not os.path.lexists(old / entry.name) for entry in entries)
+    except OSError:
+        return False
+
+
+def _move_helper_files(source: Path, target: Path) -> None:
+    """Move the helper's files from one config folder to the other, leaving everything else."""
+    with os.scandir(source) as entries:
+        names = [entry.name for entry in entries if _is_helper_file(entry)]
+    if not names:
+        return
+    target.mkdir(mode=0o700, exist_ok=True)
+    for name in names:
+        os.rename(source / name, target / name)
 
 
 def _holding(path: Path, limit: int = 20000) -> str:
@@ -1580,20 +1620,38 @@ def _apply(move: Move) -> None:
             except OSError:
                 os.rename(move.dst, move.src)  # without its link a missed process could recreate the new path
                 raise
+        elif move.key == "mode-config":
+            # Putting a move back: the helper's files return to the name it uses. Where that fails they
+            # stay beside the config file, and the next run takes them from there.
+            with contextlib.suppress(OSError):
+                _move_helper_files(move.dst, move.src)
     else:
         # Checked again here: a process may have created or removed a path since the preflight.
         if not os.path.lexists(move.src):
             raise OSError(errno.ENOENT, "it went away after the check", str(move.src))
+        joined = False
         if os.path.lexists(move.dst):
-            if not machine_paths.links_to(move.dst, move.src):
+            if machine_paths.links_to(move.dst, move.src):
+                _remove_link(move.dst)  # the link a completed `--undo` left; this move replaces it
+            elif move.key == "mode-config" and _only_helper_files(move.dst, move.src):
+                joined = True
+            else:
                 raise OSError(errno.EEXIST, "the new path appeared after the check", str(move.dst))
-            _remove_link(move.dst)  # the link a completed `--undo` left; this move replaces it
-        move.dst.parent.mkdir(parents=True, exist_ok=True)
-        os.rename(move.src, move.dst)
         try:
-            _make_link(move.src, move.dst)
+            if joined:
+                _move_helper_files(move.dst, move.src)
+                move.dst.rmdir()
+            move.dst.parent.mkdir(parents=True, exist_ok=True)
+            os.rename(move.src, move.dst)
+            try:
+                _make_link(move.src, move.dst)
+            except OSError:
+                os.rename(move.dst, move.src)  # without its link the old path would reach nothing
+                raise
         except OSError:
-            os.rename(move.dst, move.src)  # without its link the old path would reach nothing
+            if joined:
+                with contextlib.suppress(OSError):
+                    _move_helper_files(move.src, move.dst)
             raise
     if move.prune_parent:
         _prune(move.src.parent)
@@ -1719,7 +1777,8 @@ def _check(run: Run, *, scan: bool) -> None:
     run.statuses = {move.key: classify(move) for move in run.moves}
     for move in run.pending():
         if move.key == "mode-config":
-            # The old config directory must hold the mode config file and nothing else. A vault
+            # The old config directory must hold the mode config file and nothing else of another
+            # kind; the helper's files reach it after an `--undo`. A vault
             # rooted at the home directory keeps its infrastructure tree at that same path —
             # `.exomem` is the shipped schema dir's name — and renaming it would cut the vault off.
             try:
@@ -1731,6 +1790,7 @@ def _check(run: Run, *, scan: bool) -> None:
                     if entry.name != machine_paths.CONFIG_FILE
                     and not durable_write.is_temporary_name(entry.name, machine_paths.CONFIG_FILE)
                     and not (entry.name == machine_paths.CONFIG_FILE + "~" and entry.is_file(follow_symlinks=False))
+                    and not _is_helper_file(entry)
                 )
             except OSError:
                 extra = []

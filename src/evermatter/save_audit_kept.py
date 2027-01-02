@@ -20,10 +20,13 @@ from typing import Any
 from .originals import bound_path
 from .save_audit import AGE_FIRST, AGE_FOLLOWS, AGE_OTHER, AGE_PUT_BACK, Order
 from .save_audit_saves import Save, command_of
-from .vault_store.write import BEGINS_A_LIFE, ENDS_A_LIFE, RESETS_EVERY_LIFE
-
-#: How often a page that was moved is followed to its next path.
-_MOVES = 50
+from .vault_store.write import (
+    BEGINS_A_LIFE,
+    ENDS_A_LIFE,
+    MOVES_FOLLOWED,
+    RESETS_EVERY_LIFE,
+    moved_to,
+)
 
 # --- the store's age ----------------------------------------------------------------------------
 
@@ -66,7 +69,7 @@ def _page(conn: sqlite3.Connection, path: str, table: str = "store_pages") -> tu
     """How the page at ``path`` differs from its newest history, or why it cannot be judged. The store keeps no body of a
     file, whose row stands in ``store_binaries``."""
     columns = "revision, sha256, size, body" if table == "store_pages" else "revision, sha256"
-    for _move in range(_MOVES):
+    for _move in range(MOVES_FOLLOWED):
         newest = conn.execute(
             f"SELECT seq, revision, sha256, operation, {BEGINS_A_LIFE} FROM store_audit "  # noqa: S608 - closed rules
             f"WHERE path = ? AND ({BEGINS_A_LIFE} OR {ENDS_A_LIFE}) ORDER BY revision DESC, seq DESC LIMIT 1", (path,)).fetchone()
@@ -78,12 +81,10 @@ def _page(conn: sqlite3.Connection, path: str, table: str = "store_pages") -> tu
             break
         if page is not None:
             return [f"{table}:extra"], None
-        # Both rows of a move stand side by side, and the second one names the path that the first one left.
-        moved = operation == "move" and conn.execute(
-            "SELECT path FROM store_audit WHERE seq = ? AND from_path = ?", (seq + 1, path)).fetchone()
+        moved = operation == "move" and moved_to(conn, path, seq)
         if not moved:
             return [], None
-        path = moved[0]
+        path = moved
     else:
         return [], "moved_too_often"
     if page is None:
