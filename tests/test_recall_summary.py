@@ -267,13 +267,13 @@ class TestLimits:
         packet = _packet(missing=[{"role": "anchors", "reason": "lane_truncated"}])
         recall_summary.attach(packet)
         assert packet["limits"] == [
-            "More leads matched than this reply could hold; ask again with a larger max_chars, or use search_memory."
+            "More leads matched than this reply shows; search_memory finds them."
         ]
         # On a served packet `budget` is the character or pointer ceiling, not the clock.
         packet = _packet(task_context={"state": "ready", "missing": [{"role": "task_context", "reason": "budget"}], "candidates": [], "methods": {"items": []}})
         recall_summary.attach(packet)
         assert packet["limits"] == [
-            "More leads matched than this reply could hold; ask again with a larger max_chars, or use search_memory."
+            "More leads matched than this reply shows; search_memory finds them."
         ]
 
     def test_did_not_fit_loses_to_out_of_time(self):
@@ -293,7 +293,7 @@ class TestLimits:
         packet = _packet(missing=[{"role": "task_context", "reason": "task_candidates_truncated"}])
         recall_summary.attach(packet)
         assert packet["limits"] == [
-            "More leads matched than this reply could hold; ask again with a larger max_chars, or use search_memory."
+            "More leads matched than this reply shows; search_memory finds them."
         ]
 
         packet = _packet(missing=[{"role": "task_context", "reason": "task_lookup_unavailable"}])

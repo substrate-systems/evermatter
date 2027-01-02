@@ -48,7 +48,7 @@ _ABSTAINED = {
 }
 
 _LIMIT_OUT_OF_TIME = "Memory ran out of time, so part of it was not searched."
-_LIMIT_DID_NOT_FIT = "More leads matched than this reply could hold; ask again with a larger max_chars, or use search_memory."
+_LIMIT_DID_NOT_FIT = "More leads matched than this reply shows; search_memory finds them."
 _LIMIT_UNAVAILABLE = "Part of memory could not be read this time (<blocks>)."
 _LIMIT_PROFILES_UNREAD = "This message's own topics were not checked for goals; only the goals of the project you are working in were looked up."
 _LIMIT_STALE = "Recent changes may be missing, or shown as they were before."

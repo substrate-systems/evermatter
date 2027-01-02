@@ -68,7 +68,7 @@ def _basis(root: Path, pages: tuple[tuple[str, int, str], ...]) -> tuple[Any, ..
 
     Read before the builders run, so a change in the middle of a frame leaves a basis that no later frame has.
     """
-    from . import access, capabilities, env_compat, find, kbdir, ranking_config
+    from . import access, activation_conventions, capabilities, env_compat, find, kbdir, ranking_config
     from .governance import egress, principal, raw_protection
     from .vault_store import read
     from .vocabulary import instances
@@ -87,7 +87,7 @@ def _basis(root: Path, pages: tuple[tuple[str, int, str], ...]) -> tuple[Any, ..
     return (
         os.path.abspath(root), kbdir.managed_state(), pages, policy, unreadable,
         tuple(sorted(item for item in os.environ.items() if item[0].startswith(prefixes))),
-        capabilities.current_active_surface(), find._active_ranking(), ranking_config.DEFAULT_RANKING,  # noqa: SLF001
+        activation_conventions.is_fitted_later(), capabilities.current_active_surface(), find._active_ranking(), ranking_config.DEFAULT_RANKING,  # noqa: SLF001
     )
 
 

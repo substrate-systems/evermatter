@@ -37,7 +37,9 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from importlib.resources import files
 from pathlib import Path
@@ -135,6 +137,25 @@ BUDGET_BOUNDS: Mapping[str, tuple[int | float, int | float]] = {
     "records_scan_rows": (0, 2000),
 }
 
+#: What the blocks of rows and rules may take in a packet whose whole reply is fitted to its reader afterwards
+#: (`fitted_later`). The shipped bounds are for a packet that its reader gets as it is.
+FITTED_BOUNDS: Mapping[str, int] = {"standing_rules_max_chars": 8000, "records_max_chars": 8000}
+_FITTED_LATER: ContextVar[bool] = ContextVar("evermatter_recall_fitted_later", default=False)
+
+
+@contextmanager
+def fitted_later() -> Iterator[None]:
+    """Compile a packet whose whole reply is fitted to its caller's size afterwards, so its rows and rules come whole."""
+    token = _FITTED_LATER.set(True)
+    try:
+        yield
+    finally:
+        _FITTED_LATER.reset(token)
+
+
+def is_fitted_later() -> bool:
+    return _FITTED_LATER.get()
+
 
 @dataclass(frozen=True, slots=True)
 class AnchorRule:
@@ -181,10 +202,18 @@ class Conventions:
     owner_markers: tuple[str, ...] = ()
     #: Effective response budgets and selection limits as sorted `(name, value)` pairs (`BUDGET_BOUNDS` keys).
     budgets: tuple[tuple[str, int | float], ...] = ()
+    #: The names of the budgets that the vault's own file sets.
+    own_budgets: frozenset[str] = frozenset()
 
     def budget(self, name: str) -> int | float | None:
-        """The effective value of one budget or selection limit, or None when the shipped file lacks it."""
-        return dict(self.budgets).get(name)
+        """The effective value of one budget or selection limit, or None when the shipped file lacks it.
+
+        A bound that the vault sets holds in every packet.
+        """
+        value = dict(self.budgets).get(name)
+        if value is not None and name in FITTED_BOUNDS and name not in self.own_budgets and is_fitted_later():
+            return max(value, FITTED_BOUNDS[name])
+        return value
 
     @property
     def referential(self) -> Any:
@@ -1081,7 +1110,8 @@ def _merge(shipped: Conventions, data: Any) -> ConventionsRegistry:
     cues, filler, provenance = _merge_referential(
         shipped, data.get("referential"), stopwords=stopwords, findings=findings
     )
-    budgets = _merge_budgets(dict(shipped.budgets), data.get("budgets"), findings)
+    own_budgets = _merge_budgets({}, data.get("budgets"), findings)
+    budgets = {**dict(shipped.budgets), **own_budgets}
 
     conventions = Conventions(
         anchors=anchors,
@@ -1095,6 +1125,7 @@ def _merge(shipped: Conventions, data: Any) -> ConventionsRegistry:
         referential_provenance=provenance,
         owner_markers=owner_markers,
         budgets=tuple(sorted(budgets.items())),
+        own_budgets=frozenset(own_budgets),
     )
     return _registry(conventions, source="vault", findings=findings)
 

@@ -1315,9 +1315,8 @@
           "type": "string"
         },
         "max_chars": {
-          "default": 6000,
-          "description": "Text to return, 500 to 8,000 characters.",
-          "type": "integer"
+          "type": "integer",
+          "description": "Most text to return, 500 to 20,000 characters; 20,000 when unset."
         },
         "purpose": {
           "type": "string",

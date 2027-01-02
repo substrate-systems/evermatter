@@ -74,6 +74,9 @@ log = logging.getLogger(__name__)
 DEFAULT_BUDGET_CHARS = 6000
 MIN_BUDGET_CHARS = 500
 MAX_BUDGET_CHARS = 8000
+#: The most characters of a compact connector reply, and its size when the caller names none. It is a safety net, and it
+#: chooses nothing: the leads are chosen for `compile_size`, whatever room the reply has.
+REPLY_CHARS = 20_000
 #: The size a unit is designed to fit, and the ceiling past which it is not
 #: served as a unit at all. A unit is never cut short: a scoped claim ("for
 #: chronic X only") loses its meaning with its qualifier, so a unit that is
@@ -444,6 +447,22 @@ def clamp_budget(value: object, *, minimum: int = MIN_BUDGET_CHARS) -> int:
     except (TypeError, ValueError):
         return DEFAULT_BUDGET_CHARS
     return max(minimum, min(MAX_BUDGET_CHARS, requested))
+
+
+def compile_size(asked: object) -> int:
+    """The size of the packet behind a compact connector reply, for a caller that asked for `asked` characters.
+
+    Never below the default, so that a small reply still answers: `recall_fit.fit` cuts it to the caller's own size.
+    """
+    return max(DEFAULT_BUDGET_CHARS, clamp_budget(asked))
+
+
+def reply_size(asked: object) -> int:
+    """The characters that a compact connector reply may have."""
+    try:
+        return max(MIN_BUDGET_CHARS, min(REPLY_CHARS, int(asked)))  # type: ignore[call-overload]
+    except (TypeError, ValueError):
+        return REPLY_CHARS
 
 
 def bounded_text(text: str) -> str:

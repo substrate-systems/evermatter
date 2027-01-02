@@ -44,6 +44,8 @@ from evermatter import (
 from evermatter.governance import principal
 
 TURN = "how do i price a commissioned vase for the spring fair"
+#: A size at which the packets of these tests do not fit.
+CUT = 6000
 SIZES = (1650, 2500, 6000, 8000)
 SUFFIX = "(personal Evermatter)"
 
@@ -142,7 +144,8 @@ def reply_text(vault: Path, monkeypatch: pytest.MonkeyPatch):
 
     def call(released: dict[str, Any], compiles: Callable[[dict[str, Any]], object] | None = None,
              **arguments: Any) -> str:
-        """`compiles` stands for the stages that hold back what the recall gives out once."""
+        """`compiles` stands for the stages that hold back what the recall gives out once. `CUT` is a size at which the
+        packets of these tests do not fit."""
 
         def dispatch(*args: Any, **kwargs: Any) -> dict[str, Any]:
             packet = copy.deepcopy(released)
@@ -152,7 +155,7 @@ def reply_text(vault: Path, monkeypatch: pytest.MonkeyPatch):
 
         monkeypatch.setattr(writer_lease, "invoke_command", dispatch)
         with principal.request_scope(principal.owner_principal(surface="mcp")):
-            return default_serializer(bound(**{"turn": TURN} | arguments))
+            return default_serializer(bound(**{"turn": TURN, "max_chars": CUT} | arguments))
 
     return call
 
@@ -332,7 +335,7 @@ def test_a_rule_in_force_is_shown_or_the_reply_says_that_one_may_exist(vault: Pa
     for size in (*range(1000, 4001, 125), 5000, 6000, 7000, 8000):
         text = reply_text(packet, max_chars=size)
         reply = json.loads(text)
-        if "error" in reply:
+        if len(text) > size:  # too small for any answer, so it grew
             continue
         assert max(len(text), recall_fit.text_chars(reply)) + _line(vault) <= size
         replies[size] = reply
@@ -396,8 +399,8 @@ def test_the_first_lead_is_held_wherever_it_fits_beside_the_short_status(vault: 
     packet["next_action"] = read_next_action.move(packet)
     follow = "contract in the returned methods"
     assert (follow in packet["next_action"]["say"]) is bool(contract)
-    replies = {size: json.loads(reply_text(packet, max_chars=size)) for size in range(1000, 5501, 125)}
-    replies = {size: reply for size, reply in replies.items() if "error" not in reply}
+    texts = {size: reply_text(packet, max_chars=size) for size in range(1000, 5501, 125)}
+    replies = {size: json.loads(text) for size, text in texts.items() if len(text) <= size}
     needs = _first_lead_needs(vault, replies)
 
     assert min(replies) < 1750 < needs + 500
@@ -739,36 +742,37 @@ def test_an_update_notice_counts_as_told_only_when_the_reply_carries_it(
     monkeypatch.setattr(command_surface, "gateway_app_id", lambda: "app-one")
     release_notes._record(vault, "app-one", release_notes.parse_version("1.0.0"), "1.0.0")
 
-    assert "error" in json.loads(reply_text(_packet(), max_chars=500))
     assert "update_notice" not in json.loads(reply_text(_packet(), max_chars=1500))
     assert json.loads(reply_text(_packet(), max_chars=8000))["update_notice"]["version"] == "9.9.9"
     assert "update_notice" not in json.loads(reply_text(_packet(), max_chars=8000))
 
 
-def test_a_status_that_cannot_fit_is_a_refusal_that_says_what_to_change(
+def test_a_status_longer_than_the_size_grows_the_reply(
     vault: Path, reply_text, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A reply that dropped its status to fit would still have looked like a finished recall."""
+    """A recall was refused for its size, so the caller got nothing of what memory held."""
     notice = {"say": "Evermatter Cloud restarts tonight for an upgrade. " * 12}
     monkeypatch.setattr(command_surface, "gateway_service_notice", lambda: notice)
 
-    reply = json.loads(reply_text(
-        _packet(), lambda packet: served_context.finalize(vault, packet), max_chars=500))
+    reply = json.loads(reply_text(_packet(), max_chars=500))
 
-    assert "RECALL_NEEDS_ROOM" in json.dumps(reply)
-    assert "max_chars" in json.dumps(reply["error"] if isinstance(reply["error"], str) else reply)
-    assert reply["store"] == serving_vault.block(vault)
-    assert "task_context" not in reply and "omitted" not in reply
-    # Nothing was delivered, so nothing is recorded as served.
-    assert not served_context.sidecar_path(vault).exists()
+    assert "error" not in reply and reply["service_notice"] == notice
+    assert reply["task_context"]["candidates"] and reply["store"] == serving_vault.block(vault)
+    assert recall_fit.text_chars(reply) < 4000, "it grows only as far as the answer needs"
 
 
-@pytest.mark.parametrize("size, wider", (
-    (2500, {"max_chars": 6000}), (6000, {"max_chars": 8000, "response_detail": "full"}), (8000, None)))
-def test_a_recall_that_found_leads_and_had_room_for_none_is_a_refusal(
-    vault: Path, reply_text, size: int, wider: dict[str, Any] | None,
-) -> None:
-    """The empty reply fitted, so nothing but one limit told it from a memory that holds nothing for the turn."""
+def test_a_status_beyond_the_ceiling_still_answers(vault: Path, reply_text, monkeypatch: pytest.MonkeyPatch) -> None:
+    notice = {"say": "Evermatter Cloud restarts tonight for an upgrade. " * 500}
+    monkeypatch.setattr(command_surface, "gateway_service_notice", lambda: notice)
+
+    reply = json.loads(reply_text(_packet()))
+
+    assert "error" not in reply and reply["task_context"]["candidates"]
+
+
+@pytest.mark.parametrize("size", (500, 6000, 20000))
+def test_a_recall_that_had_room_for_no_lead_says_so(vault: Path, reply_text, size: int) -> None:
+    """Nothing else tells such a reply from one of a memory that holds nothing for the turn."""
     packet = _packet(
         positions=None, standing_rules=None, records=None, turn_slice=None, map=None, skills=None,
         task_context={"state": "partial", "candidates": [], "methods": {"items": []},
@@ -776,10 +780,7 @@ def test_a_recall_that_found_leads_and_had_room_for_none_is_a_refusal(
 
     reply = json.loads(reply_text(packet, max_chars=size))
 
-    if wider:
-        assert reply["error"]["code"] == "RECALL_NEEDS_ROOM" and reply["error"]["retry"]["arguments"] == wider
-    else:  # no request has more room, so the reply says what the engine reported
-        assert "error" not in reply and "More leads matched" in " ".join(reply["limits"])
+    assert "error" not in reply and "omitted" in reply or "More leads matched" in " ".join(reply["limits"])
 
 
 def test_a_reply_that_fits_is_the_reply_of_today(vault: Path, reply_text) -> None:

@@ -148,7 +148,7 @@ def added_chars(add: Callable[[dict[str, Any]], Any]) -> int:
 
 
 def fit(
-    packet: dict[str, Any], appended: Mapping[str, Any], limit: int, *,
+    packet: dict[str, Any], appended: Mapping[str, Any], limit: float, *,
     turn: str = "", own_chars: int = 0, grows: bool = True, policy_in_full: bool = True,
 ) -> Fitted | None:
     """The compact reply of the released `packet` with the seam's `appended` fields, within `limit` characters.
@@ -158,8 +158,6 @@ def fit(
     that the reply needs more room: its status alone does not fit, or it would hold nothing that the turn reached
     although something was found.
     """
-    if grows and _found_no_room(packet):
-        return None
     reply = recall_summary.project(packet) | dict(appended)
     if text_chars(reply) <= limit:
         return Fitted(packet, reply)
@@ -192,7 +190,7 @@ class _Cutting:
     """One reply being cut. Each optional block has a level: its fullest form, fewer items below it, and 0 for none."""
 
     def __init__(
-        self, packet: dict[str, Any], uncut: Mapping[str, Any], appended: dict[str, Any], limit: int, *,
+        self, packet: dict[str, Any], uncut: Mapping[str, Any], appended: dict[str, Any], limit: float, *,
         turn: str, own_chars: int, grows: bool, policy_in_full: bool,
     ) -> None:
         self.packet, self.appended, self.limit, self.grows = packet, appended, limit, grows
@@ -458,15 +456,6 @@ class _Cutting:
         say = (f"Call {call} again with the same turn and a larger max_chars for what this reply left out." if self.grows
                else f"Use {call} for what this reply left out.")
         return {"state": "reply_cut", "tool": tool, "say": say}
-
-
-def _found_no_room(packet: Mapping[str, Any]) -> bool:
-    """Whether the engine found leads for the turn and had no room for any, as its own limits say."""
-    return (
-        recall_summary._LIMIT_DID_NOT_FIT in (packet.get("limits") or ())  # noqa: SLF001
-        and any(entry.get("reason") == "budget" for entry in recall_summary._missing_entries(packet))  # noqa: SLF001
-        and not any(_items(packet.get(name), name) for name in _REACHED)
-    )
 
 
 def _forms(name: str, block: Any, rest: str) -> list[dict[str, Any]]:

@@ -90,8 +90,8 @@ def _recall(server, vault: Path, who, packet: dict[str, Any], **arguments: Any) 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(writer_lease, "invoke_command", lambda *args, **kwargs: write_intake.with_unsettled_writes(
             vault, copy.deepcopy(packet), recall=True))
-        reply = _call(server, vault, who, "recall_context", turn=fits.TURN, **arguments)
-    assert recall_fit.text_chars(reply) <= arguments.get("max_chars", working_set.DEFAULT_BUDGET_CHARS), _sizes(reply)
+        reply = _call(server, vault, who, "recall_context", **{"turn": fits.TURN, "max_chars": fits.CUT, **arguments})
+    assert recall_fit.text_chars(reply) <= arguments.get("max_chars", fits.CUT), _sizes(reply)
     _assert_saves_cut_out(reply)
     return reply
 
@@ -231,8 +231,8 @@ def _saved(server, vault: Path, who, monkeypatch) -> dict[str, Any]:
 def test_more_new_saves_than_fit_leave_the_answer_its_room(
     server, vault: Path, managers, drainer, signed_logins, signed: bool,  # noqa: F811
 ) -> None:
-    """Defect: the notices about failed saves took so much of the default size that the reply was the refusal
-    `RECALL_NEEDS_ROOM`, so a person with failed saves got no memory at all."""
+    """Defect: the notices about failed saves took so much of the reply that it held no answer, so a person with failed
+    saves got no memory at all."""
     who = _login("login-a") if signed else local_owner_principal(surface="mcp")
     alone = _recall(server, vault, who, fits._packet())  # noqa: SLF001
     for number in range(5):
@@ -552,11 +552,11 @@ def test_a_compiled_recall_beside_kept_and_older_failed_saves_returns_what_the_t
     who = _login("login-a")
     _four_kept_beside_older_failures(vault, who)
 
-    reply = _call(server, vault, who, "recall_context", turn="when was the kiln glaze fired")
+    reply = _call(server, vault, who, "recall_context", turn="when was the kiln glaze fired", max_chars=fits.CUT)
 
     assert "error" not in reply, reply["error"]
     assert reply["task_context"]["candidates"]
-    assert recall_fit.text_chars(reply) <= working_set.DEFAULT_BUDGET_CHARS
+    assert recall_fit.text_chars(reply) <= fits.CUT
     assert reply["unsettled_writes"]["kept"] == 4 and reply["save_notice"].startswith("7 saves failed; ")
 
 

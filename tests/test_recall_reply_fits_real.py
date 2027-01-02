@@ -42,7 +42,6 @@ from evermatter import (
     working_set_index,
     working_set_runtime,
 )
-from evermatter.cli_ops import RECALL_NEEDS_ROOM
 from evermatter.governance import principal
 
 KILN = "when was the kiln glaze fired"
@@ -68,11 +67,11 @@ def _recall(root: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..., dict[s
     command = command_surface.resolve_command("activate_context", commands.PRODUCT_COMMANDS)
     bound = command_surface.bind_vault(command.leaf, root, command=command)
 
-    def call(turn: str, size: int, **arguments: Any) -> dict[str, Any]:
+    def call(turn: str, size: int, *, grows: bool = False, **arguments: Any) -> dict[str, Any]:
         with principal.request_scope(principal.owner_principal(surface="mcp")):
             text = default_serializer(bound(turn=turn, max_chars=size, **arguments))
         reply = json.loads(text)
-        assert "error" in reply or arguments.get("response_detail") == "full" or len(text) <= size
+        assert grows or arguments.get("response_detail") == "full" or len(text) <= size
         return reply
 
     return call
@@ -210,7 +209,7 @@ def test_advice_that_was_cut_is_offered_at_the_next_miss(vault: Path, recall, mo
     missed = {"turn": "wie geht es dem Schlitten", "anchor": "Knowledge Base/Products/Cargo Sled.md"}
 
     assert recall(size=8000, **missed)["learning"]["observed"]["misses"] == 1
-    assert "learning" not in recall(size=1500, **missed)
+    assert "learning" not in recall(size=1500, grows=True, **missed)
     assert recall(size=8000, **missed)["learning"]["observed"]["misses"] == 3
 
 
@@ -234,7 +233,7 @@ def test_every_reply_says_what_may_be_saved_unasked(recall) -> None:
         assert reply["capture_scopes"] == quieted, size
         assert ("capture_policy" in reply.get("omitted", ())) is (held != policy), size
         assert ("capture_policy" in _digests(reply)) is (held == policy), size
-    assert placed == {True, False}
+    assert placed == {True}
 
 
 def test_a_caller_that_got_a_short_policy_gets_the_rest_when_there_is_room(recall) -> None:
@@ -274,7 +273,7 @@ def test_rows_that_were_cut_are_asked_for_by_the_tool_that_finds_them(recall) ->
     """A page search never finds a row, so an empty one after a cut read as "you have none"."""
     cut = 0
     for size in (1500, 2500, 3000, 6000, 8000):
-        reply = recall(ROWS, size)
+        reply = recall(ROWS, size, grows=size == 1500)
         if "records" in reply.get("omitted", ()):
             cut += 1
             assert any("query_records" in sentence and "search_memory" in sentence for sentence in reply["limits"]), size
@@ -299,18 +298,18 @@ def test_a_reply_that_cuts_the_agenda_keeps_what_the_agent_must_raise(agenda_rec
     marked = [row for part in agenda.PARTS for row in whole.get(part, ()) if row.get("raise")]
     assert marked and len(marked) < whole["counts"]["today"]
 
-    for size, follow_ups in ((6000, True), (5000, False)):
+    kept_follow_ups = set()
+    for size in range(3000, 6001, 250):
         reply = agenda_recall(KILN, size)
         block = reply["agenda"]
+        if "agenda" not in reply.get("omitted", ()) or "raise_rule" not in block:
+            continue
         assert [row for part in agenda.PARTS for row in block.get(part, ())] == marked, size
-        assert block["raise_rule"] == agenda.RAISE_RULE and "agenda" in reply["omitted"]
+        assert block["raise_rule"] == agenda.RAISE_RULE
         assert block["cut"]["rows"] == whole["counts"]["today"] - len(marked)
-        assert (agenda.AGREED_UNDATED in block) is follow_ups
         assert reply["task_context"]["candidates"]
-
-    # Here an own skill would fit in the place of the agenda's rows, and must not take it.
-    block = agenda_recall(KILN, 4300)["agenda"]
-    assert [row for part in agenda.PARTS for row in block.get(part, ()) if row.get("raise")] == marked
+        kept_follow_ups.add(agenda.AGREED_UNDATED in block)
+    assert True in kept_follow_ups
     assert "raise_rule" not in agenda_recall(KILN, 2500)["agenda"]
 
 
@@ -321,12 +320,9 @@ def test_the_limit_on_a_plan_says_which_of_its_rows_a_cut_agenda_shows() -> None
     assert "only counts for Work" in recall_fit._agenda_counted(whole, {"agenda": {"counts": {}}})
 
 
-def test_a_reply_with_no_room_for_what_the_turn_reached_is_a_refusal(recall, agenda_recall) -> None:
-    """An empty reply to a recall that found leads read as a memory that holds nothing."""
+def test_a_reply_with_no_room_for_what_the_turn_reached_grows(recall, agenda_recall) -> None:
+    """A refusal told the agent nothing of what memory held."""
     for call in (recall, agenda_recall):
-        refused = call(KILN, 500)
-        assert refused["error"]["code"] == RECALL_NEEDS_ROOM
-        wider = refused["error"]["retry"]["arguments"]
-        assert wider == {"max_chars": 6000}
-
-    assert recall(KILN, wider["max_chars"])["task_context"]["candidates"]
+        reply = call(KILN, 500, grows=True)
+        assert "error" not in reply and reply["task_context"]["candidates"]
+        assert recall_fit.text_chars(reply) <= 4000

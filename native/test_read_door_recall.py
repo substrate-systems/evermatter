@@ -41,6 +41,7 @@ from evermatter import (
     read_door_recall,
     read_door_state,
     read_engine_client,
+    recall_fit,
     recall_summary,
     reply_volatile,
     served_context,
@@ -70,9 +71,10 @@ def filled(service) -> None:
 
 
 def little_room(service) -> int:
-    """Room for a recall that the worker cuts and does not refuse, with some to spare: a later reply can be a little longer."""
+    """Room for a recall that the worker cuts and need not grow, with some to spare: a later reply can be a little longer."""
     for room in range(1000, 6000, 500):
-        if "RECALL_NEEDS_ROOM" not in recall(service, f"What do I know about {PERSON}?", max_chars=room)().text:
+        fitted = result_of(recall(service, f"What do I know about {PERSON}?", max_chars=room)())["structuredContent"]
+        if recall_fit.text_chars(fitted) <= room:
             response = recall(service, f"What do I know about {PERSON}?", max_chars=room + 250)()
             assert result_of(response)["structuredContent"].get("omitted"), response.text
             return room + 250
