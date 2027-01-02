@@ -970,7 +970,7 @@ def _trash_metadata_bytes(
     meta = {
         "original_path": rel_path,
         "trashed_at": now.isoformat(),
-        "deleted_by": "exomem",
+        "deleted_by": "evermatter",
         "inbound_link_count_at_trash": len(inbound_all),
         "inbound_ignored_at_trash": [m.as_dict() for m in inbound_ignored],
         "inbound_remaining_at_trash": [m.as_dict() for m in inbound],

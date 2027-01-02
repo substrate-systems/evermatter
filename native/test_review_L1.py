@@ -518,6 +518,7 @@ def hunt(world: World, seed: int, seconds: float, rounds: int, tally: Counter, p
     writers = [Writer(world.root, out, seed * 100 + at) for at in range(4)]
     draw = random.Random(seed)
     try:
+        world.compare_with_python(kept, tally, f"seed {seed}, before any change")  # the links are sure to be served here
         for turn in range(rounds):
             if time.monotonic() > ends:
                 break
@@ -564,7 +565,7 @@ def test_a_kept_listing_answers_as_python_and_as_a_walk_after_drawn_changes(worl
     """Catches a file that a read by name leaves out, or still counts, after any change that another program made."""
     tally = Counter()
     hunt(world, seed=20261224, seconds=35, rounds=150, tally=tally)
-    assert tally["compared"] >= 40 and tally["some names taken"] >= 15 and tally["python"] >= 2 * len(NAMES), tally
+    assert tally["compared"] >= 40 and tally["some names taken"] >= 15 and tally["python"] >= 3 * len(NAMES), tally
     assert tally["python served"] and tally["python refused"] and tally["links"], tally
 
 

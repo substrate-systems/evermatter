@@ -1492,13 +1492,11 @@ class Importer:
         # Neither holds a lock a request waits on, and the loop above yields only before an item.
         foreground_priority.yield_in_bulk()
         started = time.monotonic()
-        # One read of the pages that the store holds decides the whole walk; without it, each stored
-        # page that the walk reaches opens a store reader of its own.
+        # The pages that the store holds are left out before the recall policy is asked. One read of them
+        # decides the rest; without it, each page that the policy is asked about opens its own store reader.
         with recall_policy.held_pass(self._root):
-            corpus = lexstore.corpus_paths(self._root)
+            walked, report.corpus_files = lexstore.corpus_outside(self._root, held)
         report.corpus_seconds = time.monotonic() - started
-        report.corpus_files = len(corpus)
-        walked = [vault.relative_posix(path, self._root) for path in corpus]
         for rel in foreground_priority.yielding_in_bulk((*walked, *self._layer_pages())):
             if rel in judged or self._owned_or_not_markdown(rel, held):
                 continue

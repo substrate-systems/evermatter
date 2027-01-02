@@ -32,6 +32,7 @@ from evermatter import (
     commands,
     extraction_parts,
     file_watcher,
+    find,
     foreground_priority,
     held_operation,
     lexstore,
@@ -42,6 +43,8 @@ from evermatter.cli_ops import OpError
 from evermatter.collection_store import connection, preview
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.governance.principal import library_scope, owner_principal, request_scope
+from evermatter.kbdir import managed_root
+from evermatter.vault import walk_vault_md
 from evermatter.vault_store import (
     derivation,
     held,
@@ -1312,26 +1315,40 @@ def test_a_sweep_refreshes_a_new_markdown_file_that_no_event_named(stored, impor
     assert importing.sweep().refreshed == [], "a refreshed file is current: the next sweep is quiet"
 
 
-def test_a_sweep_walks_the_corpus_with_one_read_of_the_pages_that_the_store_holds(stored, importing, monkeypatch):
-    """A corpus walk that asks the store about each stored page on its own, so that a sweep of a large
-    vault opens a store reader per page, or one read that changes which files the walk keeps."""
-    walk = lexstore.corpus_paths
-    expected = sorted(walk(stored))  # each stored page asked on its own
-    asked, walks = [], []
-    stored_page = recall_policy._stored_page
-    monkeypatch.setattr(recall_policy, "_stored_page", lambda root, rel: asked.append(rel) or stored_page(root, rel))
+def test_a_sweep_asks_the_recall_policy_about_no_page_that_the_store_holds(stored, importing, monkeypatch):
+    """A corpus walk that asks the policy about each stored page, so that the sweep of a vault whose pages
+    the store holds costs the most for answers that it drops, or a walk that misses a file by leaving them out."""
+    fresh = stored / "Outside" / "Fresh.md"
+    fresh.parent.mkdir()
+    fresh.write_bytes(b"# Fresh\n\nA page that the harbour master added with no event.\n")
+    everything = {path.relative_to(stored).as_posix() for path in lexstore.corpus_paths(stored)}
+    held_pages = {rel for (rel,) in rows(stored, "SELECT path FROM store_pages")}
+    asked, opened, walks = [], [], []
+    on_disk = {path.relative_to(stored).as_posix() for path in (*walk_vault_md(stored), *find._walk_md(managed_root(stored)))}
+    candidate, stored_page, walk = recall_policy.is_recall_candidate, recall_policy._stored_page, lexstore.corpus_outside
 
-    def counted(root):
-        before = len(asked)
-        members = walk(root)
-        walks.append((sorted(members), asked[before:]))
-        return members
+    def counted(root, held):
+        with monkeypatch.context() as patched:
+            patched.setattr(
+                recall_policy, "is_recall_candidate",
+                lambda root, path: asked.append(Path(path).relative_to(stored).as_posix()) or candidate(root, path),
+            )
+            patched.setattr(recall_policy, "_stored_page", lambda root, rel: opened.append(rel) or stored_page(root, rel))
+            found = walk(root, held)
+        walks.append(found)
+        return found
 
-    monkeypatch.setattr(lexstore, "corpus_paths", counted)
+    monkeypatch.setattr(lexstore, "corpus_outside", counted)
 
-    importing.sweep()
+    swept = importing.sweep()
 
-    assert expected and walks == [(expected, [])]
+    assert everything & held_pages and "Outside/Fresh.md" in asked
+    assert not held_pages & set(asked), "the policy was asked about a page that the store holds"
+    assert opened == [], "a page opened a store reader of its own"
+    ((outside, reached),) = walks
+    assert sorted(outside) == sorted(everything - held_pages)
+    assert swept.corpus_files == reached == len(everything | (held_pages & on_disk)), "the count names every file it reached"
+    assert swept.refreshed == ["Outside/Fresh.md"]
 
 
 def test_a_sync_conflict_copy_of_an_unowned_file_gets_no_rows(stored, importing, tmp_path):

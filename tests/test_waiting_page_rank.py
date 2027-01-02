@@ -163,8 +163,11 @@ def test_a_video_whose_scene_waits_takes_the_rank_of_its_scene(stored, writer, e
 
 def test_before_the_first_pass_ends_the_words_count_and_no_number_is_given(stored, writer, encoder):
     """The sidecar then cannot name the pages that it never saw, so a count over it would read as complete."""
-    rel, body = chat(1)
-    commit(writer, body, rel)
+    # The newest saves get their vectors first, so the oldest of three still waits after two pages.
+    for number in (1, 2, 3):
+        rel, body = chat(number)
+        commit(writer, body, rel)
+    rel = chat(1)[0]
     assert vectors.drain(stored, pages=2, publication=1).more, "the first pass has only begun"
 
     assert vector_coverage.by_meaning(stored) is None
