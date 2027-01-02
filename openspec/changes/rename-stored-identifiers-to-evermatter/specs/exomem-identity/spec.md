@@ -49,7 +49,7 @@ New Cloud resources SHALL take the `evermatter` name, except new label and annot
 
 ### Requirement: A New Install Creates No Old Name
 
-A new install SHALL NOT create a file, folder, unit or stored key under the old product name, except those that the design's D0 and D8 decisions keep, each with its reason. Every release SHALL read both names of each entry in that decision before any release writes the new one, and an existing install SHALL keep its files, logs, units and entries under the names they have.
+A new install SHALL NOT create a file, folder, unit or stored key under the old product name, except those that the design's D0 and D8 decisions keep, each with its reason. Every release SHALL read both names of each entry that D8 moves before any release writes the new one, and an existing install SHALL keep its files, logs, units and entries under the names they have.
 
 #### Scenario: A fresh home gets the new names
 - **WHEN** a home with no earlier install is set up and used

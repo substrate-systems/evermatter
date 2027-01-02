@@ -62,7 +62,7 @@ The rewrite follows the shape of the existing `backfill-ids` job and commits thr
 3. The job is resumable and idempotent, and it writes a receipt.
 4. A rollback is the same job in reverse: it renames `evermatter_id` back to `exomem_id` through the same path. It keeps no copies, and it skips and lists any note edited since the rewrite, so no edit is lost.
 
-A personal vault runs the job when its owner asks. On Cloud, the operator's run is the request: the operator runs the job one cell at a time, a sample cell first, under a production grant. No notice goes out, and the run does not wait for the Cloud host move: the rewrite changes one hidden key line per note and leaves the dates written in the notes as they were. It has three effects that a person can meet (owner's decision on the notice, 2027-01-01). A cell restarts when its break-glass opening ends, as at a release. Each rewritten file gets the time of the run as its modification time, which a rollback does not undo and which a listing shows for a note that carries no date of its own. And what is bound to a page's bytes goes stale: a sharing release of a rewritten page, or of a page with a rewritten source, is refused until the owner approves it again, an approved procedure counts as stale, or unapproved for another reader, until approved again, and a waiting curation plan or fold has to be made again. The job neither renews nor counts these. A rollback renames the key back, which restores an otherwise unchanged page byte for byte and with it the match.
+A personal vault runs the job when its owner asks. On Cloud, the operator's run is the request: the operator runs the job one cell at a time, a sample cell first, under a production grant. No notice goes out, and the run does not wait for the Cloud host move: the rewrite changes one hidden key line per note and leaves the dates written in the notes as they were. The owner decided on 2027-01-01 that no notice goes out, knowing of no effect but the key line. It has three effects that a person can meet, and the last two were found after that decision, so the first cell waits for the owner's answer on them. A cell restarts when its break-glass opening ends, as at a release. Each rewritten file gets the time of the run as its modification time, which a rollback does not undo and which a listing shows for a note that carries no date of its own. And what is bound to a page's bytes goes stale: a sharing release of a rewritten page, or of a page with a rewritten source, is refused until the owner approves it again, an approved procedure counts as stale, or unapproved for another reader, until approved again, and a waiting curation plan or fold has to be made again. The job neither renews nor counts these. A rollback renames the key back, which restores an otherwise unchanged page byte for byte and with it the match, except a page that held both keys, which keeps only the old one, and a page approved again after the rewrite.
 
 A break-glass exec in the serving pod calls a cell-local socket as the serving user. The socket checks the peer's user ID and the request's cell ID. It starts the existing maintenance job in the serving process, where the writer lease and read-only guard apply. A start takes a completed preview from the same cell and direction. The operator reads progress and totals. The operator command returns no paths, note content or detailed job errors. The vault's public tools still refuse a Cloud rewrite start.
 
@@ -135,7 +135,7 @@ The backup suffix, the retired-skills folder and export file names take the new 
 
 Two costs and one exception. The stamp proof renders an older page twice once writers use the new key, because it tries the release's own key first. The D8 fallbacks are reviewed with the others at the Removal review. `upload_sender.sh` reads three upload headers under the old spelling only, so writers keep emitting both spellings until it reads either.
 
-The Rust engine under `native/` knows only the old view stamp and the old version key. It accepts both in a release of its own before any writer moves (task 8.4).
+The Rust engine under `native/` knows only the old view stamp and the old version key. It accepts both in a release of its own before any writer moves (task 8.4), and its writers move together with Python's (task 8.3).
 
 These stay, each for a named reason.
 
@@ -152,9 +152,10 @@ These stay, each for a named reason.
 ## Risks / Trade-offs
 
 - **Users' own queries.** Obsidian queries, templates and plugins that a user wrote against `exomem_id` stop matching after the rewrite. The preview lists the notes that contain them, and the release notes say so.
+- **Approvals in a personal vault.** An owner who runs the job meets the same stale releases and approvals as on Cloud (D3). The preview does not count them yet (task 3.9).
 - **Sync churn.** A vault under git or a sync service sees one change to every note. The job runs only on request, so a personal vault's owner chooses the moment.
 - **Branch conflicts.** The package rename conflicts with every open branch, so it lands in an announced freeze window.
 
 ## Removal
 
-On or after 2027-11-23, review the use of the `exomem` alias package, the old state-path fallback and the links that the state move leaves, and remove each only with evidence that nothing uses it on any supported platform. The `exomem_id` reader and the `exomem://` resolver stay, because the rewrite runs only on request.
+On or after 2027-11-23, review the use of the `exomem` alias package, the old state-path fallback and the links that the state move leaves, and remove each only with evidence that nothing uses it on any supported platform. The `exomem_id` reader and the `exomem://` resolver stay, because the rewrite runs only on request. The D8 fallbacks are reviewed then too; the `exomem_version` reader stays, because a retained entry is never rewritten.
