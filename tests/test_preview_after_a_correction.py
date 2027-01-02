@@ -634,6 +634,11 @@ def test_a_link_at_the_cut_does_not_bring_the_claim_behind_it_into_view():
     assert page_preview.noted(text, corrections, 110) == (
         "The quay has [[Projects/Old North Quay Winch by the third shed]] and\u2026 (1 corrected line on this page)"
     )
+    # A neighbour's first sentence can end at a full stop inside a link.
+    sentence = text.replace("Old North", "No. 4 North")
+    assert page_preview.noted("The quay has [[Projects/No.", corrections, 150, said=sentence) == (
+        "The quay has [[Projects/No. (1 corrected line on this page)"
+    )
     assert page_preview.noted(text, corrections, 150) == f"{text} Later correction: It lifts 250 kg after the frame test."
 
 

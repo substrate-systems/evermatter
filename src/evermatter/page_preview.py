@@ -212,6 +212,7 @@ def noted(
     case `unnamed` is `text` with `UNNAMED` for each character of such a name, because `said` is compared without its
     links. The native engine has the same rule (`links.rs`).
     """
+    from . import working_set_state
     from .governance import egress
 
     least = cut(text, limit // 3)
@@ -221,7 +222,8 @@ def noted(
     words = full = cut(text, limit)
     while True:
         shown = (unnamed or text)[: len(text) if words == text else len(words) - 1].replace(UNNAMED, "")
-        seen = len(_folded(egress.without_wikilinks(shown)))
+        # `text` can end inside a link, as a first sentence does. `said` holds nothing of that link.
+        seen = len(_folded(egress.without_wikilinks(working_set_state.without_open_link(shown))))
         mark = cut(notice(corrections, said or text, room, seen=seen, whole_page=whole_page), room)
         if mark and len(words) + 1 + len(mark) <= limit:
             return f"{words} {mark}"
