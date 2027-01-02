@@ -414,7 +414,9 @@ def test_seam_timed_video_gets_segment_chunks(vault, monkeypatch) -> None:
     assert "[1:20]" in seg_chunks[1] and "beta" in seg_chunks[1]
 
 
-def _stored_recording(vault, monkeypatch: pytest.MonkeyPatch, folder: str = "Evidence") -> tuple[Path, list[str]]:
+def _stored_recording(
+    vault, monkeypatch: pytest.MonkeyPatch, folder: str = "Evidence", page_type: str = "evidence",
+) -> tuple[Path, list[str]]:
     """A page with a timed transcript, and the list that each topic cut adds its transcript to."""
     monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
@@ -428,7 +430,7 @@ def _stored_recording(vault, monkeypatch: pytest.MonkeyPatch, folder: str = "Evi
     page.parent.mkdir(parents=True, exist_ok=True)
     transcript = _timed_block(["alpha"] * 8 + ["beta"] * 8)
     page.write_text(
-        "---\ntype: evidence\nmedia_type: video\nevidence_file: Evidence/demo.mp4\n---\n\n# Evidence: demo.mp4\n\n"
+        f"---\ntype: {page_type}\nmedia_type: video\nevidence_file: Evidence/demo.mp4\n---\n\n# Evidence: demo.mp4\n\n"
         f"## Extracted text\n\n{transcript}\n", encoding="utf-8")
     return page, cuts
 

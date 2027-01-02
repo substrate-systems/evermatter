@@ -3641,7 +3641,7 @@ def test_a_restricted_recording_is_cut_in_its_recovery_and_opens_again(
     from evermatter import file_watcher
     from evermatter.governance import lifecycle
 
-    page, cuts = _stored_recording(vault, monkeypatch, "Notes/Insights")
+    page, cuts = _stored_recording(vault, monkeypatch, "Notes/Insights", "insight")
     monkeypatch.setattr(file_watcher, "reconciling", lambda _vault: True)
     rel = page.relative_to(vault).as_posix()
     _write_restricting_policy(vault, "Notes/Insights/demo.mp4.md")

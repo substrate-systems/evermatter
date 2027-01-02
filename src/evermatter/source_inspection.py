@@ -256,7 +256,8 @@ def render_values(data: bytes, suffix: str) -> ValueRendering | None:
     for row in parsed[1]:
         fields: list[tuple[str, str]] = []
         for path, value in _scalars(row, ""):
-            text = _value_text(value)
+            # JSON can hold half of a surrogate pair, which no page and no index can store.
+            path, text = (part.encode("utf-8", "replace").decode() for part in (path, _value_text(value)))
             used += len(f"{path}: {text}".encode()) + 1
             if used > VALUE_RENDERING_BYTES:
                 if fields:

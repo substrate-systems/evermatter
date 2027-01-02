@@ -161,6 +161,18 @@ def test_csv_parser_field_limit_preserves_original(vault):
     assert "rows" not in fm
 
 
+@pytest.mark.parametrize("text", ['"half \\ud800 a pair"', '{"half \\ud800 a name": 1}'])
+def test_a_data_file_with_half_a_character_is_inspected_and_its_values_can_be_stored(text):
+    """Defect: the inspection reads the values, and one that no page can store made the whole save fail."""
+    from evermatter.source_inspection import inspect_source, render_values
+
+    data = ('[{"id": 1, "note": ' + text + '}]').encode()
+
+    assert inspect_source(io.BytesIO(data), filename="notes.json", size=len(data)).rows == 1
+    [record] = render_values(data, ".json").records
+    assert "half ? a" in "\n".join(record.lines()).encode().decode()
+
+
 @pytest.mark.parametrize("blank_lines", [0, 10002])
 def test_sparse_wide_csv_cannot_expand_into_unbounded_row_dictionaries(monkeypatch, blank_lines):
     from evermatter import query_data
