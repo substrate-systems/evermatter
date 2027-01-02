@@ -223,6 +223,7 @@ def test_the_door_asks_the_lease_coordinator_for_its_status_only(tmp_path, monke
         calls = {name: call for name, call in inspect.getmembers(client, inspect.ismethod) if not name.startswith("_")}
         assert calls.keys() >= {*reads, "acquire", "renew", "release"}
         monkeypatch.setattr(read_door, "_dispatcher", lambda *_: None)
+        given |= {"namespace": "invented", "key": "invented"}
         for name in calls.keys() - reads:
             needed = [asked.name for asked in inspect.signature(calls[name]).parameters.values() if asked.default is asked.empty]
             with pytest.raises(RuntimeError, match="its status only"):

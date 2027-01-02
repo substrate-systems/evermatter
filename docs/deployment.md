@@ -230,7 +230,9 @@ smaller Whisper model with `EVERMATTER_WHISPER_MODEL=base`. The CUDA-12 wheels a
 are Windows + GPU only, unused on CPU.
 
 To make **existing** Evidence/media files searchable (one-shot back-fill; new
-uploads are handled automatically), run:
+uploads are handled automatically), run the command below. It refuses a vault in the
+store: there, ask a connected chat to call `manage_memory` with operation
+`media.process` and no path.
 
 ```powershell
 uv run python -m evermatter backfill-media --dry-run   # preview (writes nothing)
