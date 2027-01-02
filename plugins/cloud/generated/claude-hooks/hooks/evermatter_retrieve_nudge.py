@@ -4446,6 +4446,11 @@ def _profiles_within(block: dict, room: int) -> dict:
     return block
 
 
+def _other_profiles(block: object) -> list[str]:
+    """The line that names the profiles which were not sent, or nothing."""
+    return [_packet_line("profiles", str(block["others"]), "")] if isinstance(block, dict) and block.get("others") else []
+
+
 def _format_domain_profiles_block(block: object) -> str:
     """The profiles the service sends this turn, whole lines under the block's own framing, then those it left out.
 
@@ -4457,7 +4462,7 @@ def _format_domain_profiles_block(block: object) -> str:
     """
     if not isinstance(block, dict):
         return ""
-    others = [_packet_line("profiles", str(block["others"]), "")] if block.get("others") else []
+    others = _other_profiles(block)
     if block.get("state") != "ready":
         return "\n".join(others)
     lines, left_out = _profile_lines(block), []
@@ -4902,7 +4907,7 @@ def _standing_cut(packet: dict, shown: str, last_stance: str) -> list[str]:
     stance = packet.get("stance")
     lines = {
         "stance": [] if _stance_is_held(stance, last_stance) else _stance_lines(stance),
-        "domain_profiles": _profile_lines(packet.get("domain_profiles")),
+        "domain_profiles": [*_profile_lines(packet.get("domain_profiles")), *_other_profiles(packet.get("domain_profiles"))],
         "domain_registers": _register_lines(packet.get("domain_registers")),
     }
     return [name for name in lines if not seen.issuperset(lines[name])]
