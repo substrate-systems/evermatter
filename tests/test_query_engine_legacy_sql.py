@@ -1,17 +1,16 @@
 """The engine's legacy selection must answer as the file evaluator does, including its non-SQL semantics."""
 
-import uuid
 import json
+import uuid
 
 import pytest
+from test_collection_store_writer import CID, KEY, OTHER, create, manifest_path, manifest_text
+from test_collection_store_writer import store as store
 
 from evermatter import query_compat, query_data
 from evermatter import structured_collections as collections
 from evermatter.collection_store.reader import StoreAdapter
 from evermatter.query_engine import legacy, runtime, sqlite
-from test_collection_store_writer import CID, create
-from test_collection_store_writer import store as store
-from test_collection_store_writer import KEY, OTHER, manifest_path, manifest_text
 
 OPERATOR_CASES = [
     ("eq", 1), ("ne", 1), ("gt", 1), ("gte", 1), ("lt", 2), ("lte", 2),
@@ -54,7 +53,10 @@ def legacy_rows(store):
     return rows
 
 
-@pytest.mark.parametrize("string_columns", [frozenset({"title"}), frozenset()], ids=["declared", "undeclared"])
+@pytest.mark.parametrize("string_columns", [
+    query_compat.TextColumns(strings=frozenset({"title"})), query_compat.TextColumns(choices=frozenset({"title"})),
+    query_compat.TextColumns(),
+], ids=["string", "choice", "undeclared"])
 @pytest.mark.parametrize("op,value", OPERATOR_CASES)
 def test_sql_operator_answers_match_file_oracle(store, legacy_rows, op, value, string_columns):
     """Affinity, ASCII NOCASE and string membership must not replace legacy rules."""
@@ -81,8 +83,8 @@ def test_sql_reductions_and_envelopes_match_file_oracle(store, legacy_rows, aggr
 
 
 @pytest.mark.parametrize("string_columns,equal", [
-    (frozenset({"title"}), ["1"]),  # a declared string compares as its whole value
-    (frozenset(), ["<1,0 mg", "1"]),  # an undeclared column keeps the tolerant numeric reading
+    (query_compat.TextColumns(strings=frozenset({"title"})), ["1"]),  # a declared string compares as its whole value
+    (query_compat.TextColumns(), ["<1,0 mg", "1"]),  # an undeclared column keeps the tolerant numeric reading
 ], ids=["declared", "undeclared"])
 def test_unicode_numeric_and_membership_have_independent_expected_answers(store, legacy_rows, string_columns, equal):
     """A shared primitive changed wrongly must not make both parity arms pass."""
@@ -137,8 +139,9 @@ def test_sum_preserves_python_compensated_reduction_not_sqlite_sum(store):
 
 def test_matching_withheld_sibling_is_absent_before_value_evaluation(store):
     """A secret matching row must not affect the filter, aggregate or projector, nor be decoded."""
-    from evermatter.governance.principal import owner_principal, request_scope
     from test_governance_egress import _external, write_rule, write_scope
+
+    from evermatter.governance.principal import owner_principal, request_scope
 
     create(store)
     store.append_record(CID, item={"title": "Visible", "count": 2}, item_key=KEY, why="fixture")

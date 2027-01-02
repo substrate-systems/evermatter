@@ -172,6 +172,9 @@ def test_dockerfile_cloud_target_sets_pod_local_log_dir_and_disables_fastmcp_egr
     )[0]
 
     assert "EVERMATTER_LOG_DIR=/tmp/exomem-logs" in cloud
+    # The pod's /tmp is 64 MiB of memory, and the server and its helpers each keep a log there.
+    assert "EVERMATTER_LOG_MAX_MB=1 " in cloud
+    assert "EVERMATTER_LOG_BACKUPS=3 " in cloud
     assert "FASTMCP_CHECK_FOR_UPDATES=off" in cloud
     assert "FASTMCP_SHOW_SERVER_BANNER=false" in cloud
 

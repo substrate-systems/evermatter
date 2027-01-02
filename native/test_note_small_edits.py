@@ -106,7 +106,6 @@ CALLS: dict[str, list[Step]] = {
         note("Hooked pier", "Seen from the pier.", UNIT + " ^one\n- [finding] Two bells ^two\n- [finding] 3. Three bells ^three"
              "\n- [finding] Four bells ^four"),
         note("Barred pier", "Seen from the pier.", UNIT + " ^one\n\nA rule stands below.\n\n---\n\nThe end."),
-        linked("Lone pier", "one", TIDE, "args_unported"),  # a line has no place for a relation
         linked("Lone pier", "none", TIDE, "name_unresolved", kind="hypothesis"),
         linked("Lone pier", "one", "No such page", "name_unresolved", kind="hypothesis"),
         linked("Lone pier", "one", TIDE, "args_unported", kind="hypothesis", relation="no_such_relation"),
@@ -127,6 +126,8 @@ CALLS: dict[str, list[Step]] = {
         linked("Hooked pier", "three", TIDE, "page_unported", kind="hypothesis"),  # the line opens a list
         linked("Hooked pier", "four", shown(0, "ref"), kind="hypothesis"),
         linked("Hooked pier", "one", TIDE, "args_unported", kind="hypothesis", relation="supersedes"),
+        # Python keeps the plain line and stores the relation beside it, so the calls before this one need a page without one.
+        linked("Lone pier", "one", TIDE, "args_unported"),
         change("Lone pier", "set_fields", "args_unported", fields={"status": "archived"}),
         linked("Lone pier", "one", TIDE, "page_unported", kind="hypothesis"),
     ],

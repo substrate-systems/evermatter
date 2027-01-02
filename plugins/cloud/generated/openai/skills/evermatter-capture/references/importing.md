@@ -12,7 +12,7 @@ Call `observe_transfer(action="import_handoff")` before you send local files to 
 Read `open_import` and the returned routes. The `cli` route is a value, and no reply carries a command.
 Write the command yourself, pinned to this package's release, with the absolute path of the folder or
 ZIP that the person names:
-`uvx evermatter@0.268.0 cloud import <folder>`. It opens the sign-in itself, so it needs no
+`uvx evermatter@0.269.0 cloud import <folder>`. It opens the sign-in itself, so it needs no
 other value, and `uvx` runs it with no global install. Cloud imports need no local vault or service.
 
 Check that `uvx` and `age` are on `PATH` before you start the command. `uvx` comes with
@@ -21,7 +21,7 @@ Check that `uvx` and `age` are on `PATH` before you start the command. `uvx` com
 instructions for the current platform when either is missing.
 
 An unpinned `uvx` command can reuse a cached CLI, and a connector refresh does not update it, so
-always keep the `@0.268.0` pin. After a CLI fix ships, run the command again with the fixed
+always keep the `@0.269.0` pin. After a CLI fix ships, run the command again with the fixed
 release. Keep the other arguments and the existing checkpoint.
 [uv's tool-version guidance](https://docs.astral.sh/uv/concepts/tools/#tool-versions)
 explains pinned versions.
@@ -63,7 +63,11 @@ progress first and agree with the person whether to resume or cancel it.
      `discarded`. `unknown` means the cell has no record of the stage, never zero files. A parked
      stage resumes on a later `file_import` call or a restart. A parked stage with no `needs` and a
      reason that says the cell will try again resumes by itself: take no action. A `done` view lists
-     in `left_out` the members that were not filed, by reason; tell the person.
+     in `left_out` the members that were not filed, by reason; tell the person. `left_out.files` of them
+     are files; the others are items of an app export, its unread rest or an unfinished pass over photo
+     sidecars. `exports` has one row for each export format, over all its files: the `items` found and,
+     at `done`, how many are `in_vault`. Tell the person these numbers with the words in `item_names`,
+     or with `label` when that is null; `progress` counts files.
    - `file_import(path="<stage path>", wait=false)`
      registers the stage under your login, which resumes one whose login ended, and files nothing
      in the call.

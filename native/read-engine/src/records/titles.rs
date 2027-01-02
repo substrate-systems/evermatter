@@ -19,7 +19,7 @@ use super::{
     age_members, header_text, header_value, text_of, Collection, Kept, Kind, Name, Query, Schema, Shown, Spec,
     PENDING_CREATE,
 };
-use crate::filters::{Filter, Op};
+use crate::filters::{Filter, Op, Reading};
 use crate::json::J;
 use crate::links;
 use crate::operand;
@@ -392,7 +392,7 @@ fn by_declaration(
 
     let mut page = Page { query, lookup, matches: Vec::new(), records: Vec::new(), size: 2 };
     for (collection, name, field, details) in &searched {
-        let filter = Filter::new(field.clone(), Op::Eq, &title, true).map_err(|_| Reason::ArgsUnported)?;
+        let filter = Filter::new(field.clone(), Op::Eq, &title, Reading::Text).map_err(|_| Reason::ArgsUnported)?;
         let found = query.select(collection, &[filter], None, false, 0..limit + 1 - page.matches.len(), 0)?;
         // The next page needs a cursor that only Python can make.
         if page.matches.len() + found.page.len() > limit {

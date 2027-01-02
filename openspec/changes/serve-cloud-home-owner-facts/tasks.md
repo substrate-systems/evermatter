@@ -37,4 +37,5 @@
 - [x] 6.2 Carry optional actor metadata through the existing tracer into schema 2 rows; preserve content-private logging and older chain verification.
 - [x] 6.3 Group owner activity by validated actor ID, family and action; retain counts, coverage boundaries and null metadata for older rows.
 - [x] 6.4 Prove the authenticated HTTP caller-to-ledger-to-activity path, separate same-family grants, malformed and local IDs, unavailable headers and older rows.
+- [x] 6.6 Leave the asking app's own reads out of the activity list by its validated app ID, and say so; prove that they take no place, that its saves stay and that a client name leaves nothing out.
 - [ ] 6.5 Complete the gateway and Home integration, independent exact-content review and ordinary release under the existing delivery batch.

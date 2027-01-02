@@ -29,7 +29,11 @@ Run no command for an import, install nothing, and never upload a folder's files
      `discarded`. `unknown` means the cell has no record of the stage, never zero files. A parked
      stage resumes on a later `imports.file` call or a restart. A parked stage with no `needs` and a
      reason that says the cell will try again resumes by itself: take no action. A `done` view lists
-     in `left_out` the members that were not filed, by reason; tell the person.
+     in `left_out` the members that were not filed, by reason; tell the person. `left_out.files` of them
+     are files; the others are items of an app export, its unread rest or an unfinished pass over photo
+     sidecars. `exports` has one row for each export format, over all its files: the `items` found and,
+     at `done`, how many are `in_vault`. Tell the person these numbers with the words in `item_names`,
+     or with `label` when that is null; `progress` counts files.
    - `manage_memory(operation="imports.file", arguments={"path": "<stage path>", "wait": false})`
      registers the stage under your login, which resumes one whose login ended, and files nothing
      in the call.
