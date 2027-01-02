@@ -414,6 +414,21 @@ def test_an_error_that_is_no_fault_ends_the_check_and_is_told_as_a_failure(two, 
     assert history_check.due(history_check._record(two.root), 0.0)
 
 
+def test_a_stop_ends_the_check_and_is_no_fault(two, server, quick, monkeypatch):
+    server._proofs_tick()
+    monkeypatch.setattr(history_check, "PIECE_SECONDS", 0.0)
+    stop, real = foreground_priority.StopEvent(), history.verify_piece
+
+    def piece(*args, **options):
+        stop.set()
+        return real(*args, **options)
+
+    monkeypatch.setattr(history, "verify_piece", piece)
+    with pytest.raises(foreground_priority.BulkCancelled):
+        history_check.check_now(two.root, stop=stop)
+    assert _proved(two) == [CID, LATER] and history_check.status(two.root)["fault_count"] == 0
+
+
 def test_the_check_reads_every_event_once_in_short_reads_while_a_request_runs(two, server, quick, monkeypatch):
     monkeypatch.setattr(history_check, "PIECE_SECONDS", 0.0)  # each read ends after one event
     seen, pieces, real = _verified(monkeypatch), [], history.verify_piece

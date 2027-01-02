@@ -62,11 +62,13 @@ class _Check:
         self.identity = connection._file_identity(self.path)
         with closing(connection.open_reader(self.path)) as self.conn:
             proofs, checked, cid = history.PrefixProofs(), 0, ""
+            # Where a row cannot be read at all, the fault names the first event of that read.
             self._whole(None, partial(self._chain, proofs), lambda: proofs.store[0] + 1)
             while (cid := self._read(partial(self._after, cid))) is not None:
                 at = history.Position()
                 self._whole(cid, partial(self._collection, cid, at), partial(getattr, at, "commit_seq"))
                 checked += 1
+            self._same_file(connection)
             return checked
 
     def _after(self, cid: str) -> str | None:
@@ -95,20 +97,27 @@ class _Check:
         """Run ``piece`` until it ends, each time in a read transaction of its own, and report the fault that it raises."""
         from .collection_store import connection, history, runtime
 
-        try:
-            while not self._read(lambda: piece(self._limit())):
-                foreground_priority.yield_to_foreground()
-                self.stop.wait(REST_SECONDS)
-                foreground_priority.check_cancelled()
-        except Exception as error:  # noqa: BLE001 - a history that cannot be read stops no other
-            if not history.is_read_fault(error):
-                raise
-            if connection._file_identity(self.path) != self.identity:
-                raise _StoreReplaced from None
-            runtime.distrust_history(self.vault, cid)
-            at = getattr(error, "commit_seq", None)
-            self.found({"collection": cid, "kind": getattr(error, "sqlite_errorname", None) or type(error).__name__,
-                        "commit_seq": commit_seq() if at is None else at})
+        while True:
+            try:
+                if self._read(lambda: piece(self._limit())):
+                    return
+            except Exception as error:  # noqa: BLE001 - a history that cannot be read stops no other
+                if not history.is_read_fault(error):
+                    raise
+                self._same_file(connection)
+                runtime.distrust_history(self.vault, cid)
+                at = getattr(error, "commit_seq", None)
+                self.found({"collection": cid, "kind": getattr(error, "sqlite_errorname", None) or type(error).__name__,
+                            "commit_seq": commit_seq() if at is None else at})
+                return
+            # Outside the block above: the stop that these raise is no fault.
+            foreground_priority.yield_to_foreground()
+            self.stop.wait(REST_SECONDS)
+            foreground_priority.check_cancelled()
+
+    def _same_file(self, connection: Any) -> None:
+        if connection._file_identity(self.path) != self.identity:
+            raise _StoreReplaced
 
     def _limit(self) -> Callable[[], bool]:
         ends = time.monotonic() + PIECE_SECONDS
@@ -182,7 +191,7 @@ def _keep(vault: Path, record: dict[str, Any]) -> None:
     _KEPT[Path(vault).resolve()] = record
     try:
         private_state.write_record(private_state.store(vault, STORE_DIRNAME), RECORD_STEM, record, temp_suffix=f".{os.getpid()}.tmp")
-    except OSError as error:
+    except Exception as error:  # noqa: BLE001 - the record stays in memory, and the check goes on
         log.warning("the record of the history check could not be written (%s)", type(error).__name__)
 
 
