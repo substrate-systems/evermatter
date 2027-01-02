@@ -70,6 +70,13 @@ a served row makes the next page skip none. A session stop SHALL end the page wi
 The reply SHALL begin with `user_summary`: the day, the counts, how much of the asked part the page holds and what was
 not checked. `unchecked` SHALL name everything that the census names there.
 
+A page SHALL also name in `unchecked` what no page can hold: a plan that declares no dates, and, when overdue rows are
+asked for, each dated Records collection, whose past-dated rows are not listed. Such a page SHALL NOT say it is complete.
+
+#### Scenario: A dated list holds an open row past its date
+- **WHEN** the agent asks for `all` or `overdue`
+- **THEN** `complete` is false, and `unchecked` and `user_summary` name the collection
+
 #### Scenario: The store cannot be read
 - **WHEN** the collection store is busy
 - **THEN** the counts are null, `complete` is false, and `user_summary` says that the agenda could not be read

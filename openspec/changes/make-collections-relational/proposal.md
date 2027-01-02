@@ -17,7 +17,7 @@ The goal is the relational capabilities that an agent needs from SQLite or Postg
 | One-to-one | Partly covered: a child keyed on its reference field, or on every field that a several-field key maps, holds one row for each stored value. A row ref and a key string can still name one parent twice, until `unique` in `enforce-collection-references`. |
 | Many-to-many | Covered by a junction collection with two references, one to each side, or by a many-valued reference when the parent has one key field. No new mechanism. |
 | Joins | Covered where governed SQL is on (see Views): it joins a child to its parent. A typed query joins through a reference on its base-row path; a SQL join for it is in `enforce-collection-references`. |
-| Views and derived values | Covered where governed SQL is on: a saved SQL view. By default, that is a personal store on Linux with Python 3.12 or later. Elsewhere, Cloud and Hosted included, it is off until the setting is on. |
+| Views and derived values | Covered where governed SQL is on: a saved SQL view. By default, that is a personal store on Linux with Python 3.12 or later, and a Cloud cell. Elsewhere, Hosted included, it is off until the setting is on. |
 | Typed numbers with units | Covered: measurement units and one conversion rule. |
 | Reference integrity (`unique`, `on_retract`) | Not covered: `enforce-collection-references`, a planned change that is not merged yet. |
 | Triggers, transactions, DDL, write SQL, roles | Out of scope. |
@@ -57,5 +57,5 @@ Three decisions need a durable spec, because later work on capture, queries and 
 - Recall: `records_digest.py`, `records_rows.py`, `subject_records.py` and the retrieve hook `_hooks/evermatter_retrieve_nudge.py` serve the saved views and units beside the rows.
 - Tool schema: `add_record` `new_collection` gains `references`. `tool_surface_contract.json` and the ChatGPT schema change.
 - Delivery: two pull requests. The second adds links to a parent whose natural key has several fields. Reference integrity and the SQL join for typed paths moved to `enforce-collection-references`, which waits on open changes to the retract path and the store writer.
-- Cloud and Hosted: saved SQL views follow the governed SQL setting, which is off there by default.
+- Cloud and Hosted: saved SQL views follow the governed SQL setting, which is on by default in a Cloud cell and off in a Hosted cell.
 - Ordering: this change archives after `capture-structured-work-automatically`, whose `records` requirements it modifies.

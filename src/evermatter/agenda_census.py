@@ -213,7 +213,8 @@ def page(vault_root: Path, part: str | None = None, limit: int | None = None,
 
     reading, failure, clock = _opened(root, read)
     day = (clock if clock is not None else _as_of(root, None))[1]
-    unchecked = [*_unchecked(reading, failure), *_file_collections(root)]
+    left_out = [] if reading is None else _left_out(reading, day, wanted)
+    unchecked = [*_unchecked(reading, failure), *left_out, *_file_collections(root)]
     if reading is None:
         return {
             "user_summary": f"The agenda could not be read: {str(failure).replace('_', ' ')}. Nothing is known about "
@@ -430,6 +431,15 @@ def _coverage(reading: agenda.Reading, day) -> list[dict[str, Any]]:
         elif manifest.follow_up.deferred_until is None:
             entries.append({"entry": "no_deferral_role", **named})
     return entries
+
+
+def _left_out(reading: agenda.Reading, day, wanted: list[int]) -> list[dict[str, Any]]:
+    """What no page can hold: a plan that declares no dates and, when overdue is asked, past-dated Records rows."""
+    reasons = {"undated": "no_dates"}
+    if "overdue" in {agenda.PART_NAMES[number] for number in wanted}:
+        reasons["records_window"] = "past_dated_rows_not_listed"
+    return [{"reason": reasons[entry["entry"]], "collection_id": entry["collection_id"],
+             "collection": entry["collection"]} for entry in _coverage(reading, day) if entry["entry"] in reasons]
 
 
 def _served(reading: agenda.Reading, row, now: dt.datetime) -> dict[str, Any]:

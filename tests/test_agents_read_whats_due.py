@@ -319,6 +319,21 @@ def test_a_store_that_cannot_be_read_is_never_an_empty_agenda(vault, monkeypatch
     assert "query_plan_items" in reply["read_instead"] or "plan_memory" in reply["read_instead"]
 
 
+def test_a_page_that_cannot_hold_a_row_never_says_it_is_complete(vault):  # noqa: F811
+    """A past-dated row of a dated list and a plan with no dates were both left out under "nothing overdue"."""
+    root, writer = vault
+    visit(writer, 1, "Licence", f"{day(-4)}T10:00:00Z")
+    other_plan(writer, GARDEN, "Garden", "{owner: who}")  # declares no date field
+
+    for due in ("all", "overdue"):
+        reply = ask(root, due=due)
+        assert reply["complete"] is False and reply["rows"] == []
+        assert {(entry["reason"], entry["collection"]) for entry in reply["unchecked"]} == {
+            ("past_dated_rows_not_listed", "Visits"), ("no_dates", "Garden")}
+        assert "Visits (past dated rows not listed)" in reply["user_summary"]
+    assert {entry["reason"] for entry in ask(root, due="today")["unchecked"]} == {"no_dates"}
+
+
 def test_a_command_line_is_sent_to_the_subcommand_it_has():
     """`read_agenda` is no command of the CLI, so a pointer to it would send the caller to a command that fails."""
     from evermatter import agenda, capabilities
