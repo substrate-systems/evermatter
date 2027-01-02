@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import sqlite3
 import sys
 import threading
@@ -50,6 +51,8 @@ from ..planning_values import PlanningValues
 from ..vocabulary import registry
 from . import connection, tokens, types
 from .summary import SUMMARY
+
+logger = logging.getLogger(__name__)
 
 #: Row decisions one summary release may stream when policy varies by row; past it, a typed refusal.
 MAX_SUMMARY_ROW_DECISIONS = 100_000
@@ -1525,6 +1528,18 @@ class _HistoryCheckpoint:
     versions: tuple[int, int]
 
 
+def _is_about_one_history(error):
+    """Whether the check of one history raised ``error`` for what that history holds, and not for the whole database."""
+    if not isinstance(error, sqlite3.Error):
+        return not isinstance(error, MemoryError)
+    code = getattr(error, "sqlite_errorcode", None)
+    if code is None:
+        # Python's own module raised it: an OperationalError for a stored text that is not UTF-8, and a
+        # ProgrammingError for a closed database.
+        return isinstance(error, sqlite3.OperationalError)
+    return code & 0xff in (sqlite3.SQLITE_ERROR, sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_TOOBIG)
+
+
 class ReleaseCache:
     """Handle-owned pure state; proposed identities belong to the transaction."""
 
@@ -1614,29 +1629,39 @@ class ReleaseCache:
         else:
             stamp = self._stamp()
             changed = stamp != self.observed
-            if changed and self._followed(stamp):
+            free, core = self._followed(stamp) if changed else (False, False)
+            if free:
                 self.observed, changed = stamp, False
             if changed or self.unmanaged:
                 # total_changes does not rewind on ROLLBACK. An unknown transaction
-                # stays non-reusable until its owner leaves that transaction.
-                self.unmanaged = self.conn.in_transaction and (changed or self.unmanaged)
+                # stays non-reusable until its owner leaves that transaction. What another
+                # connection committed stays, so that alone leaves this transaction as it was.
+                self.unmanaged = self.conn.in_transaction and (
+                    self.unmanaged or (stamp[0], stamp[2]) != (self.observed[0], self.observed[2]))
                 self.last_drop = self.last_whole_drop = self._moved(self._stamp(), "outside a managed transaction")
-                self.clear()
+                self.clear(events=not core)
+                if core:
+                    self.observed = stamp  # a commit since then may be of another process, so the next check sees it
 
     def _followed(self, stamp):
-        """Whether only collection-free commits of the save core moved the store to ``stamp``.
+        """Whether only collection-free commits of the save core moved the store to ``stamp``, and whether only its
+        commits of any kind did.
 
-        Such a commit writes no row that a collection's release reads, as `begin` says of this process's own,
-        so everything held here stays true. The mark is read after ``stamp``: a commit that lands between the
-        two moves the stamp again without moving the mark, so the next check drops.
+        A collection-free commit writes no row that a collection's release reads, as `begin` says of this process's
+        own, so everything held here stays true. Any other commit of the core adds events and versions as this
+        process's own writes do, and changes none, so the proofs of the events before it stay true, those of its own
+        collection too. The mark is read after ``stamp``: a commit that lands between the two moves the stamp again
+        without moving the mark, so the next check drops.
         """
         if self.kept is None or stamp[1] == self.observed[1]:
-            return False
+            return False, False
         from . import core_witness
 
         before, self.witness = self.witness, core_witness.read(self.conn)
-        return (stamp[0] == self.observed[0] and stamp[2] == self.observed[2] and not self.unmanaged
-                and before is not None and self.witness is not None and self.witness.free_since(before))
+        if (stamp[0] != self.observed[0] or stamp[2] != self.observed[2] or self.unmanaged
+                or before is None or self.witness is None):
+            return False, False
+        return self.witness.free_since(before), self.witness.alone_since(before)
 
     def _moved(self, stamp, where):
         """What moved the database stamp, as the corpus admission log names it; ``where`` says which write."""
@@ -1698,18 +1723,40 @@ class ReleaseCache:
 
         Raises `history.Paused` where ``pause`` answers true; the next call goes on from there. A history that fails
         its check is left to the request that reads it, which reports it. The next call passes over it, so that it
-        does not use up each call's time and keep the others from theirs.
+        does not use up each call's time and keep the others from theirs. An error of the whole database ends the call.
         """
-        from . import chain, typed_storage
-
-        self.check()
+        self._check_ahead()
         for (cid,) in self.conn.execute("SELECT collection_id FROM collections ORDER BY collection_id LIMIT ?",
                                         (_MAX_SHARED_EVENT_PROOFS,)).fetchall():
             if cid not in self.unproven and not self.kept.proved(cid):
-                try:
-                    self.verify_events(cid, pause=pause)
-                except (chain.StoreChainError, typed_storage.TypedStorageError):
+                if not self._holds_history(cid, partial(self.verify_events, cid, pause=pause)):
                     self.unproven.add(cid)
+
+    def _check_ahead(self):
+        """`check`, and the save core's mark from the same snapshot, so that its next commit can keep the proofs."""
+        self.check()
+        if self.witness is None and self.conn.in_transaction:
+            from . import core_witness
+
+            self.witness = core_witness.read(self.conn)
+
+    def _holds_history(self, cid, verify):
+        """Whether ``verify`` ends for the history of ``cid``, logged by its identifier and the kind of error if not.
+
+        The message of an error can hold stored text, so the log has neither it nor the traceback.
+        """
+        from . import history
+
+        try:
+            verify()
+        except history.Paused:
+            raise
+        except Exception as error:  # noqa: BLE001 - one unreadable history leaves the others to be checked
+            if not _is_about_one_history(error):
+                raise
+            logger.warning("the history of collection %s did not pass its check (%s)", cid, type(error).__name__)
+            return False
+        return True
 
     def _share_events(self, cid, schema_version):
         """Hand the store thread's proof of ``cid``'s committed events to the readers beside it.
@@ -1721,6 +1768,10 @@ class ReleaseCache:
 
     def _forget_events(self):
         self.history.clear()
+        self._forget_shared_events()
+
+    def _forget_shared_events(self):
+        """Drop the proofs that the readers hold, and with them what the background checks know."""
         self.unproven.clear()
         if self.kept is not None:
             self.kept.drop_events()
@@ -2009,8 +2060,8 @@ class ReleaseCache:
             self.discard_history()
             events_moved = True
         # A rollback that restored this handle's proofs leaves the readers theirs: no reader saw the undone events.
-        if events_moved and self.kept is not None:
-            self.kept.drop_events()
+        if events_moved:
+            self._forget_shared_events()
         if committed and recorded:
             for cid in self.pending:
                 self._share_events(cid, self.prepared_stamp[2])

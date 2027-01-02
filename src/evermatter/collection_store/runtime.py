@@ -5713,19 +5713,26 @@ class StoreServer:
         now = time.monotonic()
         if now < self._proofs_rest:
             return self._proofs_rest - now  # every write wakes the ticks, and a commit keeps its own proof
-        ends, rest = now + PROOF_SLICE_SECONDS, PROOF_REST_SECONDS
+        rest = PROOF_REST_SECONDS
         try:
             # It writes nothing, so it holds no vault boundary.
             with (principal.library_scope(), preview_store(self.root, self.runtime) as writer,
                   state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot()):
                 # One snapshot, so a commit of another process cannot fall between two reads of one history.
                 with writer.read_snapshot():
-                    writer.handle.release_cache.prove_histories(
-                        pause=lambda: time.monotonic() >= ends or self._aside())
+                    # The opening can take longer than the step, so the step's time starts here.
+                    ends, cache = time.monotonic() + PROOF_SLICE_SECONDS, writer.handle.release_cache
+
+                    def pause():
+                        return time.monotonic() >= ends or self._aside()
+
+                    cache.prove_histories(pause=pause)
         except history.Paused:
             return 0.0
-        except Exception:  # noqa: BLE001 - a request proves for itself what this step could not
-            logger.warning("the histories of the collections could not be checked ahead; retrying later", exc_info=True)
+        except Exception as error:  # noqa: BLE001 - a request proves for itself what this step could not
+            # Neither the message nor the traceback: an error of the store can quote stored text.
+            logger.warning("the histories of the collections could not be checked ahead (%s); retrying later",
+                           type(error).__name__)
             rest = IMPORT_RETRY_SECONDS
         self._proofs_rest = time.monotonic() + rest
         return rest
