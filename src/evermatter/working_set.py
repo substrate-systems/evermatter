@@ -1599,6 +1599,7 @@ def task_candidates(
         find_types,
         fusion,
         lexstore,
+        recall_library,
         recall_recording,
         record_governance,
     )
@@ -1822,6 +1823,16 @@ def task_candidates(
             ordered = [
                 found[path] for path in _compiled_first(vault_root, leading[:depth], visible=caller.visible)
             ]
+    if not restricted and recall_library.named():
+        with find_types.timing_span(timings, "working_set.task_context_library"):
+            picked = _library_pick(turn, focus, ordered, by_path, allowed, limit=limit)
+        if picked is not None:
+            for path, leads in picked:
+                if path not in found:
+                    add(path, "turn" if turn.strip() else "focus")
+                if leads:
+                    found[path]["routed"] = True
+            ordered = [found[path] for path, _leads in picked]
     ordered = ordered[:limit]
     # A restricted caller gets no dense reading, and the egress serves task connections only with full access.
     if cited is not None and not restricted:
@@ -1841,6 +1852,36 @@ def task_candidates(
     # A restricted caller's leads list no links, so it gets no link targets.
     link_targets: Mapping[str, Any] = {} if restricted else by_path
     return ordered, [dict(pair) for pair in dict.fromkeys(tuple(item.items()) for item in missing)], link_targets
+
+
+def _library_pick(
+    turn: str, focus: str, ordered: Sequence[Mapping[str, Any]], by_path: Mapping[str, Any], allowed: Collection[str], *,
+    limit: int,
+) -> list[tuple[str, bool]] | None:
+    """The paths that the owner's recall library picks, each with whether it leads, or None to keep the leads as they are.
+
+    It gets the pages that the lanes found, best first, and the other collections of the vault.
+    """
+    from . import context_catalogue, embeddings, recall_library, working_set_runtime
+
+    budget = request_budget.current()
+    left = float("inf") if budget is None else budget.remaining() - request_budget.task_projection_reserve(limit)
+    found = [lead["source_ref"] for lead in ordered]
+    reached = set(found)
+    others = sorted(
+        path for path, entry in by_path.items()
+        if path in allowed and entry.kind == context_catalogue.KIND_COLLECTION and path not in reached
+    )
+    vector = working_set_runtime.remembered_turn_vector(turn if turn.strip() else focus)
+    return recall_library.pick(
+        message=turn, focus=focus, vector=vector, limit=limit,
+        encoder=None if vector is None else embeddings.activation_fingerprint(),
+        candidates=[
+            {"ref": path, "title": by_path[path].title, "kind": by_path[path].kind, "shown": at < limit}
+            for at, path in enumerate(found)
+        ] + [{"ref": path, "title": by_path[path].title, "kind": by_path[path].kind, "shown": False} for path in others],
+        left_ms=min(left, 3600.0) * 1000,
+    )
 
 
 def attach_task_links(

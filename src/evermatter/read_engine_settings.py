@@ -27,6 +27,7 @@ def of_a_recall() -> Iterator[tuple[str, bool]]:
     """Each setting that decides what a recall says, and whether the engine says so too."""
     from . import (
         domain_profiles,
+        recall_library,
         record_word_recall,
         vault_skills,
         working_set_index,
@@ -41,6 +42,8 @@ def of_a_recall() -> Iterator[tuple[str, bool]]:
     yield "EVERMATTER_ACTIVATION_SKILLS", vault_skills.enabled()
     # It finds a collection by its name and its links, never by the words inside its rows.
     yield "EVERMATTER_RECALL_RECORD_WORDS", not record_word_recall.enabled()
+    # It loads no library.
+    yield recall_library.ENV, not recall_library.named()
 
 
 def leaves_search() -> str | None:

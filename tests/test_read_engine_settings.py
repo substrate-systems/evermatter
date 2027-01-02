@@ -155,6 +155,7 @@ def test_no_setting_decides_a_read_that_the_engine_does_not_know_of(
     ("EVERMATTER_ACTIVATION_PROFILES", "off", False),
     ("EVERMATTER_ACTIVATION_SKILLS", "off", False),
     ("EVERMATTER_RECALL_RECORD_WORDS", "on", False),
+    ("EVERMATTER_RECALL_LIBRARY", "/absent/library.so", False),
 ])
 def test_a_setting_that_the_engine_does_not_obey_leaves_the_read_to_python(
     store_vault: Path, monkeypatch: pytest.MonkeyPatch, name: str, value: str, of_searches: bool,
