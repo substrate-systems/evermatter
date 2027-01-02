@@ -85,7 +85,8 @@ one.
 
 **Planning recall or change.**
 
-1. Call `query_plan_items()` to list the admitted collections.
+1. Call `query_plan_items()` to list the admitted collections. For what is due across all of them, call
+   `query_plan_items(due="all")` instead.
 2. Copy the chosen `manifest_path` into `collection`. If collection titles repeat, use their separate manifest
    paths.
 3. Inspect that collection with `describe_collection(kind="plan", collection=...)`, and

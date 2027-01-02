@@ -1116,7 +1116,7 @@
             "open"
           ],
           "type": "string",
-          "description": "What is due in plans and dated collections, not their past rows. Only limit and more go with it. all leaves out open."
+          "description": "What is due in plans and dated lists. Only limit and more go with it. all leaves out open."
         },
         "collection": {
           "type": "string",

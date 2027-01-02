@@ -1605,8 +1605,8 @@ def _read_public_page(wire: dict[str, Any], ctx: Context) -> Translated:
 
 class QueryPlanItems(Wire):
     due: Literal["all", "today", "waiting", "overdue", "next_days", "ended_open", "agreed_undated", "open"] | None = Field(
-        default=None, description="What is due in plans and dated collections, not their past rows. Only limit and "
-                                  "more go with it. all leaves out open.")
+        default=None, description="What is due in plans and dated lists. Only limit and more go with it. "
+                                  "all leaves out open.")
     collection: str | None = Field(default=None, description="Omit to list plan collections.")
     filters: Filters = None
     columns: list[str] | None = None

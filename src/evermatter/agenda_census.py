@@ -438,8 +438,11 @@ def _left_out(reading: agenda.Reading, day, wanted: list[int]) -> list[dict[str,
     reasons = {"undated": "no_dates"}
     if "overdue" in {agenda.PART_NAMES[number] for number in wanted}:
         reasons["records_window"] = "past_dated_rows_not_listed"
+    entries = [entry for entry in _coverage(reading, day) if entry["entry"] in reasons]
+    # The outcome names only a few, so the lists that may hide something overdue come first.
+    entries.sort(key=lambda entry: entry["entry"] != "records_window")
     return [{"reason": reasons[entry["entry"]], "collection_id": entry["collection_id"],
-             "collection": entry["collection"]} for entry in _coverage(reading, day) if entry["entry"] in reasons]
+             "collection": entry["collection"]} for entry in entries]
 
 
 def _served(reading: agenda.Reading, row, now: dt.datetime) -> dict[str, Any]:
