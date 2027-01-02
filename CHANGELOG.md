@@ -5,6 +5,29 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.269.0](https://github.com/substrate-systems/evermatter/compare/v0.268.0...v0.269.0) (2027-01-02)
+
+
+### Features
+
+* **media:** name voices and listed terms in recordings ([#4355](https://github.com/substrate-systems/evermatter/issues/4355)) ([70094cc](https://github.com/substrate-systems/evermatter/commit/70094ccafc8f30ba06709b8c86dc88eccd7967dc))
+* **saves:** let the owner read and close a wrong save from any app ([#4673](https://github.com/substrate-systems/evermatter/issues/4673)) ([6426a9d](https://github.com/substrate-systems/evermatter/commit/6426a9dc0a8d1a4afefaf95a252af3a35304fe19))
+* **saves:** store records, notes and files with the Rust core, switched off ([#4624](https://github.com/substrate-systems/evermatter/issues/4624)) ([e51ea2e](https://github.com/substrate-systems/evermatter/commit/e51ea2ec5c795d6b7c9961ec00640c8c819a1eed))
+* **skills:** teach how to answer from several public pages ([#4666](https://github.com/substrate-systems/evermatter/issues/4666)) ([dd95889](https://github.com/substrate-systems/evermatter/commit/dd958895859195c83e8c445cad56112d708e1f23))
+
+
+### Bug Fixes
+
+* **chatgpt:** keep a file attached to the chat, and a pasted article ([#4682](https://github.com/substrate-systems/evermatter/issues/4682)) ([ecfde8e](https://github.com/substrate-systems/evermatter/commit/ecfde8e097ea9da537857a4a6668f36344f10211))
+* **cloud:** keep a cell's log file open after its coordinator starts ([#4680](https://github.com/substrate-systems/evermatter/issues/4680)) ([7ebf66c](https://github.com/substrate-systems/evermatter/commit/7ebf66c14b7df82bd4749c93866e25f425b038ed))
+* **export:** keep pages and files whose names the program also uses ([#4688](https://github.com/substrate-systems/evermatter/issues/4688)) ([5ad7467](https://github.com/substrate-systems/evermatter/commit/5ad7467557ad570bb9201700c2d33539152ed756))
+* **hooks:** name only calls that the assistant has ([#4684](https://github.com/substrate-systems/evermatter/issues/4684)) ([5f7ee87](https://github.com/substrate-systems/evermatter/commit/5f7ee872ff412842f06907834cdb6d4a10d79d02))
+* **imports:** settle finished imports, count their items and index new notes first ([#4690](https://github.com/substrate-systems/evermatter/issues/4690)) ([e03f6c1](https://github.com/substrate-systems/evermatter/commit/e03f6c124098635b73ed0c31d9fa1855e61ba3ee))
+* **links:** keep a plain line plain when a store call links it ([#4649](https://github.com/substrate-systems/evermatter/issues/4649)) ([78b8271](https://github.com/substrate-systems/evermatter/commit/78b8271698183ee0588a22d00f7df68ace5f5fb0))
+* **state:** let move-state finish after the upload helper made ~/.evermatter ([#4686](https://github.com/substrate-systems/evermatter/issues/4686)) ([1432b29](https://github.com/substrate-systems/evermatter/commit/1432b290bafb45bf15df4f3bee15d2afb7bd637c))
+* **store:** end the background copy with the service and clear half copies ([#4678](https://github.com/substrate-systems/evermatter/issues/4678)) ([36da4f8](https://github.com/substrate-systems/evermatter/commit/36da4f82baf192985ba5c2cca391f852ac42febf))
+* **store:** let failing pages rest and load fewer vectors around a save ([#4683](https://github.com/substrate-systems/evermatter/issues/4683)) ([713ba0d](https://github.com/substrate-systems/evermatter/commit/713ba0da8843cda04d63c2966a2759f7e5f6be4c))
+
 ## [0.268.0](https://github.com/substrate-systems/evermatter/compare/v0.267.0...v0.268.0) (2027-01-01)
 
 
