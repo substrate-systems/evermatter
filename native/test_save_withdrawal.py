@@ -10,6 +10,7 @@ import signal
 import sqlite3
 import time
 import zipfile
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
@@ -520,6 +521,8 @@ def _unclocked(value):
         value = re.sub(r"_trash/\d{4}-\d\d-\d\d/\d{6}-", "_trash/<time>-", value)
         # Each program draws the id of a page that it makes.
         value = re.sub(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", "<id>", value)
+        # And the id of a link between two pages, which has no hyphens.
+        value = re.sub(r"\b[0-9a-f]{32}\b", "<id>", value)
         # A whole digest, or its first 16 digits, as a graph node keeps them of the text of its page.
         return re.sub(r"\b[0-9a-f]{16}(?:[0-9a-f]{48})?\b", "<digest>", value)
     return value
@@ -543,9 +546,12 @@ def _kinds(service, pages):
     agree."""
     found = {}
     for page in pages:
+        alike = defaultdict(list)  # the rows of a page whose keys agree without their digests
         for address, row in _derived(service, page).items():
             key = (address.table, *(str(_unclocked(part)) for part in address.key))
-            found[key] = {name: _unclocked(value) for name, value in row.items()}
+            alike[key].append({name: _unclocked(value) for name, value in row.items()})
+        for key, rows in alike.items():
+            found |= {(*key, *([number] if number else [])): row for number, row in enumerate(sorted(rows, key=repr))}
         found["text", _unclocked(page)] = {"text": _unclocked(_stored(service, page))}
         with closing(stored_rows.reader(service.state() / connection.STORE_FILENAME)) as conn:
             found["classes", _unclocked(page)] = {"classes": conn.execute(
