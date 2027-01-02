@@ -246,11 +246,11 @@ def test_a_shortened_page_title_is_refused_with_the_nearest_and_that_one_reads(h
     ("Freezer at 18", "Freezer at -18", "freezer-at-18"), ("Blood type A", "blood type A-", "blood_type-a")])
 def test_a_dash_that_is_no_separator_names_another_page_and_another_collection(harbour, held, other, same) -> None:
     page(harbour, "held", held)
-    collection(harbour, "Shelf", held, 1)
-
     assert refusal("read_page", {"page": other})["code"] == "NOT_FOUND"
-    assert refusal("query_records", {"collection": other})["code"] == "INVALID_COLLECTION_PATH"
     assert ask("read_page", {"page": same})["title"] == held
+
+    collection(harbour, "Shelf", held, 1)
+    assert refusal("query_records", {"collection": other})["code"] == "INVALID_COLLECTION_PATH"
     assert "read_as" in ask("query_records", {"collection": same})
 
 
