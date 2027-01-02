@@ -68,7 +68,8 @@ to give the person the original, see
 ## Read what the packet leaves open
 
 Use relevant held context first. A recall reply's `user_summary` and `limits` say what it left out.
-A list with `more` goes on: call `recall_context` with only that value as `more` to read its next page.
+A list with `more` goes on: call `recall_context` with that value as `more` to read its next page.
+It needs nothing else, unless the request was very long: then send the same `turn` and `conversation` too.
 Read on when the answer can stand in that list, such as a rule or a preference that you have not seen.
 An omitted lead does not show that the vault lacks the answer.
 

@@ -1443,7 +1443,7 @@
         },
         "more": {
           "type": "string",
-          "description": "A list's more value, sent alone: its next page."
+          "description": "A list's more value: its next page. Repeat a very long turn."
         },
         "limit": {
           "type": "integer",

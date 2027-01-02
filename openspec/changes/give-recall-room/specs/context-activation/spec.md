@@ -25,7 +25,7 @@ and SHALL run no model other than the retrieval scorers that ordinary recall run
 
 ### Requirement: The default connector reply fits the size asked for
 
-The JSON text of a default connector recall SHALL be at most `max_chars` long, with keys, escapes, the store block and every notice, also one that the transport adds. It SHALL be longer only where no answer fits. A connector SHALL clamp `max_chars` to 500..20000, with 20000 when unset; every other door to 500..8000, with 6000 when unset. A reply that fits SHALL be unchanged unless it owes the saving policy. REST, the CLI and `response_detail="full"` SHALL NOT be cut.
+The JSON text of a default connector recall SHALL be at most `max_chars` long, with keys, escapes, the store block and every notice. It SHALL be longer only where no answer fits. A connector SHALL clamp `max_chars` to 500..20000, with 20000 when unset; every other door to 500..8000, with 6000 when unset. A reply that fits SHALL be unchanged, apart from first pages with their counts and an owed saving policy. REST, the CLI and `response_detail="full"` SHALL NOT be cut.
 
 #### Scenario: A short reply from a memory with many skills
 
@@ -45,7 +45,7 @@ The JSON text of a default connector recall SHALL be at most `max_chars` long, w
 #### Scenario: A small memory
 
 - **WHEN** the whole reply is shorter than `max_chars` and the caller holds the saving policy
-- **THEN** the caller gets the same text as before this bound existed
+- **THEN** the caller gets the same content as before this bound existed, beside the counts and `more` of a list that goes on
 
 #### Scenario: Full detail
 

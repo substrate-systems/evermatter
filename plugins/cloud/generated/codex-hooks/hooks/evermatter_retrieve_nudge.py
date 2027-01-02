@@ -4737,7 +4737,8 @@ _PAGED_LISTS = (  # nosemgrep: ep-word-set -- closed wire fields of the activati
     ("turn_slice", "items"), ("stance", "items"), ("domain_profiles", "profiles"), ("skills", "items"), ("map", "items"),
 )
 _PAGING_HEADER = (
-    "- lists that go on; call `recall_context` with only the value as `more` for the next page, and `limit` for its size:"
+    "- lists that go on; call `recall_context` with the value as `more` for the next page (after a very long "
+    "message, with the same turn too), and `limit` for its size:"
 )
 _PAGING_MAX_CHARS = 1500
 #: `recall_pages.DIGEST_CHARS`: a value ends with one digest of this length for each item behind it.

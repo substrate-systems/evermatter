@@ -43,7 +43,7 @@ SUBJECTS = (
     Subject("choir-rehearsal-rota", "What applies to the choir rehearsal rota?",
             "Choir rehearsal rota week {n} keeps the altos beside the organ and ends with the slow psalm", "choir-warm-up"),
 )
-RULES = 12
+RULES = 14
 
 
 @pytest.fixture(params=SUBJECTS, ids=lambda subject: subject.page)
@@ -93,9 +93,7 @@ def test_an_ordinary_reply_holds_every_rule_and_skill_that_was_found(recall, sub
 
     assert "omitted" not in reply
     assert len(reply["standing_rules"]["items"]) == RULES
-    skills = reply["skills"]
-    named = [*(item["name"] for item in skills["items"]), *skills["names"]["skill"]]
-    assert sum(name.startswith(subject.skill) for name in named) == 12
+    assert sum(item["name"].startswith(subject.skill) for item in reply["skills"]["items"]) == 12
     assert recall_fit.text_chars(reply) <= working_set.REPLY_CHARS
 
 
@@ -117,8 +115,7 @@ def test_every_size_gets_an_answer(recall) -> None:
 
 def test_a_larger_reply_brings_no_weaker_leads(recall) -> None:
     """With the larger room given to the leads, pages that share one word with the turn filled it."""
-    page = _leads(recall())
-    assert page == _leads(recall(max_chars=6000, response_detail="full"))[:len(page)]
+    assert _leads(recall()) == _leads(recall(max_chars=6000, response_detail="full"))
 
 
 def test_a_bound_that_the_vault_sets_still_holds(recall, vault: Path) -> None:

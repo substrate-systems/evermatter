@@ -9005,7 +9005,7 @@ def op_activate_context(
         response_detail: compact (default) fits most calls; full adds debugging diagnostics.
         repository: Your repository's git remote, or its key.
         repositories: Git remote URLs of the task's repositories, newest first; at most 4.
-        more: A list's more value, sent alone: its next page.
+        more: A list's more value: its next page. Repeat a very long turn.
         limit: Items on that page, or on each first page; at most 100.
     """
     # Every door reads `more` and `limit` itself (`recall_pages.dispatch`): a page is cut after the terminal filter.

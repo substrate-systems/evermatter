@@ -169,6 +169,7 @@ resolution:
 # without an index on the order field (0..2000). Override any of them with `budgets: {stance_max_chars: 2400}`.
 # A reply shows the first page of each list, and a `more` value that reads the next one. `<list>_page` is how many
 # items a first page holds (1..100), under the name that the reply gives the list: `task_context_page` for the leads.
+# The map and the skills come as far as the recall chose them, so their pages are the most that a page can be.
 budgets:
   stance_max_chars: 1600
   skills_max_chars: 8000
@@ -191,16 +192,16 @@ budgets:
   records_rows: 5
   records_deadline_ms: 400
   records_scan_rows: 200
-  positions_page: 10
-  standing_rules_page: 12
+  positions_page: 20
+  standing_rules_page: 20
   matching_lines_page: 6
-  stance_page: 10
-  task_context_page: 5
-  turn_slice_page: 10
-  map_page: 8
-  skills_page: 8
-  domain_profiles_page: 10
-  domain_registers_page: 10
+  stance_page: 20
+  task_context_page: 20
+  turn_slice_page: 20
+  map_page: 100
+  skills_page: 100
+  domain_profiles_page: 20
+  domain_registers_page: 20
 
 # The shipped referential seed: what makes a turn point back at recent work.
 # A cue is matched on whole words, never inside a longer one. The filler

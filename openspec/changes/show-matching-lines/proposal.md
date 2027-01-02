@@ -2,7 +2,7 @@
 
 ## Why
 
-A recall can reach the page that answers a message and never show the line that gives the answer. A lead carries its page's title and its opening. The blocks that quote lines of a reached page choose them by kind: `positions` by the trait `position`, `standing_rules` by the trait `standing`. A line of any other kind stays unseen until the agent opens the page, and an agent that sees several lines of a page seldom does.
+A recall can reach the page that answers a message and never show the line that gives the answer. A lead carries its page's title and its opening. The blocks that quote lines of a reached page choose them by kind: `positions` by the trait `position`, `standing_rules` by the trait `standing`. A line of any other kind stays unseen until the agent opens the page. The reply tells the agent to open the page before it relies on it; the line then costs a further call.
 
 A `search_memory` call with the same words quotes exactly that line. The recall then serves less than the plain search beside it.
 
@@ -14,8 +14,8 @@ An invented example: a page about a touring bicycle holds three preferences and 
 - The unit search that the packet's own lanes and `search_memory` use ranks the lines. Nothing new ranks or chooses.
 - The pages are those of the task context, of the turn slice and of the domain profiles that the turn touched. The type of a page does not matter.
 - A line that the reply already shows in `positions`, `standing_rules`, the stance or `domain_profiles` is not repeated.
-- At most three lines of one page and six in one reply, within 8,000 characters.
-- When a reply must be cut, the block outlives the general lists and the positions.
+- At most three lines of one page and six on the first page of the block, within 8,000 characters. A next page (`page-recall-lists`) reads past all three bounds.
+- When a reply must be cut, the block shortens to three lines with the other lists, and goes only after the general lists, the records and the positions.
 - The summary names the leads that the message itself names before other leads. The order of the leads does not change.
 - The read engine serves the same block, or leaves the recall to Python.
 

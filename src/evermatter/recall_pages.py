@@ -4,13 +4,14 @@ A recall decides what a turn reaches and in which order; nothing here ranks or c
 first page in whole items. A list that is read to its end says how many items it has (`total`) and how many are still to
 read (`remaining`). A ranked list has no true end, so it says only that more may match. Both carry `more`.
 
-`more` needs nothing beside it: it holds the list, the words and keys that the recall had where the list depends on
-them, and a short digest of each item shown. Where those words are too long to travel, the caller sends them again. The
+`more` holds the list, the words and keys that the recall had where the list depends on them, and a short digest of each
+item shown, so it needs nothing beside it. Only where those words are too long to travel, the caller sends them again. The
 digests stand behind the last dot in the order of the items, so a reader that prints fewer items, such as the prompt
 hook, cuts the value to the ones it printed (`digests`).
 
-A page compiles the same recall again with room for that one list, for whoever asks now: the value holds no authority
-and names no item, so a caller sees in a page only what a recall would show it. It runs after the terminal filter of
+A page compiles the same recall again with room for that one list, for whoever asks now: the value grants
+nothing, so a caller sees in a page only what a recall would show it. Whoever holds the value can read the words and refs
+that the recall was asked with: they are packed, not encrypted. It runs after the terminal filter of
 every door (`dispatch`), on the packet that either engine or Python compiled.
 """
 
@@ -50,7 +51,7 @@ _MAX_RAW_BYTES = 16_000
 #: The characters that one list may take while a page of it is compiled.
 PAGE_ROOM = 200_000
 MAX_PAGE = 100
-#: How few items a list keeps before another list goes to nothing.
+#: How few items the fit leaves of a list before another list goes to nothing. The skills and the rows yield later.
 MIN_PAGE = 3
 #: The words and keys of a recall that decide what a turn reaches. `continuity` is not one: it says what the caller
 #: holds, and its token is long. A caller that sends it again with `more` gets the subjects that it carries.
@@ -89,7 +90,7 @@ _NOT_SHOWN = re.compile(r"Not shown: (\d+)\.")
 
 #: Said once in a reply with a list that goes on.
 GUIDE = (
-    "A list with `more` goes on: call <tool> with that value as `more`. `limit` sets the items of that page, or of every "
+    "A list with `more` goes on: call <tool> with that value as `more`; if the request was very long, send the same turn and conversation too. `limit` sets the items of that page, or of every "
     "first page when it comes with a turn. The owner sets a first page for every recall with `budgets` in the vault's "
     "activation conventions, as in standing_rules_page."
 )

@@ -24,7 +24,7 @@ Only semantic units are lines: typed lines and blocks of compiled pages. A plain
 
 ### 4. Bounds
 
-Three lines of a page and six of a reply keep one page from filling the block. 8,000 characters is the most that a vault can give `positions`. It is a constant, because no case asks for a setting. A line that does not fit is named by reference and costs no other line its place.
+Three lines of a page and six of a reply keep one page from filling the block. 8,000 characters is the most that a vault can give `positions`. It is a constant, because no case asks for a setting. These bounds hold for a first page; a next page of the block (`page-recall-lists`) has none of them. A line that does not fit is named by reference and costs no other line its place.
 
 The block runs under the time cap of the rules in force, `request_budget.standing_rules_seconds()`. It compiles after every block whose lines it must not repeat.
 
@@ -36,7 +36,7 @@ The block runs under the time cap of the rules in force, `request_budget.standin
 
 ### 6. Place and cut
 
-The block stands after `positions` and `standing_rules` and before the agenda. `recall_fit` cuts it after the general lists, the records and the positions, and before the leads and the rules.
+The block stands after `positions` and `standing_rules` and before the agenda. `recall_fit` first shortens it to three lines, as it does with the other lists. It drops the block after the general lists, the records and the positions, and before the leads and the rules.
 
 A reply in which no line matched, and nothing failed, carries no block: its absence means that nothing was found. A failure is a state with its reason, and `limits` names it.
 

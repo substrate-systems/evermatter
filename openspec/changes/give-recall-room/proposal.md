@@ -2,7 +2,7 @@
 
 ## Why
 
-A recall found rows, rules in force and skills, and then cut them to keep a fixed small size. The agent answered without them and did not know that they were there. At a small size the recall was refused.
+A recall found rows, rules in force and skills, and then cut them to keep a fixed small size. The reply named what it had cut and told the agent to ask again with a larger `max_chars`. That cost a second call, and the largest size was 8,000 characters, which can be too small for all of it. At a size with no room for an answer the recall was refused.
 
 ## What Changes
 
@@ -10,6 +10,7 @@ A recall found rows, rules in force and skills, and then cut them to keep a fixe
 - No recall is refused for its size. Notices and the status shorten first, and then the reply grows until an answer fits.
 - The leads are chosen for the same size as before, so the added room holds rows, rules, skills and the status, and no weaker leads.
 - The command line, the API and the prompt hook keep their sizes.
+- How many items of each list a reply shows first is set in `page-recall-lists`. Its shipped pages hold all fourteen rules and twelve skills of this change's test memories.
 
 ## Capabilities
 

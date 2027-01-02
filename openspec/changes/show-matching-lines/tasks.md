@@ -17,7 +17,7 @@ Test names without a file are in `tests/test_matching_lines.py`.
 
 ## 3. The reply
 
-- [x] 3.1 Cut the block only after the general lists, the records and the positions. Evidence: `test_the_lines_outlive_the_general_lists_at_a_small_size`.
+- [x] 3.1 Drop the block only after the general lists, the records and the positions. Evidence: `test_the_lines_outlive_the_general_lists_at_a_small_size`.
 - [x] 3.2 Let the summary name the pages that the message names before other leads, without a change to the order of the leads, and never say that nothing matches beside a line. Evidence: `test_the_summary_names_the_page_that_the_message_names`, `test_the_summary_does_not_deny_a_match_beside_a_line`.
 - [x] 3.3 Render the block in the hook, and keep the references of its lines, without their text, in the record of what was served. Evidence: `test_the_hook_renders_the_lines_after_the_positions_and_before_the_leads`, `test_the_hook_says_when_the_lines_could_not_be_read`, `test_the_served_record_names_the_lines_and_keeps_no_text`.
 - [x] 3.4 Describe the block in the shipped skill and rebuild the plugin copies.

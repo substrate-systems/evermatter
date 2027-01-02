@@ -480,11 +480,18 @@ def test_what_the_turn_reached_outlives_what_rides_on_every_call(vault: Path, re
     assert reply["turn_slice"]["items"] and reply["standing_rules"]["items"] and reply["task_context"]["candidates"]
 
 
-def test_the_default_size_holds_every_kind_of_thing_that_the_turn_reached(vault: Path, reply_text) -> None:
-    reply = json.loads(reply_text(_packet()))
+def test_a_small_size_can_hold_fewer_leads_and_says_how_to_read_on(vault: Path, reply_text) -> None:
+    """The rows and the skills outlast a long list of leads, which keeps a short page and its next one."""
+    leads = json.loads(reply_text(_packet(), max_chars=CUT))["task_context"]
 
-    assert len(reply["positions"]["items"]) == 4 and len(reply["task_context"]["candidates"]) >= recall_pages.MIN_PAGE
-    assert reply["task_context"]["more_may_match"] and reply["task_context"]["more"], "the other leads are on the next page"
+    assert recall_pages.MIN_PAGE <= len(leads["candidates"]) < 6
+    assert leads["more_may_match"] and leads["more"]
+
+
+def test_the_default_size_holds_every_kind_of_thing_that_the_turn_reached(vault: Path, reply_text) -> None:
+    reply = json.loads(reply_text(_packet(), max_chars=None))
+
+    assert len(reply["positions"]["items"]) == 4 and len(reply["task_context"]["candidates"]) == 6
     assert reply["records"]["entries"][0]["rows"] and reply["turn_slice"]["items"] and reply["standing_rules"]["items"]
     assert reply["agenda"]["today"], "the agenda keeps its rows while the turn's own material fits beside them"
 
@@ -793,7 +800,6 @@ def test_a_recall_that_had_room_for_no_lead_says_so(vault: Path, reply_text, siz
 
 def _without_pages(reply: dict[str, Any]) -> dict[str, Any]:
     counts = (recall_pages.TOTAL, recall_pages.REMAINING, recall_pages.MORE, recall_pages.MAY_MATCH)
-    reply = {**reply, "task_context": {**reply["task_context"], "candidates": reply["task_context"]["candidates"][:5]}}
     return {name: {key: value for key, value in block.items() if key not in counts} if name in recall_pages.LISTS else block
             for name, block in reply.items() if name != recall_pages.PAGING}
 

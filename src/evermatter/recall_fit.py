@@ -5,8 +5,9 @@ bounds of their own beside it, so the reply came out longer than its caller aske
 release and the projection's own choices, on the released packet alone: it reads the blocks' wire shapes and nothing
 that one engine only could tell it.
 
-What rides on every call yields first, then the turn's own skills, and what this turn reached stays longest. The saving
-policy shortens and never goes. A reply that already fits is returned as it is.
+Long lists shorten to a short page first. Then what rides on every call yields, then the turn's own skills, and what
+this turn reached stays longest. The saving policy shortens and never goes. A reply that already fits is returned as it
+is.
 """
 
 from __future__ import annotations
@@ -17,6 +18,9 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from . import agenda, capabilities, prominence, read_next_action, recall_pages, recall_summary
+
+#: The guide to next pages takes room from what was found only where it is at most one part in so many of the reply.
+GUIDE_SHARE = 20
 
 #: The reply's field that names each block the fit cut, in part or whole.
 OMITTED = "omitted"
@@ -35,7 +39,7 @@ _TELLS_ITSELF = ("positions", _RULES, "stance", "map", "domain_profiles", "domai
 #: them. What rides on every call goes before what the turn reached: the owner reads the first again on any call.
 _STEPS: tuple[tuple[str, str], ...] = (
     (_RULES, _ABOUT),
-    # Every list keeps a short page before any list goes to nothing.
+    # These lists shorten to a short page before the skills and the rows yield, and before any list goes to nothing.
     ("domain_registers", _PAGE), ("map", _PAGE), ("stance", _PAGE), ("domain_profiles", _PAGE), ("turn_slice", _PAGE),
     # The rest of the saving policy is one call away, and stays owed.
     (_POLICY, _GONE),
@@ -169,12 +173,22 @@ def fit(
     that the reply needs more room: its status alone does not fit, or it would hold nothing that the turn reached
     although something was found.
     """
-    fitted = _fitted(packet, appended, limit, turn=turn, own_chars=own_chars, grows=grows, policy_in_full=policy_in_full,
-                     pager=pager)
-    if fitted is not None and recall_pages.goes_on(fitted.reply):
-        guided = fitted.reply | {recall_pages.PAGING: recall_pages.guide()}
-        fitted = fitted._replace(reply=guided) if text_chars(guided) <= limit else fitted
-    return fitted
+    def fitting(room: float) -> Fitted | None:
+        return _fitted(packet, appended, room, turn=turn, own_chars=own_chars, grows=grows, policy_in_full=policy_in_full,
+                       pager=pager)
+
+    fitted = fitting(limit)
+    if fitted is None or not recall_pages.goes_on(fitted.reply):
+        return fitted
+    guide = {recall_pages.PAGING: recall_pages.guide()}
+    if text_chars(fitted.reply | guide) > limit:
+        # A reply that is full of lists that go on still says how to read on, unless the guide would take much of it.
+        room = text_chars(guide)
+        shorter = fitting(limit - room) if room * GUIDE_SHARE <= limit else None
+        if shorter is None:
+            return fitted
+        fitted = shorter
+    return fitted._replace(reply=fitted.reply | guide)
 
 
 def _fitted(packet: dict[str, Any], appended: Mapping[str, Any], limit: float, **options: Any) -> Fitted | None:

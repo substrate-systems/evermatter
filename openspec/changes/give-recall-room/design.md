@@ -12,4 +12,4 @@ Both engines compile a packet, and the connector's last step fits it to the size
 
 ## Risks
 
-- Longer replies cost more tokens. A caller can name a smaller `max_chars`.
+- Longer replies cost more tokens. A caller can name a smaller `max_chars`. At a small size the reply can then show fewer leads than before this change and `page-recall-lists`, because rows and skills stay longer; `more` reads the rest.

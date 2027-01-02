@@ -31,7 +31,7 @@ The lines SHALL be ordered by the lexical unit search that `search_memory` uses,
 - **THEN** the short line comes before the block
 
 ### Requirement: The Block Repeats No Line And Has Fixed Bounds
-The block SHALL leave out a line whose text the reply shows in `positions`, `standing_rules`, the stance or `domain_profiles`. It SHALL serve at most three lines of one page, six lines in all and 8,000 characters. A line that does not fit SHALL be named in `overflow_refs`, or counted in `omitted`, and SHALL NOT cost a shorter line its place. The block SHALL run within the time cap of the rules in force.
+The block SHALL leave out a line whose text the reply shows in `positions`, `standing_rules`, the stance or `domain_profiles`. A first page of it SHALL serve at most three lines of one page, six lines in all and 8,000 characters; a next page SHALL have none of these bounds. A line that does not fit SHALL be named in `overflow_refs`, or counted in `omitted`, and SHALL NOT cost a shorter line its place. The block SHALL run within the time cap of the rules in force.
 
 #### Scenario: A position that also matches
 - **WHEN** a line is shown as a position and matches the message
@@ -86,11 +86,11 @@ The block SHALL be `ready` or `partial` when it shows lines, and `unavailable` w
 - **THEN** the block shows the lines of the other page with state `partial`
 
 ### Requirement: The Lines Outlive The General Lists
-When the reply is cut to its size, `matching_lines` SHALL give way only after the general lists, `records`, `subject_records` and `positions`. It SHALL stand after `positions` and `standing_rules` in the reply. The retrieve hook SHALL show it after them.
+When the reply is cut to its size, `matching_lines` SHALL shorten to no fewer than three lines at first, with the other lists, and SHALL be dropped only after the general lists, `records`, `subject_records` and `positions`. It SHALL stand after `positions` and `standing_rules` in the reply. The retrieve hook SHALL show it after them.
 
-#### Scenario: The default size with a long list of skills
-- **WHEN** a connector asks for the default size in a vault with many skills, and the packet does not fit
-- **THEN** the skills are cut and the matching lines stand whole
+#### Scenario: A small size with a long list of skills
+- **WHEN** a connector asks for 6,000 characters in a vault with many skills, and the packet does not fit
+- **THEN** the skills are cut and the best matching lines stand, each whole
 
 ### Requirement: Both Engines Give The Same Lines
 For a recall that the read engine serves, `matching_lines` and the summary SHALL equal Python's. When the engine cannot give the same block, it SHALL leave the recall to Python.
