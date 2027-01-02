@@ -29,12 +29,6 @@ if os.name == "nt":  # program lookup leaves out the working directory
     os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
 
 
-def _cache_dir(home: Path, kind: str) -> Path:
-    """The `.cache` folder an earlier release made while it exists, else the Evermatter one (design D6)."""
-    old = Path(home) / ".cache" / f"exomem-{kind}"
-    return old if os.path.lexists(old) else Path(home) / ".cache" / f"evermatter-{kind}"
-
-
 @cache
 def optional_sibling_module(filename: str):
     """Load the module deployed beside this script as `filename`, or `None` when it is absent.
@@ -426,7 +420,7 @@ def client_state_root(home: Path, client: str) -> Path:
     # Keeps the pre-rename directory name: `_state_root_binding` hashes this path into every
     # checkpoint and refresh-metadata file, so renaming it would invalidate each installed profile's
     # saved state. The directory is in the person's home cache and no package or tool text shows it.
-    return _cache_dir(Path(home), "continuation") / client
+    return Path(home) / ".cache" / "exomem-continuation" / client
 
 
 def session_state_dir(home: Path, client: str, session_id: str) -> Path:
@@ -475,7 +469,7 @@ def _rearm_nudges(home: Path, session_id: str) -> None:
     (`tests/test_nudge_diet.py` asserts the derivations agree). Never raises.
     """
     # Keeps the pre-rename name; a separate change renames the state directories with migration.
-    state_dir = _cache_dir(Path(home), "nudge")
+    state_dir = Path(home) / ".cache" / "exomem-nudge"
     for name in (
         re.sub(r"[^A-Za-z0-9_.-]", "_", session_id or "default")[:128],
         "retrieve_" + re.sub(r"[^A-Za-z0-9_.-]", "_", session_id or "default")[:120],
@@ -1935,8 +1929,8 @@ def validate_nudge_home(home: Path, client: str | None = None) -> None:
     """Read-only installation preflight for the selected profile's state chain."""
     home = Path(home).absolute()
     # Keeps the pre-rename name; a separate change renames the state directories with migration.
-    state = _cache_dir(home, "nudge")
-    continuation = _cache_dir(home, "continuation")
+    state = home / ".cache" / "exomem-nudge"
+    continuation = home / ".cache" / "exomem-continuation"
     directories = [home, home / ".cache", state, continuation]
     if client is not None:
         directories.extend([continuation / client, continuation / client / ".activation"])
@@ -2001,7 +1995,7 @@ HOOK_CADENCE_MAX_AGE_SECONDS = 86400
 
 
 def hook_cadence_path(hook_home: Path) -> Path:
-    return _cache_dir(hook_home, "nudge") / "hook_cadence"
+    return hook_home / ".cache" / "exomem-nudge" / "hook_cadence"
 
 
 def stored_hook_cadence(
@@ -2123,7 +2117,7 @@ def add_nudge_mark(hook_home: Path, client: str, session_id: str, kind: str) -> 
     name = _mark_prefix(client, session_id) + kind
     if kind != "typed":
         name += f"_{time.time_ns()}_{secrets.token_hex(4)}"
-    write_nudge_file(_cache_dir(Path(hook_home), "nudge") / name, b"1")
+    write_nudge_file(Path(hook_home) / ".cache" / "exomem-nudge" / name, b"1")
 
 
 def take_nudge_marks(hook_home: Path, client: str, session_id: str) -> list[str]:
@@ -2135,7 +2129,7 @@ def take_nudge_marks(hook_home: Path, client: str, session_id: str) -> list[str]
     prefix = _mark_prefix(client, session_id) if session_id else None
     try:
         with _open_secure_directory(
-            _cache_dir(Path(hook_home), "nudge"), create=False
+            Path(hook_home) / ".cache" / "exomem-nudge", create=False
         ) as directory:
             _require_trusted_directory(directory)
             now = time.time()

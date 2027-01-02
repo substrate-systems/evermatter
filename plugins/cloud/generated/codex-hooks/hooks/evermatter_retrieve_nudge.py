@@ -336,12 +336,6 @@ _COMPAT_NEXT_ACTION = {'ambiguous': 'These candidates need a choice. Call `recal
 KIND_SKILL = 'skill'
 
 
-def _cache_dir(home: Path, kind: str) -> Path:
-    """The `.cache` folder an earlier release made while it exists, else the Evermatter one (design D6)."""
-    old = Path(home) / ".cache" / f"exomem-{kind}"
-    return old if os.path.lexists(old) else Path(home) / ".cache" / f"evermatter-{kind}"
-
-
 def task_lead_label(item: Mapping[str, Any]) -> str:
     """Label a task lead for packet budgeting and the standalone hook."""
     if item.get("kind") == KIND_SKILL:
@@ -890,7 +884,7 @@ def _is_obvious_control_prompt(prompt: str, max_chars: int) -> bool:
 def _cooldown_stamp_ok(key: str, cooldown: int) -> tuple[bool, Path]:
     """Timestamp-file cooldown (mtime-based)."""
     # Keeps the pre-rename name; a separate change renames the state directories with migration.
-    state_dir = _cache_dir(_hook_home(), "nudge")
+    state_dir = _hook_home() / ".cache" / "exomem-nudge"
     stamp = state_dir / key
     if cooldown <= 0:
         return True, stamp
@@ -957,7 +951,7 @@ def _deferred_capture_reminder(data: object, max_chars: int | None = None) -> st
             f"{_hook_client()}\0{session_id}".encode("utf-8", "surrogatepass")
         ).hexdigest()[:32]
         # Keeps the pre-rename name; a separate change renames the state directories with migration.
-        marker = _cache_dir(_hook_home(), "nudge") / f"pending_{digest}"
+        marker = _hook_home() / ".cache" / "exomem-nudge" / f"pending_{digest}"
         try:
             age = time.time() - marker.stat().st_mtime
         except OSError:
@@ -1174,7 +1168,7 @@ def _stale_hooks_line(data: object, deadline: float, max_chars: int | None = Non
         session = str(data.get("session_id") or data.get("sessionId") or time.strftime("%Y-%m-%d"))
         digest = hashlib.sha256(f"{_hook_client()}\0{session}".encode("utf-8", "surrogatepass")).hexdigest()[:32]
         # Keeps the pre-rename name; a separate change renames the state directories with migration.
-        path = _cache_dir(_hook_home(), "nudge") / _STALE_CHECK_NAME
+        path = _hook_home() / ".cache" / "exomem-nudge" / _STALE_CHECK_NAME
         try:
             state = json.loads(path.read_bytes()[:_STAMP_MAX_BYTES])
         except (OSError, ValueError):
@@ -2628,7 +2622,9 @@ def activation_token_path(home, client: str, session_id: str) -> Path:
         f"{client}\0{session_id}".encode("utf-8", "surrogatepass")
     ).hexdigest()[:20]
     return (
-        _cache_dir(Path(home), "continuation")
+        Path(home)
+        / ".cache"
+        / "exomem-continuation"
         / client
         / ".activation"
         / f"{(safe or 'session')[:48]}-{digest}.token"
