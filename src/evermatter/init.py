@@ -518,6 +518,7 @@ def init_vault(
     vault_root: Path,
     *,
     force: bool = False,
+    in_empty_folder: bool = False,
     initialize_state: bool = True,
     vault_layout: Layout | str | None = None,
 ) -> dict:
@@ -528,8 +529,9 @@ def init_vault(
     folder that already is a vault keeps its layout: ``init`` never converts a vault, and an explicit
     `vault_layout` that differs from it raises ``LayoutError``. It raises ``FileExistsError`` for an
     existing vault unless ``force=True`` (which overlays the scaffold without deleting any existing
-    file or replacing one in `_Schema/`). A genuinely new vault also receives its empty external state manifest, which records that
-    the vault starts in shared original storage. The layout is active at once when this process proves
+    file or replacing one in `_Schema/`). With ``in_empty_folder=True`` a `Knowledge Base` folder that a person
+    made by hand and that holds no file is a new vault too. A genuinely new vault also receives its empty
+    external state manifest, which records that the vault starts in shared original storage. The layout is active at once when this process proves
     launcher support, and otherwise at the first service start that does (``original_storage`` in the
     result says which). Callers building a renameable staging vault must pass ``initialize_state=False``,
     initialize state only after publication and then call ``original_pool.activate_new``, because the
@@ -553,8 +555,7 @@ def init_vault(
     if force and _store_mode(vault_root):
         return _overlay_in_store(vault_root)
     vault_root.mkdir(parents=True, exist_ok=True)
-    # A `Knowledge Base` folder that a person made by hand, with nothing in it, is a new vault of that layout.
-    fresh_vault = existing is None or not force and not needed_pages.shows_a_vault(vault_root)
+    fresh_vault = existing is None or in_empty_folder and not needed_pages.shows_a_vault(vault_root)
     if fresh_vault and chosen is Layout.ROOT:
         layout.write_record(vault_root, chosen, _unmanaged_entries(vault_root))
     layout.bind(vault_root)

@@ -45,7 +45,7 @@ from evermatter.domain_packs import record
 from evermatter.governance.principal import library_scope
 from evermatter.schema import load_source_schema
 from evermatter.vault import read_guarded_text
-from evermatter.vault_store import default_migration, read
+from evermatter.vault_store import cli_fence, default_migration, read
 from evermatter.vault_store import mode as store_mode
 
 vault_root = default_migration_tests.vault_root
@@ -110,9 +110,10 @@ def test_setup_writes_nothing_where_the_pages_of_a_known_vault_are_away(tmp_path
     home.mkdir(parents=True)
     init.init_vault(vault, vault_layout=vault_layout)
     manifest = Path(state_paths.vault_state_dir(vault)) / state_migration.MANIFEST_NAME
-    text = manifest.read_text(encoding="utf-8")
-    manifest.write_text({"complete": text, "unfinished": text.replace('"complete"', '"in-progress"'), "unreadable": "{"}[record],
-                        encoding="utf-8")
+    if record == "unfinished":
+        manifest.write_text(json.dumps(json.loads(manifest.read_text(encoding="utf-8")) | {"state": "in-progress"}), encoding="utf-8")
+    elif record == "unreadable":
+        manifest.write_text("{", encoding="utf-8")
     shutil.rmtree(vault)
     wrapper = vault / "Knowledge Base"
     if left != "no folder":
@@ -123,9 +124,12 @@ def test_setup_writes_nothing_where_the_pages_of_a_known_vault_are_away(tmp_path
         wrapper.symlink_to(tmp_path / "drive" / "kb", target_is_directory=True)
     before = _names(vault)
 
-    code, out = _setup(vault, home, Recorder())
-
-    assert code == 1 and "Connect its drive" in out and "evermatter init --force" in out
+    if record == "unreadable":
+        with pytest.raises(cli_fence.StoreFenceRefusal, match="evermatter doctor"):
+            _setup(vault, home, Recorder())
+    else:
+        code, out = _setup(vault, home, Recorder())
+        assert code == 1 and "Connect its drive" in out and "evermatter init --force" in out
     assert _names(vault) == before
 
 
