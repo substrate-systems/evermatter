@@ -7,6 +7,7 @@ away from the instant, several spellings of one instant, and rows without a date
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import random
 from contextlib import contextmanager
@@ -140,6 +141,37 @@ def test_a_date_kept_in_another_spelling_keeps_the_whole_scan(store):
     asked = [{"sort_by": "date", "limit": 3}]
     assert selections(store, asked) == selections(store, asked, decline=True)
     assert selections(store, [{"sort_by": "at", "limit": 3}])[1] == 1
+
+
+def test_an_hour_of_24_stays_on_its_written_day(store):
+    late = [{"title": f"Late {number}", "at": f"2026-07-0{number}T24:00:00{OFFSETS[number]}"} for number in range(1, 7)]
+    make(store, count=60, last=late)
+    asked = [{"sort_by": "at", "descending": down, "limit": 2, "offset": skip, "date_column": "at", "date_to": "2026-07-04"}
+             for down in (True, False) for skip in (0, 2)]
+    asked += [{"limit": 9, "date_column": "at", "date_from": f"2026-07-0{day}"} for day in range(1, 7)]
+    assert selections(store, asked) == (selections(store, asked, decline=True)[0], len(asked))
+
+
+def test_a_queued_read_charges_as_many_rows_as_the_whole_scan(store):
+    make(store, count=120)
+    charged = []
+    for decline in (True, False):
+        with narrowings(decline) as made, runtime.read_session(store.root, store.handle.path) as session:
+            session.queued_records = True
+            admitted = session.admit(CID)
+            plan = legacy.normalize(columns_available=admitted.fields, sort_by="at", limit=3)
+            found = sqlite.execute_legacy(admitted, plan, path="Items", format="sqlite", lead=0)
+            charged.append((found, session._estimated_visits))
+        assert made == [not decline]
+    assert charged[0] == charged[1] and charged[0][1] >= 120
+
+
+def test_rows_the_asker_may_not_see_keep_the_whole_scan(store):
+    make(store, count=60)
+    with runtime.read_session(store.root, store.handle.path) as session:
+        admitted = dataclasses.replace(session.admit(CID), membership_sql="i.row_id % 2 = 0", visible_count=30)
+        plan = legacy.normalize(columns_available=admitted.fields, sort_by="at", limit=3)
+        assert day_index.narrow(admitted, plan, [], lead=0) is None
 
 
 def test_a_collection_shown_as_one_page_per_row_keeps_the_whole_scan(store):

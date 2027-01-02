@@ -16,7 +16,7 @@ import datetime as dt
 import json
 from dataclasses import dataclass
 
-from ..collection_store import governance, index_migrations, typed_storage
+from ..collection_store import derived_rows, governance, index_migrations, typed_storage
 from ..collection_store.native_layout import Codec
 from ..collection_store.native_projections import NativeProjectionPlan
 from .legacy import LegacyQuery
@@ -93,8 +93,11 @@ def narrow(admitted: AdmittedCollection, query: LegacyQuery, predicates: list[di
     session = admitted.session
     if field is None or query.aggregate or admitted.membership_sql != "1" or field in session._projected_fields:
         return None
-    if session._field_plans[admitted.collection_id].manifest.view_mode != governance.SUMMARY:
-        return None  # Only a summary collection stores native rows, and its input order is the item key alone.
+    manifest = session._field_plans[admitted.collection_id].manifest
+    if manifest.view_mode != governance.SUMMARY or manifest.storage.strategy == "markdown-log":
+        return None  # Only a summary collection stores native rows, and only outside a log is its order the item key.
+    if session.row_source(admitted.collection_id) is not derived_rows.STORE:
+        return None  # Imported rows and their index lie in another file, which this module does not read.
     lower, upper = [], []
     for predicate in predicates:
         side = lower if predicate.get("op") in _FROM else upper if predicate.get("op") in _TO else None

@@ -594,6 +594,21 @@ def test_the_legacy_query_arguments_read_a_derived_collection_through_the_typed_
         ("2026-11-02", 0), ("2026-11-02", 1), ("2026-11-02", 2)]
 
 
+def test_a_plain_date_order_never_reads_an_imported_collection_by_the_stores_own_index(derived):
+    """Its rows and their index lie in another file, and the store's own table of it is empty."""
+    from evermatter.query_engine import legacy, runtime, sqlite
+
+    text = _mixed_manifest(location_key=False)
+    text = text if "indexes:" in text else text.replace("item_schema:", "indexes:\n  by_day: {keys: [{field: day}]}\nitem_schema:", 1)
+    writer, job = derived("plain-date-order", {"samples/mixed.json": MIXED_DOCUMENT}, text=text, mapping=MIXED_MAPPING)
+    finish(writer, job)
+    with runtime.read_session(writer.root, writer.handle.path) as session:
+        admitted = session.admit(DERIVED)
+        plan = legacy.normalize(columns_available=admitted.fields, sort_by="day", limit=2)
+        found = sqlite.execute_legacy(admitted, plan, path="Items", format="sqlite", lead=0)
+    assert (found.total_rows, found.total_matched, len(found.row_ids)) == (len(_mixed_source()), len(_mixed_source()), 2)
+
+
 def test_a_legacy_negation_on_a_derived_collection_keeps_the_rows_that_lack_the_field(derived):
     """Defect: the typed engine lets a missing cell satisfy no comparison, so `ne` and `nin` on a derived
     collection dropped every row without the field, which the same filter on a stored collection returns."""
