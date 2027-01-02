@@ -71,6 +71,21 @@ def strip_block(source: bytes, *, keep_mine: bool = False) -> bytes:
     return _split_block(source, keep_mine=keep_mine)[0]
 
 
+def strip_last_block(source: bytes) -> bytes:
+    """The page without the projected block that ends it; a marker line before that block is the page's own text.
+
+    For a check that reads what a page quotes: an imported text can be a copy of another page with its block, or a text
+    about the markers. ``strip_block`` serves a save, which cannot tell such a line from a damaged block and refuses it.
+    """
+    start = source.rfind(b"\n" + _OPEN)
+    if start < 0:
+        return source
+    cut = start - 1 if source.endswith(b"\r", 0, start) else start
+    if _split_block(source[cut:], keep_mine=False)[0]:
+        raise _damaged_markers()
+    return source[:cut]
+
+
 def _split_block(source: bytes, *, keep_mine: bool) -> tuple[bytes, bytes, bytes]:
     """Return the authored body, exact projection block and its rendered lines."""
     if BLOCK_MARKER not in source:

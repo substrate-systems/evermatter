@@ -1768,12 +1768,21 @@ async def run_check(link: Link, number: int, task: str, name: str,
           f"{(record.failure or {}).get('message', '')[:1500]}", flush=True)
 
 
+def resource_labels(run_id: str, label: str | None, image_label: str | None) -> tuple[list[str], list[str]]:
+    """The labels of a run's resources and of its image: its own id always, so a leftover names its run."""
+    labels, image_labels = infra.docker_labels(run_id), infra.docker_labels(run_id, image=True)
+    if label:
+        labels += ["--label", label]
+    if image_label:
+        image_labels += ["--label", image_label]
+    return labels, image_labels
+
+
 async def run_link(args: argparse.Namespace) -> int:
     run_id = secrets.token_hex(4)
     workdir = args.workdir or Path(os.environ.get("RUNNER_TEMP", "/tmp")) / f"exomem-k3s-link-{run_id}"
     workdir.mkdir(parents=True, exist_ok=True)
-    labels = ["--label", args.label] if args.label else []
-    image_labels = ["--label", args.image_label] if args.image_label else []
+    labels, image_labels = resource_labels(run_id, args.label, args.image_label)
     report = DrillReport(run_id=run_id, schema=SCHEMA)
     report.adaptations.extend(ADAPTATIONS)
     report.inputs = {

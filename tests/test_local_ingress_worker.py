@@ -1162,6 +1162,49 @@ async def test_signed_rest_receipts_use_live_authority_and_send_before_telemetry
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("has_rule", [False, True], ids=["no rule", "another folder closed"])
+async def test_a_signed_login_reads_a_wrong_save_only_while_the_vault_has_no_rule(
+    real_worker: _RealWorker, vault: Path, monkeypatch: pytest.MonkeyPatch, has_rule: bool,
+) -> None:
+    """Defect: a chat that signed in reads the text of a wrong save under a rule of the vault, learns from the refusal that there is
+    such a save, or is never told that the machine of the service still shows and closes it."""
+    import json
+
+    from _public_call import public_call
+    from test_write_intake_settle import _wrong_save
+
+    from evermatter import write_intake_access
+    from evermatter.save_findings import ref_for
+
+    monkeypatch.setattr(write_intake_access, "_REFERENCE_REPEAT_SECONDS", 0)
+    token, ref = _wrong_save(vault)
+    if has_rule:
+        (vault / "Knowledge Base" / "_access.yaml").write_text("excluded:\n  - Elsewhere\n", encoding="utf-8")
+    bearer = {"authorization": f"Bearer {real_worker.local_token}"}
+
+    async def asked(doors: _Doors, selected: str) -> list[dict]:
+        arguments = {"mode": "queued-write", "ref": selected}
+        rest = await doors.local.post("/api/review_memory", headers=bearer, json=arguments)
+        name, arguments = public_call("review_memory", arguments)
+        request = _mcp_body(1)
+        request["params"].update(name=name, arguments=arguments)
+        mcp = await doors.local.post("/mcp", headers=bearer | {
+            "accept": "application/json, text/event-stream", "mcp-protocol-version": PROTOCOL_VERSION,
+            "mcp-method": "tools/call", "mcp-name": name}, json=request)
+        return [rest.json(), mcp.json()]
+
+    app = real_worker.app
+    async with app.router.lifespan_context(app), _real_doors(real_worker) as doors:
+        present, missing = await asked(doors, ref), await asked(doors, ref_for("0" * 32))
+
+    for answer, none in zip(present, missing, strict=True):
+        assert "QUEUED_WRITE_NOT_FOUND" in json.dumps(none) and "evermatter save-core seen" in json.dumps(none)
+        assert ("The north meadow floods in spring." in json.dumps(answer)) is not has_rule
+        if has_rule:
+            assert answer == none and token not in json.dumps(answer)
+
+
+@pytest.mark.anyio
 async def test_signed_rest_names_an_unsettled_save_on_every_reply_while_a_writer_holds_the_store(
     real_worker: _RealWorker, vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
