@@ -535,7 +535,7 @@ def test_a_moved_and_a_recovered_video_are_read_again_without_a_restart(vault, s
         thread.close()
 
     assert asked == [moved, moved]
-    [kept] = rows(vault, "SELECT path FROM pages WHERE path LIKE '%scene-000%'")
+    [kept] = rows(vault, "SELECT path FROM store_pages WHERE path LIKE '%scene-000%'")
     assert "/_trash/" in kept[0] and not picture.exists(), "a page that somebody may have edited goes to Trash"
     assert jobs.get_by_binary(vault / moved).do_clip
 
