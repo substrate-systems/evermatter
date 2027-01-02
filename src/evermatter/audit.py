@@ -1308,7 +1308,8 @@ def held_write_problem(diagnostics: Sequence[Mapping[str, Any]], manifest: Any) 
     first = diagnostics[0] if diagnostics and isinstance(diagnostics[0], Mapping) else {}
     if first.get("code") == "SCHEMA_UNKNOWN_FIELD":
         return "it has a field that the collection does not declare"
-    field = re.split(r"[.\[]", str(first.get("field", "")), maxsplit=1)[0]
+    named = first.get("field")
+    field = re.split(r"[.\[]", named, maxsplit=1)[0] if isinstance(named, str) else ""
     return f"the field {field} was not accepted" if field in manifest.schema.fields else "a value was not accepted"
 
 
@@ -1343,9 +1344,10 @@ def held_write_finding(
 def _check_held_record_writes(vault_root: Path) -> tuple[list[AuditFinding], str | None]:
     """Writes that a collection refused and that nobody finished or discarded, in the store and in plain files.
 
-    A store, a manifest or a saved copy that cannot be read leaves the queue's coverage unknown.
+    A store, a manifest or a saved copy that cannot be read leaves the queue's coverage unknown. A page that the release
+    filter withholds says so only to a caller from whom nothing can be withheld, as the store's rows do.
     """
-    from . import records, structured_collections
+    from . import record_governance, records, structured_collections
     from .collection_store import edit_back
 
     root = Path(vault_root)
@@ -1357,7 +1359,16 @@ def _check_held_record_writes(vault_root: Path) -> tuple[list[AuditFinding], str
     coverage: str | None = None
     if proof.marker is not None:
         findings, coverage = edit_back.attention_findings(root, refused=True)
-    authorize = _release_filter(root) or (lambda _path: True)
+    released = _release_filter(root)
+
+    def authorize(relative: str) -> bool:
+        nonlocal coverage
+        if released(relative):
+            return True
+        if record_governance.owner_page_unreadable(root, relative):
+            coverage = "unknown"
+        return False
+
     unreadable: list[structured_collections.UnreadableManifest] = []
     try:
         manifests = structured_collections.discover_file_manifests(root, proof, authorize, unreadable)

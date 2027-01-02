@@ -89,14 +89,16 @@ def unavailable() -> dict:
 
 
 def _rules_binding(vault_root: Path) -> str:
-    """Identify the access and governance rules by their bytes and by when each file was written.
+    """Identify the access rules by their bytes, and each governance rule file and rule folder by when it was written.
 
-    The times also tell a rule that changed and was put back during one pass. The device number is left out, as below.
+    The times also tell a rule file or a rule folder that went away and came back during one pass. The governance folder
+    itself is left out, because a receipt creates a folder in it, and so is the device number, as below.
     """
     from .governance import policy
 
-    written = [(name, mtime, ctime, inode)
-               for name, mtime, ctime, _size, _device, inode in policy.files_stamp(vault_root)[1]]
+    folders, files = policy.files_stamp(vault_root)
+    written: list[object] = [(name, mtime, ctime, inode) for name, mtime, ctime, _size, _device, inode in files]
+    written.extend(folder[1:] if isinstance(folder, tuple) else folder for folder in folders)
     try:
         info = access.access_config_path(vault_root).stat()
         written.append(("", info.st_mtime_ns, info.st_ctime_ns, info.st_ino))

@@ -5839,8 +5839,9 @@ def _decode_held_value(value: Any) -> Any:
         if set(value) == {_HELD_ESCAPE_TAG} and isinstance(value[_HELD_ESCAPE_TAG], Mapping):
             # An escaped literal: decode its children, never its own shape.
             return {key: _decode_held_value(item) for key, item in value[_HELD_ESCAPE_TAG].items()}
-        if set(value) == {_HELD_FLOAT_TAG} and value[_HELD_FLOAT_TAG] in _HELD_NON_FINITE:
-            return _HELD_NON_FINITE[value[_HELD_FLOAT_TAG]]
+        tag = value[_HELD_FLOAT_TAG] if set(value) == {_HELD_FLOAT_TAG} else None
+        if isinstance(tag, str) and tag in _HELD_NON_FINITE:
+            return _HELD_NON_FINITE[tag]
         return {key: _decode_held_value(item) for key, item in value.items()}
     if isinstance(value, list):
         return [_decode_held_value(item) for item in value]
@@ -5888,13 +5889,24 @@ def _load_held_candidate(
 def _parse_held_candidate_bytes(
     manifest: collections.CollectionManifest, held_id: str, data: bytes
 ) -> HeldCandidate:
-    """Parse caller-captured held bytes through the existing candidate codec."""
-    relative = f"{_held_directory(manifest)}/{held_id}.md"
+    """Parse caller-captured held bytes through the existing candidate codec.
+
+    The file is a page that anyone with the vault can edit. So whatever it holds, also nesting that no parser
+    follows, is the one refusal that a caller handles.
+    """
     try:
-        text = data.decode("utf-8")
-        frontmatter, body, marker = vault.parse_frontmatter(text, strict=True)
-    except (vault.FrontmatterError, UnicodeDecodeError) as error:
+        return _parsed_held_candidate(manifest, held_id, data)
+    except collections.CollectionError:
+        raise
+    except (vault.FrontmatterError, ValueError, TypeError, RecursionError) as error:
         raise _held_not_found() from error
+
+
+def _parsed_held_candidate(
+    manifest: collections.CollectionManifest, held_id: str, data: bytes
+) -> HeldCandidate:
+    relative = f"{_held_directory(manifest)}/{held_id}.md"
+    frontmatter, body, marker = vault.parse_frontmatter(data.decode("utf-8"), strict=True)
     if marker is None or frontmatter.get("type") != _HELD_TYPE:
         raise _held_not_found()
     if str(frontmatter.get("held_id", "")) != held_id:
@@ -5934,10 +5946,7 @@ def _held_candidate_payload(body: str) -> Mapping[str, Any]:
     closing = rest.find("```")
     if closing < 0:
         raise _held_not_found()
-    try:
-        payload = json.loads(rest[:closing])
-    except ValueError as error:
-        raise _held_not_found() from error
+    payload = json.loads(rest[:closing])
     if not isinstance(payload, Mapping):
         raise _held_not_found()
     return _decode_held_value(payload)
@@ -5948,7 +5957,7 @@ def _held_diagnostics(value: Any) -> tuple[Mapping[str, Any], ...]:
         return ()
     try:
         parsed = json.loads(value)
-    except ValueError:
+    except (ValueError, RecursionError):
         return ()
     if not isinstance(parsed, list):
         return ()

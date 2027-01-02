@@ -1180,6 +1180,17 @@ def full_release_filter(vault_root: Path, *, items_under: str | None = None) -> 
     return allowed
 
 
+def owner_page_unreadable(vault_root: Path, relative: str) -> bool:
+    """Whether a page that the release filter withholds cannot be read, for a caller from whom nothing can be withheld.
+
+    The filter places a page by its bytes, so it also withholds one that it cannot read. A count then has to say that it
+    does not know. Any other caller gets False, and so does a page that the access rules exclude: neither learns of it.
+    """
+    root = Path(vault_root)
+    return (not egress.caller_restricted(root) and not _access_refused(root, relative)
+            and egress._refused_by_its_reader(root, relative))
+
+
 def _file_mode_full(
     root: Path, relative: str, *, policy: Any | None, tombstones: frozenset[str] | None,
     receipt: bool = False, item: bool = False,
