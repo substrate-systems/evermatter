@@ -26,30 +26,43 @@ Before a service start checks its folder, it SHALL put back the missing shipped 
 - **WHEN** the configured folder has no state record and no shipped files
 - **THEN** the start writes nothing in it and is refused as before
 
-### Requirement: Set-up starts a vault in a folder without pages
+### Requirement: Set-up starts a vault only where nothing shows one
 
-Where the managed folder is there and holds no page, `evermatter setup` SHALL add the pages of a new vault, so that the first save finds the lists it needs. It SHALL write only files that are not there, also behind a linked folder. Where the folder holds a page, set-up SHALL add no list. Where this machine has a completed state record for the folder, set-up SHALL write nothing in it, and SHALL say how to bring the pages back and how to start a new vault.
+Before it writes anything, `evermatter setup` SHALL ask whether anything shows that a vault is or was at the path: a state record of this machine, whatever its state; the folder of the shipped files or of the settings; any file or link in `Knowledge Base`, except the files that a system puts in every folder; or a `Knowledge Base` link whose target is away. Where nothing shows one, set-up SHALL start a vault, also in an empty `Knowledge Base` folder that a person made by hand.
 
 #### Scenario: A person made the folder by hand
 
-- **WHEN** a person makes an empty `Knowledge Base` folder and runs `evermatter setup` on it
-- **THEN** the index, the log and the index of sources are there
-- **AND** the first save is written
+- **WHEN** a person makes an empty `Knowledge Base` folder and runs `evermatter setup` on the folder above it
+- **THEN** set-up starts a vault there, and the first save is written
+- **AND** the person's other files stay as they are
 
-#### Scenario: A sync has brought some pages
+### Requirement: Set-up writes nothing where the pages are away
 
-- **WHEN** the folder holds a page and none of the lists
-- **THEN** set-up adds no list, and the page stays as it is
-
-#### Scenario: A linked folder holds the owner's own list
-
-- **WHEN** `Sources` in an otherwise empty folder is a link to a folder with its own `index.md`, and a person runs set-up
-- **THEN** that page keeps its text
+Where something shows a vault on file storage and no page is there, set-up SHALL write nothing and SHALL end as failed. It SHALL name the drive, the sync and the whole command that starts a new vault there.
 
 #### Scenario: The drive of a known vault is away
 
-- **WHEN** this machine has a completed state record for the folder, and the folder is empty
-- **THEN** set-up writes nothing in it and names the drive, the sync and `evermatter init --force`
+- **WHEN** this machine has a state record for the path, and the vault's folder is missing, empty, holds an empty `Knowledge Base` folder or a link to a drive that is away
+- **THEN** set-up writes nothing, in either layout
+
+#### Scenario: A sync has brought the first files
+
+- **WHEN** a second computer has the shipped files, the settings or another file of the vault, and no page yet
+- **THEN** set-up writes nothing
+
+#### Scenario: The person wants to start anew
+
+- **WHEN** the person runs the command that set-up named
+- **THEN** a new vault is there, and the first save is written
+
+### Requirement: Set-up says when every list is missing
+
+Where a folder on file storage holds pages and none of `index.md`, `log.md` and `Sources/index.md`, set-up SHALL add none of them, and SHALL say that a source cannot be saved yet and how to go on.
+
+#### Scenario: The folder holds the person's own notes
+
+- **WHEN** a person runs set-up on a `Knowledge Base` folder with one note of their own and no list
+- **THEN** the note stays as it is, no list is added, and the output names the sync and the command
 
 ### Requirement: A forced overlay keeps the owner's settings
 

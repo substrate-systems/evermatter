@@ -531,8 +531,8 @@ def init_vault(
     existing vault unless ``force=True`` (which overlays the scaffold without deleting any existing
     file or replacing one in `_Schema/`). With ``in_empty_folder=True`` a `Knowledge Base` folder that a person
     made by hand and that holds no file is a new vault too. A genuinely new vault also receives its empty
-    external state manifest, which records that the vault starts in shared original storage. The layout is active at once when this process proves
-    launcher support, and otherwise at the first service start that does (``original_storage`` in the
+    external state manifest, which records that the vault starts in shared original storage. The layout is
+    active at once when this process proves launcher support, and otherwise at the first service start that does (``original_storage`` in the
     result says which). Callers building a renameable staging vault must pass ``initialize_state=False``,
     initialize state only after publication and then call ``original_pool.activate_new``, because the
     per-vault state key binds the final vault path. An overlay of an existing vault never changes its
