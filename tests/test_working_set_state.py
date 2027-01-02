@@ -389,11 +389,12 @@ def test_a_collections_own_state_says_whose_row_it_is(tmp_path: Path) -> None:
         "    seen_on: {type: date, required: true}\n"
         "    location: {type: string}\n",
     )
-    _write_item(
-        coll / "Items" / "2026-05-01.md", type="record", collection_id="12345678-1234-4234-8234-123456789012",
-        record_id="aaaaaaaa-aaaa-4aaa-8aaa-000000000001", schema_version=1, item="Tent", seen_on="2026-05-01",
-        location="attic",
-    )
+    for number, item, seen_on, location in ((1, "Lamp", "2026-04-01", "shed"), (2, "Tent", "2026-05-01", "attic")):
+        _write_item(
+            coll / "Items" / f"{seen_on}.md", type="record", collection_id="12345678-1234-4234-8234-123456789012",
+            record_id=f"aaaaaaaa-aaaa-4aaa-8aaa-{number:012d}", schema_version=1, item=item, seen_on=seen_on,
+            location=location,
+        )
     manifest = collections.load_manifest(tmp_path, coll / "_collection.md")
 
     entry = working_set_state._from_records(
@@ -413,19 +414,16 @@ LOG_FIELDS = (
 )
 
 
-@pytest.mark.parametrize(("title", "items", "said"), [
-    ("Loft boiler log", ["loft-boiler", "Loft boiler"], False),
-    ("Loft boiler log", ["loft-boiler"], False),
+@pytest.mark.parametrize(("items", "said"), [
+    (["loft-boiler"], False),
+    (["Loft boiler", "loft-boiler"], False),
     # Another thing has rows too, so the newest one could be read as that thing's.
-    ("Loft boiler log", ["cellar-boiler", "loft-boiler"], True),
-    ("Loft boiler log", [*["loft-boiler"] * 2, *["cellar-boiler"], *["loft-boiler"] * 100], True),
-    # The title does not tell which boiler.
-    ("Boiler log", ["loft-boiler"], True),
+    (["cellar-boiler", "loft-boiler"], True),
+    # An older row that is not read may be about another thing.
+    (["cellar-boiler", *["loft-boiler"] * 6], True),
 ])
-def test_a_list_named_after_its_one_thing_does_not_say_whose_row_it_is(
-    tmp_path: Path, title: str, items: list[str], said: bool,
-) -> None:
-    coll = _write_collection(tmp_path, title, LOG_ID, LOG_FIELDS)
+def test_a_list_about_one_thing_does_not_say_whose_row_it_is(tmp_path: Path, items: list[str], said: bool) -> None:
+    coll = _write_collection(tmp_path, "Repairs", LOG_ID, LOG_FIELDS)
     for at, item in enumerate(items, 1):
         _write_item(
             coll / "Items" / f"r{at}.md", type="record", collection_id=LOG_ID, schema_version=1, item=item,
