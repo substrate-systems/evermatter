@@ -93,6 +93,36 @@ impl Sidecar {
         Ok(withheld)
     }
 
+    /// The pages among `withheld` whose only row is their opening, made from the bytes that the store holds now
+    /// (`Withheld.openings`). A sidecar has no table for them before the first one.
+    pub fn openings(
+        &self,
+        withheld: &HashSet<String>,
+        store: &Connection,
+        sidecar: &Connection,
+        control: &Control,
+    ) -> Result<HashSet<String>, Reason> {
+        let fail = |_| control.stop_reason().unwrap_or(Reason::StoreError);
+        let mut openings = HashSet::new();
+        let made: bool = sidecar
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'store_page_openings')")
+            .and_then(|mut statement| statement.query_row([], |row| row.get(0)))
+            .map_err(fail)?;
+        if !made {
+            return Ok(openings);
+        }
+        for path in withheld {
+            let basis: Option<String> = sidecar
+                .prepare_cached("SELECT basis FROM store_page_openings WHERE path = ?")
+                .and_then(|mut statement| statement.query_row([path], |row| row.get(0)).optional())
+                .map_err(fail)?;
+            if basis.is_some() && basis == self.basis(store, path).map_err(fail)? {
+                openings.insert(path.clone());
+            }
+        }
+        Ok(openings)
+    }
+
     /// The pages among `withheld` that will still get a vector (`vector_coverage.unready`): not a deleted page, one
     /// that never gets a vector, or one whose stored bytes failed too often.
     pub fn waiting(
@@ -215,6 +245,32 @@ mod tests {
         // A migration leaves a row without a path: the trail no longer names what changed.
         store.execute("INSERT INTO store_audit VALUES (6, NULL)", []).unwrap();
         assert_eq!(named().withheld(&store, &sidecar, &control), Err(Reason::VectorsBehind));
+    }
+
+    /// An opening answers for the bytes that it was cut from. One of an edited page would rank it by words that it lost,
+    /// and a sidecar from before the first opening must still be read.
+    #[test]
+    fn an_opening_is_served_while_the_store_holds_its_bytes() {
+        let (store, sidecar) = databases();
+        let control = Control::until(Instant::now() + Duration::from_secs(5));
+        let openings = || {
+            let withheld = named().withheld(&store, &sidecar, &control).unwrap();
+            let mut found: Vec<_> =
+                named().openings(&withheld, &store, &sidecar, &control).unwrap().into_iter().collect();
+            found.sort();
+            found
+        };
+        assert!(openings().is_empty());
+        sidecar
+            .execute_batch(
+                "CREATE TABLE store_page_openings(path TEXT PRIMARY KEY, basis TEXT NOT NULL);
+                 INSERT INTO store_page_openings VALUES ('new.md','c2'),('photo.md','d'),('gone.md','e'),('same.md','b');",
+            )
+            .unwrap();
+        // The basis of a picture names the terms too, and a page with its full vectors needs no opening.
+        assert_eq!(openings(), ["new.md"]);
+        store.execute("UPDATE store_pages SET sha256 = 'c3' WHERE path = 'new.md'", []).unwrap();
+        assert!(openings().is_empty());
     }
 
     /// A page that will get no vector would otherwise take a rank for one, and be reported as waiting for good.

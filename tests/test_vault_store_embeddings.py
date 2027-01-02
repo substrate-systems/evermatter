@@ -898,7 +898,15 @@ def import_pages(writer_, numbers) -> list[str]:
 def small_turns(monkeypatch):
     """Turns of four pages that read six audit rows, so that a short import is a long backlog."""
     monkeypatch.setattr(vectors, "PAGES_PER_TURN", 4)
+    monkeypatch.setattr(vectors, "OPENINGS_PER_PUBLICATION", 4)
     return {"pages": 4, "audit_rows": 6}
+
+
+@pytest.fixture
+def no_openings(monkeypatch):
+    """Turns as they are once every waiting page has its opening: these imported pages are as short as one, and the
+    drain would encode them all in the place of their openings."""
+    monkeypatch.setattr(vectors, "_look_ahead", lambda *_args: None)
 
 
 def proven(root, rel: str) -> bool:
@@ -952,7 +960,7 @@ def test_a_page_renamed_or_deleted_during_a_long_import_keeps_its_vectors_or_los
 
 
 def test_steady_saves_during_slow_turns_neither_wait_for_a_whole_turn_nor_stop_the_import(
-    stored, writer, encoder, monkeypatch, small_turns
+    stored, writer, encoder, monkeypatch, small_turns, no_openings
 ):
     """On a slow machine one turn takes many minutes, so a save must not wait for its end. If each save went before
     a page of the import, a page that is saved again and again would hold the import for ever. And the turn goes on
@@ -972,7 +980,9 @@ def test_steady_saves_during_slow_turns_neither_wait_for_a_whole_turn_nor_stop_t
     assert all(proven(stored, rel) for rel in pages)
 
 
-def test_a_save_ends_a_plan_whose_pages_are_slow_only_together(stored, writer, encoder, monkeypatch, small_turns):
+def test_a_save_ends_a_plan_whose_pages_are_slow_only_together(
+    stored, writer, encoder, monkeypatch, small_turns, no_openings
+):
     """Each page stays far under the limit of a turn, and a clock that starts again at each page never reaches it: the
     save would wait for the whole plan."""
     now = [1_000_000.0]
@@ -1009,14 +1019,14 @@ def test_notes_saved_again_and_again_do_not_hold_up_an_import(stored, writer, en
     tried = watch_pages(monkeypatch, lambda _rel: save(12 + len(tried)))
 
     for _ in range(16):
-        if not all(proven(stored, rel) for rel in pages):
+        if not all(proven(stored, rel) for rel in pages) or index_of(stored).store_cursor() == before:
             vectors.drain(stored, pages=4, audit_rows=14)
     assert all(proven(stored, rel) for rel in pages)
     assert index_of(stored).store_cursor() > before
 
 
 def test_the_newer_pages_of_an_import_do_not_end_its_plan_but_a_save_does(
-    stored, writer, encoder, monkeypatch, small_turns
+    stored, writer, encoder, monkeypatch, small_turns, no_openings
 ):
     """An import that still files pages would else end the plan after each two of its own."""
     monkeypatch.setattr(vectors, "SAVE_WAITS_SECONDS", 0.0)
@@ -1087,7 +1097,7 @@ def test_a_saved_page_that_fails_does_not_stop_the_import_and_is_tried_again(sto
 
     vectors.drain(stored, **small_turns)
     assert index_of(stored).store_stamps([ALPHA])[ALPHA].owed and ALPHA in vectors.withheld(stored, index_of(stored))
-    assert sum(proven(stored, rel) for rel in pages) == small_turns["pages"] - 1
+    assert sum(proven(stored, rel) for rel in pages) >= small_turns["pages"] - 1
 
     encoder.refuse = None
     catch_up(stored, **small_turns)

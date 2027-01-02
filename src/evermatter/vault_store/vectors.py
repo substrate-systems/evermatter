@@ -26,6 +26,12 @@ A turn also puts a few pages of the newest audit rows before its own (`_put_save
 saved during a long import would wait until all of the import is done. The cursor does not move for
 them, so a later turn meets their rows again and skips the pages by their stamps.
 
+While more pages that were never encoded wait than a turn takes, a turn has another order (`_follow`): the new
+saves in full, then one passage for each of many waiting pages, its opening (`openings.py`), then at most one full
+pass. A search by meaning can so find an imported chat by its subject hours before its full pass. An opening gives
+its page no stamp, so the page goes on waiting; it is served only for the bytes that it was cut from (OpenSpec
+find-imported-pages-by-their-opening).
+
 A stamp says which bytes a page's rows were cut from, not which parser cut them, and statement
 search serves only rows of the current parser version. So once per process, when the trail is level,
 the drain walks the coverage records and writes the statement rows of each page again whose record
@@ -47,8 +53,9 @@ import threading
 import time
 import weakref
 from collections import Counter
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -64,6 +71,7 @@ from .. import (
 )
 from ..embedding_index import (
     EmbeddingIndex,
+    StoreOpening,
     StoreRecord,
     StoreStamp,
     stamp_basis,
@@ -73,6 +81,7 @@ from . import mode, ownership, read
 
 if TYPE_CHECKING:
     from ..embeddings import ParentRows
+    from ..recall_space import SpaceIdentity
 
 log = logging.getLogger(__name__)
 
@@ -97,6 +106,11 @@ NEWEST_ROWS_PER_TURN = 4096
 #: How long a turn follows one plan before a newer save makes it plan again: on a slow machine a whole turn takes
 #: many minutes.
 SAVE_WAITS_SECONDS = 60.0
+#: How many pages get their opening in one turn at most, and how many of them are encoded and published together.
+OPENINGS_PER_TURN = 256
+OPENINGS_PER_PUBLICATION = 32
+#: The share of the encoding time that the full passes keep while openings wait.
+FULL_PASSES_SHARE = 1 / 5
 #: Coverage records that one turn of the renewal walk reads.
 RECORDS_PER_TURN = 256
 #: How long after a renewal walk that left failed pages behind the next one starts.
@@ -109,6 +123,12 @@ class Withheld:
 
     paths: frozenset[str] = frozenset()
     everything: bool = False
+    #: Those of `paths` whose one row is the opening of the page as the store holds it now.
+    openings: frozenset[str] = frozenset()
+
+    def without_openings(self) -> Withheld:
+        """What the search by passages leaves out: it serves an opening, and every other reader waits for the page."""
+        return Withheld(self.paths - self.openings, self.everything) if self.openings else self
 
     def __contains__(self, path: object) -> bool:
         return self.everything or path in self.paths
@@ -191,8 +211,16 @@ def _withheld(vault_root: Path, index: EmbeddingIndex) -> Withheld:
             }
             stamps = record.stamps(candidates, with_owed=True)
             candidates |= {path for path, stamp in stamps.items() if stamp.owed}
+        paths = frozenset(path for path in candidates if not _proves(stamps.get(path), stored.get(path)))
+        recorded = {path: basis for path, basis in record.openings().items() if path in paths}
+        # A page whose full pass failed can lie behind the cursor.
+        stored |= {
+            path: _basis(meta)
+            for path in recorded.keys() - stored.keys()
+            if (meta := view.page_meta(path)) is not None
+        }
     return Withheld(
-        frozenset(path for path in candidates if not _proves(stamps.get(path), stored.get(path)))
+        paths, openings=frozenset(path for path, basis in recorded.items() if basis == stored.get(path))
     )
 
 
@@ -327,6 +355,8 @@ class Drained:
     """What one `drain` call did. ``more`` says that the next call has work waiting."""
 
     embedded: int = 0
+    #: The pages that got their opening.
+    opened: int = 0
     purged: int = 0
     owed: int = 0
     more: bool = False
@@ -339,7 +369,18 @@ class Drained:
 
     @property
     def progressed(self) -> bool:
-        return bool(self.embedded or self.purged)
+        return bool(self.embedded or self.opened or self.purged)
+
+    def after(self, before: Drained) -> Drained:
+        """This part of a call together with the part before it."""
+        return replace(
+            self,
+            embedded=before.embedded + self.embedded,
+            opened=before.opened + self.opened,
+            purged=before.purged + self.purged,
+            owed=before.owed + self.owed,
+            handled=before.handled + self.handled,
+        )
 
 
 @dataclass(slots=True)
@@ -401,6 +442,52 @@ class _Renewal:
 
 
 @dataclass(slots=True)
+class _Ahead:
+    """How far this process is with the openings of one sidecar's pages. The sidecar itself does not hold this."""
+
+    #: Which sidecar (`StoreRecord.instance`); 0 before it exists.
+    sidecar: int
+    #: The audit row up to which each page was looked at, or in a census the path from which none was.
+    place: int | str = 0
+    #: The end of the audit trail in the last plan whose saves were handled: a row past it is a new save.
+    seen: int | None = None
+    #: How many seconds the turns took since openings began to wait, and how many of them the full passes took.
+    spent: float = 0.0
+    full: float = 0.0
+    #: The next full pass has already given way to a new save.
+    yielded: bool = False
+
+
+#: One for each open sidecar, so a process that starts looks again from the cursor.
+_AHEAD: weakref.WeakKeyDictionary[EmbeddingIndex, _Ahead] = weakref.WeakKeyDictionary()
+
+
+@dataclass(slots=True)
+class _Openings:
+    """What one turn finds ahead of the full passes: pages that were never encoded and have no opening."""
+
+    ahead: _Ahead
+    #: The seq of the sidecar's cursor; None in a census.
+    cursor: int | None
+    #: The last row of each page that waits for its vectors.
+    waiting: Mapping[str, _AuditRow]
+    #: Whether more pages that were never encoded wait than one turn takes.
+    many: bool = False
+    #: The pages that get an opening in this turn, each with the place of the look-ahead once it is done.
+    pages: list[tuple[str, int | str]] = field(default_factory=list)
+    #: The place once all of them are done.
+    reaches: int | str = 0
+    #: There is more to look at behind that place.
+    more: bool = False
+    #: The new saves that go before the openings.
+    saves: list[str] = field(default_factory=list)
+
+    @property
+    def wait(self) -> bool:
+        return bool(self.pages) or self.more
+
+
+@dataclass(slots=True)
 class _Plan:
     """One turn's pages, read from one store snapshot and the sidecar's cursor."""
 
@@ -431,6 +518,14 @@ class _Plan:
     renewal: _Renewal | None = None
     #: A withdrawal must encode again even if the old vector has the right text.
     reuse_current: bool = True
+    #: The look-ahead for openings; None for a retry of owed pages.
+    openings: _Openings | None = None
+    #: The plan leaves pages to a later turn, so it does not end with the purge and the cursor.
+    held_back: bool = False
+
+    @property
+    def openings_wait(self) -> bool:
+        return self.openings is not None and self.openings.wait
 
 
 def owe(vault_root: Path, paths: Sequence[str]) -> None:
@@ -495,22 +590,15 @@ def drain(
                 return repair
         plan = _plan(vault_root, index, audit_rows)
         # The model loads only for pages to embed: an idle poll must not reload one that the reaper unloaded.
-        blocked = embeddings.backend_unavailable() if plan.work else None
+        blocked = embeddings.backend_unavailable() if plan.work or plan.openings_wait else None
         if blocked is not None:
             return Drained(blocked=blocked)
         with runtime_resources.parser_preparation(0) as waiting:
-            done = _carry_out(vault_root, index, plan, stop, pages, publication, waiting)
+            done = _follow(vault_root, index, plan, stop, pages, publication, waiting)
             while done.cut:
                 # Within the same turn: an overloaded machine rests after each one, however few pages it did.
                 plan = _plan(vault_root, index, audit_rows)
-                after = _carry_out(vault_root, index, plan, stop, pages - done.handled, publication, waiting)
-                done = replace(
-                    after,
-                    embedded=done.embedded + after.embedded,
-                    purged=done.purged + after.purged,
-                    owed=done.owed + after.owed,
-                    handled=done.handled + after.handled,
-                )
+                done = _follow(vault_root, index, plan, stop, pages - done.handled, publication, waiting).after(done)
         return replace(done, more=True) if follows_saves else done
 
 
@@ -545,7 +633,8 @@ def _plan(vault_root: Path, index: EmbeddingIndex, audit_rows: int) -> _Plan:
         _file_pages(plan, view, named, stamps)
         # The last page saved goes first: a long recording saved before it can take minutes.
         plan.work.reverse()
-        _put_saves_first(plan, view, rows, stamps, backlog=plan.more_audit)
+        waiting = _put_saves_first(plan, view, rows, stamps, backlog=plan.more_audit)
+        _look_ahead(plan, index, view, waiting, stamps, seq)
         return plan
 
 
@@ -589,30 +678,26 @@ def _put_saves_first(
     stamps: dict[str, StoreStamp],
     *,
     backlog: bool,
-) -> None:
+) -> dict[str, _AuditRow]:
     """Put a few pages of the newest saves before the plan's work, so that none waits for a long import.
 
     A command with more pages waiting than a turn takes is a bulk one, such as an import, and its pages go after
-    those of every other command. `backlog` says that more waits than the plan's own rows show.
+    those of every other command. `backlog` says that more waits than the plan's own rows show. Returns the last
+    row of each page that waits, the oldest first.
     """
-    waiting: dict[str, str | None] = {}
+    waiting: dict[str, _AuditRow] = {}
     for row in rows:
         waiting.pop(row.path, None)
         stamp = stamps.get(row.path)
         # A stamp of this save's revision or a later one: the drain read the page after it. A page that is gone, or
         # that no embedding walk reaches, never gets a stamp, so it does not wait and counts for no command.
         if not row.gone and (stamp is None or stamp.revision < row.revision) and embeddable(row.path):
-            waiting[row.path] = row.reason
-    plan.bulk = frozenset(reason for reason, count in Counter(waiting.values()).items() if count > PAGES_PER_TURN)
-    first: list[str] = []
-    for path in sorted(reversed(waiting), key=lambda rel: waiting[rel] in plan.bulk):
-        meta = view.page_meta(path)
-        if meta is not None and needs_vectors(stamps.get(path), _basis(meta)):
-            first.append(path)
-            if len(first) == SAVES_FIRST_PER_TURN:
-                break
+            waiting[row.path] = row
+    commands = Counter(row.reason for row in waiting.values())
+    plan.bulk = frozenset(reason for reason, count in commands.items() if count > PAGES_PER_TURN)
+    first = _first_saves(view, sorted(reversed(waiting), key=lambda rel: waiting[rel].reason in plan.bulk), stamps)
     # Notes saved together become searchable together.
-    plan.publish.update([path for path in first if waiting[path] not in plan.bulk][-1:])
+    plan.publish.update([path for path in first if waiting[path].reason not in plan.bulk][-1:])
     rest = [path for path in plan.work if path not in first]
     plan.work = first + rest
     if first and backlog:
@@ -620,12 +705,26 @@ def _put_saves_first(
         if rest:
             # The second place is the backlog's own in every turn, for the page that has waited longest: the newest
             # of the rest can be saves again, and saves that never stop would then hold up the backlog for ever.
-            places = {path: place for place, path in enumerate(waiting)}  # a page without one was saved before them
-            own = min(rest, key=lambda path: places.get(path, -1))
+            own = _longest_waiting(rest, waiting)
             rest.remove(own)
             plan.work = [first[0], own, *first[1:], *rest]
             plan.at_least = 2
             plan.publish.add(first[0])
+    return waiting
+
+
+def _first_saves(view: read.StoreSnapshot, paths: Iterable[str], stamps: dict[str, StoreStamp]) -> list[str]:
+    """The first of `paths` that need vectors, as many as one turn puts before its other work."""
+    due = (
+        path for path in paths
+        if (meta := view.page_meta(path)) is not None and needs_vectors(stamps.get(path), _basis(meta))
+    )
+    return list(islice(due, SAVES_FIRST_PER_TURN))
+
+
+def _longest_waiting(paths: Iterable[str], waiting: Mapping[str, _AuditRow]) -> str:
+    """The page that was saved first; one that `waiting` does not name was saved before those that it names."""
+    return min(paths, key=lambda path: waiting[path].seq if path in waiting else 0)
 
 
 def _census_plan(index: EmbeddingIndex, view: read.StoreSnapshot) -> _Plan:
@@ -635,7 +734,8 @@ def _census_plan(index: EmbeddingIndex, view: read.StoreSnapshot) -> _Plan:
     stored = {meta.path: meta for meta in view.pages()}
     stamps = index.store_stamps()
     _file_pages(plan, view, sorted(stored), stamps, metas=stored)
-    _put_saves_first(plan, view, _newest_rows(view, 0), stamps, backlog=True)
+    waiting = _put_saves_first(plan, view, _newest_rows(view, 0), stamps, backlog=True)
+    _look_ahead(plan, index, view, waiting, stamps, None)
     if len(plan.work) <= PAGES_PER_TURN:
         # Only a turn that does all of them moves the cursor, and saves that never stop would end each one.
         plan.at_least_slow = PAGES_PER_TURN
@@ -643,6 +743,106 @@ def _census_plan(index: EmbeddingIndex, view: read.StoreSnapshot) -> _Plan:
     # sidecar caught up), has no meta. The sidecar's rows for files the store does not own stay.
     plan.drop += sorted(path for path in index.row_paths() if path not in stored and owned(path))
     return plan
+
+
+def _look_ahead(
+    plan: _Plan,
+    index: EmbeddingIndex,
+    view: read.StoreSnapshot,
+    waiting: Mapping[str, _AuditRow],
+    stamps: dict[str, StoreStamp],
+    cursor: int | None,
+) -> None:
+    """Find the pages that get an opening in this turn, while more never-encoded pages wait than a turn takes.
+
+    The full passes follow the audit trail from the cursor and need hours for a large import. The openings look
+    further ahead, from a place that this process remembers, so each page is looked at once. A moved page gets none
+    when it takes the vectors of its old path. A page that was edited after its opening gets a new one.
+    """
+    never = {path for path in (*waiting, *plan.work) if path not in stamps}
+    with index.store_record() as record:
+        encoded = set(record.stamps({old for olds in plan.reuse.values() for old in olds})) if plan.reuse else set()
+        never -= {path for path, olds in plan.reuse.items() if encoded.intersection(olds)}
+        ahead = _AHEAD.get(index)
+        if ahead is None or ahead.sidecar not in (0, record.instance()):
+            ahead = _AHEAD[index] = _Ahead(0)
+        ahead.sidecar = record.instance()
+        due = plan.openings = _Openings(ahead, cursor, waiting, many=len(never) > PAGES_PER_TURN)
+        if not due.many:
+            return
+        fresh = {path for path, row in waiting.items() if ahead.seen is not None and row.seq > ahead.seen}
+        if cursor is None:
+            # By path, as the census goes. A page that an import files meanwhile can stand before the place.
+            start = min([ahead.place if isinstance(ahead.place, str) else "", *fresh])
+            free = sorted(_free_for_an_opening(record, view, [path for path in never if path >= start]))
+            ahead_of = [(path, path + "\0") for path in free]
+            end: int | str = ahead_of[-1][1] if ahead_of else start
+        else:
+            looked = ahead.place if isinstance(ahead.place, int) and ahead.place <= plan.level_seq else 0
+            rows = _audit_rows(view, max(looked, cursor), NEWEST_ROWS_PER_TURN)
+            named: dict[str, int] = {}
+            for row in rows:
+                named.setdefault(row.path, row.seq)
+            # The old places of moved pages would take the turn's openings from the pages that are there.
+            gone = {row.path: row.gone for row in rows}
+            wanted = _free_for_an_opening(record, view, [path for path in named if embeddable(path) and not gone[path]])
+            wanted -= _moved_since(view, record, cursor, wanted)
+            ahead_of = [(path, seq) for path, seq in named.items() if path in wanted]
+            end = rows[-1].seq if rows else max(looked, cursor)
+            due.more = len(rows) == NEWEST_ROWS_PER_TURN
+    # A command that left a backlog does not fill the places for new saves, but the next single note can carry its
+    # name. So a page saved since the last turn keeps its place, while there are no more of them than places.
+    single = fresh if len(fresh) <= SAVES_FIRST_PER_TURN else set()
+    due.saves = _first_saves(
+        view, (path for path in reversed(waiting) if path in single or waiting[path].reason not in plan.bulk), stamps
+    )
+    taken = ahead_of[:OPENINGS_PER_TURN]
+    due.reaches = taken[-1][1] if len(taken) < len(ahead_of) else end
+    due.more = due.more or len(taken) < len(ahead_of)
+    held = view.page_metas(path for path, _place in taken)
+    due.pages = [(path, place) for path, place in taken if path in held and path not in due.saves]
+
+
+def _free_for_an_opening(record: StoreRecord, view: read.StoreSnapshot, paths: Sequence[str]) -> set[str]:
+    """Those of `paths` that the sidecar knows nothing of, or only by an opening of earlier bytes."""
+    outdated = record.openings(paths)
+    metas = view.page_metas(outdated)
+    return record.untouched(paths) | {
+        path for path, basis in outdated.items() if path in metas and _basis(metas[path]) != basis
+    }
+
+
+def _moved_since(
+    view: read.StoreSnapshot, record: StoreRecord, cursor: int | None, paths: Iterable[str],
+) -> set[str]:
+    """Those of `paths` that will take the vectors of an old path, by a move that the drain has not met.
+
+    None in a census, which moves no rows. A page that was moved before it was ever encoded has nothing to take, as
+    when somebody files the chats of an import into a folder while they wait.
+    """
+    if cursor is None:
+        return set()
+    origins = {path: {path} for path in paths}
+    new = {path: {path} for path in origins}
+    while new:
+        # One step back in each round, since a page can move more than once.
+        ends: dict[str, set[str]] = {}
+        for path, steps in new.items():
+            for step in steps:
+                ends.setdefault(step, set()).add(path)
+        new = {}
+        for path, old in view.connection.execute(
+            "SELECT path, from_path FROM store_audit WHERE path IN (SELECT value FROM json_each(?)) "
+            "AND from_path IS NOT NULL AND seq > ?",
+            (json.dumps(sorted(ends)), cursor),
+        ):
+            for page in ends[path]:
+                if old not in origins[page]:
+                    origins[page].add(old)
+                    new.setdefault(page, set()).add(old)
+    old_paths = {old for page, all_ in origins.items() for old in all_ if old != page}
+    encoded = set(record.stamps(old_paths)) if old_paths else set()
+    return {page for page, all_ in origins.items() if (all_ - {page}) & encoded}
 
 
 def _level_plan(index: EmbeddingIndex, view: read.StoreSnapshot, seq: int) -> _Plan:
@@ -704,13 +904,19 @@ def _advance_walk(walk: _Walk, reached: str | None, failed: bool) -> None:
 
 
 def _save_waits(vault_root: Path, plan: _Plan) -> bool:
-    """Whether a command that is not a bulk one saved or removed a page after the plan was made."""
+    """Whether a command that is not a bulk one saved or removed a page after the plan was made.
+
+    While openings wait, a few pages of a bulk command count too: they can be a note that carries its name. Once all
+    openings are made, each page of it counts where many wait: it goes before the full passes of the others.
+    """
     if plan.level_seq is None:
         return False
     with read.snapshot(vault_root) as view:
-        return any(
-            row.reason not in plan.bulk and embeddable(row.path) for row in _newest_rows(view, plan.level_seq)
-        )
+        saved = [row for row in _newest_rows(view, plan.level_seq) if embeddable(row.path)]
+    due = plan.openings
+    if due is not None and due.many and (not due.wait or len({row.path for row in saved}) <= SAVES_FIRST_PER_TURN):
+        return bool(saved)
+    return any(row.reason not in plan.bulk for row in saved)
 
 
 def _file_pages(
@@ -728,6 +934,174 @@ def _file_pages(
             plan.drop.append(path)
         elif needs_vectors(stamps.get(path), _basis(meta)):
             plan.work.append(path)
+
+
+def _follow(
+    vault_root: Path,
+    index: EmbeddingIndex,
+    plan: _Plan,
+    stop: threading.Event | None,
+    pages: int,
+    publication: int,
+    waiting: runtime_resources.SemanticPreparation,
+) -> Drained:
+    """Do the plan's work: while openings wait, the new saves, then openings, then at most one full pass."""
+    def carry_out(work: list[str], *, all_of_it: bool = False, most: int = pages) -> Drained:
+        part = plan if all_of_it else replace(plan, at_least=len(work), held_back=True)
+        return _carry_out(vault_root, index, replace(part, work=work), stop, most, publication, waiting)
+
+    due = plan.openings
+    if due is None or not due.wait:
+        if due is not None:
+            due.ahead.place = due.reaches if due.many else due.ahead.place
+            due.ahead.seen, due.ahead.spent, due.ahead.full = plan.level_seq, 0.0, 0.0
+        return carry_out(plan.work, all_of_it=True)
+    ahead = due.ahead
+    began = time.monotonic()
+    done = carry_out(due.saves)
+    if done.handled < len(due.saves):
+        return done
+    ahead.seen = plan.level_seq
+    in_full = set(due.saves)
+    cut = False
+    for start in range(0, len(due.pages), OPENINGS_PER_PUBLICATION):
+        if stop is not None and stop.is_set():
+            return replace(done, more=True)
+        # Each turn makes the first group, or new saves that fill a small turn would hold up the import for ever.
+        if start and done.handled >= pages:
+            break
+        if start and _save_waits(vault_root, plan):
+            cut = True
+            break
+        group = due.pages[start : start + OPENINGS_PER_PUBLICATION]
+        opened, short = _open(vault_root, index, due.cursor, [path for path, _place in group])
+        if opened is None:  # The place stays, so the next turn tries these again. This one goes on without them.
+            return carry_out([path for path in plan.work if path not in in_full], all_of_it=True).after(done)
+        # A page whose own text fits in an opening is encoded in full in its place, whatever is left of the turn: the
+        # look-ahead goes past it. The group counts as one page, so a turn ends also where saves never stop.
+        part = carry_out(short, most=len(short))
+        in_full.update(short)
+        done = replace(part, opened=opened, handled=1).after(done)
+        ahead.place = group[-1][1]
+    else:
+        ahead.place = due.reaches
+    spent = time.monotonic() - began
+    ahead.spent += spent
+    rest = [path for path in plan.work if path not in in_full]
+    if rest and ahead.full < ahead.spent * FULL_PASSES_SHARE:
+        if not ahead.yielded and (cut or _save_waits(vault_root, plan)):
+            # Saves that never stop would hold up the full passes for ever, so a pass gives way once.
+            ahead.yielded = True
+            return replace(done, more=True, cut=done.handled < pages)
+        ahead.yielded = False
+        began = time.monotonic()
+        done = carry_out([_longest_waiting(rest, due.waiting)]).after(done)
+        spent = time.monotonic() - began
+        ahead.full += spent
+        ahead.spent += spent
+    return replace(done, more=True, cut=cut)
+
+
+def _open(
+    vault_root: Path, index: EmbeddingIndex, cursor: int | None, paths: list[str]
+) -> tuple[int | None, list[str]]:
+    """Give the pages their openings: how many got one, and the pages that are as short as an opening.
+
+    None instead of the number says that nothing could be encoded or written, whatever the page. One page that fails
+    is left to its full pass, which judges it.
+    """
+    from .. import foreground_priority
+
+    passages: list[_Passage] = []
+    short: list[str] = []
+    failed = 0
+    for rel in foreground_priority.yielding_in_bulk(paths):  # a request runs ahead of each page
+        try:
+            passage = _prepare_opening(vault_root, index, rel)
+        except Exception as error:  # noqa: BLE001 - the full pass of the page says what it is owed
+            log.warning("store-mode opening for %s failed: %s", rel, error)
+            failed += 1
+            continue
+        if passage is not None and passage.whole:
+            short.append(rel)
+        elif passage is not None:
+            passages.append(passage)
+
+    def still_due(openings: Sequence[StoreOpening]) -> list[StoreOpening]:
+        with read.snapshot(vault_root) as view:
+            metas = view.page_metas(opening.path for opening in openings)
+            with index.store_record() as record:
+                moved = _moved_since(view, record, cursor, metas)
+        return [
+            opening for opening in openings
+            if opening.path in metas and opening.path not in moved and _basis(metas[opening.path]) == opening.basis
+        ]
+
+    encoded = _encode_openings(index, passages) if passages else []
+    if failed == len(paths) or (passages and not encoded):
+        return None, []
+    try:
+        written = [
+            index.write_openings(openings, identity=producer, still_due=still_due) for openings, producer in encoded
+        ]
+    except Exception as error:  # noqa: BLE001 - the pages go on waiting for their vectors
+        log.warning("store-mode openings were not written: %s", error)
+        return None, []
+    return sum(written), short
+
+
+class _Passage(NamedTuple):
+    """The opening of one page, before its encoding."""
+
+    path: str
+    basis: str
+    text: str
+    #: It holds all of the page's own text, so the page is encoded in full instead.
+    whole: bool
+
+
+def _prepare_opening(vault_root: Path, index: EmbeddingIndex, rel: str) -> _Passage | None:
+    """The opening of the stored page; None where recall does not admit the page, or where it has no text of its own."""
+    from .. import find_corpus, recall_space
+    from . import openings
+
+    with read.snapshot(vault_root) as view:
+        meta = view.page_meta(rel)
+    if meta is None:
+        return None
+    with runtime_resources.parser_preparation(meta.size) as preparation:
+        page, _revision = _stored_page(vault_root, rel, meta, preparation)
+        if page is None or not recall_policy.admits_markdown_content(vault_root, rel, page.body):
+            return None
+        preparation.hold(page.body, vectors=True)
+        parsed = find_corpus.parse_page(
+            vault_root / rel, page.meta.mtime_ns / 1e9, vault_root, content=page.body, resolved_relative=rel
+        )
+        if parsed is None:
+            raise ValueError("the page could not be parsed")
+        with recall_space.encoding_for(index):  # whose tokens count
+            text, whole = openings.opening_of(parsed)
+    return _Passage(rel, _basis(page.meta), text, whole) if text else None
+
+
+def _encode_openings(
+    index: EmbeddingIndex, passages: list[_Passage]
+) -> list[tuple[list[StoreOpening], SpaceIdentity]]:
+    """The passages with their vectors, and the encoder that made them; without those that it refuses."""
+    from .. import embeddings
+
+    try:
+        vectors, producer = embeddings._encode_chunks(index, [passage.text for passage in passages], {})
+    except Exception as error:  # noqa: BLE001 - one refused text must not cost the other pages their openings
+        if len(passages) > 1:
+            return [part for passage in passages for part in _encode_openings(index, [passage])]
+        log.warning("store-mode opening for %s failed: %s", passages[0].path, error)
+        return []
+    return [(
+        [StoreOpening(passage.path, passage.basis, passage.text, vector)
+         for passage, vector in zip(passages, vectors, strict=True)],
+        producer,
+    )]
 
 
 def _carry_out(
@@ -835,7 +1209,7 @@ def _carry_out(
         flush()  # The pages finished before the stop: a long one took minutes, and its rows are right.
         raise
     flush()
-    finished = handled == len(plan.work)
+    finished = handled == len(plan.work) and not plan.held_back
     purged = 0
     walk_waits = renewal is not None and renewal.reaches is not None
     if renewal is not None:
@@ -885,6 +1259,19 @@ def _rows_bytes(rows: ParentRows) -> int:
     )
 
 
+def _stored_page(
+    vault_root: Path, rel: str, meta: read.PageMeta, preparation: runtime_resources.SemanticPreparation
+) -> tuple[read.StoredPage | None, int]:
+    """The page as the store holds it now, None once it is gone, with its bytes reserved; and the store's revision."""
+    preparation.reserve_source(meta.size)
+    with read.snapshot(vault_root) as view:
+        page = view.page(rel)
+        revision = view.revision
+    if page is not None and len(page.body) > meta.size:
+        preparation.reserve_source(len(page.body))
+    return page, revision
+
+
 def _prepare(
     vault_root: Path,
     index: EmbeddingIndex,
@@ -915,14 +1302,9 @@ def _prepare(
     stamp = StoreStamp(_basis(meta), revision)
     try:
         with runtime_resources.parser_preparation(meta.size) as preparation:
-            preparation.reserve_source(meta.size)
-            with read.snapshot(vault_root) as view:
-                page = view.page(rel)
-                revision = view.revision
+            page, revision = _stored_page(vault_root, rel, meta, preparation)
             if page is None:
                 return None
-            if len(page.body) > meta.size:
-                preparation.reserve_source(len(page.body))
             stamp = StoreStamp(_basis(page.meta), revision)
             if not recall_policy.admits_markdown_content(vault_root, rel, page.body):
                 return stamp, None

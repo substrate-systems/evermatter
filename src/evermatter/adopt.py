@@ -517,6 +517,8 @@ def render_text_source(
         f"- Original path: `{_clean_inline(rel_original)}`",
         f"- SHA-256: `{planned['original_sha256']}`",
         f"- Bytes: {planned['original_bytes']}",
+        # The title of an exported item that is too long for a page title, outside the fence: its text stays as it was hashed.
+        *([f"- Whole title: `{_clean_inline(planned['item_title'])}`"] if planned.get("item_title") else []),
         "",
         *_links_section(planned, root),
         CAPTURE_HEADING,

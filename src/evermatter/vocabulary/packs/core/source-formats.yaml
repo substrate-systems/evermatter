@@ -60,7 +60,7 @@ entries:
         attachments: Attachments
         extracted: filed as its own Source
         kept: kept in the export
-        cut_short: "[text cut short]"
+        cut_short: "[text cut short; the export holds all of it]"
   gmail-mbox:
     label: Gmail mailbox
     description: A mailbox exported from Gmail by Google Takeout as a .mbox file; each message files as its own Source.
@@ -76,7 +76,7 @@ entries:
         attachments: Attachments
         extracted: filed as its own Source
         kept: kept in the export
-        cut_short: "[text cut short]"
+        cut_short: "[text cut short; the export holds all of it]"
   google-photos-sidecar:
     label: Google Photos sidecar
     description: The JSON file that Google Takeout writes beside each photo or video of Google Photos, with its capture time and the owner's caption.

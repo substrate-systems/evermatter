@@ -36,6 +36,7 @@ from test_app_export_import import (  # noqa: F401 -- `_private_journal_folder` 
 )
 
 from evermatter import (
+    adoption_plan,
     adoption_run,
     cloud_import,
     export_expansion,
@@ -502,19 +503,71 @@ def test_a_message_with_no_message_id_keeps_the_same_name_wherever_it_sits_in_th
     assert len({*among}) == 3 and all(len(stem) == 32 for stem in among)
 
 
-def test_an_html_body_over_four_mib_is_converted_from_its_start_and_marked_cut_short(vault: Path) -> None:
-    """Catches a huge HTML body that hangs the converter, or one that is cut without saying so."""
+def test_a_long_html_body_is_read_to_its_end_and_one_that_cannot_be_says_where_the_whole_is(vault: Path) -> None:
+    """Catches a body that loses its end after the first 4 MiB, and one that is cut without the way to the rest."""
     row = "<p>tide table row with <b>some</b> text</p>\n"
-    body = row * (4 * 1024 * 1024 // len(row) + 100)
-    messages = [mail(0, html=body, text=""), mail(1, html=f"<p>{marker_of(1)}</p>", text="")]
+    body = row * (4 * 1024 * 1024 // len(row) + 100) + "<p>the last lighthouse</p>"
+    never_closed = "<p>before the comment</p><!--" + "x" * (9 * 1024 * 1024)
+    messages = [mail(0, html=body, text=""), mail(1, html=never_closed, text="")]
 
     file_to_done(vault, stage_export(vault, mbox(messages), name="takeout.mbox"))
 
     found = correspondence(vault)
-    (_frontmatter, cut), = (page for page in found.values() if page[0]["title"] == title_of(0))
-    (_frontmatter, whole), = (page for page in found.values() if page[0]["title"] == title_of(1))
-    assert "tide table row with some text" in cut and "[text cut short]" in cut
-    assert "cut short" not in whole
+    (_frontmatter, whole), = (page for page in found.values() if page[0]["title"] == title_of(0))
+    (_frontmatter, cut), = (page for page in found.values() if page[0]["title"] == title_of(1))
+    assert "the last lighthouse" in whole and "cut short" not in whole
+    assert "before the comment" in cut and "[text cut short; the export holds all of it]" in cut
+
+
+def test_a_long_note_is_read_to_its_end(vault: Path) -> None:
+    row = "<div>tide table row</div>\n"
+    text = row * (4 * 1024 * 1024 // len(row) + 100) + "<div>the last lighthouse</div>"
+
+    file_to_done(vault, stage_export(vault, enex([enex_note(0, text=text)]), name="notebook.enex"))
+
+    (_frontmatter, page), = notes_of(vault).values()
+    assert "the last lighthouse" in page and "cut short" not in page
+
+
+def test_a_body_whose_text_is_longer_than_the_import_reads_keeps_its_title_its_headers_and_its_start(vault: Path) -> None:
+    """Catches a mail or note that files as an opaque file, named by a hash, because its converted text is above the inline limit."""
+    row = "harbour lantern and tide table in one long row of plain words"
+    rows = adoption_plan.INLINE_TEXT_MAX_BYTES // len(row) + 1000
+    body = f"<p>{row}</p>\n" * rows + "<p>the last lighthouse</p>"
+    chart = ("chart.xyz", "application/x-chart", b"chart")
+    file_to_done(vault, stage_export(vault, mbox([mail(0, html=body, text="", attachments=(chart,)), mail(1)]), name="takeout.mbox"))
+    file_to_done(vault, stage_export(vault, enex([enex_note(2, text=body, resources=(chart,)), enex_note(3)]), name="notebook.enex"))
+
+    for pages, number, header in ((correspondence(vault), 0, "From: alice@example.invalid"), (notes_of(vault), 2, "Created: ")):
+        (_frontmatter, page), = (page for page in pages.values() if page[0]["title"] == title_of(number))
+        assert len(pages) == 2 and header in page and page.count(row) > rows * 0.9
+        assert "the last lighthouse" not in page and "[text cut short; the export holds all of it]" in page
+        assert "chart.xyz" in page.split("cut short")[1]
+
+
+def test_a_long_link_and_long_attachment_names_are_whole_on_the_page(vault: Path) -> None:
+    """Catches a signed link, a file name or a mail subject that loses its end, which is the part that tells it apart."""
+    link = "https://tides.example/table?token=" + "a" * 3000 + "&station=lighthouse"
+    name = "harbour " * 300 + "chart.xyz"
+    notebook = enex([enex_note(0, source=link.replace("&", "&amp;"), resources=((name, "application/x-chart", b"chart"),))])
+    file_to_done(vault, stage_export(vault, notebook, name="notebook.enex"))
+    (_frontmatter, page), = notes_of(vault).values()
+    assert link in page and name in page and "cut short" not in page
+
+    subject = "tide table " * 30 + "for the lighthouse"
+    message = mail(1, attachments=((name, "application/x-chart", b"chart"),)).replace(
+        f"Subject: {title_of(1)}".encode(), f"Subject: {subject}".encode())
+    file_to_done(vault, stage_export(vault, mbox([message]), name="takeout.mbox"))
+    (_frontmatter, page), = correspondence(vault).values()
+    assert name in page and subject in page
+
+
+def test_a_note_field_longer_than_is_read_says_so_on_the_page(vault: Path) -> None:
+    notebook = enex([enex_note(0, tags=("tide " * 500_000 + "end",)), enex_note(1, tags=("tide",))])
+    file_to_done(vault, stage_export(vault, notebook, name="notebook.enex"))
+    found = {frontmatter["title"]: page for frontmatter, page in notes_of(vault).values()}
+    assert "[text cut short; the export holds all of it]" in found[title_of(0)]
+    assert "cut short" not in found[title_of(1)]
 
 
 def test_attachments_with_one_text_and_two_names_each_keep_a_source(vault: Path, duplicate_index) -> None:

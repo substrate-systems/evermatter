@@ -75,9 +75,9 @@ pub struct Meaning<'a> {
     pub sidecar: &'a rusqlite::Connection,
     pub matrix: Arc<Matrix>,
     pub query: &'a [f32],
-    /// The pages that the search may rank and that wait for their vector: none of them has a row in the lane.
+    /// The pages that the search may rank and that wait for their vector: one in the lane is there by its opening.
     pub waiting: HashSet<String>,
-    /// The pages whose rows the store does not vouch for.
+    /// The pages whose rows the store does not vouch for and that are no opening.
     pub withheld: HashSet<String>,
 }
 

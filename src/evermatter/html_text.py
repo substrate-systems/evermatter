@@ -3,8 +3,8 @@
 The stdlib `html.parser` reads the markup, so no regex touches HTML. A block element ends a line, a list item
 starts one, a link keeps its text and gains its address, and `script` and `style` are dropped. The text is data:
 nothing here follows a link or runs anything. Markup is untrusted, so a fault in the parser degrades to the text
-read so far, and the input is cut at `MAX_INPUT_CHARS` because `html.parser` has had inputs that take
-super-linear time.
+read so far. `html.parser` has had inputs that take super-linear time, so one parse gets at most `MAX_INPUT_CHARS` of
+new markup beside what the parse before it left open, and a construct that stays open for longer ends the reading.
 """
 
 from __future__ import annotations
@@ -13,12 +13,14 @@ from collections.abc import Callable, Mapping
 from html.parser import HTMLParser
 from typing import NamedTuple
 
-#: Characters of markup that one conversion reads; longer input is cut there and reported as cut.
+#: Characters of new markup that one parse gets; longer markup is read in pieces of this size.
 MAX_INPUT_CHARS = 4 * 1024 * 1024
 #: Whitespace around a link's text that still reads as the text; a link whose text is longer than its address by more is not compared, and keeps its address.
 _LINK_PADDING = 64
 #: One list of an outer list leads the nested one; each nesting level indents two spaces.
 _INDENT = "  "
+#: Lists nested deeper than this keep its indent: an indent that grew with each of thousands of levels would fill the memory.
+_MAX_INDENTS = 64
 
 # nosemgrep: ep-word-set -- The HTML specification's block-level elements: a closed set the specification fixes, not vocabulary.
 _BLOCKS = frozenset({
@@ -40,7 +42,7 @@ Inline = Mapping[str, Callable[[Mapping[str, str | None]], str]]
 
 
 class Converted(NamedTuple):
-    """The text of a markup body, and whether the markup was longer than `MAX_INPUT_CHARS` and was cut there."""
+    """The text of a markup body, and whether its reading ended before its end."""
 
     text: str
     cut: bool
@@ -91,13 +93,13 @@ class _Text(HTMLParser):
             self._links.append((dict(attrs).get("href") or "", len(self._out), self._written))
         elif tag in _LISTS:
             self._lists.append([tag == "ol", 0])
-            self._break(blank=not self._lists[:-1])
+            self._break(blank=len(self._lists) == 1)
         elif tag == "li":
             self._break()
             if self._lists:
                 self._lists[-1][1] += 1
                 mark = f"{self._lists[-1][1]}. " if self._lists[-1][0] else "- "
-                self._add(_INDENT * (len(self._lists) - 1) + mark)
+                self._add(_INDENT * min(len(self._lists) - 1, _MAX_INDENTS) + mark)
         elif tag == "tr":
             self._break()
             self._cells = 0
@@ -155,6 +157,16 @@ class _Text(HTMLParser):
             text = text[1:]
         self._add(text)
 
+    def skip_open_tag(self, markup: str, at: int) -> int | None:
+        """Leave out a start tag that is open for longer than a piece, such as a picture written into its address.
+
+        Returns where the markup goes on after it, or None when what is open is no start tag or has no end.
+        """
+        if self.cdata_elem is not None or not self.rawdata[1:2].isalpha() or (end := markup.find(">", at)) < 0:
+            return None
+        self.rawdata = ""
+        return end + 1
+
     def text(self) -> str:
         lines = "".join(self._out).split("\n")
         kept: list[str] = []
@@ -168,19 +180,22 @@ class _Text(HTMLParser):
 def to_text(markup: str, *, inline: Inline | None = None) -> Converted:
     """The text that `markup` shows, without following anything in it.
 
-    `inline` gives a tag its own text, for a dialect whose tags HTML does not know. Markup past `MAX_INPUT_CHARS`
-    is left unread and `cut` says so.
+    `inline` gives a tag its own text, for a dialect whose tags HTML does not know. Markup is read to its end, in pieces of
+    `MAX_INPUT_CHARS`. `cut` says that one construct, such as a comment, was still open after a whole piece, or that the
+    parser failed on markup of more than one piece, so the rest is left unread.
     """
-    cut = len(markup) > MAX_INPUT_CHARS
-    if cut:
-        markup = markup[:MAX_INPUT_CHARS]
-        # A tag or entity cut in two would show as text.
-        if markup.rfind("<") > markup.rfind(">"):
-            markup = markup[:markup.rfind("<")]
     reader = _Text(inline or {})
+    at = 0
     try:
-        reader.feed(markup)
+        while at < len(markup):
+            reader.feed(markup[at:at + MAX_INPUT_CHARS])
+            at += MAX_INPUT_CHARS
+            if len(reader.rawdata) > MAX_INPUT_CHARS and at < len(markup):
+                if (after := reader.skip_open_tag(markup, at)) is None:
+                    return Converted(reader.text(), True)
+                at = after
         reader.close()
     except Exception:  # noqa: BLE001 -- markup is a stranger's: whatever it breaks in the parser, the text read so far stands
-        pass
-    return Converted(reader.text(), cut)
+        # A short text keeps its bytes as earlier releases wrote them: a repeated import finds its page by them.
+        return Converted(reader.text(), len(markup) > MAX_INPUT_CHARS)
+    return Converted(reader.text(), False)

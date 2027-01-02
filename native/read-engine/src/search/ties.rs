@@ -41,6 +41,8 @@ pub struct Lane {
     edge: HashSet<String>,
     /// The page whose row a Source shows, when it has none of its own.
     lenders: HashMap<String, String>,
+    /// The pages that can have brought a Source to its place, where not only the Source itself can.
+    brought: HashMap<String, Vec<String>>,
     /// The pages whose best row is known only by its rounded score.
     rough: HashSet<String>,
     /// The place of each page in `ranking`, read once the lane is whole: a filter can make it thousands long.
@@ -144,7 +146,9 @@ impl Lane {
             (Some((_, last)), Some((first, _))) => first <= last,
             _ => false,
         };
+        let mut members: HashMap<String, Vec<String>> = HashMap::new();
         let standing = parents.standings(&self.ranking, |page, parent| {
+            members.entry(parent.to_owned()).or_default().push(page.to_owned());
             let first = firsts.entry(parent.to_owned()).or_insert_with(|| page.to_owned());
             let sure = if first == page { !self.edge.contains(page) } else { !either(first, page) };
             if !sure || self.edge.contains(parent) {
@@ -164,6 +168,11 @@ impl Lane {
             let page = &self.ranking[*at];
             if self.edge.contains(page) {
                 lane.edge.insert(path.clone());
+            }
+            if let Some(mut members) = members.remove(path) {
+                members.push(path.clone());
+                members.retain(|member| member == page || (self.place(member).is_some() && either(page, member)));
+                lane.brought.insert(path.clone(), members);
             }
             let places = self.spans.get(page).map(|(first, last)| (left(*first), left(last + 1) - 1));
             if let Some(places) = places.filter(|(first, last)| first < last) {
@@ -251,6 +260,11 @@ impl Lane {
         self.lenders.get(path).map_or(path, String::as_str)
     }
 
+    /// The pages that can have brought `path` to its place: itself, or pages of its own.
+    pub fn bringers<'p>(&'p self, path: &'p String) -> impl Iterator<Item = &'p String> {
+        self.brought.get(path).map_or(std::slice::from_ref(path), Vec::as_slice).iter()
+    }
+
     /// The rows that can be the best one of `path`.
     pub fn rows(&self, path: &str) -> Vec<i64> {
         let own = self.best.get(path).map(|(row, _)| *row);
@@ -262,7 +276,7 @@ impl Lane {
 pub struct Contest<'a> {
     /// The lanes in the order of `rank::LANES`: one that can be open, or a fixed one.
     pub lanes: [Held<'a>; rank::LANES.len()],
-    /// Places in the first lane of pages that it never holds.
+    /// Places in the first lane that words lend: a page that the lane holds too takes the better one.
     pub stand_ins: &'a rank::StandIns,
     pub weights: &'a [f64],
     pub config: &'a rank::Config,
@@ -328,7 +342,11 @@ impl Contest<'_> {
         let mut bounds = Bounds { low: 0.0, high: 0.0 };
         let mut stand_in = self.stand_ins.get(path).copied();
         for (lane, weight) in self.lanes.iter().zip(self.weights) {
-            let (best, worst) = stand_in.take().map_or_else(|| lane.places(path), |at| (Some(at), Some(at)));
+            let (mut best, mut worst) = lane.places(path);
+            if let Some(lent) = stand_in.take() {
+                let better = |own: Option<usize>| Some(own.map_or(lent, |own| own.min(lent)));
+                (best, worst) = (better(best), better(worst));
+            }
             if let Some(at) = worst {
                 bounds.low += rank::vote(*weight, at, self.config);
             }
@@ -485,7 +503,7 @@ mod tests {
         let none: Vec<String> = Vec::new();
         let contest = Contest {
             lanes: [Held::Open(&lane), Held::fixed(&words), Held::fixed(&none), Held::fixed(&none), Held::fixed(&none), Held::fixed(&none)],
-            stand_ins: &[("waits".to_owned(), 0)].into(),
+            stand_ins: &[("waits".to_owned(), 0), ("a".to_owned(), 5), ("c".to_owned(), 1)].into(),
             weights: &[1.0; rank::LANES.len()],
             config: &config,
         };
@@ -493,6 +511,9 @@ mod tests {
         assert!(wins("a", "b") && wins("a", "c") && wins("c", "b") && !wins("b", "c"));
         let bounds = contest.bounds("a");
         assert_eq!((bounds.low, bounds.high), (1.0 / 62.0 + 1.0 / 61.0, 1.0 / 61.0 + 1.0 / 61.0));
+        // A page that the lane holds by its opening takes the better place, and a worse one takes nothing from it.
+        let bounds = contest.bounds("c");
+        assert_eq!((bounds.low, bounds.high), (1.0 / 62.0 + 1.0 / 62.0, 1.0 / 62.0 + 1.0 / 62.0));
         // A place taken from the words is known, whatever the order of the lane.
         let bounds = contest.bounds("waits");
         assert_eq!((bounds.low, bounds.high), (1.0 / 61.0, 1.0 / 61.0));

@@ -138,13 +138,15 @@ class Derived:
 
     `created` is the time that the item states for itself, as an ISO 8601 UTC string, or None when it states none.
     `timed` says the item stated its last update, which is then the file's modified time; an untimed file has the
-    time that it was written, which says nothing about the item.
+    time that it was written, which says nothing about the item. `title` is the item's whole title, on its transcript
+    alone and only when the transcript shows it cut.
     """
 
     size: int
     sha256: str
     created: str | None
     timed: bool
+    title: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -449,15 +451,17 @@ def derived_of(row: dict) -> dict[str, Derived]:
     Every file of an item carries the item's own created time. A file that no row vouches for is never consumed.
     """
     created = row.get("created")
+    title = row.get("title") if isinstance(row.get("title"), str) else None
     if row.get("status") != "derived" or not (created is None or isinstance(created, str)):
         return {}
     derived: dict[str, Derived] = {}
-    for file in row.get("files") or ():
+    for number, file in enumerate(row.get("files") or ()):
         if not isinstance(file, dict):
             continue
         path, size, digest = file.get("path"), file.get("size"), file.get("sha256")
         if isinstance(path, str) and isinstance(size, int) and not isinstance(size, bool) and isinstance(digest, str):
-            derived[path] = Derived(size, digest, created, file.get("timed") is True)
+            # An item's transcript comes first, then its attachments.
+            derived[path] = Derived(size, digest, created, file.get("timed") is True, None if number else title)
     return derived
 
 

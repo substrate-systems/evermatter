@@ -13,10 +13,11 @@ PREVIEW_MODES = frozenset({"preview"})  # nosemgrep: ep-word-set -- the request 
 #: Each mode's required and optional request fields.
 MODE_FIELDS = {
     # A preview derives the format from the file when it names none, and only a preview without a collection takes
-    # `title` or `natural_key`, for the collection it drafts. `draft` asks for a draft.
-    "preview": ({"source_ref"}, {"format", "mapping", "members", "check_sum", "title", "natural_key", "draft"}),
+    # `title` or `natural_key`, for the collection it drafts. `draft` asks for a draft, and `after` goes on where a reply stopped.
+    "preview": ({"source_ref"}, {"format", "mapping", "members", "check_sum", "title", "natural_key", "draft",
+                                  "after"}),
     "start": ({"source_ref", "format", "mapping"}, {"members", "reimport"}),
-    "status": ({"continuation"}, set()),
+    "status": ({"continuation"}, {"after"}),
     "cancel": ({"continuation"}, set()),
 }
 #: Every mode an import request may name; the Records tool entries must cover each one.

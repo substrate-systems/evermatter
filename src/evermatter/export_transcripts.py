@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO, NamedTuple
 import ijson
 
 from . import link_values, unicode_forms
+from .mail_text import CUT_SHORT
 from .media_types import media_type_for
 
 if TYPE_CHECKING:
@@ -36,6 +37,10 @@ NAME_TAKEN_ITEM = "IMPORT_ITEM_NAME_TAKEN"
 SKIPPED_LABEL_ITEM = "IMPORT_ITEM_SKIPPED_LABEL"
 _MAX_ID_CHARS = 96
 _MAX_TITLE_CHARS = 200
+#: A bound on one line of an export, such as a title or a caption: it only stops a runaway, and a cut line says that it was cut.
+MAX_LINE_CHARS = 64 * 1024
+#: How far back from the limit a cut looks for the end of a word.
+_CUT_BACK_CHARS = 1024
 #: The C0 controls but tab and newline: a NUL makes the file read as binary, and no other one is text.
 _NO_CONTROLS = {code: None for code in range(0x20) if code not in (0x09, 0x0A)}
 _MAX_NAME_BYTES = 255
@@ -61,7 +66,11 @@ class Part:
 
 @dataclass(frozen=True, slots=True)
 class Transcript:
-    """One readable item: the file stem it is named by, its title, its own times, the Markdown that files as its Source and its attachments."""
+    """One readable item: the file stem it is named by, its title, its own times, the Markdown that files as its Source and its attachments.
+
+    `whole_title` is there only when `title` is cut. It is no part of `text`: a repeated import finds the Source of an
+    item by the hash of its text, so a changed text would file the same item a second time.
+    """
 
     item_id: str
     title: str
@@ -69,6 +78,7 @@ class Transcript:
     updated: float | None  # seconds since the epoch, as the item states it
     text: str
     parts: tuple[Part, ...] = ()
+    whole_title: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -221,8 +231,46 @@ def _shown_time(moment: dt.datetime | None) -> str:
     return f" · {moment:%Y-%m-%d %H:%M} UTC" if moment is not None else ""
 
 
+#: The page of a chat names a file of its own, which is cut too.
+CHAT_CUT_SHORT = "[text cut short; the export holds all of it]"
+
+
+def bounded(value: str, cut_short: str = CUT_SHORT) -> str:
+    """The value, or its first `MAX_LINE_CHARS` characters and the words that say it was cut."""
+    return value if len(value) <= MAX_LINE_CHARS else f"{value[:MAX_LINE_CHARS].rstrip()} {cut_short}"
+
+
+def whole_title_of(value: object, cut_short: str = CUT_SHORT) -> str | None:
+    """The title on one line when it is too long for a page title, else None."""
+    title = " ".join(printable(value).split()) if isinstance(value, str) else ""
+    return bounded(title, cut_short) if len(title) > _MAX_TITLE_CHARS else None
+
+
+def _cut_to(text: str, limit: int, cut_short: str) -> str:
+    """The text when its UTF-8 bytes fit `limit`, else as much of its start as fits before the words that say it was cut."""
+    data = text.encode("utf-8", errors="replace")
+    if len(data) <= limit:
+        return text
+    ending = f"\n\n{cut_short}"
+    kept = data[:max(0, limit - len(ending.encode("utf-8")))].decode("utf-8", errors="ignore")
+    border = max(kept.rfind("\n", -_CUT_BACK_CHARS), kept.rfind(" ", -_CUT_BACK_CHARS))
+    return (kept[:border] if border > 0 else kept).rstrip() + ending
+
+
+def within_inline_limit(text: str, listing: str, cut_short: str) -> str:
+    """A transcript that the import still reads as text: a longer file would be kept with no text, title or sender.
+
+    `text` starts with the title and the headers, so its end is what gives way; the `listing` of the attachments stays.
+    """
+    from .adoption_plan import INLINE_TEXT_MAX_BYTES
+
+    limit = INLINE_TEXT_MAX_BYTES - 1  # the line end
+    listing = _cut_to(listing, limit // 2, cut_short)
+    return _cut_to(text, limit - len(listing.encode("utf-8", errors="replace")), cut_short) + listing + "\n"
+
+
 def title_of(value: object, created: dt.datetime | None, fmt: SourceFormat) -> str:
-    title = " ".join(printable(value).split())[:_MAX_TITLE_CHARS] if isinstance(value, str) else ""
+    title = printable_line(value, _MAX_TITLE_CHARS)
     if title:
         return title
     return f"{fmt.untitled} {created:%Y-%m-%d}" if created is not None else fmt.untitled
@@ -240,7 +288,9 @@ def _quoted(text: str) -> str:
 def _transcript(title: str, shown: list[tuple[str, dt.datetime | None, str]]) -> str:
     blocks = [f"# {title}"]
     blocks += [f"**{label}**{_shown_time(moment)}\n\n{body}" for label, moment, body in shown]
-    return "\n\n".join(blocks) + "\n"
+    # The count makes the text of a chat that went on another one: a repeated import knows a chat by its transcript, and
+    # the new messages stand behind the cut.
+    return within_inline_limit("\n\n".join(blocks), "", f"{CHAT_CUT_SHORT} [{len(shown)} messages in all]")
 
 
 def _keep(text: object) -> str:
@@ -320,7 +370,7 @@ def _chatgpt(item: Mapping[str, Any], fmt: SourceFormat, index: int) -> Transcri
     title = title_of(item.get("title"), created, fmt)
     return Transcript(
         item_id, title, stamp(created) if created else None, updated.timestamp() if updated else None,
-        _transcript(title, shown))
+        _transcript(title, shown), whole_title=whole_title_of(item.get("title"), CHAT_CUT_SHORT))
 
 
 # ----- Claude: a flat list of messages, each with a sender
@@ -369,7 +419,7 @@ def _claude(item: Mapping[str, Any], fmt: SourceFormat, index: int) -> Transcrip
     title = title_of(item.get("name"), created, fmt)
     return Transcript(
         item_id, title, stamp(created) if created else None, updated.timestamp() if updated else None,
-        _transcript(title, shown))
+        _transcript(title, shown), whole_title=whole_title_of(item.get("name"), CHAT_CUT_SHORT))
 
 
 class _Json(NamedTuple):

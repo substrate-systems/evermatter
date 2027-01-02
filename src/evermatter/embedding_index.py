@@ -18,7 +18,7 @@ import threading
 import time
 import uuid
 from bisect import bisect_left, bisect_right
-from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from concurrent.futures import Future
 from concurrent.futures import wait as wait_for_futures
@@ -244,13 +244,62 @@ def stamp_basis(sha256: str, picture_terms: int | None) -> str:
     return sha256 if picture_terms is None else f"{sha256}{_BASIS_SEPARATOR}{picture_terms}"
 
 
+class StoreOpening(NamedTuple):
+    """The passage that stands for a page until its full pass: the page's title and its first words."""
+
+    path: str
+    #: What a stamp of the page would record (`stamp_basis`) for the bytes that the passage was cut from.
+    basis: str
+    text: str
+    vector: np.ndarray
+
+
+#: The file time in an opening's row. No page has it, so each reader that compares file times goes on seeing a page
+#: that is not indexed, also in an earlier release.
+_OPENING_MTIME = 0.0
+
+
 class StoreRecord:
     """The store-mode record of one sidecar, read in one open transaction (see `store_record`)."""
 
     def __init__(self, conn: sqlite3.Connection | None) -> None:
         self._conn = conn
         # A sidecar gets its stamp table with its first stamp: before that it holds none.
-        self._stamped = conn is not None and _has_store_stamps(conn)
+        self._stamped = conn is not None and _has_table(conn, "store_page_vectors")
+        # The same for the first opening.
+        self._opened = conn is not None and _has_table(conn, "store_page_openings")
+
+    def instance(self) -> int:
+        """Which sidecar this is: one that another build or a restore put in its place has another number."""
+        return 0 if self._conn is None else sidecar_store.read_meta_token(self._conn)[2]
+
+    def openings(self, paths: Iterable[str] | None = None) -> dict[str, str]:
+        """The basis of each page, or of each of `paths`, whose only row is its opening (`EmbeddingIndex.write_openings`)."""
+        if self._conn is None or not self._opened:
+            return {}
+        if paths is None:
+            return dict(self._conn.execute("SELECT path, basis FROM store_page_openings"))
+        return dict(self._conn.execute(
+            "SELECT path, basis FROM store_page_openings WHERE path IN (SELECT value FROM json_each(?))",
+            (json.dumps(sorted(set(paths))),)))
+
+    def untouched(self, paths: Iterable[str]) -> set[str]:
+        """Those of `paths` that this sidecar knows nothing of: no stamp, no row and no opening."""
+        wanted = set(paths)
+        if self._conn is None:
+            return wanted
+        # The tables and the column that names each row's page are fixed by this schema.
+        tables = [("chunks", "file_path"), ("semantic_unit_vectors", "parent_path")]
+        tables += [("store_page_vectors", "file_path")] if self._stamped else []
+        tables += [("store_page_openings", "path")] if self._opened else []
+        listed = json.dumps(sorted(wanted))
+        for table, column in tables:
+            wanted.difference_update(
+                path for (path,) in self._conn.execute(
+                    f"SELECT {column} FROM {table} WHERE {column} IN (SELECT value FROM json_each(?))", (listed,)
+                )
+            )
+        return wanted
 
     def cursor(self) -> tuple[int, int] | None:
         if self._conn is None:
@@ -1072,12 +1121,24 @@ def _delete_coverage(conn: sqlite3.Connection, paths: list[str] | None = None) -
     conn.executemany("DELETE FROM meta WHERE key = ?", ((COVERAGE_PREFIX + path,) for path in paths))
 
 
-def _has_store_stamps(conn: sqlite3.Connection) -> bool:
-    return (
+def _has_table(conn: sqlite3.Connection, name: str) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)).fetchone() is not None
+
+
+def _write_opening_records(conn: sqlite3.Connection, openings: Iterable[StoreOpening]) -> None:
+    """Record the openings whose rows this transaction has just written, creating the table on the first.
+
+    Any later insert or delete of a passage row of the page ends its record, so no record describes a row that
+    another writer put there. The trigger is in the file, so it also works while an earlier release writes.
+    """
+    conn.execute("CREATE TABLE IF NOT EXISTS store_page_openings (path TEXT PRIMARY KEY, basis TEXT NOT NULL)")
+    for event, row in (("INSERT", "NEW"), ("DELETE", "OLD")):
         conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'store_page_vectors'"
-        ).fetchone()
-        is not None
+            f"CREATE TRIGGER IF NOT EXISTS store_page_openings_{event.lower()} AFTER {event} ON chunks BEGIN "
+            f"DELETE FROM store_page_openings WHERE path = {row}.file_path; END"
+        )
+    conn.executemany(
+        "INSERT INTO store_page_openings(path, basis) VALUES (?, ?)", ((opening.path, opening.basis) for opening in openings),
     )
 
 
@@ -1145,7 +1206,7 @@ def _write_store_stamps(conn: sqlite3.Connection, stamps: dict[str, StoreStamp])
 
 def _clear_store_stamps(conn: sqlite3.Connection) -> None:
     """Forget every stamp and the cursor: the drain then compares every stored page again."""
-    if _has_store_stamps(conn):
+    if _has_table(conn, "store_page_vectors"):
         conn.execute("DELETE FROM store_page_vectors")
     conn.execute(
         "DELETE FROM meta WHERE key IN (?, ?, ?)", (STORE_CURSOR_REVISION, STORE_CURSOR_SEQ, STORE_PICTURE_TERMS)
@@ -1906,6 +1967,63 @@ class EmbeddingIndex:
             self._hand_off_unit_advance()
         return own_token
 
+    def write_openings(
+        self,
+        openings: Sequence[StoreOpening],
+        *,
+        identity: recall_space.SpaceIdentity,
+        still_due: Callable[[Sequence[StoreOpening]], Iterable[StoreOpening]],
+    ) -> int:
+        """Give each page its opening as its only row, and return how many pages got one.
+
+        A page that this sidecar already knows is left as it is (`StoreRecord.untouched`): `upsert_batch` numbers
+        rows from zero and deletes a page's rows first, so an opening written over a page would take its vectors
+        away. Only an opening of earlier bytes gives way, as after an edit. `still_due` says for which pages the
+        store still wants the opening. Both are asked inside the writing transaction, so a drain that comes late
+        writes nothing. The page gets no stamp and no chunk receipt, because every reader of those asks whether the
+        page is encoded in full.
+        """
+        for opening in openings:
+            if np.asarray(opening.vector).shape != (identity.dim,):
+                raise ValueError(f"opening vector width mismatch for {opening.path}")
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                record = StoreRecord(conn)
+                earlier = record.openings(opening.path for opening in openings)
+                free = record.untouched(opening.path for opening in openings) | {
+                    opening.path for opening in openings if earlier.get(opening.path, opening.basis) != opening.basis}
+                due = list(still_due([opening for opening in openings if opening.path in free]))
+                if not due:
+                    conn.rollback()
+                    return 0
+                stored = self._admit_producer(conn, identity)
+                mirror = self._publication_vec(conn, stored)
+                for opening in due:
+                    if opening.path in earlier:
+                        if mirror is not None:
+                            mirror.dual_delete(conn, "file_path = ?", (opening.path,))
+                        conn.execute("DELETE FROM chunks WHERE file_path = ?", (opening.path,))
+                    vector = np.asarray(opening.vector, dtype=np.float32).tobytes()
+                    conn.execute(
+                        "INSERT INTO chunks VALUES (?, 0, ?, ?, ?)", (opening.path, opening.text, vector, _OPENING_MTIME)
+                    )
+                    if mirror is not None:
+                        mirror.dual_insert(conn, "file_path = ?", (opening.path,))
+                sidecar_store.bump_generation_for_paths(conn, CHUNK_PATH_LOG, [opening.path for opening in due])
+                _write_opening_records(conn, due)  # last: the rows above end any record of their pages
+                own_token = self._build_token(conn)
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+        finally:
+            conn.close()
+        self._complete_publication(stored, own_token)
+        self._hand_off_matrix_advance()
+        return len(due)
+
     def parent_publication_current(
         self,
         rel_path: str,
@@ -2244,7 +2362,7 @@ class EmbeddingIndex:
                     "DELETE FROM meta WHERE key = ?", ((_PICTURE_TERMS_PREFIX + path,) for path in selected)
                 )
                 # After the row deletes, whose triggers owe the stamp: a purged page has no stamp.
-                if _has_store_stamps(conn):
+                if _has_table(conn, "store_page_vectors"):
                     conn.executemany(
                         "DELETE FROM store_page_vectors WHERE file_path = ?",
                         ((path,) for path in selected),
@@ -3364,7 +3482,7 @@ class EmbeddingIndex:
             floor=floor, population_out=population_out,
         )
 
-    def page_scorer(self, floor: str = "released_pages") -> PageScorer | None:
+    def page_scorer(self, floor: str = "released_pages", *, openings: bool = False) -> PageScorer | None:
         """A scorer bound to the matrix that serves now, or None when no resident matrix serves this profile.
 
         Scoring through it costs O(scored pages' chunks), not O(vault): it scores only those pages' rows, where
@@ -3372,7 +3490,8 @@ class EmbeddingIndex:
         lagging matrix holds stale rows for, or the store does not vouch for. It never loads the matrix on the
         calling thread: a cold one starts the one background load and raises `recall_space.CorpusMatrixCold`.
         The disk-scoring profile keeps no matrix, so it answers None before reading what the store withholds.
-        `floor` is the page cut a filtering caller reads at, as in `_search`.
+        `floor` is the page cut a filtering caller reads at, as in `_search`. `openings` also scores the pages of
+        which only the opening is encoded, as `_search` does; without it they score nothing.
         """
         resident = self.require_resident_matrix()
         if resident is None:
@@ -3380,6 +3499,7 @@ class EmbeddingIndex:
         withheld = self._withheld()
         if withheld.everything:
             return None
+        withheld = withheld.without_openings() if openings else withheld
         return PageScorer(resident, frozenset(withheld.paths), self._cut(floor))
 
     def best_chunks(
@@ -3389,7 +3509,7 @@ class EmbeddingIndex:
 
         None when no resident matrix with durable chunk proofs serves: the disk profile, or a generation-zero cache.
         """
-        scorer = self.page_scorer(floor)
+        scorer = self.page_scorer(floor, openings=True)
         if scorer is None or scorer.resident.generation <= 0:
             return None
         resident = scorer.resident
@@ -3626,6 +3746,8 @@ class EmbeddingIndex:
         if incomplete_out is not None and (gap := next(filter(admitted, withheld.paths), None)) is not None:
             # A page whose rows the store does not vouch for is a gap in this lane, not a miss.
             incomplete_out.append(gap)
+        # The one row of a page that has only its opening is a hit like any other.
+        withheld = withheld.without_openings()
         if self.chunk_scoring_mode == "disk":
             # SQLite row fetches release the GIL; cooperative bulk graph work
             # must yield during this read-only scan, which never waits on it.

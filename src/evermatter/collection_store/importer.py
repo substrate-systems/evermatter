@@ -126,8 +126,10 @@ JOB_WINDOW_SECONDS = 3600
 # consecutive failure up to the cap: each retry can wait out the store's own timeout.
 UNREADABLE_RETRY_SECONDS = 30.0
 UNREADABLE_RETRY_MAX_SECONDS = 300.0
-MAX_REQUEST_BYTES = 16 << 10
-MAX_MAPPED_FIELDS = 64
+# A request holds a mapping that names every field a collection can hold, in any script; this only stops a runaway.
+MAX_REQUEST_BYTES = 256 << 10
+# An import maps as many fields as a collection's schema holds, so it adds no limit of its own.
+MAX_MAPPED_FIELDS = collections.MAX_SCHEMA_FIELDS
 MAX_LISTED_MEMBERS = 256
 MAX_SAVED_IMPORTS = 16
 # nosemgrep: ep-word-set -- The scalar kinds a CSV cell coerces to; a subset of SCALAR_TYPES.
@@ -138,7 +140,14 @@ HEADER_TYPES = (*CSV_TYPES, "date")
 JSON_TYPES = ("number", "string", "boolean", "null", "object", "array")
 _CHUNK = 1 << 16
 _LISTED = 20
-_PREVIEW_PATHS = 64
+#: Rejected rows that a status lists when it goes on after a row.
+_LISTED_ON = 200
+#: Source paths that one preview lists: as many as an import can map. The next preview goes on after the last one.
+_PREVIEW_PATHS = MAX_MAPPED_FIELDS
+#: Groups that one check_sum report lists; the next one goes on after the last of them.
+MAX_CHECK_GROUPS = 100
+#: Source paths that a preview holds: this only stops a file whose rows are keyed by ids.
+_SAMPLE_PATHS = 10_000
 _PATH_BYTES = PATH_BYTES
 _JOB_PREFIX = "import-job:"
 _JOB_TOKEN = re.compile(r"import-job:([0-9a-f]{32})")
@@ -186,11 +195,20 @@ def contract() -> dict[str, Any]:
             "draft": (
                 "preview only: revise, with a collection, drafts draft.revise, which adds the fields of the file that "
                 "the collection lacks and saves the mapping; create, without one, drafts draft.create even where "
-                "collections lists one that holds the file's ids. The previews in a reply carry it where it applies"
+                "collections lists one that holds the file's ids. The previews in a reply carry it where it applies. "
+                f"A collection holds {MAX_MAPPED_FIELDS} fields: left_out names the columns beyond them, and "
+                "left_out.keep_the_rest is the preview that drafts a further collection of them under the same key"
+            ),
+            "after": (
+                f"where a reply goes on. preview: a source path, as paths_left names it, to list the next "
+                f"{_PREVIEW_PATHS} paths; with draft create, the draft then holds the key and the columns after "
+                "that path. status: the row number of a rejected row, to list the rejected rows after it, as "
+                "rejections_left.next spells the call"
             ),
             "check_sum": (
-                "preview only: {field, group_by?}. field is a number or integer target field; the preview "
-                "sums it over the rows it counts as importing, per group_by value when given, in decimal"
+                "preview only: {field, group_by?, after?}. field is a number or integer target field; the preview "
+                "sums it over the rows it counts as importing, per group_by value when given, in decimal. It gives "
+                f"{MAX_CHECK_GROUPS} groups; after, the last of them, gives the next, as groups_left says"
             ),
             "members": (
                 f"with an export manifest: a glob over member paths, or 1 to {MAX_LISTED_MEMBERS} "
@@ -324,7 +342,9 @@ def contract() -> dict[str, Any]:
             "tables section states, and says when to send them. collections names each collection that already holds "
             "some of its ids, with a refresh preview per fitting saved import and an extension preview. When one of "
             "them carries such a call, no create is drafted: draft.next leads with that call, and draft.own_collection "
-            "is the preview that drafts the create for rows that need a collection of their own. A preview of "
+            "is the preview that drafts the create for rows that need a collection of their own. Where a "
+            "file fills several collections, draft.further_refreshes holds the calls for the others, and "
+            "draft.further_collection drafts one more when none has room for its new columns. A preview of "
             "a collection with draft: revise and a mapping that is not saved drafts draft.revise and draft.start; "
             "no other preview of a collection drafts. After a save whose "
             "reply lists tables, the text of its tables section leads with which tables to keep under the vault's "
@@ -517,12 +537,14 @@ class _Request:
     members: str | tuple[str, ...] | None = None
     reimport: str | None = None
     saved: str | None = None
-    check_sum: tuple[str, str | None] | None = None
+    check_sum: tuple[str, str | None, str | None] | None = None
     #: A preview without a collection: the drafted collection's title, and the candidate that is its key.
     title: str | None = None
     natural_key: str | None = None
     #: The draft that a preview asks for (`DRAFTS`); a preview of a collection drafts nothing without it.
     draft: str | None = None
+    #: Where a reply that did not show everything goes on: the last item that the reply before it gave.
+    after: Any = None
 
 
 #: The drafts that an import preview may ask for.
@@ -544,7 +566,7 @@ def _parse_request(raw: Any) -> _Request:
             expected=f"<= {MAX_REQUEST_BYTES} bytes",
         )
     # nosemgrep: ep-word-set -- The import request grammar fixes these keys.
-    keys = ["check_sum", "continuation", "draft", "format", "mapping", "members", "mode", "natural_key", "reimport",
+    keys = ["after", "check_sum", "continuation", "draft", "format", "mapping", "members", "mode", "natural_key", "reimport",
             "source_ref", "title"]
     unknown = sorted(set(raw) - set(keys))
     if unknown:
@@ -599,18 +621,34 @@ def _parse_request(raw: Any) -> _Request:
         mode, raw.get("source_ref"), raw.get("format"), raw.get("mapping"), job_id, members,
         raw.get("reimport"), check_sum=_check_sum(raw["check_sum"]) if "check_sum" in supplied else None,
         title=named["title"], natural_key=named["natural_key"], draft=raw.get("draft"),
+        after=_after(mode, raw["after"]) if "after" in supplied else None,
     )
 
 
-def _check_sum(raw: Any) -> tuple[str, str | None]:
-    """``{field, group_by?}``: the number field whose sum preview reports, and the field that groups it."""
-    names = ("field", "group_by")  # nosemgrep: ep-word-set -- The check_sum request grammar fixes these keys.
+def _after(mode: str, raw: Any) -> str | int:
+    """Where a continued reply goes on: a preview's source path, or the number of a status's last rejected row."""
+    if mode == "status":
+        if type(raw) is not int or not 0 <= raw < 1 << 63:
+            _invalid("import_request.after", "after is the row number of the last rejected row that a status gave",
+                     expected="integer")
+        return raw
+    if type(raw) is not str or not raw or len(raw.encode()) > _PATH_BYTES:
+        _invalid("import_request.after", "after is a source path that the preview before this one gave", expected="string")
+    return raw
+
+
+def _check_sum(raw: Any) -> tuple[str, str | None, str | None]:
+    """``{field, group_by?, after?}``: the number field whose sum preview reports, the field that groups it, and the
+    group after which the report goes on."""
+    names = ("field", "group_by", "after")  # nosemgrep: ep-word-set -- The check_sum request grammar fixes these keys.
     if not isinstance(raw, Mapping) or "field" not in raw or set(raw) - set(names):
-        _invalid("import_request.check_sum", "check_sum is {field, group_by?}", expected={"field": "amount"})
-    for name in names:
+        _invalid("import_request.check_sum", "check_sum is {field, group_by?, after?}", expected={"field": "amount"})
+    if "after" in raw and (type(raw["after"]) is not str or "group_by" not in raw):
+        _invalid("import_request.check_sum.after", "check_sum.after is a group of group_by, as text", expected="string")
+    for name in names[:2]:
         if name in raw and (type(raw[name]) is not str or not raw[name] or len(raw[name].encode()) > _PATH_BYTES):
             _invalid(f"import_request.check_sum.{name}", f"check_sum.{name} names a target field", expected="string")
-    return raw["field"], raw.get("group_by")
+    return raw["field"], raw.get("group_by"), raw.get("after")
 
 
 def _selector(raw: Any, at: str = "import_request.members") -> str | tuple[str, ...]:
@@ -2455,7 +2493,7 @@ def compile_mapping(raw: Any, manifest: collections.CollectionManifest, fmt: str
     fields_raw = raw.get("fields")
     if not isinstance(fields_raw, Mapping) or not fields_raw or len(fields_raw) > MAX_MAPPED_FIELDS:
         _mapping_invalid(
-            "mapping.fields", "fields maps 1 to 64 target fields to source paths", expected="object"
+            "mapping.fields", f"fields maps 1 to {MAX_MAPPED_FIELDS} target fields to source paths", expected="object"
         )
     used: set[str] = set()
     fields, canonical_fields = [], {}
@@ -2849,7 +2887,7 @@ def _require_time(job: _Job) -> None:
         raise _TimeUp
 
 
-def _status(writer, job: _Job, mode: str, **extra: Any) -> dict[str, Any]:
+def _status(writer, job: _Job, mode: str, *, after: int | None = None, **extra: Any) -> dict[str, Any]:
     progress, checkpoint, warnings = job.progress, job.checkpoint, {}
     derived = derived_rows.is_derived(writer.connection, job.collection_id)
     if job.state == "running" and derived:
@@ -2863,10 +2901,14 @@ def _status(writer, job: _Job, mode: str, **extra: Any) -> dict[str, Any]:
     rejections = [
         {"row": ordinal, "byte": offset, "code": code, "at": at}
         for ordinal, offset, code, at in writer.connection.execute(
-            "SELECT ordinal,byte_offset,code,at FROM import_rejections WHERE job_id=? ORDER BY ordinal LIMIT ?",
-            (job.id, _LISTED),
+            "SELECT ordinal,byte_offset,code,at FROM import_rejections WHERE job_id=? AND ordinal>? "
+            "ORDER BY ordinal LIMIT ?",
+            (job.id, -1 if after is None else after, _LISTED if after is None else _LISTED_ON),
         )
     ]
+    unlisted = 0 if not rejections else writer.connection.execute(
+        "SELECT COUNT(*) FROM import_rejections WHERE job_id=? AND ordinal>?", (job.id, rejections[-1]["row"]),
+    ).fetchone()[0]
     state, reason, error = job.state, job.reason, progress["error"]
     checked = {}
     deadline = _deadline(job)
@@ -2941,6 +2983,8 @@ def _status(writer, job: _Job, mode: str, **extra: Any) -> dict[str, Any]:
         "next_position": position,
         "last_receipt": progress["last_receipt"],
         "rejections": rejections,
+        **({"rejections_left": {"count": unlisted, "next": _status_call(job, after=rejections[-1]["row"])}}
+           if unlisted else {}),
         **({"columns": progress["columns"]} if progress.get("columns") is not None else {}),
         "error": error,
         "activity": _activity(writer, job, checkpoint["byte"], total, running=state == "running"),
@@ -3010,13 +3054,13 @@ def _saved_job(job_id: str, created_at: str, state: str, reason: str | None, bin
             "source_ref": json.loads(binding)["source"]["ref"], "rejected": json.loads(progress).get("rejected")}
 
 
-def _status_call(job: _Job) -> dict[str, Any]:
-    """The call that reads a running job's progress, spelled for the serving surface."""
+def _status_call(job: _Job, **extra: Any) -> dict[str, Any]:
+    """The call that reads a job's progress, or goes on `after` a rejected row, spelled for the serving surface."""
     from .. import capabilities
 
     return capabilities.active_call_route("record_memory", {
         "action": "import", "collection": job.collection_id,
-        "import_request": {"mode": "status", "continuation": _JOB_PREFIX + job.id}})
+        "import_request": {"mode": "status", "continuation": _JOB_PREFIX + job.id, **extra}})
 
 
 def _reference_report(writer, job: _Job, state: str) -> dict:
@@ -4520,7 +4564,7 @@ def dispatch(vault_root: Path, writer, collection: str | None, raw: Any) -> dict
         return _preview(root, writer, collection, request)
     if request.mode == "status":
         with writer.read_snapshot():
-            return _status(writer, _visible(writer, collection, request.job_id), "status")
+            return _status(writer, _visible(writer, collection, request.job_id), "status", after=request.after)
     if request.mode == "cancel":
         return _mutate(root, _cancel, writer, collection, request)
     if request.job_id is not None:
@@ -4836,23 +4880,63 @@ class _Sample:
         self.present: set[str] = set()
         self.absent: dict[str, int] = {}
         self.truncated = {"fields": False, "nested": False, "time_fields": False}
+        #: Whether the rows hold more paths than a preview follows.
+        self.beyond = False
+        #: The paths longer than any mapping path can name, each by its hash.
+        self.too_long: set[int] = set()
         self.key_bytes: list[int] = []
 
     def _note(self, section: str, found: dict, path: str, value: Any, *, add: bool = False) -> None:
-        """Record one path under the same bound for every shape section."""
-        if path in found or len(found) < _PREVIEW_PATHS:
+        """Record one path under the same bound for every shape section; the bound only stops a runaway."""
+        if path in found or len(found) < _SAMPLE_PATHS:
             if add:
                 found.setdefault(path, set()).add(value)
             else:
                 found[path] = value
         else:
             self.truncated[section] = True
+            self.beyond = self.beyond or section == "fields"
+
+    def page(self, after: str | None, *, drafting: bool = False) -> dict[str, Any]:
+        """The paths that one reply shows, in row order from `after`, and where the next reply goes on.
+
+        `fields` names every path, so `nested` and the time fields show their entries for the same paths. A preview
+        that is `drafting` takes `after` as the draft's own start, which the sampled rows need not hold.
+        """
+        paths, start = list(self.paths), 0
+        if after in self.paths:
+            start = paths.index(after) + 1
+        elif after is not None and not drafting:
+            _invalid("import_request.after", "after names no source path of the sampled rows", expected="a path in fields")
+        shown, later = paths[start:start + _PREVIEW_PATHS], paths[start + _PREVIEW_PATHS:]
+        left = {}
+        if later:
+            again = "this preview without draft" if drafting else "the same preview"
+            left["count"], left["after"] = len(later), shown[-1]
+            left["next"] = f"Send {again} again with import_request.after set to {shown[-1]!r}."
+        if self.beyond:
+            left["beyond"] = (f"The sampled rows hold more than {_SAMPLE_PATHS} paths, and a preview lists the first "
+                              f"{_SAMPLE_PATHS}. Rows with so many are mostly keyed by ids; a mapping can still name "
+                              "any path.")
+        if self.too_long:
+            left["too_long"] = len(self.too_long)
+            left["too_long_says"] = f"No mapping can name a path longer than {_PATH_BYTES} bytes."
+        sections = {"fields": self.paths, "nested": self.nested, "time_fields": self.time_fields}
+        return {
+            "fields": {path: sorted(self.paths[path]) for path in shown},
+            "nested": {path: self.nested[path] for path in shown if path in self.nested},
+            "time_fields": {path: sorted(self.time_fields[path]) for path in shown if path in self.time_fields},
+            "truncated": {name: self.truncated[name] or any(path in found for path in later)
+                          for name, found in sections.items()},
+            **({"paths_left": left} if left else {}),
+        }
 
     def observe(self, value: Mapping[str, Any], prefix: str = "", depth: int = 0) -> None:
         for key, item in value.items():
             path, kind = f"{prefix}{key}", _json_type(item)
             if len(path.encode()) > _PATH_BYTES:
-                self.truncated["fields"] = True  # longer than any mapping path can name
+                self.truncated["fields"] = True
+                self.too_long.add(hash(path))
                 continue
             self._note("fields", self.paths, path, kind, add=True)
             if kind == "object":
@@ -4979,9 +5063,6 @@ def _row_reader(root: Path, source: Source, members, size: int, fmt: str, rows: 
 _UNREAD_BUDGET, _UNREAD_MAPPING = "time_budget", "no_valid_mapping"
 
 
-MAX_CHECK_GROUPS = 100
-
-
 def _counts_cells(plan: Plan, fmt: str) -> bool:
     """Whether a read reports per-column cell counts: a markdown-table always, and a csv mapping that asks for a
     `date`, since a date that does not parse is stored missing and these counts are where that shows."""
@@ -5031,8 +5112,8 @@ class _Sums:
     """check_sum: one number field's sum over the rows a preview counts as importing, in decimal so a
     ledger's cents add without binary noise. A later row with the same natural key replaces the earlier one."""
 
-    def __init__(self, field: str, group_by: str | None) -> None:
-        self.field, self.group_by = field, group_by
+    def __init__(self, field: str, group_by: str | None, after: str | None = None) -> None:
+        self.field, self.group_by, self.after = field, group_by, after
         self.keyed: dict[int, tuple[Any, decimal.Decimal | None]] = {}  # by natural-key digest: the last row wins
         self.keyless: list[tuple[Any, decimal.Decimal | None]] = []  # an incomplete natural key: always a new row
 
@@ -5060,6 +5141,9 @@ class _Sums:
                 entry[2].append(number)
         ordered = sorted(groups.items(), key=lambda item: (item[0] is None, str(item[0])))
         figures = [number for _, number in held if number is not None]
+        # The order is the groups' text with the rows without a group last, so a text says where the next reply goes on.
+        later = [item for item in ordered if self.after is None or item[0] is None or str(item[0]) > self.after]
+        shown, left = later[:MAX_CHECK_GROUPS], len(later) - MAX_CHECK_GROUPS
         return {
             "field": self.field,
             "group_by": self.group_by,
@@ -5068,9 +5152,13 @@ class _Sums:
             "total": _figure_sum(figures),
             "groups": None if self.group_by is None else [
                 {"group": group, "rows": rows, "missing": missing, "sum": _figure_sum(figures)}
-                for group, (rows, missing, figures) in ordered[:MAX_CHECK_GROUPS]
+                for group, (rows, missing, figures) in shown
             ],
             "groups_total": None if self.group_by is None else len(ordered),
+            **({"groups_left": {
+                "count": left, "after": str(shown[-1][0]),
+                "next": f"Send the same preview again with check_sum.after set to {str(shown[-1][0])!r}.",
+            }} if self.group_by is not None and left > 0 else {}),
         }
 
 
@@ -5179,9 +5267,9 @@ class _Survey:
         }
 
 
-def _check_sum_plan(manifest, asked: tuple[str, str | None]) -> _Sums:
+def _check_sum_plan(manifest, asked: tuple[str, str | None, str | None]) -> _Sums:
     """The sum a preview reports, refused up front when its field is not a number or its group is not a field."""
-    field_name, group_by = asked
+    field_name, group_by, after = asked
     fields = manifest.schema.fields
     if field_name not in fields or fields[field_name].type not in NUMERIC:
         _invalid(
@@ -5193,7 +5281,7 @@ def _check_sum_plan(manifest, asked: tuple[str, str | None]) -> _Sums:
             "import_request.check_sum.group_by", f"{group_by!r} is not a single-value field of the collection",
             expected=sorted(name for name, spec in fields.items() if spec.type in scalars.SCALAR_TYPES),
         )
-    return _Sums(field_name, group_by)
+    return _Sums(field_name, group_by, after)
 
 
 def _table_listing(reader) -> dict[str, Any] | None:
@@ -5354,6 +5442,7 @@ def _preview(root: Path, writer, collection: str, request: _Request) -> dict[str
             except (collections.CollectionError, connection.CollectionStoreError, OpError) as error:
                 # The draft is a hint beside the preview: a refusal while making it names why, and the preview stands.
                 drafted = {"none": f"no extension could be drafted: {getattr(error, 'reason', None) or error}"}
+    shown = sample.page(request.after)
     produced = None if plan is None else plan.targets
     inferred = {
         target: path
@@ -5389,11 +5478,9 @@ def _preview(root: Path, writer, collection: str, request: _Request) -> dict[str
             "complete": complete,
         },
         **_coverage(survey, sample.rows, None if plan is None else plan.on_invalid, reports),
-        "fields": {path: sorted(kinds) for path, kinds in sample.paths.items()},
-        "nested": sample.nested,
-        "truncated": sample.truncated,
+        **{name: value for name, value in shown.items() if name != "time_fields"},
         "time": {
-            "fields": {path: sorted(kinds) for path, kinds in sample.time_fields.items()},
+            "fields": shown["time_fields"],
             "bases": sample.bases if plan is not None and plan.bases else None,
             "resolution": sample.resolutions if plan is not None and plan.bases else None,
             "flagged": sample.flagged if plan is not None and plan.bases else None,
@@ -5403,7 +5490,7 @@ def _preview(root: Path, writer, collection: str, request: _Request) -> dict[str
             "saved": request.saved,
             "absent": sample.absent,
             "inferred": inferred,
-            "findings": (findings + sample.findings())[: 2 * _LISTED],
+            "findings": findings + sample.findings(),
         },
         "identity": {
             "natural_key": list(manifest.schema.natural_key),

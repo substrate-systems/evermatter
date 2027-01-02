@@ -572,6 +572,24 @@ def test_a_download_that_raced_an_attach_gets_the_original_on_retry(vault: Path,
 
 
 @pytest.mark.frame_codecs
+def test_a_view_that_leaves_readings_out_says_that_a_smaller_part_shows_them(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A count of readings alone leaves the reader with no way to see them."""
+    _path, page, data = _read_label(vault)
+    readings = media_readings.PageReadings(page.read_text(encoding="utf-8"))
+    sha256, pixels = hashlib.sha256(data).hexdigest(), (1000, 1000)
+    words = readings.shown(sha256, (0, 0, 1000, 1000), pixels)
+    assert len(words["readings"]) > 1 and "readings_note" not in words
+    monkeypatch.setattr(media_readings, "MAX_SHOWN", 1)
+
+    whole = readings.shown(sha256, (0, 0, 1000, 1000), pixels)
+    last = words["readings"][-1]
+    x, y, width, height = last["box"]
+    part = readings.shown(sha256, (x + width // 2, y + height // 2, 1, 1), pixels)
+
+    assert whole["readings_omitted"] == len(words["readings"]) - 1 and "smaller part" in whole["readings_note"]
+    assert part == {"readings": [last]}
+
+
 def test_an_agent_attaches_a_reading_through_the_door_and_sees_it_on_the_part_of_the_image_it_covers(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

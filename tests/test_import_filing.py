@@ -21,6 +21,7 @@ from evermatter import (
     auth_sessions,
     cli_ops,
     cloud_import_job,
+    commands,
     import_filing,
     import_stage,
     write_intake,
@@ -599,6 +600,47 @@ def test_a_done_stage_lists_at_most_100_left_out_files_and_counts_them_all(vault
     assert sum(left_out["by_reason"].values()) == len(hidden)
     assert len(left_out["items"]) == import_filing.LEFT_OUT_ITEMS and left_out["truncated"] is True
     assert [item["path"] for item in left_out["items"]] == sorted(item["path"] for item in left_out["items"])
+
+
+def test_the_list_of_left_out_files_can_be_read_to_its_end_also_from_an_older_record(vault: Path) -> None:
+    """A count of files that nobody can name hides them: each reply leads to the next ones with the same call."""
+    hidden = {f".h{n:03}.md": b"# h\n" for n in range(2 * import_filing.LEFT_OUT_ITEMS + 1)}
+    import_id = _stage(vault, files={**FILES, **hidden})
+    filer = import_filing.Filer(vault)
+    filer.register(import_id, principal=_owner(), surface=None)
+    _drive(filer, import_id)
+    call = {"action": "status", "path": f"{import_stage.STAGE_DIR}/{import_id}", "view": "filing"}
+
+    def pages() -> list[dict]:
+        replies = [commands.op_adoption_studio(vault, **call)["left_out"]]
+        while "next_after" in replies[-1]:
+            assert repr(replies[-1]["next_after"]) in replies[-1]["note"] and replies[-1]["truncated"] is True
+            replies.append(commands.op_adoption_studio(vault, **call, after=replies[-1]["next_after"])["left_out"])
+        return replies
+
+    replies = pages()
+    assert [item["path"] for reply in replies for item in reply["items"]] == sorted(hidden) and len(replies) == 3
+    assert replies[-1]["truncated"] is False and replies[-1]["by_reason"] == replies[0]["by_reason"]
+
+    record = import_filing.read_record(vault, import_id)
+    del record["left_out"]["next_after"]  # as an earlier release wrote it
+    import_filing._write_record(vault, record)  # noqa: SLF001
+    assert {item["path"] for reply in pages() for item in reply["items"]} == set(hidden)
+
+    # Defect: after a discard the second page was empty and said that nothing followed.
+    cloud_import_job.discard(vault, import_id)
+    assert {item["path"] for reply in pages() for item in reply["items"]} == set(hidden)
+
+
+def test_members_that_share_one_path_stay_on_one_page_of_the_left_out_list() -> None:
+    """The page after a path starts past all of its members, so a page that ended among them would hide the others."""
+    members = [{"path": f"a{n:03}", "code": "x"} for n in range(import_filing.LEFT_OUT_ITEMS - 1)]
+    members += [{"path": "b", "code": "x"}] * 3 + [{"path": "c", "code": "x"}]
+
+    first = import_filing._left_out_page(members)  # noqa: SLF001
+    rest = import_filing._left_out_page(members, first["next_after"])  # noqa: SLF001
+
+    assert first["items"] + rest["items"] == members and "next_after" not in rest
 
 
 @pytest.mark.parametrize("proof_only", [False, True], ids=["bearer", "proof-only"])

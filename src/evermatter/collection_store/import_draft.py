@@ -14,14 +14,14 @@ from __future__ import annotations
 import io
 import json
 import time
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from .. import automatic_collection, lifecycle_statuses, unicode_forms, vault
 from .. import structured_collections as collections
-from . import import_time, importer, typed_storage
+from . import import_time, importer, schema, typed_storage
 from .importer import (
     _ABSENT,
     _VALUE,
@@ -46,6 +46,16 @@ COMPARED_COLLECTIONS = 12
 #: The lookup's own share of a preview's time: reading the rows it looks up, then searching the stored keys. It counts
 #: from the start of that read, so a slow source resolution cannot use it up; the call's limit still bounds the rest.
 LOOKUP_SECONDS = 0.5
+#: The list of a draft's `left_out` that names the columns beyond what a collection holds.
+BEYOND = f"beyond_{importer.MAX_MAPPED_FIELDS}"
+#: Characters shown of a column name that no mapping path can name.
+UNNAMEABLE_CHARS = 80
+#: Most of those names that a draft lists: an object keyed by addresses can hold one per row.
+UNNAMEABLE_LISTED = 200
+#: Most names in each list of columns that a draft leaves out: a file whose rows are keyed by ids has a column per id.
+COLUMNS_LISTED = 200
+#: Collections that one file's columns may fill before a draft stops offering the next: more columns than that are ids, not fields.
+OFFERED_COLLECTIONS = 8
 #: Largest JSON file whose tables a preview lists without a row path: it parses the file whole.
 TABLE_WALK_BYTES = 8 << 20
 #: Formats whose rows a preview drafts from, by the saved file's extension.
@@ -103,6 +113,9 @@ class _Table:
         self.rows = 0
         self.columns: dict[str, _Column] = {}
         self.nested: set[str] = set()
+        #: The names that no mapping path can name, each cut to its first characters.
+        self.unnameable: set[str] = set()
+        self.unnameable_more = False
         self.head: list[dict[str, Any]] = []
         self._into: dict[str, Any] | None = None
 
@@ -117,7 +130,9 @@ class _Table:
         self._into = {} if self.rows <= SEARCH_ROWS else None
         if self.fmt == "csv":
             for header, text in (value or {}).items():
-                if isinstance(header, str) and isinstance(text, str) and text != "":
+                if isinstance(header, str) and len(header.encode()) > PATH_BYTES:
+                    self._cannot_name(header)
+                elif isinstance(header, str) and isinstance(text, str) and text != "":
                     self._csv_cell(header, text)
         elif isinstance(value, Mapping):
             self._json(value, "")
@@ -136,12 +151,25 @@ class _Table:
         if self._into is not None:
             self._into[header] = text
 
+    def _cannot_name(self, name: str) -> None:
+        if len(self.unnameable) < UNNAMEABLE_LISTED:
+            self.unnameable.add(name[:UNNAMEABLE_CHARS])
+        else:
+            self.unnameable_more = self.unnameable_more or name[:UNNAMEABLE_CHARS] not in self.unnameable
+
+    def unnamed(self) -> dict[str, Any]:
+        """A draft's `left_out` entry for the columns that no mapping path can name, where the file has such columns."""
+        if not self.unnameable:
+            return {}
+        return {"unnameable": sorted(self.unnameable), **({"unnameable_more": True} if self.unnameable_more else {}),
+                "unnameable_says": (f"No import can read a column whose name {'' if self.fmt == 'csv' else 'holds a dot or '}"
+                                    f"is longer than {PATH_BYTES} bytes. To keep one, rename it in a copy of the file.")}
+
     def _json(self, value: Mapping[str, Any], prefix: str) -> None:
         for key, member in value.items():
-            if not isinstance(key, str) or not key or "." in key:
-                continue  # a dotted mapping path cannot name it
             path = f"{prefix}{key}"
-            if len(path.encode()) > PATH_BYTES:
+            if not isinstance(key, str) or not key or "." in key or len(path.encode()) > PATH_BYTES:
+                self._cannot_name(path)  # a dotted mapping path cannot name it
                 continue
             if isinstance(member, Mapping):
                 self._json(member, f"{path}.")
@@ -486,11 +514,19 @@ class _Fields:
     empty: list[str] = field(default_factory=list)
     declared: list[str] = field(default_factory=list)
     beyond: list[str] = field(default_factory=list)
+    #: Columns that another collection of the same rows keeps.
+    elsewhere: list[str] = field(default_factory=list)
 
 
 def _draft_fields(table: _Table, named: Mapping[str, Any], key: _Column | None, key_name: str | None, *,
-                  declared: Mapping[str, Any] = {}) -> _Fields:
-    """The table's fields, keeping every field the mapping names, then the key, then each other path in row order."""
+                  declared: Mapping[str, Any] = {}, time_raw: Any = None, after: str | None = None,
+                  elsewhere: Collection[str] = ()) -> _Fields:
+    """The table's fields, keeping every field the mapping names, then the key, then each other path in row order.
+
+    The draft takes what the collection can hold beside the fields that it declares and the targets of `time_raw`.
+    With `after`, the other paths start behind that one: the draft of a further collection for the rest of the columns.
+    A path of `elsewhere` is taken only when the mapping names it.
+    """
     out = _Fields()
     named_paths = {}
     for target, spec in named.items():
@@ -513,13 +549,23 @@ def _draft_fields(table: _Table, named: Mapping[str, Any], key: _Column | None, 
             {"from": key.path, "type": key_type} if table.fmt == "csv" and key_type != "string" else key.path)
         out.paths[key_name] = key.path
         named_paths[key.path] = key_name
-    rest = [path for path in table.columns if path not in named_paths]
+    order = list(table.columns)
+    if after is not None:
+        if after not in table.columns:
+            _invalid("import_request.after", "after names no column that the draft reads from the file")
+        order = order[order.index(after) + 1:]
+    rest = [path for path in order if path not in named_paths]
     names = _names(rest, set(out.types) | ({name for name in declared} if declared else set()))
     plain = _names(rest, set(out.types))
+    times = {time_raw.get(target) for target in import_time.TIME_TARGETS} if isinstance(time_raw, Mapping) else set()
+    held = {name for name in times if isinstance(name, str)} | set(declared)
     for path in rest:
         column = table.columns[path]
         if not column.kinds:
             out.empty.append(path)
+            continue
+        if path in elsewhere:
+            out.elsewhere.append(path)
             continue
         field_type = _field_type(table, column)
         if field_type is None:
@@ -528,12 +574,84 @@ def _draft_fields(table: _Table, named: Mapping[str, Any], key: _Column | None, 
         if declared and plain[path] in declared:
             out.declared.append(path)  # two files often use one name for different things
             continue
-        if len(out.types) >= importer.MAX_MAPPED_FIELDS:
+        if (len(out.types) >= importer.MAX_MAPPED_FIELDS
+                or len(held | set(out.types)) >= importer.MAX_MAPPED_FIELDS):
             out.beyond.append(path)
             continue
         name = names[path]
         out.types[name], out.mapping[name], out.paths[name] = field_type, _source(table, column, field_type), path
     return out
+
+
+def _left_out(table: _Table, fields: _Fields, kept: Mapping[str, str], request, fmt: str, source_ref: str,
+              rows: _Rows | None, key: _Column, key_source: tuple[str, Any] | None, title: str | None,
+              sampled: Collection[str], **lists: list[str]) -> dict[str, Any]:
+    """A draft's `left_out`: each kind of column that it does not take, why, and how to keep or read the rest.
+
+    The collection that `keep_the_rest` drafts has the same key, so a row's parts keep one identity.
+    """
+    lists = {**lists, "mixed_types": fields.mixed, "always_empty": fields.empty, BEYOND: fields.beyond,
+             "nested_tables": sorted(table.nested), **({"kept_elsewhere": fields.elsewhere} if fields.elsewhere else {})}
+    left: dict[str, Any] = {}
+    for name, paths in lists.items():
+        left[name] = paths[:COLUMNS_LISTED]
+        if len(paths) > COLUMNS_LISTED:
+            left[f"{name}_count"] = len(paths)
+    mapping: dict[str, Any] = {"rows": rows.text} if rows is not None else {}
+    base = {"mode": "preview", "source_ref": source_ref, "format": fmt}
+    if any(len(paths) > COLUMNS_LISTED for paths in lists.values()):
+        # Only the sampled rows' paths can be paged, so the page starts behind the last listed column when they hold it.
+        last = left[BEYOND][-1] if len(fields.beyond) > COLUMNS_LISTED else None
+        left["lists_say"] = (f"Each list names its first {COLUMNS_LISTED} columns, with the count of all. Send "
+                             f"more_columns to read the paths of the file's first {PREVIEW_ROWS} rows from "
+                             f"{'there' if last in sampled else 'the start'} on.")
+        left["more_columns"] = _route({"action": "import", "import_request": {
+            **base, **({"mapping": mapping} if mapping else {}), **({"after": last} if last in sampled else {})}})
+    left.update(table.unnamed())
+    if fields.elsewhere:
+        titles = sorted({kept[path] for path in fields.elsewhere})
+        left["kept_elsewhere_says"] = (f"{', '.join(titles)} {'keeps' if len(titles) == 1 else 'keep'} these columns of the "
+                                       "same rows already. To add one here too, name it in mapping.fields.")
+    if not fields.beyond:
+        return left
+    order, count = list(table.columns), len(fields.beyond)
+    start = order.index(fields.beyond[0])
+    says = (f"A collection holds {importer.MAX_MAPPED_FIELDS} fields, so {count} "
+            f"{'column is' if count == 1 else 'columns are'} not in this draft.")
+    if count > (OFFERED_COLLECTIONS - 1) * (importer.MAX_MAPPED_FIELDS - 1):
+        left["beyond_says"] = (f"{says} They would fill more than {OFFERED_COLLECTIONS} collections, so no further one is "
+                               "offered: a file with so many columns mostly has an id, a date or a name of each thing as "
+                               "a column name. Make a copy with one row per thing and that name as a value, and import "
+                               "the copy instead of sending these calls. If they are real columns, preview again with "
+                               f"draft set to create and after set to {order[max(start, 1) - 1]!r} to draft the next "
+                               "collection.")
+        return left
+    left["beyond_says"] = (f"{says} To keep {'it' if count == 1 else 'them'}, send keep_the_rest after these calls: it "
+                           f"drafts a further collection with the same key {key.path}.")
+    mapping = {**mapping, **({"fields": dict([key_source])} if key_source is not None else {})}
+    left["keep_the_rest"] = _route({"action": "import", "import_request": {
+        **base, "natural_key": key.path, "draft": "create", **({"mapping": mapping} if mapping else {}),
+        **({"title": title} if title else {}), **({"after": order[start - 1]} if start else {})}})
+    return left
+
+
+def _then_the_rest(left: Mapping[str, Any]) -> str:
+    """The clause of a draft's `next` for the columns that one collection does not hold; empty when it takes them all."""
+    if "keep_the_rest" in left:
+        return " This draft does not hold every column of the file: then send left_out.keep_the_rest, which keeps the others."
+    if "beyond_says" in left:
+        return " Before you send them, read left_out.beyond_says: the file has so many columns that it may need another shape."
+    return ""
+
+
+def _at_the_daily_limit(fields: _Fields, further: bool) -> str:
+    """The clause of a wide file's draft for a create that the day's limit on automatic collections refuses."""
+    missing = 1 + -(-len(fields.beyond) // (importer.MAX_MAPPED_FIELDS - 1))
+    if missing == 1 and not further or missing > OFFERED_COLLECTIONS:  # the draft advises against so many
+        return ""
+    return (f" If the daily limit on automatic collections refuses the create, the file is not whole yet: "
+            f"{missing} {'collection is' if missing == 1 else 'collections are'} still missing, this one included. Tell the "
+            "user so. Send the create without automatic after their yes, or this preview again the next day.")
 
 
 def _with_time(fields: _Fields, time_raw: Any) -> None:
@@ -656,7 +774,7 @@ def preview(root: Path, writer, request, raw: Mapping[str, Any]) -> dict[str, An
         # Owner-only, as a preview with a collection is: a caller who may not preview learns nothing new.
         if not raw_protection.has_unrestricted_access(root, writer._operation.who):
             importer._source_not_found()
-        source, _sha256, size = importer.resolve_source(root, writer._operation, request.source_ref)
+        source, sha256, size = importer.resolve_source(root, writer._operation, request.source_ref)
     fmt = request.format or derived_format(source, _head(root, source, size))
     if fmt is None:
         _invalid("import_request.format", "the file's format cannot be told from its name", allowed=list(_FORMATS.values()))
@@ -710,21 +828,22 @@ def preview(root: Path, writer, request, raw: Mapping[str, Any]) -> dict[str, An
                                                     lookup_seconds=LOOKUP_SECONDS)
     reply["rows"] = {"read": table.rows, "rejected": rejected, "complete": complete,
                      "total": table.rows if complete else None, "from": _read_from(table, complete, stopped)}
+    asked = request.draft == "create"
+    shown = sample.page(request.after, drafting=asked)
     reply.update({
-        "fields": {path: sorted(kinds) for path, kinds in sample.paths.items()},
-        "nested": sample.nested,
-        "time": {"fields": {path: sorted(kinds) for path, kinds in sample.time_fields.items()}},
+        "fields": shown["fields"],
+        "nested": shown["nested"],
+        "truncated": shown["truncated"],
+        **({"paths_left": shown["paths_left"]} if "paths_left" in shown else {}),
+        "time": {"fields": shown["time_fields"]},
         "errors": sample.errors,
         "collections": found.get("collections", {"listed": [], "more": 0, "partial": False}),
     })
-    asked = request.draft == "create"
-    # A collection leads only when its matched rows agree on a field that identifies a row, since the ids alone may be
-    # chance, and it offers a call to send.
-    lead = next((entry for entry in reply["collections"]["listed"]
-                 if entry["agreement"]["agreeing"] and (entry["refresh"] or entry.get("extension"))), None)
-    if lead is not None and not asked:
+    if request.after is not None and not asked:
+        return reply  # the preview that this one goes on from gave the draft
+    if found.get("lead") is not None and not asked:
         # The collection holds these rows, and a create would split them in two; an agent with a reason asks for it.
-        reply["draft"] = _found(lead, raw)
+        reply["draft"] = _found(found["lead"], reply["collections"], raw)
         return reply
     if reply["collections"]["partial"] and not asked:
         # A collection that the search did not reach may hold these rows, and a create would split them in two.
@@ -733,32 +852,102 @@ def preview(root: Path, writer, request, raw: Mapping[str, Any]) -> dict[str, An
                     "drafted: send the same preview again. If it does not finish again and these rows need a "
                     "collection of their own, send own_collection: it drafts the create.",
             "retry": _route({"action": "import", "import_request": dict(raw)}),
-            "own_collection": _route({"action": "import", "import_request": {**raw, "draft": "create"}}),
+            "own_collection": _own_collection(raw),
         }
         return reply
     reply["draft"] = _create_draft(root, writer, request, table, reply["rows"]["from"], rows, tables, fmt, source.ref,
-                                   mapping, found.get("inventory"),
+                                   sha256, mapping, sample.paths, found.get("inventory"),
                                    None if request.title else _original_name(root, source))
     return reply
 
 
-def _found(entry: Mapping[str, Any], raw: Mapping[str, Any]) -> dict[str, Any]:
-    """The reply's draft where a listed collection holds the table's rows: its call leads, and no create is drafted."""
-    title, refresh, extension = entry["title"], (entry["refresh"] or [None])[0], entry.get("extension")
-    if refresh is not None and extension is not None:
-        lead = (f"Send the refresh preview of {title}, through its saved import {refresh['saved_import']}, when this "
-                f"file is a newer export of the same kind; else send its extension preview, which adds the "
-                f"{len(extension['new_paths'])} paths that no saved import maps.")
-    elif refresh is not None:
-        lead = f"Send the refresh preview of {title}, through its saved import {refresh['saved_import']}."
-    else:
-        lead = f"Send the extension preview of {title}, which drafts the revise that adds this file's fields to it."
+def _own_collection(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """The preview that drafts a create of every column, wherever the listing of this reply started."""
+    return _route({"action": "import", "import_request": {
+        **{name: value for name, value in raw.items() if name != "after"}, "draft": "create"}})
+
+
+@dataclass(frozen=True)
+class _Lead:
+    """The listed collection that holds a table's rows, with the calls that reach all the parts of its file."""
+
+    entry: Mapping[str, Any]
+    #: The titles of the lead and its siblings.
+    parts: tuple[str, ...]
+    #: `{title, saved_import, preview}` of each refresh that the file needs: the lead's own, then its siblings'.
+    refreshes: tuple[Mapping[str, Any], ...]
+    #: The file's paths that neither the lead nor a sibling maps.
+    new: int
+    #: The other paths that no part maps: their values have mixed types, so no field can take them.
+    mixed: tuple[str, ...]
+    #: `(title, extension preview)` of the part that takes those paths, or None when no part has room.
+    offer: tuple[str, Mapping[str, Any]] | None
+    #: The preview that drafts one more collection for them, where no part has room.
+    further: Mapping[str, Any] | None
+    #: The titles of each other list that holds such rows: one collection, or all the parts of a wide file.
+    separate: tuple[tuple[str, ...], ...]
+    #: Collections that hold some of the ids and that the search did not compare.
+    uncompared: int
+
+
+def _found(lead: _Lead, collections_: Mapping[str, Any], raw: Mapping[str, Any]) -> dict[str, Any]:
+    """The reply's draft where a listed collection holds the table's rows: its calls lead, and no create is drafted.
+
+    A wide file fills several collections under one key, and a newer export of it must refresh each of them.
+    """
+    title, refreshes = lead.entry["title"], lead.refreshes
+    it, paths = ("it", "1 path") if lead.new == 1 else ("them", f"{lead.new} paths")
+    unsure = collections_["partial"] or lead.uncompared > 0
+    offered = not unsure and (bool(lead.new) or not refreshes)
+    steps = []
+    if refreshes:
+        named = ", then of ".join(f"{one['title']}, through its saved import {one['saved_import']}" for one in refreshes)
+        steps.append(f"When this file is a newer export of the same kind, send the refresh preview of {named}."
+                     if lead.new else f"Send the refresh preview of {named}.")
+        if len(refreshes) > 1:
+            steps.append("Each keeps its own columns of the same rows: refresh holds the first call, and "
+                         "further_refreshes the others in this order.")
+    for *others, last in lead.separate:
+        held, whose = ((f"{', '.join(others)} and {last} hold such rows too, as one list of its own in "
+                        f"{len(others) + 1} parts", "each of its parts") if others else
+                       (f"{last} holds such rows too, as a list of its own", "it"))
+        steps.append(f"{held}. If the file belongs to that list and not to {title}, send the calls that "
+                     f"collections.listed gives for {whose} instead.")
+    if lead.mixed:
+        named = ", ".join(lead.mixed[:5]) + (f" and {len(lead.mixed) - 5} more" if len(lead.mixed) > 5 else "")
+        steps.append(f"No field can take {named}, because the values have mixed types, so these columns are kept in "
+                     "the saved file alone. Tell the user so.")
+    if offered and lead.further is not None:
+        full = "the collection of these rows is" if len(lead.parts) == 1 else "the collections of these rows are"
+        steps.append(f"No saved import maps {paths} of this file, and {full} full: to keep {it} too, send "
+                     f"further_collection{' after the refresh' if refreshes else ''}, which drafts one more collection "
+                     "with the same key.")
+    elif offered and refreshes:
+        steps.append(f"No saved import maps {paths} of this file: to keep {it} too, send the extension preview of "
+                     f"{lead.offer[0]}.")
+    elif offered:
+        steps.append(f"Send the extension preview of {lead.offer[0]}, which drafts the revise that adds this file's "
+                     "fields to it.")
+    elif unsure and (lead.new or not refreshes):
+        left = ("The search for collections of these rows did not finish" if collections_["partial"] else
+                f"{lead.uncompared} more {'collection holds' if lead.uncompared == 1 else 'collections hold'} some of "
+                f"these ids and {'was' if lead.uncompared == 1 else 'were'} not compared")
+        again = "send the same preview again. If that does not finish either, " if collections_["partial"] else ""
+        steps.append(f"No saved import of {title} maps {paths} of this file. {left}, so another collection may keep "
+                     f"{it} already, and no extension is offered: {again}check the other collections, and if none keeps "
+                     f"{it}, use the extension of {title} in collections.listed.")
+    elif collections_["partial"]:
+        steps.append("The search for other collections of these rows did not finish: send the same preview again to look "
+                     "for them, and go on if it does not finish then either.")
+    steps.append("If these rows need a collection of their own, send own_collection instead: it drafts the create.")
     return {
-        "none": f"{entry['text']}, so no new collection is drafted",
-        "next": f"{lead} If these rows need a collection of their own, send own_collection instead: it drafts the create.",
-        **({"refresh": refresh["preview"]} if refresh is not None else {}),
-        **({"extension": extension["preview"]} if extension is not None else {}),
-        "own_collection": _route({"action": "import", "import_request": {**raw, "draft": "create"}}),
+        "none": f"{lead.entry['text']}, so no new collection is drafted",
+        "next": " ".join(steps),
+        **({"refresh": refreshes[0]["preview"]} if refreshes else {}),
+        **({"further_refreshes": list(refreshes[1:])} if len(refreshes) > 1 else {}),
+        **({"further_collection": lead.further} if offered and lead.further is not None else {}),
+        **({"extension": lead.offer[1]} if offered and lead.offer is not None else {}),
+        "own_collection": _own_collection(raw),
     }
 
 
@@ -791,28 +980,346 @@ def _search(writer, table: _Table, source_ref: str, fmt: str, rows: _Rows | None
                 for cid, count in found.items():
                     if count and (cid not in best or count > best[cid][1]):
                         best[cid] = (column, count, len(values))
-        listed = []
+        listed: list[dict[str, Any]] = []
         keyed_by_id = {keyed.collection_id: keyed for keyed in inventory.keyed}
         ranked = sorted(best.items(), key=lambda item: -item[1][1])
+        stopped = False
         for cid, match in ranked[:COMPARED_COLLECTIONS]:
             if listed and time.monotonic() >= deadline:
-                partial = True  # a collection left uncompared may hold these rows, so no create is drafted
+                stopped = True
                 break
-            row, manifest, _declared = writer._collection(cid, facade_profile="records")
-            text = writer.connection.execute(
-                "SELECT manifest_text FROM collection_manifests WHERE collection_id=? AND manifest_version=?",
-                (cid, row["manifest_version"])).fetchone()[0]
-            stored = _Stored(cid, manifest.title, manifest, vault.parse_frontmatter(text, strict=True)[0])
+            stored = _stored(writer, cid)
             matched = _matched(writer, keyed_by_id[cid], table, match[0])
             listed.append(_listed(stored, table, match, source_ref, fmt, rows, matched, statuses))
-    listed.sort(key=lambda entry: (-entry["agreement"]["agreeing"], -entry["matching"]))
-    return {"collections": {"listed": listed[:LISTED_COLLECTIONS], "more": max(0, len(ranked) - LISTED_COLLECTIONS),
-                            "partial": partial},
-            "inventory": inventory}
+        listed.sort(key=lambda entry: (-entry["agreement"]["agreeing"], -entry["matching"]))
+        # A collection leads only when its matched rows agree on a field that identifies a row, since the ids alone may
+        # be chance, and it offers a call to send.
+        first = next((entry for entry in listed
+                      if entry["agreement"]["agreeing"] and (entry["refresh"] or "extension" in entry)), None)
+        parts: list[_Stored] = []
+        if first is not None:
+            jobs = _ImportJobs(writer, keyed_by_id, statuses)
+            parts = [jobs.stored(cid) for cid in (first["collection_id"], *jobs.siblings(first["collection_id"]))]
+        ids = {part.collection_id for part in parts}
+        # Another list of such rows can be a wide file of its own, so its parts are listed with it.
+        separate: list[list[dict[str, Any]]] = []
+        named = set(ids)
+        for entry in listed[:LISTED_COLLECTIONS] if first is not None else ():
+            if (entry["collection_id"] in named or not entry["agreement"]["agreeing"]
+                    or not (entry["refresh"] or "extension" in entry)):
+                continue
+            group = [entry]
+            for cid in jobs.siblings(entry["collection_id"]):
+                if cid in named:
+                    continue
+                part = next((one for one in listed if one["collection_id"] == cid), None)
+                if part is None:
+                    match = best.get(cid, (table.columns[entry["key_path"]], 0, entry["looked_up"]))
+                    part = _listed(jobs.stored(cid), table, match, source_ref, fmt, rows,
+                                   _matched(writer, keyed_by_id[cid], table, match[0]), statuses)
+                group.append(part)
+            separate.append(group)
+            named.update(one["collection_id"] for one in group)
+        listed += [one for group in separate for one in group if one not in listed]
+        # The jobs already say what a sibling keeps, so only another collection that was not compared leaves a doubt.
+        known = ids | {entry["collection_id"] for entry in listed}
+        uncompared = sum(cid not in known for cid, _match in ranked)
+        # One that the time left out may hold these rows, so no create is drafted.
+        partial = partial or stopped and uncompared > 0
+        # A part of the file is listed whatever its place.
+        shown = [entry for place, entry in enumerate(listed)
+                 if place < LISTED_COLLECTIONS or entry["collection_id"] in named]
+        for entry in shown:
+            if "extension" in entry and entry["agreement"]["agreeing"]:
+                others = parts if entry["collection_id"] in ids else [
+                    jobs.stored(cid) for cid in jobs.siblings(entry["collection_id"])]
+                _leave_to_siblings(entry, _mapped_by(
+                    [one for one in others if one.collection_id != entry["collection_id"]], keyed_by_id, fmt, rows,
+                    entry["key_path"]))
+        lead = None if first is None else _lead(
+            first, parts, tuple(tuple(one["title"] for one in group) for group in separate), keyed_by_id, table,
+            source_ref, fmt, rows, uncompared)
+    for entry in shown:
+        if "extension" in entry:
+            new = entry["extension"]["new_paths"]
+            entry["extension"].update(new_count=len(new), new_paths=new[:COLUMNS_LISTED])
+    places = {entry["collection_id"] for entry in shown}
+    return {"collections": {"listed": shown, "more": sum(cid not in places for cid, _match in ranked), "partial": partial},
+            "inventory": inventory, "lead": lead}
+
+
+def _lead(first: dict[str, Any], parts: list[_Stored], separate: tuple[tuple[str, ...], ...],
+          keyed: Mapping[str, _Keyed], table: _Table, source_ref: str, fmt: str, rows: _Rows | None, uncompared: int) -> _Lead:
+    """The calls that bring a file's rows and columns into `parts`: the collection that leads, then its siblings."""
+    key = table.columns[first["key_path"]]
+    refreshes: list[dict[str, Any]] = []
+    reached: set[str] = set()
+    for part in parts:
+        for place, call in enumerate(_refreshes(part, table, source_ref, fmt, rows, keyed[part.collection_id].key,
+                                                key.path)):
+            # A revise saves an import of its own for the columns that it added, so one collection can need several.
+            if not refreshes or (call["maps"] - reached and (place == 0 or not call["absent"])):
+                reached |= call["maps"]
+                refreshes.append({"title": part.title, "saved_import": call["saved_import"], "preview": call["preview"],
+                                  **({"absent": call["absent"]} if call["absent"] and part is not parts[0] else {})})
+    new = set(first["extension"]["new_paths"]) if "extension" in first else set()
+    offer = further = None
+    if "extension" in first:
+        rooms = [(_room(part), part) for part in parts]
+        room, into = next((one for one in rooms if one[0] >= len(new)), max(rooms, key=lambda one: one[0]))
+        if room > 0 or not new:
+            offer = (into.title, _extension_call(into, table, key, source_ref, fmt, rows, keyed[into.collection_id].key))
+        else:
+            further = _further_call(parts[0], table, key, new, source_ref, fmt, rows, keyed[parts[0].collection_id].key)
+    kept = {path for part in parts for _name, _mapping, mapped in _saved_for(
+        part, fmt, rows, keyed[part.collection_id].key, key.path) for path in mapped.values()}
+    mixed = tuple(path for path, column in table.columns.items()
+                  if column.kinds and path not in kept and _field_type(table, column) is None)
+    return _Lead(first, tuple(part.title for part in parts), tuple(refreshes), len(new), mixed, offer, further, separate,
+                 uncompared)
+
+
+def _leave_to_siblings(entry: dict[str, Any], kept: Mapping[str, str]) -> None:
+    """Take out of one collection's extension the paths that a sibling maps, and the offer with the last one."""
+    new = [path for path in entry["extension"]["new_paths"] if path not in kept]
+    if new:
+        entry["extension"]["new_paths"] = new
+    elif kept:
+        del entry["extension"]
+
+
+def _room(stored: _Stored) -> int:
+    return importer.MAX_MAPPED_FIELDS - len(stored.manifest.schema.fields)
+
+
+def _key_mapping(stored: _Stored, table: _Table, key: _Column, rows: _Rows | None, key_name: str) -> dict[str, Any]:
+    """The mapping object of a preview that goes on from `stored`: the rows, and its key under its own field name."""
+    return {**({"rows": rows.text} if rows is not None else {}),
+            "fields": {key_name: _source(table, key, stored.manifest.schema.fields[key_name].type)}}
+
+
+def _extension_call(stored: _Stored, table: _Table, key: _Column, source_ref: str, fmt: str, rows: _Rows | None,
+                    key_name: str) -> dict[str, Any]:
+    return _route({"action": "import", "collection": stored.collection_id, "import_request": {
+        "mode": "preview", "source_ref": source_ref, "format": fmt,
+        "mapping": _key_mapping(stored, table, key, rows, key_name), "draft": "revise"}})
+
+
+def _further_call(stored: _Stored, table: _Table, key: _Column, new: Collection[str], source_ref: str, fmt: str,
+                  rows: _Rows | None, key_name: str) -> dict[str, Any]:
+    """The preview that drafts one more collection for the paths `new`, beside full ones that keep the others.
+
+    It goes on behind the column before the first new one, and leaves out what the refreshed collections keep.
+    """
+    order = list(table.columns)
+    mapping = _key_mapping(stored, table, key, rows, key_name)
+    start = min(order.index(path) for path in new)
+    if start == 0:
+        # No column stands before it, so the draft takes it by name.
+        column = table.columns[order[0]]
+        field_type = _field_type(table, column)
+        if field_type is not None:
+            [name] = _names([column.path], {key_name}).values()
+            mapping["fields"][name] = _source(table, column, field_type)
+    return _route({"action": "import", "import_request": {
+        "mode": "preview", "source_ref": source_ref, "format": fmt, "natural_key": key.path, "draft": "create",
+        "mapping": mapping, "title": stored.title, "after": order[max(start, 1) - 1]}})
+
+
+# --- the collections of one file ------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Reading:
+    """What one import job read: whose job, from which file's bytes, which rows by which key, into which columns."""
+
+    collection_id: str
+    file: str
+    rows: tuple[str, str | None, str]
+    columns: frozenset[str]
+
+
+#: The file that a job read, by its hash. The store's indexes of import jobs hold the same expression.
+_JOB_FILE = schema.IMPORT_JOB_FILE
+#: A job that took rows, or that is about to: one that runs may not have written its first batch.
+_JOB_TOOK = "(state='running' OR json_extract(progress_json,'$.imported')>0)"
+#: The jobs of one collection that the search for its siblings reads: so many of its oldest, and so many of its newest.
+#: The parts of a file begin with it and are refreshed together, so a file that two of them read is among these.
+JOBS_READ = 1_000
+#: The jobs that read those files: a guard against one file that was imported again and again.
+FILE_JOBS_READ = 20_000
+#: The shared files of two collections that are looked into: the first decides, unless no job of it took a row.
+SHARED_FILES_READ = 4
+#: How many jobs of one file and one collection are read at once until one is found that took rows.
+JOBS_AT_ONCE = 8
+
+
+class _ImportJobs:
+    """Which collections hold parts of one file, from the import jobs: no row is compared, and no number cuts the parts.
+
+    A job's record stays for good. It names its collection by id and the file by its hash, and it holds the mapping as
+    it was at the start, so a move, a new title or an edit of the saved import leaves it true. Two collections whose jobs
+    never read one same file are separate lists, however alike their rows are.
+    """
+
+    def __init__(self, writer, keyed: Mapping[str, _Keyed], statuses: lifecycle_statuses.Basis) -> None:
+        self._writer, self._keyed, self._statuses = writer, keyed, statuses
+        self._stored: dict[str, _Stored] = {}
+        self._siblings: dict[str, list[str]] = {}
+
+    def stored(self, cid: str) -> _Stored:
+        if cid not in self._stored:
+            self._stored[cid] = _stored(self._writer, cid)
+        return self._stored[cid]
+
+    def _live(self, cid: str) -> bool:
+        return self._statuses.classify(self.stored(cid).manifest.lifecycle).lifecycle_class == "live"
+
+    def _readings(self, jobs: Collection[list[str]]) -> list[_Reading]:
+        """What the first job of each list read that took rows, in the order in which they started.
+
+        Each list holds one collection's jobs of one file, oldest first. An import that was cancelled before its first
+        row, or that found none, says nothing of what the collection keeps.
+        """
+        found: list[tuple[tuple, _Reading]] = []
+        left = [list(one) for one in jobs]
+        while left := [one for one in left if one]:
+            read = self._read_jobs([job for one in left for job in one[:JOBS_AT_ONCE]])
+            found += [entry for one in left for job in one[:JOBS_AT_ONCE] if (entry := read.get(job)) is not None]
+            left = [one[JOBS_AT_ONCE:] for one in left if not any(job in read for job in one[:JOBS_AT_ONCE])]
+        return [reading for _started, reading in sorted(found, key=lambda entry: entry[0])]
+
+    def _read_jobs(self, jobs: list[str]) -> dict[str, tuple[tuple, _Reading]]:
+        found = {}
+        for job, started, cid, file, fmt, declared in self._writer.connection.execute(
+                f"SELECT job_id,created_at,collection_id,{_JOB_FILE},json_extract(binding_json,'$.mapping.format'),"  # noqa: S608
+                "json_extract(binding_json,'$.mapping.declared') FROM import_jobs "
+                f"WHERE job_id IN (SELECT value FROM json_each(?)) AND {_JOB_TOOK}", (json.dumps(jobs),)):
+            mapping = json.loads(declared)
+            mapped = _mapped_paths(mapping)
+            key = mapped.get(self._keyed[cid].key) if cid in self._keyed else None
+            if key is not None:
+                found[job] = ((started, job), _Reading(
+                    cid, file, (fmt, mapping.get("rows"), key), frozenset(mapped.values()) - {key}))
+        return found
+
+    def _files_of(self, cid: str) -> list[str]:
+        """The files that a collection's oldest and newest jobs read, in the order in which it read them."""
+        jobs: dict[tuple[str, str], str] = {}
+        for order in ("created_at,job_id", "created_at DESC,job_id DESC"):
+            jobs.update({(at, job): file for at, job, file in self._writer.connection.execute(
+                f"SELECT created_at,job_id,{_JOB_FILE} FROM import_jobs WHERE collection_id=? ORDER BY {order} LIMIT ?",  # noqa: S608
+                (cid, JOBS_READ))})
+        return list(dict.fromkeys(jobs[one] for one in sorted(jobs)))
+
+    def _jobs_of(self, files: list[str]) -> dict[str, dict[str, list[str]]]:
+        """`{file: {collection: its jobs}}` of every job that read one of these files, each in the order of the start."""
+        found: dict[str, dict[str, list[str]]] = {file: {} for file in files}
+        for place, cid, job in self._writer.connection.execute(
+                f"SELECT f.key,collection_id,job_id FROM json_each(?) f CROSS JOIN import_jobs ON {_JOB_FILE}=f.value "  # noqa: S608
+                "ORDER BY f.key,created_at,job_id LIMIT ?", (json.dumps(files), FILE_JOBS_READ)):
+            found[files[place]].setdefault(cid, []).append(job)
+        return found
+
+    def _sets(self, readings: Collection[_Reading], file: str, rows: tuple) -> list[list[str]]:
+        """The collections that divide one file's columns among them, one list for each time that the file was kept.
+
+        A file can be kept twice, when somebody asks for a collection of their own. A collection that repeats half or
+        more of another's columns begins the second set; fewer are columns that an agent named for both. One that goes
+        with several sets belongs to the newest of its time, since a draft goes on from that one (`continued`).
+        """
+        columns: dict[str, frozenset[str]] = {}
+        for one in readings:
+            if (one.file, one.rows) == (file, rows) and one.collection_id not in columns and self._live(one.collection_id):
+                columns[one.collection_id] = one.columns
+        sets: list[list[str]] = []
+        for cid, own in columns.items():
+            fits = [one for one in sets if all(
+                2 * len(own & columns[other]) < min(len(own), len(columns[other])) for other in one)]
+            if fits:
+                fits[-1].append(cid)
+            else:
+                sets.append([cid])
+        return sets
+
+    def siblings(self, cid: str) -> list[str]:
+        """The live collections that hold other columns of the file that `cid` holds a part of.
+
+        The first file that two collections both read decides, so parts that were later refreshed from different exports
+        stay siblings.
+        """
+        if cid not in self._siblings:
+            self._siblings[cid] = self._siblings_of(cid)
+        return self._siblings[cid]
+
+    def _siblings_of(self, cid: str) -> list[str]:
+        jobs = self._jobs_of(self._files_of(cid))
+        shared: dict[str, list[str]] = {}
+        for file, by_collection in jobs.items():
+            for other in by_collection:
+                if other != cid and len(shared.setdefault(other, [])) < SHARED_FILES_READ:
+                    shared[other].append(file)
+        files = {file for some in shared.values() for file in some}
+        readings = self._readings([some for file in files for some in jobs[file].values()])
+        decided = {cid}
+        found = []
+        for file, rows in dict.fromkeys((one.file, one.rows) for one in readings if one.collection_id == cid):
+            for one in self._sets(readings, file, rows):
+                found += [other for other in one if cid in one and other not in decided]
+                decided.update(one)
+        return found
+
+    def continued(self, file: str, rows: tuple) -> list[str]:
+        """The collections that a further collection of this file goes on from: the newest set, with its siblings."""
+        readings = self._readings(list(self._jobs_of([file])[file].values()))
+        newest = next(reversed(self._sets(readings, file, rows)), [])
+        return list(dict.fromkeys([*newest, *(other for cid in newest for other in self.siblings(cid))]))
+
+
+def _mapped_by(stored: Collection[_Stored], keyed: Mapping[str, _Keyed], fmt: str, rows: _Rows | None,
+               key_path: str) -> dict[str, str]:
+    """`{column path: collection title}` of what the saved imports of `stored` map, apart from the key."""
+    kept: dict[str, str] = {}
+    for one in stored:
+        for _saved, _mapping, mapped in _saved_for(one, fmt, rows, keyed[one.collection_id].key, key_path):
+            for path in mapped.values():
+                kept.setdefault(path, one.title)
+    kept.pop(key_path, None)
+    return kept
+
+
+def _kept_elsewhere(root: Path, writer, fmt: str, rows: _Rows | None, key_path: str, *, beside: str | None = None,
+                    file: str | None = None) -> dict[str, str]:
+    """What a draft leaves to other collections: to the siblings of `beside`, or to those that `file` was kept in so far."""
+    with writer.read_snapshot():
+        keyed = {one.collection_id: one for one in _inventory(writer).keyed}
+        jobs = _ImportJobs(writer, keyed, lifecycle_statuses.Basis(root))
+        cids = (jobs.siblings(beside) if beside is not None else
+                jobs.continued(file, (fmt, rows.text if rows is not None else None, key_path)))
+        return _mapped_by([jobs.stored(cid) for cid in cids], keyed, fmt, rows, key_path)
+
+
+def _stored(writer, cid: str) -> _Stored:
+    row, manifest, _declared = writer._collection(cid, facade_profile="records")
+    text = writer.connection.execute(
+        "SELECT manifest_text FROM collection_manifests WHERE collection_id=? AND manifest_version=?",
+        (cid, row["manifest_version"])).fetchone()[0]
+    return _Stored(cid, manifest.title, manifest, vault.parse_frontmatter(text, strict=True)[0])
+
+
+def _saved_for(stored: _Stored, fmt: str, rows: _Rows | None, key_name: str, key_path: str):
+    """`(name, mapping, {target: path})` of each saved import that reads such rows and takes the key from `key_path`."""
+    for name, spec in importer.saved_imports(stored.manifest, stored.front).items():
+        mapping = spec.get("mapping") if isinstance(spec.get("mapping"), Mapping) else {}
+        mapped = _mapped_paths(mapping)
+        same_rows = mapping.get("rows") == (rows.text if rows is not None else None)
+        if spec.get("format") == fmt and same_rows and mapped.get(key_name) == key_path:
+            yield name, mapping, mapped
 
 
 def _listed(stored: _Stored, table: _Table, best, source_ref: str, fmt: str, rows: _Rows | None,
             matched, statuses: lifecycle_statuses.Basis) -> dict[str, Any]:
+    """One collection's entry with its calls."""
     column, count, looked = best
     paths = set(table.columns)
     [key_name] = stored.manifest.schema.natural_key
@@ -820,7 +1327,7 @@ def _listed(stored: _Stored, table: _Table, best, source_ref: str, fmt: str, row
     lifecycle = stored.manifest.lifecycle
     text = f"{stored.title} holds {count} of {looked} ids"
     bare = {"collection_id": stored.collection_id, "title": stored.title, "lifecycle": lifecycle, "matching": count,
-            "looked_up": looked, "agreement": agreement, "refresh": []}
+            "looked_up": looked, "key_path": column.path, "agreement": agreement, "refresh": []}
     # The statuses registry gives a lifecycle its class: only a live collection takes new rows, and one retired or
     # otherwise set aside does not.
     lifecycle_class = statuses.classify(lifecycle).lifecycle_class
@@ -838,41 +1345,50 @@ def _listed(stored: _Stored, table: _Table, best, source_ref: str, fmt: str, row
     else:
         text += (", but no field beside the key that identifies a row is in both, so the ids alone do not show that "
                  "these are its rows: its calls are listed and the create is drafted")
-    refreshes, covered = [], set()
-    for name, spec in importer.saved_imports(stored.manifest, stored.front).items():
-        mapping = spec.get("mapping") if isinstance(spec.get("mapping"), Mapping) else {}
-        mapped = _mapped_paths(mapping)
-        same_rows = (mapping.get("rows") == (rows.text if rows is not None else None))
-        if spec.get("format") != fmt or not same_rows or mapped.get(key_name) != column.path:
-            continue
-        absent = sorted(path for path in mapped.values() if path not in paths)
+    refreshes = []
+    covered: set[str] = set()
+    for call in _refreshes(stored, table, source_ref, fmt, rows, key_name, column.path):
+        mapped = call["mapped"]
         covered.update(mapped.values())
         # A refresh rewrites every field its mapping names, so a row that lacks the path clears the stored value.
         clears = {target: cleared for target, path in mapped.items()
                   if (cleared := sum(row.get(path) is None and values.get(target) is not None
                                      for row, values in matched))}
-        request = {"mode": "preview", "source_ref": source_ref, "mapping": name}
         refreshes.append({
-            "saved_import": name, "absent": absent, "clears": clears, "checked": len(matched),
+            "saved_import": call["saved_import"], "absent": call["absent"], "clears": clears, "checked": len(matched),
             "text": (f"A refresh clears {', '.join(f'{target} on {count}' for target, count in clears.items())} of "
                      f"the {len(matched)} matched rows checked." if clears
                      else f"A refresh clears no field on the {len(matched)} matched rows checked."),
-            "preview": _route({"action": "import", "collection": stored.collection_id, "import_request": request})})
-    refreshes.sort(key=lambda entry: len(entry["absent"]))
-    new = sorted(path for path in paths if path not in covered and table.columns[path].kinds)
+            "preview": call["preview"]})
+    # A column of mixed types fits no field, so no draft can take it.
+    new = sorted(path for path in paths if path not in covered and table.columns[path].kinds
+                 and _field_type(table, table.columns[path]) is not None)
     entry: dict[str, Any] = {**bare, "text": text, "refresh": refreshes}
     if new or not refreshes:
-        mapping = {"rows": rows.text} if rows is not None else {}
-        mapping["fields"] = {key_name: _source(table, column, stored.manifest.schema.fields[key_name].type)}
-        entry["extension"] = {"new_paths": new, "preview": _route({
-            "action": "import", "collection": stored.collection_id, "import_request": {
-                "mode": "preview", "source_ref": source_ref, "format": fmt, "mapping": mapping, "draft": "revise"}})}
+        entry["extension"] = {"new_paths": new, "room": _room(stored),
+                              "preview": _extension_call(stored, table, column, source_ref, fmt, rows, key_name)}
     return entry
 
 
+def _refreshes(stored: _Stored, table: _Table, source_ref: str, fmt: str, rows: _Rows | None, key_name: str,
+               key_path: str) -> list[dict[str, Any]]:
+    """Each saved import that reads such rows, with its preview of this file; the one that misses fewest paths first."""
+    found = []
+    for name, _mapping, mapped in _saved_for(stored, fmt, rows, key_name, key_path):
+        paths = set(mapped.values())
+        found.append({
+            "saved_import": name, "mapped": mapped, "maps": {path for path in paths if path in table.columns},
+            "absent": sorted(path for path in mapped.values() if path not in table.columns),
+            "preview": _route({"action": "import", "collection": stored.collection_id, "import_request": {
+                "mode": "preview", "source_ref": source_ref, "mapping": name}})})
+    return sorted(found, key=lambda entry: len(entry["absent"]))
+
+
 def _create_draft(root: Path, writer, request, table: _Table, read_from: str, rows: _Rows | None, tables: tuple,
-                  fmt: str, source_ref: str, mapping: Mapping[str, Any],
+                  fmt: str, source_ref: str, sha256: str, mapping: Mapping[str, Any], sampled: Collection[str],
                   found_inventory: _Inventory | None = None, original: str | None = None) -> dict[str, Any]:
+    from .. import envelope
+
     named = mapping.get("fields") if isinstance(mapping.get("fields"), Mapping) else {}
     key, others, reason = _key_choice(table, request.natural_key)
     if key is None:
@@ -880,7 +1396,9 @@ def _create_draft(root: Path, writer, request, table: _Table, read_from: str, ro
     key_name = named_key = next((target for target, spec in named.items()
                                  if (spec.get("from") if isinstance(spec, Mapping) else spec) == key.path), None)
     key_name = named_key or _name(key.path.split(".")[-1])
-    fields = _draft_fields(table, named, key, key_name)
+    # A draft that starts behind a column goes on from the collections that this file already filled.
+    kept = _kept_elsewhere(root, writer, fmt, rows, key.path, file=sha256) if request.after is not None else {}
+    fields = _draft_fields(table, named, key, key_name, time_raw=mapping.get("time"), after=request.after, elsewhere=kept)
     # A named key keeps the agent's type unless it is the integer the rows give.
     if named_key is None:
         fields.types[key_name] = _key_type(table, key)
@@ -912,7 +1430,12 @@ def _create_draft(root: Path, writer, request, table: _Table, read_from: str, ro
     check = (f"Check the key in the file first, because it can never change: it is {key.path}, and "
              f"{', '.join(column.path for column in others)} could also be. If one of those identifies a row instead, "
              "preview again with natural_key. ") if others and request.natural_key is None else ""
-    capture = _capture(f"{check}To keep this table, send the create call, then the start call.")
+    left = _left_out(table, fields, kept, request, fmt, source_ref, rows, key,
+                     None if named_key is None else (named_key, named[named_key]), request.title, sampled)
+    disposition = envelope.active()["proactive_capture"]
+    automatic = automatic_collection.allows_automatic(disposition)
+    capture = _capture(f"{check}To keep this table, send the create call, then the start call.{_then_the_rest(left)}"
+                       f"{_at_the_daily_limit(fields, request.after is not None) if automatic else ''}")
     return {
         "operation": "create",
         "from": read_from,
@@ -922,14 +1445,12 @@ def _create_draft(root: Path, writer, request, table: _Table, read_from: str, ro
         "fields": {name: {"path": fields.paths.get(name), "type": spec,
                           "sample": table.columns[fields.paths[name]].sample if fields.paths.get(name) in table.columns else None}
                    for name, spec in fields.types.items()},
-        "left_out": {"mixed_types": fields.mixed, "always_empty": fields.empty, "beyond_64": fields.beyond,
-                     "nested_tables": sorted(table.nested)},
+        "left_out": left,
         **capture,
         # Only silent capture starts a collection unasked; under the others the person asked or confirmed the create.
         "create": _route({"action": "create", "manifest_path": path, "manifest_text": text,
                           "why": f"Records from the saved file {Path(source_ref).name}",
-                          **({"automatic": True} if automatic_collection.allows_automatic(
-                              capture["proactive_capture"]) else {})}),
+                          **({"automatic": True} if automatic else {})}),
         "start": _route({"action": "import", "collection": cid, "import_request": start}),
     }
 
@@ -955,7 +1476,7 @@ def extension(root: Path, writer, row: Mapping[str, Any], manifest, manifest_tex
     sample = importer._Sample(None, None)
     # The survey reads first; the draft's own read keeps the lookup's time, as a preview without a collection does.
     table, complete, _rejected, stopped = _rows_read(root, source, size, request.format, rows, deadline, sample,
-                                                     lambda table, until: None, lookup_seconds=LOOKUP_SECONDS)
+                                                     lambda _table, _until: None, lookup_seconds=LOOKUP_SECONDS)
     [key_name] = manifest.schema.natural_key
     named = dict(mapping.get("fields") or {}) if isinstance(mapping.get("fields"), Mapping) else {}
     stored = _Stored(cid, manifest.title, manifest, vault.parse_frontmatter(manifest_text_, strict=True)[0])
@@ -975,7 +1496,12 @@ def extension(root: Path, writer, row: Mapping[str, Any], manifest, manifest_tex
                         key, best = column, count
     if key is None or key.values is None and key_name not in named:
         return {"none": "no field of the file matches a stored key; name the key's path in mapping.fields"}
-    fields = _draft_fields(table, named, key, key_name, declared=manifest.schema.fields)
+    kept = _kept_elsewhere(root, writer, request.format, rows, key.path, beside=cid)
+    fields = _draft_fields(table, named, key, key_name, declared=manifest.schema.fields, time_raw=mapping.get("time"),
+                           elsewhere=kept)
+    left = _left_out(table, fields, kept, request, request.format, source.ref, rows, key,
+                     (key_name, named[key_name]) if key_name in named else None, None, sample.paths,
+                     declared_names=fields.declared)
     _with_time(fields, mapping.get("time"))
     added = {name: spec for name, spec in fields.types.items() if name not in manifest.schema.fields}
     imports = stored.front.get(automatic_collection.IMPORTS_KEY) or {}
@@ -1031,11 +1557,10 @@ def extension(root: Path, writer, row: Mapping[str, Any], manifest, manifest_tex
                  "would_insert": table.rows - matching if counted else None,
                  "would_insert_at_least": None if counted or matching is None else checked - matching},
         "added_fields": {name: {"path": fields.paths.get(name), "type": added[name]} for name in added},
-        "left_out": {"declared_names": fields.declared, "mixed_types": fields.mixed, "always_empty": fields.empty,
-                     "beyond_64": fields.beyond, "nested_tables": sorted(table.nested)},
+        "left_out": left,
         **({"saved_imports_full": f"the collection holds {importer.MAX_SAVED_IMPORTS} saved imports, so the start "
                                   "call carries the whole mapping"} if full else {}),
-        **_capture(f"{inserts}To add these fields, send the revise call, then the start call."),
+        **_capture(f"{inserts}To add these fields, send the revise call, then the start call.{_then_the_rest(left)}"),
         "revise": _route({"action": "revise", "collection": cid, "manifest_text": revised, **guards,
                           "why": f"Add the fields of the saved file {Path(source.ref).name}"}),
         "start": _route({"action": "import", "collection": cid, "import_request": start}),

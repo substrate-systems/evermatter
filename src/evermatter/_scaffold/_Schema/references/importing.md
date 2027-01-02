@@ -64,10 +64,11 @@ progress first and agree with the person whether to resume or cancel it.
      `discarded`. `unknown` means the cell has no record of the stage, never zero files. A parked
      stage resumes on a later `imports.file` call or a restart. A parked stage with no `needs` and a
      reason that says the cell will try again resumes by itself: take no action. A `done` view lists
-     in `left_out` the members that were not filed, by reason; tell the person. `left_out.files` of them
-     are files; the others are items of an app export, its unread rest or an unfinished pass over photo
-     sidecars. `exports` has one row for each export format, over all its files: the `items` found and,
-     at `done`, how many are `in_vault`. Tell the person these numbers with the words in `item_names`,
+     in `left_out` the members that were not filed, by reason; tell the person. When it is `truncated`,
+     the call in its `note` lists the next ones. `left_out.files` of them are files; the others are
+     items of an app export, its unread rest or an unfinished pass over photo sidecars. `exports` has
+     one row for each export format, over all its files: the `items` found and, at `done`, how many
+     are `in_vault`. Tell the person these numbers with the words in `item_names`,
      or with `label` when that is null; `progress` counts files.
    - `manage_memory(operation="imports.file", arguments={"path": "<stage path>", "wait": false})`
      registers the stage under your login, which resumes one whose login ended, and files nothing
@@ -133,8 +134,8 @@ state. A connector refresh does not repair the server.
 1. Read `inspect_memory(operation="imports.status", arguments={"run_id": "<run>"})`. Expect a compact
    summary with counts, the plan, a `revision` and the interruption state.
 2. For details, read `view="outcomes"` with `limit` and that `revision`, carrying `next_offset` as
-   `offset`. Other views are `inventory`, `selection`, `plan` and `stale`. An omitted oversized row
-   is uninspected, not an empty or successful item. `view="filing"` is not a run view: it takes the
+   `offset`. Other views are `inventory`, `selection`, `plan` and `stale`. A row under
+   `omitted` with `ROW_SHORTENED` names the fields that the page shows only in part. `view="filing"` is not a run view: it takes the
    stage `path` and no `run_id` (step 3 of the flow).
 3. If the status changed while you paged, read the summary again and restart the detail pages.
 4. Repeat the interrupted call exactly once, with its account, client, arguments, original

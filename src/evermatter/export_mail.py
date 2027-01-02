@@ -34,6 +34,7 @@ from .export_transcripts import (
     printable,
     printable_line,
     stamp,
+    within_inline_limit,
 )
 
 if TYPE_CHECKING:
@@ -44,6 +45,8 @@ MAX_MESSAGE_BYTES = 64 * 1024 * 1024
 #: The most that one `readline` takes, so that a mailbox with no line ends cannot fill memory before the size bound applies.
 _LINE_CHUNK = 1024 * 1024
 _MAX_TITLE_CHARS = 200
+#: An attachment's name is shown to this length, far past a real one; a longer one ends in the words for a cut.
+_MAX_NAME_CHARS = 64 * 1024
 _SEPARATOR = b"From "
 
 
@@ -142,7 +145,8 @@ def _attachment(message: EmailMessage, fmt: SourceFormat) -> tuple[list[Part], l
     shown: list[tuple[str, bool]] = []
     for raw, media_type, data in listed:
         if data is None:
-            shown.append((printable_line(raw, _MAX_TITLE_CHARS) or media_type, False))
+            name = printable_line(raw[:_MAX_NAME_CHARS], _MAX_NAME_CHARS)
+            shown.append((f"{name} {fmt.words['cut_short']}" if len(raw) > _MAX_NAME_CHARS else name or media_type, False))
             continue
         name = next(names)
         parts.append(Part(name, data, len(data), hashlib.sha256(data).hexdigest()))
@@ -152,10 +156,11 @@ def _attachment(message: EmailMessage, fmt: SourceFormat) -> tuple[list[Part], l
 
 def _transcript(message: EmailMessage, title: str, shown: list[tuple[str, bool]], fmt: SourceFormat) -> str:
     text = f"# {title}\n\n{printable(mail_text.message_text(message, cut_note=fmt.words['cut_short']))}"
+    listing = ""
     if shown:
-        listing = "\n".join(f"- {name} ({fmt.words['extracted' if filed else 'kept']})" for name, filed in shown)
-        text += f"\n\n{fmt.words['attachments']}:\n{listing}"
-    return text + "\n"
+        names = "\n".join(f"- {name} ({fmt.words['extracted' if filed else 'kept']})" for name, filed in shown)
+        listing = f"\n\n{fmt.words['attachments']}:\n{names}"
+    return within_inline_limit(text, listing, fmt.words["cut_short"])
 
 
 def _item(data: bytes, fmt: SourceFormat) -> Transcript | Skipped:

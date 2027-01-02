@@ -7,8 +7,10 @@ reaches it.
 
 from __future__ import annotations
 
+import json
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -17,7 +19,7 @@ from test_collection_store_service import call as served_call
 from test_collection_store_service import service as service  # noqa: F401 - the fixture, by name
 
 from evermatter import writer_lease
-from evermatter.collection_store import import_draft, importer, runtime
+from evermatter.collection_store import connection, import_draft, importer, runtime, typed_storage
 
 EXPORT = "id,name,fee\n" + "".join(f"{n},Member {n},{n % 3}\n" for n in range(101, 113))
 
@@ -82,8 +84,22 @@ def keep(root: Path, name: str, content: str, **request) -> str:
 def kept_from(root: Path, draft: dict) -> str:
     """Send a preview's drafted create and start calls, and drive the import to its end; returns the collection id."""
     send(root, draft["create"])
-    job = send(root, draft["start"])
-    cid = draft["start"]["args"].get("collection") or draft["start"]["args"]["arguments"]["collection"]
+    return finished(root, draft["start"])
+
+
+def refresh(root: Path, route: dict) -> str:
+    """Send a refresh's preview, then the start of the same request."""
+    assert send(root, route)["mapping"]["findings"] == []
+    arguments = route["args"].get("arguments") or route["args"]
+    request = {**arguments["import_request"], "mode": "start"}
+    return finished(root, {"tool": "record_memory", "args": {
+        "action": "import", "collection": arguments["collection"], "import_request": request}})
+
+
+def finished(root: Path, start: dict) -> str:
+    """Send a start call and drive its import to the end; returns the collection id."""
+    job = send(root, start)
+    cid = start["args"].get("collection") or start["args"]["arguments"]["collection"]
     deadline = time.monotonic() + 30
     while True:
         status = served_call(root, "record_memory", action="import", collection=cid,
@@ -93,6 +109,79 @@ def kept_from(root: Path, draft: dict) -> str:
         time.sleep(0.2)
     assert status["state"] == "complete", status
     return cid
+
+
+def wide(columns, rows=3):
+    """One answer per question, each different from every other."""
+    return [{"id": n, **{f"q{i:03d}": f"{i}/{n}" for i in range(1, columns)}} for n in range(rows)]
+
+
+def keep_whole(root, draft):
+    """Send a draft and each preview for the rest, as its `next` says: `{collection id: draft}`."""
+    drafts = {kept_from(root, draft): draft}
+    while "keep_the_rest" in draft["left_out"]:
+        draft = send(root, draft["left_out"]["keep_the_rest"])["draft"]
+        drafts[kept_from(root, draft)] = draft
+    return drafts
+
+
+def joined(root, collection_ids):
+    """The rows of several collections joined by id; a column that two of them hold is a fault."""
+    found = {}
+    with closing(connection.open_reader(connection.store_path(root))) as reader:
+        for cid in collection_ids:
+            for _key, values in typed_storage.collection_values(reader, cid):
+                row = found.setdefault(values["id"], {})
+                assert not (set(row) & set(values)) - {"id"}
+                row.update(values)
+    return found
+
+
+def test_a_file_of_300_columns_goes_whole_into_collections_with_one_key(service):
+    """Defect: every column after the 64th was lost, with no way to keep it."""
+    table = wide(300)
+    drafts = keep_whole(service.root, preview(service.root, saved(service.root, "answers.json", json.dumps(table)))["draft"])
+    assert [len(draft["fields"]) for draft in drafts.values()] == [128, 128, 46]
+    assert joined(service.root, drafts) == {row["id"]: row for row in table}
+    assert ["left_out.keep_the_rest" in draft["next"] for draft in drafts.values()] == [True, True, False]
+
+    # A newer export: changed answers, one more person, and no new question.
+    newer = [{**row, **{f"q{i:03d}": f"{i}/new" for i in (2, 130, 290)}} if row["id"] == 1 else row for row in wide(300, rows=4)]
+    reply = preview(service.root, saved(service.root, "answers-newer.json", json.dumps(newer)))["draft"]
+    assert "extension" not in reply and "create" not in reply and "No saved import maps" not in reply["next"]
+    refreshes = [reply["refresh"], *(one["preview"] for one in reply["further_refreshes"])]
+    titles = [draft["title"] for draft in drafts.values()]
+    assert len(refreshes) == 3 and all(title in reply["next"] for title in titles)
+    for call in refreshes:
+        refresh(service.root, call)
+    assert joined(service.root, drafts) == {row["id"]: row for row in newer}
+
+
+def test_a_newer_export_with_one_more_column_offers_that_column_alone(service):
+    """Defect: the other collections' columns were offered to each collection as ones that no saved import maps."""
+    drafts = keep_whole(service.root, preview(service.root, saved(service.root, "answers.json", json.dumps(wide(300))))["draft"])
+    newer = [{"id": row["id"], "extra": f"e{row['id']}", **row} for row in wide(300)]
+
+    reply = preview(service.root, saved(service.root, "answers-newer.json", json.dumps(newer)))["draft"]
+
+    assert "No saved import maps 1 path of this file" in reply["next"]
+    extended = send(service.root, reply["extension"])["draft"]
+    assert list(extended["added_fields"]) == ["extra"] and extended["left_out"]["beyond_128"] == []
+    assert len(extended["left_out"]["kept_elsewhere"]) == 200 and extended["left_out"]["kept_elsewhere_count"] == 254
+    send(service.root, extended["revise"])
+    finished(service.root, extended["start"])
+    assert joined(service.root, drafts) == {row["id"]: row for row in newer}
+
+
+def test_a_column_that_the_first_draft_was_told_to_take_is_not_kept_twice(service):
+    table = wide(200)
+    path = saved(service.root, "answers.json", json.dumps(table))
+    first = preview(service.root, path, mapping={"rows": "[]", "fields": {"verdict": "q190"}})["draft"]
+    drafts = keep_whole(service.root, first)
+    assert joined(service.root, drafts) == {
+        row["id"]: {**{name: value for name, value in row.items() if name != "q190"}, "verdict": row["q190"]} for row in table}
+    last = list(drafts.values())[-1]
+    assert last["left_out"]["kept_elsewhere"] == ["q190"] and first["title"] in last["left_out"]["kept_elsewhere_says"]
 
 
 @pytest.fixture
@@ -171,9 +260,12 @@ def test_the_list_of_collections_that_hold_the_ids_is_capped_and_counts_the_rest
     for name in ("loans-a.csv", "loans-b.csv", "loans-c.csv"):
         keep(service.root, name, "id,title\n1,Atlas\n2,Herbal\n", draft="create")
 
-    found = preview(service.root, saved(service.root, "loans-d.csv", "id,title\n1,Atlas\n2,Herbal\n"))["collections"]
+    reply = preview(service.root, saved(service.root, "loans-d.csv", "id,title\n1,Atlas\n2,Herbal\n"))
+    found = reply["collections"]
 
     assert (len(found["listed"]), found["more"]) == (2, 1)
+    # Three separate lists of the same columns: a refresh of each would write one person's loans into another's list.
+    assert "further_refreshes" not in reply["draft"] and reply["draft"]["next"].count("through its saved import") == 1
 
 
 def test_ids_that_match_without_an_identifying_field_to_compare_do_not_lead_the_reply(service):

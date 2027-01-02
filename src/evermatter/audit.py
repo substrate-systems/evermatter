@@ -5051,7 +5051,7 @@ def _check_embedding_drift(
         return findings
     import sqlite3
 
-    from . import recall_policy
+    from . import embedding_index, recall_policy
 
     try:
         conn = sqlite3.connect(sidecar)
@@ -5063,6 +5063,9 @@ def _check_embedding_drift(
             rows = conn.execute(
                 "SELECT file_path, MAX(file_mtime) FROM chunks GROUP BY file_path"
             ).fetchall()
+            # A page with only its opening encoded was never embedded, so the scan below names it.
+            openings = embedding_index.StoreRecord(conn).openings()
+            rows = [row for row in rows if row[0] not in openings]
         except sqlite3.Error:
             unmeasured()
             return findings
@@ -9715,8 +9718,11 @@ def _proximity_contradictions(
 
     idx = embeddings_module.get_embedding_index(vault_root)
     metadata, matrix = idx.all_vectors()  # cached by the sidecar write generation
+    with idx.store_record() as record:
+        # Such a page has only its first words encoded, which do not show what it concludes.
+        openings = record.openings()
     if coverage is not None and len(eligible) >= 2:
-        indexed = {path for path, _chunk in metadata}
+        indexed = {path for path, _chunk in metadata if path not in openings}
         if not eligible.keys() <= indexed:
             coverage.setdefault("corpus_contradictions", "unknown")
     if not metadata or matrix.shape[0] == 0:
@@ -9734,7 +9740,8 @@ def _proximity_contradictions(
     pair_cos = {
         pair: cos
         for pair, cos in _sweep_pairs(
-            vault_root, metadata, matrix, eligible, floor, ceiling, np
+            vault_root, metadata, matrix, {path: page for path, page in eligible.items() if path not in openings},
+            floor, ceiling, np,
         ).items()
         if pair not in excluded
     }

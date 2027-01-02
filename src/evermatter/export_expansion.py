@@ -8,7 +8,8 @@ that a call that runs out of budget resumes where it stopped. It is a folder, `<
 
 - `rows.jsonl` holds the truth, one row per item, appended and fsynced after the item's files are written:
   `{"export", "item", "status": "derived" | "failed" | "skipped", "code", "reason", "created", "next",
-  "files": [{"path", "size", "sha256", "timed"}]}`. `next` is the export's resume position after the item.
+  "files": [{"path", "size", "sha256", "timed"}]}`. `next` is the export's resume position after the item. A row whose
+  item has a title too long for a page title also has it whole, as `title`.
 - `state.json` caches what the rows say, so that a status read opens one small file: each export's format, Source
   kind, state (`working`, `done` or `partial`), position and counts, the bytes of `rows.jsonl` it has read, and the
   `stop` of an expansion that waits for free space. A read replays the rows that came after those bytes, so a crash
@@ -584,7 +585,8 @@ def _take(
             return CODE_SPACE
         raise
     taken.update(file["path"] for file in files)
-    return {"item": item.item_id, "status": "derived", "created": item.created, "next": after, "files": files}
+    titled = {} if item.whole_title is None else {"title": item.whole_title.encode("utf-8", errors="replace").decode("utf-8")}
+    return {"item": item.item_id, "status": "derived", "created": item.created, **titled, "next": after, "files": files}
 
 
 def _free_stem(base: Path, export: str, item: Transcript, after: int, data: bytes, taken: set[str]) -> str | None:
