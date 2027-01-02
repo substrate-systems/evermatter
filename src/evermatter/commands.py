@@ -11004,6 +11004,7 @@ def read_memory_stored(
     if relationships_requested:
         return _read_with_parser_notice(vault_root, _outgoing_page_links(
             vault_root, result, limit=relationship_limit, after=_relationship_cursor(relationship_after),
+            follow_corrections=follow_corrections,
         ))
     if expand_embeds and isinstance(result.get("body"), str):
         from . import unit_embeds
@@ -11036,7 +11037,7 @@ def _relationship_cursor(after: object) -> tuple[str, str] | None:
 
 
 def _outgoing_page_links(
-    vault_root: Path, page: Mapping[str, Any], *, limit: int | None, after: tuple[str, str] | None,
+    vault_root: Path, page: Mapping[str, Any], *, limit: int | None, after: tuple[str, str] | None, follow_corrections: bool,
 ) -> dict[str, Any]:
     """The stored links that start on a page that the caller has just read, in pages, as a unit read gives its own.
 
@@ -11047,7 +11048,7 @@ def _outgoing_page_links(
     limit = unit_edges.RELATIONSHIP_PAGE_LIMIT if limit is None else limit
     unit_edges.check_relationship_limit(limit)
     found = unit_edges.page_links(
-        vault_root, (page["path"],), incoming=False, limit=limit, after=after, paged=True,
+        vault_root, (page["path"],), incoming=False, limit=limit, after=after, paged=True, follow_corrections=follow_corrections,
     ).outgoing if page.get("release_level", egress_module.LEVEL_FULL) == egress_module.LEVEL_FULL else None
     if found is None or found.total is None:
         listed: dict[str, Any] = {"status": "unavailable"}
