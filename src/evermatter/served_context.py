@@ -35,7 +35,7 @@ _SCHEMA = """CREATE TABLE IF NOT EXISTS served_context (
     stance_state TEXT, stance_refs TEXT NOT NULL, slice_state TEXT, slice_refs TEXT NOT NULL,
     next_action_state TEXT, upkeep TEXT NOT NULL, task_context TEXT NOT NULL DEFAULT '{}',
     positions TEXT NOT NULL DEFAULT '{}', skills_generation TEXT, skills_turn_refs TEXT NOT NULL DEFAULT '[]',
-    standing_rules TEXT NOT NULL DEFAULT '{}'
+    standing_rules TEXT NOT NULL DEFAULT '{}', matching_lines TEXT NOT NULL DEFAULT '{}'
 )"""
 # One row per skills catalogue generation: the references of the skills it offered, kept once however many responses carried it.
 _OFFERS_SCHEMA = """CREATE TABLE IF NOT EXISTS catalogue_offers (
@@ -79,6 +79,8 @@ def _connect(root: Path, timeout: float | None = None) -> sqlite3.Connection:
             connection.execute("ALTER TABLE served_context ADD COLUMN skills_turn_refs TEXT NOT NULL DEFAULT '[]'")
         if "standing_rules" not in columns:
             connection.execute("ALTER TABLE served_context ADD COLUMN standing_rules TEXT NOT NULL DEFAULT '{}'")
+        if "matching_lines" not in columns:
+            connection.execute("ALTER TABLE served_context ADD COLUMN matching_lines TEXT NOT NULL DEFAULT '{}'")
     except BaseException:
         connection.close()
         raise
@@ -128,6 +130,7 @@ def metadata(packet: dict[str, Any]) -> dict[str, Any]:
     task = packet.get("task_context") or {}
     positions = packet.get("positions") or {}
     rules = packet.get("standing_rules") or {}
+    matching = packet.get("matching_lines") or {}
     skills = packet.get("skills") or {}
     def identity_of(item):
         # Only these response identity fields belong in private metadata, never source or prompt prose.
@@ -176,6 +179,12 @@ def metadata(packet: dict[str, Any]) -> dict[str, Any]:
             "replaced_refs": [item["replaced"]["ref"] for item in rules.get("items", ()) if item.get("replaced")],
             "overflow_refs": list(rules.get("overflow_refs", ())),
         } if rules else {},
+        # Unit refs only, as for the positions. A reply in which no line matched carries no such block.
+        "matching_lines": {
+            "state": matching.get("state", "absent"), **({"reason": matching["reason"]} if matching.get("reason") else {}),
+            "refs": [item["ref"] for item in matching.get("items", ())],
+            "overflow_refs": list(matching.get("overflow_refs", ())),
+        },
         # The catalogue's generation as a client holds it, and the skills chosen for this turn in any state. References only.
         "skills_generation": held_session_generation(skills),
         "skills_turn_refs": [
@@ -200,6 +209,8 @@ def _recorded_refs(values: dict[str, Any]) -> Iterator[str]:
     rules = values["standing_rules"]
     for key in ("refs", "replaced_refs", "overflow_refs"):
         yield from rules.get(key, ())
+    for key in ("refs", "overflow_refs"):
+        yield from values["matching_lines"].get(key, ())
     task = values["task_context"]
     for item in (*task.get("candidates", ()), *((task.get("methods") or {}).get("items", ()))):
         for carried in (item, item.get("recording_passage") or {}):
@@ -272,7 +283,9 @@ def _receipt_mark(identifier: str, values: dict[str, Any], *, persisted: bool) -
     return f"{read_door.CONTEXT_RECEIPT}{identifier}:{int(persisted)}:{digest}"
 
 
-_JSON_COLUMNS = ("stance_refs", "slice_refs", "upkeep", "task_context", "positions", "skills_turn_refs", "standing_rules")
+_JSON_COLUMNS = (
+    "stance_refs", "slice_refs", "upkeep", "task_context", "positions", "skills_turn_refs", "standing_rules", "matching_lines",
+)
 _VALUE_COLUMNS = ("map_generation", "map_unchanged", "stance_state", "slice_state", "next_action_state", "skills_generation")
 
 
@@ -350,14 +363,14 @@ def record(
                 # Named columns: a column that a later release added sits wherever its migration put it.
                 "INSERT INTO served_context (id, timestamp, principal, view, session_key, map_generation, map_unchanged,"
                 " stance_state, stance_refs, slice_state, slice_refs, next_action_state, upkeep, task_context, positions,"
-                " skills_generation, skills_turn_refs, standing_rules)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " skills_generation, skills_turn_refs, standing_rules, matching_lines)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (identifier, at, audience, view, session_key,
                  values["map_generation"], int(values["map_unchanged"]), values["stance_state"],
                  json.dumps(values["stance_refs"]), values["slice_state"], json.dumps(values["slice_refs"]),
                  values["next_action_state"], json.dumps(values["upkeep"]), json.dumps(values["task_context"]),
                  json.dumps(values["positions"]), values["skills_generation"], json.dumps(values["skills_turn_refs"]),
-                 json.dumps(values["standing_rules"])),
+                 json.dumps(values["standing_rules"]), json.dumps(values["matching_lines"])),
             )
     except Exception:  # noqa: BLE001 - a private record must never fail a read or expose row fields in logs
         return None
@@ -508,10 +521,11 @@ def read(root: Path, *, served_context_id: str | None = None) -> dict[str, Any]:
             record.setdefault("positions", "{}")
             record.setdefault("skills_turn_refs", "[]")
             record.setdefault("standing_rules", "{}")
+            record.setdefault("matching_lines", "{}")
             # Closed JSON columns of this table's schema.
-            for key in ("stance_refs", "slice_refs", "upkeep", "task_context", "positions", "skills_turn_refs", "standing_rules"):  # nosemgrep: ep-word-set -- column names
+            for key in ("stance_refs", "slice_refs", "upkeep", "task_context", "positions", "skills_turn_refs", "standing_rules", "matching_lines"):  # nosemgrep: ep-word-set -- column names
                 record[key] = json.loads(record[key])
-            for key in ("task_context", "positions", "standing_rules"):  # nosemgrep: ep-word-set -- column names
+            for key in ("task_context", "positions", "standing_rules", "matching_lines"):  # nosemgrep: ep-word-set -- column names
                 if not record[key]:
                     # This audit state distinguishes older unrecorded metadata from an empty response block.
                     record[key] = {"state": "unknown", "reason": "not_recorded"}
@@ -522,7 +536,8 @@ def read(root: Path, *, served_context_id: str | None = None) -> dict[str, Any]:
             refs = [*record["stance_refs"], *(item["ref"] for item in record["slice_refs"]),
                     *(item["read_ref"] for item in task_items if item.get("read_ref")),
                     *record["positions"].get("refs", ()), *record["standing_rules"].get("refs", ()),
-                    *record["standing_rules"].get("replaced_refs", ()), *record["skills_turn_refs"]]
+                    *record["standing_rules"].get("replaced_refs", ()), *record["matching_lines"].get("refs", ()),
+                    *record["skills_turn_refs"]]
             return {"state": "ready", "record": record, "current_resolution": _current(root, refs),
                     "served_context_evidence": _composition_evidence(),
                     "meaning": "Composed authorized response metadata; not proof of client receipt or use. Refs retain no historical text.",
@@ -535,11 +550,12 @@ def read(root: Path, *, served_context_id: str | None = None) -> dict[str, Any]:
         rules_count = (" + COALESCE(json_array_length(standing_rules, '$.refs'), 0)"
                        " + COALESCE(json_array_length(standing_rules, '$.replaced_refs'), 0)"
                        if "standing_rules" in columns else "")
+        matching_count = " + COALESCE(json_array_length(matching_lines, '$.refs'), 0)" if "matching_lines" in columns else ""
         # The offers table holds each generation's refs once, not once per row, so only the turn refs count as occurrences.
         turn_count = " + COALESCE(json_array_length(skills_turn_refs), 0)" if "skills_turn_refs" in columns else ""
         row = connection.execute(
             "SELECT COUNT(*), COALESCE(SUM(json_array_length(stance_refs) + json_array_length(slice_refs)"
-            + task_count + positions_count + rules_count + turn_count + "), 0), "
+            + task_count + positions_count + rules_count + matching_count + turn_count + "), 0), "
             "MIN(timestamp), MAX(timestamp), COUNT(DISTINCT session_key), SUM(session_key IS NULL) FROM served_context"
         ).fetchone()
         missing = int(row[5] or 0)

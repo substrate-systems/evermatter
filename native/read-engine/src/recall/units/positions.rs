@@ -120,14 +120,14 @@ fn item(line: &Line, due: Option<&str>) -> J {
 }
 
 /// `positions.item_line`.
-fn written(line: &Line, due: Option<&str>) -> String {
+pub(super) fn written(line: &Line, due: Option<&str>) -> String {
     let dated = if line.date.is_empty() { String::new() } else { format!("{}, ", line.date) };
     let due = due.map(|day| format!(" (review due {day})")).unwrap_or_default();
     format!("- position ({dated}{}): {}{due} [{}]", line.title, line.text, line.reference)
 }
 
 /// `positions.overflow_line`.
-fn overflow(references: &[&str]) -> String {
+pub(super) fn overflow(references: &[&str]) -> String {
     let named: Vec<String> = references.iter().map(|reference| format!("[{reference}]")).collect();
     format!("- positions not shown, read by ref: {}", named.join(", "))
 }

@@ -4479,23 +4479,26 @@ def _format_domain_registers_block(block: object) -> str:
 _POSITIONS_MAX_CHARS = 8000
 
 
-def _position_line(item: dict) -> str:
-    """One recorded position, written exactly as the service's `positions.item_line` counts it, collapsed."""
+def _position_line(item: dict, word: str = "position") -> str:
+    """One recorded position, written exactly as the service's `positions.item_line` counts it, collapsed.
+
+    A line that matches the message is written the same way, with its own shorter `word`.
+    """
     # nosemgrep: ep-word-set -- the positions block's closed wire fields
     date, title, text, due, ref = (
         " ".join(str(item.get(key) or "").split()) for key in ("date", "title", "text", "review_due", "ref")
     )
     dated = f"{date}, " if date else ""
     marker = f" (review due {due})" if due else ""
-    return f"- position ({dated}{title}): {text}{marker} [{ref}]"
+    return f"- {word} ({dated}{title}): {text}{marker} [{ref}]"
 
 
-def _positions_overflow_line(refs: list[str], omitted: int) -> str:
+def _positions_overflow_line(refs: list[str], omitted: int, word: str = "position") -> str:
     """The line for the positions left out, written exactly as the service's `positions.overflow_line` writes it."""
     if not refs:
-        return f"- positions not shown: {omitted} more"
+        return f"- {word}s not shown: {omitted} more"
     more = f" (+{omitted} more)" if omitted else ""
-    return f"- positions not shown, read by ref: {', '.join(f'[{ref}]' for ref in refs)}{more}"
+    return f"- {word}s not shown, read by ref: {', '.join(f'[{ref}]' for ref in refs)}{more}"
 
 
 #: A reason is one of the service's closed tokens; this only caps a malformed one.
@@ -4524,12 +4527,16 @@ def _format_positions_block(block: object) -> str:
     # nosemgrep: ep-word-set, ep-word-membership -- the positions block's closed states that render
     if not isinstance(block, dict) or block.get("state") not in ("ready", "partial", "unavailable"):
         return ""
-    note = _positions_state_line(block)
+    return _unit_lines(block, "position", "positions", _positions_state_line(block))
+
+
+def _unit_lines(block: dict, word: str, heading: str, note: str) -> str:
+    """A block of whole units under its framing line: the lines, what the service could not fit as lines, and `note`."""
     lines, used = [], 0
     for item in block.get("items") or ():
         if not isinstance(item, dict) or not item.get("text"):
             continue
-        line = _position_line(item)
+        line = _position_line(item, word)
         if used + len(line) + 1 > _POSITIONS_MAX_CHARS:
             break
         lines.append(line)
@@ -4538,15 +4545,32 @@ def _format_positions_block(block: object) -> str:
     omitted = block.get("omitted") if isinstance(block.get("omitted"), int) and block["omitted"] > 0 else 0
     shown: list[str] = []
     for ref in refs:
-        if used + len(_positions_overflow_line([*shown, ref], 0)) + 1 > _POSITIONS_MAX_CHARS:
+        if used + len(_positions_overflow_line([*shown, ref], 0, word)) + 1 > _POSITIONS_MAX_CHARS:
             break
         shown.append(ref)
     unseen = len(refs) - len(shown) + omitted
     if not lines and not shown and not unseen:
         return note
-    tail = [_positions_overflow_line(shown, unseen)] if shown or unseen else []
+    tail = [_positions_overflow_line(shown, unseen, word)] if shown or unseen else []
     about = " ".join(str(block.get("about") or "").split())
-    return "\n".join([f"- positions: {about}" if about else "- positions:", *lines, *tail, *([note] if note else [])])
+    return "\n".join([f"- {heading}: {about}" if about else f"- {heading}:", *lines, *tail, *([note] if note else [])])
+
+
+def _format_matching_lines_block(block: object) -> str:
+    """The lines that match the message on the pages it reached; nothing when none matches or the service sends none.
+
+    The service bounds the block as it bounds the positions. A block that is not the whole says so in a line of its own,
+    even when it carries no line.
+    """
+    # nosemgrep: ep-word-set, ep-word-membership -- the matching-lines block's closed states that render
+    if not isinstance(block, dict) or block.get("state") not in ("ready", "partial", "unavailable"):
+        return ""
+    note = ""
+    if block["state"] != "ready":
+        reason = " ".join(str(block.get("reason") or "").split())[:_POSITIONS_REASON_MAX_CHARS]
+        because = f" ({reason})" if reason else ""
+        note = f"- matching lines {block['state']}{because}: a line that answers may exist that is not shown; open the pages or search"
+    return _unit_lines(block, "line", "matching lines", note)
 
 
 _SAY_MAX_CHARS = 240  # read_next_action.MAX_CHARS: the server bounds every move's sentence by it
@@ -4694,12 +4718,14 @@ def _format_map_with_slice(packet: dict, max_chars: int, last_generation: str, l
     registers_text = _format_domain_registers_block(packet.get("domain_registers"))
     positions_text = _format_positions_block(packet.get("positions"))
     rules_text = _format_standing_rules_block(packet.get("standing_rules"))
+    matching_text = _format_matching_lines_block(packet.get("matching_lines"))
     # The positions lead, after the fixed protocol reset, as they lead the service's response. Replays of that response
     # on a leading yes/no question opened every first answer with the person's position when its block came first,
-    # and in 1 of 8 when it came last. Do not move it back. The rules in force follow them, as in the response.
+    # and in 1 of 8 when it came last. Do not move it back. The rules in force and the lines that match follow them, as in
+    # the response.
     parts = (
-        reset, positions_text, rules_text, agenda_text, stance_text, upkeep, skills_text, profiles_text, registers_text, text, task, turn, tally,
-        current, action,
+        reset, positions_text, rules_text, matching_text, agenda_text, stance_text, upkeep, skills_text, profiles_text, registers_text, text,
+        task, turn, tally, current, action,
     )
     return "\n".join(part for part in parts if part), complete, stance_complete, shown
 

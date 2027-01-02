@@ -5870,6 +5870,10 @@ def guard_working_set(
                 from .. import standing_rules
 
                 guarded["standing_rules"] = standing_rules.guard_block(vault_root, caller, guarded["standing_rules"])
+            if "matching_lines" in guarded:
+                from .. import matching_lines
+
+                guarded["matching_lines"] = matching_lines.guard_block(vault_root, caller, guarded["matching_lines"])
             guarded["budget"]["used_chars"] = context_views.packet_chars(
                 map_block, slice_block, guarded.get("task_context"), guarded.get("next_action"),
             )
@@ -9265,9 +9269,12 @@ def _postfilter(
         cleaned.pop("evidence_version", None)
     if command_name == "activate_context" and isinstance(cleaned, dict):
         if "agenda" in cleaned:
-            # Moved first here so that the moves below leave it third: the day's commitments are read right after the
-            # person's own positions and the rules in force, ahead of every other block.
+            # Moved first here so that the moves below leave it behind them: the day's commitments are read right after the
+            # person's own positions, the rules in force and the lines that match, ahead of every other block.
             cleaned = {"agenda": cleaned.pop("agenda"), **cleaned}
+        if "matching_lines" in cleaned:
+            # Read before the leads: a line that answers the message is what the leads' pages were opened for.
+            cleaned = {"matching_lines": cleaned.pop("matching_lines"), **cleaned}
         if "standing_rules" in cleaned:
             # Read before the leads, as `positions` is, and right after it: a rule that settles the turn must be read
             # before the leads that would reopen it.

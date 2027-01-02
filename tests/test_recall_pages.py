@@ -83,6 +83,23 @@ def test_the_first_page_of_leads_says_that_more_may_match(recall) -> None:
     assert pages[-1]["more_may_match"] is True
 
 
+def test_the_lines_that_match_go_on_past_their_first_page(recall, vault: Path, subject: Subject) -> None:
+    """The block stops at a few lines of one page, and named no way to the ones behind them."""
+    words = subject.page.replace("-", " ")
+    page = next(vault.rglob(f"{subject.page}.md"))
+    lines = "".join(f"\n- [fact] {words} detail number {n} is written here.\n" for n in range(9))
+    page.write_text(page.read_text(encoding="utf-8") + lines, encoding="utf-8")
+    lexstore.ensure_fresh(vault)
+    reply = recall()
+
+    assert 0 < len(reply["matching_lines"]["items"]) <= 6
+    assert reply["matching_lines"]["more_may_match"] is True
+    pages = _through(recall, reply, "matching_lines")
+    items = [item for page in pages for item in page["items"]]
+    assert len({item["ref"] for item in items}) == len(items)
+    assert {n for n in range(9) if any(f"detail number {n} is" in item["text"] for item in items)} == set(range(9))
+
+
 def test_a_page_holds_that_list_alone_and_says_what_is_left(recall) -> None:
     reply = recall()
     page = recall(turn="", more=reply["standing_rules"]["more"], limit=3)

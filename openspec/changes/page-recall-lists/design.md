@@ -12,8 +12,9 @@ Two engines compile a recall, and a last step fits it to its size. The prompt ho
 - **The digests stand last.** The hook prints fewer items than the packet has. It cuts the value behind the last item that it printed, with no knowledge of the rest of the format.
 - **A next page is compiled by Python.** The engine's frame has no room for a whole list. A page is a rare call, so its time matters less than a second set of bounds in the engine.
 - **`limit` serves both uses.** With `more` it is the size of that page, and with a turn the first page of every list. A size for each list by name would have cost schema room on every call, and `more` with `limit` does the same for one list.
-- **First pages:** leads 5, map 8, skills 8, positions 10, pages that the message reached 10, topic profiles and vocabularies 10, standing preferences 10, rules 12. Twenty rules with their dates and refs take half of the reply, which leaves too little for the other lists.
+- **First pages:** leads 5, map 8, skills 8, positions 10, matching lines 6, pages that the message reached 10, topic profiles and vocabularies 10, standing preferences 10, rules 12. Twenty rules with their dates and refs take half of the reply, which leaves too little for the other lists.
 - **An owner's character bound still holds on the first page.** The counts show what it left out, and `more` reads past it. A bound of 0 keeps the list off.
+- **The matching lines stop at six on a first page,** three of one page, so a higher setting changes nothing there. Their next pages have neither bound.
 - **The leads end at twelve.** A recall chooses no more than that. The last page says that search looks further.
 
 ## Not paged here

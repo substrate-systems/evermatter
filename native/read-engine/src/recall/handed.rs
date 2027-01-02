@@ -17,6 +17,10 @@ pub struct Reached {
 /// The domains of the profiles that the turn touches, each with those above it (`domain_profiles.Reading.domains`).
 pub struct Touched(pub Vec<String>);
 
+/// The pages of the profiles that the block read, also of those that it had no room for
+/// (`domain_profiles.touched_pages`).
+pub struct Profiled(pub BTreeSet<String>);
+
 /// What the caller holds of each block once this packet has served it, for the packet's continuity token: the stance's
 /// generation (`working_set_runtime.held_session_generation`), and those of the profiles and of the registers by their
 /// domains (`held_profile_generations` and `held_register_generations`).

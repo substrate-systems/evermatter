@@ -10229,6 +10229,14 @@ def _op_activate_context_body(
                 vault_root, caller, slice_block=slice_block, turn=turn, focus=task_conversation.focus, snapshot=snapshot,
             )
 
+        def lines_that_match(caller, packet, reading):
+            from . import matching_lines
+
+            return matching_lines.compile_block(
+                vault_root, caller, packet=packet, reach=reach.paths, reading=reading, turn=turn,
+                focus=task_conversation.focus, snapshot=snapshot, discovery_gap=reach.gap(),
+            )
+
         try:
             # This leaf guards the map it compiled, so a direct library call is an invocation of its own.
             with principal_module.invocation_scope():
@@ -10254,6 +10262,7 @@ def _op_activate_context_body(
                         task_context=task_context,
                         positions=recorded_positions,
                         standing_rules=standing_rules_in_force,
+                        matching_lines=lines_that_match,
                         reached=lambda: reach.paths,
                         packet_limit=working_set_module.clamp_budget(max_chars),
                         spent_after=reserved_chars,

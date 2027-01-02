@@ -137,7 +137,7 @@ BUDGET_BOUNDS: Mapping[str, tuple[int | float, int | float]] = {
     "records_scan_rows": (0, 2000),
     # The items of a list's first page in a connector's reply (`recall_pages`).
     **{f"{name}_page": (1, 100) for name in (
-        "positions", "standing_rules", "stance", "task_context", "turn_slice", "map", "skills", "domain_profiles",
+        "positions", "standing_rules", "matching_lines", "stance", "task_context", "turn_slice", "map", "skills", "domain_profiles",
         "domain_registers")},
 }
 

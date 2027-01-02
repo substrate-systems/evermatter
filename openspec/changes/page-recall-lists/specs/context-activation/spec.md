@@ -2,7 +2,7 @@
 
 ### Requirement: Each list of a recall shows a first page and says what is left
 
-A connector recall SHALL show at most one page of whole items of each paged list, in the order of the packet. A list read to its end SHALL then carry `total` and `remaining`; the leads and the pages the message reached SHALL carry `more_may_match`. Each such list SHALL carry `more`. A list shown in full SHALL carry none of them. Counts SHALL cover only items that the caller may see.
+A connector recall SHALL show at most one page of whole items of each paged list, in the order of the packet. A list read to its end SHALL then carry `total` and `remaining`; the leads, the matching lines and the pages the message reached SHALL carry `more_may_match`. Each such list SHALL carry `more`. A list shown in full SHALL carry none of them. Counts SHALL cover only items that the caller may see.
 
 #### Scenario: More rules than a page
 - **WHEN** a turn reaches 34 rules in force and the page holds 12

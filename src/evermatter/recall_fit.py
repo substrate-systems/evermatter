@@ -39,7 +39,7 @@ _STEPS: tuple[tuple[str, str], ...] = (
     ("domain_registers", _PAGE), ("map", _PAGE), ("stance", _PAGE), ("domain_profiles", _PAGE), ("turn_slice", _PAGE),
     # The rest of the saving policy is one call away, and stays owed.
     (_POLICY, _GONE),
-    ("positions", _PAGE), (_RULES, _PAGE), ("task_context", _PAGE),
+    ("positions", _PAGE), ("matching_lines", _PAGE), (_RULES, _PAGE), ("task_context", _PAGE),
     ("owner_page", _GONE), ("related", _GONE), ("domain_registers", _GONE),
     ("skills", _OWN), ("map", _GONE), ("stance", _GONE),
     # These come once, not on every call: behind the map, which fills any room, none would ever arrive.
@@ -47,14 +47,15 @@ _STEPS: tuple[tuple[str, str], ...] = (
     ("domain_profiles", _GONE), ("relevant_due_refs", _GONE),
     # An own skill only shares words or a page with the turn, so it costs nothing that the turn reached.
     ("skills", _GONE), (_RULES, _USE),
-    ("records", _GONE), ("subject_records", _GONE), ("positions", _GONE), ("task_context", _METHODS),
+    ("records", _GONE), ("subject_records", _GONE), ("positions", _GONE), ("matching_lines", _GONE), ("task_context", _METHODS),
     # That no rule is in force is worth a later lead, and never the only one.
     (_RULES, _NO_RULE), ("task_context", _GONE),
     (_RULES, _GONE), ("anchors", _GONE), ("ambiguity", _GONE), ("turn_slice", _GONE),
 )
 #: The blocks that hold what this turn reached.
 _REACHED = frozenset({  # nosemgrep: ep-word-set -- closed wire fields of the activation reply.
-    "records", "subject_records", "positions", "task_context", "standing_rules", "anchors", "ambiguity", "turn_slice",
+    "records", "subject_records", "positions", "matching_lines", "task_context", "standing_rules", "anchors", "ambiguity",
+    "turn_slice",
 })
 #: The owner's approaches for the task, all as one item of `task_context`.
 _APPROACHES = ("methods", 0)

@@ -22,13 +22,21 @@ import hashlib
 import json
 import re
 import zlib
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from . import activation_conventions, agenda, recall_delivery, recall_summary, working_set
+from . import (
+    activation_conventions,
+    agenda,
+    matching_lines,
+    recall_delivery,
+    recall_summary,
+    working_set,
+)
 from .cli_ops import OpError
 
 RECALL = "activate_context"
@@ -74,6 +82,7 @@ class _List(NamedTuple):
 LISTS: Mapping[str, _List] = {  # nosemgrep: ep-word-dict -- closed wire fields of the activation reply.
     "positions": _List("items", "recorded positions"),
     "standing_rules": _List("items", "rules in force"),
+    "matching_lines": _List("items", "lines that match this message", ranked=True),
     _AGENDA: _List("", "dated items", of_turn=False),
     "stance": _List("items", "standing preferences", of_turn=False),
     "task_context": _List("candidates", "leads", ranked=True),
@@ -147,6 +156,11 @@ def _left(name: str, block: Mapping[str, Any]) -> int:
         return int(told.group(1)) if told else 0
     omitted = block.get("omitted")
     left = len(omitted) if isinstance(omitted, list) else omitted if type(omitted) is int else 0
+    if name == "matching_lines":
+        # The block stops at so many lines of a page and of a reply, and does not count the ones behind them.
+        pages = Counter(row.get("page_ref") for row in block.get("items") or ())
+        full = sum(pages.values()) >= matching_lines.PER_REPLY or max(pages.values(), default=0) >= matching_lines.PER_PAGE
+        left = max(left, int(full and activation_conventions.paged() != name))
     if name == "skills":
         return left + sum(len(group or ()) for group in (block.get("names") or {}).values())
     return left + len(block.get("overflow_refs") or ())

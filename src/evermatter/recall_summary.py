@@ -78,6 +78,7 @@ _BLOCK_NAMES = {
     "skills": "the Records list",
     "positions": "recorded positions",
     "standing_rules": "rules in force",
+    "matching_lines": "the lines that match this message",
     "domain_profiles": "topic profiles",
     "domain_registers": "topic vocabulary",
     "task_context": "the leads for this message",
@@ -126,6 +127,8 @@ TOP_LEVEL_KEEP = frozenset(
         "positions",
         # The rules in force on the turn's leads, in every state: "no rule" and "could not check" differ.
         "standing_rules",
+        # The lines of the reached pages that match the message, whatever their kind.
+        "matching_lines",
         # A resolved task can still leave the person's request ambiguous.
         "intent_resolution",
         # The owner's dated agenda, which follows `positions`: its counts, rows and what it could not check.
@@ -172,6 +175,8 @@ _PAGE_KEEP = frozenset({"total", "remaining", "more", "more_may_match"})  # nose
 BLOCK_KEEP: Mapping[str, frozenset[str]] = {name: kept | _PAGE_KEEP for name, kept in {
     "positions": frozenset({"about", "items"}),
     "standing_rules": frozenset({"about", "state", "reason", "supersession", "items", "overflow_refs", "omitted"}),
+    # A line that was too long for the block is named there, and only there.
+    "matching_lines": frozenset({"about", "items", "overflow_refs", "omitted"}),
     "stance": frozenset({"items"}),
     "task_context": frozenset({"candidates", "methods"}),
     "turn_slice": frozenset({"description", "items"}),
@@ -189,6 +194,7 @@ BLOCK_KEEP: Mapping[str, frozenset[str]] = {name: kept | _PAGE_KEEP for name, ke
 _BLOCK_ITEM_LISTS: Mapping[str, tuple[str, ...]] = {
     "positions": ("items",),
     "standing_rules": ("items",),
+    "matching_lines": ("items",),
     "stance": ("items",),
     "task_context": ("candidates",),
     "turn_slice": ("items",),
@@ -235,6 +241,7 @@ METHOD_ITEM_KEEP = ITEM_KEEP | frozenset({"approval", "contract", "skill"})
 #: Item keys a block keeps beyond ITEM_KEEP: a rule's page, whether it shares the turn's words, and the rule it replaced.
 _BLOCK_ITEM_KEEP: Mapping[str, frozenset[str]] = {
     "standing_rules": ITEM_KEEP | frozenset({"page_ref", "shares_turn_terms", "replaced"}),
+    "matching_lines": ITEM_KEEP | frozenset({"page_ref", "review_due"}),
     # The route that put a profile in the block, with its floor and, for a caller who sees every line, its score.
     "domain_profiles": ITEM_KEEP | frozenset({"basis"}),
 }
@@ -283,11 +290,20 @@ def _items(block: Any, *keys: str) -> list[Mapping[str, Any]]:
 
 
 def _leads(packet: Mapping[str, Any]) -> list[Mapping[str, Any]]:
-    """The leads a summary counts: task-context candidates, turn-slice items and position items."""
+    """The leads a summary counts: task-context candidates, turn-slice items and position items.
+
+    A turn that reached only a topic profile has none of them. The pages of its matching lines are then the leads, so
+    that the summary never says that nothing matches beside a line that does.
+    """
     leads = _items(packet.get("task_context"), "candidates")
     leads += _items(packet.get("turn_slice"))
     leads += _items(packet.get("positions"))
-    return leads
+    if leads:
+        return leads
+    pages: dict[Any, Mapping[str, Any]] = {}
+    for line in _items(packet.get("matching_lines")):
+        pages.setdefault(line.get("page_ref"), line)
+    return list(pages.values())
 
 
 def found_leads(packet: Mapping[str, Any]) -> bool:
@@ -631,7 +647,9 @@ def _user_summary(
 
     leads = _leads(packet)
     if leads:
-        titles = [_title(item) for item in leads if _title(item)][:3]
+        # A page that the message names comes first: with many leads, the three names could leave it out.
+        named_first = sorted(leads, key=lambda item: item.get("match") != "named")
+        titles = [_title(item) for item in named_first if _title(item)][:3]
         if len(leads) == 1:
             summary = _SUMMARY_LEAD_ONE.replace("<titles>", _join_names(titles or [""]))
         else:

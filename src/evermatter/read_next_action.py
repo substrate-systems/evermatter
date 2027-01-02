@@ -221,6 +221,7 @@ def _cut_blocks(packet: Mapping[str, Any]) -> list[str]:
         ),
         "positions": "working_set.positions" in stages,
         "rules in force": "working_set.standing_rules" in stages,
+        "matching lines": "working_set.matching_lines" in stages,
         "topic profiles": "working_set.profiles" in stages,
     }
     return [block for block, was_cut in cut.items() if was_cut]

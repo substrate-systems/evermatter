@@ -136,6 +136,23 @@ def _positions(root: Path, _args: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _matching_lines(root: Path, _args: Mapping[str, Any]) -> dict[str, Any]:
+    from . import matching_lines, working_set_runtime
+
+    budget = working_set_runtime.material_term_budget()
+    return {
+        "about": matching_lines.ABOUT,
+        "room": matching_lines.MAX_CHARS,
+        "per_page": matching_lines.PER_PAGE,
+        "per_reply": matching_lines.PER_REPLY,
+        "rows": matching_lines.ROWS,
+        # The rest of the budget is the one of the leads (`working_set_runtime.material_term_budget`).
+        "most_units": budget.max_units,
+        "most_stems": budget.max_stems,
+        "session": _session(root),
+    }
+
+
 def _subjects(root: Path, taxonomy: Any, args: Mapping[str, Any]) -> list[dict[str, Any]]:
     """The projects that the request works on, each with its domains (``vocabulary_topics.working_subjects``)."""
     from . import project_binding, repository_identity, vocabulary_resolution, vocabulary_topics
@@ -314,7 +331,7 @@ def _packet(root: Path) -> dict[str, Any]:
 #: The rules of each part, by the part's name in the engine: the frame's ``state.recall.parts``.
 PARTS: dict[str, Callable[[Path, Mapping[str, Any]], Any]] = {
     "stance": _stance, "standing_rules": _standing_rules, "positions": _positions,
-    "domain_profiles": _domain_profiles, "domain_registers": lambda root, _args: _registers(root),
+    "domain_profiles": _domain_profiles, "matching_lines": _matching_lines, "domain_registers": lambda root, _args: _registers(root),
     "next_action": lambda _root, _args: _next_action(),
     "next_action_settled": lambda _root, _args: _next_action_settled(), "initiator": _initiator,
     "user_summary": _summary, "packet": lambda root, _args: _packet(root), "log": lambda _root, _args: None,
