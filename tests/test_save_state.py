@@ -684,6 +684,8 @@ def test_the_kept_census_says_what_a_walk_says(door, monkeypatch, below):
     for change in (
         lambda: page.write_text("# One\n", encoding="utf-8"),
         lambda: page.write_text("# Another text\n", encoding="utf-8"),
+        lambda: (folder / "Loose.sync-conflict-20270102.md").write_text("# A copy of another device\n", encoding="utf-8"),
+        lambda: (folder / "Loose.sync-conflict-20270102.md").unlink(),
         lambda: page.chmod(0o600),
         lambda: page.rename(other),
         lambda: os.link(other, page),

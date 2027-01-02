@@ -42,6 +42,7 @@ def census(vault_root: Path) -> Census | None:
 def _still(vault_root: Path, folders: Mapping[str, Any], before: Mapping[str, Any], held: Census) -> Census | None:
     """The census with the marks that its files have now, or None where only a walk can tell."""
     owned, taken = ownership.page_classifier(), {entry[0] for entry in held}
+    below = f"{key}/" if (key := kbdir.managed_root_key()) else None  # None: the managed folder is the vault itself
     try:
         for folder, listing in folders.items():
             old = before.get(folder)
@@ -52,8 +53,11 @@ def _still(vault_root: Path, folders: Mapping[str, Any], before: Mapping[str, An
             for name in listing.files:
                 # By what the census holds, not by the earlier names: a link that it left out may be a page now.
                 path = f"{folder}/{name}" if folder else name
-                if path not in taken and semantic_contract._markdown_name(name) and not owned(path) \
-                        and ".sync-conflict-" not in name and not vault.in_excluded_scan_dir(path):  # noqa: SLF001
+                if path in taken or not semantic_contract._markdown_name(name) or owned(path):  # noqa: SLF001
+                    continue
+                # The census leaves these out, but only beside the managed folder.
+                if below is None or path.startswith(below) \
+                        or ".sync-conflict-" not in name and not vault.in_excluded_scan_dir(path):
                     return None
         marks = {entry[0]: (vault_root / entry[0]).lstat() for entry in held}
     except OSError:  # a file or a folder went
