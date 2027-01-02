@@ -268,10 +268,9 @@ _PLACEMENT_SETTINGS = frozenset({"VAULT_PATH", "STATE_ROOT", "HOSTED_STATE_ROOT"
 
 
 def _cache_dir(home: Path, kind: str) -> Path:
-    """The `.cache` folder: the Evermatter one only where a later release made it alone (design D8)."""
+    """The `.cache` folder an earlier release made while it exists, else the Evermatter one (design D6)."""
     old = Path(home) / ".cache" / f"exomem-{kind}"
-    new = Path(home) / ".cache" / f"evermatter-{kind}"
-    return new if os.path.lexists(new) and not os.path.lexists(old) else old
+    return old if os.path.lexists(old) else Path(home) / ".cache" / f"evermatter-{kind}"
 
 
 def _is_placement(alias: str) -> bool:

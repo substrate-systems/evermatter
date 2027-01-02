@@ -58,10 +58,9 @@ _BARE_COMMAND = re.compile(r"\A\s*(?:<USER_REQUEST>\s*)?/\S+\s*(?:</USER_REQUEST
 
 
 def _cache_dir(home: Path, kind: str) -> Path:
-    """The `.cache` folder: the Evermatter one only where a later release made it alone (design D8)."""
+    """The `.cache` folder an earlier release made while it exists, else the Evermatter one (design D6)."""
     old = Path(home) / ".cache" / f"exomem-{kind}"
-    new = Path(home) / ".cache" / f"evermatter-{kind}"
-    return new if os.path.lexists(new) and not os.path.lexists(old) else old
+    return old if os.path.lexists(old) else Path(home) / ".cache" / f"evermatter-{kind}"
 
 
 def gained(path: object, at: int) -> tuple[list[dict], int, bool]:
