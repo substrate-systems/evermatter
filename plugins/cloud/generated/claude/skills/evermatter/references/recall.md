@@ -120,6 +120,10 @@ after activation, use `search_memory` and then `read_page` on selected refs.
 - **Rules in force.** A `standing_rules` block holds the decisions, constraints and other rules recorded
   on the pages the turn's leads reached, each with its page and, when it replaced an earlier entry there,
   that entry as `replaced`. Rules in force recorded on the pages this turn reached, each with its date when it has one and its page; the page says whose rule it is. Where a rule settles the question, apply it, name it by its title and date, and do not ask the person to decide it again. When the person says they are revisiting a rule, or no rule here settles the question, ask them; never apply a rule that does not settle the question. `replaced` is the earlier entry it replaced on the same page, which need not have been a rule. When `supersession` is unchecked, say that a later change to a rule may not be shown. When this block is partial or unavailable, say that rules may exist that are not shown.
+- **Lines that match.** A `matching_lines` block holds the lines on the pages in reach that share words
+  with the turn, best match first, whatever their kind, each with its `page_ref`. Look here first for a
+  fact, a date or a name, and open the page before you rely on the line. A reply without the block has
+  no such line. A `partial` or `unavailable` block means one may exist that is not shown.
 - **Recent context.** `recent_context` leads every packet, abstained ones too. It is chosen by
   recency, not by the turn. Its date marks the last contact, not the event. A recap entry carries its
   `episode` key; open it with `read_page`. Pass `session` or `workspace` so that this conversation's

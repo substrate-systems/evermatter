@@ -122,6 +122,10 @@ after activation, use `search_memory` and then `read_page` on selected refs.
   that entry as `replaced`. Follow the block's `about` passage. Apply a rule that settles the turn and
   name its title and date; do not ask the question again. When `supersession` is `unchecked`, a later
   change may not be shown. A `partial` or `unavailable` block means rules may exist that are not shown.
+- **Lines that match.** A `matching_lines` block holds the lines on the pages in reach that share words
+  with the turn, best match first, whatever their kind, each with its `page_ref`. Look here first for a
+  fact, a date or a name, and open the page before you rely on the line. A reply without the block has
+  no such line. A `partial` or `unavailable` block means one may exist that is not shown.
 - **Recent context.** `recent_context` leads every packet, abstained ones too. It is chosen by
   recency, not by the turn. Its date marks the last contact, not the event. A recap entry carries its
   `episode` key; open it with `read_page`. Pass `session` or `workspace` so that this conversation's
