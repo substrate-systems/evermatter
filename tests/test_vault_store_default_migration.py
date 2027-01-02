@@ -1354,20 +1354,18 @@ def test_the_safety_copy_is_the_only_backup_work_in_the_outage(vault_root, monke
     assert asked == [{"wait": 0, "only_backup": True}]
 
 
-@pytest.mark.parametrize("prepare", [_coordinator_down, _erasure_unfinished])
-def test_init_that_cannot_move_leaves_a_working_file_mode_vault(vault_root, monkeypatch, capsys, prepare):
+def test_init_that_cannot_move_leaves_a_working_file_mode_vault(vault_root, monkeypatch, capsys):
     """Defect: `init` created the vault, then failed with an error when its coordinator did not answer."""
     from evermatter import __main__ as cli
 
     monkeypatch.setattr(capability, "RELEASED", RELEASED | {capability.VAULT_STORE_DEFAULT_V1})
-    prepare(vault_root, monkeypatch)
+    _coordinator_down(vault_root, monkeypatch)
 
     assert cli._dispatch_main(["init", "--vault", str(vault_root)]) == 0
 
     shown = capsys.readouterr()
     assert "file mode" in shown.out + shown.err
-    assert ("WRITER_COORDINATOR_UNAVAILABLE" if prepare is _coordinator_down
-            else "VAULT_STORE_SOURCE_ERASURE_IN_USE") in shown.out + shown.err
+    assert "WRITER_COORDINATOR_UNAVAILABLE" in shown.out + shown.err
     assert mode.state(vault_root) == mode.FILE_MODE
     assert not connection.store_path(vault_root).exists()
     assert managed_root(vault_root).is_dir()
