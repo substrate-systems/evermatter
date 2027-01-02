@@ -9,6 +9,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -156,10 +158,12 @@ def test_the_command_that_setup_names_starts_a_new_vault_in_an_emptied_one(tmp_p
     init.init_vault(vault, vault_layout=vault_layout)
     shutil.rmtree(vault)
     (vault / "Knowledge Base" if left == "an empty wrapper" else vault).mkdir(parents=True)
-    assert _setup(vault, home, Recorder())[0] == 1
+    code, out = _setup(vault, home, Recorder())
+    command = re.search(r"run `evermatter (init [^`]*)`", out).group(1)
+    assert code == 1
 
     monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
-    assert main(["init", str(vault), "--force"]) == 0
+    assert main(shlex.split(command)) == 0
     with library_scope():
         saved = commands.op_capture_source(
             vault, load_source_schema(vault), content="High water at six.", title="Tide table", source_kind="session")
