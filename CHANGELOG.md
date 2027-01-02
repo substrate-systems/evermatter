@@ -5,6 +5,103 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.269.0](https://github.com/substrate-systems/evermatter/compare/v0.268.0...v0.269.0) (2027-01-02)
+
+
+### What's new
+
+- **Imports say how many chats came in**
+
+  When you add an export from ChatGPT\, Claude\, Evernote or Gmail\, Evermatter now says how many chats\, notes or messages it found\, and at the end how many are in\.
+
+- **Linked imports no longer read as damaged**
+
+  An imported text that is linked to other pages is no longer reported as damaged while it is sound\, and an earlier false report goes away by itself\.
+
+- **New notes no longer wait for a big import**
+
+  A note that you save while a large import is still being worked through can now be found by its meaning soon after you save it\, not only after the whole import\.
+
+- **Past imports now show what was saved**
+
+  When an ended import said that a saved chat or note differs from its file\, it now compares them again\, corrects its report and removes the extra copy\.
+
+- **A chat in two exports is kept once**
+
+  When you import a second export that holds the same chats or emails\, Evermatter now keeps one copy of each\.
+
+- **Less work while nothing happens**
+
+  Evermatter uses less of your computer when it looks through all your notes every few minutes\, most of all in a large memory\.
+
+- **Moving to the new folder names finishes**
+
+  Moving a local install to the Evermatter folder names now finishes also when you have used file upload or download on that computer\.
+
+- **Link a one\-line note you already have**
+
+  Where your memory supports it\, your assistant can now add a link to an existing one\-line note\, and can turn a longer note that has links into a one\-line note\.
+
+- **Better answers about social media**
+
+  Ask which posts of an account did best\, what people complain about in comments\, or what a rival advertises\. On your own server that reads public pages\, your assistant now compares and counts first\.
+
+- **Long failing pages no longer slow your computer**
+
+  A long page that cannot be prepared for search by meaning is no longer tried again every half minute\.
+
+- **Exports no longer skip some of your pages**
+
+  An export now also holds pages in a folder called Models\, Secrets or Credentials\, Keynote presentations\, and key files that you keep in a folder\. Earlier exports left them out without saying so\.
+
+- **ChatGPT hands over the file you attach**
+
+  When you attach a file or picture in ChatGPT and want it kept\, your assistant is now told to hand over the file itself\, instead of starting an upload from a computer\.
+
+- **A stopped pack switch says how far it came**
+
+  When turning a pack on or off stops halfway\, your assistant can now tell you which of its skills are done and how to finish the rest\.
+
+- **Due items follow the page that they are on**
+
+  When a page with something due is moved\, or brought back after it was deleted\, the list of what is due shows it in the right place at once\.
+
+- **Unfinished copies clear themselves**
+
+  If Evermatter is stopped while it copies your records into your folder\, the unfinished copy is now removed\, and new copies keep coming\.
+
+- **Someone who cuts in usually gets their own line**
+
+  When a recording\'s transcript shows who is speaking\, someone who cuts in for a second or more now usually gets their own line\.
+
+- **Your assistant reads listed names in recordings**
+
+  Your assistant now sees the names you list when it reads a recording\, so it can work out a misheard name\, and a file brought back from storage says roughly how long it will take\.
+
+
+### Features
+
+* **media:** name voices and listed terms in recordings ([#4355](https://github.com/substrate-systems/evermatter/issues/4355)) ([70094cc](https://github.com/substrate-systems/evermatter/commit/70094ccafc8f30ba06709b8c86dc88eccd7967dc))
+* **saves:** let the owner read and close a wrong save from any app ([#4673](https://github.com/substrate-systems/evermatter/issues/4673)) ([6426a9d](https://github.com/substrate-systems/evermatter/commit/6426a9dc0a8d1a4afefaf95a252af3a35304fe19))
+* **saves:** store records, notes and files with the Rust core, switched off ([#4624](https://github.com/substrate-systems/evermatter/issues/4624)) ([e51ea2e](https://github.com/substrate-systems/evermatter/commit/e51ea2ec5c795d6b7c9961ec00640c8c819a1eed))
+* **skills:** teach how to answer from several public pages ([#4666](https://github.com/substrate-systems/evermatter/issues/4666)) ([dd95889](https://github.com/substrate-systems/evermatter/commit/dd958895859195c83e8c445cad56112d708e1f23))
+
+
+### Bug Fixes
+
+* **chatgpt:** keep a file attached to the chat, and a pasted article ([#4682](https://github.com/substrate-systems/evermatter/issues/4682)) ([ecfde8e](https://github.com/substrate-systems/evermatter/commit/ecfde8e097ea9da537857a4a6668f36344f10211))
+* **cloud:** keep a cell's log file open after its coordinator starts ([#4680](https://github.com/substrate-systems/evermatter/issues/4680)) ([7ebf66c](https://github.com/substrate-systems/evermatter/commit/7ebf66c14b7df82bd4749c93866e25f425b038ed))
+* **export:** keep pages and files whose names the program also uses ([#4688](https://github.com/substrate-systems/evermatter/issues/4688)) ([5ad7467](https://github.com/substrate-systems/evermatter/commit/5ad7467557ad570bb9201700c2d33539152ed756))
+* **hooks:** name only calls that the assistant has ([#4684](https://github.com/substrate-systems/evermatter/issues/4684)) ([5f7ee87](https://github.com/substrate-systems/evermatter/commit/5f7ee872ff412842f06907834cdb6d4a10d79d02))
+* **imports:** settle finished imports, count their items and index new notes first ([#4690](https://github.com/substrate-systems/evermatter/issues/4690)) ([e03f6c1](https://github.com/substrate-systems/evermatter/commit/e03f6c124098635b73ed0c31d9fa1855e61ba3ee))
+* **links:** keep a plain line plain when a store call links it ([#4649](https://github.com/substrate-systems/evermatter/issues/4649)) ([78b8271](https://github.com/substrate-systems/evermatter/commit/78b8271698183ee0588a22d00f7df68ace5f5fb0))
+* **state:** let move-state finish after the upload helper made ~/.evermatter ([#4686](https://github.com/substrate-systems/evermatter/issues/4686)) ([1432b29](https://github.com/substrate-systems/evermatter/commit/1432b290bafb45bf15df4f3bee15d2afb7bd637c))
+* **store:** end the background copy with the service and clear half copies ([#4678](https://github.com/substrate-systems/evermatter/issues/4678)) ([36da4f8](https://github.com/substrate-systems/evermatter/commit/36da4f82baf192985ba5c2cca391f852ac42febf))
+* **store:** let failing pages rest and load fewer vectors around a save ([#4683](https://github.com/substrate-systems/evermatter/issues/4683)) ([713ba0d](https://github.com/substrate-systems/evermatter/commit/713ba0da8843cda04d63c2966a2759f7e5f6be4c))
+
+Acceptance unavailable: it is turned off.
+
+
 ## [0.268.0](https://github.com/substrate-systems/evermatter/compare/v0.267.0...v0.268.0) (2027-01-01)
 
 
