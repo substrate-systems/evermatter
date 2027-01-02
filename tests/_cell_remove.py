@@ -39,7 +39,7 @@ from evermatter.collection_store import connection, preview, views
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.governance import store as governance_store
 from evermatter.governance.principal import request_scope
-from evermatter.vault_store import derivation, projector, rederive, scope_pass, write
+from evermatter.vault_store import derivation, importer, projector, rederive, scope_pass, write
 
 KEY = bytes(range(32))
 
@@ -88,6 +88,9 @@ def settled(root: Path, bound: CollectionWriter) -> None:
         pass
     views.drain_pending(bound)
     assert not (unsettled := projector.drain(root, bound)), unsettled
+    derivation.drain(root, bound)
+    # The service sweeps for files that it has not seen; a view written above is one.
+    importer.Importer(root, run=lambda work: work(bound)).sweep()
     derivation.drain(root, bound)
 
 
