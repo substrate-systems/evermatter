@@ -12,8 +12,8 @@ Pick up projects in another conversation or across supported AI assistants conne
 
 1. Remove any Evermatter MCP server entry from your Codex `config.toml`.
 2. Remove the Evermatter plugin from the OpenAI directory, if you installed it, so Codex holds one connection.
-3. If you ran `install-hook --client codex`, run `uvx evermatter@0.267.0 install-hook --client codex --uninstall`.
-4. Run `codex plugin marketplace add substrate-systems/evermatter --ref v0.267.0 --sparse .agents/plugins --sparse plugins/cloud/generated/codex-hooks`.
+3. If you ran `install-hook --client codex`, run `uvx evermatter@0.268.0 install-hook --client codex --uninstall`.
+4. Run `codex plugin marketplace add substrate-systems/evermatter --ref v0.268.0 --sparse .agents/plugins --sparse plugins/cloud/generated/codex-hooks`.
 5. Run `codex plugin add evermatter@evermatter`.
 6. Start Codex, open `/hooks` and trust the Evermatter hooks.
 7. Sign in to your Evermatter account when Codex asks. Check the account shown on the sign-in page before approving access.
@@ -41,7 +41,7 @@ Most Evermatter tools only read your memory. These tools change something in you
 - `edit_note` (Edit note): Change a note with one action; can overwrite, supersede or delete content.
 - `supersede_note` (Supersede note): Replace a changed conclusion and keep the old note linked and readable; can overwrite, supersede or delete content.
 - `save_source` (Save source): Keep original material unchanged; while silent saving is on, also keep each file that you show, without being asked; can send data to or fetch data from outside your memory.
-- `save_evidence` (Save evidence): Keep proof unchanged in the turn it arrives: text with a name, files, or upload; can send data to or fetch data from outside your memory.
+- `save_evidence` (Save evidence): Keep proof unchanged in the turn it arrives: text with a name, files for everything attached to the chat, or upload; can send data to or fetch data from outside your memory.
 - `save_episode` (Save episode): Save a recap of this conversation: what was worked on, decided, left open or said.
 - `upload_files` (Upload files): Send files, or an archive to import, into your memory; can send data to or fetch data from outside your memory.
 - `download_files` (Download files): Get the original files of pages back.
@@ -95,7 +95,7 @@ The hooks learn the involvement level of your Evermatter account when the assist
 ## Updating
 
 1. Run `codex plugin marketplace remove evermatter`.
-2. Run `codex plugin marketplace add substrate-systems/evermatter --ref v0.267.0 --sparse .agents/plugins --sparse plugins/cloud/generated/codex-hooks`, or with the tag of a newer release if one exists.
+2. Run `codex plugin marketplace add substrate-systems/evermatter --ref v0.268.0 --sparse .agents/plugins --sparse plugins/cloud/generated/codex-hooks`, or with the tag of a newer release if one exists.
 3. Run `codex plugin add evermatter@evermatter`.
 4. Open `/hooks` and trust the Evermatter hooks again, because all five hooks return as untrusted after an update.
 

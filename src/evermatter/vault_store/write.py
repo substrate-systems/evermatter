@@ -23,7 +23,7 @@ from enum import StrEnum
 from sqlite3 import Connection
 from typing import TYPE_CHECKING, Any
 
-from .. import epistemic_graph, lexstore, request_budget, vault
+from .. import epistemic_graph, lexstore, request_budget, save_settle, vault
 from ..cli_ops import OpError
 from ..collection_store import connection
 from ..kbdir import Managed
@@ -1099,6 +1099,8 @@ def commit(
         row = tx.execute("SELECT mode, revision FROM store_mode WHERE id = 1").fetchone()
         if row is None or row[0] != mode.STORE_MODE:
             raise connection.CollectionStoreError(NOT_ACTIVE, "this vault is not in store mode")
+        if change.origin is Origin.GOVERNED and (change.paths or change.relationship_change is not None):
+            save_settle.turn(tx)
         if layout_transfer is not None and row[1] != layout_transfer.revision:
             raise OpError("RELAYOUT_STORE_CHANGED", "Run relayout --plan again against the current store revision.")
         revision = row[1] + 1
@@ -1530,6 +1532,15 @@ ENDS_A_LIFE = "(operation = 'delete' OR (operation = 'move' AND from_path IS NUL
 #: life starts after the latest one: the vault ran in file mode in between, so no byte that the
 #: audit trail names from before it is known to be Evermatter's.
 RESETS_EVERY_LIFE = "(path IS NULL AND operation IN ('migrate', 'rollback'))"
+#: How many moves of one page a reader of the trail follows.
+MOVES_FOLLOWED = 50
+
+
+def moved_to(conn: Connection, path: str, seq: int) -> str | None:
+    """The path that the page at ``path`` got when it moved away with the row ``seq`` of the trail. Both rows of a move stand side by
+    side, and the second one names the path that the first one left."""
+    row = conn.execute("SELECT path FROM store_audit WHERE seq = ? AND from_path = ?", (seq + 1, path)).fetchone()
+    return None if row is None else row[0]
 
 
 class _Trail:

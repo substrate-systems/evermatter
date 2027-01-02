@@ -49,6 +49,8 @@ def page(title: str, message: str, *, status_code: int) -> HTMLResponse:
 def review_form(review: dict[str, Any], txn_id: str, csrf_token: str) -> HTMLResponse:
     if "saves" in review:
         return _dismissal_form(review, txn_id, csrf_token)
+    if "finding" in review:
+        return _finding_form(review["finding"], txn_id, csrf_token)
     action = "Dismiss kept save" if review["decision"] == write_intake_settle.DISMISS else (
         "Confirm save landed" if review["outcome"] == write_intake_settle.LANDED
         else "Confirm save did not land"
@@ -108,6 +110,31 @@ def _form(action: str, txn_id: str, csrf_token: str) -> str:
     """
 
 
+def _finding_form(finding: dict[str, Any], txn_id: str, csrf_token: str) -> HTMLResponse:
+    """What stands against a save that its check found wrong, and what closing it does, as labels and values
+    (`save_findings_review.preview`)."""
+    title = "Review a save"
+    texts = [("What was asked", finding["request"]),
+             *((f"Earlier text of {name}", text) for name, text in finding["earlier_text"].items())]
+    stored = "".join(
+        f'<details><summary>{escape(label)}</summary>'
+        f'<pre style="white-space: pre-wrap; overflow-wrap: anywhere">{escape(text)}</pre></details>'
+        for label, text in texts if text is not None
+    )
+    facts = "".join(f"<dt>{escape(label)}</dt><dd>{escape(value)}</dd>" for label, value in finding["facts"])
+    content = f"""
+    <main class="container">
+      <h1>{title}</h1>
+      <div style="text-align: left; overflow-wrap: anywhere">
+        <dl>{facts}</dl>
+        {stored}
+      </div>
+      {_form(finding["action"], txn_id, csrf_token)}
+    </main>
+    """
+    return _page(title, content, status_code=200)
+
+
 def _dismissal_form(review: dict[str, Any], txn_id: str, csrf_token: str) -> HTMLResponse:
     entries = []
     for save in review["saves"]:
@@ -150,6 +177,15 @@ def _dismissal_form(review: dict[str, Any], txn_id: str, csrf_token: str) -> HTM
 
 def review_result(result: dict[str, Any]) -> HTMLResponse:
     title = "Decision complete"
+    if "facts" in result:  # the closing of a finding (`save_findings_review.confirm`)
+        facts = "".join(f"<dt>{escape(label)}</dt><dd>{escape(value)}</dd>" for label, value in result["facts"])
+        content = f"""
+    <main class="container">
+      <h1>{escape(result["user_summary"])}</h1>
+      <dl style="text-align: left; overflow-wrap: anywhere">{facts}</dl>
+    </main>
+    """
+        return _page(title, content, status_code=200)
     if not result.get("left"):
         return page(title, result["user_summary"], status_code=200)
     entries = "".join(

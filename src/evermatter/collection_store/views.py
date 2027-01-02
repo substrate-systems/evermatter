@@ -401,7 +401,7 @@ class PublicationBatch:
         known = [*descriptor.get("source_contexts", []), descriptor.get("render_context")]
         canonicals = {}
         contexts = []
-        for version, digest in pairs:
+        for version, digest in previous["source_pairs"]:
             matches = {}
             invalid = False
             for context in known:

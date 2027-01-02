@@ -1992,6 +1992,19 @@ def test_a_crash_blocked_reprocess_names_the_request_that_runs_it_again(vault: P
     assert media_jobs.status(vault)["jobs"][0]["state"] == media_jobs.PENDING
 
 
+def test_a_recording_too_large_for_the_gpu_names_the_setting_and_the_step_that_works() -> None:
+    """Catches the advice to only ask again, which fails the same way until the device setting changes."""
+    row = {
+        "id": 1, "binary_rel": "a.wav", "sidecar_rel": "a.md", "media_type": "audio", "state": media_jobs.FAILED,
+        "attempts": 1, "blocked_context": None, "blocked_reason": None, "readings_cut": 0,
+        "last_error": f"{media_jobs.ASRExceedsGpu.__name__}: the model needs more memory",
+    }
+    setting = "set EVERMATTER_ASR_DEVICE to auto, so that the recording can run on the CPU, then "
+    assert media_jobs._status_job(row)["next_action"] == f"{setting}retry it"
+    # A retry leaves a reprocess row alone, so it needs the request again.
+    assert media_jobs._status_job({**row, "reprocess": 1})["next_action"] == f"{setting}reprocess the file again"
+
+
 def test_a_memory_blocked_return_keeps_the_files_watchdog_count(vault: Path) -> None:
     # The watchdog bounds a file at the stop limit times the timeout. A file that also
     # meets memory pressure must not get a fresh count each time it returns from it.

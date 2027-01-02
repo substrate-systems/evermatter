@@ -38,6 +38,8 @@ has the same name as the write, call it first: it previews the write.
 | Look at a video's frames | `inspect_memory(operation="media.video", arguments={"path": "<video>", "start_sec": 0, "end_sec": 60})` | `at_sec` reads the one frame on screen at that time. [recall](recall.md) |
 | Measure a recording's audio | `inspect_memory(operation="media.audio", arguments={"path": "<recording>", "start_sec": 0, "end_sec": 30})` | Returns a spectrogram, levels, band energies and an `excerpt` link to pass on |
 | Check or repair media transcription | `media.status`; `media.process`; `media.retry` after fixing the recorded reason; `media.reprocess` with `language` when a finished transcript is wrong | These queue work and do not wait for it. Only `media.reprocess` replaces a finished transcript; the old text stays on a linked page |
+| Relay the owner's answer about a recurring unknown voice | `manage_memory(operation="voice_prints.answer", arguments={"voice": "<voice id>", "answer": "not_now"})`; or `"ignore"` or `"forget"` | Only when the owner answers in this conversation. No tool names a voice: [audit checks](audit-checks.md) |
+| Read or extend the names a vault lists for its recordings | `inspect_memory(operation="schema.inspect", arguments={"subject": "speech-terms"})` | Each entry's `label` is the term as spelled. [vocabulary](vocabulary.md) |
 | Audit, fix links, reconcile out-of-band edits, add ids, add capture metadata, convert originals | `maintenance.audit`, `maintenance.fix`, `maintenance.reconcile`, `maintenance.backfill_ids`, `maintenance.capture_metadata`, `maintenance.convert_originals` | A remote write runs as a job: [vault care](vault-care.md) |
 | Rename structured item files, merge tag variants, move or export a collection store | `maintenance.structured_files`, `maintenance.tag_variants`, `maintenance.adopt_local`, `maintenance.export` | [vault care](vault-care.md), [Planning and Records](planning-records.md) |
 | Find pages whose names drifted from their titles | `inspect_memory(operation="maintenance.name_drift")` | |
@@ -130,7 +132,7 @@ A held upload works on a personal server and on Evermatter Cloud.
    reply's) and the file's name as the person gives it. For a batch, send each file with its own `tickets`
    entry, in the order given.
    With the CLI, `evermatter attach <file> --handoff-file handoff.json --root <dir>` (CLI only) takes
-   the reply saved as JSON; a sandbox can install it with `pip install evermatter==0.267.0`.
+   the reply saved as JSON; a sandbox can install it with `pip install evermatter==0.268.0`.
    A file larger than one request goes in parts, which the block does by itself. Add no other field:
    the service refuses it. A refusal that says the upload still works means nothing was kept and the
    ticket came back: fix the cause and send again, up to five sends. A refusal that says the upload is
@@ -221,7 +223,7 @@ keeps only the link, or when the post needs the person's login.
    the site, only when the provider row keeps the original and the post needs their login; a row that
    keeps only the link ignores it. Add `--note "<text>"` for their note. This is CLI only on a personal server.
 2. If the command says the link extra is missing, the person runs the install line it prints, which is
-   `pip install 'evermatter[link]==0.267.0'`.
+   `pip install 'evermatter[link]==0.268.0'`.
 3. The first run opens a browser to sign in to the service, and later runs reuse that sign-in.
    `evermatter auth sign-out` ends it.
 4. Repeat the command's first line to the person as is. "Already saved" means a Source already holds

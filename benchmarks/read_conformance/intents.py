@@ -56,12 +56,13 @@ class Signature:
     parts: tuple[tuple[int, int] | None, ...]
 
     @staticmethod
-    def of(path: Path) -> Signature:
+    def of(path: Path | str, *, logged: bool = True) -> Signature:
+        """``logged``: whether a log may lie beside the file. Who has listed the folder knows it without a look at each."""
         parts = []
         for suffix in ("", "-wal", "-journal"):  # a reader alone moves the shared-memory file
             try:
-                info = os.stat(f"{path}{suffix}")
-                parts.append((info.st_size, info.st_mtime_ns))
+                info = os.stat(f"{path}{suffix}") if logged or not suffix else None
+                parts.append(info and (info.st_size, info.st_mtime_ns))
             except OSError:
                 parts.append(None)
         return Signature(tuple(parts))

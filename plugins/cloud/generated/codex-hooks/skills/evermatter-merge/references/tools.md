@@ -26,8 +26,8 @@ use of a tool, `read_instructions(topic="<tool>")` lists its fields and one exam
 
 ## Keep a file that has no file handle
 
-When the client hands you a file handle, pass it in `files` of `save_source` or `save_evidence` and
-skip this section. Keep one file on your disk in two steps. Several files at once and an archive
+Put a file attached to the chat in `files` of `save_source` or `save_evidence`, by the path or name you see, and skip
+this section unless the answer says that no address came. Keep one file on your disk in two steps. Several files at once and an archive
 import keep the `upload_files` sequence below.
 
 1. Call `save_source` or `save_evidence` with `upload={path}` and the save arguments you would pass
@@ -69,7 +69,7 @@ A held upload works on a personal server and on Evermatter Cloud.
    reply's) and the file's name as the person gives it. For a batch, send each file with its own `tickets`
    entry, in the order given.
    With the CLI, `evermatter attach <file> --handoff-file handoff.json --root <dir>` (CLI only) takes
-   the reply saved as JSON; a sandbox can install it with `pip install evermatter==0.267.0`.
+   the reply saved as JSON; a sandbox can install it with `pip install evermatter==0.268.0`.
    A file larger than one request goes in parts, which the block does by itself. Add no other field:
    the service refuses it. A refusal that says the upload still works means nothing was kept and the
    ticket came back: fix the cause and send again, up to five sends. A refusal that says the upload is

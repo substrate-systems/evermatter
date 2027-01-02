@@ -158,6 +158,13 @@ def test_a_page_named_by_title_is_no_ref(tmp_path: Path) -> None:
     assert "refs" not in conversation
 
 
+@pytest.mark.parametrize("field", ["page", "path", "ref"])
+def test_a_page_opened_by_any_name_of_its_field_is_a_ref(field: str) -> None:
+    assert hook._tool_refs("mcp__exomem__read_page", {field: MARLOW, "part": "units"}) == [MARLOW]
+    assert hook._tool_refs("mcp__exomem__read_page", {field: "Marlow Quay Survey"}) == []
+    assert hook._tool_refs("mcp__exomem__read_page", {field: ["a list"]}) == []
+
+
 def test_the_hook_never_sends_a_focus() -> None:
     assert "focus" not in hook._conversation_from_transcript(str(CLAUDE), CURRENT)
 
