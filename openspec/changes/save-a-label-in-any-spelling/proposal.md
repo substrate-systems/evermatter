@@ -35,8 +35,13 @@ space. The agent then sent the same material twice, or lost it.
 - An operation, a setting and a fixed option of a tool choose what the call does. They take another spelling, never a
   near word.
 - A new project or source kind that is close to a known one still asks when an access rule tells the two apart, by the
-  project or by the folder, also when an edit sets the project of a page. Without this a slip would take a private page
-  out of its rule.
+  project or by the folder, also when an edit or a curation plan sets the project of a page. Without this a slip would take a private page
+  out of its rule. Every folder that a project files is asked about, also that of a note type that the vault added, and
+  a rule with a wildcard counts like one that is written out.
+- The cost of that question: beside a project or kind under a rule, a new one within two letters is refused, so beside a
+  closed `hr` the new keys `it` and `pr` are. The person sends one more word. Every near key was refused before.
+- Still open, as before this change: a page written as a raw file and the header of a new collection keep the project
+  that they carry, without a question. A subject near one with a closed folder is told and not asked.
 - A move of pages to a project that is nearly another one still asks, because one wrong word moves every page.
 - A topic near a subject that has a folder of its own still asks for the vocabulary decision.
 - A note type, a status or an option of a record field that matches no entry is refused with the list: the type decides

@@ -4852,6 +4852,12 @@ def test_a_queued_batch_that_skips_a_refused_row_fails_naming_it_and_keeps_every
     assert failed["error"]["rows"][1]["outcome"] == "rejected"
     assert failed["arguments"]["rows"] == rows
     assert write_intake.read(vault, ref=ref)["user_summary"].startswith("Partly saved: 1 of 2 rows was not saved.")
+    # The next reply calls no save lost that stored a part: a person would send all of it once more.
+    with request_scope(local_owner_principal(surface="mcp")):
+        block = write_intake._pending_unsettled(vault, write_intake._unsettled_scopes(local_owner_principal(surface="mcp")))
+    assert [(save["ref"], save.get("incomplete")) for save in block["saves"]] == [(ref, True)]
+    for said in (block["summary"], block[write_intake._SPOKEN]):
+        assert "not confirmed" in said and "not saved" not in said, said
 
 
 def test_a_queued_batch_whose_result_was_lost_keeps_every_row_when_its_retry_resumes_from_the_receipt(

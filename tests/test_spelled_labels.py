@@ -7,6 +7,7 @@ Each test sends words through the public tools, so the check of the call and the
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import re
 
@@ -24,6 +25,7 @@ from evermatter import (
     adoption_run,
     document_forms,
     note,
+    note_types,
     observe_memory,
     project_keys,
     relation_registry,
@@ -390,7 +392,9 @@ def _closed_folder(vault, folder: str) -> None:
 
 
 @pytest.mark.parametrize("selector", [
-    "projects: [harbour]", "exclude: {projects: [harbour]}\npaths: ['**']", "paths: ['Notes/Research/Harbour/**']", None])
+    "projects: [harbour]", "exclude: {projects: [harbour]}\npaths: ['**']", "paths: ['Notes/Research/Harbour/**']",
+    "paths: ['**/Harbour/**']", "paths: ['*Harbour*']", "paths: ['Notes/*/Harbour/**']",
+    "paths: ['Notes/Research/[Hh]arbour/**']", None])
 def test_a_slip_of_a_project_under_an_access_rule_is_refused_by_every_save(vault, owner_scope, selector) -> None:
     """Defect: `harbor` beside `harbour` became a project of its own, so the rule on `harbour` did not hold for the page."""
     project_keys.register_project_key(vault, "harbour")
@@ -406,15 +410,45 @@ def test_a_slip_of_a_project_under_an_access_rule_is_refused_by_every_save(vault
     with pytest.raises(set_frontmatter_field.SetFrontmatterError) as edit:
         set_frontmatter_field.set_frontmatter_field(vault, path=known.path, field="project", value="harbor", why="a slip")
     assert edit.value.code == "PROJECT_KEY_TYPO" and "'harbour'" in edit.value.reason and "'harbour'" in source.value.reason
+    # A curation plan edits a pointer field and moves a page with fields through these two.
+    with pytest.raises(set_frontmatter_field.SetFrontmatterError, match="PROJECT_KEY_TYPO|'harbour'"):
+        set_frontmatter_field.set_pointer_field(
+            vault, path=known.path, field="project", value="harbor", why="a slip", expected_hash=None, validate_only=True)
+    with pytest.raises(set_frontmatter_field.SetFrontmatterError, match="PROJECT_KEY_TYPO|'harbour'"):
+        set_frontmatter_field.pointer_patch_writes(vault, {"project": "harbor"})
+    with pytest.raises(project_keys.ProjectKeyTypoError):
+        project_keys.plan_project_keys(vault, ["harbor"])
+    for mixed in (["harbor", ""], ["", "harbor"], ["harbor", None], [None, "harbor"]):
+        with pytest.raises(set_frontmatter_field.SetFrontmatterError):
+            set_frontmatter_field.set_frontmatter_field(vault, path=known.path, field="projects", value=mixed, why="a slip")
+        with pytest.raises(set_frontmatter_field.SetFrontmatterError):
+            set_frontmatter_field.pointer_patch_writes(vault, {"projects": mixed})
     assert (vault / known.path).read_bytes() == before
     assert "harbor" not in project_keys.load_project_registry(vault).project_to_folder
 
 
 def test_a_rule_that_judges_both_projects_alike_stops_no_new_project(vault) -> None:
     project_keys.register_project_key(vault, "harbour")
-    _rule(vault, "projects: [quay]\npaths: ['Notes/**']")
+    _rule(vault, "projects: [quay]\npaths: ['Notes/**', '**/Private/**', '*.pdf', 'Notes/*/Quay/**']")
     _closed_folder(vault, "Notes/Private")
     assert project_keys.meant_keys(vault, ["harbor"]) == ["harbor"]
+
+
+def test_a_rule_on_the_folder_of_a_type_of_the_vaults_own_counts_too(vault, monkeypatch) -> None:
+    project_keys.register_project_key(vault, "harbour")
+    own = dataclasses.replace(next(kind for kind in note_types.shipped() if kind.partition == "project"),
+                              key="trial", folder="Notes/Trials")
+    monkeypatch.setattr(note_types.Basis, "filed_by", lambda self, partition: (own,))
+    _rule(vault, "paths: ['Notes/Trials/Harbour/**']")
+    with pytest.raises(project_keys.ProjectKeyTypoError, match="'harbour'"):
+        project_keys.meant_keys(vault, ["habor"])
+
+
+def test_a_slip_of_a_source_kind_under_a_wildcard_rule_is_refused(vault) -> None:
+    taxonomy = source_taxonomy.load_taxonomy(vault)
+    _rule(vault, f"paths: ['**/{taxonomy.resolve_kind('receipt').path_label}/**']")
+    with pytest.raises(source_taxonomy.KindTypoError):
+        taxonomy.resolve_kind_for_write("recpt", vault)
 
 
 def test_a_slip_of_a_source_kind_under_a_folder_rule_is_refused(vault) -> None:

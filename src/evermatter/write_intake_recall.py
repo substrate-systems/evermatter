@@ -243,8 +243,9 @@ def _spoken(reply: Mapping[str, Any]) -> str | None:
         if save.get("state") == write_intake_kept.KEPT:
             kept_names.append(name)
         elif not (later and save.get("later_save")):
-            # A failed save is not saved unless its outcome is unknown or only its follow-up failed.
+            # A failed save is not saved unless its outcome is unknown, a part of it is stored or only its follow-up failed.
             open_outcome = (save.get("state") != write_intake.FAILED or save.get("committed", False) is None
+                            or save.get("incomplete", False)
                             or save.get("outcome") == _LANDED
                             or line.get("outcome") == write_intake_notice.SAVED_FOLLOW_UP_FAILED)
             (names if open_outcome else refused_names).append(name)

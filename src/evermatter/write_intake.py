@@ -5297,6 +5297,7 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
             columns = ("intake.id, intake.command, intake.state, intake.seq, "
                        f"intake.error_code, {kept_columns} intake.commit_reached, "
                        f"{write_intake_access.unresolved_effect_sql('intake')} AS unresolved, "
+                       f"{write_intake_kept.unwritten_failure_sql('intake')} AS unwritten, "
                        f"{'title_row.title' if titled else 'NULL'} AS title{reasons}")
             titles = " LEFT JOIN intake_titles AS title_row USING (seq)" if titled else ""
             split = failed_saves(conn, scopes, told_before)
@@ -5314,11 +5315,6 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
             failed_rows, queued_rows, kept_rows = [], [], []
             kept_source, kept_where = _kept_past_grace()
             own_queued, own_kept, own_later = 0, 0, 0
-            # The caller's failed saves whose outcome is unknown; they never retire and have no naming window.
-            own_unknown = conn.execute(
-                "SELECT COALESCE(SUM(n), 0) FROM intake_unknown_counts "
-                f"WHERE scope IN ({', '.join('?' for _scope in scopes)})", scopes,
-            ).fetchone()[0] if _has_table(conn, "intake_unknown_counts") else None
             # The caller's counted saves whose naming window has ended, which the rows below leave out, and
             # whether one of them can be dismissed with others.
             past_failed, past_later, past_kept, gather_past = split.older, 0, 0, False
@@ -5411,7 +5407,7 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
     from . import write_intake_pins
     from .write_intake_settle import shared_dismissal_allowed
 
-    saves, refusals, landed, unresolved = [], {}, set(), set()
+    saves, refusals, landed, unwritten = [], {}, set(), set()
     # A counted save past its window offers the dismissal too: its reply has no name to offer it by.
     can_gather = gather_past
     for row in rows[:_UNSETTLED_LIMIT]:
@@ -5423,6 +5419,10 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                    else {"command": _listed_tool(row["command"])})}
         if row["later"]:
             save["later_save"] = True
+        if row["error_code"] == INCOMPLETE_SAVE:
+            save["incomplete"] = True  # what it stored is in the memory, without a part of it or without its reply
+        if row["unwritten"]:
+            unwritten.add(save["ref"])
         if row["state"] == KEPT:
             attach_again = write_intake_pins.names_to_attach(write_intake_pins.states(row["file_states"]))
             if attach_again:
@@ -5435,7 +5435,6 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                 save.update(write_intake_kept.overrides_not_kept(row["overrides_not_kept"]))
         elif row["unresolved"]:
             # Every cell gives the same step, picked by the stored mark; no stored arguments are read (decision 7).
-            unresolved.add(save["ref"])
             save["committed"] = None
             save["next_step"] = unknown_step(row["title"], read_first=bool(row["read_first"]))
         elif row["error_code"] == NOT_LANDED_CODE or (
@@ -5458,12 +5457,10 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
     # The later-save sentence asks the agent to read the failed save's content, which only a reader of stored
     # details on a local service can do; any other reader keeps the plain sentences.
     later = named_later if details and not cloud else 0
-    # A failed save whose outcome is known is not saved; the others are not confirmed. A store that does not count the
-    # unknown ones calls only those of `saves` not saved.
-    known_lost = {save["ref"] for save in saves if save["state"] == FAILED and not (later and save.get("later_save"))
-                  } - landed - unresolved
-    open_failed = len(landed) + (len(unresolved) if own_unknown is None else own_unknown)
-    refused = len(known_lost) if own_unknown is None else max(0, named_own - own_queued - later - open_failed)
+    # Only a failure that proves that nothing was stored is called not saved. Each other one, and each that is only
+    # counted here, is not confirmed: to call a stored save lost makes a person save it twice.
+    known_lost = {save["ref"] for save in saves if save["ref"] in unwritten and not (later and save.get("later_save"))}
+    refused = len(known_lost)
     wording = dict(
         names=[names[save["ref"]] for save in saves if save["state"] != KEPT and save["ref"] not in known_lost
                and not (later and save.get("later_save"))],

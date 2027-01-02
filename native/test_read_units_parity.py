@@ -854,8 +854,9 @@ def test_a_stored_link_that_the_engine_does_not_read_is_left_to_python(linked_pa
     linked_pages(scenario)
 
 
-def test_a_limited_reader_learns_nothing_of_a_stored_link_that_it_may_not_see(vault_root, engine):  # noqa: F811
+def test_a_limited_reader_learns_nothing_of_a_stored_link_that_it_may_not_see(vault_root, engine, monkeypatch):  # noqa: F811
     """The same memory without a withheld page and then with it and its links: each reply is the same, byte for byte."""
+    monkeypatch.setattr(derivation, "READ_WAIT_SECONDS", 30.0)  # a slow machine runs out of it, and then a reply leaves its links out
     _, socket_path = engine
     engine_client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
     engine_client.reopen_store(1)

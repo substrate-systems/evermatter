@@ -34,13 +34,6 @@ A kind that can only be a slip of one shipped kind SHALL be filed as that kind. 
 
 A new kind SHALL take the default sensitivity of every known kind within two edits of it, a digit counted as a letter, for the capture and in the registry. This holds also when the first letter differs and when several known kinds are close.
 
-A new kind within that measure of a known one SHALL be refused when an access rule can judge the folder of the one otherwise than the folder of the other. The refusal SHALL name the known kind and say how to send a new one.
-
-#### Scenario: A kind beside one whose folder is closed asks
-
-- **WHEN** an access rule closes the folder of a known kind and a source is captured with a new kind two letters from it
-- **THEN** the capture is refused, the known kind is named, and nothing is filed in an open folder
-
 #### Scenario: A slip of a known kind is filed as that kind
 
 - **WHEN** a source is captured with `artcile`, which is `article` with two neighbouring letters swapped
@@ -63,6 +56,25 @@ A new kind within that measure of a known one SHALL be refused when an access ru
 - **WHEN** a source is captured with the kind `medical-recort` and the vault has `medical-report` and `medical-record`, both with a default sensitivity
 - **THEN** the source and the new kind carry that sensitivity
 - **AND** the reply's summary names a known kind and the label
+
+### Requirement: A source kind near one whose folder an access rule judges otherwise is asked about
+
+A new kind within two edits of a known one, a digit counted as a letter, SHALL be refused when an access rule can judge the folder of the one otherwise than the folder of the other. The refusal SHALL name the known kind and say how to send a new one.
+
+#### Scenario: A kind beside one whose folder is closed asks
+
+- **WHEN** an access rule closes the folder of a known kind and a source is captured with a new kind two letters from it
+- **THEN** the capture is refused, the known kind is named, and nothing is filed in an open folder
+
+### Requirement: A project near one that an access rule tells apart is asked about
+
+A new project key within two edits of a known one, a digit counted as a letter, SHALL be refused when an access rule can judge a page of the one project otherwise than a page of the other, by its project or by any folder that a project files. A rule with a wildcard SHALL count as one that is written out. This holds for every call that registers a project: a note, a source, a link, an edit of the project of a page, and a step of a curation plan. The refusal SHALL name the known project.
+
+#### Scenario: A slip of a project that an access rule names
+
+- **WHEN** an access rule names the project `harbour` and a note is saved for `harbor`, which the vault does not have
+- **THEN** the save is refused with `PROJECT_KEY_TYPO` and names `harbour`
+- **AND** no project `harbor` is added, so no page leaves the rule by a slip
 
 ### Requirement: A label in another spelling is the same label
 
@@ -87,14 +99,6 @@ The plural, the singular or the joined form of a word that a vault added SHALL b
 ### Requirement: An entry of a person's own list is matched more strictly
 
 In a project key, an option of a record field and a sensitivity class that the vault added, only case and the kind of separator SHALL be read so. Two words of up to three letters that both have a capital and differ in case SHALL stay two entries there. No digit SHALL be dropped or changed in any list, and no sign before the first part, after the last one, or after a space and before a digit.
-
-A new project key within two edits of a known one, a digit counted as a letter, SHALL be refused when an access rule can judge a page of the one project otherwise than a page of the other, by its project or by its folder. This holds for a note, a source, a link and an edit of the project of a page. The refusal SHALL name the known project.
-
-#### Scenario: A slip of a project that an access rule names
-
-- **WHEN** an access rule names the project `harbour` and a note is saved for `harbor`, which the vault does not have
-- **THEN** the save is refused with `PROJECT_KEY_TYPO` and names `harbour`
-- **AND** no project `harbor` is added, so no page leaves the rule by a slip
 
 #### Scenario: Two options that differ in a sign
 

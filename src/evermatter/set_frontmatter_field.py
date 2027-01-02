@@ -770,10 +770,14 @@ def plan_field_project_keys(
     if not candidates:
         return ()
 
+    # A word that is no key ends the plan below without a question, so each word is asked about first.
+    _meant_projects(vault_root, next(iter(carrying)), candidates)
     try:
         plan = project_keys.plan_project_keys(
             vault_root, candidates, folders=dict(folders) if folders else None
         )
+    except project_keys.ProjectKeyTypoError as error:
+        raise SetFrontmatterError("PROJECT_KEY_TYPO", str(error)) from error
     except ValueError:
         # Preserve the legacy escape hatch: invalid values land and are later
         # surfaced by audit rather than mutating the registry.
@@ -813,8 +817,13 @@ def _meant_projects(root: Path, field: str, value: Any) -> Any:
     try:
         if isinstance(value, str) and value:
             return project_keys.meant_keys(root, [value])[0]
-        if isinstance(value, list) and value and all(isinstance(key, str) and key for key in value):
-            return list(dict.fromkeys(project_keys.meant_keys(root, value)))
+        if isinstance(value, list):
+            # An entry that is no word stays as it is, and the words beside it are still read and asked about.
+            words = [key for key in value if isinstance(key, str) and key]
+            read = dict(zip(words, project_keys.meant_keys(root, words), strict=True))
+            if len(words) == len(value):
+                return list(dict.fromkeys(read.values()))
+            return [read.get(key, key) if isinstance(key, str) else key for key in value]
     except project_keys.ProjectKeyTypoError as error:
         raise SetFrontmatterError("PROJECT_KEY_TYPO", str(error)) from error
     return value

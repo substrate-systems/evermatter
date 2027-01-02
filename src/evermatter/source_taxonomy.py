@@ -523,7 +523,7 @@ class SourceTaxonomy:
                 if close not in self.kinds:
                     continue
                 folders = (f"{above}/{self.kinds[close].path_label}/", f"{above}/{resolution.path_label}/")
-                if membership.told_apart(vault_root, folders):
+                if membership.told_apart(vault_root, [folders]):
                     raise KindTypoError(resolution.key, close)
         return resolution
 
@@ -1333,7 +1333,7 @@ def register(
     from .vault import batch_atomic_write
 
     taxonomy = load_taxonomy(vault_root)
-    kind_resolution = taxonomy.resolve_kind(kind) if kind is not None else None
+    kind_resolution = taxonomy.resolve_kind_for_write(kind, vault_root) if kind is not None else None
     domain_resolution = taxonomy.resolve_domain(domain) if domain is not None else None
     plan = plan_registrations(
         vault_root, kind=kind_resolution, domain=domain_resolution
