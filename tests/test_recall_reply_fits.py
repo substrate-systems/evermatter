@@ -237,6 +237,82 @@ def test_the_skill_that_fits_the_turn_survives_the_general_list(vault: Path, rep
     assert reply["task_context"]["candidates"]
 
 
+def _with_always(packet: dict[str, Any]) -> dict[str, Any]:
+    """The packet of an owner who marked a skill, which shares no word with the turn, as always shown."""
+    fault = _skill("kiln-fault", "Log a kiln fault, unasked, when a firing goes wrong.")
+    packet["skills"] |= {"always": [fault], "always_advice": "Use these in every turn where one applies."}
+    return packet
+
+
+@pytest.mark.parametrize("size", range(2000, 6001, 400))
+def test_marked_skills_take_no_rule_lead_or_word_of_the_status(vault: Path, reply_text, size: int) -> None:
+    """Catches marked skills that do not fit but still shorten the reply, and ones that cost what the turn itself found."""
+    marked = _packet()
+    marked["skills"] |= {"always_advice": "Use these in every turn where one applies.",
+                         "always": [_skill(f"kiln-{n}", "Log a kiln fault, unasked, when a firing goes wrong. " * 7) for n in range(3)]}
+    plain, reply = (json.loads(reply_text(packet, max_chars=size, turn="what did the potter say on tuesday")) for packet in (_packet(), marked))
+
+    block = reply.get("skills") or {}
+    shown = block.get("always") or []
+    assert reply["next_action"] == plain["next_action"]
+    assert not shown or ("lists the others first" in block["always_advice"]) is (len(shown) < 3)
+    assert reply["user_summary"] == plain["user_summary"] or shown
+    for name in ("standing_rules", "task_context"):
+        assert (name in reply) is (name in plain), name
+    assert shown or size < 3600
+
+
+@pytest.mark.parametrize("size", SIZES[1:])
+def test_a_skill_that_is_always_shown_survives_a_short_reply(vault: Path, reply_text, size: int) -> None:
+    reply = json.loads(reply_text(_with_always(_packet()), max_chars=size, turn="what did the potter say on tuesday"))
+
+    assert [item["ref"] for item in reply["skills"]["always"]] == ["evermatter://memory/skill-kiln-fault"]
+    assert reply["skills"]["always_advice"]
+    assert reply["task_context"]["candidates"]
+    assert "skills" in reply["omitted"]
+
+
+def test_a_marked_skill_comes_when_the_caller_holds_the_list(vault: Path, reply_text) -> None:
+    packet = _with_always(_packet())
+    packet["skills"] = {"state": "unchanged", "generation": "g", "items": [], "omitted": 0,
+                        **{key: packet["skills"][key] for key in ("always", "always_advice")}}
+
+    reply = json.loads(reply_text(packet, max_chars=6000))
+
+    assert [item["name"] for item in reply["skills"]["always"]] == ["kiln-fault"]
+
+
+@pytest.mark.parametrize("size", [1650, 2500])
+def test_a_held_list_stays_held_where_a_marked_skill_has_no_room(vault: Path, reply_text, size: int) -> None:
+    """Catches a short reply that takes back the whole list, which the next recall would then send again."""
+    plain = _packet()
+    plain["skills"] = {"state": "unchanged", "generation": "g", "items": [], "omitted": 0}
+    marked = copy.deepcopy(plain)
+    marked["skills"] |= {"always": [_skill("kiln-fault", "Log a kiln fault, unasked. " * 30)], "always_advice": "Use these."}
+
+    expected, reply = (json.loads(reply_text(packet, max_chars=size)) for packet in (plain, marked))
+
+    assert "skills" not in reply
+    assert reply == expected
+
+
+@pytest.mark.parametrize("size", range(1500, 2001, 100))
+def test_a_marked_skill_takes_no_room_from_the_first_lead(vault: Path, reply_text, size: int) -> None:
+    plain, reply = (json.loads(reply_text(packet, max_chars=size)) for packet in (_packet(), _with_always(_packet())))
+
+    assert [name in reply for name in ("task_context", "standing_rules")] == [name in plain for name in ("task_context", "standing_rules")]
+
+
+def test_a_marked_skill_never_makes_a_small_recall_fail(vault: Path, reply_text) -> None:
+    plain = next(size for size in range(500, 3000, 25) if _answers(reply_text, _packet(), size))
+
+    assert _answers(reply_text, _with_always(_packet()), plain)
+
+
+def _answers(reply_text: Callable[..., str], packet: dict[str, Any], size: int) -> bool:
+    return "RECALL_NEEDS_ROOM" not in reply_text(packet, max_chars=size)
+
+
 def test_the_step_to_the_skills_names_no_missing_ones_when_the_reply_holds_them_all(vault: Path, reply_text) -> None:
     packet = _small()
     fitting = [_skill(f"Vase price {n}", "Prices a commissioned vase for the spring fair.") for n in range(3)]

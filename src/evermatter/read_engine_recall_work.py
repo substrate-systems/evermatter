@@ -194,6 +194,11 @@ def _listing(root: Path) -> dict[str, Any] | None:
         "kinds": vault_skills.NAMES_GROUPS,
         "advice": skills_context._advice(),
         "names_advice": skills_context._names_advice(),
+        "always": {
+            "mode": vault_skills.MODE_ALWAYS, "lines": skills_context.ALWAYS_MAX_CHARS,
+            "text": skills_context.ALWAYS_TEXT_CHARS, "summary": skills_context.ALWAYS_SUMMARY_CHARS, "advice": skills_context._always_advice(),
+            "more": skills_context._always_more(),
+        },
         "modes": _skill_modes(),
     }
 

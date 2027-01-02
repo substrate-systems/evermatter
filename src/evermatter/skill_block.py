@@ -99,6 +99,7 @@ MODE_CHANGE = (
     "To change how this skill is offered, call edit_note with set_fields on this page, one field per call: "
     f"`{vault_skills.DISABLE_MODEL_INVOCATION}: true` runs it only when the person names it, "
     f"`{vault_skills.USER_INVOCABLE}: false` keeps it off the person's command list, and both switch it off. "
+    f"`{vault_skills.ALWAYS_SHOW}: true` shows it in every recall, for the two or three skills that must never be missed. "
     f"`{vault_skills.STATUS}: {vault_skills.status_labels()[1]}` also switches it off, and "
     f"`{vault_skills.STATUS}: {vault_skills.status_labels()[0]}` undoes that. "
     "Set a field back to undo it. Never write the mode into the description."

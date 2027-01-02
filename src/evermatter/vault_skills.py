@@ -134,14 +134,18 @@ def linked_pages(body: str) -> list[str]:
 DISABLE_MODEL_INVOCATION = "disable-model-invocation"
 USER_INVOCABLE = "user-invocable"
 WHEN_TO_USE = "when_to_use"
+#: Evermatter's own key: no client reads it, and a client that lists the skill itself is not affected by it.
+ALWAYS_SHOW = "always-show"
 
 #: The closed set of invocation modes. `default` is offered everywhere; `explicit-only` only when the person names it;
 #: `agent-only` to the model and not in a client's command list; `disabled` nowhere until the person switches it on.
+#: `always` is offered as `default` is, and a recall shows it apart from the list, and a short one gives it up late.
 MODE_DEFAULT = "default"
 MODE_EXPLICIT_ONLY = "explicit-only"
 MODE_AGENT_ONLY = "agent-only"
 MODE_DISABLED = "disabled"
-MODES = (MODE_DEFAULT, MODE_EXPLICIT_ONLY, MODE_AGENT_ONLY, MODE_DISABLED)
+MODE_ALWAYS = "always"
+MODES = (MODE_DEFAULT, MODE_EXPLICIT_ONLY, MODE_AGENT_ONLY, MODE_DISABLED, MODE_ALWAYS)
 
 
 def keys_mode(frontmatter: Mapping[str, Any] | None) -> str:
@@ -156,7 +160,11 @@ def keys_mode(frontmatter: Mapping[str, Any] | None) -> str:
     user_off = frontmatter.get(USER_INVOCABLE) is False
     if model_off and user_off:
         return MODE_DISABLED
-    return MODE_EXPLICIT_ONLY if model_off else MODE_AGENT_ONLY if user_off else MODE_DEFAULT
+    if model_off:
+        return MODE_EXPLICIT_ONLY
+    if frontmatter.get(ALWAYS_SHOW) is True:
+        return MODE_ALWAYS
+    return MODE_AGENT_ONLY if user_off else MODE_DEFAULT
 
 
 def mode(stored_keys_mode: str | None, lifecycle_class: str | None) -> str:
@@ -168,7 +176,7 @@ def mode(stored_keys_mode: str | None, lifecycle_class: str | None) -> str:
 
 def offered_to_model(skill_mode: str) -> bool:
     """Whether Evermatter offers the skill on its own: the recall listing, method selection and the hook."""
-    return skill_mode in (MODE_DEFAULT, MODE_AGENT_ONLY)
+    return skill_mode in (MODE_DEFAULT, MODE_AGENT_ONLY, MODE_ALWAYS)
 
 
 def served_to_client(skill_mode: str) -> bool:
@@ -191,6 +199,7 @@ def when_to_use(frontmatter: Mapping[str, Any] | None) -> str:
 _POLICY_TYPES: tuple[tuple[str, type, str], ...] = (
     (DISABLE_MODEL_INVOCATION, bool, f"`{DISABLE_MODEL_INVOCATION}: true` keeps the skill out of every automatic offer"),
     (USER_INVOCABLE, bool, f"`{USER_INVOCABLE}: false` hides it from the person's command list"),
+    (ALWAYS_SHOW, bool, f"`{ALWAYS_SHOW}: true` shows the skill in every recall"),
     (WHEN_TO_USE, str, f"`{WHEN_TO_USE}` is one line of text that says when the skill applies"),
 )
 

@@ -195,6 +195,8 @@ one more `read_page` away. `unchanged` means you hold this catalogue. When it is
 `turn_items` names the unlisted ones that fit this turn, and `names` gives the kind and name of the others;
 open a named collection with `query_records` by its name, or find a named skill with `search_memory`.
 Send `native_skills` with the names your client loads itself, and the catalogue omits them.
+`always` holds the skills that the owner wants used unasked in every turn where one applies: check each against the
+turn, and follow the one that fits in that same turn. The owner marks such a skill with `always-show: true` on its page.
 A routing skill is an owner skill that holds a pick-by-problem table. Its description names the problems
 the table covers, and each row names one problem and the sources to read first. Its body tells the agent
 to name the matched row, read that row's sources first, and answer without the table when no row fits.
