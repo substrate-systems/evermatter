@@ -41,7 +41,7 @@ from typing import Any
 
 import yaml
 
-from . import access, vault
+from . import access, capabilities, vault
 from .kbdir import managed_join
 from .vocabulary_fold import fold_term
 
@@ -346,7 +346,7 @@ def advise_authored(
             notes.append(
                 f"tag {tag!r} kept as authored; it is a variant of {found[0]!r} "
                 f"(used on {found[1]} pages): prefer {found[0]!r}, or reconcile "
-                f"with maintain_memory(mode={MODE!r})"
+                f"with {capabilities.active_call_text('maintain_memory', {'mode': MODE})}"
             )
     return notes
 

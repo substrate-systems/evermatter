@@ -95,7 +95,7 @@ def _carrier_review_action(root: Path, kb_present: bool) -> dict | None:
         return None
     from . import context_catalogue
 
-    route = 'review_memory(mode="vocabulary")'
+    route = capabilities.active_call_text("review_memory", {"mode": "vocabulary"})
     unknown = {
         "action": "review-topic-carriers",
         "status": "unknown",

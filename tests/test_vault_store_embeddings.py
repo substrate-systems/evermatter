@@ -67,7 +67,7 @@ from evermatter.embedding_index import (
 )
 from evermatter.governance.principal import library_scope
 from evermatter.ranking_config import DEFAULT_RANKING
-from evermatter.vault_store import mode, read, rederive, vectors, write
+from evermatter.vault_store import mode, read, rederive, vector_coverage, vectors, write
 
 # The store-mode vault and its writer are that suite's fixtures; a name here is how pytest finds
 # them.
@@ -1348,6 +1348,66 @@ def test_a_page_that_keeps_failing_does_not_keep_the_pages_behind_it_owed(stored
 
     assert not index_of(stored).store_stamps([fine])[fine].owed
     assert (first.more, second.more) == (False, True), "more owed pages wait after a gain"
+
+
+@pytest.mark.parametrize("fails", ["prepare", "publish"])
+def test_a_page_that_fails_after_a_long_attempt_rests_in_proportion(stored, writer, encoder, monkeypatch, fails):
+    """A page that fails for good after minutes of encoding: tried at every idle poll, it keeps a core busy for ever.
+    One that fails at once costs nothing, so it is tried at every poll and recovers as soon as the encoder does."""
+    now = [1_000_000.0]
+    monkeypatch.setattr(vectors, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    slow = [f"Knowledge Base/Notes/Aa{number}.md" for number in range(vectors.OWED_RETRIES_PER_TURN)]
+    quick = "Knowledge Base/Notes/Zz.md"
+    catch_up(stored)
+    publish = EmbeddingIndex.upsert_batch
+    mended = set()
+
+    def attempt(rel):
+        if rel in slow:
+            now[0] += 100.0
+        if (rel == quick or fails == "prepare") and rel in {*slow, quick} - mended:
+            raise RuntimeError("this page fails")
+
+    def refuse_publication(self, replacements, *args, **kwargs):
+        if set(slow) - mended & kwargs["store_stamps"].keys():
+            raise RuntimeError("this page fails")
+        return publish(self, replacements, *args, **kwargs)
+
+    tried = watch_pages(monkeypatch, attempt)
+    if fails == "publish":
+        monkeypatch.setattr(EmbeddingIndex, "upsert_batch", refuse_publication)
+    for rel in (*slow, quick):
+        commit(writer, note(Path(rel).stem, "kettle"), rel)
+    catch_up(stored, publication=1)
+    assert sorted(tried) == [*slow, quick]
+
+    def polls(seconds):
+        tried.clear()
+        until = now[0] + seconds
+        while now[0] < until:
+            now[0] += 30.0
+            vectors.drain(stored, publication=1)
+        return tried
+
+    polls(900.0)
+    assert all(tried.count(rel) == vector_coverage.FAILED_ATTEMPTS - 1 for rel in slow), "a passing cause costs no rest"
+    assert set(polls(900.0)) == {quick}, "a resting page neither runs nor keeps the page behind it waiting"
+    assert tried.count(quick) == 30
+    assert set(polls(1200.0)) == {*slow, quick}
+    assert all(tried.count(rel) == 1 for rel in slow)
+
+    mended.update([slow[0], quick])
+    commit(writer, note("Aa0", "kettle again"), slow[0])
+    vectors.drain(stored, publication=1)
+    vectors.drain(stored, publication=1)
+    stamps = index_of(stored).store_stamps([slow[0], quick])
+    assert not stamps[slow[0]].owed, "new bytes do not wait for the old bytes' rest"
+    assert not stamps[quick].owed
+    with closing(sqlite3.connect(index_of(stored).path)) as database, database:
+        database.execute("UPDATE store_page_vectors SET owed = 1 WHERE file_path = ?", (slow[0],))
+    tried.clear()
+    vectors.drain(stored, publication=1)
+    assert slow[0] in tried, "a page that succeeded has no rest left"
 
 
 def test_a_sidecar_gets_its_stamp_table_with_its_first_stamp_and_not_before(vault, encoder):
