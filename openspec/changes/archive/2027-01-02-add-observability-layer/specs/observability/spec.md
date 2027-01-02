@@ -2,13 +2,11 @@
 
 ### Requirement: Structured Event Logging
 
-Every log record emitted through `log_event()` SHALL carry a machine-readable
-`event` name, a content-free `fields` mapping, and an optional `content`
-mapping restricted to the field names an `EVENT_CATALOG` entry declares for
-that event. `log_event()` MUST NOT raise; an undeclared content field is
-dropped rather than propagated. Log files are JSON Lines with a UTC ISO-8601
-timestamp, one file per process role (`exomem.log` server, `exomem-cli.log`
-CLI, `exomem-media.log` media worker) under the resolved log directory.
+Every log record emitted through `log_event()` SHALL carry an `event` name, a
+content-free `fields` mapping, and an optional `content` mapping restricted to
+the names that `EVENT_CATALOG` declares for that event. `log_event()` MUST NOT
+raise. Log files SHALL be JSON Lines with a UTC timestamp, one file for each
+process role (server, CLI, media worker) under the resolved log directory.
 
 #### Scenario: An undeclared content field is dropped, not raised
 
@@ -24,44 +22,39 @@ CLI, `exomem-media.log` media worker) under the resolved log directory.
 - **THEN** each writes to its own file under the resolved log directory and
   none contends for another's file handle
 
-### Requirement: Content-Safe Hosted Redaction
+### Requirement: Content-Safe Redaction In A Cell
 
-In a hosted cell, a log record produced by `log_event()` for an event present
-in `EVENT_CATALOG` SHALL have its `content` payload dropped while its `event`
-and `fields` are preserved. A record not produced this way SHALL remain fully
-blanked, exactly as before this change (fail-closed). `exc_info` SHALL be
-stripped from every hosted record regardless of classification.
+In a cell, and wherever logging is content-private, a log record produced by
+`log_event()` for a cataloged event SHALL lose its `content` and keep its
+`event` and `fields`. Any other record SHALL be fully blanked, except the one
+pre-vetted trace line of a call, which holds no content. `exc_info` SHALL be
+stripped from every such record.
 
-#### Scenario: A structured record loses only its content in a hosted cell
+#### Scenario: A structured record loses only its content in a cell
 
-- **WHEN** a hosted process logs a cataloged event with both `fields` and
+- **WHEN** a cell's process logs a cataloged event with both `fields` and
   `content`
 - **THEN** the persisted record retains `event` and `fields`
 - **AND** `content` is absent from the persisted record
 
 #### Scenario: An unstructured record stays fully blanked
 
-- **WHEN** a hosted process logs a plain, non-`log_event()` message
+- **WHEN** a cell's process logs a plain, non-`log_event()` message
 - **THEN** the persisted record is fully blanked as it is today
 
 #### Scenario: A structured record with an exception is stripped of traceback
 
-- **WHEN** a hosted process logs a cataloged event with `exc_info` set
+- **WHEN** a cell's process logs a cataloged event with `exc_info` set
 - **THEN** the persisted record carries no traceback or exception text
 
 ### Requirement: Metrics Registry
 
-The system SHALL maintain one process-wide metrics registry of counters and
-fixed-bucket histograms behind a single lock, covering tool call outcomes,
-tool failures by code, tool duration, mutation-busy occurrences, boundary
-wait/hold time and overdue count, lease operation outcomes, coordinator
-errors, idempotency replays, HTTP requests, edge ingress, stale-session
-serves, and log write errors. Every registry operation MUST soft-fail: a
-defect in the registry MUST NOT cause a tool call, HTTP request, or mutation
-to fail. The registry SHALL be snapshotted atomically to the writer-lease
-state directory on an interval and restored from that snapshot at process
-start, so counts survive a restart; an interval of `0` disables the
-snapshotter thread entirely.
+The system SHALL keep one process-wide registry of counters and fixed-bucket
+histograms for tool calls, failures by code, durations, mutation waits, lease
+operations, replays and HTTP requests. A defect in the registry MUST NOT cause
+a tool call, an HTTP request or a mutation to fail. The registry SHALL be
+written atomically to the state directory on an interval and restored at start;
+an interval of `0` SHALL switch that off.
 
 #### Scenario: A metrics failure does not fail the calling operation
 
@@ -78,7 +71,7 @@ snapshotter thread entirely.
 ### Requirement: Error-Plane Capture
 
 Every site that converts an `OpError` or exception into a response envelope
-(the MCP tool wrapper, the REST facade, the hosted command routes) SHALL log
+(the MCP tool wrapper and the REST facade) SHALL log
 a `tool_failure` or `rest_failure` event with content-free fields (tool,
 request id, code, duration, scope kind) and a truncated content message, and
 SHALL increment the matching metrics counters, before returning the envelope.
@@ -95,15 +88,11 @@ The envelope itself MUST remain byte-identical to its pre-change shape.
 
 ### Requirement: Tool-Call Trace Reflects Failure Outcome
 
-`CallTraceMiddleware` SHALL emit `tool_failure code=...` instead of
-`tool_success` for an MCP call whose wrapper recorded a failure, using a
-bounded, lock-protected signal channel keyed by request id rather than a
-context variable, because a context variable set inside the synchronous tool
-wrapper does not propagate back to the asynchronous middleware layer. The
-hosted `event=hosted_call kind=...` prefix contract on the `exomem.calls`
-logger MUST be preserved. The signal channel MUST be bounded and unconditionally
-cleared per call, with a time-based sweep, so a missed pop cannot leak
-indefinitely.
+The call trace SHALL emit `tool_failure code=...` instead of `tool_success` for
+an MCP call whose wrapper recorded a failure. The outcome SHALL reach the trace
+through a bounded channel that is cleared for each call and swept by time, so a
+missed entry cannot stay. Calls that share a request id SHALL each keep their
+own outcome.
 
 #### Scenario: A converted OpError logs as a trace failure, not a success
 
@@ -119,14 +108,12 @@ indefinitely.
 
 ### Requirement: Request Correlation
 
-An ASGI access-log middleware SHALL record UTC timestamp, method, path,
-status, duration, request id (extracted from an inbound header or minted, and
-returned as a response header), session id, and `cf-ray` for every HTTP
-request, and the unstructured `uvicorn.access` logger SHALL be silenced in the
-same change so the structured record is not duplicated by an unparseable one.
-The existing `logs/{queries,writes,reads}.jsonl` writers gain additive fields
-(`request_id`, `ts_utc`, `outcome`, `error_code`, `duration_ms`) without
-renaming or removing any existing field, and rotate at a size cap.
+The access log SHALL record for every HTTP request the UTC time, method, path,
+status, duration, request id, session id and `cf-ray`. The request id SHALL be
+taken from the request or minted, and returned as a response header. The
+`uvicorn.access` logger SHALL be silent, so that no request is logged twice. The
+query, write and read logs SHALL carry the same request id and the call's
+outcome, and SHALL rotate at a size cap.
 
 #### Scenario: uvicorn.access is silenced exactly when the new middleware lands
 
@@ -169,15 +156,15 @@ returning `coordinator_healthy: False`.
 
 ### Requirement: Operator Tooling
 
-`exomem trace <request_id>` SHALL join the access log, tool trace, and
+`evermatter trace <request_id>` SHALL join the access log, tool trace, and
 mutation journal for one request id into a single readable report.
-`exomem logs tail|grep` SHALL operate over the per-process JSONL log files.
+`evermatter logs tail|grep` SHALL operate over the per-process JSONL log files.
 The doctor check SHALL verify the log directory is writable, rotation is
 live, JSONL files are parseable, the metrics snapshot is recent, and the
 `service.*` rotation pile is bounded.
 
 #### Scenario: Tracing a request id joins every correlated record
 
-- **WHEN** an operator runs `exomem trace <request_id>` for a request that
+- **WHEN** an operator runs `evermatter trace <request_id>` for a request that
   produced an access-log line, a tool trace, and a mutation-journal record
 - **THEN** the report includes all three, correlated by that request id

@@ -127,10 +127,13 @@ Retirement scope (2026-10-11): Retirement supersedes server_hosted instrumentati
 
 - [x] 9.1 Pinned suites stay green: `tests/test_command_surface_retry.py`
       (`tests/test_latency_gate.py` untouched — not run this turn, see report).
-- [ ] 9.2 `uv run ruff check src tests` clean on changed files — ruff is not
-      installed in this environment; the orchestrator runs it out-of-band.
-- [ ] 9.3 Linux CI: full suite, latency + golden gates (authoritative; this
-      box cannot run the full suite).
-- [ ] 9.4 Live smoke after merge+deploy: restart via `restart.ps1`, confirm
-      `logs/exomem.log` survives as an archive, `exomem trace <request_id>`
-      joins a real call end-to-end, `/metrics.json` serves.
+- [x] 9.2 Ruff is clean: `ci.yml` checks the whole repository with the pinned
+      version on every pull request.
+- [x] 9.3 Linux CI: every core and harness shard passed on `main`, run
+      53256193737 (2 January 2027). Latency has its own nightly workflow.
+- [x] 9.4 Live check on a managed service, 2 January 2027: the server log kept
+      its earlier records across restarts, `evermatter trace <request_id>`
+      joined the query log and the server log of one real call, and readiness
+      showed the `observability` block. `/metrics.json` is covered by
+      `tests/test_metrics_endpoint.py`; the local listener refuses that path by
+      design.
