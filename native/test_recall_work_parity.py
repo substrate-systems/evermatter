@@ -370,6 +370,26 @@ def test_each_page_that_the_reason_of_a_link_names_has_a_record(
 TALKS = "Evidence/Talks/audio"
 
 
+#: A thing whose opening line a later claim of the same page replaces, and a note that depends on the thing.
+CORRECTED_WINCH = {
+    "Knowledge Base/Entities/Concepts/Harbour Winch.md": page(
+        "Harbour Winch",
+        "- [fact] The winch lifts 400 kg. ^load\n\n## Claim\n- id: load-2\n- relations: supersedes: [[#load]]\n\n"
+        "The winch lifts 250 kg after the frame test.\n",
+        type="entity", entity_type="concept",
+    ),
+    f"{NOTES}/quay-work-plan.md": page(
+        "Quay work plan", "The plan for the quay.\n\n## Relations\n\n- depends_on [[Harbour Winch]]\n",
+    ),
+}
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_both_engines_quote_a_corrected_page_with_its_correction(vault_root, engine, tmp_path, packets):  # noqa: F811
+    served = same_parts(vault_root, engine, tmp_path, packets, CORRECTED_WINCH, ("What are the Harbour Winch constraints?",))
+    assert places(served[0], "Later correction: The winch lifts 250 kg"), served
+
+
 def talk(name, line, kind="audio", status="active"):
     """The page of a recording, with one timed line of its transcript."""
     return (
