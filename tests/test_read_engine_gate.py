@@ -217,7 +217,7 @@ def test_the_door_asks_the_lease_coordinator_for_its_status_only(tmp_path, monke
             url=coordinator.url, vault_id="main", replica_id="service", token="invented"))
         held = client.acquire()
         given = {"fencing_token": held.fencing_token, "holder_replica_id": "service", "expected_generation": 1,
-                 "schema_version": 4, "store_id": str(uuid.uuid4())}
+                 "schema_version": 4, "store_id": str(uuid.uuid4()), "namespace": "invented", "key": "invented"}
         # `anonymous_status_code` sends no credential, and both others read the status.
         reads = {"status", "stated", "anonymous_status_code"}
         calls = {name: call for name, call in inspect.getmembers(client, inspect.ismethod) if not name.startswith("_")}

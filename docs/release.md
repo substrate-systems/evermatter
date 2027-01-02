@@ -257,6 +257,10 @@ The release that adds the switches of the save core can also rebuild the derived
 that the core wrote. An older release cannot: it does not know that the core
 saved anything, so what the core may have stored wrongly beside a page stays.
 
+A new local vault brings its own lease, which the processes of one computer share.
+Python makes every save of such a vault, whatever the switches say, so this floor
+does not apply to it.
+
 Before you downgrade the service below this release:
 
 1. Run `evermatter status --vault <your vault>`. When no line begins with

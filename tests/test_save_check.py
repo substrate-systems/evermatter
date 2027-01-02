@@ -1055,10 +1055,12 @@ def test_a_switch_that_cannot_be_written_is_tried_until_it_is_off(stored, writer
     assert "edit_note could not be turned off yet" in told["summary"]
     mode.config_path().write_text(sound, "utf-8")
     assert states()["edit_note"] == "on"
+    assert save_check.holds(stored)  # Python makes the next save, although the switch still says otherwise
     # Nothing but the record on disk says what is owed, as after a restart.
     assert save_check.check_now(stored, stop=threading.Event()) is None
     told = save_check.status(stored)
     assert (states()["edit_note"], told["not_withdrawn_yet"], [*told["withdrawn"]]) == ("off", [], ["edit_note"])
+    assert not save_check.holds(stored)
 
 
 def test_a_commit_wakes_the_check_and_does_not_wait_for_it(stored, monkeypatch):  # noqa: F811

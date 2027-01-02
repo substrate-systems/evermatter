@@ -387,6 +387,8 @@ def holds(vault: Path) -> bool:
     try:
         record = _read(vault) or _begun(vault, now_ms)
         _let_go(vault, record)  # at once, and not at the next turn of the thread
+        if record["owed"]:  # a command found wrong, whose switch could not be turned off yet, so none is trusted
+            return True
         waiting = _unproven(record, _unchecked(vault, record, now_ms))
     except Exception:  # noqa: BLE001 - what cannot be asked cannot say that a check stands behind the next save
         log.warning("whether the checks of the saves are behind could not be read, so Python saves", exc_info=True)

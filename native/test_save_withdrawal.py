@@ -548,7 +548,7 @@ def _kinds(service, pages):
     for page in pages:
         alike = defaultdict(list)  # the rows of a page whose keys agree without their digests
         for address, row in _derived(service, page).items():
-            key = (address.table, *(str(_unclocked(part)) for part in address.key))
+            key = (address.table, _unclocked(page), *(str(_unclocked(part)) for part in address.key))
             alike[key].append({name: _unclocked(value) for name, value in row.items()})
         for key, rows in alike.items():
             found |= {(*key, *([number] if number else [])): row for number, row in enumerate(sorted(rows, key=repr))}
