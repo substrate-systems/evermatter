@@ -119,7 +119,8 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(restore, "_cellctl", lambda _config: {"spec": {"replicas": 1, "selector": {"matchLabels": {}}}})
     monkeypatch.setattr(restore, "platform_settings", lambda _deployment: restore.PlatformSettings(
         "bucket", "https://store.example", "cell-bucket", "https://store.example", ()))
-    points = iter((POINT["kept"], POINT["clean"]))
+    # The backup Job's termination message: the id with the volume's use, and further lines.
+    points = iter(f"{POINT[which]} 1048576 8388608\n0 0 1790000000" for which in ("kept", "clean"))
     monkeypatch.setattr(tool, "said", lambda _c, _r, name: next(points) if name.startswith("cell-backup") else "{}")
     monkeypatch.setattr(tool, "last_line", lambda _c, _r, name: json.dumps(
         {"older": [POINT["old"], POINT["kept"]]} if "older" in name else {}))

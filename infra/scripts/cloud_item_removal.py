@@ -384,7 +384,9 @@ def back_up(cluster: Cluster, run: Run, claim: str) -> str:
         run.spec(hold_kind="backup", hold_started_at=now.isoformat()), claim_name=claim, retention="none",
         **manifests.backup_job_store(settings, stored_key=bool(run.stored_key_id)))
     with job(cluster, run, document) as running:
-        point = finish(cluster, run, running, 960)
+        report = finish(cluster, run, running, 960)
+    # The backup Job reports the id first on its first line; its use of the volume and later lines follow it.
+    point = report.partition("\n")[0].partition(" ")[0]
     if not manifests.SNAPSHOT_ID_RE.fullmatch(point):
         raise Stop("the backup named no restore point")
     return point
