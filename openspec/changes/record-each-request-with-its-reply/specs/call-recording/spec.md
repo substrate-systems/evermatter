@@ -114,6 +114,11 @@ The recording SHALL keep no sign-in traffic and no header outside a closed list.
 - **THEN** the record shows a mask in its place and the rest of the text
 - **AND** the key is in no file of the recording
 
+#### Scenario: A key at the start of a line
+
+- **WHEN** a tool's reply holds a text with a key in a known form at the start of a line, and the recording keeps the reply whole or cut
+- **THEN** the key is in no file of the recording
+
 #### Scenario: A long reply with dates and numbers
 
 - **WHEN** a recall's reply holds ranges of dates, order numbers and amounts, and no credential

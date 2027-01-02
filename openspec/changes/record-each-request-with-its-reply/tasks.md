@@ -6,8 +6,8 @@
 - [ ] 1.2 On, end, length, a clock that moves back. Tests: seven days with a restart between; a start after the day of deletion; 30 days without an end.
 - [ ] 1.3 The manager names the folder in the front's start order. The file's name is registered as rebuildable state. Tests: no backup, export or search takes it.
 - [ ] 1.4 The decision at arrival, the guard that hands over at every end, the bounded queue and the gaps. Tests: each early return, a broken reply, a client that leaves, a body above 2 MiB, an `/api` recall, a full queue, a full disk, a panic in the writer, a front that was killed; the caller's bytes are equal in each.
-- [ ] 1.5 The places of credentials, with one file of examples for Python and the core. Tests: a long recall with ranges of dates and order numbers stays unchanged; an event stream; a body cut inside a key.
-- [ ] 1.6 Who called: the worker's answer with the kind of credential, then the table of D3. Tests: owner, another person, not established; no worker, with a credential confirmed a minute ago, eleven minutes ago and never.
+- [ ] 1.5 The places of credentials, with one file of examples for Python and the core. Tests: a long recall with ranges of dates and order numbers stays unchanged; an event stream; a key at the start of a line inside a tool's reply, once whole and once cut; a body cut inside a key.
+- [ ] 1.6 Who called: the worker's answer with the kind of credential and the program that answered, then the table of D3. Tests: owner, another person, not established; no worker, with a credential confirmed a minute ago, eleven minutes ago and never.
 - [ ] 1.7 `evermatter recording list`, `show` and `delete`. Test: it cannot switch the recording on.
 
 ## 2. First proof, before the page is built

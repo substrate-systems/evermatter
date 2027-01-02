@@ -27,7 +27,7 @@
 
 The recording is one SQLite file in WAL mode, `.call-recording.sqlite`, in the vault's state folder, with mode 0600. The service manager names the folder in the front's start order.
 
-- The **front** writes calls and bodies. It always mints the id of a record, because an id that a client chooses can repeat and would merge two calls. Only the front creates or changes tables. The file carries a version, since the front outlives an engine of another release; a process that does not know the version writes nothing and counts a gap.
+- The **front** writes calls and bodies. It always mints the id of a record, because an id that a client chooses can repeat and would merge two calls. Only the front creates or changes tables. The file carries a version, since the front outlives an engine of another release; a process that does not know the version writes nothing, and the service's status says so, because the file cannot.
 - The **engine** writes the candidates and reasons of a recall under that id, after its answer has left. It already knows the state folder. The id reaches it through the worker, which passes it on only for the owner's own call, only for the call whose answer is sent, and only while the recording is on. Without the id the engine collects nothing. So a guest's recall and a copy that only compares the two programs leave no reasons.
 
 The page shows reasons only when the record says that the core's reply was sent.
@@ -53,7 +53,7 @@ A panic in the writing thread is caught at its top. The thread logs the place in
 
 ### D3. Who called decides what is kept
 
-The worker answers the front's question about the caller with the principal that it verified, whether that is the vault's owner, and the kind of credential.
+The worker answers the front's question about the caller with the principal that it verified, whether that is the vault's owner, the kind of credential, and which program made the answer that it sends.
 
 | Caller | Kept |
 |---|---|
@@ -103,7 +103,9 @@ The collector keeps 2,000 candidates, those nearest to the reply first, and coun
 
 The core gets a function that returns the places of what `capture_redaction.redact` would remove: card numbers by issuer, length and check digit, and every form of the credential patterns. It masks these places and nothing else. One shared file of examples runs through Python and through the core, and both must remove the same. A new Python form without one in the core fails that test.
 
-It works on the decoded strings of the JSON. A reply's text is one long string, so masking a whole value would hide the whole reply. Where a reply is an event stream, its frames are read first. A body that was cut or broke off is no valid JSON; there the same places are searched in the raw text, and a value that the cut left unfinished is dropped with a mark, since a key could begin in it.
+It searches decoded text only. In raw JSON a line break is written as `\n`, whose `n` then touches a key at the start of the next line, and the patterns no longer see where the key begins. The text of a tool's reply is itself JSON, so a string that parses as JSON is decoded again, as deep as it goes. Each place is mapped back to the original bytes, and only those bytes are masked. A reply's text is one long string, so masking a whole value would hide the whole reply.
+
+Where a reply is an event stream, its frames are read first. A body that was cut or broke off is decoded up to the cut, in the same way. The last value, which the cut left unfinished, is searched too, and its last unbroken run of characters is dropped with a mark, since a key could begin in it.
 
 Kept headers: the client's name and version, the protocol version, the session id, the content type and length. All others are left out by not being in this list. Addresses for sign-in and tokens are not recorded at all.
 
