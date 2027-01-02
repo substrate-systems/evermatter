@@ -265,7 +265,7 @@ def original_recorded(vault_root, rel: str, payload: PagePayload) -> bool:
 
 def find_duplicate(
     vault_root, *, sha256: str, lane: str, protected: bool, keeps_original: bool | None = None,
-    prefer: Callable[[Duplicate], bool] | None = None, rehash: bool = True,
+    prefer: Callable[[Duplicate], bool] | None = None, rehash: bool = True, needs_id: bool = True,
 ) -> DuplicateLookup:
     """The earliest live page of `lane` and protection class whose stored payload hashes to `sha256`.
 
@@ -281,7 +281,7 @@ def find_duplicate(
     that holds them as captured text, and None either. `prefer` names the hit a door would rather have
     when several live copies exist (older vaults hold one per family); the earliest hit stands when none
     qualifies. `rehash` False checks an original by `original_recorded` instead of reading its bytes, for an
-    advisory read that reuses nothing.
+    advisory read that reuses nothing. `needs_id` acts as in `named_duplicate`.
     """
     from . import lexstore, source_corrections
 
@@ -297,7 +297,7 @@ def find_duplicate(
             continue
         hit = named_duplicate(
             vault_root, rel, sha256=sha256, lane=lane, protected=protected, keeps_original=keeps_original,
-            rehash=rehash,
+            rehash=rehash, needs_id=needs_id,
         )
         if hit is None:
             continue
@@ -309,7 +309,7 @@ def find_duplicate(
 
 def named_duplicate(
     vault_root, rel: str, *, sha256: str, lane: str, protected: bool, keeps_original: bool | None = None,
-    rehash: bool = True,
+    rehash: bool = True, needs_id: bool = True,
 ) -> Duplicate | None:
     """The page at `rel` when it still stores `sha256` in `lane` and the protection class, else None.
 
@@ -317,13 +317,15 @@ def named_duplicate(
     page it means (an apply of a plan that named it) and so needs no catalogue. The page's bytes are read
     again and re-derived (a text payload) or re-hashed (an original, a pooled one included; an evicted original
     counts by its binding), and only a caller who may read the page in full gets it; a page that fails any test
-    reads as absent. `keeps_original` and `rehash` act as in `find_duplicate`.
+    reads as absent. `keeps_original` and `rehash` act as in `find_duplicate`. A page with no permanent id reads as absent,
+    because a door's answer names the page by it. `needs_id` False admits that page too, such as the Source of an
+    imported text, and names it by its path: for an import, which records the page's path and no id.
     """
     if vault.in_append_only_tree(rel) != lane or raw_protection.marked(rel) != protected:
         return None
     payload = readable_page(vault_root, rel)
     if (payload is None or payload.sha256 != sha256 or payload.lane != lane
-            or payload.protected != protected or payload.ref is None):
+            or payload.protected != protected or (needs_id and payload.ref is None)):
         return None
     if keeps_original is not None and (payload.artifact_path is not None) != keeps_original:
         return None
@@ -331,7 +333,7 @@ def named_duplicate(
         original_intact(vault_root, rel, payload, bound=True) if rehash else original_recorded(vault_root, rel, payload)
     ):
         return None
-    return Duplicate(path=rel, ref=payload.ref, payload=payload)
+    return Duplicate(path=rel, ref=payload.ref or context_refs.source_ref(rel), payload=payload)
 
 
 def unavailable_warning(subject: str) -> str:

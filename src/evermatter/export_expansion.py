@@ -36,7 +36,7 @@ import os
 import shutil
 import stat
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -87,6 +87,18 @@ class Reading:
     sidecars: str | None = None  # the state of the sidecar pass, or None for a stage with no sidecar to read
     sidecar_fault_has_member: bool = False
     sidecar_cursor: str = ""  # the last staged path examined by the sidecar pass
+
+
+@dataclass(slots=True)
+class FormatCount:
+    """What the stage's exports of one format hold, over every file of that format: the numbered files of one export are one."""
+
+    format: str  # the registry key
+    items: int = 0  # items read so far, with the unreadable ones and without those that the entry's own rule leaves out
+    failed: int = 0  # of those, the items that could not be read, or found no free name
+    skipped: int = 0  # items that the entry's own rule leaves out
+    reading: bool = False  # a file of it is still being read, so the counts can grow
+    partial: bool = False  # a file of it could not be read to its end, so it held items that nobody counted
 
 
 def _entry(format_key: str | None = None, kind: str | None = None, size: int = 0) -> dict:
@@ -264,19 +276,62 @@ def _entry_of(reading: export_sidecars.Reading) -> dict | None:
     return {"state": reading.state, "code": code, "cursor": reading.cursor, "fault": reading.fault}
 
 
+def counts_by_format(root: Path, import_id: str) -> list[FormatCount]:
+    """What the stage's exports hold, by format in the order of their files, for every caller: from the state, not the rows.
+
+    It is the sum over the files, so an item that two files hold counts twice.
+
+    An export whose format is lost (see `_checkpoint`) is left out, because nothing says what its items are.
+    """
+    found: dict[str, FormatCount] = {}
+    for entry in _load(root, import_id).exports.values():
+        if not isinstance(key := entry.get("format"), str):
+            continue
+        count = found.setdefault(key, FormatCount(key))
+        count.items += entry["items"] + entry["failed"]
+        count.failed += entry["failed"]
+        count.skipped += entry["skipped"]
+        count.reading = count.reading or entry.get("state") == WORKING
+        count.partial = count.partial or entry.get("state") == PARTIAL
+    return list(found.values())
+
+
+def transcript_texts(root: Path, import_id: str) -> dict[str, tuple[str | None, str]]:
+    """The format key and the sha256 of each item's transcript, by path in the stage; one pass over the rows.
+
+    The key is None where the format is lost. Items with one sha256 are one text, however many Sources hold it.
+    """
+    exports = _load(root, import_id).exports
+    texts: dict[str, tuple[str | None, str]] = {}
+    for export, row in _rows_once(root, import_id):
+        files = row.get("files") if row.get("status") == "derived" else None
+        # `_write` lists the transcript first, then its attachments. A damaged row names no text: `derived_of` skips it too.
+        first = files[0] if isinstance(files, list) and files and isinstance(files[0], dict) else {}
+        path, digest = first.get("path"), first.get("sha256")
+        if isinstance(path, str) and isinstance(digest, str):
+            texts[path] = (exports.get(export, {}).get("format"), digest)
+    return texts
+
+
+def _rows_once(root: Path, import_id: str) -> Iterator[tuple[str, dict]]:
+    """Each item's row with its export; a row that a crash repeated comes once, as `_Record.apply` counts it."""
+    passed: dict[str, int] = {}
+    for _after, row in import_stage.read_expansion_rows(root, import_id):
+        export, after = row.get("export"), row.get("next")
+        if not isinstance(export, str) or not isinstance(after, int) or after <= passed.get(export, 0):
+            continue
+        passed[export] = after
+        yield export, row
+
+
 def unfiled(root: Path, import_id: str) -> list[dict]:
     """The items that expansion left out and the exports it read in part, as residual members: the stage holds no file for them.
 
     One pass over the rows. Each item is listed by the vendor's id where it has one, else by its position.
     """
     state = _load(root, import_id)
-    passed: dict[str, int] = {}
     members = []
-    for _after, row in import_stage.read_expansion_rows(root, import_id):
-        export, after = row.get("export"), row.get("next")
-        if not isinstance(export, str) or not isinstance(after, int) or after <= passed.get(export, 0):
-            continue
-        passed[export] = after
+    for export, row in _rows_once(root, import_id):
         if row.get("status") in ("failed", "skipped") and isinstance(row.get("code"), str):
             members.append(import_stage.residual_member(f"{export} item {row.get('item')}", 0, row["code"]))
     members += [
