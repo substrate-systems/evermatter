@@ -17,6 +17,7 @@
 - [x] 3.1 A start puts missing shipped files back when the state record and one of its lists are there.
 - [x] 3.2 `init --force` keeps the owner's files in `_Schema/`.
 - [x] 3.3 `evermatter setup` starts a vault only where nothing shows one, and says what to do elsewhere.
+- [x] 3.4 `evermatter init --add-missing` adds only what is not there, and set-up names it.
 
 ## 4. An unexpected error
 

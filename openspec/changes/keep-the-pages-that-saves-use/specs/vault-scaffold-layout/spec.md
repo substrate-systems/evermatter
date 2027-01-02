@@ -55,6 +55,20 @@ Where something shows a vault on file storage and no page is there, set-up SHALL
 - **WHEN** the person runs the command that set-up named
 - **THEN** a new vault is there, and the first save is written
 
+### Requirement: A command adds only what a vault lacks
+
+`evermatter init --add-missing` SHALL add each file of a new vault that is not there, and SHALL change no file that is, also behind a linked folder. Where this machine has no state record for the path, it SHALL make one. It SHALL be refused in the single store and together with `--force`. It is the command that set-up names.
+
+#### Scenario: The folder holds pages of the person
+
+- **WHEN** `Knowledge Base` holds the person's own `Notes/index.md` and none of the lists, and the person runs the command that set-up named
+- **THEN** that page keeps its text, the lists are there, and a source is saved
+
+#### Scenario: Linked folders
+
+- **WHEN** `Sources` and `Notes` are links to folders with their own `index.md`, and the person runs the command
+- **THEN** both pages keep their text
+
 ### Requirement: Set-up says when every list is missing
 
 Where a folder on file storage holds pages and none of `index.md`, `log.md` and `Sources/index.md`, set-up SHALL add none of them, and SHALL say that a source cannot be saved yet and how to go on.

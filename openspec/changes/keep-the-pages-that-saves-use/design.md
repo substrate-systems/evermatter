@@ -22,31 +22,39 @@ Folders alone show nothing. Together with one more question, whether a page is t
 | Does anything show a vault? | Is a page there? | Set-up |
 |---|---|---|
 | No | No | Starts a vault: a missing folder, a folder with the person's own files, an empty `Knowledge Base` |
-| Yes | No | Writes nothing and ends as failed. Names the drive, the sync and the whole command that starts anew |
+| Yes | No | Writes nothing and ends as failed. Names the drive, the sync and the command of the next section |
 | Yes | Yes, and at least one list | As before: refreshes the shipped files; the next save builds a missing list |
-| Yes | Yes, and no list | As before, and says that a source cannot be saved yet, and how to go on |
+| Yes | Yes, and no list | As before, and says that a source cannot be saved yet. Names the sync and the same command |
 
-"No" with a page cannot happen, because a page in `Knowledge Base` is a file. A vault in the single store skips the check: the store holds its pages. A state record that cannot be read never reaches the table: every command refuses it first and names `evermatter doctor`.
+In the nested layout "no" with a page cannot happen, because a page in `Knowledge Base` is a file. In the root layout the pages lie beside the person's other files, so pages alone show nothing (see Risks). A vault in the single store skips the check: the store holds its pages. A state record that cannot be read never reaches the table: every command refuses it first and names `evermatter doctor`.
 
-Consequences:
+## The way on
+
+Set-up names one command, whole and with the path: `evermatter init --add-missing --vault PATH`. It is new. It adds each file of a new vault that is not there, asks for each file at the moment of its write, and changes no file that is there, also behind a linked folder. Where this machine has no state record for the path, it makes one, so a save works after this one command. In the single store it is refused as `init` is.
+
+`init --force` is not that command: it replaces the lists and the starter pages with the shipped text, and keeps no copy.
+
+## Consequences
 
 1. **No file of the person is replaced.** Set-up starts a vault only where no file is in the managed folder, and `init_vault` without `force` leaves a file that is there. A linked folder inside `Knowledge Base` shows a vault, so set-up writes through no link.
 2. **The started vault is a whole one.** It gets its state and its storage as any new vault does, so the first save works without another command. It keeps the layout that the folder already shows.
 3. **A page means what a save means by it**: a Markdown file outside hidden folders and `_Schema/`.
 
-`evermatter init` and the text interface stay as they are. `init` is the explicit command that starts a vault at a path, and it still refuses an existing `Knowledge Base` folder without `--force`.
+`evermatter init` without the new option and the text interface stay as they are. `init` is the explicit command that starts a vault at a path, and it still refuses an existing `Knowledge Base` folder without an option.
 
 ## Alternatives
 
 - **Ask only about `Knowledge Base`, or only for a completed record.** Rejected: an empty vault folder, a link to a drive that is away and an unfinished record pass, and a second vault starts.
-- **Overlay with `init_vault(force=True)`.** Rejected: it replaces pages, also behind a linked folder.
+- **Overlay with `init_vault(force=True)`, or name `init --force` as the way on.** Rejected: both replace pages, also behind a linked folder.
+- **Make `init --force` keep every page.** Rejected: replacing the starter pages is what it is for, and its help says so.
 - **Let a save start the vault.** Rejected: a save cannot tell a new folder from a drive that is away, and the person is not there to ask.
 - **Ask the person in set-up.** Rejected for now: `--yes` has to stop anyway, and the answer "start anew" is one command, which set-up names. A yes given in a hurry would start the second vault that the rule prevents.
 - **Add the lists to a folder that has pages and none of them.** Rejected: an unfinished sync looks the same, and two sets of lists would then meet.
 
 ## Risks
 
-- A person who puts a photo in a hand-made `Knowledge Base` folder, or who removed a vault on purpose, gets one stop with the command that goes on. The same holds for a hand-made folder that an older set-up already filled with its files.
+- A person who puts a photo in a hand-made `Knowledge Base` folder, or who removed a vault on purpose, gets one stop, and the command lets them save. The message says that a vault is or was there, which is not true of a folder with only a photo. The same holds for a hand-made folder that an older set-up already filled with its files.
 - On a second computer set-up used to register the clients while the sync was still bringing the vault. It now has to run again when the first page is there.
 - A computer with no record for a path, where the drive or the sync has brought nothing at all, gets a new vault, as before. Nothing at the path can tell it from a new folder.
+- The same holds in the root layout for a sync that has brought pages and neither `.exomem/` nor `_Schema/`: they look like a person's own notes. Where a folder has a shipped name, the older check of names refuses and writes nothing.
 - `evermatter init` at an emptied path of a known vault starts a new one, as before.
