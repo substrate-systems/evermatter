@@ -67,8 +67,8 @@ def _steps(case: str, *numbers: int) -> set[str]:
 PYTHON_KEEPS = {
     # A remark below one line of the newest sources parts their list, and Python writes that list together again.
     "edge_check": _steps("hand_written_rows", 1),
-    "args_unported": _steps("original", 0) | _steps("names", 2) | _steps("new_words", *range(6), 7) | _steps("refused", 1, 2, 3)
-    | _steps("same_text", 1) | _steps("same_address", 1) | _steps("other_answers", *range(5), 6, 7, 8),
+    "args_unported": _steps("names", 2) | _steps("other_names", 38) | _steps("new_words", 0, *range(2, 6), 7) | _steps("refused", 0, 1)
+    | _steps("unchosen_kind", 0, 1) | _steps("same_text", 1) | _steps("same_address", 1) | _steps("other_answers", *range(5), 6, 7, 8),
     "governance": _steps("governed", 0),
     "not_owner": _steps("governed", 2),
     "registry_skew": _steps("meanwhile_index_pages", 0) | _steps("spelled_folder", 0),

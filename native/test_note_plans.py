@@ -33,6 +33,8 @@ from write_conformance import planned  # noqa: E402
 
 from evermatter.sensitivity_classes import UNKNOWN  # noqa: E402
 
+pytestmark = pytest.mark.timeout(900)  # without a named test binary, cargo makes one first
+
 ADD, CREATE, EDIT = "add_observation", "create_note", "edit_note"
 DRIVER = "note::proof::plan_the_captures"
 LAYOUTS = ("root", "nested")
@@ -620,6 +622,9 @@ CALLS[CREATE] = {
         page("Private pier", sensitivity=["private"], back="args_unported"),
         page("Suggested pier", suggest_links=True, back="args_unported"),
         page("Unknown project", project="lighthouse", type="failure", back="args_unported"),
+        # Python reads a type and a project in another spelling. The engine takes the registry's own spelling only.
+        page("Type in capitals", project="harbor", type="Failure", back="args_unported"),
+        page("Project in capitals", project="Harbor", type="failure", back="args_unported"),
     ],
     # A title of two lines leaves half a row in the index of recent notes. The next save keeps it, as a line of its owner.
     "half_row": [
@@ -670,7 +675,9 @@ CALLS[EDIT] = {
         reworded("Linked pier", "tide log", "log", "args_unported"),
         reworded("Linked pier", f"Stands beside `[[{TIDE}]]`", f"Stands beside [[{TIDE}]]"),
         reworded("Linked pier", f"See [[{TIDE}]], [[Dockside memo]] and [[No such page]] and [[Lost bell]].", "See nothing."),
+        # Python saves it and says that the page links to nothing now.
         reworded("Linked pier", f"Stands beside [[{TIDE}]].", "Stands alone.", "page_unported", unlinked_reason=None),
+        reworded("Linked pier", "Stands alone.", f"Stands beside [[{TIDE}]]."),
         reworded("Linked pier", "Stands beside", "Stood beside", unlinked_reason=None),
     ],
     # No caller reads the title of a source that a correction replaced, so a link to it reads as it is stored.
@@ -699,6 +706,7 @@ CALLS[EDIT] = {
         reworded("Left pier", "Seen", "Heard", unlinked_reason=None),
         reworded("Left pier", "the pier", f"the pier near [[{TIDE}]]"),
         reworded("Left pier", f" near [[{TIDE}]]", "", "page_unported", unlinked_reason=None),
+        reworded("Left pier", "the pier", f"the pier near [[{TIDE}]]"),
         reworded("Left pier", f" near [[{TIDE}]]", ""),
         reworded("Left pier", "Heard", "Seen", unlinked_reason=None),
         reworded("Left pier", "the pier", f"the pier near [[{TIDE}]]"),
@@ -843,7 +851,7 @@ CALLS[EDIT] = {
         # A claim under a heading keeps its kind and its rows, and may take several lines.
         corrected("Gated pier", shown(1, "unit_ref"), f"Keep two bells.\n\nThe [[{TIDE}]] says why.", tags=["pier"]),
         corrected("Gated pier", shown(1, "unit_ref"), "One bell.\n\n## Finding\n\nIt rang", "page_unported"),
-        corrected("Gated pier", shown(1, "unit_ref"), "Keep one bell", "args_unported", links=[]),
+        corrected("Gated pier", shown(1, "unit_ref"), "Keep one bell", links=[]),
         add("Gated pier", "A bell with a day", as_of="2026-01-02"),
         corrected("Gated pier", shown(17, "unit_ref"), "Another day"),
     ],
@@ -1151,8 +1159,10 @@ def test_a_call_is_planned_as_python_plans_it_or_given_back(captures, layout, to
         return
     assert "refused" not in made, made
     assert not call["options"], "the commit has an option that a plan does not carry"
+    kept = [write for write in made["plan"]["writes"] if write["kind"] == "kept"]
+    made["plan"]["reads"] += [[write["page"], *write["base"]] for write in kept]  # Python only reads such a page
     made["plan"]["reads"].sort()  # as `planned.plan` gives them
-    writes = made["plan"]["writes"]
+    writes = made["plan"]["writes"] = [write for write in made["plan"]["writes"] if write not in kept]
     for write in writes:
         if write["base"] is None and write["kind"] in ("create", "shared", "history"):
             del write["base"]  # such a write has none in any plan

@@ -221,6 +221,7 @@ def test_a_store_of_a_newer_release_is_not_read(engine, store):
     for number, reason in ((max(schema.SCHEMA_VERSION, 26) + 1, "store_schema"), (26, UNREAD), (schema.SCHEMA_VERSION, UNREAD)):
         with closing(sqlite3.connect(path)) as conn, conn:
             conn.execute("UPDATE store_meta SET value = ? WHERE key = 'schema_version'", (str(number),))
+            conn.execute("UPDATE alembic_version SET version_num = ?", (str(number),))
         reply = ask(client, pin())
         assert (reply.status, reply.reason) == ("not_served", reason), number
 

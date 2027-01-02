@@ -21,7 +21,7 @@ from collections import Counter
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
 
 from . import lexstore
@@ -421,14 +421,16 @@ def unproved(twin: Twin, reply: Any, *, claims: bool) -> list[Diff]:
     """What the twin's own store does not prove of its step. Judged on Python too, which must pass it.
 
     A reply that says saved is proved by a name or a hash in it that the step stored: a record's transition, or a page
-    or an original that a new audit row and the stored bytes agree on. The page of a refused row that is gone proves
-    that it was discarded, of which no history tells. A reply that says the save was there already
-    (`idempotent`) is proved by a page that it names and that the store holds.
+    or an original that a new audit row and the stored bytes agree on. Links that an observation gained or lost leave
+    its page alone, so the page that holds the observation proves them. Some replies name a page by its title only.
+    The page of a refused row that is gone proves that it was discarded, of which no history tells. A reply that says
+    the save was there already (`idempotent`) is proved by a page that it names and that the store holds.
     """
     found = []
     pages: dict[str, dict[str, Any]] = {}
     marks: set[str] = set()
     audited: set[tuple[Any, ...]] = set()
+    kept_pages: set[str] = set()
     for address, before in twin.before.items():
         row = twin.rows.get(address)
         if address.sink != STORE:
@@ -436,6 +438,10 @@ def unproved(twin: Twin, reply: Any, *, claims: bool) -> list[Diff]:
         named = twin.named(address, row)
         if address.table == "store_pages":
             pages[address.key[0]] = named
+            # A page that lost a link to it gets a new time, with the text and the revision that it had.
+            stood = twin.named(address, before) if before is not None and named else {}
+            if stood and all(stood[name] == named[name] for name in ("sha256", "revision")):
+                kept_pages.add(address.key[0])
         elif before is None and address.table == "store_audit":
             audited.add((named["path"], named["sha256"], named["revision"]))
             audited.add((named["from_path"], None, named["revision"]))
@@ -446,6 +452,14 @@ def unproved(twin: Twin, reply: Any, *, claims: bool) -> list[Diff]:
                 kept = Address(STORE, table, (path,))
                 if twin.named(kept, twin.rows.get(kept)).get("sha256", _ABSENT) == named["sha256"]:
                     marks |= {path, named["sha256"]}
+                    if isinstance(reply, dict) and reply.get("title") == PurePosixPath(path).stem:
+                        marks.add(reply["title"])
+        elif before is None and address.table == "store_relationship_history":
+            link = Address(STORE, "store_relationships", address.key[:1])
+            unit = Address(STORE, "store_unit_ids", (twin.named(link, twin.rows.get(link)).get("source_unit_id"),))
+            page = Address(STORE, "store_pages", (twin.named(unit, twin.rows.get(unit)).get("parent_path"),))
+            if page in twin.rows:
+                marks |= {*page.key, twin.named(page, twin.rows[page])["sha256"]}
         elif before is None and address.table == "txns":
             marks |= {named["transition_id"], named["store_head_hash"]}
         elif before is None and address.table == "audit_effects":
@@ -455,7 +469,7 @@ def unproved(twin: Twin, reply: Any, *, claims: bool) -> list[Diff]:
     for path, page in sorted(pages.items()):
         if page and hashlib.sha256(page["body"]).hexdigest() != page["sha256"]:
             found.append(Diff(UNPROVED, f"the bytes of {show(path)} do not have the hash that is stored for them"))
-        if page and (path, page["sha256"], page["revision"]) not in audited:
+        if page and path not in kept_pages and (path, page["sha256"], page["revision"]) not in audited:
             found.append(Diff(UNPROVED, f"{show(path)} changed, and no store_audit row carries its new hash"))
         elif not page and not any(audit[0] == path and audit[1] is None for audit in audited):
             found.append(Diff(UNPROVED, f"{show(path)} is gone, and no store_audit row says why"))

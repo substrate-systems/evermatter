@@ -88,6 +88,12 @@ pub fn images(tx: &Connection, plan: &Plan) -> Result<Vec<Image>, Refusal> {
             return Err(Refusal::Conflict); // the second change was decided without the first
         }
         let before = stored(tx, write.held_at())?;
+        if matches!(write, Write::Kept { .. }) {
+            if plan.relations.is_none() || in_schema(page) || !matches(before.as_ref(), write.base()) {
+                return Err(Refusal::Conflict);
+            }
+            continue;
+        }
         if matches!(write, Write::Moved { .. }) {
             moved::check(tx, plan, write, before.as_ref())?;
         }
@@ -109,7 +115,7 @@ pub fn images(tx: &Connection, plan: &Plan) -> Result<Vec<Image>, Refusal> {
                 let held = std::str::from_utf8(&before.as_ref().ok_or(Refusal::Conflict)?.body).ok();
                 held.and_then(|held| superseded::marked(held, link, second)).ok_or(Refusal::EdgeCheck)?
             }
-            Write::Original { .. } | Write::Beside { .. } => continue,
+            Write::Kept { .. } | Write::Original { .. } | Write::Beside { .. } => continue,
             Write::Prepared { record, .. } => {
                 let written = |page: &PageRef| images.iter().flatten().find(|image| image.page == *page);
                 record
@@ -240,7 +246,8 @@ fn kept(plan: &Plan, write: &Write, before: &Stored) -> Result<(), Refusal> {
         Write::Registry(RegistryPage::Overlay { .. } | RegistryPage::Listing { .. }) => true,
         Write::Create { .. } | Write::History(_) => false,
         Write::Original { .. } | Write::Beside { .. } => false,
-        Write::Registry(RegistryPage::Kept(_)) => false,
+        // It replaces no bytes, so nothing asks for a proof of it.
+        Write::Kept { .. } | Write::Registry(RegistryPage::Kept(_)) => false,
     };
     if proven { Ok(()) } else { Err(Refusal::BytesUnkept) }
 }
@@ -292,8 +299,8 @@ pub fn write(
             original(tx, page, (sha256, *size as i64), stamp, &reason)?;
             continue;
         }
-        if matches!(write, Write::Beside { .. }) {
-            continue; // the store knows nothing of it
+        if matches!(write, Write::Beside { .. } | Write::Kept { .. }) {
+            continue; // the store knows nothing of the first, and keeps the row of the second
         }
         let image = images.iter().find(|image| image.page == *write.page()).ok_or(Reason::StoreError)?;
         let (path, bytes) = (image.page.as_str(), image.body.bytes());

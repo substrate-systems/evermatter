@@ -47,6 +47,7 @@ mod rows;
 mod save;
 mod schema;
 mod search;
+mod settings;
 mod sha256;
 mod shown;
 mod silence;

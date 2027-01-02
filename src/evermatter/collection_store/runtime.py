@@ -266,8 +266,7 @@ class _Publisher:
                     logger.debug("collection store replica publication remains pending", exc_info=True)
                 else:
                     logger.warning("collection store replica publication remains pending", exc_info=True)
-                # Commit notifications must not bypass the delay after a failed observation.
-                if manager._stop.wait(pause):
+                if self.rest(pause):
                     return
                 continue
             with self.condition:
@@ -276,25 +275,44 @@ class _Publisher:
                         logger.info("collection store replica publication is no longer pending")
                     self.pause = self.failure = self.held = None
 
+    def rest(self, pause):
+        """Wait out the delay after a failed observation, which no commit shortens; True when the manager stopped.
+
+        The beginning of the service's stop ends it: the swap that the failure may have left half done has to be
+        finished before the store closes.
+        """
+        manager, ends = self.runtime.manager, time.monotonic() + pause
+        while not manager.store_copies_ended and (left := ends - time.monotonic()) > 0:
+            if manager._stop.wait(min(left, WATCH_SECONDS)):
+                return True
+        return False
+
     def finish_swap(self):
         """Once the service has begun to stop: start no copy, but finish a swap that an attempt left half done.
 
         Between its two renames the vault has no replica at its name. A busy gate or a lease check can end an attempt
-        there, and no later tick comes to take the swap up again.
+        there, and no later tick comes to take the swap up again. Only a released lease or a finished swap ends this
+        early: a lease check that fails once does not.
         """
         runtime, manager = self.runtime, self.runtime.manager
+        undone = False
         while not manager._store_closed:
             token = manager._fencing_token
             try:
-                if token is None or not runtime.reporting_ready(token) or not runtime.swap_pending():
+                if token is None or not runtime.swap_pending():
                     logger.info("the background copy of the collection store ended with the service")
                     return
-                manager._publish_collection_store(
-                    token, deadline=time.monotonic() + PUBLISH_CEILING_SECONDS, stage_new=False)
+                undone = True
+                if runtime.reporting_ready(token):
+                    manager._publish_collection_store(
+                        token, deadline=time.monotonic() + PUBLISH_CEILING_SECONDS, stage_new=False)
             except Exception:  # noqa: BLE001 - the next look tries again, until the store closes
                 logger.debug("the collection store's replica still waits for its swap", exc_info=True)
             if manager._stop.wait(WATCH_SECONDS):
-                return
+                break
+        if undone:
+            logger.warning("the service ended before the vault's copy of the collection store was back at its name; "
+                           "the next start finishes it")
 
     def tick(self):
         runtime, manager = self.runtime, self.runtime.manager
@@ -683,6 +701,16 @@ class CollectionStoreRuntime:
         if self._acquisition is None or self._acquisition.fencing_token != record.fencing_token:
             self._acquisition = record
             self.withdraw_admission()
+
+    def owe_predecessors_work(self):
+        """Owe the derivation that another process of this vault committed and may not have finished.
+
+        A start owes it once. A process that takes turns with a peer (``LeaseManager._yield_to_peer``) takes the
+        store over again without one, and a peer that was killed leaves the rows of its last pages.
+        """
+        from ..vault_store import derivation
+
+        derivation.owe(self.root)
 
     def withdraw_admission(self):
         """Every un-admission: the read door's gate gets a new epoch, closed, so no window opened before admits."""
@@ -1712,7 +1740,8 @@ def titled_arguments(command, vault_root, arguments, *, write=False):
             if not write or error.details.get("status") != "retryable":
                 raise
             # The lookup's retryable refusals speak for a read; this one stopped a write.
-            raise OpError(
+            running = isinstance(error, collection_refs.CreateRunning)
+            raise (collection_refs.CreateRunning if running else OpError)(
                 error.code,
                 "Evermatter could not look up the collection by its title before this change, "
                 "so nothing was changed.",
@@ -2389,8 +2418,13 @@ def drains(vault_root) -> bool:
     step or a tick, or serves the queue ahead of a cut slice's next one, the rows cannot arrive within a read's wait
     (``StoreServer.derives_soon``). A read waits for them only when the thread derives soon
     (``vault_store.read.request_snapshot``); otherwise it answers at once from its snapshot and says
-    what lags. It takes no lock but the queue's."""
+    what lags. It takes no lock but the queue's.
+
+    Where another local process has the shared lease, that process derives the rows of what it saved, and the same
+    read sees them as soon as they commit."""
     server = _SERVERS.get(Path(vault_root).resolve())
+    if server is not None and server.manager.lease_is_with_peers():
+        return True
     return (
         server is not None
         and server.thread.is_alive()
@@ -2499,6 +2533,14 @@ def _same_writer(request, via, client):
     return request.client == client
 
 
+def owed_in_worker(vault_root, collection):
+    """A cell can consult its own queue without writing a second copy for a door."""
+    server = _SERVERS.get(Path(vault_root).resolve())
+    if server is None or server.runtime is None:
+        return None
+    return len(server._own_writes(_request_connection(), reader_gate.request_client(), collection))
+
+
 def owed_to_request(vault_root, collection):
     """How many saves of this request's login on ``collection`` the worker's store thread still owes, as a read door
     sees them; None when the worker's word is absent."""
@@ -2559,6 +2601,8 @@ class _RollingAllowance(request_budget.RequestBudget):
 
 
 class _TerminalSnapshotOpen(request_budget.ReadCheckpoint):
+    takes_kept_readers = True
+
     def __init__(self, until: float) -> None:
         super().__init__(
             _RollingAllowance(seconds=_TERMINAL_SNAPSHOT_OPEN_SECONDS, until=until),
@@ -2771,7 +2815,7 @@ class StoreServer:
                   "read": int(bool(read_only))}
         site = _call_site(sys._getframe(1))
         name = f"store.call@{site}"[:call_spans.NAME_MAX_CHARS]
-        with call_spans.span(name, fields):
+        with self.manager.peer_turn() if read_only else nullcontext(), call_spans.span(name, fields):
             try:
                 return self._call(
                     work, wake_maintenance=wake_maintenance, read_only=read_only,
@@ -2858,7 +2902,9 @@ class StoreServer:
                 return work()
 
         try:
-            with request_budget.checking(allowance):
+            # The open asks the store several times, and a reply's readers serve the next reply too.
+            pool = reader_pool(self.root, connection.store_path(self.root))
+            with request_budget.checking(allowance), connection.read_readers(pool):
                 return self.read_beside(release, initial=None, progress=False, queue=False, trust_fresh_grant=True)
         except request_budget.ReadBudgetExhausted:
             if allowance.opened:
@@ -3146,7 +3192,8 @@ class StoreServer:
         under the views of placement, policy and ownership a store-thread read runs under
         (``_serve``), with a writer over a ``connection.SnapshotHandle``, which refuses every write.
         Where this process holds no admitted writer, the read sends an empty admission unit, whose
-        checkout on the store thread opens one, then reads beside it (design D5). ``collection`` is
+        checkout on the store thread opens one, then reads beside it (design D5). Where local processes share
+        the lease, such a read therefore takes its turn first (``LeaseManager.peer_turn``). ``collection`` is
         the request's selector: a collection the store keeps in full needs no read of the derived
         file. Work that reads no import progress, as title resolution reads titles alone, passes
         ``progress`` False and skips that file. A background reader passes ``queue`` False: where no
@@ -3184,7 +3231,8 @@ class StoreServer:
         on_path = call_spans.MCP_CALL_TOKEN.get() is not None
         name = (f"store.read_beside@{_call_site(sys._getframe(1))}"[:call_spans.NAME_MAX_CHARS] if on_path
                 else "store.read_beside")
-        with call_spans.span(name, fields), ExitStack() as bounds:
+        turn = self.manager.peer_turn() if queue else nullcontext()
+        with turn, call_spans.span(name, fields), ExitStack() as bounds:
             deadline = None
             # The read's slot sits in its own stack, so a pause between two tries can give it back (design D6).
             held = bounds.enter_context(ExitStack())
@@ -4418,7 +4466,8 @@ class StoreServer:
             self._wake_ticks(time.monotonic())
             # The due items first: the look counts its commits as offered, so nothing may fail before they are.
             paths, governed, rows, points = owed
-            pages = [path for path in paths if vault_ownership.is_markdown(path)]
+            # A page that kept its text while its relations changed is not among the paths: the audit log has no row for it.
+            pages = [path for path in dict.fromkeys((*paths, *governed)) if vault_ownership.is_markdown(path)]
             try:
                 batch = due_state_queue.Batch(points)
                 # Every page of a commit is refreshed. Python counts, reviews and observes only the one that the save was for.
@@ -5992,7 +6041,7 @@ class StoreServer:
                                          # handoff drain's windows do; a starved tick finishes the path it began.
                                          stop=None if starved else self._window_stop(),
                                          # A pass over a long history keeps its place, so it gives way even then.
-                                         pause=pause,
+                                         pause=pause, history_waits=self._history_waits,
                                          missing_ready=writer.handle.census(self.root).missing_ready if views else None)
                     self._views_after = result["next_path"]
                     paused |= result.get("paused", False)
@@ -6092,7 +6141,12 @@ class StoreServer:
         if after is not None:
             return False
         self._history_policy, self._history_compared = (*basis, *head), None
+        self._wake_views()  # pages that waited for the comparison (`_history_waits`) are due now
         return True
+
+    def _history_waits(self, cid):
+        """Whether a start has yet to compare this collection's history pages, so that a save there queues them all."""
+        return self._history_compared is not None and self._history_compared[1][0] <= cid
 
     def _view_work_needs_lease(self, views, owed):
         """Whether a views tick after an idle release has work that needs the lease, proven without it.

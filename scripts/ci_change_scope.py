@@ -83,7 +83,7 @@ _DOCS_TREES = ("docs", "openspec")
 # whose rules the engine repeats for a save are not in the list: `builds_the_engine` finds them.
 NATIVE_PATHS = (
     "native/", "benchmarks/read_conformance/", "benchmarks/write_conformance/", "scripts/ci_change_scope.py",
-    "src/evermatter/read_door", "src/evermatter/read_engine", "src/evermatter/read_gate.py", "src/evermatter/reply_",
+    "src/evermatter/cell_read_", "src/evermatter/cloud_cell.py", "src/evermatter/read_door", "src/evermatter/read_engine", "src/evermatter/read_gate.py", "src/evermatter/reply_",
     "src/evermatter/save_", "src/evermatter/collection_store/history.py", "src/evermatter/collection_store/timeline.py",
     "src/evermatter/collection_store/tokens.py", "src/evermatter/collection_store/writer.py",
     # Decides what a read may show.
@@ -94,11 +94,13 @@ NATIVE_PATHS = (
     "src/evermatter/vault_store/ownership.py", "src/evermatter/vault_store/sensitivity_lineage.py",
     # Carries the frame, or a value or file of it.
     "src/evermatter/collection_store/connection.py", "src/evermatter/collection_store/title_lookup.py",
-    "src/evermatter/deferred_index.py", "src/evermatter/kbdir.py", "src/evermatter/originals.py",
+    "src/evermatter/deferred_index.py", "src/evermatter/held_uploads.py", "src/evermatter/kbdir.py", "src/evermatter/originals.py",
     "src/evermatter/record_formats.py", "src/evermatter/row_name_index.py", "src/evermatter/runtime_state.py",
     "src/evermatter/session_emission.py", "src/evermatter/approvals_frame.py", "src/evermatter/procedure_approval.py", "src/evermatter/review_state.py",
     "src/evermatter/vocabulary/packs/core/note-types.yaml", "src/evermatter/vocabulary/packs/core/recall-grammar.json",
     "tests/fixtures/row_name_spellings.json", "tests/fixtures/row_names.json",
+    # Writes a settings file of one value, which the engine writes too. Its code names both modules without a rule of theirs.
+    "src/evermatter/reporting_detail.py", "src/evermatter/time_zone_setting.py",
     # The two readers of links in a preview, and the cases that both must read alike.
     "src/evermatter/preview_links.py", "tests/fixtures/preview_links.json",
 )

@@ -49,10 +49,12 @@ from evermatter import (
     cloud_cell,
     cloud_origin,
     commands,
+    envelope,
     episode_capture,
     mutation_journal,
     observe_memory,
     page_names,
+    prominence,
     relation_options,
     relation_registry,
     request_budget,
@@ -183,6 +185,22 @@ def _send(command, vault: Path, kwargs: dict, *, scope: str | None = "principal:
         return writer_lease.invoke_command(
             command, vault, *injected, implicit_idempotency_scope=scope, **kwargs
         )
+
+
+def _send_past_busy(*args, **kwargs):
+    """Send a save, and send it again while the service answers that it cannot check the earlier one yet, as a client does.
+
+    The `managers` fixture's short mutation budget bounds the wait for the store's identity domain, and a drainer that
+    has just started opens the store several times in a row.
+    """
+    deadline = time.monotonic() + _LAND_SECONDS
+    while True:
+        try:
+            return _send(*args, **kwargs)
+        except OpError as error:
+            if error.code not in ("QUEUED_WRITE_STATUS_UNAVAILABLE", "MUTATION_BUSY") or time.monotonic() >= deadline:
+                raise
+        time.sleep(0.05)
 
 
 def _read_past_busy(vault: Path, ref: str) -> dict:
@@ -1941,10 +1959,11 @@ def test_unsettled_saves_stay_on_every_reply_until_they_settle(vault: Path, mana
     later = _send(remember, vault, _remember_kwargs(vault, 42), scope="principal:session-b")
     assert _unsettled_refs(later) == [ref]
     assert later["unsettled_writes"]["failed"] == 1
-    assert "1 save from earlier is not confirmed" in later["user_summary"]
-    assert "before you tell the user it is saved." in later["user_summary"]
+    # The refusal is known, so the reply does not call the save "not confirmed".
+    assert "1 earlier save failed and is not saved: percentage-based-feature-flag-rollout.md." in later["user_summary"]
+    assert "not confirmed" not in later["user_summary"]
     assert later["unsettled_writes"]["summary"].count(write_intake_settle.DISMISSAL_GATHER) == 1
-    assert "evermatter" not in later["user_summary"].split("before you tell the user it is saved.")[1]
+    assert "evermatter" not in later["user_summary"]
     assert later["unsettled_writes"]["diagnostics"]["dismiss_command"] == "evermatter intake dismiss <ref>"
     recalled = _send(_command("activate_context"), vault, {"turn": "What changed in the rollout plan?"}, scope=None)
     assert _unsettled_refs(recalled) == [ref]
@@ -2133,18 +2152,33 @@ def test_a_source_whose_class_the_vault_declares_later_is_accepted_and_applied(
     assert len([page for page in vault.rglob("*.md") if "contract-terms" in page.read_text(encoding="utf-8")]) == 1
 
 
-def test_a_source_with_no_kind_is_refused_before_it_is_accepted(
+def test_a_source_with_no_kind_is_accepted_and_its_replay_saves_it_with_an_open_kind(
     vault: Path, tmp_path: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Defect: an accepted receipt promised a Source that every replay then refused for its missing kind."""
+    """The replay gives what the direct save gives: the page is there, and its kind is still open."""
     caller, retry = _remote_owner(tmp_path, monkeypatch)
     _fetch_figures(monkeypatch, tmp_path)
     kindless = {key: value for key, value in _FIGURES_CAPTURE.items() if key not in ("source_kind", "source_type")}
+    with write_intake.receipt_delivery(managed_receipts=True, source_mode="accept"):
+        receipt = _send(_command("capture_source"), vault, kindless, principal=caller, scope=retry,
+                        injected=(schema_module.load_source_schema(vault),))
+    assert receipt["queued_write"]["status"] == "accepted", receipt
+    _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
+    (page,) = [path for path in (vault / "Knowledge Base" / "Sources" / "Unclassified").rglob("*.md")
+               if path.name != "index.md"]
+    assert "source_type: unclassified" in page.read_text(encoding="utf-8")
+
+
+def test_a_source_with_two_kinds_is_refused_before_it_is_accepted(
+    vault: Path, tmp_path: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: an accepted receipt promised a Source that every replay then refused."""
+    caller, retry = _remote_owner(tmp_path, monkeypatch)
+    _fetch_figures(monkeypatch, tmp_path)
     with write_intake.receipt_delivery(managed_receipts=True, source_mode="accept"), \
-            pytest.raises(OpError) as refused:
-        _send(_command("capture_source"), vault, kindless, principal=caller, scope=retry,
-              injected=(schema_module.load_source_schema(vault),))
-    assert refused.value.code == "SOURCE_KIND_REQUIRED"
+            pytest.raises(ValueError, match="source_kind"):
+        _send(_command("capture_source"), vault, {**_FIGURES_CAPTURE, "source_kind": "article"},
+              principal=caller, scope=retry, injected=(schema_module.load_source_schema(vault),))
     # The refused input may be kept for a corrected retry, but no receipt promises the save.
     assert all(item["status"] == "failed" for item in write_intake.read(vault)["items"])
 
@@ -3760,7 +3794,8 @@ def test_a_save_that_names_the_generic_relation_is_refused_at_once_with_no_corpu
     ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "relations": [{"kind": "supports"}]}, "INVALID_SEMANTIC_RELATION"),
     ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "as_of": "2026-07-02", "until": "2026-07-01"},
      "INVALID_SEMANTIC_DATE_ORDER"),
-    ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "kind": "no_such_kind"}, "UNSUPPORTED_SEMANTIC_KIND"),
+    ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "kind": "no_such_kind", "check_by": "2026-09-01"},
+     "UNSUPPORTED_SEMANTIC_KIND"),
     ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "path": _BARE_PAGE}, "FRONTMATTER_REQUIRED"),
     ("plan_memory", {"action": "add", "collection": "../outside/_collection.md", "item": {"title": "Ship it"},
                      "why": "plan it"}, "INVALID_COLLECTION_PATH"),
@@ -4587,6 +4622,108 @@ def test_a_file_backed_record_append_with_a_field_its_collection_refuses_is_refu
     _wait_for_state(vault, first, "applied")
 
 
+@pytest.fixture
+def capture_is_silent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The owner's setting at balanced prominence, on a config of its own."""
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "config.json"))
+    monkeypatch.delenv("EVERMATTER_PROMINENCE", raising=False)
+    monkeypatch.delenv("EVERMATTER_SURFACE", raising=False)
+    prominence.write_prominence("balanced")
+    assert envelope.active()["proactive_capture"] == "silent"
+
+
+def _labelled_call(collection: str, item: dict, label: str = "health") -> dict:
+    """The grouped call that `add_record` makes of a row with its own `sensitivity` argument."""
+    from evermatter import public_surface, public_tools
+
+    _command_name, leaf = public_tools.TOOLS["add_record"].translate(
+        {"collection": collection, "item": item, "why": "record an entry", "sensitivity": [label]},
+        public_surface._CONTEXT)  # noqa: SLF001
+    return {name: value for name, value in leaf.items() if value is not None}
+
+
+def test_a_queued_labelled_row_lands_with_its_label_in_a_collection_without_the_field(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, capture_is_silent,
+) -> None:
+    _writer, holder = managers
+    record = _command("record_memory")
+    collection = _ledger_declaring_a_status(vault)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        receipt = _send(record, vault, _labelled_call(collection, ledger_item()), scope="principal:session-b")
+        assert receipt["state"] == "queued"
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+    _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
+    (row,) = _send(record, vault, {"action": "query", "collection": collection})["rows"]
+    assert row["sensitivity"] == ["health"]
+
+
+@pytest.mark.parametrize("labelled_before", [False, True], ids=["without-the-field", "with-the-field"])
+@pytest.mark.parametrize(("item", "code"), [
+    ({"mystery": "not declared"}, "SCHEMA_UNKNOWN_FIELD"), ({"status": "resolved"}, "SCHEMA_ENUM"),
+])
+def test_a_labelled_row_that_its_collection_refuses_is_refused_at_once_behind_an_ordinary_save(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, capture_is_silent, labelled_before: bool,
+    item: dict, code: str,
+) -> None:
+    """The label's own field must not hide the refusals that a plain row gets before it is queued."""
+    _writer, holder = managers
+    record = _command("record_memory")
+    collection = _ledger_declaring_a_status(vault)
+    if labelled_before:
+        _send(record, vault, _labelled_call(collection, ledger_item(slug="earlier-note")))
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        with pytest.raises(OpError) as refused:
+            _send(record, vault, _labelled_call(collection, {**ledger_item(), **item}), scope="principal:session-b")
+        assert refused.value.code == code and refused.value.details["field"] == next(iter(item))
+        assert [row["ref"] for row in _queue_listing(vault)] == [first]
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
+def test_a_label_that_the_registry_does_not_hold_is_refused_at_once_behind_an_ordinary_save(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, capture_is_silent,
+) -> None:
+    _writer, holder = managers
+    collection = _ledger_declaring_a_status(vault)
+    call = _labelled_call(collection, ledger_item(), "passport-ish")
+    with pytest.raises(OpError) as direct:
+        _send(_command("record_memory"), vault, call)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        with pytest.raises(OpError) as refused:
+            _send(_command("record_memory"), vault, call, scope="principal:session-b")
+        assert (refused.value.code, refused.value.message) == (direct.value.code, direct.value.message)
+        assert refused.value.code == "SENSITIVITY_CLASS_UNKNOWN"
+        assert [row["ref"] for row in _queue_listing(vault)] == [first]
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
+def test_a_labelled_row_that_may_not_add_its_field_is_refused_at_once_behind_an_ordinary_save(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, capture_is_silent,
+) -> None:
+    _writer, holder = managers
+    collection = _ledger_declaring_a_status(vault)
+    envelope.set_disposition("proactive_capture", "advisory")
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        with pytest.raises(OpError) as refused:
+            _send(_command("record_memory"), vault, _labelled_call(collection, ledger_item()),
+                  scope="principal:session-b")
+        assert refused.value.code == "SCHEMA_UNKNOWN_FIELD"
+        assert list(refused.value.details["proposal"]["add_fields"]) == ["sensitivity"]
+        assert [row["ref"] for row in _queue_listing(vault)] == [first]
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
 def test_a_record_field_a_queued_revision_declares_is_queued_behind_it_and_saved(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -4731,6 +4868,12 @@ def test_a_queued_batch_that_skips_a_refused_row_fails_naming_it_and_keeps_every
     assert failed["error"]["rows"][1]["outcome"] == "rejected"
     assert failed["arguments"]["rows"] == rows
     assert write_intake.read(vault, ref=ref)["user_summary"].startswith("Partly saved: 1 of 2 rows was not saved.")
+    # The next reply calls no save lost that stored a part: a person would send all of it once more.
+    with request_scope(local_owner_principal(surface="mcp")):
+        block = write_intake._pending_unsettled(vault, write_intake._unsettled_scopes(local_owner_principal(surface="mcp")))
+    assert [(save["ref"], save.get("incomplete")) for save in block["saves"]] == [(ref, True)]
+    for said in (block["summary"], block[write_intake._SPOKEN]):
+        assert "not confirmed" in said and "not saved" not in said, said
 
 
 def test_a_queued_batch_whose_result_was_lost_keeps_every_row_when_its_retry_resumes_from_the_receipt(
@@ -9304,14 +9447,14 @@ def test_a_dismissed_legacy_duplicate_leaves_the_older_receipt_addressable(
             monkeypatch.setattr(write_intake.Admission, "_stored_answer", briefly_expired)
         monkeypatch.setattr(write_intake, "time", SimpleNamespace(**{**vars(time), "time": lambda: now - 45}))
     later_ref = write_intake.ref_for(later_id)
-    assert _send(remember, vault, arguments, principal=later)["queued_write"]["ref"] == later_ref
+    assert _send_past_busy(remember, vault, arguments, principal=later)["queued_write"]["ref"] == later_ref
     expected = first_ref if different_login else later_ref
-    assert _send(remember, vault, arguments, principal=sender)["queued_write"]["ref"] == expected
+    assert _send_past_busy(remember, vault, arguments, principal=sender)["queued_write"]["ref"] == expected
     write_intake.dismiss(vault, later_ref)
-    assert _send(remember, vault, arguments, principal=sender)["queued_write"]["ref"] == first_ref
+    assert _send_past_busy(remember, vault, arguments, principal=sender)["queued_write"]["ref"] == first_ref
     write_intake.stop(vault)
     write_intake.start(vault)
-    assert _send(remember, vault, arguments, principal=sender)["queued_write"]["ref"] == first_ref
+    assert _send_past_busy(remember, vault, arguments, principal=sender)["queued_write"]["ref"] == first_ref
     assert not _pages_titled(vault, "Queued save 17")
 
 
@@ -10514,7 +10657,8 @@ def test_a_replacement_of_a_profile_page_is_refused_before_it_queues(
     _wait_for_state(vault, ordinary["queued_write"]["ref"], "applied")
 
 
-_UNKNOWN_KIND = {**_ADD_TO_THE_FLAG_PAGE, "kind": "no_such_kind"}
+#: A check date needs a line of a named kind, so the unknown word cannot be left out.
+_UNKNOWN_KIND = {**_ADD_TO_THE_FLAG_PAGE, "kind": "no_such_kind", "check_by": "2026-09-01"}
 
 
 def test_an_observation_of_a_kind_the_registry_does_not_admit_is_refused_before_it_queues(

@@ -46,8 +46,8 @@ COMPILED_DESTINATIONS = {
     "research-note": "Notes/Research",
 }
 EXPECTED_NORMATIVE_IDENTITY = (
-    15,
-    "sha256:c01e86e31519e55a6de72b326622911df4ff2d7dc3766ce25640334b9d43e041",
+    16,
+    "sha256:108617b15e836323852f0b7052d2c351cdf6ff5d65cdeb921476d6e865fe6ef9",
 )
 
 
@@ -55,7 +55,7 @@ def test_contract_pins_exact_language_applicability_and_findings() -> None:
     contract = semantic_authoring.build_semantic_authoring_contract().as_dict()
 
     assert contract["contract_id"] == "exomem.semantic-authoring"
-    assert contract["version"] == 15
+    assert contract["version"] == 16
     assert (contract["version"], contract["content_digest"]) == (
         EXPECTED_NORMATIVE_IDENTITY
     )
@@ -404,7 +404,7 @@ def test_concise_and_expanded_renderers_are_byte_stable_and_complete() -> None:
         "`supersede_note`",
         "`add_observation/edit_note/manage_memory`",
         "Tier 2",
-        "independent obligations",
+        "no save needs a link",
     ):
         assert required in concise
     for exact_rule in (

@@ -22,6 +22,7 @@ from .reserved_paths import (
     CATALOGUE_BACKUP_EXCLUDE_NAMES,
     FACE_INDEX_NAMES,
     ORIGINAL_KEPT_COPY_NAMES,
+    READ_COMPARISON_NAMES,
 )
 
 DATA = Path("/data")
@@ -30,7 +31,7 @@ TERMINATION_LOG = Path("/dev/termination-log")
 MEDIA_MANIFEST = Path("/tmp/media-manifest.json")
 # nosemgrep: ep-word-set -- The backup/restore contract fixes these volume roots.
 BACKUP_ROOTS = ("vault", "host")
-STATE_EXCLUDES = (*CATALOGUE_BACKUP_EXCLUDE_NAMES, *FACE_INDEX_NAMES, *ORIGINAL_KEPT_COPY_NAMES)
+STATE_EXCLUDES = (*CATALOGUE_BACKUP_EXCLUDE_NAMES, *FACE_INDEX_NAMES, *ORIGINAL_KEPT_COPY_NAMES, *READ_COMPARISON_NAMES)
 # The closed retention names and restic flags in the Job contract.
 DAILY_RETENTION = ("--keep-daily", "7", "--keep-weekly", "4")
 # "restore-point" tags its snapshot for a store migration and does not prune, as "none" does not.

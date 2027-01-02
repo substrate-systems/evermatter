@@ -381,10 +381,16 @@ def follows(template, name: str, writer: str) -> None:
     fresh = run(case, template, writer=writer, restart=True)
     landed = [refusal(value) for label, value in fresh if label.startswith(("save:", "closing save:"))]
     assert landed == [*(case.refusal for _save in case.saves), None, None], f"the fresh process saved otherwise: {landed}"
-    warm = run(case, template, writer=writer, restart=False)
     assert not releases(case, fresh), "the fresh process released a hidden name, so the case proves nothing about it"
-    shared = minted(fresh) & minted(warm)
-    differ = [line for (label, mine), (_label, theirs) in zip(warm, fresh, strict=True)
-              if (found := differences(canonical(label, mine, shared), canonical(label, theirs, shared))) for line in (f"  {label}", *found)]
+    for _attempt in range(2):
+        warm = run(case, template, writer=writer, restart=False)
+        shared = minted(fresh) & minted(warm)
+        found = [(label, lines) for (label, mine), (_label, theirs) in zip(warm, fresh, strict=True)
+                 if (lines := differences(canonical(label, mine, shared), canonical(label, theirs, shared)))]
+        # The advice beside a save waits for no lock, so a busy moment can leave it out. A process that did not follow the
+        # commit leaves it out each time.
+        if not found or any(".vocabulary_advisory: serving None" not in line for _label, lines in found for line in lines):
+            break
+    differ = [line for label, lines in found for line in (f"  {label}", *lines)]
     problems = [*(f"withheld content reached the external audience: {label}" for label in releases(case, warm)), *differ]
     assert not problems, "\n".join([f"{name}: the serving process did not follow the commit", *problems])

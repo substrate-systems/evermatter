@@ -31,6 +31,7 @@ from .. import (
     mutation_terminal,
     planning,
     record_formats,
+    record_resend,
     records,
     request_budget,
     save_settle,
@@ -99,6 +100,15 @@ HELD_ANSWER_COLLECTIONS = 16
 def row_limit(view_mode: str) -> int | None:
     """The most rows a collection of `view_mode` holds: the items-mode ceiling, or None, for no row limit."""
     return ITEMS_MODE_MAX_ROWS if view_mode == "items" else None
+
+
+def _diverged(subject):
+    """The refusal of a save beside foreign bytes, with the way out of a vault that has its own coordinator."""
+    from .. import embedded_lease
+    from .takeover import OWN_CHOICE
+
+    choice = f". {OWN_CHOICE}" if embedded_lease.shares_lease() else ""
+    return connection.CollectionStoreError("COLLECTION_STORE_DIVERGED", f"{subject} requires reconciliation{choice}")
 
 
 class _RecoveryOnly(Exception):
@@ -352,9 +362,7 @@ class CollectionWriter:
                 if not reconcile and self.connection.execute(
                     "SELECT 1 FROM store_meta WHERE key=? AND value='1'", (schema.META_VIEW_DIVERGED,)
                 ).fetchone():
-                    raise connection.CollectionStoreError(
-                        "COLLECTION_STORE_DIVERGED", "collection store requires reconciliation"
-                    )
+                    raise _diverged("collection store")
                 batch = self._publication = views.PublicationBatch(self, stop=stop, defer_physical=defer_physical)
                 self._row_counts = {}
                 self._lineage_backlog = {}
@@ -387,9 +395,7 @@ class CollectionWriter:
                 if not reconcile and not recovery_only and (batch.foreign_discovered or self.connection.execute(
                     "SELECT 1 FROM store_meta WHERE key=? AND value='1'", (schema.META_VIEW_DIVERGED,)
                 ).fetchone()):
-                    raise connection.CollectionStoreError(
-                        "COLLECTION_STORE_DIVERGED", "foreign view discovery requires reconciliation"
-                    )
+                    raise _diverged("foreign view discovery")
                 from .. import provenance
 
                 try:
@@ -1990,7 +1996,7 @@ class CollectionWriter:
 
     def reconcile_views(self, *, limit=64, after=None, pending_only=False, paths=None, missing_ready=None,
                         stop: Callable[[], bool] | None = None, pause: Callable[[], bool] | None = None,
-                        defer_physical=False):
+                        history_waits: Callable[[str], bool] | None = None, defer_physical=False):
         """Recover one path window; inspect never writes or invokes this path.
 
         The window does not bound file bytes, preserved inputs or directory enumeration.
@@ -2005,6 +2011,8 @@ class CollectionWriter:
         ``stop`` leaves further optional work pending between complete recovery and publication units;
         filesystem calls and transaction finalization still finish.
         ``pause`` leaves a collection's history pending at a saved prefix. Other paths in the window go on.
+        ``history_waits`` names the collections whose history stays pending, because the comparison of a start
+        (``stale_history_pages``) has yet to spare their current pages.
         """
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 1024:
             raise ValueError("reconcile limit must be between 1 and 1024")
@@ -2044,7 +2052,9 @@ class CollectionWriter:
             columns = [column[0] for column in cursor.description]
             for values in cursor:
                 row = dict(zip(columns, values, strict=True))
-                if paths is None and row["state"] == "pending" and views.publication_fault(row["path"]) is not None:
+                if paths is None and row["state"] == "pending" and (
+                        views.publication_fault(row["path"]) is not None or row["kind"] == "history"
+                        and history_waits is not None and history_waits(row["collection_id"])):
                     batch.pending = True
                     continue
                 rows.append(row)
@@ -2302,21 +2312,29 @@ class CollectionWriter:
         Returns those pages, each with the digest it was published under, and the place to go on from, None
         after the last page. It writes nothing. ``pause`` ends a walk over a long history at a kept place, and
         the next call goes on there. The pages of a collection that cannot be read or may not publish count as
-        stale: they wait as pending, and one such collection never holds the others."""
+        stale: they wait as pending, and one such collection never holds the others.
+        The caller queues the pages before it asks for the next window. So the window that leaves a collection
+        behind proves that collection compared, and no later sweep queues its current pages."""
         from . import history
 
+        cache = self.handle.release_cache
         with self.read_snapshot():
             rows = self.connection.execute(
                 "SELECT collection_id,path,published_sha256,state FROM projection_state "
                 "WHERE kind='history' AND state!='pending' AND (collection_id,path)>(?,?) "
                 "ORDER BY collection_id,path LIMIT ?", (*after, limit)).fetchall()
+            left = cache.history_compared.get(after[0])
+            if left is not None and not any(owner == after[0] for owner, *_ in rows):
+                cache.remember_compared(after[0], replace(left, done=True))
             if not rows:
                 return {}, None
             cid = rows[0][0]
             pages = {path: digest if state == "current" else None for owner, path, digest, state in rows if owner == cid}
             try:
                 context = history.PageContext(self.connection, self.root, self._projection_manifest(cid),
-                                              cache=self.handle.release_cache, pause=pause)
+                                              cache=cache, pause=pause)
+                if cid != after[0]:
+                    cache.remember_compared(cid, history.start_comparison(context))
                 current = dict(context.digests([path for path, digest in pages.items() if digest is not None]))
                 stale = {path for path, digest in pages.items() if digest is None or digest != current[path]
                          or not context.exists(path)}
@@ -2935,7 +2953,7 @@ class CollectionWriter:
                 planning._require_same_area_side(before, values)
         values = records._validate_values(manifest, values, written=written)
         if operation != "revise":
-            governance.require_registered(self.root, manifest.schema, values, before)
+            values = governance.require_registered(self.root, manifest.schema, values, before)
         if declared.validators and validate_graph:
             validators = [types.named_validator(name) for name in declared.validators]
             plans = None
@@ -3035,7 +3053,10 @@ class CollectionWriter:
             self._hold_detached(manifest, path, raw, edit_back.UNBOUND)
             raise collections.CollectionError("VIEW_INPUT_CHANGED", "detached source changed; both observations remain held")
         if self._detached_path_occupied(manifest.collection_id, path):
-            raise collections.CollectionError("RECORD_ID_CONFLICT", "detached filename is already owned")
+            raise collections.CollectionError(
+                "RECORD_ID_CONFLICT", "Another row already has this held file's name.",
+                {"remediation": "Read the row that has the file name. If the held copy adds nothing to it, discard the "
+                                "held copy; otherwise edit that row."})
         self._publication.accept(path, hashlib.sha256(raw).hexdigest())
         return path
 
@@ -3702,6 +3723,7 @@ class CollectionWriter:
         else:
             if expected_container_hash is not None:
                 records._expect_hash(expected_container_hash, self._container(row), "container")
+            declared_before = manifest.schema.fields
             row, manifest = self._declare_fields(row, manifest)
             before_container = self._container(row)
             self._twins(manifest.collection_id, key, _natural_key(manifest, values))
@@ -3718,20 +3740,26 @@ class CollectionWriter:
             )
             if _prepare is not None and existing is not None:
                 # A prepared append always creates, as the file-mode preparation does.
-                raise collections.CollectionError("RECORD_ID_CONFLICT", "record key already exists")
+                raise record_resend.conflict(key, self._version(existing))
             if existing is not None:
-                insert = self.connection.execute(
-                    "SELECT t.transition_id, v.effective_at FROM audit_effects e "
+                insert = self.connection.execute(  # None for an imported row, which no add wrote
+                    "SELECT t.transition_id, v.effective_at, e.version_after FROM audit_effects e "
                     "JOIN txns t ON t.txn_id = e.txn_id "
                     "LEFT JOIN version_effective v ON v.row_id = e.row_id AND v.row_version = e.version_after "
                     "WHERE e.row_id = ? AND (e.effect = 'insert' OR (e.effect = 'resume' AND e.version_before IS NULL)) "
                     "ORDER BY e.txn_id DESC LIMIT 1",
                     (existing["row_id"],),
                 ).fetchone()
-                if existing["payload_hash"] != payload or insert is None:
-                    raise collections.CollectionError(
-                        "RECORD_ID_CONFLICT", "record ID already has different data"
-                    )
+                if existing["payload_hash"] != payload:
+                    # Not the first add word for word: the row may hold every sent value all the same.
+                    self._require_held(manifest, existing, candidate, declared_before)
+                if insert is not None and insert[2] == existing["row_version"]:
+                    correlation, recorded = insert[0], insert[1]
+                else:
+                    # A later version may have given a sent value another time.
+                    recorded = self._effective_now(existing, candidate, write)
+                    correlation = insert[0] if insert is not None else self.connection.execute(
+                        "SELECT transition_id FROM txns WHERE txn_id = ?", (existing["updated_txn"],)).fetchone()[0]
                 result = records._result(
                     operation="append",
                     manifest=manifest,
@@ -3741,11 +3769,11 @@ class CollectionWriter:
                     before_container_hash=before_container,
                     after_container_hash=before_container,
                     affected_paths=_affected(manifest, existing["view_path"]),
-                    payload_hash=payload,
+                    payload_hash=existing["payload_hash"],
                     outcome="replayed",
-                    audit_correlation=insert[0],
+                    audit_correlation=correlation,
                 )
-                if write.stated and write.effective.text != insert[1]:
+                if write.stated and write.effective.text != recorded:
                     result["input_omitted"] = ["effective_at"]
                     result["warnings"] = [f"The supplied effective_at ({write.effective.text}) was not recorded. "
                                           "The earlier row kept its effective time."]
@@ -3814,6 +3842,38 @@ class CollectionWriter:
                 self._insert_txn(txn, result)
                 self._marks_save()
         return _Appended(result=result, manifest=manifest, key=key, values=values, candidate=candidate)
+
+    def _require_held(self, manifest, existing, candidate, declared_before):
+        """Refuse an add whose key the live row `existing` has, unless that row holds every value the add sent."""
+        sent = {name: candidate.values.get(name) for name in candidate.sent}
+        held = json.loads(existing["values_json"])
+        apart = record_resend.telling_apart(manifest, given_key=bool(candidate.arguments["item_key"]))
+        refused = record_resend.refusal(
+            self.root, existing["item_key"], self._version(existing), sent=sent,
+            body=candidate.body if candidate.body_sent else None,
+            held=held, held_body=existing["body"],
+            declared=[name for name in manifest.schema.fields if name not in declared_before],
+            apart=apart)
+        if refused is not None:
+            raise refused
+        record_resend.say_what_the_row_gained(
+            candidate.values, candidate.sent, candidate.body if candidate.body_sent else None, held, existing["body"],
+            apart=apart)
+
+    def _effective_now(self, existing, candidate, write) -> str | None:
+        """The one time from which the row holds the values that an add sent, or None when they have more than one.
+
+        Read only for an add that states a time, to tell its caller when the row holds another.
+        """
+        if not write.stated:
+            return None
+        row_id = existing["row_id"]
+        try:
+            live = timeline.fold(*timeline.histories(self.connection, [row_id])[row_id]).live
+        except (KeyError, ValueError, typed_storage.TypedStorageError):
+            return None  # A history that does not read proves no time, so the reply says that this one was left out.
+        times = {live[name][-1].effective.text for name in candidate.sent if live.get(name)}
+        return times.pop() if len(times) == 1 else None
 
     def _append_reply(self, appended):
         """The reply of an append whose transaction has ended: its replay, its refusal or its receipt."""

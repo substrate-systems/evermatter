@@ -50,11 +50,20 @@ pub fn take(files: &Boundary, until: Instant) -> Result<Held, Refusal> {
     Ok(Held(file))
 }
 
+/// The commit generation as the worker reads it (`writer_lease.read_commit_generation`): 0 before the first one.
+pub fn generation(path: &Path) -> Option<u64> {
+    match fs::read_to_string(path) {
+        Ok(text) if text.trim().is_empty() => Some(0),
+        Ok(text) => text.trim().parse().ok(),
+        Err(error) => (error.kind() == io::ErrorKind::NotFound).then_some(0),
+    }
+}
+
 impl Held {
     /// Advance the commit generation (`writer_lease._bump_commit_generation`), so that nothing prepared before this
     /// commit is reused. The commit stands already, so a failure here is not an error of the save.
     pub fn advance(&self, generation: &Path) {
-        let read = fs::read_to_string(generation).ok().and_then(|text| text.trim().parse::<u64>().ok());
+        let read = self::generation(generation);
         let next = generation.with_extension(format!("{}.next", std::process::id()));
         let written = private(OpenOptions::new().write(true).truncate(true), &next)
             .and_then(|mut file| io::Write::write_all(&mut file, (read.unwrap_or(0) + 1).to_string().as_bytes()))

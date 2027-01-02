@@ -240,7 +240,6 @@ def test_find_vector_lane_pre_filters_raw_record_rows_before_top_k_and_hydration
     monkeypatch.setattr(find_module._CACHE, "get", no_raw_hydration)
     monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
-    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "numpy")
     monkeypatch.setattr(
         embeddings,
         "embed_texts",
@@ -296,7 +295,6 @@ def test_find_unit_vector_lane_pre_filters_raw_record_parents_before_top_k(
 
     monkeypatch.setattr(find_module._CACHE, "get", no_raw_hydration)
     monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "numpy")
     monkeypatch.setattr(
         embeddings,
         "embed_texts",

@@ -131,7 +131,8 @@ pub(super) fn state(request: &Request) -> Result<(), BadField> {
         AddObservation | CreateNote | EditNote | SupersedeNote => (&["inputs", "note"], &[]),
         // The parts that one operation of the tool reads. The worker states a move and a delete only with that call.
         ManageMemoryFile => (&["inputs", "note"], &["classify", "move", "lifecycle"]),
-        ConnectMemory => (&["inputs", "note", "hub"], &[]),
+        // So with a new Entity and an accepted relation.
+        ConnectMemory => (&["inputs", "note"], &["hub", "accept"]),
         SchemaMemory => (&["inputs"], &["schema", "binding"]),
         ManagePacks => (&["export"], &[]),
         SaveEpisode => (&["inputs", "source"], &[]),

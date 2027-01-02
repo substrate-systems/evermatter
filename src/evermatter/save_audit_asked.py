@@ -10,7 +10,11 @@ answer, and each rule holds for every right save, whichever program made it:
 - An observation, an edit that replaces text, a new note, a note that replaces another, a recap: the page, header and body,
   is the one that Python's own writer makes of the request and the earlier page (`save_audit_pages`), and a new page stands
   where that writer files it (`save_audit_names`). A replaced note has the mark of that and is otherwise as it was. The
-  relations of an observation stand in the store, and no other one. A recap is about the pages of its request.
+  relations of an observation stand in the store, and no other one; a page of which they alone changed has every byte that it
+  had. A recap is about the pages of its request.
+- A new Entity: the page is the one that Python's own writer makes of the request and of the type, it stands where that writer
+  files it, and no other active Entity had its name, unless the request says that it is another thing (`save_audit_entities`).
+- An accepted suggestion: the page gained the one relation line that the suggestion stands for (`save_audit_accepts`).
 - A source and evidence: the page is the one that Python's own writer makes of the request and of the file that the journal
   names, the file has the hash that the request asks for, both stand where that writer files them, and the vault had
   neither the file nor the text before (`save_audit_files`).
@@ -21,6 +25,8 @@ answer, and each rule holds for every right save, whichever program made it:
   stands where it was or where the request puts it (`save_audit_bin`).
 - The classes of a page: it has those that the request names, or the text from before the change that the request takes back,
   and no other byte changed. The record beside the store takes this change back too (`save_audit_classes`).
+- A registry of the vault and the folders of a project: the text is the one that Python makes of the earlier one and the request,
+  and the version that the save replaced is kept beside it (`save_audit_registries`).
 - An exported pack: its zip has the parts that the request chose, as Python makes them of the pages of that moment, and nothing
   else. The reply told the caller every name, address and mark in it, and the caller had accepted each (`save_audit_packs`).
 - A row and a plan item: each value of the request is the stored one, from the date that the request gives, and every other
@@ -56,19 +62,33 @@ from . import (
     memory_refs,
     page_ids,
     pointer_write,
+    public_tools,
     relation_registry,
+    unit_edges,
     vault,
 )
 from .collection_store import timeline
-from .save_audit import ANOTHER_RELEASE, JUDGE_FAILED, JUDGED, NO_JOURNAL, Order, raised_at
+from .save_audit import (
+    ANOTHER_RELEASE,
+    JUDGE_FAILED,
+    JUDGED,
+    NO_JOURNAL,
+    Order,
+    edit_operation,
+    raised_at,
+)
+from .save_audit_accepts import of_suggestion, with_accepted
 from .save_audit_bin import Bin
 from .save_audit_classes import Classes
+from .save_audit_edits import with_field_set, with_section_changed, with_tags_set
+from .save_audit_entities import NEW_ENTITY, entity_page
 from .save_audit_files import FILE_UNASKED, NO_ARGUMENT_RULE, UNPACKED, KeptFiles
 from .save_audit_moves import Moves
 from .save_audit_names import (
     LINK_ELSEWHERE,
     OTHER_EPISODE,
     OTHER_VERSION,
+    TAKEN_NAME,
     Names,
     Places,
     with_reasons,
@@ -81,6 +101,7 @@ from .save_audit_pages import (
     EARLIER_MISSTATED,
     EARLIER_TEXT,
     EARLIER_UNSAID,
+    PYTHON_REFUSES,
     REPLACED_HEADER,
     REPLACED_NOTE,
     REPLACED_TEXT,
@@ -105,8 +126,17 @@ from .save_audit_pages import (
     with_sources_of,
     with_text_replaced,
 )
+from .save_audit_registries import Registries
 from .save_audit_row import PAST_VALUE, StoredRow, StoredRows, same, wanted
 from .save_audit_saves import Save, made_ms, request_of
+from .save_audit_units import (
+    NamedUnits,
+    Replacement,
+    with_unit_changed,
+    with_unit_linked,
+    with_unit_replaced,
+)
+from .save_state_accept import OPERATION as ACCEPTED
 from .semantic_language_registry import normalize_label
 from .structured_collections import parse_row_ref
 
@@ -124,6 +154,9 @@ LINKED_VALUE = "linked_value"
 _MOVE = "files.move"
 #: The export of a pack. The file that it leaves is the pack, and no page stands beside that.
 _EXPORT = "pack.export"
+#: The operations whose own rule judges every page that the save changed.
+_WHOLE = frozenset(  # nosemgrep: ep-word-set -- the operations of the write door, which the registry declares
+    {_MOVE, "schema.save", "schema.restore", "schema.bind_project", "schema.unbind_project"})
 
 
 class Asked:
@@ -143,9 +176,10 @@ class Asked:
         self._others = OtherPages(conn, root, self._names, self._left, self._stood, trail or {})
         self._files = KeptFiles(conn, self._names, self._places, self._left, self._proves, self._committed)
         self._moves = Moves(conn, self._names, self._others, self._left, self._proves, self._stood)
-        self._bin = Bin(conn, root, self._names, self._moves, self._committed)
+        self._bin = Bin(conn, root, self._names, self._moves, self._committed, order is not None and order.is_check)
         self._classes = Classes(root, records, self._moves, self._left, self._committed)
         self._packs = Packs(conn, order, self._names, self._left, manifest)
+        registries = Registries(conn, root, self._others, self._left, self._stood)
         #: The save of the core that replaced a page, by the page and the revision that it replaced.
         self._next = {(path, revision): save.token for save in saves for path, (revision, _sha256) in save.replaced.items()}
         self._rules: dict[str, Callable[..., Iterator[str]]] = {  # nosemgrep: ep-word-dict -- the commands and operations that have a rule
@@ -165,6 +199,12 @@ class Asked:
             "files.recover": self._bin.recover,
             "files.classify": self._classes.classify,
             _EXPORT: self._packs.export,
+            NEW_ENTITY: self._entity,
+            ACCEPTED: self._accepted,
+            "schema.save": registries.save,
+            "schema.restore": registries.restore,
+            "schema.bind_project": registries.bind,
+            "schema.unbind_project": registries.unbind,
         }
 
     def save(self, save: Save, revision: int | None) -> dict[str, Any]:
@@ -188,7 +228,7 @@ class Asked:
         unasked = save.originals.keys() - placed if save.path is not None else ()
         classes = [FILE_UNASKED] if unasked else []
         try:
-            if command != _MOVE:
+            if command not in _WHOLE:
                 classes.extend(self._others.judge(save, request, earlier, revision, left))
             if (why := _without_a_rule(command, request)) is not None:
                 raise Unsettled(why)
@@ -240,7 +280,7 @@ class Asked:
         if not all(any(line.strip() in more for more in rest) for line in filled(text)):
             yield ASKED_TEXT
             return
-        asked = {(normalize_label(str(link.get("relation"))), str(link.get("page")).strip()) for link in args.get("links") or ()}
+        asked = _links(args)
         found = self._relations_of(revision)
         if asked:
             is_line = sum(line != SECTION for line in added) == 1
@@ -316,10 +356,172 @@ class Asked:
         yield from self._target(args, save.path, earlier[save.path], revision, left)
         if page_ids.is_page_id(name := args["note"].strip()) and not page_ids.guard_matches(name, _sha256(earlier[save.path])):
             yield OTHER_VERSION  # a short id says which text its caller read, and Python refuses an edit of another one
-        asked, said = with_text_replaced(before, now, [
-            (_text(edit, "old_text"), _text(edit, "new_text"), bool(edit.get("replace_all")))
-            for edit in args.get("edits") or [args]], self._clock(save, revision, left), self._judge(revision))
+        clock = self._clock(save, revision, left)
+        if args["action"] in ("set_tags", "set_fields"):
+            asked, key = (with_tags_set(before, now, args, clock) if args["action"] == "set_tags" else
+                          with_field_set(before, now, args, clock, Path(self._order.vault), left))
+            yield from difference(asked, now.whole, missing=EARLIER_TEXT, owned=("updated", key))
+            return
+        if args["action"] in ("edit_observation", "supersede_observation", "link_observation"):
+            yield from self._unit_edit(save, args, left, before, now, revision, clock)
+            return
+        if args["action"] == "replace_section":
+            asked, said = with_section_changed(
+                before, now, args, _text(args, "heading"), _text(args, "new_text"), clock, self._judge(revision))
+        else:
+            asked, said = with_text_replaced(before, now, [
+                (_text(edit, "old_text"), _text(edit, "new_text"), bool(edit.get("replace_all")))
+                for edit in args.get("edits") or [args]], clock, self._judge(revision))
         yield from with_reasons(said, left)
+        if asked.below != now.below:
+            yield REPLACED_TEXT
+        yield from difference(replace(asked, below=now.below).whole, now.whole, owned=("updated",))
+
+    def _accepted(
+        self, save: Save, args: Mapping[str, Any], left: list[str], earlier: Mapping[str, str], revision: int | None,
+    ) -> Iterator[str]:
+        before, now = self._sides(save, earlier, revision, left)
+        clock = self._clock(save, revision, left)
+        page, said, line = with_accepted(before, now, clock, self._judge(revision))
+        yield from with_reasons(said, left)
+        registry, is_sure = self._places.relations(revision, clock.at)
+        yield from of_suggestion(
+            args, save.path, earlier[save.path], line, self._names, registry, revision, left, is_sure=is_sure)
+        if page.below != now.below:
+            yield REPLACED_TEXT
+        yield from difference(replace(page, below=now.below).whole, now.whole, owned=("updated",))
+
+    def _unit_edit(
+        self, save: Save, args: Mapping[str, Any], left: list[str], before: Page, now: Page, revision: int | None, clock: Clock,
+    ) -> Iterator[str]:
+        """An edit that names one observation of the page."""
+        held = self._held_at(save)
+        if args.get("expected_revision") not in (None, held[0]):
+            yield OTHER_VERSION
+        units = NamedUnits(before, now, save.path, *held)
+        if args["action"] == "link_observation":
+            page, name, is_line = with_unit_linked(units, args, clock)
+            asked = _links(args)
+            if is_line and not self._relations_of(revision) and self._only_cites(asked, now, revision):
+                raise Unsettled("unit_links")  # Python adds the sources of a line to those of its page
+            yield from self._has_links(save, name, asked, left, revision, is_all=False)
+            left.extend(units.unread)
+            yield from self._one_of([page], now, left)
+            return
+        if args["action"] == "supersede_observation":
+            replaced = with_unit_replaced(units, args, _text(args, "text"), clock, self._judge(revision))
+            yield from with_reasons(replaced.said, left)
+            yield from self._replaces(units, replaced, _links(args), left, revision)
+            left.extend(units.unread)
+            yield from self._one_of([replaced.page], now, left)
+            return
+        pages, said = with_unit_changed(units, args, _text(args, "text"), clock, self._judge(revision))
+        yield from with_reasons(said, left)
+        if args.get("links") is not None:
+            unit = units.unit(args["observation"], by_name=False)
+            edited = units.after(unit and unit.anchor)
+            yield from self._has_links(save, edited and edited.anchor, _links(args), left, revision, is_all=True)
+        elif self._conn.execute("SELECT 1 FROM store_relationship_history WHERE revision = ?", (revision,)).fetchone():
+            yield LINKS_LOST  # an edit that names no link changes none
+        left.extend(units.unread)
+        yield from self._one_of(pages, now, left)
+
+    def _has_links(
+        self, save: Save, name: str | None, asked: set[tuple[str, str]], left: list[str], revision: int | None, *, is_all: bool,
+    ) -> Iterator[str]:
+        """Whether the unit ``name`` has the links that it was ``asked`` to have, since the commit of ``revision``: these and no
+        other one where the request names them all (``is_all``), and else these beside the ones that it had."""
+        changed = self._conn.execute(
+            "SELECT s.parent_path, s.anchor, h.action, r.relation_type "
+            "FROM store_relationship_history AS h JOIN store_relationships AS r ON r.id = h.relationship_id "
+            "JOIN store_unit_ids AS s ON s.id = r.source_unit_id WHERE h.revision = ?", (revision,)).fetchall()
+        is_changed = self._conn.execute(
+            "SELECT 1 FROM store_audit WHERE path = ? AND revision > ?", (save.path, revision)).fetchone() is not None
+        if name is None or is_changed and any((path, anchor) != (save.path, name) for path, anchor, *_ in changed):
+            left.append("links")  # the unit has another place or name since
+            return
+        shipped = relation_registry.core_registry()
+        replacing, _ = unit_edges.supersession_edge(shipped, name)
+        if any((path, anchor) != (save.path, name) or action != "add" and (not is_all or relation == replacing)
+               for path, anchor, action, relation in changed):
+            yield LINKS_LOST  # another unit lost or got one, or this one lost what the request leaves alone
+            return
+        found, earlier = self._held_by(save.path, name, revision)
+        if is_all:
+            if any(shipped.resolve(label).definition is None for label, *_ in earlier):
+                left.append("links")  # only the vault's registry knows whether an edit leaves it, or what the request calls it
+                return
+            found += [each for each in earlier if each[0] != replacing]  # an edit leaves what the unit replaced
+        else:
+            named = {(label, self._names.page(page, revision), page.partition("#")[2]) for label, page in asked}
+            if earlier and any(page is None or shipped.resolve(label).canonical != label for label, page, _ in named):
+                left.append("links")  # it can have had the one that is not among the new ones
+                return
+            found += [each for each in earlier if each in named]
+        if asked:
+            yield from self._relations(asked, found, left, revision)
+        elif found:
+            yield LINKS_LOST
+
+    def _held_by(
+        self, path: str | None, name: str, revision: int | None,
+    ) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str]]]:
+        """The kind, the page and the unit of each relation that the unit ``name`` of ``path`` had after the commit of
+        ``revision``: those that this commit added, and the others."""
+        held = self._conn.execute(
+            "SELECT r.relation_type, coalesce(u.parent_path, r.target_page_path), coalesce(u.anchor, ''), r.created_revision "
+            "FROM store_unit_ids AS s JOIN store_relationships AS r ON r.source_unit_id = s.id "
+            "LEFT JOIN store_unit_ids AS u ON u.id = r.target_unit_id WHERE s.parent_path = ? AND s.anchor = ? "
+            "AND r.created_revision <= ? AND (r.retired_revision IS NULL OR r.retired_revision > ?)",
+            (path, name, revision, revision)).fetchall()
+        return [each[:3] for each in held if each[3] == revision], [each[:3] for each in held if each[3] != revision]
+
+    def _replaces(
+        self, units: NamedUnits, made: Replacement, asked: set[tuple[str, str]], left: list[str], revision: int | None,
+    ) -> Iterator[str]:
+        """Whether the store says that the new claim replaces the older one, once, and has the links that were ``asked`` for."""
+        relation, _ = unit_edges.supersession_edge(relation_registry.core_registry(), made.older)
+        edges = self._conn.execute(
+            "SELECT s.anchor, t.anchor, s.parent_path = t.parent_path, t.parent_path, t.id, "
+            # A unit with an older reference can have another name or place since its page was written again.
+            "EXISTS (SELECT 1 FROM store_unit_aliases AS a WHERE a.unit_id IN (s.id, t.id)) "
+            "AND EXISTS (SELECT 1 FROM store_audit AS w WHERE w.path IN (s.parent_path, t.parent_path) AND w.revision > h.revision) "
+            "FROM store_relationship_history AS h JOIN store_relationships AS r ON r.id = h.relationship_id "
+            "JOIN store_unit_ids AS s ON s.id = r.source_unit_id JOIN store_unit_ids AS t ON t.id = r.target_unit_id "
+            "WHERE h.revision = ? AND h.action = 'add' AND r.relation_type = ?", (revision, relation)).fetchall()
+        edge = next((each for each in edges if each[:3] == (made.newer, made.older, 1)), None)
+        if edge is None:
+            if any(each[5] for each in edges):
+                left.append("links")
+            else:
+                yield LINKS_LOST
+            return
+        *_, path, target, _ = edge
+        before = self._conn.execute(
+            "SELECT s.anchor FROM store_relationships AS r JOIN store_unit_ids AS s ON s.id = r.source_unit_id "
+            "WHERE r.target_unit_id = ? AND r.relation_type = ? AND s.parent_path = ? AND r.created_revision < ? "
+            "AND (r.retired_revision IS NULL OR r.retired_revision >= ?)", (target, relation, path, revision, revision)).fetchall()
+        if any(name in units.taken for name, in before):
+            yield PYTHON_REFUSES  # another claim of the page had replaced it
+        found = self._relations_of(revision)
+        if (own := (relation, path, made.older)) not in found:
+            yield LINKS_LOST
+            return
+        found.remove(own)
+        if asked and not found and any(label == relation for label, _ in asked):
+            left.append("links")  # the caller can have named the same relation
+        elif asked:
+            yield from self._relations(asked, found, left, revision)
+        elif found:
+            yield LINKS_LOST
+
+    @staticmethod
+    def _one_of(pages: list[str], now: Page, left: list[str]) -> Iterator[str]:
+        """What sets the page ``now`` apart from one of the ``pages`` that Python can have made. Where the vault's registry
+        says which one it is, a later one is the right one only for some registries."""
+        asked = next((each for each in map(Page.of, pages) if each.below == now.below), Page.of(pages[0]))
+        if len(pages) > 1 and asked.below != Page.of(pages[0]).below:
+            left.append("unit_place")
         if asked.below != now.below:
             yield REPLACED_TEXT
         yield from difference(replace(asked, below=now.below).whole, now.whole, owned=("updated",))
@@ -363,6 +565,23 @@ class Asked:
         if marked.below != after.below:
             yield REPLACED_NOTE
 
+    def _entity(
+        self, save: Save, args: Mapping[str, Any], left: list[str], earlier: Mapping[str, str], revision: int | None,
+    ) -> Iterator[str]:
+        path = str(save.path)
+        if path in earlier:
+            yield TAKEN_NAME
+            return
+        now, clock = self._now(save, left, revision), self._clock(save, revision, left)
+        definition = self._places.entity_type(_text(args, "entity_type"), revision, clock.at)
+        if definition is None:
+            raise Unsettled("entity_type")
+        page, said = entity_page(
+            now, args, definition, clock, self._judge(revision, path), lambda target: self._names.page(target, revision, path))
+        yield from with_reasons(said, left)
+        yield from difference(page, now.whole)
+        yield from self._places.of_entity(path, revision, args, definition, clock, left)
+
     def _recap(
         self, save: Save, args: Mapping[str, Any], left: list[str], earlier: Mapping[str, str], revision: int | None,
     ) -> Iterator[str]:
@@ -394,12 +613,24 @@ class Asked:
         if save.path not in earlier:
             raise Wrong(EARLIER_UNSAID)  # it made a page instead, or did not keep the text of the one that it changed
         before = earlier[save.path]
-        if not self._stood(before, save.path, save.replaced[save.path][0]):
+        if not self._stood(before, save.path, self._held_at(save)[0]):
             raise Unsettled("earlier_text_unproved")
+        if save.path in save.kept:
+            # The save says that the page kept its bytes, and `save_audit_child` holds the store against that.
+            page = Page.before(_with_line_feeds(before, left))
+            return page, page
         if (after := self._left(save.path, revision, before)) is None:
             raise Unsettled("changed_since")
         found = Page.before(_with_line_feeds(before, left))
         return found, Page.after(_with_line_feeds(after, left), found)
+
+    @staticmethod
+    def _held_at(save: Save) -> tuple[int, str]:
+        """The revision and the hash of the page that ``save`` changed, as its journal has them."""
+        held = save.replaced.get(str(save.path)) or save.kept.get(str(save.path))
+        if held is None:
+            raise Wrong(EARLIER_UNSAID)
+        return held
 
     def _clock(self, save: Save, revision: int | None, left: list[str]) -> Clock:
         """The clock that ``save`` can have had, from the moment at which the store dates its commit."""
@@ -568,10 +799,19 @@ class Asked:
 
 def _without_a_rule(command: str, args: Mapping[str, Any]) -> str | None:
     """Why no rule judges a save with this request, if none does. The core gets no such save (`save_route.not_ready`)."""
-    rule = JUDGED[command]
-    if command == "edit_note" and (action := _text(args, "action")) not in rule.operations:
-        return f"no_rule_for_{action}"
-    return NO_ARGUMENT_RULE if rule.without_a_rule(args) else None
+    rule, unread = JUDGED[command], set()
+    if command == "edit_note":
+        _text(args, "action")
+        if (operation := edit_operation(args)) not in rule.operations:
+            return f"no_rule_for_{operation}"
+        # The rule of one action does not read what only another one takes.
+        unread = {name for name, value in args.items() if value is not None} - public_tools.edit_arguments((args["action"],))
+    return NO_ARGUMENT_RULE if unread or rule.without_a_rule(args) else None
+
+
+def _links(args: Mapping[str, Any]) -> set[tuple[str, str]]:
+    """The relations that a request names: the kind and the page of each."""
+    return {(normalize_label(str(link.get("relation"))), str(link.get("page")).strip()) for link in args.get("links") or ()}
 
 
 def _text(args: Mapping[str, Any], name: str) -> str:

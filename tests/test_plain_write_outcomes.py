@@ -15,11 +15,7 @@ from evermatter import (
     commands,
     mutation_terminal,
     operation_entries,
-    relation_options,
-    relation_registry,
     relation_review,
-    serving_vault,
-    write_intake_kept,
     writer_lease,
 )
 from evermatter import server as server_module
@@ -108,24 +104,22 @@ def test_the_ignored_fields_warning_names_each_field_the_caller_sent(vault: Path
     ]
 
 
-def test_a_page_that_needs_review_refuses_a_commit_that_lacks_the_hash(vault: Path) -> None:
+def test_a_commit_that_lacks_the_review_hash_saves_and_says_so(vault: Path) -> None:
     _seed_peer(vault)
     arguments = _unconnected_page()
     validation = commands.op_remember(vault, validate_only=True, **arguments)
     assert validation["relation_review_hash"] == validation["draft_hash"]
 
-    with pytest.raises(ValueError) as refused:
-        commands.op_remember(
-            vault,
-            **_commit_arguments(arguments, validation),
-            relation_disposition="reviewed_none",
-            relation_review_reason=REASON,
-        )
+    saved = commands.op_remember(
+        vault,
+        **_commit_arguments(arguments, validation),
+        relation_disposition="reviewed_none",
+        relation_review_reason=REASON,
+    )
 
-    text = str(refused.value)
-    assert text.startswith("INVALID_RELATION_REVIEW")
-    assert "(missing: ['relation_review_hash'])" in text
-    assert "validate_only" in text
+    assert (vault / saved["path"]).is_file()
+    (dropped,) = [text for text in saved["warnings"] if "which lacks relation_review_hash." in text]
+    assert "validate_only" in dropped
 
 
 def test_validation_names_the_review_fields_a_commit_would_lack(vault: Path) -> None:
@@ -230,15 +224,16 @@ def _leaf_call(mcp, name: str, arguments: dict) -> dict:
     return result.structured_content
 
 
-def test_a_review_error_through_the_tool_names_the_field_and_never_an_empty_list(
+def test_an_incomplete_review_through_the_tool_saves_and_names_the_dropped_field(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     mcp = _mcp(monkeypatch)
     _seed_peer(vault)
     arguments = _unconnected_page()
     validation = _leaf_call(mcp, "remember", {**arguments, "validate_only": True})
+    reviews_before = relation_review.load_relation_reviews(vault)
 
-    refused = _leaf_call(
+    saved = _leaf_call(
         mcp,
         "remember",
         {
@@ -248,53 +243,24 @@ def test_a_review_error_through_the_tool_names_the_field_and_never_an_empty_list
         },
     )
 
-    assert set(refused) == {"error", "store"}
-    assert refused["error"]["code"] == "INVALID_RELATION_REVIEW"
-    assert "relation_review_hash" in refused["error"]["message"]
-    assert "(missing: [])" not in refused["error"]["message"]
-    assert refused["error"]["message"].startswith("Not saved:")
-    assert refused["error"]["message"].endswith(
-        f"{write_intake_kept.INPUT_KEPT} {serving_vault.FAILED_WRITE_RULE}"
-    )
-    assert refused["error"]["kept"]["ref"] not in refused["error"]["message"]
+    assert "error" not in saved, saved
+    assert [warning for warning in saved["warnings"] if "relation_review_hash" in warning], saved
+    assert relation_review.load_relation_reviews(vault) == reviews_before
 
 
-def test_the_public_tool_asks_for_a_reason_when_a_page_stands_alone(
+def test_the_public_tool_saves_a_page_that_stands_alone_and_records_a_reason_it_is_given(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     mcp = _mcp(monkeypatch)
     _seed_peer(vault)
-    page = {"title": "Alone", "content": _PAGE}
 
-    refused = _call(mcp, "create_note", page)
-    saved = _call(mcp, "create_note", {**page, "unlinked_reason": REASON})
+    saved = _call(mcp, "create_note", {"title": "Alone", "content": _PAGE})
+    decided = _call(mcp, "create_note", {"title": "Alone too", "content": _PAGE, "unlinked_reason": "A reason."})
 
-    assert refused["error"]["code"] == "RELATION_DISPOSITION_MISSING"
-    assert refused["error"]["retry"]["arguments"] == {"unlinked_reason": "<why this page stands alone>"}
-    assert saved["title"] == "Alone"
-    assert relation_review.load_relation_reviews(vault)[-1].reason == REASON
-
-
-def test_the_public_tool_names_what_links_a_page_that_stands_alone_so_one_retry_lands(
-    vault: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Defect: the refusal of a page with no link offered only a reason to stand alone, so an agent that had a
-    related page guessed a relation, and the guess was refused again. It names the relations that qualify and
-    the prose link, and a retry with the first listed relation lands."""
-    mcp = _mcp(monkeypatch)
-    peer = _seed_peer(vault).removesuffix(".md")
-    page = {"title": "Alone", "content": _PAGE}
-
-    refused = _call(mcp, "create_note", page)
-    relation = refused["error"]["candidates"][0]
-    saved = _call(mcp, "create_note", {**page, "content": f"{_PAGE}\n## Relations\n\n- {relation} [[{peer}]]\n"})
-
-    named = relation_options.named_relations(relation_registry.load_registry(vault))
-    assert refused["error"]["code"] == "RELATION_DISPOSITION_MISSING"
-    assert refused["error"]["candidates"] == list(named)
-    assert all(key in refused["error"]["message"] for key in named)
-    assert "prose link" in refused["error"]["message"]
-    assert saved["title"] == "Alone"
+    assert (saved["title"], saved["not_linked_yet"]) == ("Alone", True)
+    assert decided["title"] == "Alone too"
+    assert "not_linked_yet" not in decided
+    assert [review.reason for review in relation_review.load_relation_reviews(vault)].count("A reason.") == 1
 
 
 def _manage_file(vault: Path, **arguments: object) -> dict:

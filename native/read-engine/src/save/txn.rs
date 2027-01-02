@@ -32,9 +32,10 @@ use crate::pointer::{Folder, Pending};
 use crate::protocol::{FileIdentity, Reason, StoreRef};
 use crate::store::{hold_gate_under, PROGRESS_STEPS, STORE_FILE, STORE_SCHEMAS};
 
-/// How long a save waits for its turn, and how long it may then keep every other writer out.
+/// How long a save waits for its turn, and how long it may then keep every other writer out. Python makes a save that ends
+/// here, so the others then wait for both.
 const WAIT: Duration = Duration::from_millis(250);
-pub(super) const HOLD: Duration = Duration::from_millis(250);
+pub(super) const HOLD: Duration = Duration::from_millis(750);
 /// The tokens whose outcome and whose result stay however old the clock makes them, counted by the row numbers that
 /// `store_meta` has given out since: a save takes two, a save of a page puts a third row back (`lineage::keep_naming`),
 /// and each transaction of the records takes one more, Python's too, whose head hash is a new row
@@ -60,6 +61,8 @@ pub struct Order<'a> {
     pub turn_ns: Option<i64>,
     /// The point of the store that the plan was made from, and the way to make it from another one.
     pub planned_at: Point,
+    /// `Request::looked_at`.
+    pub looked_at: Option<u64>,
     pub again: Again<'a>,
     /// `digests.governance` of the frame: the policy that the command decided under, for one that rests on it.
     pub governance: Option<&'a str>,
@@ -156,6 +159,10 @@ fn turn(
     let waiting = Waiting::raise(&grant.boundary.waiters);
     let boundary = boundary::take(&grant.boundary, until)?;
     reached("boundary");
+    // Before any work of the turn: a save that waited behind another one would do all of it in vain.
+    if order.looked_at.is_some_and(|looked_at| boundary::generation(&grant.boundary.generation) != Some(looked_at)) {
+        return Err(Refusal::LookedBefore);
+    }
     store.busy_timeout(until.saturating_duration_since(Instant::now()).max(Duration::from_millis(1)))?;
     let stop = watched(store)?;
     let tx = store.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| {
@@ -184,6 +191,10 @@ fn turn(
         *record = recorded(order, grant, &plan)?;
         stages.fill(&plan)?;
         stages.note(&plan.writes, journal)?;
+    }
+    // Asked of the plan that is committed, in the transaction that commits it: a removal can end between the two.
+    if (order.command.files_a_source() || plan.writes.iter().any(Write::is_file)) && removed(&tx)? {
+        return Err(Refusal::SourcesRemoved);
     }
     let images = canonical::images(&tx, &plan)?;
     for image in &images {
@@ -243,6 +254,10 @@ fn turn(
         ("created", named(|write| matches!(write, Write::Create { .. }))),
         ("governed", plan.governed.take().map_or(J::Null, J::Str)),
     ];
+    // Such a page has no row in the trail of this revision, and the audit looks for none.
+    if plan.writes.iter().any(|write| matches!(write, Write::Kept { .. })) {
+        pages.push(("kept", named(|write| matches!(write, Write::Kept { .. }))));
+    }
     if let Some((from, to)) = super::moved::paths(&images) {
         pages.push(("moved", J::Arr(vec![J::Arr(vec![J::str(from), J::str(to)])])));
     }
@@ -385,6 +400,15 @@ fn unfenced(store: &Connection) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// Whether the store names a Source that its owner removed for good. Only Python knows such a Source by its keys, and
+/// forgets one that the owner saves again on purpose, so one row leaves every save of a Source to it. A store has the
+/// table once its release can remove a Source.
+fn removed(store: &Connection) -> Result<bool, Refusal> {
+    let holds = |ask: &str| store.query_row(ask, [], |row| row.get::<_, bool>(0));
+    Ok(holds("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'store_removals')")?
+        && holds("SELECT EXISTS(SELECT 1 FROM store_removals)")?)
+}
+
 fn stamp(tx: &Connection, turn: &Turn) -> Result<Stamp, Refusal> {
     let at = "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', ?1, 'unixepoch')";
     let at = tx.query_row(at, [turn.at_ns.div_euclid(1_000_000_000)], |row| row.get(0))?;
@@ -489,7 +513,8 @@ mod tests {
             };
             let order = Order {
                 id: "s1", token: &token, command: Command::AddObservation, args: &Value::Null, store: &store, leases: &leases,
-                turn_ns: None, planned_at: Point { pages: 1, collections: None }, again: &|_| Err(Refusal::Conflict),
+                turn_ns: None, looked_at: None, planned_at: Point { pages: 1, collections: None },
+                again: &|_| Err(Refusal::Conflict),
                 governance: Some("p"), ask: &ask,
             };
             Admitted::ask(&order, canonical::tests::plan(writes), Instant::now() + HOLD).map(|_| ())
@@ -521,7 +546,8 @@ mod tests {
             };
             let order = Order {
                 id: "s1", token: &token, command: Command::AddObservation, args: &Value::Null, store: &store, leases: &leases,
-                turn_ns: None, planned_at: Point { pages: 1, collections: None }, again: &|_| Err(Refusal::Conflict),
+                turn_ns: None, looked_at: None, planned_at: Point { pages: 1, collections: None },
+                again: &|_| Err(Refusal::Conflict),
                 governance: Some("p"), ask: &ask,
             };
             let pages = ["Notes/Harbor/Log.md", "Notes/Pier/Log.md"].map(|page| PageRef::new(page).unwrap());
@@ -576,7 +602,8 @@ mod tests {
         };
         let order = Order {
             id: "s1", token: &token, command: Command::CreateNote, args: &Value::Null, store: &store, leases: &leases,
-            turn_ns: None, planned_at: Point::of(&other).unwrap(), again: &|_| Err(Refusal::Conflict),
+            turn_ns: None, looked_at: None, planned_at: Point::of(&other).unwrap(),
+            again: &|_| Err(Refusal::Conflict),
             governance: Some("p"), ask: &ask,
         };
         let save = || {
@@ -675,7 +702,8 @@ mod tests {
             };
             let order = Order {
                 id: "s1", token: &token, command: Command::SaveEvidence, args: &Value::Null, store: &store, leases: &leases,
-                turn_ns: None, planned_at: Point { pages: 1, collections: None }, again: &|_| Err(Refusal::Conflict),
+                turn_ns: None, looked_at: None, planned_at: Point { pages: 1, collections: None },
+                again: &|_| Err(Refusal::Conflict),
                 governance: Some("p"), ask: &ask,
             };
             let unsigned = Order { governance: None, ..order };

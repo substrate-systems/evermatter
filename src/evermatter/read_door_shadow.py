@@ -193,6 +193,10 @@ _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS withdrawn (
   release TEXT NOT NULL, command TEXT NOT NULL, since TEXT NOT NULL, classes TEXT NOT NULL,
   PRIMARY KEY (release, command))""",
+    # The comparisons that the owner stopped, each for the rest of its release. They stand apart from ``withdrawn``, so
+    # no stop and no new start can write over a wrong reply that a release proved.
+    """CREATE TABLE IF NOT EXISTS stopped (
+  release TEXT NOT NULL, command TEXT NOT NULL, since TEXT NOT NULL, PRIMARY KEY (release, command))""",
 )
 
 
@@ -972,16 +976,24 @@ def named(command: str, arguments: dict[str, Any]) -> tuple[str | None, str | No
     """What a request asked for, and a digest that tells equal requests. Neither holds what was said in a conversation or
     anything that looks like a credential.
 
-    A service whose owner turned the query log off keeps only the digest, and one that logs no private content neither."""
+    A service whose owner turned the query log off keeps only the digest, and one that logs no private content neither.
+    A Cloud cell keeps the digest alone, in no case the text (``cell_read_compare``)."""
     from . import query_log
-    from .governance import scrubber
     from .privacy_log import content_private_logging_enabled
 
     if content_private_logging_enabled():
         return None, None
+    text, digest = spelled(command, arguments)
+    return None if query_log._disabled() else text, digest
+
+
+def spelled(command: str, arguments: dict[str, Any]) -> tuple[str, str]:
+    """A request as a row may spell it, and its digest, whatever the service keeps of the two."""
+    from .governance import scrubber
+
     kept, _ = scrubber.scrub_value(_without_what_was_said(arguments))
     text = json.dumps([command, kept], sort_keys=True, ensure_ascii=False, default=str)
-    return None if query_log._disabled() else text, hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+    return text, hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
 def _outcome(compared: Compared | None, reason: str | None) -> tuple[str | None, str | None, bool, bool]:
@@ -1034,14 +1046,28 @@ class Shadow:
             return
         with self._connection:
             self._connection.execute("UPDATE reads SET request = NULL, input = NULL WHERE coalesce(cut, 0) < ?", (_RULE,))
-        # A row that an earlier release deleted still stands in the free parts of the file, so the file is written anew.
-        self._connection.execute("VACUUM")
-        # The old pages also stand in the log beside the file.
-        if self._connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
+        if not self._written_anew():
             return  # somebody reads the store: the next start tries again
         with self._connection:
             self._connection.execute("UPDATE reads SET cut = ? WHERE coalesce(cut, 0) < ?", (_RULE, _RULE))
         self._connection.execute(f"PRAGMA user_version = {_RULE}")
+
+    def _written_anew(self) -> bool:
+        """Write the file without what its rows no longer say. False while somebody else reads it."""
+        # A row that an earlier release deleted still stands in the free parts of the file, so the file is written anew.
+        self._connection.execute("VACUUM")
+        # The old pages also stand in the log beside the file.
+        return not self._connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+
+    def forget_rows(self, *, before: float = float("inf")) -> bool:
+        """Delete the rows from before a time, or every row once nothing is compared any more. Their counts stay, and so do
+        the withdrawn commands. The result says whether the file has none of them any more."""
+        with self._lock:
+            with self._connection:
+                for blocks in (False, True):
+                    self._count_without_rows(self._too_old(blocks, 0, before))
+            self._summary = self._handed_back = None
+            return self._written_anew()
 
     def close(self) -> None:
         self._connection.close()
@@ -1073,25 +1099,29 @@ class Shadow:
                 "INSERT INTO reads (at, release, command, copy, canary, reason, moved, request, input,"
                 " worker_ms, door_ms, timings, cut, judge, retry_of, verdict, classes, blocks, whole)"
                 " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
-            self._connection.executemany(
-                "INSERT INTO judged_tallies VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-                " ON CONFLICT DO UPDATE SET count = count + excluded.count, since = MIN(since, excluded.since)",
-                [*((JUDGE, __version__, tally.command, tally.canary, tally.reason, "", False, "", now, tally.count)
-                   for tally in tallies), *self._too_old()])
+            self._count_without_rows([
+                *((JUDGE, __version__, tally.command, tally.canary, tally.reason, "", False, "", now, tally.count)
+                  for tally in tallies),
+                *self._too_old(False, KEPT_ROWS), *self._too_old(True, KEPT_BLOCKING)])
             self._summary = self._handed_back = None
 
-    def _too_old(self) -> list[tuple[Any, ...]]:
-        """Delete the rows past the two limits, keeping one count per original request under its own judge."""
+    def _count_without_rows(self, counted: list[tuple[Any, ...]]) -> None:
+        self._connection.executemany(
+            "INSERT INTO judged_tallies VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            " ON CONFLICT DO UPDATE SET count = count + excluded.count, since = MIN(since, excluded.since)", counted)
+
+    def _too_old(self, blocks: bool, limit: int, before: float = float("inf")) -> list[tuple[Any, ...]]:
+        """Delete the rows past a limit that are from before a time, of those that forbid a switch or of the others. What to
+        count in their place: one per original request, under its own judge."""
         counted = []
-        for blocks, limit in ((False, KEPT_ROWS), (True, KEPT_BLOCKING)):
-            old = self._connection.execute(
-                "SELECT id, judge, release, command, canary, reason, verdict, whole, at, classes, retry_of"
-                " FROM reads WHERE blocks = ? ORDER BY id DESC LIMIT -1 OFFSET ?", (blocks, limit)).fetchall()
-            for _, judge, release, command, canary, reason, verdict, whole, at, classes, retry in old:
-                if retry is None:
-                    counted += [(judge, release, command, canary, reason or "", verdict or "", whole, cls, at, 1)
-                                for cls in ("", *json.loads(classes or "[]"))]
-            self._connection.executemany("DELETE FROM reads WHERE id = ?", [row[:1] for row in old])
+        old = self._connection.execute(
+            "SELECT id, judge, release, command, canary, reason, verdict, whole, at, classes, retry_of"
+            " FROM reads WHERE blocks = ? AND at < ? ORDER BY id DESC LIMIT -1 OFFSET ?", (blocks, before, limit)).fetchall()
+        for _, judge, release, command, canary, reason, verdict, whole, at, classes, retry in old:
+            if retry is None:
+                counted += [(judge, release, command, canary, reason or "", verdict or "", whole, cls, at, 1)
+                            for cls in ("", *json.loads(classes or "[]"))]
+        self._connection.executemany("DELETE FROM reads WHERE id = ?", [row[:1] for row in old])
         return counted
 
     def compared(self, copy: str, *, judged: bool = True) -> Compared | None:
@@ -1129,6 +1159,19 @@ class Shadow:
         self._decide("INSERT OR REPLACE INTO withdrawn (release, command, since, classes) VALUES (?, ?, ?, 'null')",
                      (__version__, command, datetime.now(UTC).isoformat(timespec="seconds")))
 
+    def stopped(self) -> dict[str, dict[str, Any]]:
+        """The commands whose comparison the owner stopped in this release, and since when."""
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT command, since FROM stopped WHERE release = ? ORDER BY command", (__version__,)).fetchall()
+        return {command: {"classes": [read_door.STOPPED], "since": since} for command, since in rows}
+
+    def stop(self, command: str, since: str) -> None:
+        self._decide("INSERT OR REPLACE INTO stopped (release, command, since) VALUES (?, ?, ?)", (__version__, command, since))
+
+    def start(self, command: str) -> None:
+        self._decide("DELETE FROM stopped WHERE release = ? AND command = ?", (__version__, command))
+
     def _decide(self, statement: str, values: tuple[str, ...]) -> None:
         """Write what the next door has to know. A power cut must not take this one, so it waits for the disk."""
         with self._lock:
@@ -1160,16 +1203,16 @@ class Shadow:
 
     def against(self, command: str) -> list[str]:
         """What forbids, by the reads of the running release, that the engine answers ``command``."""
-        return self._this_release(command)["blocks_a_switch"]
+        return self.this_release(command)["blocks_a_switch"]
 
     def against_return(self, command: str) -> list[str]:
         """What forbids that a withdrawn command is served again with nobody looking: also a read that may have shown a
         page too many and that no second read confirmed."""
-        found = self._this_release(command)
-        undecided = f"{reply_judge.GOVERNANCE} differences that no second read confirmed: {found['undecided']}"
-        return [*found["blocks_a_switch"], *([undecided] if found["undecided"] else [])]
+        found = self.this_release(command)
+        return [*found["blocks_a_switch"], *undecided(found)]
 
-    def _this_release(self, command: str) -> dict[str, Any]:
+    def this_release(self, command: str) -> dict[str, Any]:
+        """What ``summary`` says of the command in the running release, also of one that nobody read yet."""
         found = self.summary().get(command)
         if found is not None:
             return found["this_release"]
@@ -1300,6 +1343,8 @@ class Shadow:
             # evidence is small or partial: the share of equal replies, too few comparisons or different requests, and too
             # many reads that could not be compared.
             "blocks_a_switch": [*kinds, *others, *more],
+            # The second kind alone.
+            "warnings": more,
             # The reads with a ``governance`` difference that no second read confirmed: a person looks at them.
             "undecided": undecided,
             # From here on only the rows that are still kept: a dropped row can only lower the number of requests.
@@ -1344,6 +1389,12 @@ class Shadow:
             f"budget_{budget}": _shares([
                 door_ms if served and least <= budget else min(door_ms, budget + silence) + worker_ms
                 for served, worker_ms, door_ms, least in reads]) for budget in sorted({*_BUDGETS_MS, own})}
+
+
+def undecided(found: dict[str, Any]) -> list[str]:
+    """Say how many reads may have shown a page too many without a second read that confirmed it."""
+    count = found["undecided"]
+    return [f"{reply_judge.GOVERNANCE} differences that no second read confirmed: {count}"] if count else []
 
 
 def _timed(command: str, rows: list[tuple[Any, ...]]) -> list[tuple[bool, float, float, float]]:

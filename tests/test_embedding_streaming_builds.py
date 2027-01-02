@@ -12,7 +12,6 @@ from evermatter.embedding_index import CHUNK_PATH_LOG, EmbeddingIndex, occurrenc
 @pytest.fixture
 def root(tmp_path, monkeypatch):
     (tmp_path / "Knowledge Base").mkdir()
-    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "numpy")
     monkeypatch.setattr(embeddings, "_MODEL", None)
     embeddings.clear_embedding_indexes()
     return tmp_path
@@ -270,17 +269,8 @@ def test_deferred_replay_retains_all_captured_receipts_after_later_batch_failure
     assert len(index.all_vectors()[0]) == 2
 
 
-@pytest.mark.parametrize("backend", ["numpy", "sqlite-vec"])
-@pytest.mark.parametrize("failure", ["identity", "mirror", "swap"])
-def test_rebuild_publication_failure_rolls_back_rows_identity_tokens_and_mirror(
-    root, monkeypatch, backend, failure
-):
-    from evermatter import vecstore
-
-    if backend == "sqlite-vec":
-        pytest.importorskip("sqlite_vec", reason="vec0 mirror checks require the embeddings extra")
-    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", backend)
-    vecstore.reset_load_memo()
+@pytest.mark.parametrize("failure", ["identity", "swap"])
+def test_rebuild_publication_failure_rolls_back_rows_identity_and_tokens(root, monkeypatch, failure):
     index = EmbeddingIndex(root)
     index.upsert_file("old.md", ["old"], vectors(1), 1)
     _, retained = index.all_vectors()
@@ -299,14 +289,6 @@ def test_rebuild_publication_failure_rolls_back_rows_identity_tokens_and_mirror(
             raise sqlite3.OperationalError("after identity")
 
         monkeypatch.setattr(recall_space, "write_identity", failing)
-    elif failure == "mirror":
-        original = index._publication_vec
-
-        def failing(conn, identity):
-            original(conn, identity)
-            raise sqlite3.OperationalError("after mirror")
-
-        monkeypatch.setattr(index, "_publication_vec", failing)
     else:
         original = sidecar_store.bump_generation_for_reset
 
@@ -324,22 +306,10 @@ def test_rebuild_publication_failure_rolls_back_rows_identity_tokens_and_mirror(
     np.testing.assert_array_equal(index.all_vectors()[1], vectors(1))
     conn = index._connect()
     assert conn.execute("SELECT COUNT(*) FROM embedding_build_runs").fetchone()[0] == 0
-    if backend == "sqlite-vec":
-        assert index._vec.try_load(conn)
-        assert (
-            "float[8]"
-            in conn.execute("SELECT sql FROM sqlite_master WHERE name = 'vec_chunks'").fetchone()[0]
-        )
-        assert conn.execute("SELECT COUNT(*) FROM vec_chunks").fetchone()[0] == 1
     conn.close()
 
 
-def test_batch_failure_after_mirror_and_token_rolls_back_entire_parent_group(root, monkeypatch):
-    from evermatter import vecstore
-
-    pytest.importorskip("sqlite_vec", reason="vec0 mirror checks require the embeddings extra")
-    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "sqlite-vec")
-    vecstore.reset_load_memo()
+def test_batch_failure_after_the_token_rolls_back_entire_parent_group(root, monkeypatch):
     index = EmbeddingIndex(root)
     index.upsert_file("old.md", ["old"], vectors(1), 1)
     before = token(index)
@@ -350,7 +320,7 @@ def test_batch_failure_after_mirror_and_token_rolls_back_entire_parent_group(roo
         assert conn.in_transaction
         assert not index._lock._is_owned()
         assert EmbeddingIndex(root).all_vectors()[0] == [("old.md", 0)]
-        raise sqlite3.OperationalError("after batch mirror")
+        raise sqlite3.OperationalError("after batch token")
 
     monkeypatch.setattr(sidecar_store, "bump_generation_for_paths", fail)
     with pytest.raises(sqlite3.OperationalError):
@@ -360,10 +330,6 @@ def test_batch_failure_after_mirror_and_token_rolls_back_entire_parent_group(roo
         )
     assert token(index) == before
     np.testing.assert_array_equal(index.all_vectors()[1], vectors(1))
-    conn = index._connect()
-    assert index._vec.try_load(conn)
-    assert conn.execute("SELECT COUNT(*) FROM vec_chunks").fetchone()[0] == 1
-    conn.close()
 
 
 def test_batch_invalidation_preserves_a_reader_at_committed_or_later_token(root, monkeypatch):

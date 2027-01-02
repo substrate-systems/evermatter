@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import sqlite3
 import threading
 from contextlib import closing
@@ -24,6 +25,7 @@ from test_vault_store_served import call, store_thread, stored, worker_writes  #
 
 from evermatter import (
     access,
+    capabilities,
     due_state,
     due_state_queue,
     held_fs,
@@ -31,6 +33,7 @@ from evermatter import (
     project_keys,
     relation_registry,
     review_state,
+    save_files_beside,
     save_route,
     save_state,
     save_state_move,
@@ -178,6 +181,21 @@ def test_the_owner_turns_the_question_off(door):
     assert door.settled()["routing"]["is_quiet"] is True
 
 
+def test_the_advice_of_a_note_is_spelled_for_the_app_that_asks(door, monkeypatch):
+    """Catches a call in an answer that the asking app does not have, because another app asked before it: the registries
+    stand, so everything else of this part is kept from one save to the next."""
+    said = []
+    for shape in ("public", "grouped", "public"):
+        monkeypatch.setattr(capabilities, "current_tool_shape", lambda shape=shape: shape)
+        said.append({name: door.now()[name] for name in ("untyped", "generic", "relate")})
+    public, grouped, again = said
+
+    assert "`inspect_memory(operation='connections.suggest_relations')`" in public["relate"]
+    assert "`connect_memory(operation='suggest-relations')`" in grouped["relate"]
+    assert public["untyped"] != grouped["untyped"]
+    assert again == public
+
+
 def test_a_page_in_the_trash_is_a_file_that_an_editor_lists(door):
     """Catches a short link to a name that an editor now finds twice."""
     page = remember(door, "Quokka map", "[technique] Draw the burrows.")["path"]
@@ -221,7 +239,7 @@ def test_no_project_is_known_while_the_registry_does_not_load(tmp_path):
     path.write_text("projects: [harbor\n", encoding="utf-8")
     assert save_state_notes.projects(tmp_path) == []
     path.unlink()
-    assert save_state_notes.projects(tmp_path) == sorted(project_keys._fallback_registry().keys)
+    assert save_state_notes.projects(tmp_path) == [], "Python writes a missing registry anew"
 
 
 def test_a_change_of_any_registry_or_of_the_access_rules_is_one_that_the_core_looks_for(stored):  # noqa: F811
@@ -608,6 +626,87 @@ def test_a_remark_names_the_page_inputs_of_its_state(door, monkeypatch):
     assert project_keys.registry_relpath(door.root) in seen
     assert not {path for path in seen if not path.startswith(tuple(trail["read_from"]))
                 or path.startswith(tuple(trail["not_from"]))}, sorted(seen)
+
+
+def walks_here(monkeypatch) -> list[Path]:
+    """The walks of the whole vault that this thread makes from now on. The service builds its corpus meanwhile, which takes
+    a walk of its own at any time."""
+    walk, walks, here = semantic_contract._disk_page_census, [], threading.current_thread()
+
+    def walked(root: Path):
+        if threading.current_thread() is here:
+            walks.append(root)
+        return walk(root)
+
+    monkeypatch.setattr(semantic_contract, "_disk_page_census", walked)
+    return walks
+
+
+def test_a_state_takes_the_census_of_the_watch_and_walks_only_without_one(door, monkeypatch):
+    """Catches a save that walks each folder of the vault once more for what its watch has just seen, and a state that keeps
+    the files of an earlier census."""
+    census, walks = semantic_contract._disk_page_census, walks_here(monkeypatch)
+
+    def stated(files: object = None) -> dict[str, Any]:
+        with request_scope(owner_principal(surface="mcp")), read.snapshot(door.root) as view:
+            return door.kept.at(view, save_route._PORTED["add_observation"], (), files)["inputs"]
+
+    seen = census(door.root)
+    stated(seen)  # a part that is read for the first time may walk
+    walks.clear()
+    stated(seen)
+    assert not walks
+    loose = door.root / "Beside the store.md"
+    loose.write_text("# An invented page beside the store\n", encoding="utf-8")
+    assert loose.name not in json.dumps(sorted(stated(seen)["loose_files"]))
+    assert loose.name in json.dumps(sorted(stated(census(door.root))["loose_files"]))
+    walks.clear()
+    assert loose.name in json.dumps(sorted(stated()["loose_files"])) and walks
+
+
+@pytest.mark.parametrize("below", ["", "Beside", "Beside/Deeper", "Knowledge Base/Records/Loose shelf"])
+def test_the_kept_census_says_what_a_walk_says(door, monkeypatch, below):
+    """Catches a save that no longer hears of a file that came, went, changed or became a link, in any kind of folder, and
+    a look that walks the whole vault though nothing came that the store does not own."""
+    walk, walks = semantic_contract._disk_page_census, walks_here(monkeypatch)
+    folder = door.root / below
+    folder.mkdir(parents=True, exist_ok=True)
+    page, other, away = folder / "Loose.md", folder / "Other.md", door.root / "Away"
+    (door.root / "Elsewhere").mkdir()
+
+    def same(*, walked: bool | None = None) -> None:
+        walks.clear()
+        assert save_files_beside.census(door.root) == walk(door.root)
+        assert walked is None or bool(walks) is walked, "the look walked" if walks else "nobody walked"
+
+    same()
+    same(walked=False)
+    for change in (
+        lambda: page.write_text("# One\n", encoding="utf-8"),
+        lambda: page.write_text("# Another text\n", encoding="utf-8"),
+        lambda: (folder / "Loose.sync-conflict-20270102.md").write_text("# A copy of another device\n", encoding="utf-8"),
+        lambda: (folder / "Loose.sync-conflict-20270102.md").unlink(),
+        lambda: page.chmod(0o600),
+        lambda: page.rename(other),
+        lambda: os.link(other, page),
+        page.unlink,
+        lambda: page.symlink_to(other),
+        lambda: (page.unlink(), page.write_text("# A page where the link was\n", encoding="utf-8")),
+        page.unlink,
+        lambda: page.symlink_to(door.root / "nowhere.md"),
+        page.unlink,
+        lambda: folder.rename(away) if below and not below.startswith("Knowledge Base") else other.unlink(),
+        lambda: (folder.mkdir(exist_ok=True), (folder / "Linked").symlink_to(door.root / "Elsewhere")),
+        lambda: (folder / "Linked").unlink(),
+    ):
+        change()
+        same()
+    (folder / "notes.txt").write_text("An invented remark.", encoding="utf-8")
+    same(walked=False)
+    projected = kb_root(door.root) / "Notes/Insights/Projected by the store.md"
+    projected.parent.mkdir(parents=True, exist_ok=True)
+    projected.write_text("# An invented page\n", encoding="utf-8")
+    same(walked=False)
 
 
 def test_a_remark_reads_no_index_page_after_another_save(door, monkeypatch):

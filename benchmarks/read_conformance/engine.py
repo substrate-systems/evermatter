@@ -43,6 +43,7 @@ from evermatter import (
     runtime_state,
     source_corrections,
     structured_collections,
+    writer_lease,
 )
 from evermatter import vault as vault_module
 from evermatter.collection_store import connection, schema
@@ -169,8 +170,17 @@ async def _called(
         answers.append(ask(*given))
         return answers[-1]
 
+    def stated(_seconds: float) -> dict[str, Any]:
+        """The coordinator's status, which a door gets from its worker. This process is the worker too."""
+        door = read_door.ATTEMPT.set(None)
+        try:
+            return writer_lease.get_manager().client.stated()
+        finally:
+            read_door.ATTEMPT.reset(door)
+
     replaced = {
         read_door: {"command_dispatcher": lambda: dispatch, "in_door": lambda: read_door.ATTEMPT.get() is not None,
+                    "coordinator_status": stated,
                     "commands_in": lambda *_modes: (command,),
                     "budget_ms": lambda *given, **more: budget_ms(*given, **more) + int(SPARE_SECONDS * 1000)},
         read_door_serve: {"_slot": _slot, "_ask": kept, "RECEIPT_SECONDS": SPARE_SECONDS},

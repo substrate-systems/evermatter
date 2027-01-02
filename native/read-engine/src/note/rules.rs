@@ -64,6 +64,8 @@ pub struct Rules {
     /// no more than that two pages are related.
     pub untyped: Finding,
     pub generic: Finding,
+    /// The advice for a note that nothing connects, as the app that asks spells the call.
+    pub relate: String,
     /// What an answer says of the registry of the relations, whatever the page states.
     pub registry_findings: Vec<Finding>,
     /// The folder of the relation reviews, the one of the history entries, and the log.
@@ -338,6 +340,11 @@ impl Rules {
 
     pub fn note_type(&self, written: &str) -> Option<&NoteType> {
         self.types.get(&casefold(strip(written)))
+    }
+
+    /// Whether `written` is a lifecycle status as the registry spells it.
+    pub fn is_status(&self, written: &str) -> bool {
+        self.statuses.contains_key(written)
     }
 
     /// The class of a page with this status. A page without one is live. None where a vocabulary of the vault decides.

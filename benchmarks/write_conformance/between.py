@@ -1,4 +1,4 @@
-"""Another writer's commit: in the core's twin between its plan and its commit, and in Python's twin before the save.
+"""Another writer's commit: in the core's twin between its plan and its commit, and in Python's twin before the save begins.
 
 In the service the store thread waits while the core saves, so only a process that shares the lease can come between.
 Here the store thread makes that commit itself, and derives its rows. What the core stores must then be what Python
@@ -7,11 +7,14 @@ stores after it, or the core must hand the save back.
 
 from __future__ import annotations
 
+import contextvars
 import sqlite3
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from unittest import mock
 
 from .cases import BACK, TIDE, Edit, Row
 
@@ -19,6 +22,7 @@ if TYPE_CHECKING:
     from evermatter.vault_store.write import StoreChange
 
 _OPERATION = "write_conformance"
+_INDEX_SECONDS = 20.0
 
 #: The path and the text of each page that an edit of this name removed.
 _removed: dict[str, tuple[str, str]] = {}
@@ -101,6 +105,30 @@ def with_writer(vault: Path, work: Callable[[Any], None]) -> None:
 def before(vault: Path, edits: Sequence[Edit | Row]) -> None:
     """Commit ``edits`` now, on the store thread."""
     with_writer(vault, lambda writer: _commit(writer, edits))
+
+
+@contextmanager
+def as_the_save_begins(vault: Path, edits: Sequence[Edit | Row]) -> Iterator[None]:
+    """Commit ``edits`` when a call in this context has named what it changes and its save begins.
+
+    Python refuses the old id of an item whose page changed before the call. An item that changes after its id was read gets
+    another refusal, and only that one can come from both twins."""
+    from evermatter import find, save_route
+
+    run, left = save_route.run, [edits]
+
+    def saving(*arguments: Any, **options: Any) -> Any:
+        if left:
+            # The service begins each save on the store thread. Another writer has nothing of the request that waits here.
+            contextvars.Context().run(on_store_thread(vault, left.pop()))
+            if find.await_query_resolver_build(vault, _INDEX_SECONDS) is None:
+                raise RuntimeError("Python's title index did not come up to the store after another writer's commit")
+        return run(*arguments, **options)
+
+    with mock.patch.object(save_route, "run", saving):
+        yield
+    if left:
+        raise RuntimeError("the call began no save, so no other writer came between")
 
 
 def on_store_thread(vault: Path, edits: Sequence[Edit | Row]) -> Callable[[], None]:

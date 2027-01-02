@@ -137,13 +137,18 @@ fn is_alone(store: &Connection, path: &str) -> Derived<bool> {
 }
 
 /// The paths whose place Python has still to state. A save that has one of them may not commit: it went on with
-/// `PRESUMED` in its place only to find the others, so that Python is asked once for all of them.
+/// `PRESUMED` in its place only to find the others, so that Python is asked once for all of them. A row has the text of a
+/// link here for which it needs the pages without a row (`record::links::Rules`).
 #[derive(Clone, Debug, Default)]
 pub struct Unplaced(Arc<Mutex<BTreeSet<String>>>);
 
 impl Unplaced {
     fn paths(&self) -> MutexGuard<'_, BTreeSet<String>> {
         self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub fn add(&self, name: &str) {
+        self.paths().insert(name.to_owned());
     }
 
     pub fn is_empty(&self) -> bool {
@@ -456,7 +461,7 @@ impl Inputs {
     /// into `unplaced`, and has the place of an ordinary note until then.
     pub fn place(&self, store: &Connection, path: &str) -> Derived<&Place> {
         Ok(self.stated(store, path)?.unwrap_or_else(|| {
-            self.unplaced.paths().insert(path.to_owned());
+            self.unplaced.add(path);
             &PRESUMED
         }))
     }

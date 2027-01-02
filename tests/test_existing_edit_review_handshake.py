@@ -178,7 +178,7 @@ def test_public_edit_guidance_explains_frontmatterless_policy() -> None:
 def _write_page_needing_review(root: Path, relative: str, source: str) -> Path:
     """A page that lies past the activation boundary and holds no relation decision.
 
-    An edit that leaves such a page unconnected is blocked until it records one.
+    An edit that leaves such a page unconnected saves with a warning, or records a decision.
     """
     (root / "Knowledge Base" / "Notes").mkdir(parents=True, exist_ok=True)
     activation_manifest.ensure_manifest(root)
@@ -291,7 +291,7 @@ def test_every_edit_kind_commits_the_exact_validated_bytes_across_a_clock_tick(
         operation=preview_operation,
     )
     semantic = preview["semantic"]
-    assert semantic["contract_result"]["should_block"] is True
+    assert semantic["contract_result"]["relation_disposition"]["kind"] == "missing"
 
     commit_operation = {
         **base_operation,
@@ -419,13 +419,9 @@ def test_full_bootstrap_and_edit_description_teach_both_recovery_paths(
         assert "supports:: [[" in text
         assert "not" in text.lower() or "unsupported" in text.lower()
     reviewed = bootstrap["authoring_contract"]["reviewed_existing_edit"]
-    assert reviewed["validate_call"]["tool"] == "edit_note"
-    assert reviewed["commit_call"]["tool"] == "edit_note"
-    assert reviewed["validate_call"]["arguments"]["operation"]["validate_only"] is True
-    assert (
-        reviewed["commit_call"]["arguments"]["operation"]["relation_disposition"]
-        == "reviewed_none"
-    )
+    assert reviewed["rule"].startswith("an edit needs no link to save")
+    for field in ("reviewed_none", "transition_token", "relation_review_hash"):
+        assert field in reviewed["rule"]
 
 
 def test_travel_append_commits_four_observations(
@@ -480,7 +476,7 @@ def test_travel_append_commits_four_observations(
     assert semantic.get("after_hash") == vault.content_hash(written)
 
 
-def test_commit_without_a_relation_review_hash_names_the_missing_field(
+def test_commit_without_a_relation_review_hash_saves_and_names_the_missing_field(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     source = _source("2026-08-09")
@@ -498,20 +494,18 @@ def test_commit_without_a_relation_review_hash_names_the_missing_field(
         operation={**operation, "validate_only": True},
     )["semantic"]
 
-    with pytest.raises(ValueError) as refused:
-        commands.op_edit_memory(
-            tmp_path,
-            path=PAGE,
-            why="commit without the relation review hash",
-            operation={
-                **operation,
-                "transition_token": semantic["transition_token"],
-                "relation_disposition": "reviewed_none",
-                "relation_review_reason": REVIEW_REASON,
-            },
-        )
+    saved = commands.op_edit_memory(
+        tmp_path,
+        path=PAGE,
+        why="commit without the relation review hash",
+        operation={
+            **operation,
+            "transition_token": semantic["transition_token"],
+            "relation_disposition": "reviewed_none",
+            "relation_review_reason": REVIEW_REASON,
+        },
+    )
 
-    text = str(refused.value)
-    assert text.startswith("INVALID_RELATION_REVIEW")
-    assert "(missing: ['relation_review_hash'])" in text
-    assert "semantic.relation_review_hash" in text
+    assert saved["semantic"]["mutated"] is True
+    (dropped,) = [text for text in saved["warnings"] if "which lacks relation_review_hash." in text]
+    assert "semantic.relation_review_hash" in dropped

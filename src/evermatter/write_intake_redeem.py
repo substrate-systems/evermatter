@@ -288,7 +288,7 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
             raise _kept(error, intake_id, taken, overrides) from None
         if write_intake_kept.commit_answer(error) is True:
             # The save committed and only its reply was lost: it is applied, and a resend of this redeem reads it.
-            reply = {**write_intake.saved_without_reply(), "redeemed": {"ref": ref, "state": write_intake.APPLIED},
+            reply = {**write_intake.saved_without_reply(command, leaf), "redeemed": {"ref": ref, "state": write_intake.APPLIED},
                      **({"saved_before": taken.saved} if taken.saved else {})}
             from .mutation_terminal import whole_landing
 
@@ -635,7 +635,8 @@ def _applied(ref: str, row: Mapping[str, Any] | None, claim: str | None,
     outcome = outcome if isinstance(outcome, Mapping) else {}
     mine = row is not None and claim is not None and row["redeem_key"] == claim
     if mine and "redeemed" in outcome:
-        return outcome  # the reply of the redeem that applied it; a sweep leaves none
+        # The reply of the redeem that applied it. One that a sweep took from the claim has no summary of its own.
+        return {"user_summary": _ALREADY_SAVED, **outcome}
     # The value that only fills the row's slot corrects nothing.
     applied_by_this = mine and not outcome.get("settled_by_resend")
     corrects = row is not None and not applied_by_this and bool(set(overrides) - {row["redeem_fill"]})
@@ -644,15 +645,14 @@ def _applied(ref: str, row: Mapping[str, Any] | None, claim: str | None,
 
 #: The outcome of a redeem that found its row applied and wrote nothing.
 _ALREADY_APPLIED = "already_applied"
+_ALREADY_SAVED = "Already saved: this kept save was applied earlier, so nothing was written now."
 
 
 def _already_applied(ref: str, *, corrects: bool) -> dict[str, Any]:
     from . import write_intake
 
     reply = {
-        "user_summary": (
-            "Already saved: this kept save was applied earlier, so nothing was written now."
-        ),
+        "user_summary": _ALREADY_SAVED,
         "outcome": _ALREADY_APPLIED,
         "mutated": False,
         "redeemed": {"ref": ref, "state": write_intake.APPLIED},
@@ -1376,11 +1376,18 @@ def _claim_stands(
     if read_timeout is None:
         # The sweep checks a collection create's head report, so its save ends applied once the coordinator has
         # acknowledged the head; until then the claim reads "owed", and the row stays for the next pass.
+        stored = manager.idempotency.claim_input(claim)  # now, because the end of the claim clears it
+
         def follow(settled: save_settle.Settled) -> Any:
-            from . import save_door
+            from . import save_door, write_intake_kept
 
             command, principal = caller or ("", "null")
-            return save_door.follow_settled(vault_root, command, settled, login=json.loads(principal))
+            arguments = None
+            if stored is not None:  # the merged call, which can be one of another command than the row's
+                sent = write_intake_kept.Capture.decode(stored)
+                command, arguments = sent.command, sent.leaf()
+            return save_door.follow_settled(
+                vault_root, command, settled, arguments=arguments, login=json.loads(principal))
 
         return manager.idempotency.dead_redeem_claim(
             claim, evidence, report_head=manager.report_collection_head,

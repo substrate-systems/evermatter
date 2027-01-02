@@ -246,7 +246,7 @@ impl Named {
         let is_served: bool = store.query_row(served, [&request.given.request_id], |row| row.get(0))?;
         require(!is_served, ArgsUnported)?;
         let unicode = Unicode::named(&rules.unicode).ok_or_else(|| back(RegistrySkew))?;
-        let links = links::Links::new(links, rules.vault.clone(), &rules.unicode)?;
+        let links = links::Links::new(links, rules.vault.clone(), &rules.unicode, request.unplaced.clone())?;
         Ok(Named { rules, links, target: Target::load(store, &control, found, profile, unicode)?, selector })
     }
 

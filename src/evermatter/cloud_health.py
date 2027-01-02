@@ -7,7 +7,8 @@ platform operator needs only the readiness answer and the cell's content-free
 hourly counts, so a Cloud cell started with `EVERMATTER_CLOUD_HEALTH_PORT` also
 serves the same readiness handler and the counts on that port, and answers
 every other request there with 404. The history path is never served on the
-main port. Local installs never start it.
+main port, and only this port's readiness answer says how the optional read
+engine compares with Python. Local installs never start it.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ import uvicorn
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from .server_assets import READINESS_PATH
+from .server_assets import HEALTH_ONLY, READINESS_PATH
 
 Readiness = Callable[[Request], Awaitable[Response]]
 # cellctl reads the counts here once per cell per UTC day (cellctl's cell_readiness module names it too).
@@ -44,7 +45,7 @@ class _ReadinessOnly:
         if scope["type"] != "http":
             return
         if scope["method"] == "GET" and scope["path"] == READINESS_PATH:
-            response = await self._readiness(Request(scope, receive))
+            response = await self._readiness(Request({**scope, HEALTH_ONLY: True}, receive))
         elif scope["method"] == "GET" and scope["path"] == TRAFFIC_HISTORY_PATH and self._history is not None:
             response = JSONResponse(self._history(), headers={"Cache-Control": "no-store"})
         else:

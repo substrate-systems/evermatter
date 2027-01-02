@@ -4020,8 +4020,10 @@ def main(argv: list[str] | None = None) -> int:
                 runtime=runtime,
                 identity=identity,
             )
+            from . import read_engine_defaults
             from .read_engine_supervisor import ReadEngineSupervisor
 
+            read_engine_defaults.apply()
             supervisor.read_engine = ReadEngineSupervisor.for_service(directory, release=supervisor.serving_release)
             if supervisor.read_engine is not None:
                 runtime.read_engine_socket = supervisor.read_engine.socket_path

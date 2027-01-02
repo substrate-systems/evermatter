@@ -63,8 +63,11 @@ ROUNDS = int(os.environ.get("EVERMATTER_RACE_ROUNDS", "1"))
 CHILD_SECONDS = 300 + 30 * ROUNDS
 KIND = "app-note"
 KEY_META = "io.exomem/idempotency_key"
-#: How long the second save has for its plan in the engine, which refuses it with ``deadline`` after that.
+#: How long the first save is held, in parts of this, for the second one to be read and planned beside it.
 PLAN_MS = 120
+#: How long the second save has in the engine. The saves of one engine take turns, so this includes the time that the first
+#: one is held, and the engine refuses a save with ``deadline`` whose turn comes later.
+SAVE_MS = 10_000
 #: What a busy machine makes the engine say. Such a pair did not overlap, or not as asked, and another pair takes its place.
 BUSY = {"deadline", "boundary_busy", "turn_busy", "engine_timeout"}
 TRIES = 10
@@ -147,7 +150,7 @@ class _Second:
             ids=[uuid.uuid4().hex for _ in range(save_protocol.IDS)])
         self.token = options["token"] if self.resent else save_protocol.new_token()
         self.reply = self._ask("save_source", self.wire, **{
-            **options, "token": self.token, "given": given, "budget_ms": PLAN_MS, "state": {**self._places, "file": file}})
+            **options, "token": self.token, "given": given, "budget_ms": SAVE_MS, "state": {**self._places, "file": file}})
         self.read_by = time.monotonic() - self.reply.timings.get("wall_ms", 0.0) / 1000
 
     def close(self) -> None:
@@ -274,8 +277,8 @@ class _Gate:
             reply = asked.result()
         if second is not None and sent is not None:
             sent.result()
-            # The engine had read the second save before it stood still, so the time for that save's plan ended before the
-            # first could commit. It is not refused for that, so its plan is one of the store before the first save.
+            # The engine had read the second save before it stood still, so that save was under way before the first one
+            # could commit, and then waited for its turn.
             self.overlapped &= second.read_by < stopped and second.reply.reason not in BUSY and reply.reason not in BUSY
         return reply
 
@@ -381,11 +384,6 @@ class _Races:
             if (beside := second.reply) is not None:
                 found["beside"] = (beside.status, beside.reason)
                 found["stated"] = second.filed.state is not None
-                if beside.status == "unsettled":
-                    from evermatter import save_settle
-
-                    settled = await asyncio.to_thread(save_settle.settle, self.vault, second.token)
-                    found["settled"] = (settled.saved, settled.result)
             if beside is not None and beside.status == "saved":
                 replies.append({"error": False, "reply": beside.terminal["leaf_result"]})
             else:
@@ -654,23 +652,14 @@ def test_two_saves_that_the_engine_has_planned_at_once_end_as_one_of_the_orders_
 
 @pytest.mark.parametrize("layout", LAYOUTS)
 def test_what_the_engine_says_to_the_save_that_comes_too_late(raced, layout: str) -> None:
-    """The engine's own answer, before the door makes anything of it."""
+    """The engine's own answer, before the door makes anything of it. The second save looked at the files before the first
+    one committed, so the engine gives it back before it does any work, and Python makes it from a new look."""
     said = {name: {run["beside"] for run in _of(raced[layout], ENGINE, name) if run["overlapped"]} for name in RACES}
-    assert said == {
-        "same_bytes": {("refused", "args_unported")},
-        "same_upload": {("refused", "args_unported")},
-        "same_key": {("unsettled", "token_used")},
-        "same_name": {("saved", None)},
-    }
+    assert said == dict.fromkeys(RACES, {("refused", "looked_before")})
     for name, race in RACES.items():
         # The door holds an upload for one save alone, so the second save of the same upload gets nothing to state.
         stated = {run["stated"] for run in _of(raced[layout], ENGINE, name) if run["overlapped"]}
         assert stated == {race.uploads[0] != race.uploads[1]}, name
-    for run in _of(raced[layout], ENGINE, "same_key"):
-        if run["overlapped"]:
-            is_saved, result = run["settled"]
-            [row] = _files(run["replies"][0])
-            assert is_saved and row["stored_path"] in json.dumps(result, ensure_ascii=False)
 
 
 @pytest.mark.parametrize("layout", LAYOUTS)

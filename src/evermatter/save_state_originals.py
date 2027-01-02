@@ -120,7 +120,7 @@ def state(vault_root: Path) -> dict[str, Any]:
     taxonomy = source_taxonomy.load_taxonomy(vault_root)
     forms = registry.load(instances.select(vault_root, document_forms.SPEC), vault_root)
     chosen = {key: kind for key, kind in taxonomy.kinds.items()
-              if kind.status == _ACTIVE and not kind.reserved_path and key not in source_taxonomy.UNCHOSEN_KINDS}
+              if kind.status == _ACTIVE and not kind.reserved_path and not kind.unchosen}
     with snapshot(vault_root) as view:
         folders = {key: _domain_folders(vault_root, view, taxonomy, kind) for key, kind in chosen.items()}
     return {
@@ -135,6 +135,7 @@ def state(vault_root: Path) -> dict[str, Any]:
                 "domain_folders": folders[key],
             } for key, kind in chosen.items()
         },
+        "kind_names": dict(taxonomy.kind_aliases),
         "domains": {key: domain.path_label for key, domain in taxonomy.domains.items() if domain.status == _ACTIVE},
         "is_flat": _is_flat(vault_root),
         "snapshot": _snapshot(vault_root),

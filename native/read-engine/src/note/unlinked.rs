@@ -172,7 +172,7 @@ fn retired(
         seen_at: store.query_row("SELECT revision FROM store_mode WHERE id = 1", [], |row| row.get(0))?,
         ..RelationChange::default()
     };
-    Ok(Some(Change { change, edges: Vec::new(), reads: Vec::new(), digest }))
+    Ok(Some(Change { change, edges: Vec::new(), reads: Vec::new(), digest, kept: Vec::new() }))
 }
 
 /// The page without the unit and without the line break after it (`_remove_unit`). Refuses a page where the header

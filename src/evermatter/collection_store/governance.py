@@ -103,7 +103,7 @@ def manifest_metadata(
             sensitivity_classes.require_owner_removal(
                 vault_root, carried, data.get(SENSITIVITY) or (), item="the collection's class floor")
             if data.get(SENSITIVITY):
-                sensitivity_classes.validated(vault_root, data[SENSITIVITY], carried)
+                sensitivity_classes.validated(vault_root, data[SENSITIVITY], carried, as_keys=True)
         except sensitivity_classes.SensitivityError as error:
             raise collections.CollectionError(error.code, error.reason) from error
     return _json(_with_sensitivity(metadata, data.get(SENSITIVITY) or []))
@@ -128,8 +128,8 @@ def row_metadata(schema: collections.ItemSchema, values: Mapping[str, Any], meta
 def require_registered(
     vault_root: Path, schema: collections.ItemSchema, values: Mapping[str, Any],
     before: Mapping[str, Any] | None = None,
-) -> None:
-    """Refuse a row that names a `sensitivity` class the registry does not hold. A revision does not call this:
+) -> Mapping[str, Any]:
+    """The row with its `sensitivity` classes as registry keys. Refuse a row that names a `sensitivity` class the registry does not hold. A revision does not call this:
     a stored row keeps a class that the registry has since retired. An update passes the stored row as `before`,
     so it keeps a deprecated class the row already carries and cannot add one, and under a class policy only the
     owner drops one (`sensitivity_classes.require_owner_removal`)."""
@@ -137,8 +137,9 @@ def require_registered(
     carried = _own_classes(schema, before) if before is not None else []
     try:
         sensitivity_classes.require_owner_removal(vault_root, carried, own, item="this record")
-        if own:
-            sensitivity_classes.validated(vault_root, own, carried)
+        if not own:
+            return values
+        return {**values, SENSITIVITY: list(sensitivity_classes.validated(vault_root, own, carried))}
     except sensitivity_classes.SensitivityError as error:
         raise collections.CollectionError(error.code, error.reason) from error
 
@@ -1522,6 +1523,7 @@ class _HistoryCheckpoint:
     collections: OrderedDict
     windows: OrderedDict
     sweep: object
+    compared: dict
     versions: tuple[int, int]
 
 
@@ -1543,6 +1545,9 @@ class ReleaseCache:
         self.unproven = set()
         self.history_windows = OrderedDict()
         self.history_sweep = None
+        #: collection -> what a start's comparison of its history pages proves (`history.Compared`). Replaced and
+        #: never changed in place. It goes where a window goes, but for the bound on the number of windows.
+        self.history_compared = {}
         self.history_before = None
         self.history_sweep_next = None
         self.history_sweep_staged = False
@@ -1744,6 +1749,8 @@ class ReleaseCache:
                 self.history_sweep_next, self.history_sweep_staged = None, False
             self.history_queue_next = {key: value for key, value in self.history_queue_next.items()
                                        if cid is not None and key[0] != cid}
+            self.history_compared = {owner: compared for owner, compared in self.history_compared.items()
+                                     if cid is not None and owner != cid}
         self._charge_history()
         return changed
 
@@ -1753,9 +1760,16 @@ class ReleaseCache:
         # Count windows shared by the transaction and its rollback snapshot only once.
         before = self.history_before
         size = _size((self.history_windows, self.history_sweep, self.history_sweep_next, self.history_queue_next,
-                      (before.windows, before.sweep) if before else ()))
+                      self.history_compared, (before.windows, before.sweep, before.compared) if before else ()))
         self.inspections.reserve(size)
         return size
+
+    def remember_compared(self, cid, compared):
+        """Keep what a start's comparison of this collection's history pages proves; None proves nothing."""
+        self.history_compared = {**self.history_compared, cid: compared}
+        if compared is None:
+            del self.history_compared[cid]
+        self._charge_history()
 
     def remember_history(self, key, window):
         from .history import MAX_READER_WINDOWS
@@ -1826,7 +1840,8 @@ class ReleaseCache:
         # Proofs, windows and the sweep are immutable values. Copy only their bounded indexes, before
         # a write can replace a prefix, withdraw a row or advance discovery past an uncommitted event.
         self.history_before = _HistoryCheckpoint(self.history.store, self.history.collections.copy(),
-                                                 self.history_windows.copy(), self.history_sweep, self.observed[1:])
+                                                 self.history_windows.copy(), self.history_sweep,
+                                                 self.history_compared, self.observed[1:])
         self.lineage_only = lineage_only
         self.history_sweep_next, self.history_sweep_staged = None, False
         self.history_queue_next = {}
@@ -2004,6 +2019,7 @@ class ReleaseCache:
         if restore and before is not None and before.versions == self.observed[1:]:
             self.history.store, self.history.collections = before.store, before.collections
             self.history_windows, self.history_sweep = before.windows, before.sweep
+            self.history_compared = before.compared
         elif not committed:
             self.history.clear()
             self.discard_history()

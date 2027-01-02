@@ -3,10 +3,11 @@
 //! The words of the vocabulary and the limits of retention come with the call (`Rules`), so Python stays their one
 //! home. Where Python raises, and where this port does not decide, the call is refused by name and Python answers it.
 
-// Only its parity test calls this, and no command decides an item yet. Remove this with the first one.
+// No command decides an item yet (`apply`), and only its parity test calls it. Remove this with the first one.
 #![allow(dead_code)]
 
 pub mod advisory;
+pub mod dispose;
 pub mod due;
 pub mod family;
 pub mod state;
@@ -18,7 +19,7 @@ use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
 use crate::calendar::{iso_date, Day, MICROSECONDS_PER_DAY};
-use crate::derive::pyjson::{dumps, UNICODE};
+use crate::derive::pyjson::{dumps, Style, UNICODE};
 use crate::derive::temporal::{read_iso, Date, DateTime, Iso};
 use crate::derive::unicode::{lower, strip};
 use crate::json::J;
@@ -87,6 +88,14 @@ pub enum Refusal {
     /// A stamp or a count of an earlier compaction in a spelling that Python may read and this port does not.
     StampSpelling,
     CompactionMarker,
+    /// The mark of an earlier offer is no text. No release wrote such a mark.
+    Offer,
+    /// The choice to take away is not there, or it is no record.
+    Unrecorded,
+    /// The caller does not wait for the change any more.
+    Late,
+    /// The state changed since the caller read it.
+    Moved,
 }
 
 /// The entries of an object of the state, in the order of their keys, each key once.
@@ -145,9 +154,7 @@ fn apply_if(
         record
     };
     compact_if_due(&mut payload, stored.map_or(0, <[u8]>::len), now, rules)?;
-    let mut bytes = String::new();
-    write(&J::Obj(payload), 0, &mut bytes);
-    bytes.push('\n');
+    let bytes = encoded(payload);
     let reply = J::obj([
         ("item_id", J::str(id)),
         ("ref", J::Str(format!("{}{reference}", rules.review_prefix))),
@@ -156,6 +163,14 @@ fn apply_if(
         ("decision", made),
     ]);
     Ok(Applied { bytes, reply })
+}
+
+/// The bytes of a state (`ReviewStateStore._write`).
+fn encoded(payload: Entries) -> String {
+    let mut bytes = String::new();
+    write(&J::Obj(payload), 0, UNICODE, &mut bytes);
+    bytes.push('\n');
+    bytes
 }
 
 /// `ReviewStateStore.load`, with `empty_state` for a file that is not there and `_migrated` for the rest.
@@ -354,10 +369,20 @@ fn stamp(moment: i64) -> String {
     if micros == 0 { clock + "Z" } else { format!("{clock}.{micros:06}Z") }
 }
 
-/// `json.loads` of an object. serde judges the grammar, which `J::parse` leaves to its caller.
+/// `json.loads` of an object.
 fn read(bytes: &[u8]) -> Result<Entries, Refusal> {
-    let text = std::str::from_utf8(bytes).map_err(|_| Refusal::StateUnreadable)?;
-    serde_json::from_str::<IgnoredAny>(text).map_err(|_| Refusal::StateUnreadable)?;
+    match parsed(bytes).map(settled) {
+        Some(J::Obj(payload)) => Ok(payload),
+        Some(_) => Err(Refusal::StateInvalid),
+        None => Err(Refusal::StateUnreadable),
+    }
+}
+
+/// `json.loads`, with the members of each object in the order of the file, also one that comes twice. None for what is no
+/// JSON to both sides. serde judges the grammar, which `J::parse` leaves to its caller.
+pub(crate) fn parsed(bytes: &[u8]) -> Option<J> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    serde_json::from_str::<IgnoredAny>(text).ok()?;
     let (mut packed, mut is_text, mut is_escaped) = (String::with_capacity(text.len()), false, false);
     for c in text.chars() {
         if is_text || !matches!(c, ' ' | '\t' | '\n' | '\r') {
@@ -366,11 +391,7 @@ fn read(bytes: &[u8]) -> Result<Entries, Refusal> {
         is_text ^= c == '"' && !is_escaped;
         is_escaped = is_text && c == '\\' && !is_escaped;
     }
-    match J::parse(&packed, false).map(settled) {
-        Some(J::Obj(payload)) => Ok(payload),
-        Some(_) => Err(Refusal::StateInvalid),
-        None => Err(Refusal::StateUnreadable),
-    }
+    J::parse(&packed, false)
 }
 
 /// Every object in the order of its keys. Of a key that comes twice, Python keeps the last value.
@@ -417,8 +438,9 @@ fn keep(entries: &mut Entries, mut is_kept: impl FnMut(&str, &J) -> bool) -> usi
     held - entries.len()
 }
 
-/// `json.dumps(value, indent=2, sort_keys=True, ensure_ascii=False)` of a settled value.
-fn write(value: &J, depth: usize, out: &mut String) {
+/// `json.dumps(value, indent=2)` in the order of the members, which a settled value has sorted. `style` says how a text is
+/// escaped.
+pub(crate) fn write(value: &J, depth: usize, style: Style, out: &mut String) {
     let line = |depth: usize, out: &mut String| {
         out.push('\n');
         out.push_str(&"  ".repeat(depth));
@@ -428,7 +450,7 @@ fn write(value: &J, depth: usize, out: &mut String) {
             for (place, item) in items.iter().enumerate() {
                 out.push(if place == 0 { '[' } else { ',' });
                 line(depth + 1, out);
-                write(item, depth + 1, out);
+                write(item, depth + 1, style, out);
             }
             line(depth, out);
             out.push(']');
@@ -437,14 +459,14 @@ fn write(value: &J, depth: usize, out: &mut String) {
             for (place, (key, item)) in entries.iter().enumerate() {
                 out.push(if place == 0 { '{' } else { ',' });
                 line(depth + 1, out);
-                out.push_str(&dumps(&J::str(key), UNICODE));
+                out.push_str(&dumps(&J::str(key), style));
                 out.push_str(": ");
-                write(item, depth + 1, out);
+                write(item, depth + 1, style, out);
             }
             line(depth, out);
             out.push('}');
         }
-        _ => out.push_str(&dumps(value, UNICODE)),
+        _ => out.push_str(&dumps(value, style)),
     }
 }
 

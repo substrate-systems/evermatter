@@ -22,14 +22,18 @@ if TYPE_CHECKING:
     from .vault_store.read import StoreSnapshot
 
 
+#: Under which name one view keeps the census of the files beside the store.
+_FILES = ("save_state", "files")
+
+
 def _files(root: Path, view: StoreSnapshot) -> object:
     """Every Markdown file that the store does not own, with its stat; a value of its own when the tree has an alias."""
-    from . import semantic_contract
+    from . import save_files_beside
 
-    if (key := ("save_state", "files")) not in view.memo:
-        census = semantic_contract._disk_page_census(root)
-        view.memo[key] = object() if census is None else census
-    return view.memo[key]
+    if _FILES not in view.memo:
+        census = save_files_beside.census(root)
+        view.memo[_FILES] = object() if census is None else census
+    return view.memo[_FILES]
 
 
 def _routing(root: Path, view: StoreSnapshot) -> tuple[object, ...]:
@@ -303,15 +307,17 @@ class Kept:
         self._held: dict[_Part, tuple[tuple[object, ...], Any]] = {}
         self._places = save_state_rows.Places(self._root)
         self._placed_by: object = None
+        self._words: dict[str, object] = {}
         self._lock = threading.Lock()
 
     def at(
-        self, view: StoreSnapshot, owners: Collection[str] = OWNERS, asked: Iterable[str] = (),
+        self, view: StoreSnapshot, owners: Collection[str] = OWNERS, asked: Iterable[str] = (), files: object = None,
     ) -> dict[str, dict[str, Any]]:
         """What the core reads under each of the names ``owners``, as the vault says it now.
 
         With ``new_page``, what makes a page and keeps the index pages goes with ``note``: it is read again after each
         commit, and a save of a remark reads none of it. ``asked`` are the pages whose places the core named as missing.
+        ``files`` is a census of the files beside the store, for a caller that took one before this and looks again after.
         Call it for a save, and after one, so that the next save waits less. What it returns stays as it is: a part that
         is read again later is a new value.
         """
@@ -321,6 +327,8 @@ class Kept:
         parts = [part for part in self._parts if (part.only_for or part.owner) in owners]
         stated: dict[str, dict[str, Any]] = {part.owner: {} for part in parts}
         store_path = connection.store_path(self._root)
+        if files is not None:
+            view.memo[_FILES] = files
         with self._lock, closing(connection.open_reader(store_path, governed=False)) as store:
             bases: dict[object, tuple[object, ...]] = {}
             for part in parts:
@@ -332,6 +340,13 @@ class Kept:
                     self._held[part] = basis, part.read(self._root, store)
                 value = self._held[part][1]
                 stated[part.owner].update(value if part.name is None else {part.name: value})
+            if "note" in stated:
+                from . import save_state_notes
+
+                # These words are the asking app's, and no mark tells one app from another.
+                if (words := save_state_notes.missing()) != self._words:
+                    self._words = words
+                stated["note"].update(self._words)
             if "inputs" in stated:
                 if self._placed_by != bases[_registries]:
                     self._places.forget()

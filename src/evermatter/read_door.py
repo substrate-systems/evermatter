@@ -86,6 +86,8 @@ UNTIL_HEADER = b"x-evermatter-internal-until"
 
 #: The one class of a command that its owner withdrew. One that the door withdrew has the classes of the wrong reply.
 OWNER = "owner"
+#: The one class of a command in the shadow whose comparison the owner stopped. It counts for that release alone.
+STOPPED = "comparison_stopped"
 
 #: What a request may take in the door. Past it, and ``SILENCE_MS`` more, the ingress stops waiting. A caller whose engine
 #: is late waits for both and then for the worker's whole answer, so a longer budget makes the slowest reads slower.
@@ -133,9 +135,15 @@ def is_canary(body: bytes) -> bool:
         return False
 
 
+def setting(command: str) -> str:
+    """The setting of one command as it is written."""
+    return os.environ.get(f"{_SWITCH_PREFIX}{command.upper()}", "")
+
+
 def switch(command: str) -> str:
-    """``off`` (default), ``shadow`` or ``on`` for one command. Any other value is off."""
-    value = os.environ.get(f"{_SWITCH_PREFIX}{command.upper()}", "").strip().lower() or "off"
+    """``off``, ``shadow`` or ``on`` for one command. No value and any other value is off. Where the owner set none, a local
+    service sets some when it starts (`read_engine_defaults`)."""
+    value = setting(command).strip().lower() or "off"
     return value if value in _SWITCH_MODES else "off"
 
 
@@ -359,6 +367,7 @@ _BEGAN: ContextVar[float | None] = ContextVar("evermatter_read_door_began", defa
 #: Whether the service itself asks, only to compare the two readers: ``again``, or ``anew`` when the read repeats a recall
 #: that was compared. Empty for a caller's own read.
 _AGAIN: ContextVar[bytes] = ContextVar("evermatter_read_door_again", default=b"")
+_UNSEEN: ContextVar[bool] = ContextVar("evermatter_read_unseen", default=False)
 VOCABULARY_REPLAY: ContextVar[tuple[str | None, bool] | None] = ContextVar("evermatter_vocabulary_replay", default=None)
 #: The shadowed reads' marks by the copy's id, with the time at which each read ended. The door asks for its copy's
 #: once the worker's reply is whole, and never later than ``SETTLE_SECONDS`` after it. They are kept that long however
@@ -426,9 +435,20 @@ COLD_REFERENTS = "python_cold_referents"
 BEHIND = "python_behind"
 
 
+def mark_into(marks: list[str] | None, *, again: bytes = b"", unseen: bool = False) -> None:
+    """Collect in ``marks`` what the read that this context now begins leaves to record, for a worker that compares its own
+    replies (``cell_read_compare``). None ends that. A read that nobody but the comparison asks for says so with ``again``,
+    and one whose reply leaves this process for nobody with ``unseen``: it then writes no receipt either."""
+    _LEFT.set(marks)
+    _AGAIN.set(again)
+    _UNSEEN.set(unseen)
+    _BEGAN.set(None if marks is None else time.time())
+
+
 def left_to_record(kind: str, **intent: Any) -> bool:
     """Mark what this read leaves to record, when a shadow asked. The writers of those rows call it. True for a read
-    that nobody but the shadow asked for: a row that counts the use of a page then leaves it out. Its receipt stays."""
+    that nobody but the shadow asked for: a row that counts the use of a page then leaves it out. Its receipt stays, unless
+    nobody sees its reply (``unseen``)."""
     marks = _LEFT.get()
     if marks is not None:
         marks.extend(log_marks({"kind": kind, **intent}))
@@ -535,6 +555,11 @@ def note_fit(basis: str | None, reply: dict[str, Any], cut: bool) -> None:
 
 def asked_again() -> bool:
     return bool(_AGAIN.get())
+
+
+def unseen() -> bool:
+    """Whether this read's reply stays in this process, where a comparison reads it. Such a read discloses nothing."""
+    return _UNSEEN.get()
 
 
 def asked_anew() -> bool:
@@ -700,11 +725,11 @@ class DoorNoted:
             PASSED.reset(token)
 
 
-#: The secrets that the door needs: what a caller's login is checked against, the manager's proof of a local caller, and
-#: the lease credential, with which a records read asks the coordinator who owns the collection store.
+#: The secrets that the door needs: what a caller's login is checked against, and the manager's proof of a local caller.
+#: The lease credential stays with the worker, which asks the coordinator for the door (``coordinator_status``).
 _NEEDED_SECRETS = frozenset({  # nosemgrep: ep-word-set -- the product's own setting names
     "EVERMATTER_CLOUD_CELL_TOKEN", "EVERMATTER_INTERNAL_INGRESS_KEY", "EVERMATTER_JWT_SIGNING_KEY",
-    "EVERMATTER_OAUTH_STORAGE_TOKEN", "EVERMATTER_REST_API_KEY", "EVERMATTER_WRITER_LEASE_TOKEN", "GITHUB_CLIENT_SECRET",
+    "EVERMATTER_OAUTH_STORAGE_TOKEN", "EVERMATTER_REST_API_KEY", "GITHUB_CLIENT_SECRET",
 })
 #: How the name of a setting that holds a secret ends.
 _SECRET = re.compile(  # nosemgrep: ep-word-regex -- the form of a setting's name
@@ -728,12 +753,22 @@ def forget_secrets() -> None:
 
 
 _dispatcher: Callable[..., Any] | None = None
+_coordinator: Callable[[float], dict[str, Any]] | None = None
 
 
-def enter(dispatch: Callable[..., Any]) -> None:
-    """Declare this process the door. Every command it is asked for goes to ``dispatch``, never to a leaf."""
-    global _dispatcher
-    _dispatcher = dispatch
+def enter(dispatch: Callable[..., Any], *, coordinator: Callable[[float], dict[str, Any]] | None = None) -> None:
+    """Declare this process the door. Every command it is asked for goes to ``dispatch``, never to a leaf, and
+    ``coordinator`` has the worker ask the lease coordinator for its status, within the seconds it is given."""
+    global _dispatcher, _coordinator
+    _dispatcher, _coordinator = dispatch, coordinator
+
+
+def coordinator_status(seconds: float) -> dict[str, Any]:
+    """The lease coordinator's status as the worker reads it now. Raises ``OSError``, and as an ``HTTPError`` what the
+    coordinator refused the worker."""
+    if _coordinator is None:
+        raise OSError("this door has no worker to ask")
+    return _coordinator(seconds)
 
 
 def in_door() -> bool:

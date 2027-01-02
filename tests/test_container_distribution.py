@@ -52,6 +52,13 @@ def test_dockerfile_has_a_fixed_nonroot_immutable_cloud_target() -> None:
     assert "VOLUME" not in cell
 
 
+def test_the_image_builds_the_read_engine_with_a_compiler_that_its_crate_accepts() -> None:
+    """Catches a compiler older than the crate declares, which shows only when a release builds its image."""
+    declared = tomllib.loads(_read("native/read-engine/Cargo.toml"))["package"]["rust-version"]
+    [image] = re.findall(r"^ENV RUSTUP_TOOLCHAIN=(\d+\.\d+\.\d+)$", _read("Dockerfile"), re.M)
+    assert [int(part) for part in image.split(".")] >= [int(part) for part in declared.split(".")]
+
+
 def test_cell_images_bake_and_serve_the_model_their_cells_encode_with() -> None:
     """A cell can fetch nothing under its no-egress policy and read-only root,
     so the cloud image carries and names exactly the model its cells resolve:
@@ -189,6 +196,21 @@ def test_release_workflow_publishes_cuda_tags() -> None:
         leg for leg in legs if leg["image"] == "cuda"
     ).items()
     assert '"cuda $image_base:$version-cuda cuda"' in text
+
+
+def test_the_cloud_image_carries_the_licences_of_the_ported_works() -> None:
+    """Catches notices that leave out the works which the engine ports, because their file never enters the build."""
+    path = "native/read-engine/PORTED.txt"
+    ported = _read(path)
+    assert f"!{path}" in _read(".dockerignore").splitlines()
+    text = _read("Dockerfile")
+    notices = text.split(" AS cell-read-engine-notices\n", 1)[1].split("\nFROM ", 1)[0]
+    copied, written = f"COPY {path} native/read-engine/\n", "bash native/notices.sh native/read-engine"
+    assert copied in notices and notices.index(copied) < notices.index(written)
+    # The image looks for these headings in what it carries, so they have to be the file's own.
+    searched = re.search(r'for ported in \(([^\n]+)\):\n', text).group(1)
+    for heading in re.findall(r'"([^"]+)"', searched):
+        assert f"\n{heading}" in ported, heading
 
 
 def test_release_builds_cloud_images_natively_without_discovery_tags() -> None:

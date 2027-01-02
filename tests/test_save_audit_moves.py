@@ -145,13 +145,19 @@ def planned(
     return changes[0]
 
 
-def left_by_core(harbour: Harbour, operation: str, arguments: Mapping[str, Any], leaf: Mapping[str, Any], mark: Mark) -> str:
+def left_by_core(
+    harbour: Harbour, operation: str, arguments: Mapping[str, Any], leaf: Mapping[str, Any], mark: Mark, *, command: str = COMMAND,
+) -> str:
     """Leave what the core leaves with the first save since ``mark``: its outcome, its reply and its journal. The journal has
     ``arguments`` for what the caller asked."""
     root = harbour.root
     trail = rows(root, "SELECT path, revision, from_path FROM store_audit WHERE revision > ? AND path IS NOT NULL ORDER BY seq",
                  mark.revision)
-    revision = trail[0][1]
+    # The log takes one entry of a page and an operation in a second. So a second link on a page that keeps its bytes may have
+    # no row in the trail, and the history of the links names its commit.
+    revision = trail[0][1] if trail else rows(
+        root, "SELECT max(revision) FROM store_relationship_history WHERE revision > ?", mark.revision)[0][0]
+    assert revision is not None, f"Python said that it saved {operation}, and the store has neither a page nor a link of it"
     stands = {path for path, in rows(root, "SELECT path FROM store_pages")}
     trail = [(path, came_from) for path, at, came_from in trail if at == revision]
     moved = [(came_from, path) for path, came_from in trail if came_from in mark.pages]
@@ -160,12 +166,17 @@ def left_by_core(harbour: Harbour, operation: str, arguments: Mapping[str, Any],
     ends = {new for _old, new in moved}
     wrote = sorted({path for path, _ in trail} & stands - (ends if is_binned else set()))
     intents: list[dict[str, Any]] = [{
-        "wrote": wrote, "created": [path for path in wrote if path not in mark.pages and path not in ends], "governed": None,
+        "wrote": wrote, "governed": None,
+        # The core does not say of a page of a registry that it is new.
+        "created": [path for path in wrote if path not in mark.pages and path not in ends] if command == COMMAND else [],
         **({"moved": [list(moved[0])]} if len(moved) == 1 else {"moved": [list(each) for each in moved]} if moved else {})}]
     if beside is not None:
         intents.append({"binned" if is_binned else "unbinned": moved[0][0 if is_binned else 1], "beside": beside})
     paths = [*moved[0]] if moved and beside is None else None
-    own = {"paths": paths} if paths else {"path": moved[0][0 if is_binned else 1] if moved else leaf.get("path", next(iter(wrote), None))}
+    if paths or command != COMMAND:
+        own: dict[str, Any] = {"paths": paths or []}
+    else:
+        own = {"path": moved[0][0 if is_binned else 1] if moved else leaf.get("path", next(iter(wrote), None))}
     result = {"terminal": {**own, "leaf_result": dict(leaf), "mutated": True}, "intents": intents, "revision": revision}
     with harbour.writer.handle.transaction() as tx:
         tx.execute("INSERT INTO store_meta(key, value) VALUES (?, ?), (?, ?)", (
@@ -174,7 +185,7 @@ def left_by_core(harbour: Harbour, operation: str, arguments: Mapping[str, Any],
     folder = connection.store_path(root).with_name(save_audit.JOURNAL_DIRNAME)
     folder.mkdir(mode=0o700, exist_ok=True)
     earlier = sorted({*wrote, *(old for old, _new in moved)} & mark.pages.keys())  # a page that moved stands there under its old path
-    lines = [{"token": mark.token, "command": COMMAND, "args": {"operation": operation, "arguments": dict(arguments)}},
+    lines = [{"token": mark.token, "command": command, "args": {"operation": operation, "arguments": dict(arguments)}},
              *({"path": page, **dict(zip(("revision", "sha256", "body"), mark.pages[page], strict=True))} for page in earlier)]
     (folder / f"{mark.token}.jsonl").write_text("".join(f"{json.dumps(line)}\n" for line in lines), encoding="utf-8")
     return mark.token
@@ -207,6 +218,13 @@ def unjudged(audit: Mapping[str, Any]) -> dict[str, int]:
     """What the audit could not say of the saves, by its reason, without the arguments that no rule reads."""
     left = audit["commands"][COMMAND]["asked"]["unjudged"]
     return {reason: count for reason, count in left.items() if not reason.startswith("request.")}
+
+
+def elsewhere(audit: Mapping[str, Any]) -> dict[str, Any]:
+    """What the audit found wrong beside the requests: in the texts, in the rows, and in what a week has to keep."""
+    found = {f"{command} {check}": each["classes"] for command, checks in audit["commands"].items()
+             for check, each in checks.items() if check != "asked" and each["different"]}
+    return {**found, **({"kept": audit["kept"]} if audit["kept"]["different"] else {})}
 
 
 # --- moves ----------------------------------------------------------------------------------------
@@ -249,7 +267,7 @@ def test_a_right_move_has_no_difference(harbour):
         made(harbour, "files.move", arguments, asked={name: kbdir.managed_relative(arguments[name]) for name in ("old_path", "new_path")})
     assert "[[Keel]]" in harbour.text(at("Keel log")) and "Long keel]]" in harbour.text(at("Keel list"))
     audit = audited(harbour.root)
-    assert judged(audit) == ({}, {}, len(asked))
+    assert (judged(audit), elsewhere(audit)) == (({}, {}, len(asked)), {})
     assert unjudged(audit) == {save_audit_moves.LINK_CASE: 1, save_audit_moves.PATH_USED: 1}
 
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import replace
@@ -82,6 +83,8 @@ def served(monkeypatch):
     """A service that can give a link, and a process that has told nobody of a wrong save yet. Who hears a notice is not replaced."""
     monkeypatch.setattr(save_findings, "_told", {})
     monkeypatch.setenv("EVERMATTER_BASE_URL", "https://capture.example")
+    monkeypatch.setenv("EVERMATTER_GITHUB_USER_ID", "123456")
+    monkeypatch.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", "github:123456")
 
 
 class _Save:
@@ -330,6 +333,7 @@ def real_env(wrong_save, without_lease, tmp_path, coordinator_url):  # noqa: F81
     """What `real_worker` is built with: the environment of a worker, and the lease of the stored vault, which that one leaves out."""
     for name, value in _lease_environment(tmp_path, coordinator_url).items():
         without_lease.setenv(name, value)
+    without_lease.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", f"github:{os.environ['EVERMATTER_GITHUB_USER_ID']}")
     return without_lease
 
 

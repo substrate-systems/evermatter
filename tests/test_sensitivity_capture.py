@@ -182,6 +182,27 @@ def test_a_correction_keeps_the_class_and_a_different_declaration_is_refused(
     assert _page(vault, corrected["source"]["path"])[0]["sensitivity"] == ["identity"]
 
 
+@pytest.mark.usefixtures("owner_scope")
+def test_a_correction_that_first_names_the_kind_takes_the_label_of_that_kind(vault: Path, source_schema: Any) -> None:
+    """A source saved without a kind, whose private kind came only with a correction and brought no label."""
+    first = commands.op_capture_source(vault, source_schema, title="Card front", content=CARD)
+    path = first["source"]["path"]
+    assert first["sensitivity"]["classes"] == []
+    # From here on the vault has a kind that gives a label, so a save without a kind would be asked for it.
+    commands.op_schema_memory(
+        vault, subject="source-kinds", operation="save", expected_hash="none", why="id scans",
+        proposal={"upsert": {"id-scan": {"label": "ID scan", "attributes": {"sensitivity": ["identity"]}}}},
+    )
+
+    corrected = commands.op_capture_source(
+        vault, source_schema, title="Card front", source_kind="id-scan", content=CARD.replace("Testland", "Testlandia"),
+        correction={"supersedes": path, "reason": "name the kind",
+                    "expected_hash": content_hash((vault / path).read_text(encoding="utf-8"))},
+    )
+
+    assert _page(vault, corrected["source"]["path"])[0]["sensitivity"] == ["identity"]
+
+
 @pytest.mark.usefixtures("duplicate_index")
 def test_a_repeated_capture_reports_the_stored_class_and_names_a_declaration_it_did_not_take(
     vault: Path, source_schema: Any

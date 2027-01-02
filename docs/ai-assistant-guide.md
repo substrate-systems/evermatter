@@ -184,9 +184,10 @@ Agent behavior:
 
 For one observation or rich unit, use `edit_note` rather than page-wide
 string editing. For reviewed creation, validate first and commit the unchanged
-`draft_id`, `draft_hash`, and `draft_token`. When required, echo the returned
-`relation_review_hash` with `relation_disposition="reviewed_none"` and an
-explicit `relation_review_reason`; never infer reviewed-none from a missing
+`draft_id`, `draft_hash`, and `draft_token`. A note without a link saves too and
+waits in the `unlinked` queue. To record that no relation applies, echo the
+returned `relation_review_hash` with `relation_disposition="reviewed_none"` and
+an explicit `relation_review_reason`; never infer reviewed-none from a missing
 relation.
 
 ### Preserve proof

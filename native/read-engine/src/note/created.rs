@@ -21,8 +21,6 @@ const CONNECT: &str = "connect this page now: cite the `Sources/` page it draws 
 const CITE: &str = "cite the `Sources/` page this drew from in `sources:` — each entry appends this note's wikilink \
     to that source's `ingested_into:`. A live citing derivative clears the citation backlog; semantic compilation \
     remains unassessed";
-/// The call as the public tools spell it. Another door spells it otherwise, and its saves differ here.
-const RELATE: &str = "review relation debt with `inspect_memory(operation='connections.suggest_relations')`";
 const NOTHING: &str = "no immediate structural follow-up";
 
 /// What connects the new note to the vault, or why it may stand alone.
@@ -184,7 +182,7 @@ impl Saved<'_> {
         let mut next = Vec::new();
         next.extend((!self.unresolved.is_empty()).then_some(RESOLVE));
         next.extend((cited == 0).then_some(if targets[0] == 0 { CONNECT } else { CITE }));
-        next.extend(is_alone.then_some(RELATE));
+        next.extend(is_alone.then_some(self.note.rules.relate.as_str()));
         if next.is_empty() {
             next.push(NOTHING);
         }

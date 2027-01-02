@@ -217,7 +217,7 @@ CASES = [
         "note": "One line", "built": "1998-05-05", "moored": "2026-01-02T03:04:05.5+02:00", "tons": 13, "crew": None,
         "afloat": False, "rig": "ketch", "berths": ["north"], "keeper": {"name": "Ada"}}),
     edit("change_the_body", "Heron", "args_unported", changes={"crew": 3}, body="Seen again.\n"),
-    edit("change_nothing", "Heron", changes={"crew": 2}, effective_at=TODAY),
+    edit("change_nothing", "Heron", changes={"crew": 3}, effective_at=TODAY),
     edit("new_key", "Brent", changes={"vessel": "Brent II"}),
     edit("a_row_of_an_older_release", "Skua", collection=BOOK, changes={"crew": 2}),
     edit("complete_key", "Dunlin", collection=BOOK, changes={"built": "1998-05-06"}),
@@ -728,7 +728,7 @@ def test_a_save_lands_only_where_the_worker_confirms_it_inside_the_transaction(v
         raise RuntimeError("another machine has the lease")
 
     def slow(_fencing_token: int) -> str:
-        time.sleep(0.6)
+        time.sleep(0.9)
         return "g"
 
     def held(fencing_token: int) -> str:

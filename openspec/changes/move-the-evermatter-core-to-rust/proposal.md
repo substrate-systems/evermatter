@@ -9,7 +9,7 @@ This change moves whole commands. One Rust core serves each core command from it
 - **One Rust core serves the core commands.** It starts as the read engine and grows to hold the store writer, derivation, the indexes, governance, receipts and the MCP and REST protocol. `core-scope.md` assigns each public command to a piece.
 - **Python stays for extension work.** Media pipelines, model-driven curation, connector imports and the terminal interface run as an extension process. The extension writes only by calling whole core commands.
 - **Commands move one at a time, and each has an undo.** The undo gives the command back to Python and repairs what was derived. It does not change the text of a note, for which the earlier text is kept. Python stays warm as the oracle and the undo for a command until that command's Python path retires.
-- **A switch ships `off` only until its command is proven.** Until then a service turns a command on for itself, on its own evidence (design D10). Once a read is proven for everybody, the next release ships it `on`, and its undo stays. Every command that stays `off` or in Python has a named harm and a date (`core-scope.md`).
+- **A switch ships `off` only until its command is proven.** Until then a service turns a command on for itself, on its own evidence (design D10). Once a read has served over an upgrade and every difference found is repaired, the next release ships it `on`, and its undo stays. Every command that stays `off` or in Python has a named harm and a date in `core-scope.md`, on which it is done or decided again.
 - **Every public command has one latency class.** The latency contract names the commands that must answer in under a second, and the ancillary commands that are measured without a threshold. **BREAKING** for readers of the contract: `programme-public-warm` no longer covers every command.
 - **The last step cannot be undone.** After the first schema migration that only the Rust writer performs, an older release cannot open the store. That step needs an explicit approval of its own.
 
@@ -31,5 +31,5 @@ This change moves whole commands. One Rust core serves each core command from it
   - `move-store-hot-paths-to-rust` D1 stays true: no native module in the serving process opens a SQLite file. The core is a separate process.
   - `move-store-writer-out-of-process` loses three decisions (design D5).
   - `keep-saves-off-the-store-thread` does not start its S2, because the core replaces the code that S2 would split.
-- **Platforms.** This release has wheels for Linux only. macOS and Windows follow later, and until then Python answers there. Hosted cells stay on Python until the core and the extension, measured together, fit the cell's memory grant.
+- **Platforms.** This release has wheels for Linux only. macOS and Windows follow later, and until then Python answers there. A Cloud cell stays on Python until its own peak and the engine's kernel limit fit the cell's memory grant together (design D19).
 - **Stored data.** The store schema, the vault files and the sidecars stay the same for both implementations until the last step.

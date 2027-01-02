@@ -20,7 +20,7 @@ import sqlite3
 import subprocess
 import sys
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -44,6 +44,7 @@ from write_conformance import cases_binding, cli, drawn, served  # noqa: E402
 from evermatter import (  # noqa: E402
     commands,
     kbdir,
+    mutation_terminal,
     project_binding,
     project_keys,
     save_state_binding,
@@ -499,6 +500,7 @@ def shipped(request, tmp_path_factory, built_engine) -> Iterator[Any]:  # noqa: 
         open_every_command(found)
         found.running(**ON, EVERMATTER_ACTIVATION_PACKET="maps")
         found.owner, found.registry, found.store = found.token(), pages[0][0], connection.store_path(vault)
+        found.log_page = kbdir.managed_join("log.md")  # a test itself reads the layout of an unnamed vault
         yield found
 
 
@@ -580,25 +582,42 @@ def test_a_session_is_told_the_goals_of_the_project_that_the_engine_bound(shippe
         assert _saves(shipped) - made == {"core": 2, "answered": 2}
 
 
+def _until_met(service: Any, fault: str, save: Callable[[int], None]) -> None:
+    """Call ``save`` with a new number until one meets the fault. The core may give a save back before that, and Python then makes
+    it: nothing failed there, so such a save proves nothing."""
+    planted = service.root / "fault"
+    for number in range(5):
+        made = _saves(service)
+        save(number)
+        if not planted.exists():
+            return
+        planted.unlink()  # or a save that leads up to the next one meets it
+        print(f"{fault}: Python made save {number}", dict(_saves(service) - made))
+    raise AssertionError(f"no save met the fault; the saves of this worker by writer: {dict(_saves(service))}")
+
+
 @pytest.mark.parametrize("fault", ["gone", "lost", "before", "after"])
 def test_a_bind_over_a_crash_is_saved_once_and_answered_the_same(shipped, fault):
     """The engine ends before it reads the save (``gone``) or with its reply unsent (``lost``), or the worker ends right
     before or after the engine's commit. The same call is sent again."""
-    target = f"example.org/tools/{fault}"
-    _by_core(shipped, "example.org/tools/warmth")
-    before = _stored(shipped)
-    worker = shipped.pid("worker")
-    (shipped.root / "fault").write_text(fault)
+    target, first, before, worker = "", None, ("", 0), None
 
     def sent() -> dict[str, Any] | None:
         reply = result_of(shipped.post_mcp("manage_memory", {"operation": OPERATION[BIND], "arguments": {
-            "project": "atlas", "target": target}}, shipped.owner, key=f"bind-{fault}"))
+            "project": "atlas", "target": target}}, shipped.owner, key=f"bind-{target}"))
         found = reply.get("structuredContent", {})
         return found if "outcome" in found or "user_summary" in found and "target" in found else None
 
-    first = None
-    with contextlib.suppress(httpx.HTTPError, OSError, KeyError, ValueError, AssertionError):
-        first = sent()
+    def save(number: int) -> None:
+        nonlocal target, first, before, worker
+        target = f"example.org/tools/{fault}-{number}"
+        _by_core(shipped, "example.org/tools/warmth")
+        first, before, worker = None, _stored(shipped), shipped.pid("worker")
+        (shipped.root / "fault").write_text(fault)
+        with contextlib.suppress(httpx.HTTPError, OSError, KeyError, ValueError, AssertionError):
+            first = sent()
+
+    _until_met(shipped, fault, save)
     if fault in ("before", "after"):
         assert first is None
         shipped.until(lambda: shipped.pid("worker") not in (None, worker), 60)
@@ -619,6 +638,125 @@ def test_a_bind_over_a_crash_is_saved_once_and_answered_the_same(shipped, fault)
     assert (said["changed"], said["applied"], said["projects"]) == (True, True, ["atlas"])
     text, changes = _stored(shipped)
     assert (text.count(target), changes) == (1, before[1] + 1)
+
+
+FORMS = "document-forms"
+
+
+def _saved(service: Any, operation: str, key: str, **arguments: Any) -> dict[str, Any]:
+    """What a save of the registry of forms answers. The answer to a save that was settled after a crash holds it in another place."""
+    reply = result_of(service.post_mcp("manage_memory", {"operation": f"schema.{operation}", "detail": "full", "arguments": {
+        "subject": FORMS, "why": "An invented harbour word.", **arguments}}, service.owner, key=key))
+    leaf = mutation_terminal.reply_leaf(reply["structuredContent"]["diagnostics"])
+    return {name: value for name, value in leaf.items() if name not in ("replayed", "operational")}
+
+
+def _forms(service: Any) -> tuple[str | None, int, int, int]:
+    """The overlay of the forms in the store, its commits, the versions of it that were ever kept, and the lines that the log has of
+    saves of a registry."""
+    folder = service.registry.rpartition("/")[0]
+    overlay = f"{folder}/{FORMS}.yaml"
+    with closing(sqlite3.connect(f"{service.store.as_uri()}?mode=ro", uri=True)) as conn:
+        pages = dict(conn.execute("SELECT path, CAST(body AS TEXT) FROM store_pages WHERE path IN (?, ?)", (overlay, service.log_page)))
+        ((commits,),) = conn.execute("SELECT count(*) FROM store_audit WHERE path = ?", (overlay,))
+        ((kept,),) = conn.execute("SELECT count(*) FROM store_audit WHERE operation = 'write' AND path GLOB ?", (f"{folder}/history/{FORMS}/*",))
+    return pages.get(overlay), commits, kept, pages[service.log_page].count("> schema_memory ")
+
+
+def _known(service: Any) -> tuple[str, dict[str, str]]:
+    """The hash of the forms as the service reads them now, and the status of each."""
+    asked = {"operation": "schema.inspect", "arguments": {"subject": FORMS, "limit": 200}}
+    reply = service.mcp("inspect_memory", asked, service.owner)
+    return reply["content_hash"], {entry["key"]: entry["status"] for entry in reply["entries"]}
+
+
+def _form(key: str, **more: Any) -> dict[str, Any]:
+    return {"upsert": {key: {"label": f"An invented {key}", **more}}}
+
+
+def _forms_by_core(service: Any) -> None:
+    """Describe a form anew until the core makes both saves, as `_by_core`. A save that changes nothing is Python's."""
+    def saved() -> bool:
+        before = _saves(service)["core"]
+        for call in (next(_CALLS), next(_CALLS)):
+            proposal = _form("warm-chart", description=f"The chart of the invented day {call}.")
+            _saved(service, "save", f"warm-{call}", proposal=proposal, expected_hash=_known(service)[0])
+        return _saves(service)["core"] == before + 2
+
+    try:
+        service.until(saved, 60)
+    except AssertionError as error:
+        raise AssertionError(f"the saves of this worker by writer: {dict(_saves(service))}") from error
+
+
+def test_the_service_reads_the_registry_that_the_engine_saved_at_once(shipped):
+    """Catches a service that answers from the registry that it read before the engine's save, and then refuses the next save as one
+    of an older text: each save here expects the hash that the service names."""
+    _forms_by_core(shipped)
+    made, start = _saves(shipped), _forms(shipped)
+    first = _saved(shipped, "save", "tide-chart", proposal=_form("tide-chart"), expected_hash=_known(shipped)[0])
+    text, forms = _known(shipped)
+    assert (text, forms["tide-chart"]) == (first["saved"]["content_hash"], "active")
+    gone = _saved(shipped, "save", "no-tide-chart", proposal={"remove": ["tide-chart"]}, expected_hash=_known(shipped)[0])
+    text, forms = _known(shipped)
+    assert (text, forms["tide-chart"]) == (gone["saved"]["content_hash"], "deprecated")
+    back = _saved(shipped, "restore", "tide-chart-again", version=gone["saved"]["history"]["version"], expected_hash=_known(shipped)[0])
+    text, forms = _known(shipped)
+    assert (text, forms["tide-chart"]) == (back["saved"]["content_hash"], "active")
+    assert _saves(shipped) - made == {"core": 3}
+    assert [now - then for now, then in zip(_forms(shipped)[1:], start[1:], strict=True)] == [3, 3, 3]
+
+
+@pytest.mark.parametrize("operation", ["save", "restore"])
+@pytest.mark.parametrize("fault", ["gone", "lost", "before", "after"])
+def test_a_registry_is_saved_once_over_a_crash_and_answered_the_same(shipped, operation, fault):
+    """The faults of `test_a_bind_over_a_crash_is_saved_once_and_answered_the_same`, for the registry: a second save would be refused
+    as one of an older text, and a person told that a save failed which stands."""
+    key, arguments, before, worker = "", {}, _forms(shipped), None
+    replies: list[dict[str, Any]] = []
+
+    def answered() -> bool:
+        """Whether the service answered the call at last. A client sends it again after a refusal that says so, which a worker
+        gives while it still warms up."""
+        with contextlib.suppress(httpx.HTTPError, OSError, KeyError, ValueError, AssertionError):
+            reply = _saved(shipped, operation, f"{operation}-{key}", **arguments)
+            if (reply.get("error") or {}).get("status") != "retryable":
+                replies.append(reply)
+                return True
+        return False
+
+    def save(number: int) -> None:
+        nonlocal key, arguments, before, worker
+        _forms_by_core(shipped)
+        key = f"{fault}-{operation}-{number}"
+        if operation == "save":
+            arguments = {"proposal": _form(key), "expected_hash": _known(shipped)[0]}
+        else:
+            _saved(shipped, "save", f"{key}-in", proposal=_form(key), expected_hash=_known(shipped)[0])
+            left = _saved(shipped, "save", f"{key}-out", proposal={"remove": [key]}, expected_hash=_known(shipped)[0])
+            arguments = {"version": left["saved"]["history"]["version"], "expected_hash": _known(shipped)[0]}
+        before, worker = _forms(shipped), shipped.pid("worker")
+        replies.clear()
+        (shipped.root / "fault").write_text(fault)
+        answered()
+
+    _until_met(shipped, fault, save)
+    is_answered = bool(replies)
+    if fault in ("before", "after"):
+        assert not is_answered, replies
+        shipped.until(lambda: shipped.pid("worker") not in (None, worker), 60)
+        if fault == "before":
+            assert _forms(shipped) == before, "a worker that ended before the commit left something"
+    if not is_answered:
+        shipped.until(answered, 120)
+    shipped.until(answered, 120)
+    told = [{name: (reply.get(name), replies[0].get(name)) for name in {*reply, *replies[0]} if reply.get(name) != replies[0].get(name)}
+            for reply in replies]
+    assert not any(told), json.dumps(told, default=str)[:3000]
+    text, *counts = _forms(shipped)
+    assert (text.count(f"{key}:"), [now - then for now, then in zip(counts, before[1:], strict=True)]) == (1, [1, 1, 1])
+    known, forms = _known(shipped)
+    assert (known, forms[key]) == (replies[0]["saved"]["content_hash"], "active")
 
 
 def test_the_drawer_takes_projects_that_python_can_edit_and_each_listed_repository_once():

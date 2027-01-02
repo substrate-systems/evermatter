@@ -299,7 +299,16 @@ fn projects(
     Ok(match (made.projects, one, many) {
         (_, None, None) => (Vec::new(), None),
         (Some(Projects::Single), Some(one), None) => (vec![one], None),
-        (Some(Projects::List), None, Some(many)) => (many, None),
+        (Some(Projects::List), None, Some(many)) => {
+            // A key that the call repeats counts once, where it came first (`note._meant_projects`).
+            let mut once: Vec<String> = Vec::new();
+            for key in many {
+                if !once.contains(&key) {
+                    once.push(key);
+                }
+            }
+            (once, None)
+        }
         (Some(Projects::List), Some(one), None) => {
             let told = format!("{key} takes plural `projects`; `project` was applied as projects: [{one}]");
             (vec![one], Some(told))
@@ -472,6 +481,13 @@ mod tests {
         Some(keys.iter().map(|key| (*key).to_owned()).collect())
     }
 
+    #[test]
+    fn a_repeated_project_counts_once_where_it_came_first() {
+        let list = made("none", Value::from("list"));
+        let once = Ok((vec!["tides".to_owned(), "moorings".to_owned()], None));
+        assert_eq!(projects("trial", &list, &known(), None, many(&["tides", "moorings", "tides"])), once);
+    }
+
     /// Python registers a key before it finds that the type has no place for it, so only a registered one is passed
     /// over.
     #[test]
@@ -505,11 +521,14 @@ mod tests {
         }
     }
 
-    /// Python counts every key that the call names, also a second one of a name.
+    /// Python counts a repeated key of a list once. The engine counts each, and gives a call with more back.
     #[test]
     fn a_call_names_no_more_projects_than_python_takes() {
-        let (known, listed) = (known(), made("domain", Value::from("list")));
-        let named = |count| Some(vec!["tides".to_owned(); count]);
+        let keys: Vec<String> = (0..65).map(|number| format!("tides-{number}")).collect();
+        let mut known = known();
+        known.extend(keys.iter().cloned());
+        let listed = made("domain", Value::from("list"));
+        let named = |count: usize| Some(keys[..count].to_vec());
         assert_eq!(projects("trial", &listed, &known, None, named(64)).unwrap().0.len(), 64);
         assert!(projects("trial", &listed, &known, None, named(65)).is_err());
         let ignored = made("domain", Value::Null);

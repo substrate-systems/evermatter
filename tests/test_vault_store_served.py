@@ -24,7 +24,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1169,6 +1169,67 @@ def test_a_served_save_queues_its_filter_when_the_writer_cannot_lend_a_snapshot(
     fallbacks = [span for span in spans if span["name"] == "store.terminal_fallback"]
     assert len(fallbacks) == 1 and fallbacks[0]["count"] == 1
     assert fallbacks[0]["fields"][cause] == 1
+
+
+def test_the_reply_of_a_save_reads_the_store_on_readers_that_are_open(stored, monkeypatch):
+    """Defect: each question that a reply's release asked the store opened a connection and parsed the schema again."""
+    from evermatter.collection_store import connection
+
+    worker_writes(monkeypatch)
+    opens, in_reply = [], []
+    worker, real_open = threading.current_thread(), connection._open_read_only
+
+    def open_read_only(*args, **kwargs):
+        if in_reply and threading.current_thread() is worker:
+            opens.append(kwargs.get("governed"))
+        return real_open(*args, **kwargs)
+
+    with store_thread(stored, shutdown_seconds=60):
+        server = runtime._SERVERS[stored.resolve()]
+        release_reply = server.read_write_terminal
+
+        def counted(work):
+            in_reply.append(True)
+            try:
+                return release_reply(work)
+            finally:
+                in_reply.clear()
+
+        monkeypatch.setattr(connection, "_open_read_only", open_read_only)
+        monkeypatch.setattr(server, "read_write_terminal", counted)
+        call(stored, "remember", **QUOKKA)
+        opens.clear()
+        reply = call(stored, "remember", **{**QUOKKA, "title": "Numbat census"})
+    assert reply["path"] and "withheld" not in reply, reply
+    assert opens == []
+
+
+def test_the_log_of_a_saved_row_proves_no_ownership_again(stored, monkeypatch):
+    """Defect: the log line of a saved row read and proved each collection of the vault again after the commit."""
+    from evermatter import query_log
+    from evermatter.collection_store import ownership
+
+    worker_writes(monkeypatch)
+    proofs, logged = [], []
+    log_row, prove = commands._log_record_write, ownership._indexed_declarations
+
+    def counted(*arguments):
+        with monkeypatch.context() as patch:
+            patch.setattr(ownership, "_indexed_declarations", lambda *a, **k: proofs.append(True) or prove(*a, **k))
+            log_row(*arguments)
+
+    monkeypatch.setattr(commands, "_log_record_write", counted)
+    monkeypatch.setattr(query_log, "log_write_call", lambda **line: logged.append((line["tool"], line["written_path"])))
+    with store_thread(stored, shutdown_seconds=60):
+        work = claimed_work(stored)
+        logged.clear()
+        proofs.clear()
+        for number in range(2):
+            receipt = call(stored, "record_memory", action="append", collection=work,
+                           item={"title": f"Numbat {number}"}, why="record a finding")
+            assert receipt["outcome"] == "committed"
+    assert logged == [("record_memory", work)] * 2
+    assert proofs == []
 
 
 @pytest.mark.parametrize("cause", ["store_closed", "store_disabled"])
@@ -2988,6 +3049,86 @@ def test_a_cut_save_replays_the_withheld_reason_when_advice_never_attached(
     ) == [(replay["path"],)]
 
 
+@pytest.mark.parametrize("worker", ["answers", "stops"])
+def test_a_saves_outcome_is_refreshed_once_by_the_worker_that_attaches_its_advice(stored, monkeypatch, worker):
+    """Defect: the leaf stored the outcome again after its derived work, and the worker stored it once more with the
+    advice in it, before the same reply. A worker that stops before that runs the leaf's refresh instead."""
+    from test_collection_store_s1_gate import _until
+
+    from evermatter import write_advice
+
+    worker_writes(monkeypatch)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+    keyed = {**QUOKKA, "slug": "one-refresh", "idempotency_key": "one-refresh"}
+    with store_thread(stored, shutdown_seconds=60):
+        _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
+        store = runtime._SERVERS[stored.resolve()].manager.idempotency
+        refreshed, real = [], store._replace_completed
+
+        def refresh(key, digest, result):
+            real(key, digest, result)
+            refreshed.append(result.get("_worker_advice_unavailable"))
+
+        def stop(_run):
+            raise KeyboardInterrupt
+
+        with monkeypatch.context() as watched:
+            watched.setattr(store, "_replace_completed", refresh)
+            if worker == "stops":
+                watched.setattr(write_advice.Run, "before", stop)
+            with pytest.raises(KeyboardInterrupt) if worker == "stops" else nullcontext():
+                call(stored, "remember", **keyed)
+        replay = call(stored, "remember", **keyed)
+
+    assert refreshed == [write_advice.NOT_ATTACHED if worker == "stops" else None]
+    assert replay["replayed"] is True
+    assert ("sync" in replay) is (worker == "stops")
+
+
+DIES_BEFORE_THE_REPLY = """
+import os, sys
+from pathlib import Path
+
+from test_collection_store_s1_gate import _until
+from test_vault_store_served import QUOKKA, call, store_thread
+from evermatter import semantic_contract, write_advice
+from evermatter.collection_store import runtime
+
+root = Path(sys.argv[1])
+runtime._WORKER_WRITES = True
+write_advice.Run.before = lambda _run: os._exit(17)
+with store_thread(root):
+    _until(lambda: semantic_contract.cached_corpus_census(root) is not None, seconds=60)
+    call(root, "remember", **QUOKKA, slug="died-before-reply", idempotency_key="died-before-reply")
+"""
+
+
+def test_a_save_whose_process_died_between_its_commit_and_its_reply_replays(stored, monkeypatch):
+    """The leaf leaves the last refresh of the outcome to the worker, so a process that dies before the reply leaves
+    the outcome as the commit stored it. The same save sent again must return the page and save nothing twice."""
+    import subprocess
+
+    from evermatter import write_advice
+
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+    died = subprocess.run(
+        [sys.executable, "-c", DIES_BEFORE_THE_REPLY, str(stored)], capture_output=True, text=True, timeout=300,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(path for path in sys.path if path)},
+    )
+    assert died.returncode == 17, died.stderr[-3000:]
+
+    worker_writes(monkeypatch)
+    with store_thread(stored, shutdown_seconds=60):
+        replay = call(stored, "remember", **QUOKKA, slug="died-before-reply", idempotency_key="died-before-reply",
+                      response_detail="full")
+
+    assert replay["replayed"] is True and replay["diagnostics"]["operational"]["derived_sync"] == "pending"
+    assert replay["sync"] == {"state": "unavailable", "reason": write_advice.NOT_ATTACHED}
+    assert store_rows(
+        stored, "SELECT path FROM store_pages WHERE path LIKE ?", "%/died-before-reply.md",
+    ) == [(replay["path"],)]
+
+
 @pytest.mark.parametrize("closes", ["before", "after"])
 def test_a_save_whose_advice_found_its_collector_closed_replays_the_not_attached_mark(
     stored, monkeypatch, closes,
@@ -4558,7 +4699,7 @@ def test_a_hop_from_a_thread_that_holds_the_boundary_fails_at_once_by_name(store
 
 
 def test_a_busy_boundary_leaves_bookkeeping_for_the_next_pass_and_logs_no_error(
-    stored, service, caplog
+    stored, service, caplog, monkeypatch
 ):
     """A served projector or importer that fails its pass, logs an error, or loses the intent when
     another holder keeps the vault boundary."""
@@ -4566,6 +4707,7 @@ def test_a_busy_boundary_leaves_bookkeeping_for_the_next_pass_and_logs_no_error(
     call(stored, "manage_memory_file", operation="create", path=created, content="Waiting.\n")
     edited = b"---\ntitle: Alpha\ntype: note\n---\n# Alpha\n\nEdited while the boundary was held.\n"
     caplog.set_level("WARNING")
+    monkeypatch.setattr(projector, "BUSY_WAIT_SECONDS", 0.2)
 
     with held_elsewhere(stored):
         (stored / ALPHA).write_bytes(edited)

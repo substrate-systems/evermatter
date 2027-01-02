@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import mimetypes
+import sqlite3
 import threading
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager, ExitStack, contextmanager
@@ -75,15 +76,20 @@ class _Command(NamedTuple):
     """Does for the row of one file of several what this process does after it kept that file."""
 
 
+def _command(public: str) -> _Command:
+    if public == "save_source":
+        return _Command("source", _is_source, _fits_source, state, _follower, _follow_source_part)
+    return _Command("evidence", _is_evidence, _fits_evidence, evidence_state, _evidence_follower, _follow_evidence_part)
+
+
 def hold(manager: LeaseManager, root: Path, wire: Mapping[str, Any], *, key: str | None = None) -> AbstractContextManager[Filed]:
     """Hold the file of a save of a Source."""
-    return _hold(_Command("source", _is_source, _fits_source, state, _follower, _follow_source_part), manager, root, wire, key)
+    return _hold(_command("save_source"), manager, root, wire, key)
 
 
 def hold_evidence(manager: LeaseManager, root: Path, wire: Mapping[str, Any], *, key: str | None = None) -> AbstractContextManager[Filed]:
     """Hold the file of a save of an original. `client_artifacts.preserve_artifacts` takes it where the core does not."""
-    return _hold(_Command("evidence", _is_evidence, _fits_evidence, evidence_state, _evidence_follower, _follow_evidence_part),
-                 manager, root, wire, key)
+    return _hold(_command("save_evidence"), manager, root, wire, key)
 
 
 @contextmanager
@@ -113,21 +119,25 @@ def _hold(command: _Command, manager: LeaseManager, root: Path, wire: Mapping[st
     with ExitStack() as held:
         borrowed = None
         try:
+            if is_batch and not resumed:
+                manager.idempotency.begin_parts(key, len(wire["files"]))
             borrowed = held.enter_context(
                 write_intake_inputs.borrow_source(
                     root, wire["files"], slots=_SLOTS, lane=command.lane,
                     **({"batch_key": key, "settled": _settled_files(manager, root, wire, key)} if is_batch else {})))
-        except OpError:  # too many are held at once. This process's own save has no such bound
+        except (OpError, sqlite3.Error):  # too many are held at once, for one. This process's own save has no such bound
             logger.debug("an upload could not be held for the save core", exc_info=True)
         if borrowed is None:
             if resumed:
                 raise save_settle.not_known()
+            if is_batch:
+                manager.idempotency.python_part(key)
             yield Filed(None, _nothing)
             return
         held.enter_context(write_intake_inputs.source_attempt(root, borrowed))
         if is_batch:
             uploads = [borrowed.files.get(index) for index in range(len(borrowed.refusals))]
-            manager.idempotency.begin_parts(
+            manager.idempotency.name_parts(
                 key, [None if file is None else {"name": file.filename, "status": file.upload_status} for file in uploads])
             try:
                 yield Filed(None, _nothing, partial(_parts, command, manager, root, wire, borrowed, key, plain=plain))
@@ -166,18 +176,56 @@ def _all_fit(command: _Command, root: Path, wire: Mapping[str, Any]) -> bool:
 
 def _settled_files(manager: LeaseManager, root: Path, wire: Mapping[str, Any], key: str) -> dict[int, client_artifacts.StagedArtifact]:
     """The files that an earlier attempt of the call stored. Their answers are settled, and their holds may have ended."""
-    found = {}
-    for index, settled in manager.idempotency.settled_parts(key).items():
-        [row] = settled.result["leaf_result"]["files"]
-        kept, reference = manager.idempotency.settled_file(key, index), wire["files"][index]["download_url"]
-        hold = held_uploads.of_batch(
-            root, reference, batch_part=client_artifacts.batch_part(key, index), size=row["size"], sha256=row["hash"],
-            content_type=row.get("content_type"), filename=kept["name"])
-        # What follows a stored file reads its bytes, and the upload's copy may be gone.
-        found[index] = client_artifacts.StagedArtifact(
-            row["file_id"], root / row["stored_path"], hold.size, hold.sha256, hold.content_type, hold.filename, held=hold,
-            reference=reference, upload_status=kept["status"])
-    return found
+    return {
+        index: _stored_part(root, wire, key, index, settled.result, manager.idempotency.settled_file(key, index))
+        for index, settled in manager.idempotency.settled_parts(key).items()}
+
+
+def _stored(root: Path, row: Mapping[str, Any], reference: str, name: str, status: str | None) -> client_artifacts.StagedArtifact:
+    """The file of a settled save. What follows a stored file reads its bytes, and the upload's copy may be gone, so this
+    one's path is the file in the vault: nobody may release it by its path."""
+    return client_artifacts.StagedArtifact(
+        row["file_id"], root / row["stored_path"], row["size"], row["hash"], row.get("content_type"), name,
+        reference=reference, upload_status=status)
+
+
+def _stored_part(
+    root: Path, wire: Mapping[str, Any], key: str, index: int, terminal: Mapping[str, Any], kept: Mapping[str, Any],
+) -> client_artifacts.StagedArtifact:
+    """`_stored` for one file of several, whose claim ``kept`` the name and the status of its upload."""
+    [row] = terminal["leaf_result"]["files"]
+    stored = _stored(root, row, wire["files"][index]["download_url"], kept["name"], kept["status"])
+    # Its release looks at the hold alone, which its path does not name.
+    return replace(stored, held=held_uploads.of_batch(
+        root, stored.reference, batch_part=client_artifacts.batch_part(key, index), size=stored.size, sha256=stored.sha256,
+        content_type=stored.content_type, filename=stored.filename))
+
+
+def follow_settled(manager: LeaseManager, root: Path, public: str, wire: Mapping[str, Any], terminal: dict[str, Any]) -> None:
+    """Do for the one file of a settled save what the `follow` of `Filed` does, and release its upload."""
+    [file] = wire["files"]
+    [row] = terminal["leaf_result"]["files"]
+    reference = file["download_url"]
+    taken = held_uploads.taken(root, reference)
+    artifact = _stored(root, row, reference, file.get("file_name") or Path(row["stored_path"]).name,
+                       None if taken is None else taken[1])
+    staged = {} if taken is None else {0: replace(artifact, path=taken[0])}
+    borrowed = write_intake_inputs.BorrowedSource(staged, [None])
+    _command(public).follower(manager, root, wire, borrowed, staged.get(0, artifact))(terminal)
+    client_artifacts._release_staged(root, borrowed.files, borrowed.refusals)
+
+
+def follow_settled_part(
+    manager: LeaseManager, root: Path, public: str, wire: Mapping[str, Any], terminal: dict[str, Any],
+    *, key: str, index: int, kept: Mapping[str, Any],
+) -> None:
+    """`follow_settled` for one file of several, in a call that nobody sends again. `_parts` does it for one that goes on."""
+    [row] = terminal["leaf_result"]["files"]
+    artifact = _stored_part(root, wire, key, index, terminal, kept)
+    # An original has no title of its own, and each Source of several has one that names its file.
+    title = client_artifacts._batch_title(wire["title"], artifact.filename) if public == "save_source" else None
+    _command(public).follow_part(manager, root, wire, title, row, artifact)
+    client_artifacts._release_staged(root, {0: artifact}, [row], release_batch=True)
 
 
 def _names_stored(manager: LeaseManager, key: str, count: int, error: Exception) -> OpError | None:

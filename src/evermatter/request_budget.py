@@ -576,6 +576,8 @@ class ReadCheckpoint:
     starts_on_take = False
     #: Whether a store reader opened under the allowance waits, within it, for a brief SQLite lock.
     waits_for_store_locks = False
+    #: Whether its lends take the writer's kept readers although they do not wait. One that meets a lock is then lost.
+    takes_kept_readers = False
 
     def __init__(self, budget: RequestBudget, *, bound_disclosure: bool = False,
                  bound_store_reads: bool = False, store_sql_steps: int | None = None,

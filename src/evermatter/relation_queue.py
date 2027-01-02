@@ -19,7 +19,7 @@ import sqlite3
 from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from . import activation as activation_module
 from . import (
@@ -1700,7 +1700,61 @@ def _sensed_for_candidate(
     return row if relation_sensor.proposal(row, options) is not None else None
 
 
+class Choice(NamedTuple):
+    """The relation line that an accept writes, once the suggestion and the request have passed every check."""
+
+    path: str
+    why: str
+    """The caller's reason, with the reading that the suggestion rests on."""
+    expected_hash: str | None
+    bullet: str
+    line: str | None
+    """The line of the page that the bullet takes the place of. None: the bullet is a new one of its relation section."""
+    edge: tuple[str, str]
+    """The relation and the page it leads to, which the relation barrier takes as reviewed."""
+    told: dict[str, Any]
+    """What the answer says before the edit's own part."""
+    sensed: dict[str, str] | None
+    """The reading that the answer names after it."""
+
+    def answer(self, edited: dict[str, Any]) -> dict[str, Any]:
+        """The answer of the accept around that of its edit."""
+        return {**self.told, "edit": edited, **({} if self.sensed is None else {"sensed": self.sensed})}
+
+
 def accept(
+    vault_root: Path,
+    *,
+    edit_memory: Callable[..., dict[str, Any]],
+    **asked: Any,
+) -> dict[str, Any]:
+    """Governed server-side accept: make the choice that `choose` checks, for the same arguments.
+
+    ``edit_memory`` is injected (the registry's ``_accept_relations_edit``, which wraps ``edit.edit``)
+    so the write is byte-identical in effect to the Studio single-proposal path. It takes the internal
+    ``accepted_relation`` argument that marks the accepted edge as reviewed.
+    """
+    choice = choose(vault_root, **asked)
+    # An authored plain-link/generic bullet is replaced by the typed one, exact line for exact line,
+    # bound by the page hash the queue read.
+    place = (
+        {"heading": "Relations", "fixed_section_heading": True, "section_position": "append"}
+        if choice.line is None else {"old_string": choice.line, "stored_old_string": True}
+    )
+    return choice.answer(edit_memory(
+        Path(vault_root),
+        path=choice.path,
+        why=choice.why,
+        new_string=choice.bullet,
+        expected_hash=choice.expected_hash,
+        # Accepting names the relation after the menu, so the write needs no second preview for that one
+        # edge: the barrier reads this as the review of the accepted edge and of no other.
+        accepted_relation=choice.edge,
+        **place,
+    ))
+
+
+def choose(
     vault_root: Path,
     *,
     ref: str,
@@ -1710,18 +1764,13 @@ def accept(
     source_path: str | None = None,
     requested_relation: str | None = None,
     bound: bool = False,
-    edit_memory: Callable[..., dict[str, Any]],
     bind_page_hash: bool = False,
-) -> dict[str, Any]:
-    """Governed server-side accept: validate signal + hash, then author the bullet.
+) -> Choice:
+    """The line that an accept writes: the suggestion's signal, the request and the relation are checked. Writes nothing.
 
     ``bind_page_hash`` takes the source page's hash at accept time in place of ``expected_hash``.
     The candidate's fingerprint already carries the page signal that the caller saw, so a caller
     that names the suggestion by its id has no page hash to send.
-
-    ``edit_memory`` is injected (the registry's ``_accept_relations_edit``, which wraps ``edit.edit``)
-    so the write is byte-identical in effect to the Studio single-proposal path. It takes the internal
-    ``accepted_relation`` argument that marks the accepted edge as reviewed.
 
     ``expected_fingerprint`` is REQUIRED, not merely checked when present: the
     spec requires accept to validate the candidate's fingerprint against the
@@ -1801,41 +1850,14 @@ def accept(
             vault_root, candidate, selected, page, fit,
             sensed=bool(proposed and proposed not in ("none", "abstain")),
         )
-    bullet = _bullet(selected)
-    # Accepting names the relation after the menu, so the write needs no second preview for that one
-    # edge: the barrier reads this as the review of the accepted edge and of no other.
-    accepted_relation = (str(selected.get("relation_type") or ""), str(selected.get("to") or ""))
+    bullet, old_line = _bullet(selected), None
     if str(candidate.get("method") or "") == "retype":
-        # An authored plain-link/generic bullet is replaced by the typed one,
-        # exact line for exact line, bound by the page hash the queue read.
         old_line = str((candidate.get("evidence") or {}).get("line") or "").strip()
         if not old_line:
             raise ValueError(
                 "REVIEW_ITEM_CHANGED: the retype candidate names no bullet line"
             )
-        edit_result = edit_memory(
-            vault_root,
-            path=str(candidate.get("from") or ""),
-            why=why,
-            old_string=old_line,
-            stored_old_string=True,
-            new_string=bullet,
-            expected_hash=expected_hash,
-            accepted_relation=accepted_relation,
-        )
-    else:
-        edit_result = edit_memory(
-            vault_root,
-            path=str(candidate.get("from") or ""),
-            why=why,
-            heading="Relations",
-            fixed_section_heading=True,
-            section_position="append",
-            new_string=bullet,
-            expected_hash=expected_hash,
-            accepted_relation=accepted_relation,
-        )
-    return {
+    told = {
         "accepted": True,
         "ref": ref,
         "path": candidate.get("from"),
@@ -1850,10 +1872,15 @@ def accept(
         "method": candidate.get("method"),
         "fingerprint": resolved.fingerprint,
         "bullet": bullet,
-        "edit": edit_result,
-        **(
-            {"sensed": {"relation": proposed, "reading_id": reading_id}}
-            if proposed and proposed not in ("none", "abstain")
-            else {}
-        ),
     }
+    return Choice(
+        path=str(candidate.get("from") or ""),
+        why=why,
+        expected_hash=expected_hash,
+        bullet=bullet,
+        line=old_line,
+        edge=(str(selected.get("relation_type") or ""), str(selected.get("to") or "")),
+        told=told,
+        sensed={"relation": proposed, "reading_id": reading_id or ""}
+        if proposed and proposed not in ("none", "abstain") else None,
+    )

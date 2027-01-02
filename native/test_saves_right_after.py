@@ -27,7 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "benchmarks"))
 
 from write_conformance import cli, served  # noqa: E402
 
-from evermatter import save_audit, save_route  # noqa: E402
+from evermatter import save_audit, save_route, save_state_accept  # noqa: E402
 
 pytestmark = [
     pytest.mark.timeout(1200),
@@ -36,13 +36,34 @@ pytestmark = [
 
 #: Where the oracle's child leaves what the checks said, a line for each save.
 TOLD = "EVERMATTER_TEST_CHECKS"
-CASES = (
-    "add_observation/plain", "add_observation/linked", "create_note/plain", "create_note/linked", "edit_note/replace_text",
-    "supersede_note/plain", "save_episode/new_and_revised", "add_record/plain", "edit_record/plain", "add_plan_item/plain",
-    "edit_plan_item/plain",
-)
+#: The cases of each group of saves, as `_group` puts them. Each group has a store and a time limit of its own.
+CASES = {
+    "edits of a page": (
+        "edit_note/replace_text", "edit_note/replace_section", "edit_note/sections", "edit_note/set_tags",
+        "edit_note/set_tags_spelled", "edit_note/set_fields", "edit_note/fields_values", "edit_note/fields_old_forms",
+        "edit_note/fields_reviewed", "edit_note/fields_names"),
+    "edits of an observation": (
+        "edit_note/edit_observation", "edit_note/edit_each_form", "edit_note/claim_by_claim",
+        "edit_note/supersede_observation", "edit_note/supersede_what_a_line_says", "edit_note/supersede_by_name"),
+    "links of an observation": ("edit_note/link_claim", "edit_note/links_of_a_line", "edit_note/links_of_a_claim"),
+    "Entities and suggested relations": ("connect_memory/each_type", "connect_memory/related", "connect_memory/accepted"),
+    "other saves": (
+        "add_observation/plain", "add_observation/linked", "create_note/plain", "create_note/linked", "supersede_note/plain",
+        "save_episode/new_and_revised", "add_record/plain", "edit_record/plain", "add_plan_item/plain", "edit_plan_item/plain"),
+    "kept texts and files": (
+        "save_source/plain", "save_source_file/plain", "save_evidence/plain_text", "save_evidence_file/rows"),
+    "files and packs": (
+        "manage_memory_file/delete_plain", "manage_memory_file/move", "manage_memory_file/classify", "manage_packs/skill"),
+    "registries and bindings": ("schema_memory/forms", "schema_memory/binding"),
+}
 #: The arguments whose text a page gets, and those whose values a row gets.
-TEXTS, VALUES = ("text", "content", "new_text", "summary"), ("item", "changes")
+TEXTS, VALUES = ("text", "content", "new_text", "summary"), ("item", "changes", "fields")
+#: The argument of each operation of the write door that names what the save does: which page goes, comes back or gets a name,
+#: which class it gets, what the pack holds, and for a registry why it changed, which text its caller had read, and what is bound.
+NAMED = {"files.delete": "path", "files.recover": "trash_path", "files.move": "new_path", "files.classify": "sensitivity",
+         "pack.export": "selection", "connections.create_entity": "name", save_state_accept.OPERATION: "requested_relation",
+         "schema.save": "why", "schema.restore": "expected_hash", "schema.bind_project": "project",
+         "schema.unbind_project": "target"}
 
 
 def _accepted() -> set[tuple[str, str]]:
@@ -52,11 +73,33 @@ def _accepted() -> set[tuple[str, str]]:
             if operation not in kept.get(command, ())}
 
 
-def test_the_check_calls_each_kind_right_and_finds_one_wrong_value(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def _group(command: str, operation: str) -> str:
+    if command == "connect_memory":
+        return "Entities and suggested relations"
+    if operation in ("link_observation", "edit_observation links"):
+        return "links of an observation"
+    if command in ("save_source", "save_evidence"):
+        return "kept texts and files"
+    if command == "schema_memory":
+        return "registries and bindings"
+    if operation in NAMED:
+        return "files and packs"
+    if command != "edit_note":
+        return "other saves"
+    return "edits of an observation" if operation.endswith("_observation") else "edits of a page"
+
+
+@pytest.mark.parametrize("group", CASES)
+def test_the_check_calls_each_kind_right_and_finds_one_wrong_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, group: str,
+) -> None:
     """Catches a check that takes a command from its owner for a right save of the engine, because it reads what is not
     derived yet or does not read the engine's journal or outcome as they are, and one that is blind for a kind of save. A
     release that opens another operation has to add a case of it here."""
-    told = tmp_path / "checks.jsonl"
+    told, accepted = tmp_path / "checks.jsonl", _accepted()
+    assert {command for command, _ in accepted} == {*save_route._OPEN}
+    wanted = {kind for kind in accepted if _group(*kind) == group}
+    commands = {command for command, _ in wanted}
 
     def child(arguments: list[str], log: Path, seed: str, seconds: int = cli.CHILD_SECONDS) -> None:
         with log.open("w", encoding="utf-8") as said:
@@ -66,16 +109,19 @@ def test_the_check_calls_each_kind_right_and_finds_one_wrong_value(tmp_path: Pat
         assert ended.returncode == 0, "\n".join(log.read_text(encoding="utf-8").splitlines()[-25:])
 
     monkeypatch.setattr(cli, "_child", child)
-    cli.run_fixture("open", "root", [*CASES], cli.SERVED, tmp_path)
+    cli.run_fixture("open", "root", [*CASES[group]], cli.SERVED, tmp_path)
     saves = [json.loads(line) for line in told.read_text(encoding="utf-8").splitlines()]
-    assert {(save["command"], save["operation"]) for save in saves} >= _accepted()
+    assert {(save["command"], save["operation"]) for save in saves} >= wanted
     for save in saves:
         right = save["right"]
         assert (right["differences"], right["withdrawn"], save["switched"]) == ([], {}, []), save
         assert (right["waiting"], right["saves_unread"], right["never_judged"], right["history_damaged_at"]) == (0, {}, {}, []), save
-    assert {save["command"] for save in saves if save["right"]["judged_by_request"][save["command"]]["judged"]} == {*save_route._OPEN}
+    # The name of an operation begins with its command (`save_audit.operation_of`).
+    assert {save["command"] for save in saves
+            if any(share["judged"] for name, share in save["right"]["judged_by_request"].items()
+                   if name.partition(" ")[0] == save["command"])} >= commands
     planted = [save for save in saves if save["wrong"]]
-    assert {save["command"] for save in planted} == {*save_route._OPEN}
+    assert {save["command"] for save in planted} >= commands
     for save in planted:
         wrong = save["wrong"]
         assert wrong["state"] == save_audit.DIFFERENT and {each["command"] for each in wrong["differences"]} == {save["command"]}, save
@@ -92,17 +138,29 @@ def another(value: Any) -> Any:
             return (dt.date.fromisoformat(value) + dt.timedelta(days=1)).isoformat()
         except ValueError:
             return f"{value} not so"
+    if isinstance(value, bool):
+        return not value
+    if isinstance(value, list):
+        return [another(value[0]), *value[1:]] if value else ["not asked"]
     return value + 1
 
 
 def spoiled(request: dict[str, Any]) -> dict[str, Any] | None:
     """The request with one value changed, or None where it has none that this file changes."""
+    if (name := NAMED.get(request.get("operation", ""))) is not None:
+        given = request["arguments"]
+        if name not in given:
+            return None
+        value = {**given[name], "title": another(given[name]["title"])} if name == "selection" else another(given[name])
+        return {**request, "arguments": {**given, name: value}}
     for name in TEXTS:
         if isinstance(request.get(name), str):
             return {**request, name: another(request[name])}
     for name in VALUES:
         for field, value in (request.get(name) or {}).items():
             return {**request, name: {**request[name], field: another(value)}}
+    if (tags := request.get("tags")) is not None:
+        return {**request, "tags": another(tags)}
     if edits := request.get("edits"):
         return {**request, "edits": [spoiled(edits[0]), *edits[1:]]}
     return None
@@ -151,8 +209,9 @@ class Checks:
     def _judge(self, command: str, token: str) -> None:
         journal = self.journals / f"{token}.jsonl"
         held = journal.read_bytes()
-        first, _, pages = held.partition(b"\n")
-        request = json.loads(first)
+        lines = held.splitlines(keepends=True)
+        # Where another writer came between, the engine began again and wrote its request again. The last one counts.
+        at, request = [(at, line) for at, line in enumerate(map(json.loads, lines)) if "args" in line][-1]
         before = self.kept
         right, self.kept = self._checked(before)
         found = {"command": command, "operation": save_route._operation(command, request["args"]), "at": [*self.twin._at],
@@ -160,7 +219,8 @@ class Checks:
         if (wrong := spoiled(request["args"])) is not None:
             self.switched.clear()
             try:
-                journal.write_bytes(json.dumps({**request, "args": wrong}, ensure_ascii=False).encode() + b"\n" + pages)
+                lines[at] = json.dumps({**request, "args": wrong}, ensure_ascii=False).encode() + b"\n"
+                journal.write_bytes(b"".join(lines))
                 found["wrong"], _record = self._checked(before)
             finally:
                 journal.write_bytes(held)

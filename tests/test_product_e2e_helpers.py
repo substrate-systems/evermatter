@@ -41,6 +41,14 @@ def test_successful_installed_journey_preserves_read_recovery_evidence(tmp_path,
             record.write_text("layout: root\nunmanaged: []\n", encoding="utf-8")
         if command[1:2] == ["status"]:
             stdout = json.dumps({"layout": {"layout": "root"}}) + "\n"
+        # The page that a command saves in that new vault is in its folder, and a search names it.
+        if command[1:3] == ["store-mode", "status"]:
+            stdout = json.dumps({"mode": "store"})
+        if command[1:2] in (["capture_source"], ["search_memory"]):
+            page = tmp_path / "root-vault" / "Sources" / "copper-kettle.md"
+            page.parent.mkdir(exist_ok=True)
+            page.write_text("The copper kettle is in the hall.\n")
+            stdout = f"Sources/{page.name}  Copper kettle\n"
         if any(Path(part).name == "e2e_s1_summary_journey.py" for part in command):
             stdout = "\n".join((first, recovered, summary)) + "\n"
         return subprocess.CompletedProcess(command, 0, stdout=stdout, stderr="")

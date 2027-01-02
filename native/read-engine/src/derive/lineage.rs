@@ -31,7 +31,7 @@ const PATH_KEY: &str = "\0path:";
 pub(crate) const TEXT_KEY: &str = "\0text:";
 /// What a writer of record pages leaves in a page, in its text and as a field of its header (`record_formats.record_text`).
 const RECORD_MARKER: &str = "exomem-record-id:";
-const RECORD_FIELDS: [&str; 2] = ["exomem_view", "collection_id"];
+const RECORD_FIELDS: [&str; 3] = ["exomem_view", "evermatter_view", "collection_id"];
 /// `trash_metadata.TRASH_SUBPATH`. A page there answers to the path that it was deleted from, which its placement alone tells.
 const TRASH: &str = "_trash";
 pub(crate) const FIELD: &str = "sensitivity";

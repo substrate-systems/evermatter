@@ -21,7 +21,7 @@ from pathlib import Path
 from .. import call_spans, held_fs, reserved_paths, state_paths
 from ..cli_ops import OpError
 from ..kbdir import Layout, managed_root, managed_root_rel
-from . import authority, connection, legacy_originals, schema, snapshot, tokens
+from . import authority, chain, connection, legacy_originals, schema, snapshot, tokens
 
 logger = logging.getLogger(__name__)
 
@@ -84,14 +84,16 @@ def relayout_predecessor(reader: sqlite3.Connection) -> str:
     raise OpError("RELAYOUT_REPLICA_UNVERIFIED", "Finish publishing a verified collection replica before relayout.")
 
 
-def read_copy_meta(vault_root: Path, keys: tuple[str, ...]) -> dict[str, str]:
+def read_copy_meta(vault_root: Path, keys: tuple[str, ...], *, leaf: str | None = None) -> dict[str, str]:
     """The ``keys`` that the vault's replica holds in its ``store_meta``, read without writing; raises what the read raises.
 
     ``store_meta`` is a generic key and value table at every schema, so it is read without the store's schema
     ceiling: a replica that an older or a newer build wrote reads too. Whether a missing file is absent or
-    unreadable is the caller's to decide.
+    unreadable is the caller's to decide. ``leaf`` names a replica that was set aside beside the published one.
     """
     path = replica_path(Path(vault_root)).resolve()
+    if leaf is not None:
+        path = path.with_name(leaf)
     with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True,
                                  timeout=connection.BUSY_TIMEOUT_MS / 1000)) as reader:
         return dict(reader.execute(
@@ -1166,7 +1168,7 @@ class _Publisher:
                     self.diverge("unexpected replica target", foreign=target, leaf=target_leaf)
                 if target is not None and aside is not None:
                     self.diverge("publication aside collision")
-                if target is None and predecessor is not None and aside is None:
+                if target is None and predecessor is not None and aside is None and not self.sole():
                     self.diverge("published predecessor disappeared")
                 if stage is None:
                     if target is None and aside is not None:
@@ -1456,14 +1458,15 @@ class _Publisher:
             try:
                 parent = self.verified_child_directory(self.relative, kb_parent)
                 if parent is None:
-                    if expected is not None:
+                    if expected is not None and not self.sole():
                         self.diverge("published replica disappeared")
                     return None
                 with parent:
                     self.parent = parent
                     installed = self.file(leaf, access="read")
                     if installed is None:
-                        if expected is not None and not self.displaced_predecessor_matches(pending, expected):
+                        if (expected is not None and not self.sole()
+                                and not self.displaced_predecessor_matches(pending, expected)):
                             self.diverge("published replica disappeared")
                         return None
                     with installed:
@@ -1471,6 +1474,8 @@ class _Publisher:
                         if digest not in installed_digests(expected, pending):
                             if digest == _metadata(self.writer).get(schema.META_ADOPTED_FOREIGN_REPLICA):
                                 # Owner adopt-local previewed these bytes; settlement keeps them once the gate is free.
+                                return None
+                            if self.earlier_output():
                                 return None
                             reason = "unexpected replica target"
                             self.bookkeeping({schema.META_REPLICA_DIVERGENCE: _json({
@@ -1565,6 +1570,10 @@ class _Publisher:
                     self.preserve(current, connection.STORE_FILENAME, None,
                                   self.aside(current, connection.STORE_FILENAME, None))
                     self.bookkeeping({schema.META_ADOPTED_FOREIGN_REPLICA: None})
+                elif found != digest and self.earlier_output():
+                    self.preserve(current, connection.STORE_FILENAME, None,
+                                  self.aside(current, connection.STORE_FILENAME, None))
+                    return self.forget_published()
                 elif found != digest:
                     self.diverge(
                         "unexpected replica target",
@@ -1572,8 +1581,49 @@ class _Publisher:
                         leaf=connection.STORE_FILENAME,
                     )
         elif digest is not None:
+            if self.sole():
+                return self.forget_published()
             self.diverge("published replica disappeared")
         return digest, head
+
+    def sole(self):
+        """Whether the replica is only this store's output, which it writes again when it is gone."""
+        from .. import embedded_lease
+
+        return embedded_lease.sole_store(self.root)
+
+    def earlier_output(self):
+        """Whether the installed replica is a damaged or an older one of this store, as a backup or a sync tool leaves.
+
+        One with commits that this store does not have is newer: a backup put an older store back. Another root that
+        holds the vault's claim wrote a later decision into its replica, so that one is no older output either. If it
+        is damaged on its way, that root writes it again when the replica of this store arrives there.
+        """
+        if not self.sole():
+            return False
+        from ..vault_store import marker
+
+        found, here = marker.read_replica(self.root), marker.order(self.metadata)
+        if found.state == marker.UNREADABLE:
+            return True
+        lineage = {entry["instance_id"] for entry in json.loads(self.metadata[schema.META_LINEAGE])}
+        if not (found.readable and found.store_id == self.identity["store_id"] and found.instance_id in lineage
+                and found.order.known and here.known
+                and (found.order.n < here.n or found.order.decision == here.decision)):
+            return False
+        try:
+            head = read_copy_meta(self.root, (schema.META_COMMIT_SEQ, schema.META_STORE_HEAD_HASH))
+        except (sqlite3.Error, OSError):
+            return False
+        commit_seq = int(head.get(schema.META_COMMIT_SEQ, "0"))
+        # Every store begins at commit 0, which has no transaction to compare.
+        return commit_seq == 0 or chain.head_relation(
+            self.writer.connection, commit_seq, head.get(schema.META_STORE_HEAD_HASH)) in {"same", "ancestor"}
+
+    def forget_published(self):
+        """Record that no replica is published, so the next step publishes one as for a new store."""
+        self.bookkeeping({_DIGEST: None, _PUBLISHED: None})
+        return None, None
 
     def current(self, digest, head):
         if head is not None:

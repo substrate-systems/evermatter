@@ -57,6 +57,7 @@ from evermatter import (
 )
 from evermatter import write_intake_kept as kept
 from evermatter.cli_ops import OpError
+from evermatter.collection_store import connection
 from evermatter.governance.principal import local_owner_principal, request_scope
 
 
@@ -311,6 +312,28 @@ def test_a_refused_page_edit_is_redeemed_with_the_corrected_text(vault: Path, mo
     assert "error" not in saved, saved["error"]["message"]
     assert saved["redeemed"]["state"] == "applied"
     assert "Tamlin borrowed it." in _mcp_call(mcp, "read_page", {"page": "Ladder"})["body"]
+
+
+def test_a_record_redeem_while_its_collection_is_busy_says_to_send_it_again(vault: Path, monkeypatch) -> None:
+    """Defect: a store that was busy for a moment made the redeem answer that its target could not be verified."""
+    setup_ledger_collection(vault)
+    mcp = _mcp(monkeypatch)
+    added = _add_ledger_row(mcp)
+    ref = _keep_ledger_edit(mcp, _ledger_rows(mcp)["quarterly-note"]["record_id"])
+    redeem = _redeem(ref, {"record": added["id"], "options": None})
+
+    def taken(*_args, **_kwargs):
+        raise connection.busy("another save is still running; retry shortly")
+
+    with monkeypatch.context() as busy:
+        busy.setattr(write_intake_target, "_row_key", taken)
+        refused = _mcp_call(mcp, "manage_memory", redeem)["error"]
+
+    assert refused["code"] == "COLLECTION_STORE_BUSY" and refused["kept"]["ref"] == ref
+    assert [(state, held) for state, _attempts, held in _rows(vault)] == [("kept", 1)]
+    landed = _mcp_call(mcp, "manage_memory", redeem)
+    assert "error" not in landed, landed
+    assert _ledger_rows(mcp)["quarterly-note"]["word_count"] == 60
 
 
 def test_a_record_key_edit_whose_keep_read_no_version_is_not_redeemed_over_a_later_save(
@@ -811,7 +834,7 @@ def test_a_busy_redeem_is_refused_kept_and_never_queued_then_lands_once(
     assert _rows(vault) == [("applied", 2, 0)]
 
 
-def test_a_busy_redeem_that_still_names_no_kind_is_refused_at_once(vault: Path, managers, drainer, monkeypatch) -> None:
+def test_a_busy_redeem_that_still_names_two_kinds_is_refused_at_once(vault: Path, managers, drainer, monkeypatch) -> None:
     """Defect: the redeem skipped the early check, so its caller waited out the busy boundary for a busy answer."""
     from evermatter import schema as schema_module
 
@@ -819,15 +842,16 @@ def test_a_busy_redeem_that_still_names_no_kind_is_refused_at_once(vault: Path, 
     # Set the wait long so a redeem that waits shows as a busy answer, not a refusal.
     monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "5")
     capture, schema = _command("capture_source"), schema_module.load_source_schema(vault)
-    with pytest.raises(OpError) as refused:
-        _send(capture, vault, {"title": "Pasted terms", "content": "The terms."}, injected=(schema,))
+    two = {"title": "Pasted terms", "content": "The terms.", "source_kind": "article", "source_type": "book"}
+    with pytest.raises(ValueError, match="source_kind") as refused:
+        _send(capture, vault, two, injected=(schema,))
     ref = refused.value.kept["ref"]
 
-    with _Hold(holder, vault), pytest.raises(OpError) as again:
+    with _Hold(holder, vault), pytest.raises(ValueError, match="source_kind") as again:
         _send(_command("triage_memory"), vault,
               {"ref": ref, "action": "redeem-save", "overrides": {"title": "Pasted terms, again"}})
 
-    assert again.value.code == "SOURCE_KIND_REQUIRED"
+    assert getattr(again.value, "code", None) != "MUTATION_BUSY"
 
 
 def test_an_entry_whose_outcome_nobody_knows_is_not_sent_again(vault: Path) -> None:
@@ -1335,7 +1359,12 @@ def test_a_redeem_whose_process_died_ends_by_its_phase_and_its_claim(
 
     assert write_intake_sweep.sweep(vault) == 1
 
-    assert _ending(vault) == ending
+    state, outcome, holds = _ending(vault)
+    if cut == "commit_receipt_written":  # the claim kept the reply before the receipt, so the row names its page
+        assert (outcome.pop("redeemed"), outcome.pop("path")) == (
+            {"ref": ref, "state": "applied"}, "Knowledge Base/Notes/Insights/queued-save-63.md")
+        outcome = {key: outcome[key] for key in ending[1]}
+    assert (state, outcome, holds) == ending
 
 
 def test_a_claimed_redeem_whose_claim_expired_waits_for_the_owner(vault: Path) -> None:

@@ -1080,12 +1080,12 @@ Once the owner's vault has switched, restricted callers get file mode's answers,
 - **THEN** it creates a working file-mode vault, exits 0 and names the setting as the reason
 
 #### Scenario: A machine without the preconditions gets a file-mode vault and the reason
-- **WHEN** `exomem init` runs without a lease coordinator or without the operator credential
+- **WHEN** `exomem init` runs with lease settings that name no coordinator, or without the operator credential of the one they name
 - **THEN** it creates a working file-mode vault and exits 0
 - **AND** it reports file mode and names what is missing
 
 #### Scenario: A second vault does not take the fence of the vault that the settings name
-- **WHEN** `exomem init`, `store-mode migrate --apply` or `collections migrate --apply` runs for one vault while `EVERMATTER_VAULT_PATH` names another
+- **WHEN** `exomem init`, `store-mode migrate --apply` or `collections migrate --apply` runs for one vault, under configured lease settings, while `EVERMATTER_VAULT_PATH` names another
 - **THEN** no store is created and the vault stays in files, with the reason and what to set
 - **AND** the vault that the settings name can still save
 

@@ -23,6 +23,8 @@ from test_note_plans import binary  # noqa: F401
 
 from evermatter import kbdir, save_state_notes, vault
 
+pytestmark = pytest.mark.timeout(900)  # without a named test binary, cargo makes one first
+
 DRIVER = "note::proof::write_the_links"
 #: The pages of an invented vault, with their titles.
 PAGES = {

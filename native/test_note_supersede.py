@@ -22,6 +22,8 @@ from test_note_plans import binary  # noqa: F401
 
 from evermatter import header_links, replace, vault
 
+pytestmark = pytest.mark.timeout(900)  # without a named test binary, cargo makes one first
+
 DRIVER = "edge::text::superseded::tests::write_the_headers"
 AT = "2026-03-10T09:00:24Z"
 #: Pages that each takes a link to. The quotes and the backslash need an escape in a header.

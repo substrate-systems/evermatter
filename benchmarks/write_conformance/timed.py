@@ -145,10 +145,12 @@ class _Door:
                 save_door.serve(vault, core)
                 return core.grant(manager)
 
-            def state(self, owners: tuple[str, ...], asked: Iterable[str] = ()) -> dict[str, dict[str, Any]]:
+            def state(
+                self, owners: tuple[str, ...], asked: Iterable[str] = (), files: object = None,
+            ) -> dict[str, dict[str, Any]]:
                 began = time.perf_counter()
                 try:
-                    return super().state(owners, asked)
+                    return super().state(owners, asked, files)
                 finally:
                     stated.append((time.perf_counter() - began) * 1000)
 

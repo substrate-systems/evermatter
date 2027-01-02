@@ -431,22 +431,24 @@ class VaultListing:
                 pending.extend(f"{current}/{name}" for name in listing.directories)
 
 
-_LISTINGS: OrderedDict[tuple[tuple[str, str], str], Mapping[str, _Listing]] = OrderedDict()
+_LISTINGS: OrderedDict[tuple[tuple[str, str], str, tuple[str, ...]], Mapping[str, _Listing]] = OrderedDict()
 
 
-def vault_listing(vault_root: Path, directory: str | None = None) -> VaultListing:
+def vault_listing(vault_root: Path, directory: str | None = None, *, without: tuple[str, ...] = ()) -> VaultListing:
     """The listings under a vault directory (the managed root unless named), read again only where one changed.
 
     `directory` is vault-relative with forward slashes; each directory walked keeps its own listings.
+    The walk enters no folder of `without`, whose paths have the same form.
     """
     directory = managed_root_key() if directory is None else directory
-    key = (_vault_key(vault_root), directory)
+    key = (_vault_key(vault_root), directory, without)
     with _CENSUS_LOCK:
         previous = _LISTINGS.get(key, {})
     racy_after = time.time_ns() - listing_cache._CENSUS_RACY_NS
     if not os.path.isdir(os.path.join(vault_root, directory)):
         return VaultListing(MappingProxyType({}))
-    listings = MappingProxyType(listing_cache._walk_listings(str(vault_root), previous, racy_after, start=directory))
+    listings = MappingProxyType(listing_cache._walk_listings(
+        str(vault_root), previous, racy_after, start=directory, without=without))
     with _CENSUS_LOCK:
         _LISTINGS.pop(key, None)
         _LISTINGS[key] = listings

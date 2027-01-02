@@ -137,7 +137,7 @@ def test_no_setting_decides_a_read_that_the_engine_does_not_know_of(
         left = {setting for setting, _known in of_a_read()}
     of_pictures = {"EVERMATTER_SEARCH_PICTURE_WORDS"}
     # The vault has no picture, so a search for one has nothing to rank.
-    asked = of_pictures if name == PICTURES else left - of_pictures - {"EVERMATTER_VEC_BACKEND"}
+    asked = of_pictures if name == PICTURES else left - of_pictures
     assert asked <= seen, "control: the read went as deep as the settings that it obeys"
     unknown = sorted(seen - left - CARRIED - SAYS_NOTHING)
     assert not unknown, (
@@ -147,7 +147,6 @@ def test_no_setting_decides_a_read_that_the_engine_does_not_know_of(
 
 @pytest.mark.parametrize(("name", "value", "of_searches"), [
     ("EVERMATTER_LEXICAL_BACKEND", "python", True),
-    ("EVERMATTER_VEC_BACKEND", "sqlite-vec", True),
     ("EVERMATTER_SEARCH_PICTURE_WORDS", "on", True),
     ("EVERMATTER_DISABLE_WORKING_SET", "1", False),
     ("EVERMATTER_ACTIVATION_PACKET", "anchors", False),

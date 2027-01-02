@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import hashlib
 import io
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -15,6 +17,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest import mock
 
 import pytest
 from pydantic import BaseModel
@@ -24,23 +27,33 @@ from evermatter import (
     access,
     activation_manifest,
     cli_ops,
+    client_artifacts,
     commands,
     corpus_aware,
     durable_write,
     held_uploads,
+    kbdir,
     metrics,
     mode,
+    mutation_lock,
+    private_state,
     public_surface,
     read_engine_client,
+    read_gate,
     resource_status,
     save_audit,
+    save_door,
     save_protocol,
     save_route,
+    save_settings,
     save_settle,
     save_state_files,
+    save_watch,
     semantic_contract,
     vault,
+    write_intake,
     write_intake_inputs,
+    write_intake_kept,
     write_intake_pins,
     write_intake_sweep,
     writer_lease,
@@ -56,14 +69,13 @@ PORTED = (
     "edit_record", "manage_memory_file", "manage_packs", "save_episode", "save_evidence", "save_source", "schema_memory",
     "supersede_note",
 )
-#: What this release lets a service switch on. The files, the packs, the captures, the new Entity pages and the schema stay
-#: here.
+#: What this release lets a service switch on. The rows taken back stay here.
 OPEN = (
-    "add_observation", "add_plan_item", "add_record", "create_note", "edit_note", "edit_plan_item", "edit_record",
-    "save_episode", "supersede_note",
+    "add_observation", "add_plan_item", "add_record", "connect_memory", "create_note", "edit_note", "edit_plan_item", "edit_record",
+    "manage_memory_file", "manage_packs", "save_episode", "save_evidence", "save_source", "schema_memory", "supersede_note",
 )
-#: What the next release is to open. The tests open them by themselves.
-NEXT = ("manage_memory_file", "manage_packs")
+#: The commands that change settings files, which are no saves of the store.
+SETTINGS = save_settings.COMMANDS
 #: The operation that stands for each command of the write door: one that the daily audit has a rule for, if it has any.
 OPERATION = {
     public: next((name for name in save_route._operations(public) if name in save_audit.JUDGED), save_route._operations(public)[0])
@@ -106,7 +118,7 @@ def _states() -> list[str]:
 def test_every_command_is_off_until_someone_switches_it_on(sound_sqlite: None) -> None:
     """Catches a release that sends saves to the core on a machine where nobody asked for it."""
     assert sorted(save_route.commands()) == list(PORTED)
-    assert [save_route.state(command) for command in PORTED] == ["off"] * len(PORTED)
+    assert {save_route.state(command) for command in (*PORTED, *SETTINGS)} == {"off"}
 
 
 @pytest.fixture
@@ -165,8 +177,9 @@ def test_no_setting_sends_a_command_to_the_core_that_the_release_does_not_open(
     assert sent_to_the_core(tmp_path) == {*OPEN}
 
     assert save_route.status()["commands"] == {
-        **dict.fromkeys(PORTED, {"state": "off", "reason": "not_open"}), **dict.fromkeys(OPEN, {"state": "on"})}
-    for closed in ("save_source", *NEXT):
+        **dict.fromkeys(PORTED, {"state": "off", "reason": "not_open"}), **dict.fromkeys(OPEN, {"state": "on"}),
+        **dict.fromkeys(SETTINGS, {"state": "off"})}
+    for closed in sorted({*PORTED} - {*OPEN}):
         with pytest.raises(SystemExit) as refused:
             cli.main(["save-core", "on", "add_observation", closed])
         assert refused.value.code == 2 and f"keeps {closed} in the service" in capsys.readouterr().err
@@ -195,6 +208,68 @@ def test_one_word_stops_every_command_from_the_next_save_on(
     assert sent_to_the_core(tmp_path) == set()
     assert cli.main(["save-core", "on", "edit_record", "save_episode"]) == 0
     assert sent_to_the_core(tmp_path) == {"edit_record", "save_episode"}
+
+
+@pytest.mark.parametrize("command", SETTINGS)
+def test_a_settings_command_asks_the_core_by_its_own_switch(
+    tmp_path: Path, state_dir: Path, sound_sqlite: None, command: str, sent_to_the_core: Callable[[Path], set[str]],
+) -> None:
+    """Catches a settings command that goes to the core with another one's switch or after ``off``, and one that is sent
+    as a save of the store."""
+    def asked() -> dict[str, tuple[str, Path] | None]:
+        made = {}
+        for name in SETTINGS:
+            leaf = SimpleNamespace(name=name, leaf=lambda _root, name=name: made.update({name: save_settings._SERVED.get()}))
+            assert save_route.run(SimpleNamespace(), leaf, (tmp_path,), {}, key=None, public_key=None) == (None, None)
+        assert sent_to_the_core(tmp_path) == set() and not save_settings.is_served()
+        return made
+
+    nobody = dict.fromkeys(SETTINGS)
+    assert asked() == nobody
+    assert cli.main(["save-core", "on", command]) == 0
+    assert asked() == {**nobody, command: (command, tmp_path.resolve())}
+    assert cli.main(["save-core", "off"]) == 0
+    assert asked() == nobody
+
+
+@pytest.mark.parametrize("held", [False, True], ids=["config-free", "config-held"])
+def test_a_setting_that_the_core_wrote_wrongly_turns_its_switch_off(
+    tmp_path: Path, state_dir: Path, sound_sqlite: None, monkeypatch: pytest.MonkeyPatch, held: bool,
+) -> None:
+    """Catches a switch that stays on after a wrong change, and a core that gets the next change while the config file is
+    held. The other settings command keeps its switch."""
+    monkeypatch.setattr(save_settings, "_WRONG", set())
+    command, other = SETTINGS
+    assert cli.main(["save-core", "on", command, other]) == 0
+    change, theirs = {"kind": "permission"}, {"digest": save_settings.digest(b"wrong"), "marks": {"before": None, "after": None}}
+    switch = save_route.switch
+    if held:
+        monkeypatch.setattr(save_route, "switch", lambda *_: (_ for _ in ()).throw(TimeoutError()))
+    with save_settings.serving(command, tmp_path):
+        assert save_settings.found(change, theirs, b"right", (b"wrong", None)) == save_settings.DIFFERENT
+    assert save_route.is_on(command) is held and save_route.is_on(other)
+
+    monkeypatch.setattr(save_route, "switch", switch)
+    with save_settings.serving(command, tmp_path):
+        assert save_settings.is_served() is not held
+    with save_settings.serving(other, tmp_path):
+        assert save_settings.is_served()
+    assert not save_route.is_on(command) and save_route.is_on(other) and not save_settings._WRONG
+
+
+@pytest.mark.parametrize(("before", "after", "found"), [
+    pytest.param(None, [1, 2], save_settings.LATER, id="another writer took the new file away"),
+    pytest.param([1, 1], [1, 2], save_settings.LATER, id="another writer took the changed file away"),
+    pytest.param(None, None, save_settings.DIFFERENT, id="the core made no file"),
+    pytest.param([1, 1], None, save_settings.DIFFERENT, id="the core took the file away"),
+])
+def test_a_missing_settings_file_is_a_fault_only_where_the_core_left_none(
+    monkeypatch: pytest.MonkeyPatch, before: list[int] | None, after: list[int] | None, found: str,
+) -> None:
+    """Catches a right change of the core whose switch goes off because another session took the setting back at once."""
+    monkeypatch.setattr(save_settings, "_WRONG", set())
+    answer = {"digest": save_settings.digest(b"right"), "marks": {"before": before, "after": after}}
+    assert save_settings.found({"kind": "permission"}, answer, b"right", (None, None)) == found
 
 
 @pytest.mark.parametrize("command", PORTED)
@@ -411,6 +486,61 @@ def test_the_core_is_told_the_policy_that_stands_now_and_whether_python_would_st
         save_route._confirm(manager, root, 7)
 
 
+def test_python_saves_where_the_processes_of_one_computer_share_the_lease(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A new local vault brings its own lease, which another open chat may ask for at any time. No core holds it then."""
+    from evermatter import embedded_lease
+
+    asked: list[str] = []
+    route = save_route.Route(tmp_path, tmp_path / "engine.sock")
+    manager = SimpleNamespace(store_grant=lambda: asked.append("the lease"))
+    monkeypatch.setattr(embedded_lease, "_LOCAL", object())
+    with pytest.raises(save_route._Passed) as shared:
+        route.grant(manager)
+    assert (shared.value.args, asked) == (("shared_lease",), [])
+
+    monkeypatch.setattr(embedded_lease, "_LOCAL", None)
+    with pytest.raises(save_route._Passed) as alone:
+        route.grant(manager)
+    assert (alone.value.args, asked) == (("no_lease",), ["the lease"])
+
+
+def test_the_folder_of_the_journals_is_made_to_last_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a loss of power right after a vault's first save that takes the folder with the journal of that save, so that
+    nobody finds the file it placed, and a wait for the disk at every later save."""
+    synced: list[Path] = []
+    disk_errors = [OSError("the disk is full")]
+
+    def sync(folder: Path) -> None:
+        if disk_errors:
+            raise disk_errors.pop()
+        synced.append(folder)
+
+    root, path = tmp_path / "vault", tmp_path / "state" / "store.sqlite"
+    root.mkdir()
+    path.parent.mkdir()
+    path.write_bytes(b"")
+    journal = path.with_name("save-core")
+    monkeypatch.setattr(connection, "store_path", lambda _root: path)
+    monkeypatch.setattr(read_gate, "frame_paths", lambda *_: {})
+    monkeypatch.setattr(save_door, "serve", lambda *_: None)
+    monkeypatch.setattr(private_state, "sync_directory", sync)
+    route = save_route.Route(root, tmp_path / "core.sock")
+    route.client = SimpleNamespace(is_open=True, grant=lambda **_frame: None)
+    place = SimpleNamespace(lock_path=tmp_path / "vault.lock", metadata_path=tmp_path / "vault.json")
+    manager = SimpleNamespace(store_grant=lambda: (("store", "instance", 7), time.time() + 60),
+                              _mutation_coordinator_for=lambda _root: place,
+                              config=SimpleNamespace(enabled=False, state_dir=tmp_path / "lease"))
+
+    with pytest.raises(OSError, match="the disk is full"):
+        route.grant(manager)
+    assert not journal.exists(), "the next grant would take the folder for one that lasts"
+    route.grant(manager)
+    assert journal.is_dir()
+    assert synced == [path.parent]
+    route.grant(manager)
+    assert synced == [path.parent]
+
+
 @pytest.mark.parametrize(("size", "passed"), [
     (None, "unkeyed"), (str(vault.LOG_ROTATE_BYTES_DEFAULT), "unkeyed"), ("soon", "unkeyed"), ("4096", "log_rotation"),
 ])
@@ -464,6 +594,266 @@ def test_python_saves_a_page_where_nobody_can_take_the_census_of_the_folders(
         "folders_unsafe", "the core is asked", *["folders_unsafe"] * 3]
 
 
+class Walks(list):
+    """The walks of a vault, and its commit generation."""
+
+    generation = 1
+
+
+@pytest.fixture
+def watched(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], tuple[Any, Walks]]:
+    """The check of the files of a save of a page or a row, and the walks that it makes."""
+    from evermatter import save_state_notes, save_state_records
+    from evermatter.governance import artifact_census
+
+    registry = vault.kb_root(tmp_path) / "_Schema/invented.yaml"
+    registry.parent.mkdir(parents=True, exist_ok=True)
+    registry.write_text("entries: {}\n", encoding="utf-8")
+    walks, walk = Walks(), artifact_census.vault_listing
+    monkeypatch.setattr(artifact_census, "vault_listing", lambda *a, **k: walks.append(a) or walk(*a, **k))
+    monkeypatch.setattr(writer_lease, "commit_mark", lambda _root: SimpleNamespace(generation=walks.generation))
+    named = {"collection": kbdir.managed_join("Records/Boats/_collection.md")}
+    looks = {"page": functools.partial(save_state_notes.watch, tmp_path), "row": functools.partial(save_state_records.watch, tmp_path),
+             "row of a named collection": functools.partial(save_state_records.watch, tmp_path, named)}
+    return lambda of: (looks[of](), walks)
+
+
+@pytest.mark.parametrize("of", ["page", "row"])
+def test_the_files_of_a_save_are_walked_before_the_core_holds_the_store(watched, tmp_path: Path, of: str) -> None:
+    """Catches a walk of the whole vault while every other writer waits for the save, and a save that no longer hears that
+    a file or a registry changed beside the store."""
+    beside = vault.kb_root(tmp_path) / ("Loose.md" if of == "page" else "Records/Odd shelf/_collection.md")
+    beside.parent.mkdir(parents=True, exist_ok=True)
+    stands, walks = watched(of)
+    stands.look_again()
+    looked = len(walks)
+    assert stands() and len(walks) == looked, "the core waited for a walk"
+
+    walks.generation = 2  # a writer of the vault committed, so only a walk can tell
+    assert stands() and len(walks) == looked + 1
+    stands.look_again()
+    looked = len(walks)
+    assert stands() and len(walks) == looked
+
+    registry = vault.kb_root(tmp_path) / "_Schema/invented.yaml"
+    kept = registry.read_bytes()
+    registry.write_bytes(kept + b"# another\n")
+    assert not stands() and len(walks) == looked, "a changed registry is found without a walk"
+    registry.unlink()
+    assert not stands()
+
+    stands, _ = watched(of)
+    beside.write_text("---\ntitle: Loose\n---\n", encoding="utf-8")
+    stands.look_again()
+    assert not stands(), "a file that another program put there before the core was asked"
+
+
+def test_a_look_that_cannot_read_the_store_gives_the_save_to_python(tmp_path: Path) -> None:
+    """Defect: the person gets the store's own error for a save that Python could have made."""
+    answers = iter([["a page"]])
+
+    def look() -> object:
+        try:
+            return next(answers)
+        except StopIteration:
+            raise connection.CollectionStoreUnavailable("the store is opening", "Try again.") from None
+
+    stands = save_watch.Watch(tmp_path, look, lambda: (), lambda: ())
+    assert not stands.look_again()
+
+
+@pytest.mark.parametrize("of", ["page", "row", "row of a named collection"])
+@pytest.mark.parametrize("folder", ["_Schema", "_Schema/packs"])
+def test_a_new_registry_shows_after_the_look_at_the_files(watched, tmp_path: Path, of: str, folder: str) -> None:
+    """Catches a row or a page that is stored under rules that somebody had replaced before its commit."""
+    folder = vault.kb_root(tmp_path) / folder
+    folder.mkdir(exist_ok=True)
+    stands, _ = watched(of)
+    assert stands.look_again() and stands()
+    (folder / "another.yaml").write_text("entries: {}\n", encoding="utf-8")
+    assert not stands()
+
+
+@pytest.mark.parametrize(("others", "asked", "walks_inside"), [(0, 1, 0), (1, 2, 0), (2, 3, 0), (9, 3, 1)])
+def test_a_save_that_waited_behind_others_looks_at_the_files_outside_its_turn(
+    watched, others: int, asked: int, walks_inside: int,
+) -> None:
+    """Catches a walk of the vault that every other writer waits for when several people save at once, and a save that is
+    sent round for as long as others save."""
+    stands, walks = watched("page")
+    asks, inside, stated = [], 0, {"file": {"staged": "an upload"}, "lifecycle": {"asked": "a place in the bin"}}
+
+    def save(*_: object, budget_ms: int, state: object, looked_at: int | None = None, **_others: object) -> save_protocol.SaveReply:
+        nonlocal inside
+        asks.append(budget_ms)
+        assert state == stated, "the file of the save got lost on the way round"
+        walks.generation += len(asks) <= others  # the save that had the turn before this one
+        if looked_at not in (None, walks.generation):
+            return save_protocol.SaveReply(save_protocol.REFUSED, save_protocol.LOOKED_BEFORE)
+        before = len(walks)
+        assert stands()
+        inside = len(walks) - before
+        return save_protocol.SaveReply(save_protocol.SAVED, None)
+
+    route = SimpleNamespace(client=SimpleNamespace(save=save))
+    reply = save_route._ask(route, "add_observation", {}, "a token", {"state": stated}, None, None, stands)
+    assert (reply.status, len(asks), inside) == (save_protocol.SAVED, asked, walks_inside)
+    assert max(asks) <= save_route.BUDGET_MS
+
+
+def test_the_state_is_read_ahead_only_once_no_save_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a reading of the whole state that takes the processor from other saves, and one that never comes."""
+    monkeypatch.setattr(save_route, "_FOLLOWED_SECONDS", 0.05)
+    monkeypatch.setattr(save_route, "commands", lambda: ("create_note",))
+    monkeypatch.setattr(save_route, "is_on", lambda _command: True)
+    running, read = save_route._Running(), threading.Event()
+    monkeypatch.setattr(save_route, "_RUNNING", running)
+    route = SimpleNamespace(_stale=threading.Event(), state=lambda _owners: read.set())
+    with running.one():
+        threading.Thread(target=save_route.Route._keep_fresh, args=(route,), daemon=True).start()
+        save_route.Route.saved(route)
+        with running.one():
+            pass
+        assert not read.wait(0.4), "the state was read while a save ran"
+    assert read.wait(5)
+
+
+def test_a_save_waits_for_no_more_of_the_reading_ahead_than_what_has_begun(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a reading of the whole state in one go, for which a save that comes meanwhile waits."""
+    monkeypatch.setattr(save_route, "_FOLLOWED_SECONDS", 0.05)
+    monkeypatch.setattr(save_route, "commands", lambda: ("create_note",))
+    monkeypatch.setattr(save_route, "is_on", lambda _command: True)
+    running, begun, done = save_route._Running(), threading.Event(), []
+    monkeypatch.setattr(save_route, "_RUNNING", running)
+
+    def state(owners: tuple[str, ...]) -> None:
+        done.extend(owners)
+        begun.set()
+        time.sleep(0.2)
+
+    route = SimpleNamespace(_stale=threading.Event(), state=state)
+    threading.Thread(target=save_route.Route._keep_fresh, args=(route,), daemon=True).start()
+    save_route.Route.saved(route)
+    assert begun.wait(5)
+    with running.one():
+        time.sleep(0.5)
+        assert len(done) == 1, "another part was read while the save ran"
+    until = time.monotonic() + 5
+    while len(done) < len(save_route._PORTED["create_note"]) and time.monotonic() < until:
+        time.sleep(0.02)
+    assert sorted(done) == sorted(save_route._PORTED["create_note"])
+
+
+def test_a_short_look_sends_no_save_round(watched) -> None:
+    """Catches a row that waits again behind each other save, for the sake of files that take no walk to look at."""
+    stands, walks = watched("row of a named collection")
+    asks = []
+
+    def save(*_: object, budget_ms: int, **others: object) -> save_protocol.SaveReply:
+        asks.append(others)
+        walks.generation += 1
+        assert stands()
+        return save_protocol.SaveReply(save_protocol.SAVED, None)
+
+    route = SimpleNamespace(client=SimpleNamespace(save=save))
+    reply = save_route._ask(route, "add_record", {}, "a token", {"state": {}}, None, None, stands)
+    assert reply.status == save_protocol.SAVED
+    assert len(asks) == 1 and "looked_at" not in asks[0]
+    assert walks and all(directory == kbdir.managed_join("_Schema") for _root, directory in walks)
+
+
+@pytest.mark.parametrize("needs", ["a title", "a title that the files do not settle", "nothing"])
+def test_a_row_gets_the_files_that_its_link_may_name_once_the_core_asks(monkeypatch: pytest.MonkeyPatch, needs: str) -> None:
+    """Catches a walk of the vault for a row without such a link, a link that is stored as if no file had its name, a later
+    ask that lost the rest of the row's state, and a core that is asked for ever."""
+    from evermatter import save_state_links
+
+    walks, asks = [], []
+    monkeypatch.setattr(save_state_links, "loose", lambda _root, titles: walks.append(titles) or {"Quay.md": "Quay"})
+    began = {"record": {"trail": "as it began"}, "links": {"layout": "as it began", "loose": None}}
+
+    def save(*_: object, state: dict[str, dict], **__: object) -> save_protocol.SaveReply:
+        asks.append(state)
+        if needs != "nothing" and (state["links"]["loose"] is None or needs != "a title"):
+            return save_protocol.SaveReply(save_protocol.REFUSED, save_protocol.UNPLACED, unplaced=["[[Quay]]"])
+        return save_protocol.SaveReply(save_protocol.SAVED, None)
+
+    route = SimpleNamespace(client=SimpleNamespace(save=save), root=Path(), titles="those of the last save")
+    reply = save_route._ask(route, "add_record", {}, "a token", {"state": began}, None, None)
+    assert (reply.status == save_protocol.SAVED) is (needs != "a title that the files do not settle")
+    assert walks == ([] if needs == "nothing" else ["those of the last save"])
+    assert asks[0] == began
+    assert asks[1:] == [{**began, "links": {"layout": "as it began", "loose": {"Quay.md": "Quay"}}}] * len(walks)
+
+
+def test_what_follows_an_earlier_save_waits_for_the_next_one(watched, tmp_path: Path) -> None:
+    """Catches a second save of one person that is sent round by the writing of the first one's files, which moves the commit
+    generation at each step, until the vault is walked inside its turn."""
+    from evermatter.vault_store import projector
+
+    stands, _ = watched("page")
+
+    def save(*_: object, **__: object) -> save_protocol.SaveReply:
+        with pytest.raises(projector.BoundaryBusy), projector._holding_boundary(tmp_path, "the next step"):
+            pass
+        return save_protocol.SaveReply(save_protocol.SAVED, None)
+
+    with projector._holding_boundary(tmp_path, "a step"):
+        pass
+    route = SimpleNamespace(client=SimpleNamespace(save=save))
+    assert save_route._ask(route, "add_observation", {}, "a token", {}, None, None, stands).status == save_protocol.SAVED
+    with projector._holding_boundary(tmp_path, "a step after the save"):
+        pass
+
+
+def test_saves_without_a_pause_do_not_keep_the_files_of_earlier_ones_back(tmp_path: Path, monkeypatch) -> None:
+    """Catches files that stay old, and a person's edits that wait, for as long as the saves of several people overlap."""
+    now = [100.0]
+    monkeypatch.setattr(mutation_lock, "time", SimpleNamespace(**{**vars(mutation_lock.time), "monotonic": lambda: now[0]}))
+    boundary = writer_lease.active_manager()._mutation_coordinator_for(tmp_path)
+    turned, held_back, longest = [], 0.0, 0.0
+    with contextlib.ExitStack() as saves:
+        for _ in range(60):  # a save begins at each half second, and none ends
+            saves.enter_context(boundary.coming())
+            turned.append(boundary.waiter_count() == 0)
+            held_back = 0.0 if turned[-1] else held_back + 0.5
+            longest = max(longest, held_back)
+            now[0] += 0.5
+    assert longest <= mutation_lock.COMING_HOLDS_SECONDS and not turned[0]
+    assert any(all(turned[at:at + 3]) for at in range(len(turned))), "no turn is long enough for work that asks each second"
+    assert boundary.waiter_count() == 0
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the signal between processes is a POSIX shared lock")
+def test_a_save_on_its_way_raises_no_signal_to_other_processes(tmp_path: Path) -> None:
+    """Catches a sign that hides the core's own wait: while this process holds the signal, it cannot see who else does."""
+    boundary = writer_lease.active_manager()._mutation_coordinator_for(tmp_path)
+    state = mutation_lock._state_for(boundary.lock_path)
+
+    def background() -> None:
+        with contextlib.suppress(cli_ops.OpError), boundary.hold(timeout_seconds=1.0, holder_kind="background"):
+            pass
+
+    seen = []
+    # Another handle holds the lock, as the core does, so the background work asks for it again and again.
+    with closing(mutation_lock._open_lock_handle(boundary.lock_path)) as core, boundary.coming():
+        mutation_lock.fcntl.flock(core.fileno(), mutation_lock.fcntl.LOCK_EX)
+        thread = threading.Thread(target=background)
+        thread.start()
+        while thread.is_alive():
+            seen.append(state.signal_handle is not None)
+            thread.join(0.02)
+    assert len(seen) > 5 and not any(seen)
+
+
+def test_a_save_whose_files_changed_is_not_put_to_the_core(watched, tmp_path: Path) -> None:
+    """Catches a turn that the core takes in vain while the others wait."""
+    stands, _ = watched("page")
+    (vault.kb_root(tmp_path) / "Loose.md").write_text("---\ntitle: Loose\n---\n", encoding="utf-8")
+    reply = save_route._ask(SimpleNamespace(client=None), "add_observation", {}, "a token", {}, None, None, stands)
+    assert (reply.status, reply.reason) == (save_protocol.REFUSED, "conflict")
+
+
 #: A save of a page, of a row, and of what Python stores without a look at the manifest or the corpus.
 GATED = ("add_observation", "add_record", "save_episode", "save_source", "save_evidence")
 
@@ -507,28 +897,20 @@ def test_python_refuses_pages_and_sources_while_the_governance_catalog_does_not_
         "governance_catalog", "the core is asked", *["governance_catalog"] * 3]
 
 
-def test_python_refuses_a_page_while_the_corpus_is_not_read_yet(
-    before_the_page: Callable[[str], str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+def test_a_page_goes_to_the_core_while_the_corpus_is_not_read_yet(
+    before_the_page: Callable[[str], str], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Catches a page that the core saves after a start, or after a wide change, while Python's own save would have its
-    caller wait. Where Python would build the corpus itself, it refuses nothing and the route builds none."""
-    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+    """Catches a save that waits after a start, or after a wide change, for a corpus that only Python's own save judges by,
+    and a save that pays for the walk of the vault by which that corpus is found."""
     monkeypatch.setattr(runtime, "_WORKER_WRITES", True)
-    semantic_contract.reset_corpus_context_cache()
-    built = []
-    build = semantic_contract.build_corpus_context
-    monkeypatch.setattr(semantic_contract, "build_corpus_context", lambda *given, **more: built.append(1) or build(*given, **more))
-    assert before_the_page("add_observation") == "the core is asked" and not built
     monkeypatch.setattr(runtime, "on_store_thread", lambda _root: True)
-    assert [before_the_page(command) for command in GATED] == ["corpus_warming"] + ["the core is asked"] * 4
-    assert built == [1]
+    semantic_contract.reset_corpus_context_cache()
 
-    def torn(*_given: object, **_more: object) -> None:
-        raise activation_manifest.ActivationManifestError(activation_manifest.MANIFEST_PAGE_UNREADABLE, "an invented page")
+    def built(*_given: object, **_more: object) -> None:
+        raise AssertionError("the route asked for the corpus")
 
-    # A page that nobody can read refuses every note of Python's, and is no fault of the route.
-    monkeypatch.setattr(semantic_contract, "build_corpus_context", torn)
-    assert [before_the_page(command) for command in GATED] == ["page_unported"] + ["the core is asked"] * 4
+    monkeypatch.setattr(semantic_contract, "_build_corpus_context_with_census", built)
+    assert [before_the_page(command) for command in GATED] == ["the core is asked"] * len(GATED)
 
 
 def test_the_status_says_what_the_serving_process_counted(
@@ -539,11 +921,20 @@ def test_the_status_says_what_the_serving_process_counted(
     monkeypatch.setenv("EVERMATTER_SAVE_CORE_SAVE_EPISODE", "on")
     off, on = {"state": "off"}, {"state": "on"}
     assert resource_status.collect()["save_core"] == {
-        "as_of": None, "commands": {**dict.fromkeys(PORTED, off), "save_episode": on}, "not_ready": save_route.not_ready()}
+        "as_of": None, "commands": {**dict.fromkeys((*PORTED, *SETTINGS), off), "save_episode": on}, "not_ready": save_route.not_ready()}
 
-    for labels, saves in ((("save_episode", {"by": "core"}), 3), (("save_episode", {"by": "python", "reason": "no_lease"}), 1),
-                          (("a_later_command", {"by": "core"}), 9)):
+    # The count without an operation is of an earlier release.
+    for labels, saves in ((("save_episode", {"by": "core"}), 2), (("save_episode", {"operation": "save_episode", "by": "core"}), 1),
+                          (("save_episode", {"operation": "save_episode", "by": "python", "reason": "no_lease"}), 1),
+                          (("edit_note", {"operation": "edit_note set_tags", "by": "core"}), 2),
+                          (("edit_note", {"operation": "edit_note replace_text", "by": "core"}), 4),
+                          (("edit_note", {"operation": "edit_note replace_text", "by": "python", "reason": "no_lease"}), 1),
+                          (("memory_settings", {"operation": "notice", "by": "core"}), 2),
+                          (("memory_settings", {"operation": "notice", "by": "python", "reason": "differs"}), 1),
+                          (("a_later_command", {"operation": "a_later_command", "by": "core"}), 9)):
         metrics.inc_counter(save_route.SAVES_METRIC, {"command": labels[0], **labels[1]}, saves)
+    for operation, found, files in (("notice", "equal", 2), ("notice", "different", 1), ("timezone", "equal", 5)):
+        metrics.inc_counter(save_route.READ_BACK_METRIC, {"command": "memory_settings", "operation": operation, "found": found}, files)
     for took in (8, 30, 40):
         metrics.observe_duration_ms(save_route.TURN_METRIC, took, {"command": "save_episode"})
     metrics.observe_duration_ms(save_route.HANDED_BACK_METRIC, 12, {"command": "save_episode"})
@@ -551,18 +942,28 @@ def test_the_status_says_what_the_serving_process_counted(
 
     said = resource_status.collect()["save_core"]
     assert said["as_of"] == int(metrics.snapshot_path(state_dir).stat().st_mtime)
-    unused = {**off, "core": 0, "python": {}, "turn_ms": None, "handed_back_ms": None}
+    unused = {**off, "core": 0, "python": {}, "operations": {}, "turn_ms": None, "handed_back_ms": None}
     assert said["commands"] == {
         **dict.fromkeys(PORTED, unused),
-        "save_episode": {**on, "core": 3, "python": {"no_lease": 1},
+        "configure_memory": {**unused, "read_back": {}},
+        "memory_settings": {**unused, "core": 2, "python": {"differs": 1}, "operations": {"notice": {"core": 2, "python": {"differs": 1}}},
+                            "read_back": {"notice": {"equal": 2, "different": 1}, "timezone": {"equal": 5}}},
+        "edit_note": {**unused, "core": 6, "python": {"no_lease": 1}, "operations": {
+            "edit_note set_tags": {"core": 2, "python": {}}, "edit_note replace_text": {"core": 4, "python": {"no_lease": 1}}}},
+        "save_episode": {**on, "core": 3, "python": {"no_lease": 1}, "operations": {"save_episode": {"core": 3, "python": {"no_lease": 1}}},
                          "turn_ms": {"saves": 3, "mean": 26.0, "p50_below": 50, "max_below": 50},
                          "handed_back_ms": {"saves": 1, "mean": 12.0, "p50_below": 25, "max_below": 25}},
     }
     counts = "3 saves by the core, 1 by Python (no_lease 1), each 12.0 ms later on average because the core was asked first"
-    assert save_route.lines(said) == [f"save_episode: on, {counts}"]
+    edits = ("edit_note: off, 6 saves by the core, 1 by Python (no_lease 1); edit_note replace_text 4 by the core, 1 by Python; "
+             "edit_note set_tags 2 by the core, 0 by Python")
+    settings = ("memory_settings: off, 2 saves by the core, 1 by Python (differs 1); notice 2 by the core, 1 by Python; "
+                "read back notice 1 different, 2 equal; timezone 5 equal")
+    lines = save_route.lines(said)
+    assert sorted(lines) == [edits, settings, f"save_episode: on, {counts}"]
     # After its switch went off, the owner still sees that the core saved here.
     said["commands"]["save_episode"]["state"] = "off"
-    assert save_route.lines(said) == [f"save_episode: off, {counts}"]
+    assert sorted(save_route.lines(said)) == [edits, settings, f"save_episode: off, {counts}"]
 
 
 def test_a_command_whose_saves_the_audit_cannot_judge_is_shown_as_not_ready(
@@ -573,9 +974,17 @@ def test_a_command_whose_saves_the_audit_cannot_judge_is_shown_as_not_ready(
     lacking = save_route.not_ready()
     assert {*PORTED} - lacking.keys() == {"save_episode", "add_plan_item", "edit_plan_item"}
     assert lacking["add_observation"] == ["replaces", "why"]
-    assert "set_tags" in lacking["edit_note"] and "replace_text" not in lacking["edit_note"]
+    assert "fill_row" in lacking["edit_note"] and "replace_text" not in lacking["edit_note"]
     assert lacking["add_record"] == ["new_collection", "held", "sensitivity", "options"]
     assert (lacking["create_note"], lacking["change_records"]) == (["vocabulary_decision"], ["records.retract"])
+    assert {*lacking["manage_memory_file"]} == {
+        "files.delete.recursive", "files.delete.allow_curated", "files.move.fields", "files.move.promotion_reason", "files.move.validate_only"}
+    assert lacking["manage_packs"] == ["pack.export.to"]
+    assert {*lacking["connect_memory"]} == {
+        f"connections.create_entity.{name}" for name in ("entity_family", "registry_scope", "facets", "ref")}
+    assert {*lacking["schema_memory"]} == {
+        *(f"schema.save.{name}" for name in ("name", "registry_scope", "review", "vocabulary_ref", "vocabulary_fingerprint")),
+        "schema.restore.registry_scope", "schema.restore.review"}
     assert (lacking["save_source"], lacking["save_evidence"]) == (["upload", "sensitivity"], ["upload", "sensitivity", "options"])
 
     assert cli.main(["save-core", "on", "add_record", "save_episode"]) == 0
@@ -586,19 +995,26 @@ def test_a_command_whose_saves_the_audit_cannot_judge_is_shown_as_not_ready(
     assert "no rule" not in recap
 
 
+#: The edits that the audit judges by their requests, so the core may make them.
+JUDGED_EDITS = (
+    "replace_text", "replace_section append", "replace_section prepend", "replace_section replace", "set_tags", "set_fields",
+    "edit_observation", "edit_observation links", "supersede_observation", "link_observation",
+)
+
+
 @pytest.mark.parametrize("operation", save_route._ACCEPTED["edit_note"])
 def test_the_core_gets_only_the_edits_that_the_audit_judges(
     sound_sqlite: None, monkeypatch: pytest.MonkeyPatch, operation: str,
 ) -> None:
     """Catches a kind of edit that the core makes wrong each day while every audit is clean, because none has a rule for it."""
     monkeypatch.setenv("EVERMATTER_SAVE_CORE_EDIT_NOTE", "on")
-    action, _, position = operation.partition(" ")
-    wire = {"action": action, **({"position": position} if position else {})}
+    action, _, more = operation.partition(" ")
+    wire = {"action": action, **({"links": []} if more == "links" else {"position": more} if more else {})}
     monkeypatch.setattr(save_route.public_surface, "spelled", lambda *_: ("edit_note", wire))
     monkeypatch.setattr(save_route, "_save", lambda *_, **__: {"leaf_result": "core"})
     leaf = SimpleNamespace(name="edit_memory", leaf=lambda *_: "python")
     made, _ = save_route.run(SimpleNamespace(), leaf, (Path(),), {}, key=None, public_key=None)
-    assert made == ("core" if operation == "replace_text" else "python")
+    assert made == ("core" if operation in JUDGED_EDITS else "python")
 
 
 def _declared(command: str) -> Iterator[str]:
@@ -655,12 +1071,17 @@ def test_the_core_gets_no_save_with_an_argument_that_the_audit_has_no_rule_for(
 def test_python_makes_the_saves_that_the_audit_could_mostly_not_judge(
     tmp_path: Path, sound_sqlite: None, monkeypatch: pytest.MonkeyPatch, sent_to_the_core: Callable[[Path], set[str]],
 ) -> None:
-    """Catches a command that stays with the core although each night's audit judges almost none of its saves."""
+    """Catches an operation that stays with the core although each night's audit judges almost none of its saves, and one that takes
+    the other operations of its command along."""
     for command in ("edit_note", "create_note"):
         monkeypatch.setenv(f"{save_route.SETTING_PREFIX}{command.upper()}", "on")
     assert sent_to_the_core(tmp_path) == {"edit_note", "create_note"}
-    monkeypatch.setattr(save_audit, "mostly_unjudged", lambda root: {"edit_note"} if root == tmp_path.resolve() else set())
+    edit = save_audit.operation_of("edit_note", _spelled("edit_note")[1])
+    given_back = {edit}
+    monkeypatch.setattr(save_audit, "mostly_unjudged", lambda root: given_back if root == tmp_path.resolve() else set())
     assert sent_to_the_core(tmp_path) == {"create_note"}
+    given_back = {"edit_note supersede_observation"} - {edit}
+    assert sent_to_the_core(tmp_path) == {"edit_note", "create_note"}
 
 
 def test_the_switch_names_a_command_that_the_audits_gave_back(
@@ -668,13 +1089,13 @@ def test_the_switch_names_a_command_that_the_audits_gave_back(
 ) -> None:
     """Catches a switch that says "on" for a command whose saves all stay with the service, and one that fails, blames a command
     or says nothing because it cannot tell which vault is meant."""
-    line = ("edit_plan_item: the service goes on making all its saves, because the daily audits could judge fewer than half of them "
-            "by their requests\n")
+    line = ("edit_note set_tags: the service goes on making all these saves, because the daily audits could judge fewer than half of "
+            "them by their requests\n")
     asked = []
-    monkeypatch.setattr(save_audit, "mostly_unjudged", lambda root: asked.append(root) or frozenset({"edit_plan_item", "edit_note"}))
+    monkeypatch.setattr(save_audit, "mostly_unjudged", lambda root: asked.append(root) or frozenset({"edit_note set_tags", "create_note"}))
     monkeypatch.setattr(vault, "resolve_local_vault", lambda: tmp_path)
-    assert cli.main(["save-core", "on", "edit_plan_item", "add_plan_item"]) == 0
-    assert (capsys.readouterr().out.partition("\n")[2], asked) == (line, [tmp_path])
+    assert cli.main(["save-core", "on", "edit_note", "add_plan_item"]) == 0
+    assert (line in capsys.readouterr().out, asked) == (True, [tmp_path])
     assert cli.main(["save-core", "off", "edit_plan_item"]) == 0
     assert line not in capsys.readouterr().out
 
@@ -690,9 +1111,20 @@ def test_the_switch_names_a_command_that_the_audits_gave_back(
         assert capsys.readouterr().out.count("\n") == 1
 
 
+@pytest.mark.reads_repository_docs
+def test_the_scope_names_every_form_that_stays_in_python() -> None:
+    """Catches a form that the release holds back and that the scope, where its date stands, does not name."""
+    repository = Path(__file__).parents[1]
+    scope, = (repository / "openspec" / "changes").rglob("*move-the-evermatter-core-to-rust/core-scope.md")
+    rows = [row.split("|") for row in scope.read_text(encoding="utf-8").splitlines() if row.startswith("|")]
+    held = [what for _, what, state, *_ in rows if state.strip().startswith("Python")]
+    assert {(command, name) for command, names in save_route.not_ready().items() for name in names
+            if not any(f"`{command}`" in what and f"`{name}`" in what for what in held)} == set()
+
+
 def test_every_command_that_a_release_opens_has_a_rule_of_the_audit() -> None:
     """Catches a release that opens a command without a rule: the switch says "on", and the core gets none of its saves."""
-    for command in (*save_route._OPEN, *NEXT):
+    for command in save_route._OPEN:
         operations = {*save_route._operations(command)}
         assert operations - {*save_route._unjudged_operations(command)}, f"the core gets no operation of {command}"
 
@@ -739,7 +1171,8 @@ def test_python_makes_an_operation_that_no_real_request_proved(
 
     def counted() -> int:
         return sum(entry["value"] for entry in metrics.snapshot()["counters"]
-                   if entry["labels"] == {"command": public, "by": "python", "reason": "operation_unproven"})
+                   if entry["labels"] == {"command": public, "operation": save_audit.operation_of(public, wire), "by": "python",
+                                          "reason": "operation_unproven"})
 
     def made() -> tuple[str, int]:
         before, leaf = counted(), SimpleNamespace(name=name, leaf=lambda *_: "python")
@@ -754,6 +1187,44 @@ def test_python_makes_an_operation_that_no_real_request_proved(
     assert made() == ("core", 0)
 
 
+def test_an_operation_without_its_proof_holds_back_no_other_one(
+    sound_sqlite: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Catches a rare operation that keeps every save of its command with Python, and one that goes to the core with the rest."""
+    monkeypatch.setenv("EVERMATTER_SAVE_CORE_EDIT_NOTE", "on")
+    monkeypatch.setitem(save_route._ACCEPTED, "edit_note", tuple(
+        each for each in save_route._ACCEPTED["edit_note"] if each != "set_tags"))
+    monkeypatch.setattr(save_route, "_save", lambda *_, **__: {"leaf_result": "core"})
+    edits = [{"action": "replace_text", "old_text": "Low", "new_text": "High"}, {"action": "set_tags", "tags": ["tide"]}]
+    made = []
+    for wire in edits:
+        monkeypatch.setattr(save_route.public_surface, "spelled", lambda *_, wire=wire: ("edit_note", {"note": "Tide log", **wire}))
+        leaf = SimpleNamespace(name="edit_memory", leaf=lambda *_: "python")
+        made.append(save_route.run(SimpleNamespace(), leaf, (Path(),), {}, key=None, public_key=None)[0])
+    assert made == ["core", "python"]
+
+
+@pytest.mark.parametrize(("command", "request_", "operation"), [
+    ("edit_note", {"action": "replace_section", "position": None}, "edit_note replace_section append"),
+    ("edit_note", {"action": "an invented one"}, "edit_note"),
+    ("edit_note", {"action": ["set_tags"]}, "edit_note"),
+    ("edit_note", None, "edit_note"),
+    ("manage_memory_file", {"operation": "files.move", "arguments": {}}, "manage_memory_file files.move"),
+    ("manage_memory_file", {"operation": "files.move"}, "manage_memory_file"),
+    ("manage_memory_file", {"operation": "an invented one", "arguments": {}}, "manage_memory_file"),
+    ("create_note", {"title": "x"}, "create_note"),
+    ("save_source", {"content": "x"}, "save_source text"),
+    ("save_source", {"files": [{"file_id": "x"}]}, "save_source files"),
+    ("save_evidence", {"text": "x", "files": []}, "save_evidence text"),
+    ("save_evidence", {"files": [{"file_id": "x"}]}, "save_evidence files"),
+    ("edit_plan_item", {"changes": {"title": "x"}, "status": None}, "edit_plan_item changes"),
+    ("edit_plan_item", {"changes": {"title": "x"}, "status": "done"}, "edit_plan_item status"),
+])
+def test_a_save_counts_under_a_name_that_this_release_knows(command: str, request_: Any, operation: str) -> None:
+    """Catches a word of a caller that becomes a label of the counts, and a request without a form that ends the save."""
+    assert save_audit.operation_of(command, request_) == operation
+
+
 def test_every_edit_that_a_caller_can_ask_for_has_a_name_in_the_list_of_the_accepted_ones() -> None:
     """Catches an action that Python makes for each caller, because its name is missing here or written otherwise."""
     actions = public_surface.public_surface().tools["edit_note"].model.model_fields["action"].annotation.__args__
@@ -764,6 +1235,40 @@ def test_an_append_to_a_file_stays_with_python() -> None:
     """Catches the one ported change of a file without a proven way back that goes to the core with the four others."""
     files = {operation for operation, public in save_route._OPERATIONS.items() if public == "manage_memory_file"}
     assert files - {*save_route._ACCEPTED["manage_memory_file"]} == {"files.append"}
+
+
+@pytest.mark.parametrize(("command", "operation", "arguments", "maker"), [
+    ("manage_memory_file", "files.delete", {"path": "Papers/Bell.md", "confirm": True}, "core"),
+    ("manage_memory_file", "files.delete", {"path": "Papers", "confirm": True, "recursive": True}, "argument_unproven"),
+    ("manage_memory_file", "files.delete", {"path": "Papers/Bell.md", "confirm": True, "allow_curated": True}, "argument_unproven"),
+    ("manage_memory_file", "files.recover", {"trash_path": "Bin/Bell.md", "restore_path": "Papers/Bell.md"}, "core"),
+    ("manage_memory_file", "files.move", {"old_path": "Papers/Bell.md", "new_path": "Papers/Horn.md"}, "core"),
+    ("manage_memory_file", "files.move", {"old_path": "Papers/Bell.md", "new_path": "Papers/Horn.md", "validate_only": True}, "argument_unproven"),
+    ("manage_memory_file", "files.classify", {"path": "Papers/Bell.md", "sensitivity": ["identity"]}, "core"),
+    ("manage_memory_file", "files.append", {"path": "Papers/Bell.md", "content": "x"}, "operation_unproven"),
+    ("manage_packs", "pack.export", {"pack": "bells", "selection": {}}, "core"),
+    ("manage_packs", "pack.export", {"pack": "bells", "selection": {}, "to": "out"}, "argument_unproven"),
+    ("schema_memory", "schema.save", {"subject": "bells", "proposal": {}, "expected_hash": "none", "why": "New."}, "core"),
+    ("schema_memory", "schema.save", {"subject": "bells", "proposal": {}, "registry_scope": "own"}, "argument_unproven"),
+    ("schema_memory", "schema.restore", {"subject": "bells", "version": "1", "expected_hash": "none", "why": "Old."}, "core"),
+    ("schema_memory", "schema.restore", {"subject": "bells", "version": "1", "review": "seen"}, "argument_unproven"),
+    ("schema_memory", "schema.bind_project", {"project": "bells", "target": "/srv/bells"}, "core"),
+    ("schema_memory", "schema.unbind_project", {"target": "/srv/bells"}, "core"),
+])
+def test_the_core_gets_the_saves_of_the_write_door_that_have_a_rule(
+    sound_sqlite: None, monkeypatch: pytest.MonkeyPatch, command: str, operation: str, arguments: dict, maker: str,
+) -> None:
+    """Catches a deletion, a move or an export in a form that no rule of the audit reads, and that the core makes nevertheless
+    in the release as it ships, and one with a rule that the core never gets."""
+    monkeypatch.setenv(f"{save_route.SETTING_PREFIX}{command.upper()}", "on")
+    monkeypatch.setattr(save_route, "_save", lambda *_, **__: {"leaf_result": "core"})
+    counted: list[str] = []
+    monkeypatch.setattr(save_route.metrics, "inc_counter", lambda _name, labels: counted.append(labels["reason"]))
+    monkeypatch.setattr(save_route.public_surface, "spelled", lambda *_: (
+        public_surface.DOORS["write"], {"operation": operation, "arguments": arguments}))
+    made = save_route.run(SimpleNamespace(), SimpleNamespace(name=command, leaf=lambda *_: "python"), (Path(),), {},
+                          key=None, public_key=None)[0]
+    assert (made, counted) == (("core", []) if maker == "core" else ("python", [maker]))
 
 
 @pytest.mark.parametrize(("operation", "more", "asked"), [
@@ -873,7 +1378,7 @@ def test_the_core_is_asked_again_with_the_places_that_it_lacked(pages: int, plac
 
     held, known = {"path": "a staged file"}, dict[str, dict]()
 
-    def state(_owners: tuple[str, ...], pages: list[str]) -> dict[str, dict]:
+    def state(_owners: tuple[str, ...], pages: list[str], _files: object) -> dict[str, dict]:
         known.update({page: {} for page in pages if page != placeless})
         return {**known}
 
@@ -953,11 +1458,11 @@ def test_a_preview_setting_change_gives_the_photo_back_before_placement(
 
     route = SimpleNamespace(heard=lambda reason: None)
     manager = SimpleNamespace(idempotency=SimpleNamespace(core_refused=lambda key: None))
-    monkeypatch.setattr(save_route, "_request", lambda *_args, **_kwargs: (route, {"state": {}}, lambda: True))
+    monkeypatch.setattr(save_route, "_request", lambda *_args, **_kwargs: (route, {"state": {}}, mock.Mock(return_value=True)))
     monkeypatch.setattr(save_route, "_confirm", lambda *_args: "the policy")
     monkeypatch.setattr(save_settle, "stands", lambda *_args: False)
 
-    def ask(_route, _public, _wire, _token, frame, confirm, _place):
+    def ask(_route, _public, _wire, _token, frame, confirm, _place, _files):
         assert (frame["state"]["file"]["preview_requested_sha256"] is not None) == marked
         monkeypatch.setattr(media_engines, "preview_generation_enabled", lambda: marked != changed)
         # The core gives a save back as a conflict, with nothing placed, when it is told no policy.
@@ -1006,9 +1511,10 @@ def test_a_text_holds_no_file_and_is_compared_after_its_commit(
 
 
 @pytest.mark.parametrize(("lacking", "unjudged", "reason"), [
-    ({"save_evidence": ["save_evidence"]}, frozenset(), "operation_unproven"),
+    ({"save_evidence": ["files"]}, frozenset(), "operation_unproven"),
     ({"save_evidence": ["category"]}, frozenset(), "argument_unproven"),
-    ({"save_evidence": ["title"]}, frozenset({"save_evidence"}), "audit_unjudged"),
+    ({"save_evidence": ["title"]}, frozenset({"save_evidence files"}), "audit_unjudged"),
+    ({"save_evidence": ["title"]}, frozenset({"save_evidence text"}), None),
     ({"save_evidence": ["title"]}, frozenset(), None),
 ])
 def test_a_file_of_several_goes_to_the_core_only_where_the_audit_judges_it(
@@ -1022,7 +1528,7 @@ def test_a_file_of_several_goes_to_the_core_only_where_the_audit_judges_it(
     if reason == "operation_unproven":
         monkeypatch.delitem(save_audit.JUDGED, "save_evidence")
     monkeypatch.setattr(save_route.save_audit, "mostly_unjudged", lambda _root: unjudged)
-    monkeypatch.setattr(save_route, "_count_passed", lambda _public, why, _began: passed.append(str(why)))
+    monkeypatch.setattr(save_route, "_count_passed", lambda _public, _wire, why, _began: passed.append(str(why)))
     monkeypatch.setattr(save_route, "_save", lambda *_arguments, **_named: {"leaf_result": "a reply"})
     wire = {"scope": "Harbor watch", "category": "Lamp logs", "title": None, "files": ["an upload"]}
 
@@ -1036,7 +1542,9 @@ def test_a_batch_with_a_file_that_stands_without_its_save_is_unknown(tmp_path: P
     store = writer_lease.IdempotencyStore(tmp_path / "state" / "idempotency.sqlite")
 
     def interrupted() -> None:
-        store.begin_parts("batch", [{"name": name, "status": None} for name in ("winch.csv", "anchor.csv", "rope.csv")])
+        files = [{"name": name, "status": None} for name in ("winch.csv", "anchor.csv", "rope.csv")]
+        store.begin_parts("batch", len(files))
+        store.name_parts("batch", files)
         for index in range(len(saved) + 1):
             assert store.ask_part("batch", index, save_protocol.new_token())
         raise save_settle.not_known()
@@ -1046,9 +1554,9 @@ def test_a_batch_with_a_file_that_stands_without_its_save_is_unknown(tmp_path: P
     store = writer_lease.IdempotencyStore(store.path)
 
     def settle(named: str) -> save_settle.Settled:
-        parts = {index: save_settle.Settled(file["token"], index in saved, {} if index in saved else None, left=index not in saved)
+        parts = {index: save_settle.Settled(file["token"], index in saved, {} if index in saved else None, left=() if index in saved else (f"Evidence/{file['name']}",))
                  for index, file in enumerate(json.loads(named)) if file is not None}
-        return save_settle.Settled(named, False, parts=parts, left=True)
+        return save_settle.Settled(named, False, parts=parts, left=("Evidence/winch.csv",))
 
     for hold, code in ((lambda: None, "MUTATION_ACKNOWLEDGEMENT_PENDING"), (None, "MUTATION_OUTCOME_UNKNOWN")):
         for _ in range(2):
@@ -1064,14 +1572,15 @@ def test_a_file_that_stands_after_a_silent_core_is_not_saved_here(
     """Catches a save that goes on in this process while the file that its core placed stays in the vault."""
     manager = SimpleNamespace(idempotency=SimpleNamespace(core_refused=lambda _key: pytest.fail("the claim must stay open")))
     monkeypatch.setattr(save_route, "_request", lambda *_args, **_kwargs: (
-        SimpleNamespace(heard=lambda _reason: None), {"state": {}}, lambda: True))
+        SimpleNamespace(heard=lambda _reason: None), {"state": {}}, mock.Mock(return_value=True)))
     monkeypatch.setattr(save_route, "_ask", lambda *_args: save_protocol.SaveReply(save_protocol.UNSETTLED, "silent"))
-    monkeypatch.setattr(save_settle, "settle", lambda _root, token, _made: save_settle.Settled(token, False, left=True))
+    monkeypatch.setattr(save_settle, "settle", lambda _root, token, _made: save_settle.Settled(token, False, left=("Evidence/winch.csv",)))
     wire = {"title": "Winch", "source_kind": "app-note", "files": ["an upload"]}
     with pytest.raises(cli_ops.OpError) as refused:
         save_route._save(manager, tmp_path, "save_source", wire, "a token", key=key, public_key=None, file={"path": "a held upload"})
     # Without a key there is no claim that keeps a resend back, so its answer asks for none.
     assert refused.value.code == ("MUTATION_OUTCOME_UNKNOWN" if key is None else "MUTATION_ACKNOWLEDGEMENT_PENDING")
+    assert key is not None or refused.value.details["left_files"] == ["Evidence/winch.csv"]
 
 
 @pytest.mark.parametrize("position", [0, 1])
@@ -1083,7 +1592,9 @@ def test_a_pending_batch_claim_settles_parts_before_reopening(
     tokens = [save_protocol.new_token(), save_protocol.new_token()]
 
     def interrupted() -> None:
-        store.begin_parts("batch", [{"name": name, "status": None} for name in ("winch.csv", "anchor.csv")])
+        files = [{"name": name, "status": None} for name in ("winch.csv", "anchor.csv")]
+        store.begin_parts("batch", len(files))
+        store.name_parts("batch", files)
         for index in range(position + 1):
             assert store.ask_part("batch", index, tokens[index])
             if index != position:
@@ -1372,6 +1883,84 @@ def test_the_sweep_puts_back_the_uploads_that_no_save_stored(
     assert again.path.read_bytes() == b"part\nrope.csv"
 
 
+def test_the_sweep_does_what_follows_each_stored_file_of_a_dead_call(
+        batch: Callable[..., _Batch], monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches the stored files of a call that nobody sends again: nobody reads them, and their uploads count against the
+    quota until their hour ends. One that fails must not cost the next one its work."""
+    call = batch("winch.csv", "anchor.csv", "rope.csv")
+    with monkeypatch.context() as dying:
+        dying.setattr(client_artifacts, "_release_staged", lambda *_arguments, **_named: None)  # it gives nothing back
+        _stopped_before(call, 2)
+    named = call.store.open_token("batch")
+    captured = write_intake_kept.Capture(
+        "preserve_artifacts", {"scope": "Harbor watch", "category": "Lamp logs", "files": call.files}, "leaf", None,
+        write_intake.principal_record(owner_principal(surface="library")), None, "batch", None, "attempt").encode()
+    followed: list[tuple[str, str]] = []
+
+    def saved(_root: Path, reply: save_protocol.SaveReply) -> dict[str, object]:
+        if reply.terminal == call.terminal(0):
+            raise OSError("the log is full")
+        return reply.terminal
+
+    monkeypatch.setattr(save_door, "follow_saved", saved)
+    monkeypatch.setattr(save_state_files, "_follow_evidence_part", lambda _manager, _root, _wire, _title, row, artifact:
+                        followed.append((row["stored_path"], artifact.filename)))
+    assert len(call.custody()) == 3
+
+    write_intake_sweep._follow_parts(call.root, "batch", captured, json.loads(named), call.settle(named).parts)
+
+    assert followed == [("Evidence/anchor.csv", "anchor.csv")]
+    assert len(call.custody()) == 2
+
+
+@pytest.mark.parametrize("ended_by", ["a retry", "the sweep"])
+@pytest.mark.parametrize("stop", ["between two uploads", "before the first file"])
+def test_a_process_that_dies_before_its_first_file_leaves_the_uploads_usable(
+        batch: Callable[..., _Batch], monkeypatch: pytest.MonkeyPatch, stop: str, ended_by: str) -> None:
+    """Catches uploads that nobody can use, and that count against the quota, until their hour ends: the claim of a call
+    that had taken them did not say so before the core was asked for its first file."""
+    call = batch("winch.csv", "anchor.csv", "rope.csv")
+    redeem = held_uploads.redeem
+
+    def redeemed(root: Path, reference: str, **options: object) -> object:
+        if stop == "between two uploads" and reference == call.files[1]["download_url"]:
+            raise _Stop
+        return redeem(root, reference, **options)
+
+    with monkeypatch.context() as dying:
+        dying.setattr(held_uploads, "redeem", redeemed)
+        # A process that is gone gives nothing back.
+        dying.setattr(client_artifacts, "_release_staged", lambda *_arguments, **_named: None)
+        _stopped_before(call, 0)
+    assert len(call.custody()) == (1 if stop == "between two uploads" else 3)
+    assert call.claim() == ("executing", [False, False, False])
+
+    if ended_by == "a retry":
+        call.store = writer_lease.IdempotencyStore(call.path)
+        assert call.run() == [call.row(0), call.row(1), call.row(2)]
+        assert (call.asked, call.custody()) == ([0, 1, 2], [])
+        return
+    named = call.store.open_token("batch")
+    write_intake_sweep._restore_unsaved(call.root, "batch", named, call.settle(named).parts)
+    assert call.custody() == []
+    assert all(held_uploads.live(call.root, file["download_url"]) is not None for file in call.files)
+
+
+def test_a_call_whose_uploads_cannot_be_held_is_a_claim_of_pythons_own(
+        batch: Callable[..., _Batch], monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a retry that saves the files of such a call twice: its claim said that the core had them to save."""
+    call = batch("winch.csv", "anchor.csv")
+
+    def python() -> str:
+        with call.held() as filed:
+            assert (filed.state, filed.parts, call.claim()) == (None, None, ("executing", None))
+        return "saved by Python"
+
+    monkeypatch.setattr(save_state_files, "_SLOTS", threading.BoundedSemaphore(1))
+    with save_state_files._SLOTS:
+        assert call.store.run("batch", "digest", python) == "saved by Python"
+
+
 def test_a_file_first_stored_by_a_retry_is_known_to_the_next_retry(batch: Callable[..., _Batch]) -> None:
     """Catches the second stop of a call, after which only the first attempt's names were known."""
     call = batch("winch.csv", "anchor.csv", "rope.csv")
@@ -1418,7 +2007,7 @@ def test_a_claim_names_no_file_once_python_saves_whatever_became_of_the_last_wri
     def lands_and_fails(key: str, parts: list[dict[str, object] | None] | None) -> None:
         before = call.store._attempts[key].core_parts
         write(key, parts)
-        if parts is not None:
+        if parts is not None and any(parts):
             call.store._attempts[key].core_parts = before
             assert call.claim() == ("executing", [True, False])
             raise sqlite3.OperationalError("an invented fault after the write")

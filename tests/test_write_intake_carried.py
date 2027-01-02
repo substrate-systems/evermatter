@@ -18,7 +18,8 @@ from pathlib import Path
 import pytest
 from record_fixtures import LEDGER_COLLECTION_PATH, LEDGER_MANIFEST_TEXT
 from test_collection_store_service import service as service  # noqa: F401 - the fixture, by name
-from test_collection_store_writer import CID
+from test_collection_store_summary import sqlite_text
+from test_collection_store_writer import CID, manifest_text
 from test_records_receipt_names_the_row import served as served  # noqa: F401 - the fixture, by name
 from test_write_intake import _HUB, _OTHER
 from test_write_intake_files import _open
@@ -33,8 +34,10 @@ from evermatter import (
     write_intake_carried,
     write_intake_kept,
     write_intake_refused,
+    write_intake_target,
 )
 from evermatter import vault as vault_module
+from evermatter.governance.principal import owner_principal, request_scope
 
 #: A reply that no tool gives, so the call is refused for nothing that it would have saved.
 _REFUSED = {"detail": "no such detail"}
@@ -150,20 +153,15 @@ def test_a_refused_create_is_replaced_by_its_own_text_and_not_by_its_title(clien
 
 
 def test_a_refused_create_is_replaced_by_the_same_page_with_what_the_refusal_asked_for(client: _Client) -> None:
-    """Defect: a page that landed with its missing summary or reason left the refused one listed as not saved."""
+    """Defect: a page that landed with its missing summary left the refused one listed as not saved."""
     def skill(title: str, text: str, **more) -> dict:
         return {"title": title, "type": "skill", "content": text, **more}
-
-    def note(title: str, fact: str, **more) -> dict:
-        return {"title": title, "content": f"# {title}\n\n## Observations\n\n- [fact] {fact}\n", **more}
 
     summary = {"fields": {"summary": "Use when a ladder squeaks."}}
     assert not client.lists(_code(client, "create_note", skill("Ladder care", "Oil the hinges.")), "create_note",
                             skill("Ladder care", "Oil the hinges."), skill("Ladder care", "Oil the hinges.", **summary))
     assert client.lists(_code(client, "create_note", skill("Gate care", "Oil the hinges.")), "create_note",
                         skill("Gate care", "Oil the hinges."), skill("Gate care", "Paint the gate.", **summary))
-    assert not client.lists(_code(client, "create_note", note("Rug", "The fringe is loose.")), "create_note",
-                            note("Rug", "The fringe is loose."), note("Rug", "The fringe is loose.", **_ALONE))
 
 
 @pytest.mark.parametrize(("more", "holds"), [
@@ -641,6 +639,42 @@ def test_a_row_keeps_the_date_that_its_refused_edit_stated(service, monkeypatch)
     service.stop(deadline=time.monotonic() + 60)  # the default time to publish the rows is short on a busy machine
 
 
+@pytest.mark.usefixtures("served")
+@pytest.mark.parametrize(("service", "named"), [
+    (sqlite_text(manifest_text()).replace("title: Work", "title: Tally"), "Tally"), (None, CID),
+], ids=["by its title", "by its id"], indirect=["service"])
+def test_an_edit_refused_under_a_wrong_row_id_is_finished_with_the_right_one(  # noqa: F811
+    service, monkeypatch, named: str,
+) -> None:
+    """Defect: the title of a store collection was not found again, so the finished edit was refused as one whose
+    target could not be verified."""
+    client = _Client(service.root, monkeypatch)
+    row = client.land("add_record", {
+        "collection": named, "why": "it was counted", "item": {"title": "Quarterly", "count": 3}})
+    refused = client.refuse("ITEM_NOT_FOUND", "edit_record", {
+        "collection": named, "record": "zzzzzzz.zzzz", "changes": {"count": 4}, "why": "it was counted again"})
+
+    client.land("manage_memory", {"operation": "review.redeem_save", "arguments": {
+        "ref": refused["kept"]["ref"], "overrides": {"record": row["id"]}}})
+
+    [now] = client.land("query_records", {
+        "collection": CID, "filters": [{"column": "title", "op": "eq", "value": "Quarterly"}]})["rows"]
+    assert now["count"] == 4
+    service.stop(deadline=time.monotonic() + 60)
+
+
+@pytest.mark.usefixtures("served")
+def test_a_title_that_a_file_and_a_store_collection_share_names_neither(service) -> None:  # noqa: F811
+    """Defect: outside the store's thread the title named the collection kept in files, without a word of the other."""
+    custody = commands.save_custody(_command("record_memory"), {"action": "update"})
+    leaf = {"action": "update", "collection": "Work", "item_id": "zzzzzzz.zzzz", "changes": {"count": 4}}
+
+    with request_scope(owner_principal(surface="mcp")):
+        assert write_intake_target.key(service.root, custody, leaf) is None
+        assert write_intake_target.key(service.root, custody, {**leaf, "collection": CID}) == (CID, "zzzzzzz")
+    service.stop(deadline=time.monotonic() + 60)
+
+
 @pytest.mark.parametrize("beside", [
     {"effective_at": "2026-03-02"}, {"corrects": "first"}, {"references": {"seller": "People"}},
 ], ids=lambda beside: next(iter(beside)))
@@ -688,12 +722,13 @@ def test_a_recap_without_an_episode_is_found_by_its_subject(client: _Client) -> 
 def test_a_label_beside_the_refused_one_stays_equal(client: _Client) -> None:
     """Defect: a refused kind let the category differ, so a decision was closed by an option with the same words."""
     _page(client.mcp)
-    rungs = {"note": "Ladder", "text": "Use oak for the rungs.", **_ALONE}
+    plain = {"note": "Ladder", "text": "Use oak for the rungs.", **_ALONE}
+    rungs = {**plain, "check_by": "2026-09-01"}
     refused = {**rungs, "category": "decision", "kind": "unlisted"}
     code = "UNSUPPORTED_SEMANTIC_KIND"
     assert client.lists(code, "add_observation", refused, {**rungs, "category": "option", "kind": "decision"})
     # A value that the later save leaves out is not corrected.
-    assert client.lists(code, "add_observation", refused, {**rungs, "category": "decision"})
+    assert client.lists(code, "add_observation", refused, {**plain, "category": "decision"})
     assert not client.lists(code, "add_observation", refused, {**rungs, "category": "decision", "kind": "decision"})
 
 

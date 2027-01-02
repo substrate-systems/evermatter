@@ -47,8 +47,8 @@ type Values = Vec<(String, J)>;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rules {
-    /// The folded titles of the plans that are kept in files.
-    pub file_titles: Vec<String>,
+    /// The folded titles of the plans that are kept in files. Null where nobody looked for them.
+    pub file_titles: Option<Vec<String>>,
     /// How a reference to an item begins: as it is stored, and as it is written elsewhere.
     prefixes: [String; 2],
     /// What a new item gets in a field that the call leaves out.

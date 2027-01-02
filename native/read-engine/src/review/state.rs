@@ -116,9 +116,7 @@ pub fn replace(
     change: impl FnOnce(Option<&[u8]>) -> Result<Applied, super::Refusal>,
 ) -> Result<Outcome, Refusal> {
     reached("begun");
-    // SAFETY: SIG_IGN is no handler. Python ignores this signal too, so a write past a limit on file size fails with an
-    // error and is refused. The signal would end the engine and leave its temporary file.
-    unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) };
+    outlive_a_size_limit();
     let _state = place.state.hold(Refusal::StateBusy)?;
     reached("locked");
     let (bytes, before) = read(place, read_limit)?.unzip();
@@ -130,6 +128,13 @@ pub fn replace(
     Ok(after.map_or(Outcome::Unsettled, |after| {
         Outcome::Saved { reply: applied.reply, vocabulary: VocabularyBehind { before, after } }
     }))
+}
+
+/// Have a write past a limit on file size fail with an error, as in Python, which ignores this signal too. The signal
+/// would end the engine and leave its temporary file.
+pub(crate) fn outlive_a_size_limit() {
+    // SAFETY: SIG_IGN is no handler.
+    unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) };
 }
 
 /// A lock, held until it drops. The kernel drops it too when the process ends.
@@ -184,7 +189,7 @@ fn lock_file(path: &Path) -> io::Result<File> {
 }
 
 /// Whether the lock was free. `mutation_lock._BUSY_ERRNOS` says what counts as taken.
-fn flock(file: &File, how: libc::c_int) -> io::Result<bool> {
+pub(crate) fn flock(file: &File, how: libc::c_int) -> io::Result<bool> {
     // SAFETY: flock on a descriptor that `file` owns.
     if unsafe { libc::flock(file.as_raw_fd(), how | libc::LOCK_NB) } == 0 {
         return Ok(true);
@@ -299,12 +304,17 @@ fn named(name: &OsStr) -> Result<CString, Refusal> {
 
 /// `held_fs.publish_temporary_name`.
 fn temporary() -> io::Result<CString> {
-    let mut random = [0; 16];
-    File::open("/dev/urandom")?.read_exact(&mut random)?;
-    Ok(CString::new(format!("{TEMPORARY}{}", sha256::hex(&random)))?)
+    Ok(CString::new(format!("{TEMPORARY}{}", random_digits()?))?)
 }
 
-fn signature(seen: &Metadata) -> Signature {
+/// 32 random hexadecimal digits, as `uuid.uuid4().hex` has.
+pub(crate) fn random_digits() -> io::Result<String> {
+    let mut random = [0; 16];
+    File::open("/dev/urandom")?.read_exact(&mut random)?;
+    Ok(sha256::hex(&random))
+}
+
+pub(crate) fn signature(seen: &Metadata) -> Signature {
     let ns = |seconds: i64, rest: i64| seconds * 1_000_000_000 + rest;
     // Python folds a device or a file number into the signed range as this does (`freshness.stored_file_number`).
     [seen.dev() as i64, seen.ino() as i64, seen.len() as i64, ns(seen.mtime(), seen.mtime_nsec()), ns(seen.ctime(), seen.ctime_nsec())]
@@ -346,14 +356,14 @@ fn rename_new(_: libc::c_int, _: &CString, _: &CString) -> libc::c_int {
 }
 
 #[cfg(test)]
-use tests::reached;
+pub(crate) use tests::reached;
 
 /// A test makes the process die or stop at a point.
 #[cfg(not(test))]
-fn reached(_: &'static str) {}
+pub(crate) fn reached(_: &'static str) {}
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::{Mutex, OnceLock};
 
     use serde_json::{json, Value};
@@ -378,13 +388,13 @@ mod tests {
         order: Option<PathBuf>,
     }
 
-    struct Watched {
-        at: Option<(String, String)>,
-        order: Option<(PathBuf, PathBuf)>,
-        answers: File,
+    pub struct Watched {
+        pub at: Option<(String, String)>,
+        pub order: Option<(PathBuf, PathBuf)>,
+        pub answers: File,
     }
 
-    static WATCHED: OnceLock<Watched> = OnceLock::new();
+    pub static WATCHED: OnceLock<Watched> = OnceLock::new();
     static NAME: Mutex<String> = Mutex::new(String::new());
 
     pub fn reached(point: &'static str) {

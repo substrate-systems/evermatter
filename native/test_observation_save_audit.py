@@ -22,6 +22,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest import mock
 
 import pytest
 
@@ -367,7 +368,7 @@ def test_two_time_outs_in_a_row_end_the_waiting_and_a_save_forgets_one(route, mo
     """Catches a route that never hears of the time-out of a save, only of one of the grant before it, and one that a save
     of the core does not reassure. No test noticed either."""
     replies = iter(["engine_timeout", None, "engine_timeout", "engine_timeout"])
-    monkeypatch.setattr(save_route, "_request", lambda *_, **__: (route, {}, lambda: True))
+    monkeypatch.setattr(save_route, "_request", lambda *_, **__: (route, {}, mock.Mock(return_value=True)))
     monkeypatch.setattr(save_route.save_door, "follow_saved", lambda _root, reply: reply.terminal)
 
     def answered(*_: Any) -> save_protocol.SaveReply:
@@ -390,7 +391,7 @@ def test_a_core_that_answers_half_a_save_makes_no_second_one(monkeypatch, tmp_pa
     it holds is the answer. Python would else save the remark twice."""
     asked: list[str] = []
     settled = SimpleNamespace(saved=True, left=False, result={"leaf_result": {"title": "Willow bank"}}, intents=[{"wrote": []}])
-    monkeypatch.setattr(save_route, "_request", lambda *_, **__: (SimpleNamespace(heard=lambda _reason: None), {}, lambda: True))
+    monkeypatch.setattr(save_route, "_request", lambda *_, **__: (SimpleNamespace(heard=lambda _reason: None), {}, mock.Mock(return_value=True)))
     monkeypatch.setattr(save_route, "_ask", lambda *_: save_protocol.SaveReply(save_protocol.UNSETTLED, "engine_protocol"))
     monkeypatch.setattr(save_settle, "settle", lambda _root, token, _made: asked.append(token) or settled)
     monkeypatch.setattr(save_route.save_door, "follow_saved", lambda _root, reply: reply.terminal)
@@ -405,7 +406,7 @@ def test_a_core_that_denies_a_save_which_stands_is_not_believed(stored, writer, 
     token = core_save(stored, writer, "add_observation", ALPHA, body("Alpha", "The keeper logs the tide."))
     asked: list[str] = []
     settled = SimpleNamespace(saved=True, left=False, result={"leaf_result": {"title": "Alpha"}}, intents=[{"wrote": [ALPHA]}])
-    monkeypatch.setattr(save_route, "_request", lambda *_, **__: (SimpleNamespace(heard=lambda _reason: None), {}, lambda: True))
+    monkeypatch.setattr(save_route, "_request", lambda *_, **__: (SimpleNamespace(heard=lambda _reason: None), {}, mock.Mock(return_value=True)))
     monkeypatch.setattr(save_route, "_ask", lambda *_: save_protocol.SaveReply(status, "stale_version"))
     monkeypatch.setattr(save_settle, "settle", lambda _root, token, _made: asked.append(token) or settled)
     monkeypatch.setattr(save_route.save_door, "follow_saved", lambda _root, reply: reply.terminal)
@@ -428,6 +429,20 @@ def test_a_remark_with_links_is_put_to_the_core_in_the_tools_own_words() -> None
             "links": [{"relation": "supports", "page": "Heron pool"}]}
     command, leaf = surface.tools["add_observation"].translate(said, public_surface._CONTEXT)
     assert surface.spell(command, leaf) == ("add_observation", said)
+
+
+@pytest.mark.parametrize("links", [[{"relation": "supports", "page": "Heron pool"}], []], ids=["some", "none"])
+@pytest.mark.parametrize("more", [{}, {"preview": True}], ids=["saved", "preview"])
+def test_a_claim_edited_with_its_links_is_put_to_the_core_in_the_tools_own_words(
+    links: list[dict[str, str]], more: dict[str, bool],
+) -> None:
+    """Catches a route of `edit_note` without a word for the links: Python then makes each such edit itself, and the core never
+    gets one."""
+    surface = public_surface.public_surface()
+    said = {"note": "Willow bank", "action": "edit_observation", "observation": "oak", "text": "The oak bends", "links": links,
+            "why": "An invented change.", **more}
+    command, leaf = surface.tools["edit_note"].translate(said, public_surface._CONTEXT)
+    assert surface.spell(command, leaf) == ("edit_note", said)
 
 
 if __name__ == "__main__":

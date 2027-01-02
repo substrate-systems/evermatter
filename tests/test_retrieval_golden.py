@@ -184,26 +184,21 @@ def _assert_typed_neighbour_reaches_fusion(
 
 @pytest.mark.embeddings
 @pytest.mark.parametrize(
-    ("vec_quant", "lexical_backend"),
+    "lexical_backend",
     [
-        ("off", "fts5"),     # the shipped default: numpy scan + FTS5 lexical lanes
-        ("off", "python"),   # lexical kill switch: yesterday's ranking wholesale
-        ("binary", "fts5"),  # promotion gate for opt-in binary quantization (vec0)
+        "fts5",    # the shipped default: FTS5 lexical lanes
+        "python",  # lexical kill switch: yesterday's ranking wholesale
     ],
 )
 def test_golden_hybrid_ranking_clears_floors(
-    vault: Path, monkeypatch: pytest.MonkeyPatch, vec_quant: str, lexical_backend: str
+    vault: Path, monkeypatch: pytest.MonkeyPatch, lexical_backend: str
 ) -> None:
     """Hybrid ranking over the golden set must clear the measured floors.
 
-    Parametrized over the vector backend's quantization mode AND the lexical
-    backend: `off` exercises the numpy scan (the shipped default; exact, so the
-    floors are the same regression gate they always were); `binary` opts into the
-    vec0 backend and is the PROMOTION GATE for its quantized mode. `fts5` is the
-    PROMOTION GATE for the FTS5
-    lexical backend — its bm25() scorer differs from BM25Okapi, so it is
+    Parametrized over the lexical backend. `fts5` is the PROMOTION GATE for the
+    FTS5 lexical backend — its bm25() scorer differs from BM25Okapi, so it is
     floors-gated (including the stemming pin), not rank-identical; `python`
-    proves the kill switch still clears the same floors. The gates compose.
+    proves the kill switch still clears the same floors.
 
     `vault` (conftest) copies tests/fixtures → a tmp dir and points
     EVERMATTER_VAULT_PATH at it; the repo fixtures are never mutated and the sidecar
@@ -211,18 +206,6 @@ def test_golden_hybrid_ranking_clears_floors(
     """
     from evermatter import lexstore
 
-    if vec_quant == "binary":
-        pytest.importorskip("sqlite_vec")
-        # numpy is now the default backend; binary quantization lives ONLY in the
-        # vec0 backend, so this promotion gate must opt into it explicitly — else
-        # the QUANT flag would be silently ignored and the case would re-run numpy.
-        monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "sqlite-vec")
-        monkeypatch.setenv("EVERMATTER_VEC_QUANT", "binary")
-    else:
-        # `off` cases run the shipped default (numpy) — unset both so no stray
-        # process env forces a backend.
-        monkeypatch.delenv("EVERMATTER_VEC_BACKEND", raising=False)
-        monkeypatch.delenv("EVERMATTER_VEC_QUANT", raising=False)
     if lexical_backend == "fts5" and not lexstore.fts5_available():
         pytest.skip("this SQLite build lacks FTS5/trigram")
     monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", lexical_backend)
@@ -276,12 +259,10 @@ def test_golden_hybrid_ranking_clears_floors(
 
 def _enable_live_embeddings(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Shared embeddings-on setup for the typed-graph-lane tests below — the
-    same numpy/fts5 default case `test_golden_hybrid_ranking_clears_floors`
+    same fts5 default case `test_golden_hybrid_ranking_clears_floors`
     exercises above, factored out since two new tests need it identically."""
     from evermatter import lexstore
 
-    monkeypatch.delenv("EVERMATTER_VEC_BACKEND", raising=False)
-    monkeypatch.delenv("EVERMATTER_VEC_QUANT", raising=False)
     monkeypatch.setenv(
         "EVERMATTER_LEXICAL_BACKEND", "fts5" if lexstore.fts5_available() else "python"
     )

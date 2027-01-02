@@ -25,7 +25,7 @@ Both lanes are lean-install lanes, so this module adds no dependency and loads
 no extension: FTS5 and the trigram tokenizer ship inside CPython's bundled
 SQLite (trigram needs SQLite >= 3.34; CPython 3.11 bundles >= 3.37).
 
-Freshness follows the vec0 template, hardened to the digest-strength bar the
+Freshness is held to the digest-strength bar the
 python rungs already meet (`test_bm25_sees_rename`: an out-of-band
 `os.replace` preserves count AND max-mtime). Writers/watcher/reconcile
 dual-write through `upsert_after_write` / `delete_after_remove`. A search
@@ -44,7 +44,7 @@ query, via a ladder ordered by cost:
    rename heals incrementally; a full-signature-only change rebuilds so a
    preserved-mtime content replacement cannot bless stale FTS rows.
 
-Availability is a ladder, decided per process (the `vecstore` idiom):
+Availability is a ladder, decided per process:
 - `EVERMATTER_LEXICAL_BACKEND` = `auto` (default) | `fts5` | `python` (kill
   switch). Policy lives in the module-level `search_*` entry points; the
   store class is mechanism.

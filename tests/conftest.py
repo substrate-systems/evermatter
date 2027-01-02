@@ -581,6 +581,20 @@ def _intake_bounds_off_the_runner_clock():
         yield shipped
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _relation_counts_off_the_runner_clock():
+    """A test that counts unregistered relation words must not depend on how loaded the runner is.
+
+    The count stops at a wall-clock bound and then says that it was not taken, which a functional
+    test would read as a wrong answer. A test of the miss sets the bound to 0.
+    """
+    from evermatter import memory_schema
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(memory_schema, "RELATION_COUNTS_SECONDS", 60.0)
+        yield
+
+
 @pytest.fixture(autouse=True)
 def _fresh_settings_conflict_record(monkeypatch):
     """`env_compat` keeps the conflicts it saw at promotion for the whole process; a test's must not outlive it."""
@@ -680,6 +694,15 @@ def _served_vault_and_log_level():
 # Once for each test, and once around a module, whose own service its tests share.
 _state_of_a_test = pytest.fixture(autouse=True)(_served_vault_and_log_level)
 _state_of_a_module = pytest.fixture(scope="module", autouse=True)(_served_vault_and_log_level)
+
+
+@pytest.fixture(autouse=True)
+def _no_local_lease():
+    """No test leaves the coordinator of a vault that it opened, or its lease settings, for the next test."""
+    yield
+    from evermatter import embedded_lease
+
+    embedded_lease.reset_local_for_tests()
 
 
 @pytest.fixture(autouse=True)

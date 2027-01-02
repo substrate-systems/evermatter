@@ -69,8 +69,10 @@ pub struct Saved<'a> {
     pub note: Note<'a>,
     pub after: &'a str,
     pub written: Vec<String>,
-    /// What connects a note that Python asks for a relation, and whether this is the first save that says so.
-    pub standing: Option<(&'a Standing, bool)>,
+    /// What connects a note that Python asks for a relation.
+    pub standing: Option<&'a Standing>,
+    /// What the save made of the note's prepared transition, where it wrote one.
+    pub lifecycle: Option<&'static str>,
     pub relations: &'a Relations,
     pub token: &'a str,
 }
@@ -333,9 +335,7 @@ impl Saved<'_> {
             ("mutated", J::Bool(true)),
             ("written_paths", written.clone()),
             ("contract_result", self.contract()?),
-            ("lifecycle_state", self.standing.map_or(J::Null, |(_, is_first)| {
-                J::str(if is_first { "new" } else { "replace_committed" })
-            })),
+            ("lifecycle_state", self.lifecycle.map_or(J::Null, J::str)),
             ("transition_token", J::str(self.token)),
             ("index", J::obj([
                 ("operation", J::str("upsert")),
@@ -358,8 +358,7 @@ impl Saved<'_> {
     /// `semantic_writes._bounded_semantic_feedback` of a contract whose findings are all warnings.
     pub(crate) fn contract(&self) -> Result<J, Refusal> {
         let mut cut = Cut::default();
-        let standing = self.standing.map(|(standing, _)| standing);
-        let rules = self.note.rules;
+        let (standing, rules) = (self.standing, self.note.rules);
         let findings = self.note.findings(standing.and_then(|standing| {
             let is_generic = self.relations.is_generic();
             is_generic.then_some(&rules.generic).or_else(|| standing.is_untyped().then_some(&rules.untyped))

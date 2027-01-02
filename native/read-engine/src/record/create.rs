@@ -152,7 +152,7 @@ pub fn record(request: &Request, store: &Connection) -> Result<Decision, Refusal
 
     let title = strip(&call.collection).to_owned();
     require(is_title(&title, &state.ref_prefix), NameUnresolved)?;
-    if is_taken(store, &title, &state.file_titles, request)? {
+    if is_taken(store, &title, state.file_titles()?, request)? {
         // Python drops the declaration for a title that names a collection.
         let mut plan = append::record(&plain(request, &request.args, None)?, store)?.plan(request);
         made(&mut plan, J::Null);

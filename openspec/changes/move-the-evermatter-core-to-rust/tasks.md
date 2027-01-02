@@ -26,17 +26,25 @@ Each task closes when its piece's own change archives. That change holds the pie
   - Proof: a test holds such a core through a shutdown, and the service's next status names it.
 - [ ] 2.11 Before a store-mode vault takes a source erasure: `source_eraser.py` also removes the text from the save journals of the core, from those that the folder `held` keeps for an open finding, and from the `core.result.*` rows. They keep it for days after a save, and the folder `held` keeps it until the owner closes the finding. A note that cites a source writes a link into the page of the source, so the journals of `create_note` and `supersede_note` hold that page too. The erasure of a store-mode vault is refused until then.
   - Proof: a test erases a source that the core saved and that a note of the core cites, one of the two saves with an open finding. It finds the text in no journal, no kept journal and no row, and the status says that the journal of the finding is gone.
-- [ ] 2.12 Before `save_evidence` or `save_source` may be switched on: a file that Python placed for a core which then died, and that the importer registered before the save was settled, goes or is named for the owner. Today it stays in the vault, and nothing is lost.
-  - Proof: a test imports the placed file between the death of the core and the settling of its save.
-- [ ] 2.13 Before `save_evidence` or `save_source` may be switched on: a save that a retry or the sweep settles gets the same work after it as one that answers its own call. Today `save_door.follow_settled` calls neither the `follow` of the kept file nor `_advise_text`, as `save_route.run` does. So the reading of the file waits for the file watcher or the next sweep, the upload is not released, the names of its tables are not stored, and the answer does not say what the text is near to.
-  - Proof: a test settles such a save by a retry and by the sweep, and finds the same work done as after a save that answered.
+- [x] 2.12 Before `save_evidence` or `save_source` may be switched on: a file that Python placed for a core which then died, and that the importer registered before the save was settled, goes or is named for the owner. It stays, because a person can have written in it or linked to it since, and the row of the save names it: the notice of unsettled saves and the status of the save both show its path.
+  - Proof: a test imports the placed file between the death of the core and the settling of its save, and finds the path in the notice and in the status. Without the import the file goes.
+  - The export of a pack places a file too, and `save_settle` treats it the same way. An export has no row in the intake, so the refusal of a retry is what names its file. When nobody sends the export again, the finished zip stays in the folder of exports, and nothing names it.
+  - Proof: `test_an_export_whose_process_died_is_made_once_or_its_file_is_named` sends such an export again. Without the import the zip is made anew, and after it the refusal names the path.
+  - Ran on 1 January 2027, passed: `test_a_file_that_the_importer_took_up_before_its_save_was_settled_is_named` and the test of the export.
+- [x] 2.13 Before `save_evidence` or `save_source` may be switched on: a save that a retry or the sweep settles gets the same work after it as one that answers its own call: the reading of its file, the release of the upload, the names of its tables and the notice of what a text is near to. The sweep also does it for each stored file of a call of several.
+  - Proof: a test settles such a save by a retry and by the sweep, and finds the same work done as after a save that answered. In two more cases the call died after that work, or its upload was already gone.
+  - Proof: the test of the export above also settles one that had landed. The retry gives the stored answer, runs `save_door.follow_saved` once and leaves the zip as it is. An export has no other work after it.
+  - Ran on 1 January 2027, passed: `test_the_retry_that_settles_a_save_does_what_follows_a_commit_and_no_later_one_does`, `test_a_settled_save_gets_the_work_of_one_that_answered` and `test_the_sweep_does_what_follows_each_stored_file_of_a_dead_call`.
 - [ ] 2.14 Before the door hands saves over (`save_settle.arriving`): `IdempotencyStore.run` also does the work after a save whose token arrives with the request and is already saved. Today it only answers there, with and without a key, and only a test comes in this way.
   - Proof: a test hands over a token that is saved, and finds the line in the log and the heat once.
-- [ ] 2.15 Before `save_evidence` or `save_source` may be switched on: the folder of the core's journals outlives a loss of power right after a vault's first save that places a file. `Route.grant` makes the folder and does not sync the one above it. It runs at every save, so it syncs only when it made the folder.
+- [x] 2.15 Before `save_evidence` or `save_source` may be switched on: the folder of the core's journals outlives a loss of power right after a vault's first save that places a file. `Route.grant` makes the folder and does not sync the one above it. It runs at every save, so it syncs only when it made the folder. Every command of the core passes there, the exports of packs too.
   - Proof: a test counts one sync of the folder above at the first grant, and none at the next.
+  - Ran on 1 January 2027, passed: `test_the_folder_of_the_journals_is_made_to_last_once`.
 - [ ] 2.16 Before bin saves may switch on, prove that Python places the side file and the core records its move (design D17).
   - Proof: `native/test_save_bin.py` compares the rows and files of both writers and checks refusal, a late rename and a dead writer.
   - Proof: `note::lifecycle::delete::tests::a_side_file_prepared_for_one_slot_cannot_commit_to_another` checks a change of slot.
+  - Proof: `tests/test_save_audit_bin.py` finds no difference in a right deletion, also when somebody changed the side file later, and turns the command off when the side file is lost or changed right after the save.
+  - Proof: `native/test_saves_right_after.py` checks each of these saves of the engine right after its commit, and a wrong deletion in `native/test_save_withdrawal.py` gives the command back to Python with the page recoverable.
 
 - [ ] 2.17 The owner reads a wrong save and closes its finding from a chat, with the confirmation of the kept saves (design D12).
   - Proof: `tests/test_write_intake_settle.py` reads and closes through the public tools, and checks a later finding, a damaged record and callers with limited access.
@@ -54,7 +62,7 @@ Each task closes when its piece's own change archives. That change holds the pie
 - [x] 3.3 Compare live reads in shadow, and count what blocks the switch.
   - Proof: `tests/test_read_door_shadow.py`, and in `native/test_read_door_service.py` an engine that is wrong on purpose and one that is out of time.
 - [x] 3.4 Cost nothing while the switches are off.
-  - Proof: `test_with_the_defaults_a_service_runs_and_writes_nothing_for_a_door` in `native/test_read_door_service.py` finds each process and each file in a service with a shadow, and none of them with the defaults.
+  - Proof: `test_a_service_runs_and_writes_nothing_for_a_door_that_is_off_and_reads_with_one_by_default` in `native/test_read_door_service.py` finds each process and each file in a service with a shadow, and none of them with the engine off.
 - [ ] 3.5 Read the counts of the shadow for page reads and records queries in the release that will serve: every difference, and the reasons for replies without a full comparison. Then switch the two on.
 - [ ] 3.6 On the first day after each switch, read the samples, the share of each form that the engine handed back, and each `worker_busy` read.
 - [x] 3.7 Before the first switch: compare a sample of the replies that the door has served with the worker's, and count them as the shadow does, so that every later release is judged live too.
@@ -67,12 +75,14 @@ Each task closes when its piece's own change archives. That change holds the pie
   - Proof: `tests/test_read_door_on.py` offers a read as the launcher of 0.259.0 does, and withdraws and clears a command. `tests/test_read_door_end.py` has a door that keeps no samples. `tests/test_unattended_install.py` refreshes a launcher that lacks the read door.
 - [x] 3.15 Take a withdrawal over to the next release: the command runs in the shadow there, although its switch says on, until `blocks_a_switch` of that release is empty, its warnings included, or its owner clears it.
   - Proof: `tests/test_read_door_on.py` has two releases with one store: a command that comes back after enough equal replies, one with a wrong reply in the shadow, the owner's decision in both directions with a third release after it, and the way back to the release that was wrong.
-- [ ] 3.9 Turn the two commands on for the installed service, one at a time, each when it has what design D10 asks for.
+- [x] 3.9 Turn the two commands on for the installed service, one at a time, each when it has what design D10 asks for.
+  - Proof: the defaults of a local managed service on Linux follow the changed rule of D10 (*Whose evidence*): `read_engine_defaults.py`, `tests/test_read_engine_defaults.py`, and a real service with nothing set in `native/test_read_door_service.py`.
 - [x] 3.10 Publish the engine with each release and keep it in a folder of its own beside the service, without making a release or an install depend on it (design D11).
   - Proof: `test_the_read_engine_cannot_hold_up_or_fail_a_release`, `test_a_retry_publishes_the_engine_wheels_of_the_first_build` and `tests/test_read_engine_install.py`. Release 0.259.0 has its wheels on PyPI.
 - [x] 3.11 Every install and upgrade on Linux fetches the engine of its own release from PyPI, with a check of who published it, and goes on without it when that fails (design D11).
   - Proof: `tests/test_read_engine_install.py` with invented wheels and the real uv, also for an engine that comes after the upgrade; `test_an_engine_that_comes_later_starts_without_a_restart_of_the_service`, `test_a_staged_release_fetches_its_read_engine_and_goes_on_without_it`, and `test_every_release_path_fetches_the_read_engine_and_ends_well_without_it`.
-- [ ] 3.12 Take the lease credential from the door again: the worker states the owner of the collection store over the control link. Do this before `on` becomes anybody's default (design D10).
+- [x] 3.12 Take the lease credential from the door again: the worker states the owner of the collection store over the control link. Do this before `on` becomes anybody's default (design D10).
+  - Proof: `test_the_worker_asks_the_coordinator_for_a_door_that_holds_no_credential`, `test_the_engine_and_the_door_get_no_secret_that_they_do_not_need`, and `test_a_door_reads_the_collections_without_the_credential_of_the_lease` with a real service.
 - [ ] 3.16 Serve the hook's recall over REST under a name and a switch of its own, within half of the hook's time limit (design D10). The code is there; this stays open until the command has the three results of design D10.
 
 ## 4. Reads 2, search (design D10)
@@ -107,7 +117,8 @@ Each task closes when its piece's own change archives. That change holds the pie
   - Proof: `tests/test_read_door_judge_parts.py`, `tests/test_read_door_recall.py`, and the session sequence in `native/test_read_door_recall.py`.
 - [ ] 5.5 Serve what the hook of a coding agent asks over REST: its recalls (`/api/recall_context`) and its searches (`/api/search_memory`). The recalls are done: the door has a route and a switch of their own for them (`activate_context_rest`, off by default), and the judge reads their replies. The searches have a route and a switch of their own too (`ask_memory_rest`, off by default), for the form that the hook sends. Close the task when both are on and their replies agree on a real service.
 - [ ] 5.6 Run recalls in shadow in the service, and check the time limit as in 4.4. Read the reasons for replies without a full comparison first. Turn recalls on when the command has what D10 asks for.
-- [ ] 5.7 Give the engine a timed series of its own in `latency-measurements.yml`, for page reads, records queries, searches and recalls, and run `native/test_recall_day_time.py` there. This comes before `on` is the default of any read command.
+- [x] 5.7 Give the engine a timed series of its own in `latency-measurements.yml`, for page reads, records queries, searches and recalls, and run `native/test_recall_day_time.py` there. This comes before `on` is the default of any read command.
+  - Proof: the job `read-engine-latency` and `native/test_read_times.py`.
 - [x] 5.8 Have the worker send the English word sets of `recall/anaphora.rs` and the due-word pattern of `recall/units/session.rs` in the frame, so that a changed list has one place.
   - Proof: `test_a_recall_sends_each_word_class_that_the_engine_reads` in `tests/test_read_engine_literals.py`, `test_a_warm_engine_follows_a_changed_grammar_word` in `native/test_recall_conversation_parity.py`, and `test_a_warm_engine_follows_a_changed_deadline_word` in `native/test_recall_units_parity.py`.
 - [ ] 5.9 Before Python's core paths retire: port each form of the four commands that goes back to Python today, or take it out of the command by a decision of its own. The reason in the status stands in brackets. Where one argument alone sends a request back, the reason ends with the name of the argument, as in `args_unported_more`.
@@ -133,7 +144,6 @@ Each task closes when its piece's own change archives. That change holds the pie
   - Proof: `test_a_wrong_word_beside_what_a_summary_says_of_saves_is_a_difference` and the tests after it in
     `tests/test_read_door_shadow.py`.
 - [ ] 5.18 Decide together in Python and Rust how to read a legal child table when its row schema requires a cell that no column shows. Python can withhold the collection because the projected row lacks the required cell.
-
 - [ ] 5.19 Check the release records for each search and recall page before filtering. Keep withholding evidence even when Python cannot answer.
 - [ ] 5.20 Compare retained entries, fit evidence, receipts, and logged scores. Let a complete worker read judge the original packet whole when the worker's first reply was cut short.
   - Proof for both tasks: `tests/test_read_door_judge_parts.py`, and for 5.19 `tests/test_read_door_release_store.py` with a store that the product wrote. For 5.20 also `tests/test_find_referents_envelope.py`.
@@ -142,6 +152,19 @@ Each task closes when its piece's own change archives. That change holds the pie
 - [ ] 5.23 Decide whether a second read may settle a line that the door's own release alone took out beside a worker that was cut short. Today it counts against the engine at once, also when the cut reply never held that line.
 - [ ] 5.27 Decide whether a command that was withdrawn for a proven wrong reply may come back on the next release's own comparisons alone.
 - [ ] 5.28 Give the latency judge a limit below one second for the commands that the core serves.
+
+## Cloud cells (design D19)
+
+- [x] C1 Build the matching engine and notices into the Cloud image. The build of the image starts the engine without a network.
+- [x] C2 Share the worker's sign-in, gate, release checks and save queue for page reads and row queries. Prove Python fallback.
+- [x] C3 Exercise child failure, readiness, shutdown during a save and rollback. Measure the worker, engine and whole cell under load.
+- [ ] C4 Before rollout, wire the setting through the platform and qualify both commands on the serving image under D10.
+  - Conditions of the first shadow: the image gives the engine its kernel limit (C6). The cell's own peak and that limit fit into the pod's memory grant together, or the grant grows by the limit. The controller and the image that keep the comparison's file out of the backups are both out.
+  - Add the three settings to the controller, first for named cells and then for all alike, because each cell opens its commands by its own comparisons. Write the operator's steps with them: how to set a command to `off`, what the restart interrupts, and where to see the result.
+  - Run both commands in shadow in the first cells and read `read_engine` on their health-only port. Before a command is set to `on`, a person reads its warnings, `if_on_ms` and `late_if_on`. It gets `on` only when the engine's times there are no slower than Python's, in the median and in the slowest twentieth.
+  - Before `record_memory` is `on` in any cell, measure it at saturation with overlapping queries and saves, and measure there what a native try costs when Python answers in the end.
+- [x] C5 Compare both programs inside a cell, in the shadow and for a sample of the served replies. Give a command back when a served reply is confirmed wrong, and say the counts on the health-only port.
+- [x] C6 Start the engine in the container test, with a read-only root and no capabilities. Lower its memory limit there, and see it end alone while the container serves on.
 
 ## 6. Closure
 
@@ -200,8 +223,21 @@ Each task closes when its piece's own change archives. That change holds the pie
   - Proof: `tests/test_save_findings.py`: the request and the earlier text are still printed after the daily run removed the old journals, and closing the finding drops them. The unit tests of `journal.rs`: the core's own removal leaves that journal too.
 - [ ] Let the real engine save each kind on a live store, and judge it before its derived rows are made.
   - Proof: `native/test_saves_right_after.py`: no difference for a right save of each kind, and one for the same save with one other value in its request.
-- [ ] Run drawn, invented saves through both programs on a copy of a large vault, once for each command, with a bounded time. Explain every difference before the command is switched on.
+- [ ] Judge each edit of a note by its request, and leave an edit without a rule to Python.
+  - Proof: `tests/test_save_check_edits.py`: for each edit that the core may make, right pages that the audit leaves alone, wrong ones that it finds, and an edit of a text that its caller had not read. `native/test_saves_right_after.py`: the engine's own save of the same edit.
+- [ ] Count the saves for each operation in the metric, the audit, the record of the checks and the status, and give only the operation that is mostly unjudged back to Python.
+  - Proof: `tests/test_save_route.py`: a source and evidence with a text and with a file, and the two edits of a plan item, have names of their own. `tests/test_save_audit.py`: two edits of one command are counted apart, and many judged saves of one do not hide the other. `tests/test_save_route.py`: an operation that the release does not accept stays in Python while the other edits go to the core.
+- [ ] Add up the counts of an operation over the releases, name these releases in the status, and keep the record bounded (design D10).
+  - Proof: `tests/test_save_check.py` and `tests/test_save_audit.py`: saves of two releases give one sum, each release's part stands beside it, and a release that came back counts once.
+- [ ] Prove each operation with 50 saves of it on a copy of a real vault, in one run through both programs (design D10). Take an operation without a proof off `save_route._ACCEPTED` before its command is shipped `on`.
+  - Proof: a private report names the release, and for each operation how many saves were equal, different and unjudged. None was different or unjudged without an explanation.
+- [ ] Keep the input of a `manage_memory` save, and tell the person when it was lost, by 15 January 2027. Today the service keeps no input of a move, a removal, an export, an Entity from a connection or a schema change, whichever program saves it. When the service dies before the commit and nobody sends the call again, the save is gone and nobody is told.
+  - Proof: `native/test_save_kills.py`: a save of each such operation that rolled back and is not sent again is told once, and the test's expected failure is gone.
+- [ ] Lead a person from a page to the saves that replaced it.
+  - Proof: `tests/test_save_findings.py`: `evermatter save-core saves PAGE` names the save of that page and no other one, also beside a journal that cannot be read.
+- [ ] Run drawn, invented saves through both programs on a copy of a large vault, at least once for each operation (design D10), with a bounded time. Explain every difference before the command is switched on.
 - [ ] In the same run, time one check of a save on that copy and read the memory of its process, before the first command is switched on. Until then the 60 seconds and the 1 GiB of a check are provisional.
+- [ ] In the same run, time each operation in both programs, alone and beside other saves, count the saves that came back with `deadline` or `looked_before`, and read how long the other saves wait and the age of the oldest file that is not written yet. An operation with a higher median or 95th percentile than Python's, alone or beside other saves, stays with Python.
 - [ ] Change the shared config file under one lock, and read the switch back.
 - [ ] Show the switches, the saves of each program, the reasons, the added time and what a rebuild left out in the plain `evermatter status`.
 - [ ] Say in `docs/release.md` what to do before a release without save rebuild is installed.

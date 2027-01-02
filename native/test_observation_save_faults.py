@@ -229,6 +229,8 @@ def _arm() -> None:
             later.append(fault)
         if fault in ("core dies", "core stops"):
             threading.Timer(delay, partial(signalled, signal.SIGKILL) if fault == "core dies" else stops).start()
+        if fault == "between":  # what is done here may count as a commit, and the core would only ask for another look
+            options.pop("looked_at", None)
         ask = partial(sent, self, *arguments, confirm=confirming, **options)
         reply = _between(engine, ask, partial(_do, engine, actions)) if fault == "between" else ask()
         if fault in ("inside", "between"):
@@ -769,7 +771,7 @@ def cut(rig: Rig, fault: str, call: tuple[str, dict[str, Any]], key: str, *actio
     reply = rig.ask("call", *call, key)
     noted = rig.ask("noted")
     told = next((each for each in reversed(noted) if isinstance(each, list) and each[0] != "traces"), None)
-    if not late and (told is None or told[1] in ("deadline", "boundary_busy", "turn_busy", "engine_timeout")):
+    if not late and (told is None or told[1] in ("deadline", "boundary_busy", "turn_busy", "looked_before", "engine_timeout")):
         raise Hurried(noted, says(reply), rig.ask("made"))
     return reply, noted
 
@@ -846,7 +848,7 @@ def test_a_core_that_stood_still_with_the_vault_in_its_hands_commits_nothing(sha
     stopped, the lease may have gone to another machine, and its save and this one would both stand as the last."""
     number, before = ready(shared)
     call, key = remark(PAGES[0], f"The redshank{number}q was counted."), f"asleep {number}"
-    _reply, noted = cut(shared, "inside", call, key, ["asleep", 0.45], late=True)
+    _reply, noted = cut(shared, "inside", call, key, ["asleep", 1.0], late=True)  # longer than `txn::HOLD`
     assert noted == ["the core goes on", ["refused", "deadline"]]
     assert by_the_core(shared) == before
     assert settled(shared, call, key) == "saved"

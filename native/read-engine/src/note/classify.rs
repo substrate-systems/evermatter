@@ -414,6 +414,7 @@ impl Turn<'_> {
             after: &after.source_hash,
             written: writes.iter().map(|write| write.page().as_str().to_owned()).collect(),
             standing: None,
+            lifecycle: None,
             relations: &relations,
             token: &token,
         };

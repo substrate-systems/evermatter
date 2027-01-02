@@ -149,6 +149,10 @@ def status(manager: Any) -> dict[str, Any]:
             if command not in (door.get("withdrawn") or {}):
                 found["summary"] += ". This is a warning: the door serves the command without that evidence"
         for command, gone in (door.get("withdrawn") or {}).items():
+            if gone["classes"] == [read_door.STOPPED]:
+                found["summary"] += (f"; the comparison of {command} is stopped since {gone['since']}, because its owner asked"
+                                     " for that: it runs again once the owner posts the name, and in the next release")
+                continue
             why = "its owner asked for that" if gone["classes"] == [read_door.OWNER] else (
                 f"a served reply was wrong and a second read confirmed it ({'; '.join(gone['classes'])})")
             until = "the door serves it again once the owner clears it, and the next release begins with it in the shadow"

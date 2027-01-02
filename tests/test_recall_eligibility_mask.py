@@ -85,14 +85,10 @@ def _search_pre_951(
     """The pre-fix `EmbeddingIndex.search`, transcribed verbatim.
 
     Provenance: `git show 9bf3d804:src/exomem/embedding_index.py`, the body of
-    `search` before this change. Kept here rather than in production so the
+    `search` before this change, without its shortcut to the removed vec0 search. Kept here rather than in production so the
     comparison is against real removed code and the shipped module carries only
     one implementation.
     """
-    if allowed_paths is None:
-        vec_hits = index._vec_search(query_vec, k)
-        if vec_hits is not None:
-            return vec_hits
     metadata, matrix = index.all_vectors()
     if not metadata:
         return []

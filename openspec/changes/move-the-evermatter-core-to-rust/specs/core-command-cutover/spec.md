@@ -225,7 +225,7 @@ The status SHALL show how many full comparisons and how many different requests 
 
 ### Requirement: A service switches on its own evidence
 
-The switch of a read SHALL belong to one service and rest on what that service compared. The switch of a save SHALL belong to the machine whose config file holds it, and rest on evidence of that machine. A default of `on` SHALL need the proof that the next two requirements name. A blocking difference that a shadow or a sample found SHALL forbid the switch, in later releases too, until it is explained and repaired, or shown by name not to be the core's.
+The switch of a read SHALL belong to one service and rest on what that service compared. The switch of a save SHALL belong to the machine whose config file holds it, and rest on evidence of that machine. A default of `on` SHALL need the proof that the requirements below name. A blocking difference that a shadow or a sample found SHALL forbid the switch, in later releases too, until it is explained and repaired, or shown by name not to be the core's.
 
 #### Scenario: An upgrade hides a difference
 
@@ -235,35 +235,88 @@ The switch of a read SHALL belong to one service and rest on what that service c
 
 ### Requirement: A release ships a proven read on
 
-A release SHALL ship a read `off` until a service has served it with `on` for seven days, over one upgrade, with at least 1,000 comparisons and without a difference that forbids the switch. A later release SHALL ship it `on`, and SHALL keep the position that a service has set itself.
+A release SHALL ship a read `off` until a service has served it with `on` over one upgrade, no difference that forbids the switch is open, and every difference that was found is repaired and has a test. A release that ships a read `on` SHALL compare a sample of the replies that the door serves with Python's, SHALL withdraw the command after a wrong reply, and SHALL keep the position that a service has set itself.
 
 #### Scenario: A command is proven for everybody
 
-- **WHEN** a service has served a read for seven days, over one upgrade, with 1,000 comparisons, and no difference forbade the switch
+- **WHEN** a service has served a read over one upgrade, and each difference that was found is repaired and has a test
 - **THEN** the next release ships that read `on`, and its notes name the undo
 - **AND** a service that has set the switch to `off` keeps it `off`
 
+### Requirement: A read stays off where the engine has no place
+
+A read that a release ships `on` SHALL stay `off` by default on a computer without the memory for the engine, and in a cloud or hosted cell until that has a decision of its own.
+
+#### Scenario: A local service with no setting for the core
+
+- **WHEN** a managed service starts on a Linux computer with enough memory, and its owner has set nothing for the engine
+- **THEN** the engine answers page reads and records queries
+- **AND** every other command stays in Python
+
+#### Scenario: A cloud cell with no setting for the core
+
+- **WHEN** a cloud cell starts with nothing set for the engine
+- **THEN** Python answers every read
+
 ### Requirement: A release ships a save on only after a recorded decision
 
-A release SHALL ship a save `off` until the maintainers record a decision that names the command, its number of saves by the core, its complete audits and its unexplained differences, which are none. A release that ships a save `on` SHALL ship the audit `on`. Every command that a release keeps `off` or in Python SHALL have a named harm and a date in `core-scope.md`.
+A release SHALL ship a save `off` until the maintainers record a decision for at least one operation of its command. A release that ships a save `on` SHALL leave every operation without a recorded proof in Python, and SHALL ship the audit `on`. Every command or operation that a release keeps `off` or in Python SHALL have a named harm and a date in `core-scope.md`.
 
-#### Scenario: Nobody used a save in the week
+#### Scenario: Nobody used an operation by the date
 
-- **WHEN** a save was `on` for seven days, the core made none of the command's saves, and no audit reported a difference
-- **THEN** the command is not proven, and the release keeps it `off`
+- **GIVEN** a save that was `on` until the date of the decision, and an operation of it that the core made no save of
+- **WHEN** no audit reported a difference
+- **THEN** the operation is not proven by that silence, and it stays in Python
+- **AND** 50 saves of it on a copy of a real vault, without an unexplained difference or unjudged save, prove it
+
+#### Scenario: A rare operation beside a proven one
+
+- **WHEN** one operation of a command has its proof and another one has none
+- **THEN** a release can ship the command `on`, and Python goes on making the saves of the other operation
+
+### Requirement: The decision names the operation and its proof
+
+The decision SHALL name the operation, its judged saves by the core and their releases. It SHALL have no difference and no unjudged save without an explanation. The proof SHALL be 50 judged real saves with seven complete audits, or 50 saves on a copy of a real vault that the same checks judge. The check after each save and the daily audit SHALL go on after the switch.
+
+#### Scenario: The copy has an unexplained difference
+
+- **WHEN** 50 saves of an operation ran on a copy of a real vault, and one has a difference that nobody explained
+- **THEN** the operation is not proven, as with a real save
+
+#### Scenario: An operation was proven on a copy
+
+- **WHEN** a release ships the command `on`, and a real save of that operation has a difference
+- **THEN** the check after the save withdraws the command
+
+### Requirement: The counts of an operation add up over the releases
+
+`evermatter status` SHALL show how many saves of each operation were equal, different and unjudged, as the sum over the releases in its bounded record, and SHALL name these releases. With `--json` it SHALL also show the part of each release and its number of complete audits. The decision SHALL name the first release whose counts hold for the operation. That SHALL be the last one that changed its way of saving or its rule in the audit. For an operation without such a change, all counts hold.
+
+#### Scenario: A release comes each day
+
+- **GIVEN** an operation with ten judged saves under each of five releases, none of which changed the operation
+- **WHEN** the owner reads the status under the fifth one
+- **THEN** it shows the sum of 50 judged saves for the operation and names the five releases
+
+#### Scenario: An operation was repaired
+
+- **GIVEN** an operation whose way of saving changed in the third of five releases
+- **WHEN** the maintainers decide on it
+- **THEN** the decision names the third release and counts the saves from that one on
+- **AND** the counts of every other operation stay whole
 
 ### Requirement: A save command switches on after a proof of its own
 
-Before a save command switches to `on`, both programs SHALL make the same invented saves of that command and SHALL store the same text, history and rows. Saves of another command, and saves that the core handed back, SHALL NOT count. The withdrawal drill and the audit's rule for the text SHALL cover the command, two blind reviews SHALL approve it, and a backup of the vault and its state SHALL exist. A check of each save SHALL run for the command.
+Before a save command switches to `on`, both programs SHALL make the same invented saves of each operation that the core accepts for it, and SHALL store the same text, history and rows. Saves of another operation, and saves that the core handed back, SHALL NOT count. The withdrawal drill and the audit's rule for the text SHALL cover the command, two blind reviews SHALL approve it, and a backup of the vault and its state SHALL exist. A check of each save SHALL run for the command.
 
-#### Scenario: Only another command was compared
+#### Scenario: Only another operation was compared
 
-- **WHEN** the saves of observations were equal and no replacement of a note was compared
-- **THEN** the replacement of a note does not switch on
+- **WHEN** the saves of a source with a text were equal and no source with a file was compared
+- **THEN** Python goes on making the sources with a file
 
 #### Scenario: The check of each save is missing
 
-- **WHEN** the comparison of a command is equal, and no check runs after its saves
+- **WHEN** the comparison of each operation is equal, and no check runs after the saves of the command
 - **THEN** the command does not switch on
 
 ### Requirement: The bounds of a check are measured before a save command switches on
@@ -274,6 +327,24 @@ Before a save command switches to `on`, one bounded run SHALL compare both progr
 
 - **WHEN** the check on the copy needs more time or more memory than a check may take
 - **THEN** no save command switches on before the check or its bounds have changed
+
+### Requirement: A save with the core is no slower for the person than with Python
+
+An operation of a save command SHALL stay with Python when the median or the 95th percentile of its time for the person is higher with the core than with Python, alone or beside other saves. A difference inside the spread between two runs of the same program SHALL count as equal. A command SHALL stay `off` when each of its operations stays with Python.
+
+#### Scenario: An operation is slower with the core
+
+- **WHEN** the run on the copy shows a higher median for the saves of an operation with the core than with Python
+- **THEN** Python goes on making the saves of that operation, and the others can switch on
+
+### Requirement: The run before a switch shows what the others wait for
+
+The bounded run before a save command switches to `on` SHALL time each operation in both programs, alone and while other saves run. It SHALL count the saves that the core gave back because their time was over or because others had committed. It SHALL read how long the other saves wait and the age of the oldest file that is not written yet.
+
+#### Scenario: Saves overlap during the run
+
+- **WHEN** several saves run at once on the copy
+- **THEN** the result names the wait of the others, the saves that came back and the age of the oldest unwritten file, for each program
 
 ### Requirement: The check of a save compares what it stored
 
@@ -314,13 +385,18 @@ Each operation of a save command that the core accepts SHALL have at least one i
 
 ### Requirement: The status says how many saves the core made
 
-`evermatter status` SHALL show for each open save command its switch, how many saves each program made, why the core handed the others back, and the time that this added. A command of which the core made less than half SHALL NOT count as proven.
+`evermatter status` SHALL show for each open save command its switch, how many saves each program made, why the core handed the others back, and the time that this added. An operation that the core accepts, and of whose saves it made less than half, SHALL NOT count as proven. The saves of an operation that Python makes by decision SHALL NOT count against another operation or against the command.
 
-#### Scenario: The core hands most saves of a command back
+#### Scenario: The core hands most saves of an operation back
 
-- **WHEN** Python made more of a command's saves than the core
-- **THEN** the plain status shows both numbers and the reasons with their counts
+- **WHEN** Python made more saves of an accepted operation than the core
+- **THEN** the plain status shows both numbers for the operation, and the reasons with their counts for its command
 - **AND** no saved result differs by which program made it
+
+#### Scenario: Python makes one operation by decision
+
+- **WHEN** the release does not accept an operation that makes up most of a command's saves
+- **THEN** the other operations of the command can still be proven
 
 ### Requirement: A sample of what the core serves is compared
 
@@ -423,7 +499,7 @@ A command that went back to Python, by itself or by the owner, SHALL stay there 
 
 ### Requirement: The owner can withdraw a command, and the status names each withdrawn one
 
-The service's owner SHALL be able to give a command back to Python without a restart of the service, and SHALL be told when a restart of the core's door would undo that. The status SHALL name each command that went back, the release that gave it back and what still forbids it. When the door cannot read which commands these are, Python SHALL answer every command.
+Outside a Cloud cell, the service's owner SHALL be able to give a command back to Python without a restart of the service, and SHALL be told when a restart of the core's door would undo that. The status SHALL name each command that went back, the release that gave it back and what still forbids it. When the door cannot read which commands these are, Python SHALL answer every command.
 
 #### Scenario: The owner sees a wrong reply first
 
@@ -903,11 +979,11 @@ A release SHALL name each save command that a service can switch on. Every other
 
 ### Requirement: A command that is switched off costs nothing
 
-The switch of a command SHALL be `off` by default until the command is proven for everybody. While every switch is `off`, the service SHALL NOT start a process of the core, SHALL NOT copy a request, and SHALL NOT write a file that only the core or its shadow uses.
+The switch of a command SHALL be `off` by default until a release ships the command `on`. While every switch is `off`, the service SHALL NOT start a process of the core, SHALL NOT copy a request, and SHALL NOT write a file that only the core or its shadow uses.
 
-#### Scenario: A new release runs with the defaults
+#### Scenario: A service runs with the engine off
 
-- **WHEN** a release that ships every command `off` starts with no setting for the core
+- **WHEN** a service starts whose owner has switched the engine off
 - **THEN** the service runs the same processes and writes the same files as without the core
 
 ### Requirement: The core proves a row's history before it commits
@@ -952,6 +1028,21 @@ The core SHALL refuse a save, with nothing written, in each state of the store w
 - **WHEN** a release adds a row to the store by which Python's writer refuses every save, and the core does not look for it
 - **THEN** the test of the two writers fails
 
+### Requirement: A Source that its owner removed does not come back through the core
+
+While the store names a Source that its owner removed for good, the core SHALL refuse every save that files a Source or an original, every operation on a file and every export of a pack, with nothing written and the reason `sources_removed`. Python SHALL make the save in the same call, because it alone knows which Source was removed. The core SHALL ask inside the committing transaction. Notes, observations, recaps, records and plan items SHALL go on through the core.
+
+#### Scenario: A Source is removed while another one is saved
+
+- **WHEN** an owner removes a Source for good between the core's plan for a new Source and its commit
+- **THEN** the core's save leaves nothing
+- **AND** Python makes the save in the same call, or refuses it for a reason of its own
+
+#### Scenario: The store has never removed a Source
+
+- **WHEN** the store has no table of removed Sources, or an empty one
+- **THEN** the core files the Source
+
 ### Requirement: The core hands back a collection with an option that it does not know
 
 The core SHALL hand back every save of a collection whose stored header has an option that the core does not know, also when the save names nothing that the option is about.
@@ -975,6 +1066,12 @@ When another commit changed the store after the core planned a save, the core SH
 - **WHEN** another writer commits a registry of the vault between the core's plan and its commit
 - **THEN** the core writes nothing, and Python serves the save under the new registry
 - **AND** the core serves the next save under the new registry
+
+#### Scenario: Another program brings a collection of the same title
+
+- **WHEN** a collection that is kept in files takes the title of a collection in the store between the core's plan and its commit
+- **THEN** a save that names its collection by that title writes nothing, and Python serves it
+- **AND** a save that names its collection by its path or its id goes to that collection
 
 #### Scenario: No time is left for a second plan
 
@@ -1061,12 +1158,35 @@ The core SHALL journal each staged file's path, hash and file number. A save tha
 
 ### Requirement: A placed file that the store took up stays
 
-A start of the service can give a placed file a row before the token is settled, and a person can write in it. Such a file SHALL stay as it is, and no retry within the time for which the intake holds the call SHALL store it a second time: one before the sweep SHALL hear that the outcome is not known yet, and the sweep SHALL file the call as unknown, hold a resend back as for a save that needs a look first, and give back the uploads of the call's other files.
+A start of the service can give a placed file a row before the token is settled, and a person can write in it. Such a file SHALL stay as it is, and no retry within the time for which the intake holds the call SHALL store it a second time. A retry before the sweep SHALL hear that the outcome is not known yet. The sweep SHALL file the call as unknown, hold a resend back, and give back the uploads of the call's other files.
 
 #### Scenario: The service takes the placed file up before the client sends again
 
 - **WHEN** the service stops between the placing of a file and its commit, its next start gives the file a row, and the client sends the save again before and after the sweep
 - **THEN** no send stores the file a second time, and the resend after the sweep asks for a look at the vault first
+
+### Requirement: A file that stays after its save did not land is named
+
+Where the file of a source or of evidence stays although its save did not land, the notice of unsettled saves and the status of the save SHALL give its path to a login that may read the stored details of the save. An export of a pack has no entry in that notice. For an export, the refusal of a retry SHALL give the path. When nobody sends the export again, its zip stays in the folder of exports and nothing names it.
+
+#### Scenario: Nobody sends the call again
+
+- **WHEN** the sweep settles a save whose placed file the service took up
+- **THEN** the file stays, and the notice and the status of the save give its path
+
+### Requirement: A settled save gets the work of one that answered
+
+A save that the core committed and whose call died SHALL get, from the retry or the sweep that settles it, the same work as a save that answered: its file is read, its upload is released, and the names of its tables are stored. The work SHALL run with the access of the save's own login. A call can die after this work and before its answer is stored, so a second run of it SHALL change nothing but the log.
+
+#### Scenario: The sweep settles the save
+
+- **WHEN** the process dies after the core's commit of a file and nobody sends the call again
+- **THEN** the sweep has the file read and releases the upload, as the call would have done
+
+#### Scenario: The call had done the work already
+
+- **WHEN** the process dies after that work, before the answer is stored, and the client sends the call again
+- **THEN** the retry gives the stored answer, and the file and its upload are as they were
 
 ### Requirement: A file is known as a save's by its number or its row
 
@@ -1351,10 +1471,10 @@ A difference that the check of a save finds SHALL turn the switch of the save's 
 - **WHEN** the process of a check fails, runs out of time or comes to the bound of its own memory
 - **THEN** the saves that it did not judge go on waiting, the status gives that reason, and the switch stays as it is
 
-#### Scenario: The checks can judge few saves of a command
+#### Scenario: The checks can judge few saves of an operation
 
-- **WHEN** the checks judged fewer than half of at least ten saves of a command
-- **THEN** the status names the command, and the switch stays as it is
+- **WHEN** the checks judged fewer than half of at least ten saves of an operation
+- **THEN** the status names the operation, and the switch stays as it is
 
 #### Scenario: The switch cannot be written
 
@@ -1761,7 +1881,7 @@ The audit SHALL judge what a save did against its request, for each kind of save
 
 ### Requirement: The audit names what it did not judge
 
-The audit SHALL count every other save as unchecked, by reason, and a part of a save that no rule reads as unjudged, and neither as equal. Each argument of a request and each page that a save wrote SHALL be judged or named as open. The status SHALL name what was left open, and a command whose judged saves all have an open part.
+The audit SHALL count every other save as unchecked, by reason, and a part of a save that no rule reads as unjudged, and neither as equal. Each argument of a request and each page that a save wrote SHALL be judged or named as open. The status SHALL name what was left open, and an operation whose judged saves all have an open part.
 
 #### Scenario: A name that two pages had
 
@@ -1773,9 +1893,37 @@ The audit SHALL count every other save as unchecked, by reason, and a part of a 
 - **WHEN** a request names a page by its title, and the core links the page that has it
 - **THEN** the audit counts the link as unjudged, with the reason, and reports no difference
 
+### Requirement: Each operation has figures of its own
+
+For each operation that the audit tells apart, the daily audit, the check of each save and the status SHALL state how many saves were equal, different and unjudged. A save with a difference SHALL NOT count as equal. The metric SHALL count the saves by operation too.
+
+#### Scenario: One operation of a command was saved often
+
+- **WHEN** the core made many saves of one edit of a note, and few of another edit
+- **THEN** the metric, the audit, the record of the checks and the status count the two apart
+
+### Requirement: An operation without its proof holds back no other one
+
+The service SHALL make the saves of each operation that its release does not accept, and SHALL leave the other operations of the command in the core.
+
+#### Scenario: One operation of a command has no proof yet
+
+- **WHEN** a command is on, and the release does not accept one of its operations
+- **THEN** the service makes the saves of that operation itself, with the reason `operation_unproven`
+- **AND** the saves of the other operations go to the core
+
+### Requirement: The audit judges only the saves of its own release
+
+The audit SHALL judge only the saves of its own release by their requests, and SHALL count every other one as unchecked.
+
+#### Scenario: An upgrade changes what a writer writes
+
+- **WHEN** the service runs a new release, and the audit reads saves that the release before made
+- **THEN** it counts them as unchecked, with the reason, and reports no difference for them
+
 ### Requirement: A command goes on in the core only while the audit can judge its saves
 
-The service SHALL send the core no save that has no rule, and none with an argument that the audit neither judges nor names. It SHALL make the saves of a command itself while the kept audits of its release judged fewer than half of at least ten of them. An audit that judged fewer than half of a command's saves by their requests SHALL NOT call them equal, and SHALL state how many it judged. It SHALL judge only the saves of its own release by their requests, and count every other one as unchecked.
+The service SHALL send the core no save that has no rule, and none with an argument that the audit neither judges nor names. It SHALL make the saves of an operation itself while the kept audits of its release judged fewer than half of at least ten of them. An audit that judged fewer than half of an operation's saves by their requests SHALL NOT call them equal, and SHALL state how many it judged.
 
 #### Scenario: A command has no rule
 
@@ -1789,16 +1937,12 @@ The service SHALL send the core no save that has no rule, and none with an argum
 - **THEN** the service makes that save itself and counts it with the reason `argument_unproven`
 - **AND** the command's answer and the status name the argument
 
-#### Scenario: An upgrade changes what a writer writes
+#### Scenario: Most saves of an operation cannot be judged
 
-- **WHEN** the service runs a new release, and the audit reads saves that the release before made
-- **THEN** it counts them as unchecked, with the reason, and reports no difference for them
-
-#### Scenario: Most saves of a command cannot be judged
-
-- **WHEN** the kept audits of this release looked at ten saves of a command or more and judged fewer than half of them
-- **THEN** the service makes the next saves of that command itself, and the status says so and why
-- **AND** the switch says the same when someone turns that command on
+- **WHEN** the kept audits of this release looked at ten saves of an operation or more and judged fewer than half of them
+- **THEN** the service makes the next saves of that operation itself, and the status says so and why
+- **AND** the switch says the same when someone turns its command on
+- **AND** the saves of the command's other operations still go to the core
 
 ### Requirement: The audit verifies the history of the collections that the core saved to
 
@@ -1942,6 +2086,162 @@ The core's program SHALL ship in a package of its own, at the version of the mai
 - **WHEN** the index holds a file of the package at the release's version, and it is not the GitHub release's copy
 - **THEN** the release run fails and names the file
 - **AND** the main package still goes out
+
+### Requirement: A Cloud cell can use the engine inside its serving container
+
+The Cloud image SHALL include the matching native binary and licence notices. A serving store cell with
+`EVERMATTER_CLOUD_READ_ENGINE=on` SHALL supervise the child offline, within the cell's resource and filesystem limits.
+The HTTP worker SHALL retain authentication, the writer lease, the terminal filter and the receipt.
+
+#### Scenario: A running child fails
+
+- **WHEN** the installed engine exits or stops answering
+- **THEN** the health-only port says that the engine is not attached and why, the worker restarts it and Python answers reads
+- **AND** a worker able to read and save stays ready during recovery
+- **AND** a normal stop ends both processes and drains saves within the pod's termination grace period
+
+#### Scenario: A setting has no effect
+
+- **WHEN** a setting names the engine or one of its commands, and the engine does not run
+- **THEN** the health-only port's reply names the reason and the mode that each command has
+- **AND** a read that the engine did not finish leaves its reason in the call ledger, without a word of the request
+
+#### Scenario: A cell returns to Python
+
+- **WHEN** a cell starts with the setting absent, off or unrecognised, or the image lacks the binary
+- **THEN** Python serves the same store without a child, a download or a readiness dependency on the engine
+- **AND** the cell setting alone has no effect outside Cloud
+
+#### Scenario: A person takes one command back
+
+- **WHEN** an operator sets one command of a cell to off and the cell restarts
+- **THEN** the old worker drains its saves, and the new one answers that command with Python
+- **AND** the other command follows its own setting
+
+### Requirement: The engine cannot take a Cloud cell down
+
+The worker SHALL give the engine a limit of memory that the kernel enforces, before the engine gets any work. It SHALL end an
+engine that it cannot limit. No fault of the optional engine or of its comparison SHALL stop the worker's start, and Python
+SHALL answer every read then.
+
+#### Scenario: The engine takes too much memory
+
+- **WHEN** the engine reaches its limit
+- **THEN** it ends alone, and the worker goes on with its saves and reads
+- **AND** the worker starts another engine, and the health-only port counts the restart and its reason
+
+#### Scenario: The engine cannot start
+
+- **WHEN** a step of the start of the engine or of the comparison fails
+- **THEN** the worker becomes ready and serves, and the health-only port says that the start failed
+- **AND** the log names the step and the kind of error, without a text of the error
+
+### Requirement: A Cloud cell offers the engine only an owner's reads
+
+The worker SHALL offer only unrestricted, gateway-proved owner page reads and record queries over MCP.
+Each command SHALL default to off and select shadow or on independently with its read door switch.
+Only on SHALL permit a native reply. The process switch alone SHALL leave all answers to Python.
+Search, recall, writes and unsupported requests SHALL stay in Python.
+
+#### Scenario: An assistant reads after a save
+
+- **WHEN** a signed request queries a collection with a pending write from that login
+- **THEN** the worker checks its own queue and releases no native reply missing the write
+- **AND** it rechecks the verified login, access and writer generation before committing a native read receipt
+
+#### Scenario: The cell refuses a login
+
+- **WHEN** the worker refuses the presented credentials
+- **THEN** the request reaches neither the engine nor a fallback command
+
+#### Scenario: A large vault has just started
+
+- **WHEN** the worker prepares a large vault after a start and an offered read arrives
+- **THEN** the preparation gives way to the read, as it does for a command that Python serves
+
+### Requirement: A Cloud cell compares both programs on the owner's own reads
+
+A cell SHALL compare the engine's reply with Python's on the owner's verified reads of a command in shadow, and on a sample
+of the replies that it serves natively. The rules of the personal service's door SHALL judge them. No caller SHALL wait for
+a comparison. No backup SHALL hold what the comparison keeps.
+
+#### Scenario: A command in the shadow
+
+- **WHEN** the owner reads a page and the command is in shadow
+- **THEN** the caller has Python's whole reply before the engine is asked, with the same login, for the same read
+- **AND** a request that arrives while one is compared is counted as not compared and is not queued
+- **AND** a read by anybody else leaves neither a row nor a count
+
+#### Scenario: A served reply is wrong
+
+- **WHEN** Python's answer shows that a sampled native reply was wrong, and a second read of both confirms it
+- **THEN** Python answers every read of that command for the rest of the release, also after a restart
+- **AND** the engine answers nobody while the worker cannot read which commands were given back
+- **AND** the next release compares the command in shadow before it serves it again
+
+#### Scenario: Something changes between the two reads
+
+- **WHEN** a save or a change of an access rule lies between the two reads of a pair
+- **THEN** both programs are asked once more before the difference counts
+- **AND** a page that only the shadowed engine named is no page too many once Python's next answer names it too, under the same rules of access
+- **AND** neither is asked once the login of that request has ended
+
+#### Scenario: What a comparison keeps
+
+- **WHEN** a pair is compared
+- **THEN** the store holds a digest of the request, and under no setting does the store or the log hold a word of the request or of a reply
+- **AND** a read that only the comparison asks for writes no receipt
+- **AND** a serving cell deletes a row after 14 days
+- **AND** once no command is compared any more the rows are deleted, and the counts and the withdrawn commands stay
+
+#### Scenario: The cell is busy, short of memory or about to stop
+
+- **WHEN** the worker serves other requests, is short of memory, loses the engine or stops
+- **THEN** it ends or leaves out the comparison, counts why, and serves every caller as it would without one
+
+### Requirement: A Cloud cell's own comparisons open each command
+
+A command of a cell whose setting is on SHALL run in shadow until the cell's own comparisons in the running release allow it. They
+allow it after at least 20 full comparisons, while no difference forbids a switch and no possible page too many is undecided.
+A warning that the evidence is small SHALL keep no command back.
+
+#### Scenario: A cell starts with a command on
+
+- **WHEN** a command is on and the cell has too few comparisons of it in the running release
+- **THEN** Python answers its callers, and the command is compared as in shadow
+- **AND** the engine answers them once the comparisons allow it, without a restart
+
+#### Scenario: A served reply differs and nothing confirms it
+
+- **WHEN** a sampled native reply differs in a way that forbids a switch, and the second read does not confirm it
+- **THEN** the command runs in shadow for the rest of the release
+
+#### Scenario: The comparisons cannot be read or are gone
+
+- **WHEN** the worker cannot read the cell's comparisons, or the cell was restored from a backup, which holds none
+- **THEN** Python answers every read until the cell has comparisons again that allow the command
+
+#### Scenario: The engine is late again and again
+
+- **WHEN** the engine was late for three replies of a command in a row
+- **THEN** Python answers the next callers at once, and the engine is tried again after a rest
+
+### Requirement: The health-only port says how the engine of a Cloud cell does
+
+The readiness reply of the health-only port SHALL give the engine's memory, limit and restarts by reason. For each command it
+SHALL give the mode, what keeps it from the callers, and apart from that the warnings. It SHALL give the pairs that were
+compared, equal, different and undecided, the waits with the command on, and since when and why it is withdrawn. The main port
+SHALL say none of this.
+
+#### Scenario: An operator decides about a command
+
+- **WHEN** an operator asks the health-only port of a cell that compares a command
+- **THEN** the reply holds all of these parts, and no word of a request or of a reply
+
+#### Scenario: Somebody asks the main port
+
+- **WHEN** a readiness request reaches the cell's main port
+- **THEN** the reply does not name the engine
 
 ### Requirement: A save opening records where both writers stand
 

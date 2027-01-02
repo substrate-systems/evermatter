@@ -100,8 +100,11 @@ def _sweep_claims(root: Path, manager: Any, limit: int) -> int:
     for key, row, stored in claims:
         if key in owned:
             continue  # its open receipt or its redeem settles it
-        with manager.idempotency.dead_claim(key, row) as holder:
-            settled += holder is not None and _end_claim(root, manager, key, row, stored, holder)
+        try:
+            with manager.idempotency.dead_claim(key, row) as holder:
+                settled += holder is not None and _end_claim(root, manager, key, row, stored, holder)
+        except Exception:  # noqa: BLE001 - the claim keeps its input for the next pass, and the next claim needs its own work
+            log.warning("a dead claim could not be ended", exc_info=True)
     return settled
 
 
@@ -125,7 +128,7 @@ def _landed_answer(decided: save_settle.Settled) -> dict[str, Any] | None:
 
 
 def _end_claim(root: Path, manager: Any, key: str, row: tuple[Any, ...], stored: str, holder: Any) -> bool:
-    """End one dead claim that this sweep holds; False leaves it, with its input, for the next pass."""
+    """End one dead claim that this sweep holds; False leaves it, with its input, for the next pass. An error does too."""
     key_digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
     evidence = partial(manager.exact_commit_evidence, root, key_digest)
     decided = None
@@ -142,32 +145,53 @@ def _end_claim(root: Path, manager: Any, key: str, row: tuple[Any, ...], stored:
     # The executing timestamp bounds inference after a create's owner disappeared.
     started = row[3]
     expires = started + manager.config.mutation_timeout_seconds + 2 * SWEEP_INTERVAL_SECONDS
-    return (
-        _keep_claim(root, key, stored, committed, cancelled=is_cancelled, left=decided is not None and decided.left,
+    ended = (
+        _keep_claim(root, key, stored, committed, cancelled=is_cancelled, left=decided.left if decided is not None else (),
                     result=_landed_answer(decided) if decided is not None else None,
-                    within_window=lambda: started <= manager.idempotency.clock() <= expires)
+                    within_window=lambda: started <= manager.idempotency.clock() <= expires,
+                    digest=row[0], began=started, idempotency=manager.idempotency)
         and manager.idempotency.settle_dead_claim(
             key, holder, evidence, decided, follow=partial(_follow, root, stored))
     )
+    if ended and token is not None and decided is not None and decided.parts is not None:
+        _follow_parts(root, key, stored, json.loads(token), decided.parts)
+    return ended
 
 
-def _follow(root: Path, stored: str, settled: save_settle.Settled) -> dict[str, Any]:
+def _follow(root: Path, stored: str, settled: save_settle.Settled, part: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Do what comes after the commit of a save that the core made for the dead claim of the input ``stored``."""
     from . import save_door, write_intake_kept
 
     captured = write_intake_kept.Capture.decode(stored)
-    return save_door.follow_settled(root, captured.command, settled, login=captured.principal)
+    return save_door.follow_settled(
+        root, captured.command, settled, arguments=captured.leaf(), login=captured.principal, part=part)
+
+
+def _follow_parts(root: Path, key: str, stored: str, files: list[Any], parts: Mapping[int, save_settle.Settled]) -> None:
+    """`_follow` for each file that the core stored of a call of several. The call has no answer that could name them."""
+    for index, settled in parts.items():
+        if settled.result is None:
+            continue
+        try:
+            _follow(root, stored, settled, {"key": key, "index": index, "kept": files[index]})
+        except Exception:  # noqa: BLE001 - the file is stored, and the next one needs its own work
+            log.warning("what follows a settled file could not be done", exc_info=True)
 
 
 def _keep_claim(vault_root: Path, key: str, stored: str, committed: bool, *,
-                within_window: Callable[[], bool], cancelled: bool = False, left: bool = False,
-                result: dict[str, Any] | None = None) -> bool:
+                within_window: Callable[[], bool], cancelled: bool = False, left: tuple[str, ...] = (),
+                result: dict[str, Any] | None = None, digest: str | None = None, began: float | None = None,
+                idempotency: Any = None) -> bool:
     """Write the claim's row; whether the row exists now.
+
+    ``digest`` is the claim's own and ``began`` the time of the try. With them the row of a try that did not land is
+    closed at once where the same call landed meanwhile, and one that landed closes the others
+    (`write_intake_kept.answer_not_landed`).
 
     Commit evidence clears the input only where the answer of the save, or its kind, accounts for the whole of it. An
     authoritative absent create target gives a safe resend, and so does a save that the store holds as ``cancelled``
-    (`save_settle`): neither can have landed. A save that did not land and ``left`` a file in the vault gives none, whatever
-    its target says. ``result`` is the answer that the save core stored with its commit.
+    (`save_settle`): neither can have landed. A save that did not land and ``left`` files in the vault gives none, whatever
+    its target says, and its row names them for the person. ``result`` is the answer that the save core stored with its commit.
     """
     from . import (
         cli_ops,
@@ -177,21 +201,26 @@ def _keep_claim(vault_root: Path, key: str, stored: str, committed: bool, *,
         write_intake_settle,
         writer_lease,
     )
+    from .governance.principal import request_scope
     from .mutation_terminal import whole_landing
 
     captured = write_intake_kept.Capture.decode(stored)
     custody, files = write_intake_kept.save_requirements(write_intake.command_named(captured.command), captured.leaf())
     whole = whole_landing(custody, result, committed=True, files=files, full_reply=result is not None)
-    unknown = writer_lease._mutation_outcome_unknown_error()  # noqa: SLF001
+    unknown = writer_lease._mutation_outcome_unknown_error(left)  # noqa: SLF001
     ended = cli_ops.public_refusal(unknown) or {}
     target = "unknown" if committed or cancelled or left else _target_verdict(vault_root, captured, within_window=within_window)
+    stand = {"left_files": list(left)} if left else {}
     if committed and whole:
         attempt = captured.attempted(ended, told=False, claim_key=key, state=write_intake.APPLIED,
                                      outcome={"swept": True, "committed": True})
         attempt = replace(attempt, keeps_input=False)
     elif committed:
-        attempt = captured.attempted(write_intake_redeem.lost_reply(), told=False, claim_key=key,
-                                     state=write_intake.FAILED, outcome={"swept": True, "committed": True})
+        lost = write_intake_redeem.lost_reply()
+        if left:
+            lost["message"] += f"; {writer_lease.left_there(left)}"
+        attempt = captured.attempted(lost, told=False, claim_key=key,
+                                     state=write_intake.FAILED, outcome={"swept": True, "committed": True, **stand})
     elif target == "match" and whole:
         attempt = captured.attempted(ended, told=False, claim_key=key, state=write_intake.APPLIED,
                                      outcome={"swept": True, "inferred": True})
@@ -206,14 +235,26 @@ def _keep_claim(vault_root: Path, key: str, stored: str, committed: bool, *,
                                      state=write_intake.FAILED, outcome={"swept": True, "committed": False})
     else:
         attempt = captured.attempted(ended, told=False, claim_key=key, state=write_intake.FAILED,
-                                     outcome={"swept": True, "outcome_unknown": True})
+                                     outcome={"swept": True, "outcome_unknown": True, **stand})
         # Classified while the call is in memory (OpenSpec settle-unknown-save-outcomes, decision 3).
         # A resend of a save that left its file in the vault would put a second one there, so the intake holds it back too.
-        attempt = replace(attempt, read_first=left or write_intake_kept.read_first_of(captured.command, captured.leaf()))
+        attempt = replace(attempt, read_first=bool(left) or write_intake_kept.read_first_of(captured.command, captured.leaf()))
     # A crash row records how its save ended even past a cap, without its input (`Attempt.ending`).
-    return write_intake_kept.keep_with_files(
-        vault_root, replace(attempt, ending=True), borrow_holds=False,
-    ).intake_id is not None
+    attempt = replace(attempt, ending=True)
+    claim = None if digest is None else writer_lease._claim_name(digest, key)  # noqa: SLF001
+    if attempt.error_code == write_intake_settle.NOT_LANDED_CODE:
+        # Only such a row: a redeem reads the claim of another one as a resend that may have written (`resent`).
+        attempt = replace(attempt, began=began, resend_claim=claim)
+    if write_intake_kept.keep_with_files(vault_root, attempt, borrow_holds=False).intake_id is None:
+        return False
+    if idempotency is not None and claim is not None:
+        if committed and whole:
+            # The process died after the commit, so the landing itself closed nothing. It was no earlier than its start.
+            with request_scope(write_intake.restore_principal(captured.principal)):
+                write_intake_kept.answer_not_landed(vault_root, claim, began or 0.0, idempotency)
+        else:
+            write_intake_kept.close_answered(vault_root, key, idempotency)
+    return True
 
 
 def _target_verdict(vault_root: Path, captured: Any, *, within_window: Callable[[], bool]) -> write_intake_target.Verdict:

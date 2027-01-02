@@ -19,6 +19,7 @@ from evermatter import (
     mutation_lock,
     relation_review,
     reserved_paths,
+    semantic_contract,
     semantic_writes,
     temporal,
     writer_lease,
@@ -328,7 +329,7 @@ def test_remember_judges_again_when_its_preflight_verdict_went_stale(
     """The commit reuses the preflight's relation verdict only while its stamp
     is current. A vocabulary hand edit or a governed commit between the two
     takes away the only relation that qualified the draft, so the commit must
-    judge the draft again and refuse it instead of writing a stale verdict."""
+    judge the draft again and warn, instead of writing a stale verdict."""
     overlay = _relation_overlay(vault)
     overlay.parent.mkdir(parents=True, exist_ok=True)
     overlay.write_text(_HOSTS_OVERLAY, encoding="utf-8")
@@ -355,10 +356,10 @@ def test_remember_judges_again_when_its_preflight_verdict_went_stale(
 
     monkeypatch.setattr(semantic_writes, "commit_creation", commit_after_the_change)
 
-    with pytest.raises(ValueError, match="RELATION_DISPOSITION_MISSING"):
-        _invoke_remember(vault, manager, **kwargs)
+    saved = _invoke_remember(vault, manager, **kwargs)
 
-    assert not (vault / "Knowledge Base/Notes/Insights/hosted-retrieval-review.md").exists()
+    assert semantic_contract.UNLINKED_DETAIL in saved["warnings"], saved
+    assert (vault / "Knowledge Base/Notes/Insights/hosted-retrieval-review.md").is_file()
 
 
 def _edit_memory_command():
@@ -891,7 +892,7 @@ def _an_unrelated_page_in_a_governed_commit(vault: Path, state_dir: Path) -> Non
 
 @pytest.mark.usefixtures("corpus_cache_on")
 @pytest.mark.parametrize(
-    ("link", "intervening_change", "refused"),
+    ("link", "intervening_change", "unlinked"),
     [
         (_TARGET_REL, _delete_target_in_a_governed_commit, True),
         (_TARGET_REL, _make_the_target_ineligible, True),
@@ -900,7 +901,7 @@ def _an_unrelated_page_in_a_governed_commit(vault: Path, state_dir: Path) -> Non
     ids=["target deleted", "target made ineligible", "unrelated page"],
 )
 def test_a_commit_after_a_governed_commit_judges_the_pages_that_commit_left(
-    vault: Path, monkeypatch: pytest.MonkeyPatch, link: str, intervening_change, refused: bool
+    vault: Path, monkeypatch: pytest.MonkeyPatch, link: str, intervening_change, unlinked: bool
 ) -> None:
     """The revalidation derives only what the intervening commit reached. A link
     it broke must still cost the draft its qualifying relation; a page it did
@@ -930,13 +931,10 @@ def test_a_commit_after_a_governed_commit_judges_the_pages_that_commit_left(
     monkeypatch.setattr(semantic_writes, "commit_creation", commit_after_the_change)
     page = vault / "Knowledge Base/Notes/Insights/judged-against-the-left-corpus.md"
 
-    if refused:
-        with pytest.raises(ValueError, match="RELATION_DISPOSITION_MISSING"):
-            _invoke_remember(vault, manager, **kwargs)
-        assert not page.exists()
-    else:
-        _invoke_remember(vault, manager, **kwargs)
-        assert page.is_file()
+    saved = _invoke_remember(vault, manager, **kwargs)
+
+    assert (semantic_contract.UNLINKED_DETAIL in saved["warnings"]) is unlinked, saved
+    assert page.is_file()
 
 
 def _approved_edit_plan(vault: Path, *rels: str) -> dict:

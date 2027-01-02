@@ -28,7 +28,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from . import __version__, read_engine_client, request_budget, save_place, save_reply
+from . import __version__, read_engine_client, read_gate, request_budget, save_place, save_reply
 from .governance.principal import effective_principal
 from .read_engine_client import EngineFailure
 
@@ -69,6 +69,8 @@ COMMANDS = (  # nosemgrep: ep-word-set -- the wire's closed set of commands
 SAVED, ANSWERED, REFUSED, UNSETTLED = "saved", "answered", "refused", "unsettled"
 #: The refusal of a save that needs pages whose places the state does not have.
 UNPLACED = "unplaced"
+#: The refusal of a save that waited behind another one, so the look at the files beside the store no longer counts.
+LOOKED_BEFORE = "looked_before"
 #: How many random ids a save gets. One that needs more is refused, and Python serves it.
 IDS = 32
 #: Makes the moves that the core names, each before a point of `time.monotonic`, and says how much of them stands and
@@ -176,8 +178,12 @@ class SaveClient(read_engine_client.ReadEngineClient):
         confirm: Callable[[int], str | None] | None = None,
         place: Place | None = None,
         write_root: Path | None = None,
+        looked_at: int | None = None,
     ) -> SaveReply:
         """Ask for one save. The caller has written ``token`` into the save's claim before this.
+
+        ``looked_at`` is the commit generation at which the caller looked at the files beside the store. The core refuses
+        with `LOOKED_BEFORE`, before it does any work in its turn, once a writer has committed since.
 
         The core asks about the targets under ``write_root`` before it stages anything and again if it replans.
         The core asks ``confirm`` inside its transaction, right before the commit, with the grant's fencing token. It
@@ -198,6 +204,7 @@ class SaveClient(read_engine_client.ReadEngineClient):
                         "connector_boundary": None, **(digests or {})},
             "state": state or {},
             "given": vars(given),
+            **({} if looked_at is None else {"looked_at": looked_at}),
         }
         # Nothing was sent when one of these two fails.
         try:
@@ -230,6 +237,34 @@ class SaveClient(read_engine_client.ReadEngineClient):
             return SaveReply(UNSETTLED, reason)
         self._checkin(connection)
         return reply
+
+    def setting(self, change: dict[str, Any], *, budget_ms: int) -> dict[str, Any]:
+        """Ask for one change of a settings file (`save_settings`). The ``status`` of the answer is `SAVED`, `REFUSED` with
+        a ``reason``, or `UNSETTLED`. The core writes nothing after ``budget_ms``."""
+        deadline = time.monotonic() + (budget_ms + self.hard_bound_ms) / 1000
+        until = read_gate.boot_clock() + budget_ms / 1000
+        frame = {"id": f"s{os.getpid()}-{next(self._save_ids)}", "op": "setting", "until_ns": int(until * 1e9), "change": change}
+        # Nothing was sent when one of these two fails.
+        try:
+            body = read_engine_client._encoded(frame)
+        except (ValueError, TypeError):
+            return {"status": REFUSED, "reason": "unencodable"}
+        try:
+            connection = self._checkout(deadline)
+        except (EngineFailure, OSError) as failure:
+            reason = getattr(failure, "reason", "engine_exit")
+            self._fail(None, reason)
+            return {"status": REFUSED, "reason": reason}
+        try:
+            answer = connection.call(frame, deadline, body=body)
+            if answer.get("op") != "setting" or answer.get("status") not in (SAVED, REFUSED, UNSETTLED):
+                raise EngineFailure("engine_protocol")
+        except (EngineFailure, OSError) as failure:
+            reason = getattr(failure, "reason", "engine_exit")
+            self._lost(connection, reason)
+            return {"status": UNSETTLED, "reason": reason}
+        self._checkin(connection)
+        return answer
 
     # -- the grant ---------------------------------------------------------------------------------------
 

@@ -9,10 +9,11 @@ import re
 import stat
 import uuid
 from pathlib import Path
+from typing import NamedTuple
 
 from filelock import FileLock, Timeout
 
-from . import owner_state_files, prominence
+from . import owner_state_files, prominence, save_settings
 from .cli_ops import OpError
 
 _DIRECTORY = "prominence-preferences"
@@ -124,9 +125,9 @@ def inspect(vault_root: Path) -> dict:
     }
 
 
-def _write(path: Path, value: str | None, contexts: dict[str, str], change_id: str) -> None:
-    """Write the record as schema 2 — the one-way upgrade happens here."""
-    payload = json.dumps(
+def _record(value: str | None, contexts: dict[str, str], change_id: str) -> str:
+    """The record as schema 2: every change brings an older one up."""
+    return json.dumps(
         {
             "schema": _SCHEMA,
             "prominence": value,
@@ -135,7 +136,6 @@ def _write(path: Path, value: str | None, contexts: dict[str, str], change_id: s
         },
         separators=(",", ":"),
     )
-    owner_state_files.write(path, payload)
 
 
 def _require_revision(expected_revision: object) -> None:
@@ -185,32 +185,7 @@ def set_preference(
     if override is not None and canonical != override:
         raise OpError("PREFERENCE_OPERATOR_OVERRIDE", "operator prominence override is active")
 
-    path = _preference_path(vault_root, audience, create=True)
-    lock = FileLock(str(path.parent / ".lock"), timeout=_LOCK_TIMEOUT)
-    try:
-        with lock:
-            stored, contexts, revision, change_id = _read(path)
-            if revision != expected_revision:
-                raise OpError("PREFERENCE_CONFLICT", "preference changed; inspect again")
-            current = stored if context is None else contexts.get(context)
-            if current == canonical:
-                return _unchanged(stored, contexts, revision, change_id)
-            if context is None:
-                stored = canonical
-            else:
-                contexts = {**contexts, context: canonical}
-            new_change_id = str(uuid.uuid4())
-            _write(path, stored, contexts, new_change_id)
-            _, _, new_revision, _ = _read(path)
-            return {
-                "stored": stored,
-                "contexts": contexts,
-                "revision": new_revision,
-                "receipt_id": new_change_id,
-                "mutated": True,
-            }
-    except Timeout as error:
-        raise _unavailable() from error
+    return _change(_preference_path(vault_root, audience, create=True), expected_revision, context, canonical)
 
 
 def clear_preference(vault_root: Path, context: str, expected_revision: str) -> dict:
@@ -229,36 +204,63 @@ def clear_preference(vault_root: Path, context: str, expected_revision: str) -> 
     # Same locked compare-and-swap as `set_preference`, including creating the
     # state directory: reading the record outside the lock would let a write that
     # landed since the caller inspected be reported as "nothing to clear".
-    path = _preference_path(vault_root, audience, create=True)
-    lock = FileLock(str(path.parent / ".lock"), timeout=_LOCK_TIMEOUT)
+    return _change(_preference_path(vault_root, audience, create=True), expected_revision, context, None)
+
+
+class _Changed(NamedTuple):
+    """The record after a change, None when no choice is left, and the reply that speaks of it."""
+
+    text: str | None
+    reply: dict
+
+
+def _changed(
+    stored: str | None, contexts: dict[str, str], context: str | None, value: str | None, change_id: str
+) -> _Changed | None:
+    """What the change of one level makes of the stored ones, or None when it leaves them as they are."""
+    if value == (stored if context is None else contexts.get(context)):
+        return None
+    if context is None:
+        stored = value
+    elif value is None:
+        contexts = {key: level for key, level in contexts.items() if key != context}
+    else:
+        contexts = {**contexts, context: value}
+    # A record holding no choice at all IS the absent record: keeping an empty one would write the shape `_read` fails
+    # closed on.
+    text = None if stored is None and not contexts else _record(stored, contexts, change_id)
+    return _Changed(text, {
+        "stored": stored,
+        "contexts": contexts,
+        "revision": save_settings.digest(text),
+        "receipt_id": None if text is None else change_id,
+        "mutated": True,
+    })
+
+
+def _change(path: Path, expected_revision: str, context: str | None, value: str | None) -> dict:
+    """Change one level under the lock, or remove a context's for None, if the record is still the expected one."""
+    change_id, lock = str(uuid.uuid4()), path.parent / ".lock"
+    asked = None
+    if save_settings.is_served():
+        stored, contexts, revision, _ = _read(path)
+        asked = _changed(stored, contexts, context, value, change_id) if revision == expected_revision else None
+        if asked is not None and save_settings.made({
+            "kind": "involvement", "place": save_settings.place(path, lock), "expected": expected_revision,
+            "context": context, "value": value, "change_id": change_id,
+        }, asked.text, lambda: owner_state_files.put(path, asked.text)):
+            return asked.reply
     try:
-        with lock:
-            stored, contexts, revision, change_id = _read(path)
+        with FileLock(str(lock), timeout=_LOCK_TIMEOUT):
+            stored, contexts, revision, held_id = _read(path)
+            if asked is not None and asked.reply["revision"] == revision:
+                # The core made the change, and its answer was lost.
+                return asked.reply
             if revision != expected_revision:
                 raise OpError("PREFERENCE_CONFLICT", "preference changed; inspect again")
-            if context not in contexts:
-                return _unchanged(stored, contexts, revision, change_id)
-            contexts = {key: level for key, level in contexts.items() if key != context}
-            if stored is None and not contexts:
-                # A record holding no choice at all IS the absent record: keeping
-                # an empty one would write the shape `_read` fails closed on.
-                os.unlink(path)
-                return {
-                    "stored": None,
-                    "contexts": {},
-                    "revision": "missing",
-                    "receipt_id": None,
-                    "mutated": True,
-                }
-            new_change_id = str(uuid.uuid4())
-            _write(path, stored, contexts, new_change_id)
-            _, _, new_revision, _ = _read(path)
-            return {
-                "stored": stored,
-                "contexts": contexts,
-                "revision": new_revision,
-                "receipt_id": new_change_id,
-                "mutated": True,
-            }
+            if (changed := _changed(stored, contexts, context, value, change_id)) is None:
+                return _unchanged(stored, contexts, revision, held_id)
+            owner_state_files.put(path, changed.text)
+            return changed.reply
     except Timeout as error:
         raise _unavailable() from error

@@ -17,7 +17,9 @@ import re
 import sqlite3
 import subprocess
 import sys
+from collections import Counter
 from contextlib import closing
+from itertools import product
 from pathlib import Path
 from typing import Any
 
@@ -124,7 +126,7 @@ def test_a_committed_save_is_answered_from_the_store_and_not_made_again(service,
     old = running.ask("rows", "SELECT CAST(body AS TEXT) FROM store_pages WHERE path = ?", path)
     token = save_protocol.new_token()
     said = running.ask("core", step, token, {"path": path, "mutated": True}, *call)
-    assert "revision" in said if step == "none" else said == {"died": KILLED}
+    assert ("revision" in said if step == "none" else said == {"died": KILLED}), said
     assert copies(running, call) == 1
     assert running.ask(
         "rows", "SELECT path FROM pages JOIN tri ON tri.rowid = pages.rowid WHERE tri MATCH ?", '"kelp was counted"',
@@ -215,6 +217,80 @@ def test_a_remark_has_pythons_units_before_any_repair(template):  # noqa: F811
         assert engine.ask("rows", units, ROSTER) == expected
 
 
+LOG, LOG_TOP = "log.md", "\n---\n"
+#: The tables with a row for each part of a page, by their column with its path, as `save/parts.rs` has them.
+PARTS = {"semantic_units": "parent_path", "graph_nodes": "path", "graph_edges": "source_path"}
+
+
+def parts_of_the_log(running: Process) -> tuple[dict[str, list[Any]], dict[str, list[int]]]:
+    """Its rows, each unit with its full text, and their numbers. The units come in the order of the numbers, in which a
+    reader takes them."""
+    rows, numbers = {}, {}
+    for table, page in PARTS.items():
+        text = "(SELECT stemmed FROM unit_fts WHERE rowid = t.rowid)" if table == "semantic_units" else "NULL"
+        found = running.ask("rows", f"SELECT t.rowid, {text}, t.* FROM {table} t WHERE t.{page} = ? ORDER BY t.rowid", LOG)
+        numbers[table], held = [number for number, *_ in found], [cells for _, *cells in found]
+        rows[table] = held if table == "semantic_units" else sorted(held, key=json.dumps)
+    return rows, numbers
+
+
+def test_each_save_over_a_long_log_leaves_pythons_rows_and_writes_few_of_them(template):  # noqa: F811
+    """Catches a row or a full text of an entry that stood before the save and is not the one that Python writes, and a
+    save that writes those of every entry anew. The first save does so, because Python left no number free above them.
+    Each later one moves the line of every entry, so it changes each row once, and no full text that stays the same."""
+    count = 200
+    entries = "".join(f"\n## [2026-01-02] note | Tide mark {number}\n\n> The mark at pier {number} was read.\n" for number in range(count))
+    text = "SELECT CAST(body AS TEXT) FROM store_pages WHERE path = ?"
+    another = (*_note("Rope survey", "Rope was counted along the breakwater.")[1:], "rope-survey")
+    with arranged(template) as (root, url), serve(root, url) as running:
+        def put_by_python(log: str) -> None:
+            with Process("derive", root, url) as python:
+                assert python.ask("put", LOG, log) is True
+            assert running.ask("settle")
+
+        def written(table: str) -> Counter[int]:
+            """How often the row with each number was written since the last save."""
+            return Counter(number for number, in in_store(root, "SELECT number FROM writes WHERE part = ?", table))
+
+        # The change journal of the store cannot tell a row from a full text: each write of either leaves two rows there.
+        in_store(root, "CREATE TABLE writes(part TEXT, number INTEGER)")
+        for (table, number), event in product((("semantic_units", "rowid"), ("unit_fts_content", "id")), ("INSERT", "UPDATE", "DELETE")):
+            at = f"{'OLD' if event == 'DELETE' else 'NEW'}.{number}"
+            in_store(root, f"CREATE TRIGGER wrote_{table}_{event} AFTER {event} ON {table} "
+                           f"BEGIN INSERT INTO writes VALUES ('{table}', {at}); END")
+
+        ((log,),) = running.ask("rows", text, LOG)
+        assert LOG_TOP in log
+        put_by_python(log.replace(LOG_TOP, LOG_TOP + entries, 1))
+        for turn, call in enumerate((NOTE, OBSERVE, another)):
+            old_rows, stood = parts_of_the_log(running)
+            assert len(stood["semantic_units"]) >= count, "the entries of the log are no units any more"
+            in_store(root, "DELETE FROM writes")
+            said = running.ask("core", "none", save_protocol.new_token(), None, *call)
+            assert "revision" in said, said
+            units, texts = written("semantic_units"), written("unit_fts_content")
+            rows, numbers = parts_of_the_log(running)
+            assert len(numbers["semantic_units"]) > len(stood["semantic_units"]), "the save left no entry in the log"
+            before, after = (dict(zip(at["semantic_units"], (unit[0] for unit in of["semantic_units"]), strict=True))
+                             for at, of in ((stood, old_rows), (numbers, rows)))
+            if turn == 0:
+                assert units.keys() >= before.keys() | after.keys() and texts.keys() >= after.keys(), "a write was not seen"
+            else:
+                assert all(set(stood[table]) <= set(numbers[table]) for table in PARTS), call
+                same = {number for number, full_text in before.items() if after[number] == full_text}
+                assert len(same) >= count and not same & texts.keys(), (call, sorted(same & texts.keys()))
+                assert max(units[number] for number in before) == 1, (call, units.most_common(3))
+            assert running.ask("settle")
+
+        rows, _numbers = parts_of_the_log(running)
+        ((log,),) = running.ask("rows", text, LOG)
+        put_by_python(log + "\nA line that goes again.\n")
+        assert parts_of_the_log(running)[0] != rows, "Python did not write the log"
+        put_by_python(log)
+        assert parts_of_the_log(running)[0] == rows
+        assert running.ask("rows", "SELECT rowid FROM unit_fts WHERE rowid NOT IN (SELECT rowid FROM semantic_units)") == []
+
+
 def an_export(root: Path) -> str:
     """The intent of an export that was interrupted, as `collection_store.export` leaves it."""
     file, = (root / "vault").rglob("_Collections/mode.json")  # the service knows the vault's layout, this process does not
@@ -237,13 +313,13 @@ FENCES = {
 }
 #: The rows that a save of Python asks for and that forbid nothing: what the store is, and how far its commits and its
 #: passes have come. The two named "legacy" are the ends of the range that a read of all the other rows leaves out. The
-#: last three say which release derived the rows. The thread that saves a row asks for them between two calls, where it
+#: last four say which release derived the rows. The thread that saves a row asks for them between two calls, where it
 #: looks once a second for derived rows that are behind (`rederive.pending`), so not every run sees them.
 ASKED_TOO = {
     "commit_seq", "instance_id", "lease_epoch", "lineage", "schema_version", "store_head_hash", "store_id",
     "core.commits", "core.revisions", "vault_store_overlay_revision", "vault_store_registry_revision",
     "legacy-original:", "legacy-original;",
-    "vault_store_owner_schema", "vault_store_parser_version", "vault_store_admission_version",
+    "vault_store_owner_schema", "vault_store_parser_version", "vault_store_admission_version", "vault_store_category_limit",
 }
 
 

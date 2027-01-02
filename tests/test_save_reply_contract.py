@@ -182,7 +182,7 @@ def test_python_writes_all_rust_request_fields(monkeypatch):
     )
     assert reply.status == "saved"
     assert set(pending) == {"op", *_wire_fields(root, "save/mod", "Request")} - {
-        "unplaced", "skew", "prepared_inputs", "pointer_writes"}
+        "unplaced", "skew", "prepared_inputs", "pointer_writes", "looked_at"}
     assert set(pending["digests"]) == _wire_fields(root, "save/wire", "SaveDigests")
 
 

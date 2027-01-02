@@ -86,6 +86,8 @@ def drive() -> None:
             made["save"]["anew"] = copy.deepcopy(made["save"])
             page = made["save"]["writes"][-1]["page"]
             made["save"]["writes"][-1]["page"] = page.removesuffix(".txt") + " of an old plan.txt"
+        if order.get("case") == "looked":  # at another count of the saves than the one that the engine finds
+            made["save"]["looked_at"] = 10**12
         return made
 
     planned.plan, planned.frame, save_place.place = with_file, framed, placed
@@ -261,6 +263,20 @@ def test_a_file_that_changed_while_it_was_staged_is_refused(service):  # noqa: F
     assert said == {"refused": "conflict"}
     assert (files.rows(), files.named("Kelp tally")) == (before, {})
     assert (files.vault.parent / "staged.txt").read_bytes().endswith(b"?"), "the staged file is not the core's to remove"
+    files.retried("Kelp tally", token)
+
+
+@FORMS
+def test_a_file_that_waited_behind_another_save_gives_its_turn_back(service, form):  # noqa: F811
+    """Catches a refused save that leaves its file in the vault or its copy in the stage, where nobody takes it away."""
+    running, _restarted = service
+    files = Files(running, form)
+    assert running.ask("settle")
+    before = files.rows()
+    token, said = files.save("Kelp tally", "none", "looked")
+    assert said == {"refused": "looked_before"}
+    assert (files.rows(), outcome(running, token), files.named("Kelp tally")) == (before, [], {})
+    assert list((files.vault / "_UploadStage").iterdir()) == []
     files.retried("Kelp tally", token)
 
 

@@ -410,13 +410,16 @@ impl Store {
             }
         }
         let main = window.read(Path::new(STORE_FILE))?;
-        let (store_id, instance_id, commit_seq, schema) =
+        let (store_id, instance_id, commit_seq, schema, is_whole) =
             read_identity(main).map_err(|error| window.failure(&error))?;
         if store_id != store.store_id || instance_id != store.instance_id {
             return Err(Reason::IdentityMismatch);
         }
         if !schema.is_some_and(|schema| STORE_SCHEMAS.contains(&schema.as_str())) {
             return Err(Reason::StoreSchema);
+        }
+        if !is_whole {
+            return Err(Reason::StoreError);
         }
         window.commit_seq = commit_seq;
         Ok(window)
@@ -454,22 +457,27 @@ impl Store {
     }
 }
 
-/// The store's two ids, how many commits it counts, and the number of its schema.
-type Identity = (String, String, Option<i64>, Option<String>);
+/// The store's two ids, how many commits it counts, the number of its schema, and whether its migrations ended there.
+type Identity = (String, String, Option<i64>, Option<String>, bool);
 
 fn read_identity(connection: &Connection) -> rusqlite::Result<Identity> {
     connection.query_row(
         "SELECT (SELECT value FROM store_meta WHERE key = 'store_id'), \
                 (SELECT value FROM store_meta WHERE key = 'instance_id'), \
-                (SELECT CAST(value AS INTEGER) FROM store_meta WHERE key = 'commit_seq'), \
-                (SELECT value FROM store_meta WHERE key = 'schema_version')",
+                (SELECT value FROM store_meta WHERE key = 'commit_seq'), \
+                (SELECT value FROM store_meta WHERE key = 'schema_version'), \
+                (SELECT count(*) FROM alembic_version) = 1 \
+                AND (SELECT version_num FROM alembic_version) IS (SELECT value FROM store_meta WHERE key = 'schema_version') \
+                AND EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'store_mode' AND type = 'table')",
         [],
         |row| {
             Ok((
                 row.get::<_, Option<String>>(0)?.unwrap_or_default(),
                 row.get::<_, Option<String>>(1)?.unwrap_or_default(),
-                row.get(2)?,
+                Some(row.get::<_, String>(2)?.parse::<i64>().ok().filter(|seq| *seq >= 0)
+                    .ok_or(rusqlite::Error::InvalidQuery)?),
                 row.get(3)?,
+                row.get(4)?,
             ))
         },
     )
@@ -608,7 +616,15 @@ impl Window {
         if FileIdentity::of(&path) != Some(expected) {
             return Err(Reason::IdentityMismatch);
         }
-        Ok(&self.held.last().expect("just pushed").1.connection)
+        let connection = &self.held.last().expect("just pushed").1.connection;
+        // SQLite can read the leading pages of a file whose last page was only partly written.
+        let page_size: u32 = connection.pragma_query_value(None, "page_size", |row| row.get(0))
+            .map_err(|error| self.failure(&error))?;
+        let size = std::fs::metadata(&path).map_err(|_| Reason::StoreError)?.len();
+        if size.checked_rem(u64::from(page_size)) != Some(0) {
+            return Err(Reason::StoreError);
+        }
+        Ok(connection)
     }
 }
 
@@ -655,8 +671,11 @@ mod tests {
             .execute_batch(
                 "PRAGMA journal_mode=WAL;
                  CREATE TABLE store_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
-                 INSERT INTO store_meta VALUES ('store_id','s-1'),('instance_id','i-1'),('commit_seq','7'),
-                     ('schema_version','25');",
+                 INSERT INTO store_meta VALUES ('store_id','s-1'),('instance_id','i-1'),('commit_seq','7'),('schema_version','25');
+                 CREATE TABLE alembic_version(version_num TEXT PRIMARY KEY) STRICT;
+                 INSERT INTO alembic_version VALUES ('25');
+                 CREATE TABLE store_mode(id INTEGER PRIMARY KEY, mode TEXT NOT NULL) STRICT;
+                 INSERT INTO store_mode VALUES (1,'store');",
             )
             .unwrap();
         let store = Arc::new(Store::new());
@@ -755,6 +774,28 @@ mod tests {
         drop(window);
         let after = fixture.store.snapshot();
         assert_eq!((after.active_windows, after.pooled_connections), (0, 1));
+    }
+
+    #[test]
+    fn a_window_refuses_unrecognised_schema_and_commit_metadata() {
+        let cases = [
+            // The migrations ended at 25, so a store that says 26 is between the two.
+            ("schema_version", "26", Reason::StoreError),
+            ("schema_version", "24", Reason::StoreSchema),
+            ("schema_version", "unknown", Reason::StoreSchema),
+            ("commit_seq", "-1", Reason::StoreError),
+            ("commit_seq", "1junk", Reason::StoreError),
+        ];
+        for (key, value, reason) in cases {
+            let fixture = fixture("metadata");
+            let writer = Connection::open(fixture.dir.join(STORE_FILE)).unwrap();
+            writer.execute("UPDATE store_meta SET value = ? WHERE key = ?", [value, key]).unwrap();
+            assert_eq!(
+                fixture.store.begin(&store_ref(&fixture, "i-1"), soon(), None).err(),
+                Some(reason),
+                "{key} = {value}",
+            );
+        }
     }
 
     #[test]

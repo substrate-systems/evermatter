@@ -83,8 +83,8 @@ CHANGED_WHILE_READ = "the file changed after it was read"
 MEDIA_STORE_UNREADABLE = "the media store could not say whether this original was evicted"
 
 #: What ``ImportReport.unjudged`` says of a path whose commit met a busy vault boundary: ordinary
-#: contention, which the next event or sweep settles.
-BOUNDARY_BUSY = "the vault boundary was busy; the next event or sweep settles it"
+#: contention. The watcher asks about such a path again (``ImportReport.busy``).
+BOUNDARY_BUSY = "the vault boundary was busy; the watcher asks about it again shortly"
 #: What ``ImportReport.unjudged`` says of a page that the commit cannot turn into rows.
 UNSTORABLE = "the page holds a value that cannot be stored"
 RENAME_PENDING = "the exact outside rename is waiting for revalidation"
@@ -254,6 +254,13 @@ class ImportReport:
     unjudged: dict[str, str] = field(default_factory=dict)
 
     @property
+    def busy(self) -> list[str]:
+        """The unjudged paths that met a busy boundary: nothing about them is wrong, so they are
+        worth another ask soon. Each other reason needs a change to the file, the store or the
+        machine, which brings its own event or is seen by the next sweep."""
+        return [rel for rel, reason in self.unjudged.items() if reason == BOUNDARY_BUSY]
+
+    @property
     def settled(self) -> int:
         return (
             len(self.imported)
@@ -349,6 +356,16 @@ class Importer:
         self._evicted: dict[str, frozenset[str]] = {}
         self._rename_cursor = 0
         self._name_advice_cursor = ""
+        #: When a bounded sweep settles nothing more (``time.monotonic``). Only the holder of ``_exclusive`` sets it.
+        self._settle_until: float | None = None
+
+    def _run_in_turn(self, work: Callable[[CollectionWriter], None]) -> None:
+        """Run a commit of what a person changed. It is no background work, so another local process gives this one
+        the lease for it, as it does for a save. The sweep's own records do not ask."""
+        from ..writer_lease import active_manager
+
+        with active_manager().peer_request():
+            self._run(work)
 
     @staticmethod
     def takes(rel: str) -> bool:
@@ -368,12 +385,15 @@ class Importer:
         """
         report = ImportReport()
         with self._exclusive, self._filesystem() as filesystem:
+            self._settle_until = None
             self._settle(filesystem, sorted(set(rels)), dict(moves or {}), report)
             self._refresh_noted(report)
             self._derive_media(report)
         return report
 
-    def sweep(self, *, on_listing: Callable[..., None] | None = None) -> ImportReport:
+    def sweep(
+        self, *, on_listing: Callable[..., None] | None = None, upkeep: bool = True, settle_until: float | None = None,
+    ) -> ImportReport:
         """Hash every file that the store owns and settle what differs from the store's records.
 
         A file whose walk shows the version that an earlier sweep hashed (identity, size,
@@ -385,12 +405,17 @@ class Importer:
         missing only when the walk that looked for it was whole: a folder or file that the walk
         could not read leaves its paths as they are. ``on_listing`` hears of each owned folder's listing
         (``ownership.iter_owned``), which the listing cache compares with what it holds.
+        Without ``upkeep`` it only settles what a person changed, so a vault with no change costs no commit: the
+        media text, the name advice and the record of the sweep are left to the next service. From ``settle_until``
+        (``time.monotonic``) on it reads no further file and starts no further hold, and reports what is left as
+        ``BOUNDARY_BUSY``.
         """
         report = ImportReport()
         skipped: list[ownership.Skipped] = []
         began = time.monotonic()
         full = self._full_hash_at is None or began - self._full_hash_at >= FULL_HASH_SECONDS
         with self._exclusive, self._filesystem() as filesystem:
+            self._settle_until = settle_until
             self._retry_renames(filesystem, report)
             known = self._known_hashes()
             settled_holds = self._settled_holds()
@@ -407,6 +432,12 @@ class Importer:
                 seen.add(rel)
                 kept = None if full else self._hashed.get(rel)
                 if kept is None or not _walk_matches(owned.stat, kept[0]):
+                    if settle_until is not None and time.monotonic() >= settle_until:
+                        # Not read, so neither judged nor missing. Nothing settles from here on either, so no file
+                        # that is gone counts as deleted while its new name may be among these.
+                        report.unjudged[rel] = BOUNDARY_BUSY
+                        full = False
+                        continue
                     binary = owned.ownership is ownership.Ownership.BINARY
                     hashed_at = time.time_ns()
                     disk = self._observe(filesystem, rel, report, trusted=kept if binary else None)
@@ -454,6 +485,8 @@ class Importer:
             left_before = set(report.unjudged)
             self._sweep_unowned(filesystem, report)
             self._refresh_noted(report)
+            if not upkeep:
+                return report
             if report.unjudged.keys() <= left_before:
                 # A sweep that left an unowned file unjudged leaves the record of the last complete
                 # one, which is still the oldest that any unowned row can be.
@@ -754,7 +787,8 @@ class Importer:
             self._settle_marked_rename(writer, filesystem, rename, report, pending=pair)
 
         for pair, _rename in self._in_holds(ready, settle):
-            report.unjudged[pair.src] = report.unjudged[pair.dst] = BOUNDARY_BUSY
+            # The pairing is remembered, and only a sweep takes it up again: an ask about the paths does not.
+            report.unjudged[pair.src] = report.unjudged[pair.dst] = RENAME_PENDING
 
     # -- judging and settling ---------------------------------------------------------------------
 
@@ -928,7 +962,7 @@ class Importer:
                 refused.append(rename)
 
         for rename in self._in_holds(renames, settle):
-            # Neither half was settled; both stay for the next event or sweep, as one rename.
+            # Neither half was settled; the watcher asks about both again, as one rename.
             report.unjudged[rename.src] = report.unjudged[rename.dst] = BOUNDARY_BUSY
         return refused
 
@@ -950,8 +984,10 @@ class Importer:
                     if time.monotonic() - began >= projector.HOLD_BUDGET_SECONDS:
                         return
 
+            if self._settle_until is not None and time.monotonic() >= self._settle_until:
+                return left
             try:
-                self._run(work)
+                self._run_in_turn(work)
             except projector.BoundaryBusy:
                 return left
             left = left[settled:]
@@ -1365,7 +1401,7 @@ class Importer:
             write.commit(writer, change)
 
         try:
-            self._run(work)
+            self._run_in_turn(work)
         except projector.BoundaryBusy:
             # Remembered again, so the next settle refreshes them.
             for rel in rels:

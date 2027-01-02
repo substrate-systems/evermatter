@@ -38,16 +38,25 @@ SUBJECT = "subject:"
 
 
 def key(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str, Any],
-        result: Mapping[str, Any] | None = None, *, for_resend: bool = False) -> Key | None:
+        result: Mapping[str, Any] | None = None, *, for_resend: bool = False, waits: bool = False) -> Key | None:
     """The target key of the save `leaf` makes, from its committed `result` where that names a row.
 
-    None where the call names no target. Never raises: an unreadable collection gives no key.
+    None where the call names no target. An unreadable collection gives no key; with `waits`, a read that only asks
+    to be tried again (`soon`) raises, for a caller who can say so.
     """
     try:
         return _key(vault_root, custody, leaf, result or {}, for_resend=for_resend)
-    except Exception:  # noqa: BLE001 - a key that cannot be read only leaves the row to the owner
+    except Exception as error:  # noqa: BLE001 - a key that cannot be read only leaves the row to the owner
+        if waits and soon(error):
+            raise
         log.debug("a save's target key could not be read", exc_info=True)
         return None
+
+
+def soon(error: Exception) -> bool:
+    """Whether a refused read says only that it cannot answer now: a busy store, or an index that is being built."""
+    return isinstance(error, OpError) and (
+        error.details.get("status") == "retryable" or "retry_after_ms" in error.details)
 
 
 def _key(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str, Any],
@@ -69,7 +78,9 @@ def _key(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str,
         item = WHOLE if not rest else _text(rest[0]) if len(rest) == 1 else _text(list(rest))
         return _text(values[0]), item
     named = dict(zip((path[0] for path in custody.target), values, strict=True))
-    collection, item_key = result.get("collection_id"), result.get("item_key")
+    # A record's receipt names its row by `item_key`, a plan item's by `plan_id`. Without the name, the call's own
+    # words are read, and a collection given by its title costs a walk of the whole vault.
+    collection, item_key = result.get("collection_id"), result.get("item_key", result.get("plan_id"))
     if isinstance(collection, str) and isinstance(item_key, str):
         return collection, page_ids.part_head(item_key)
     return _row_key(vault_root, custody, leaf, named)

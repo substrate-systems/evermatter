@@ -162,7 +162,7 @@ class Between(calls.Both):
         name = f"{len(self.calls):04}"
         self.keep(f"{name}-plan")
         with capabilities.active_surface(PUBLIC):
-            stands = await asyncio.to_thread(save_state_records.watch, self.root)
+            stands = await asyncio.to_thread(save_state_records.watch, self.root, args)
             state = await asyncio.to_thread(save_state_records.state, self.root, plans="plan_item" in tool, call=args)
         digest = await asyncio.to_thread(read_engine_client.governance_digest, self.root)
         if meanwhile is not None:
@@ -173,6 +173,7 @@ class Between(calls.Both):
         if digest != await asyncio.to_thread(read_engine_client.governance_digest, self.root):
             self.moved[name] = "policy_change"
         with capabilities.active_surface(PUBLIC):
+            await asyncio.to_thread(stands.look_again)  # as the route does, right before it asks the engine
             if not await asyncio.to_thread(stands):
                 self.moved[name] = "change_beside_the_store"
         self.keep(name)
@@ -310,11 +311,16 @@ TITLES = [("Buoy checks", "buoy CHECKS"), ("\u00c9tude log", "E\u0301tude log"),
           ("Tar: stock", "Tar stock"), ("\ufb01n marks", "fin marks"), ("Oil list", "Oil  list"), ("Pier walks", "Pier walks.")]
 
 
+def by_path(folder: str, title: str) -> str:
+    return f"{folder}/{title}/_collection.md"
+
+
 class Story:
     """A vault, calls and what the other writer does in the middle of each, from one seed."""
 
     def __init__(self, both: Between, seed: int) -> None:
         self.both, self.draw = both, random.Random(seed)
+        self.spelling = random.Random(seed)  # of its own, so that a story stays the same
         self.number, self.titles = 0, list(TITLES)
         self.pages: dict[str, tuple[str, str]] = {}  # the name of a page's file, by its title, with its id
         self.held: list[tuple[str, dict[str, Any], str]] = []  # the calls that Python refused and keeps, each with its id
@@ -374,6 +380,14 @@ class Story:
 
     async def other_plan(self, **values: Any) -> None:
         await self.both.tool("plan_memory", action="add", collection=SHELF, item={"title": f"Aim {self.next()}", **values}, why=WHY)
+
+    def spelled(self, args: dict[str, Any]) -> dict[str, Any]:
+        """The call with its collection by title, path or id. Only the first rests on the collections that are kept in files."""
+        given = args.get("arguments", args)
+        folder, uid = (self.both.plans, SHELF_ID) if given["collection"] == SHELF else (self.both.records, LEDGER_ID)
+        named = {**given, "collection": self.spelling.choice(
+            [given["collection"], by_path(folder, given["collection"]), uid, f"evermatter://memory/{uid}"])}
+        return {**args, "arguments": named} if "arguments" in args else named
 
     def rows(self, collection: str) -> list[str]:
         return [key for (key,) in self.both.rows("SELECT item_key FROM items WHERE collection_id=? ORDER BY row_id", collection)]
@@ -629,7 +643,7 @@ class Story:
         if self.chance(0.9):
             said, work = self.about({**args.get("arguments", args), "_key": key})
         before = {held for (held,) in self.both.rows("SELECT held_id FROM held_candidates")}
-        await self.both.ask(tool, args, work, said)
+        await self.both.ask(tool, self.spelled(args), work, said)
         kept = [held for (held,) in self.both.rows("SELECT held_id FROM held_candidates") if held not in before]
         if len(kept) == 1 and tool in ("add_record", "edit_record") and args["collection"] == LEDGER and "options" not in args:
             self.held.append((tool, {**args, **({"_key": key} if key else {})}, kept[0]))
@@ -765,6 +779,28 @@ def test_no_row_goes_to_a_title_that_two_collections_have_by_now(between, binary
 
     calls.run(between, story)
     assert not (wrong := unasked(between, binary)), wrong
+
+
+def test_a_row_goes_to_the_collection_at_its_path_whoever_takes_the_title(between, binary):  # noqa: F811
+    """A person who says which collection they mean would hear that there are two, or wait for a save that is made again
+    for a file that has no part in it. The engine is told here that nobody looked for such files."""
+    async def story(both: Between) -> None:
+        await plain(both)
+        for folder, title, tool, item in (
+            ("Records", LEDGER, "add_record", {"vessel": "Tern barge"}), ("Planning", SHELF, "add_plan_item", {"title": "Paint the rail"}),
+        ):
+            page = f"{folder}/Odd shelf/_collection"
+            args = {"collection": by_path(f"{both.below}{folder}", title), "item": item, "why": WHY}
+            await both.ask(tool, args, lambda page=page, title=title, folder=folder: both.page(
+                page, _filed(title, plan=folder == "Planning"), file_only=True), "a collection of files comes")
+            (both.root / f"{both.below}{page}.md").unlink()
+            await both.quiet()
+
+    calls.run(between, story)
+    asked = between.judged(binary)
+    assert not between.moved, "the worker gave up a save that rests on no such file"
+    assert len(asked) == 2 and all(each.is_saved and "refused" not in each.made for each in asked), tally(asked)
+    assert not told(asked), told(asked)
 
 
 def test_nothing_is_started_unasked_once_the_owner_has_said_no(between, binary):  # noqa: F811

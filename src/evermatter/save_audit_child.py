@@ -35,7 +35,8 @@ A check says only `waits`, `read`, `unread_save`, `text`, `rows`, `asked`, `at`,
 says nothing of a page while the policy cannot be read. `at` names the save of the page
 that it looks at next, so that the service knows at which one this process ended. `failed` names a save at which a rule raised, and
 has one of the other lines on that save in `line`. Such a save has no `read`. The `error` of a line is the kind and the place of
-what the rule raised, for the log.
+what the rule raised, for the log. `operation` names what the save counts for (`save_audit.operation_of`), on each line about a
+request or a difference.
 
 A page that could not be judged says why, and never counts as equal. No line carries text of a page.
 """
@@ -46,6 +47,7 @@ import contextlib
 import functools
 import hashlib
 import json
+import logging
 import os
 import sqlite3
 import sys
@@ -137,12 +139,18 @@ def _revision(conn: sqlite3.Connection, save: Save) -> int | None:
     return after.pop() if len(after) == 1 else None
 
 
+def _is_from(save: Save, page: str, stands: int, revision: int | None) -> bool:
+    """Whether a page that ``stands`` at a revision is as ``save`` left it, whose commit had ``revision``. A page of which it
+    changed the relations alone keeps the revision that it had."""
+    return stands == revision or page in save.kept and revision is not None and stands < revision
+
+
 def _own_pages(conn: sqlite3.Connection, order: Order, saves: Iterable[Save]) -> list[str]:
     """The newest pages of the window that only Python wrote and that stand as it wrote them.
 
     A page at the revision of a core save is the core's, also when that save did not name it: it must not vouch for the core.
     """
-    pages = sorted({path for save in saves for path in save.named | save.replaced.keys()})
+    pages = sorted({path for save in saves for path in save.named | save.replaced.keys() | save.kept.keys()})
     revisions = sorted({save.revision for save in saves if save.revision is not None and save.has_pages})
     return [path for (path,) in conn.execute(
         "SELECT a.path FROM store_audit AS a JOIN store_pages AS p ON p.path = a.path AND p.revision = a.revision "
@@ -191,6 +199,8 @@ def _text(
         originals = {path: sha256 for path, sha256 in audited.items() if path not in save.wrote and f"{path}.md" in save.wrote}
     for path in sorted((save.named | originals.keys()) - audited.keys()):
         yield {"page": path, "classes": [stored_rows.UNPROVED]}
+    for path, held in sorted(save.kept.items()):
+        yield _unwritten(conn, revision, path, held) if path not in audited else {"page": path, "classes": [stored_rows.UNPROVED]}
     came = {new: old for old, new in save.moved}
     for path in sorted(originals.keys() & audited.keys()):
         # A file has no page row and no derived ones. The store keeps its hash, which the save's audit row states too.
@@ -230,6 +240,18 @@ def _text(
         else:
             # The page is gone or shows another text, and no commit says that it did that.
             yield {"page": path, "classes": [*classes, stored_rows.UNPROVED]}
+
+
+def _unwritten(conn: sqlite3.Connection, revision: int, path: str, held: tuple[int, str] | None) -> dict[str, Any]:
+    """Whether the page at ``path``, of which the save of ``revision`` changed the relations alone, stands as it was ``held``
+    before. Its rows follow the relations, so they are derived again like those of a page that was written."""
+    if held is None:
+        return {"page": path, "unchecked": "no_request"}
+    if conn.execute("SELECT revision, sha256 FROM store_pages WHERE path = ?", (path,)).fetchone() == held:
+        return {"page": path, "classes": [], "stands": True}
+    if conn.execute("SELECT 1 FROM store_audit WHERE path = ? AND revision > ?", (path, revision)).fetchone():
+        return {"page": path, "unchecked": "changed_since", "stands": False}
+    return {"page": path, "classes": [stored_rows.UNPROVED]}
 
 
 def _unkept(conn: sqlite3.Connection, save: Save, path: str) -> str | None:
@@ -392,6 +414,12 @@ class Again:
         _names, (derived, columns), unjudged = self._derive([path])
         stored, _columns = stored_rows.read(self._conn, STORE, self._touched)
         unjudged += self._as_deleted(path, derived, stored, columns)
+        # The mark of a page in the bin whose earlier name nobody can read. Without it in the store, the save still read the file
+        # beside the page, which somebody lost or changed since.
+        untold = Address(STORE, "store_meta", (sensitivity_lineage.UNTOLD + path,))
+        if untold in derived and untold not in stored:
+            del derived[untold]
+            unjudged.append("store_meta.untold_name")
         ours, theirs = (Twin(columns, rows, dict.fromkeys(rows), AGAIN) for rows in (derived, stored))
         verdict = Verdict()
         for address in dict.fromkeys((*derived, *stored)):
@@ -616,6 +644,22 @@ def _row_of(save: Save) -> str | None:
     return collections.plan_ref(collection, plan) if plan else collections.record_ref(collection, key)
 
 
+def _with_operations(judge: Callable[..., Iterator[dict[str, Any]]]) -> Callable[..., Iterator[dict[str, Any]]]:
+    """``judge``, whose lines on a request and on a difference also name the operation that the save counts for."""
+    @functools.wraps(judge)
+    def named(order: Order, **options: Any) -> Iterator[dict[str, Any]]:
+        operation = functools.lru_cache(maxsize=1024)(functools.partial(save_audit_saves.operation, order))
+        with closing(judge(order, **options)) as lines:
+            for line in lines:
+                said = line.get("line", line)  # a line on a save at which a rule raised stands inside another one
+                # Python's own pages have no token, and a kept row is compared with its history and not with a request.
+                if said.get("token") and ("asked" in said or said.get("classes") and "kept" not in said):
+                    said["operation"] = operation(said["token"])
+                yield line
+    return named
+
+
+@_with_operations
 def check(order: Order, *, clock: Any = time.monotonic) -> Iterator[dict[str, Any]]:
     """Judge the saves of `Order.first_saves` on the live store, right after their commit.
 
@@ -696,7 +740,7 @@ def _scope_set(conn: sqlite3.Connection, order: Order, save: Save | None, page: 
     conn.execute("BEGIN")
     try:
         stands = conn.execute("SELECT revision, body FROM store_pages WHERE path = ?", (page,)).fetchone()
-        if stands is None or save is not None and stands[0] != _revision(conn, save):
+        if stands is None or save is not None and not _is_from(save, page, stands[0], _revision(conn, save)):
             return {"unchecked": "changed_since"}
         is_last = save is None or save_audit_saves.made_ms(save.token) <= order.let_go_ms
         scopes = save_audit_scopes.Scopes(conn, Path(order.vault), Path(order.store))
@@ -734,6 +778,7 @@ def _looked_at(
         yield save, lines
 
 
+@_with_operations
 def audit(order: Order, *, clock: Any = time.monotonic) -> Iterator[dict[str, Any]]:
     """Judge the window on the copy of the store, which stands at this state root's own store path."""
     ends = clock() + order.seconds
@@ -780,12 +825,12 @@ def audit(order: Order, *, clock: Any = time.monotonic) -> Iterator[dict[str, An
 
         # The pages that an earlier audit did not reach stand first, with Python's own beside them.
         first: defaultdict[str, list[tuple[str, str]]] = defaultdict(list)
-        revisions = {save.token: save.revision for save in found.kept}
+        by_token = {save.token: save for save in found.kept}
         for (token, page), command in carried.items():
             stands = conn.execute("SELECT revision FROM store_pages WHERE path = ?", (page,)).fetchone()
-            if token not in revisions:
+            if (carrier := by_token.get(token)) is None:
                 yield {"rows": command, "token": token, "page": page, "unchecked": "carried_expired"}
-            elif stands is None or stands[0] != revisions[token]:
+            elif stands is None or not _is_from(carrier, page, stands[0], carrier.revision):
                 yield {"rows": command, "token": token, "page": page, "unchecked": "changed_since"}
             else:
                 first[command].append((token, page))
@@ -838,8 +883,23 @@ def _tell_no_text(_kind: type[BaseException], error: BaseException, _trace: Any)
     print(raised_at(error), file=sys.stderr)
 
 
+class _NoText(logging.Formatter):
+    """The place of a warning alone. Its words, or the error that it names, may quote a page too."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        error = record.exc_info[1] if record.exc_info else None
+        return f"{record.levelname} {record.name}:{record.lineno}" + (f", {raised_at(error)}" if error else "")
+
+
+def _log_no_text() -> None:
+    told = logging.StreamHandler()
+    told.setFormatter(_NoText())
+    logging.basicConfig(level=logging.WARNING, handlers=[told], force=True)
+
+
 def main() -> int:
     sys.excepthook = _tell_no_text
+    _log_no_text()
     order = Order(**json.loads(sys.stdin.readline()))
     if order.is_check:
         sys.addaudithook(_refuse_writers)

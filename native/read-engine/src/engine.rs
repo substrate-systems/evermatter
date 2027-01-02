@@ -23,6 +23,7 @@ use crate::resident::Resident;
 use crate::review::approvals;
 use crate::save::{Saves, CONFIRM, MAY_WRITE};
 use crate::search;
+use crate::settings;
 use crate::store::{Store, Window};
 
 /// The engine stops its own work this long before the client's budget runs out, so its reply arrives in time.
@@ -138,6 +139,10 @@ impl Engine {
                     });
                     (json_bytes(&reply), whole.get())
                 }
+                settings::OP => match settings::answer(frame) {
+                    Some(reply) => (json_bytes(&reply), true),
+                    None => (json_bytes(&self.refuse(id, Reason::BadFrame)), false),
+                },
                 // A reply goes straight to bytes: its `reply` keeps the field order the engine rendered.
                 _ => match Request::parse(frame) {
                     Ok(request) => (json_bytes(&self.handle(request, received, line)), true),

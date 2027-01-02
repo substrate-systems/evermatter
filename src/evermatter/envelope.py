@@ -40,6 +40,7 @@ every session start.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from pathlib import Path
 
 from . import context_refs, mode
@@ -431,9 +432,7 @@ def set_disposition(action_class: str, disposition: str) -> Path:
             f"ENVELOPE_DISPOSITION_OUT_OF_RANGE: {name} accepts {list(RANGES[name])}, "
             f"not {disposition!r}"
         )
-    with mode.changed_config() as data:
-        _store_overrides(data, {**_overrides(data), name: value})
-    return mode.config_path()
+    return _change(name, value)
 
 
 def reset_disposition(action_class: str) -> Path:
@@ -449,11 +448,44 @@ def reset_disposition(action_class: str) -> Path:
         # for a no-op, which is exactly the kind of write that races with
         # another process's `mode` change.
         return mode.config_path()
-    with mode.changed_config() as data:
+    return _change(name, None)
+
+
+def _change(name: str, value: str | None) -> Path:
+    """Store the override of one class, or drop it for None."""
+    from . import save_settings
+
+    def change(data: dict) -> None:
         overrides = _overrides(data)
-        overrides.pop(name, None)
+        if value is None:
+            overrides.pop(name, None)
+        else:
+            overrides[name] = value
         _store_overrides(data, overrides)
+
+    if save_settings.is_served() and _is_changed_by_the_core(name, value, change):
+        return mode.config_path()
+    with mode.changed_config() as data:
+        change(data)
     return mode.config_path()
+
+
+def _is_changed_by_the_core(name: str, value: str | None, change: Callable[[dict], None]) -> bool:
+    from . import durable_write, save_settings
+
+    target, lock = mode.config_place()
+    try:
+        content, _ = save_settings.held(target)
+    except OSError:
+        return False
+    if content is None or not (data := mode.config_in(content)):
+        return False
+    change(data)
+    text = mode.config_text(data)
+    return save_settings.made(
+        {"kind": "permission", "place": save_settings.place(target, lock), "expected": save_settings.digest(content),
+         "class": name, "value": value},
+        text, lambda: durable_write.replace_text(target, text))
 
 
 def _overrides(data: dict) -> dict[str, str]:

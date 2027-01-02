@@ -1131,9 +1131,10 @@ def test_a_failed_offline_proof_removes_the_private_copy(tmp_path: Path) -> None
         ({"service_ingress.py": "# a changed supervisor module\n"}, "0.215.0", ["supervisor_revision"]),
         ({"service_ingress.py": "# a changed supervisor module\n"}, "0.212.0", None),
         ({"read_door_ingress.py": "# the first release with a read door\n"}, "0.215.0", ["supervisor_revision"]),
+        ({"read_engine_defaults.py": "# other defaults of the engine\n"}, "0.215.0", ["supervisor_revision"]),
     ],
     ids=["matching_modules", "a_changed_module_in_a_newer_release", "a_worker_rollback_to_an_older_release",
-         "a_read_door_that_the_launcher_lacks"],
+         "a_read_door_that_the_launcher_lacks", "defaults_that_the_manager_sets_for_the_engine"],
 )
 def test_the_supervisor_revision_triggers_only_in_a_newer_release(
     tmp_path: Path, serving_tree_changes: dict[str, str], serving_version: str, triggers: list[str] | None

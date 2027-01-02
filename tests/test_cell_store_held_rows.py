@@ -13,7 +13,7 @@ from test_collection_store_migration import PLANNING, WORK, legacy_vault
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_default_migration import vault_root  # noqa: F401
 
-from evermatter import cell_lease, cell_store
+from evermatter import cell_store, embedded_lease
 from evermatter.collection_store import authority, capability, connection
 from evermatter.vault_store import mode
 
@@ -27,7 +27,7 @@ def file_cell(vault_root, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL)
     monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TTL", "3")
-    monkeypatch.setattr(cell_lease, "_EMBEDDED", None)
+    monkeypatch.setattr(embedded_lease, "_EMBEDDED", None)
     monkeypatch.setattr(capability, "RELEASED", CELL_RELEASED)
     host = tmp_path / "host"
     host.mkdir()

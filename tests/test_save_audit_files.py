@@ -74,7 +74,7 @@ from evermatter.governance.principal import owner_principal, request_scope
 from evermatter.init import init_vault
 from evermatter.kbdir import Layout
 from evermatter.save_audit import JUDGED
-from evermatter.save_audit_names import OTHER_FOLDER, OTHER_NAME, PLACE_NUMBER, TAKEN_NAME
+from evermatter.save_audit_names import OTHER_FOLDER, OTHER_NAME, PLACE, PLACE_NUMBER, TAKEN_NAME
 from evermatter.save_audit_pages import ASKED_TEXT, HEADER_LINE, Clock
 from evermatter.vault_store import default_migration, derivation, projector, write
 
@@ -650,8 +650,10 @@ def test_the_saves_of_a_store_that_took_over_a_vault_are_judged_whole(served, wr
     made = audited(served)
     assert judged(made) == ({}, {}, 12)
     assert {each: checks["asked"]["unjudged"] for each, checks in made["commands"].items()} == {"save_evidence": {}, "save_source": {}}
-    assert made["judged_by_request"] == dict.fromkeys(("save_evidence", "save_source"), {"saves": 6, "judged": 6, "partly": 0})
-    monkeypatch.setattr(save_audit, "TELLING_SAVES", 6)
+    assert made["judged_by_request"] == dict.fromkeys(
+        ("save_evidence files", "save_evidence text", "save_source files", "save_source text"),
+        {"saves": 3, "judged": 3, "partly": 0, "different": 0})
+    monkeypatch.setattr(save_audit, "TELLING_SAVES", 3)
     assert save_audit._mostly_unjudged([{**made, "release": save_audit.__version__}]) == []
 
 
@@ -786,6 +788,22 @@ def test_the_number_of_a_source_is_right_in_a_vault_without_a_knowledge_folder(v
         assert judged(audited(vault_root)) == ({}, {}, 3)
 
 
+@pytest.mark.parametrize(("then", "now"), [("slug", "title"), ("title", "slug")])
+def test_a_service_that_starts_with_another_style_blames_no_number(vault_root, monkeypatch, then, now):  # noqa: F811
+    """Catches a rule that tries the words of each style with the number of today's. The setting can be a variable of the
+    service, and no file says that it changed."""
+    init_vault(vault_root, vault_layout=Layout.ROOT)
+    _recording_backup(monkeypatch, [])
+    default_migration.migrate_by_default(vault_root, why="drill")
+    monkeypatch.setenv("EVERMATTER_FILENAME_STYLE", then)
+    with serving(vault_root) as handle:
+        for number in range(3):
+            kept(vault_root, handle, "save_source", {**BUOY, "title": "The bell", "content": f"Bell {number}."})
+        monkeypatch.setenv("EVERMATTER_FILENAME_STYLE", now)
+        made = audited(vault_root)
+    assert (judged(made), made["commands"]["save_source"]["asked"]["unjudged"]) == (({}, {}, 3), {PLACE: 3})
+
+
 def test_a_save_of_another_release_is_not_judged(served, writer, monkeypatch):
     """Catches an audit that blames the right saves of yesterday because an upgrade changed what Python writes."""
     kept(served, writer, "save_source", FULL, HORN)
@@ -900,6 +918,7 @@ def test_a_name_with_no_day_in_it_has_no_right_day(at):
     assert days == {"2026-12-2x": False, "2026-W53-2": False, "": False, "2026-12-29": True, "2026-12-30": True}
 
 
+@pytest.mark.timeout(900)  # some thousand judgements, which outlast a minute on a busy machine
 def test_each_fault_planted_in_a_right_save_is_found_or_named(served, writer, tmp_path, monkeypatch):
     """Catches a part of a page, of its file or of the place of both that the rules neither compare nor say that they leave."""
     # The pages are as the saves left them: the media worker did not take up the files yet.

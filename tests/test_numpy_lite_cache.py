@@ -3,8 +3,7 @@
 The numpy rung's in-memory cache used to retain every chunk's text — most of
 its memory bill at scale (~2GB of ~3.5GB RSS at 200k chunks). Now the cache is
 `(file_path, chunk_idx)` + matrix only, and `search()` fetches the winners'
-texts by PRIMARY KEY at query time (exactly how the vec0 path hydrates by
-rowid). These tests pin: correct text hydration, rank parity with the raw
+texts by PRIMARY KEY at query time. These tests pin: correct text hydration, rank parity with the raw
 matrix, a text-free cache, and the write-splice keeping both properties.
 """
 
@@ -13,15 +12,8 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
-import pytest
 
 from evermatter.embeddings import VECTOR_DIM, EmbeddingIndex
-
-
-@pytest.fixture(autouse=True)
-def _numpy_backend(monkeypatch: pytest.MonkeyPatch):
-    """Force the numpy rung — the vec0 shadow path is out of scope here."""
-    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "numpy")
 
 
 def _unit_rows(rng: np.random.Generator, n: int) -> np.ndarray:

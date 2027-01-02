@@ -54,6 +54,7 @@ from evermatter import (
     source_refresh,
     source_runs,
     source_schedule,
+    state_paths,
     working_set_heat,
     writer_lease,
 )
@@ -706,6 +707,40 @@ def test_a_rehearsal_is_no_person_at_work(door, vault, monkeypatch):
     read_door_serve.rehearse_again()
     assert working == [True, False, False], "one rehearsal for each command"
     assert foreground_signal._path(vault, runtime, create=False).stat().st_mtime_ns == ended
+
+
+def test_a_read_inside_a_cells_worker_runs_ahead_of_its_bulk_work(ask, vault, monkeypatch):
+    """Catches a read that shares the interpreter with the worker's warm-up on equal terms, so that a large vault's first
+    reads run out of time. Its release check still reads the host's configuration live, and saves that it waits for may
+    use bulk work."""
+    lease = DOOR.link.lease
+    granted = SimpleNamespace(lease=lease, report=lambda _now: None, end=lambda: None)
+    monkeypatch.setattr(writer_lease, "get_manager", lambda: SimpleNamespace(
+        door_lease=lambda _slots, *, wait_seconds: granted if 0 < wait_seconds < 60 else None))
+    monkeypatch.setattr(read_engine_client, "open_store", lambda: None)
+    pinned, bulk_runs = [], []
+    look = lambda _root: pinned.append(state_paths.request_memo_scope() is not None)  # noqa: E731
+    monkeypatch.setattr(read_engine_client, "boundary_digest", look)
+    owed = iter([1, None])
+    monkeypatch.setattr(collection_runtime, "owed_in_worker", lambda *_asked: next(owed))
+    monkeypatch.setattr(read_door_serve, "time", SimpleNamespace(
+        monotonic=time.monotonic, sleep=lambda _seconds: bulk_runs.append(foreground_priority._bulk_may_run())))
+
+    def serve(attempt, window, held_lease, *_asked, **_how):
+        bulk_runs.append(foreground_priority._bulk_may_run())
+        look(vault)
+        with pytest.raises(read_door_serve.Pass) as unknown:
+            read_door_serve._records_frame(vault, {"action": "query"}, time.monotonic() + 60, in_worker=True)
+        assert unknown.value.reason == "saves_unknown"
+        held = SimpleNamespace(cell_origin=None, window=window, lease=held_lease, boundary="as it was")
+        read_door_serve._recheck(attempt, held, vault)
+
+    monkeypatch.setattr(read_door_serve, "_serve", serve)
+    with pytest.raises(read_door_serve.Pass) as moved:
+        read_door_serve.serve_cell(read_door.Attempt(), None, vault, {}, object())
+    assert moved.value.reason == "configuration_moved"
+    assert (pinned, bulk_runs) == ([True, False], [False, True])
+    assert foreground_priority.in_flight() == 0
 
 
 @pytest.mark.parametrize(("before", "says", "reads", "after"), [

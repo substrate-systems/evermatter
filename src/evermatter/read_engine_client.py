@@ -27,11 +27,17 @@ from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .page_fields import SHIPPED_LIFE_DATE_FIELDS
 
-#: ``off`` (default), ``shadow`` or ``on``. Any other value is off, and status names it.
+if TYPE_CHECKING:
+    from .collection_store.ownership import Proof
+    from .governance import artifact_census
+    from .structured_collections import CollectionManifest, UnreadableManifest
+
+#: ``off``, ``shadow`` or ``on``. No value is off, and a local service sets one when it starts where its owner set none
+#: (`read_engine_defaults`). Any other value is off, and status names it.
 SWITCH_ENV = "EVERMATTER_READ_ENGINE"
 #: The engine's socket. Only the service manager sets it, and only while it supervises an engine.
 SOCKET_ENV = "EVERMATTER_READ_ENGINE_SOCKET"
@@ -330,11 +336,13 @@ def _listening(path: Path) -> bool:
     return True
 
 
-def probe(path: str | os.PathLike[str], timeout: float = 1.0) -> dict[str, Any]:
+def probe(path: str | os.PathLike[str], timeout: float = 1.0, *, release: str | None = None) -> dict[str, Any]:
     """Handshake and read the engine's status on a fresh connection. Raises ``EngineFailure``."""
     deadline = time.monotonic() + timeout
     connection = _connect(Path(path), deadline)
     try:
+        if release is not None and connection.release != release:
+            raise EngineFailure("engine_version")
         answer = connection.call({"op": "status", "id": "status"}, deadline)
         return {**answer, "pid": connection.pid}
     finally:
@@ -524,11 +532,12 @@ class ReadEngineClient:
 
     # -- the store grant ---------------------------------------------------------------------------------
 
-    def reopen_store(self, epoch: int) -> None:
+    def reopen_store(self, epoch: int, *, on_checkout: bool = False) -> None:
         """Grant the engine reads at ``epoch``. An engine that is not reachable now takes it at its handshake."""
         with self._grant_lock:
             self._epoch = epoch
-            self._control({"op": "reopen", "id": "grant", "epoch": epoch}, CLOSE_BOUND_SECONDS)
+            if not on_checkout:
+                self._control({"op": "reopen", "id": "grant", "epoch": epoch}, CLOSE_BOUND_SECONDS)
 
     def close_store(self, epoch: int, bound: float = CLOSE_BOUND_SECONDS) -> bool:
         """Withdraw the grant and prove no engine reader remains. True once proven.
@@ -609,11 +618,15 @@ class ReadEngineClient:
 
 _client: ReadEngineClient | None = None
 _client_lock = threading.Lock()
+# The cell owns its socket for one HTTP lifespan. Store replacement must close this client too.
+cell_client: ReadEngineClient | None = None
 
 
 def client() -> ReadEngineClient | None:
     """This process's client, when the manager supervises an engine for it and the switch allows one."""
     global _client
+    if cell_client is not None:
+        return cell_client
     path = os.environ.get(SOCKET_ENV)
     if not path:
         return None
@@ -641,7 +654,11 @@ def open_store() -> None:
     """Grant the engine the store. The worker repeats it with each lease renewal, so a restarted engine, or one
     that ``close_store`` closed, opens again; the engine reads nothing while the read gate is closed."""
     current = client()
-    if current is not None:
+    if current is not None and current is cell_client:
+        # A cell opens a fresh connection inside each gate window. Its handshake sends the
+        # grant if needed, under the read's own deadline, including after a child restart.
+        current.reopen_store(_EPOCH, on_checkout=True)
+    elif current is not None:
         current.reopen_store(_EPOCH)
 
 
@@ -658,6 +675,8 @@ def close_store() -> None:
 
 def status() -> dict[str, Any]:
     """The engine as this process sees it: absent, off, or its client's state and counters."""
+    if cell_client is not None:
+        return cell_client.status()
     found = availability()
     if found.state is not None:
         return found.status()
@@ -1060,9 +1079,34 @@ def name_rules(vault_root: Path) -> dict[str, Any]:
             "profile": collection_profiles.RECORDS_PROFILE.name, "instance": schema.META_INSTANCE_ID}
 
 
+class FileCollections(NamedTuple):
+    """The collections that are kept in files and that the caller of this request may read.
+
+    ``files`` is None where nobody looked for them, as for a save that names its collection by its path. The engine then
+    resolves no title."""
+
+    owned: Proof
+    listing: artifact_census.VaultListing | None
+    files: list[CollectionManifest] | None
+    unreadable: list[UnreadableManifest]
+
+
+def file_collections(root: Path, owned: Proof, listing: artifact_census.VaultListing) -> FileCollections:
+    """Find them in ``listing``. It is for this caller and this request alone, as what the caller may read decides it."""
+    from . import record_governance
+    from . import structured_collections as collections
+
+    unreadable: list[UnreadableManifest] = []
+    with record_governance.authorization_pass(root):
+        files = collections.discover_file_manifests(
+            root, owned, lambda path: record_governance._authorize(root, path),  # noqa: SLF001
+            unreadable, listing=listing)
+    return FileCollections(owned, listing, files, unreadable)
+
+
 def records_frame_state(
     vault_root: str | os.PathLike[str], args: Mapping[str, Any], *, flat: bool, pending_saves: int,
-    unreflected: dict[str, int | None] | None = None,
+    unreflected: dict[str, int | None] | None = None, found: FileCollections | None = None,
 ) -> dict[str, Any]:
     """The frame's ``state.records``: the release, the limits and the owner's day that a records query reads by.
 
@@ -1073,7 +1117,7 @@ def records_frame_state(
     REST, or one that names an output format, gets the whole query and the rows once more as a text. ``pending_saves``
     counts the saves of the caller's login that were still queued when the caller stopped waiting
     (`StoreServer._await_own_writes`): the engine does not wait, and refuses while there are any (``saves_pending``). ``unreflected`` is, for a list, the `unreflected_counts`: the
-    engine refuses a list without them (``deadline``).
+    engine refuses a list without them (``deadline``). ``found`` are the `file_collections` where this caller read them already.
     """
     from . import (
         collection_profiles,
@@ -1100,12 +1144,10 @@ def records_frame_state(
     flat = flat and args.get("output_format") is None
     root = Path(vault_root)
     tombstones = lifecycle.tombstoned_paths(root)
-    owned = ownership.current(root)
-    listing, unreadable = artifact_census.vault_listing(root), []
+    owned = ownership.current(root) if found is None else found.owned
+    listing = artifact_census.vault_listing(root) if found is None else found.listing
     with record_governance.authorization_pass(root):
-        files = collections.discover_file_manifests(
-            root, owned, lambda path: record_governance._authorize(root, path),  # noqa: SLF001
-            unreadable, listing=listing)
+        files, unreadable = (file_collections(root, owned, listing) if found is None else found)[2:]
         # The engine lists the store's collections and refuses while one of them is not admitted yet.
         listed = args.get("action") == "inspect" and not files
         members = _list_members(root, listing, unreadable) if listed else None
@@ -1120,8 +1162,9 @@ def records_frame_state(
         "link_text": not egress.caller_restricted(root, principal=principal.effective_principal()),
         "tombstones": None if lifecycle.FAIL_CLOSED_TOMBSTONE in tombstones
         else sorted(value.casefold() for value in tombstones),
-        "file_titles": sorted(vault.title_key(manifest.title) for manifest in files
-                              if manifest.semantic_profile == collection_profiles.RECORDS_PROFILE.name),
+        "file_titles": None if files is None else sorted(
+            vault.title_key(manifest.title) for manifest in files
+            if manifest.semantic_profile == collection_profiles.RECORDS_PROFILE.name),
         "browse_hint": record_governance._BROWSE_HINT,  # noqa: SLF001
         "refusals": read_engine_refusals.records_refusals(root, args) if flat else {},
         "list": None if members is None else {"members": members, "unreflected": unreflected},

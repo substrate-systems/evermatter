@@ -484,9 +484,10 @@ def test_a_record_refusal_that_holds_its_candidate_keeps_no_row(vault: Path) -> 
 
 def test_a_refused_save_with_upload_keeps_no_row(vault: Path, monkeypatch) -> None:
     """A save with `upload` only issues a send ticket, so a refused one has nothing to redeem and names no redeem."""
-    error = _mcp_call(_mcp(monkeypatch), "save_source", {"title": "Board pack", "upload": {"path": "/data/board.pdf"}})
+    error = _mcp_call(_mcp(monkeypatch), "save_source", {
+        "title": "Board talk", "source_kind": "video", "upload": {"path": "/data/board.mp4"}})
 
-    assert error["error"]["code"] == "SOURCE_KIND_REQUIRED", error
+    assert "url" in error["error"]["message"], error
     assert "kept" not in error["error"] and "redeem" not in json.dumps(error), error
     assert _kept_rows(vault) == []
 
@@ -655,7 +656,7 @@ def test_a_kept_edit_whose_row_the_keep_could_not_read_offers_only_a_route_that_
     with monkeypatch.context() as loaded:
         # The keep's share of the bound runs out, as on a loaded vault: after it reads the row's target, or before.
         if unread == "version":
-            loaded.setattr(write_intake_guard, "_current", _no_read_left)
+            loaded.setattr(write_intake_guard, "current_row", _no_read_left)
         else:
             loaded.setattr(kept, "_KEY_SHARE", 0.0)
         refused = _mcp_call(mcp, "edit_record", sent)["error"]

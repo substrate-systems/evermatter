@@ -58,9 +58,12 @@ def _keep(
 
 #: The kinds that a caller may choose. The server files the pages of a reserved one itself.
 _KINDS = [kind for key, kind in sorted(source_taxonomy.builtin_kinds().items())
-          if kind.status == "active" and not kind.reserved_path and key not in source_taxonomy.UNCHOSEN_KINDS]
+          if kind.status == "active" and not kind.reserved_path and not kind.unchosen]
 #: Words that no plain word of a header or of a log line is.
 _WHY = "The \"tar\" price: 4 # a coin\n\n  > and why it rose  \nAsked by the keeper — twice"
+
+#: Each other name of these kinds, as an agent often says it: a letter, an invoice, a transcript.
+_NAMES = [(name, kind) for kind in _KINDS for name in sorted(kind.aliases)]
 
 CASES: tuple[Case, ...] = (
     # The first Source of each folder, which the index of the sources does not name yet.
@@ -68,6 +71,13 @@ CASES: tuple[Case, ...] = (
         *(_keep(f"Rope {kind.key} first", f"What the {kind.key} says of hemp.", kind=kind.key,
                 url=f"https://ropes.invalid/{kind.key}" if kind.requires_url else None) for kind in _KINDS),
         _search("hemp"),
+    )),
+    # A source that is named by another name of its kind goes where the kind's own key leads, and the page says the key.
+    Case("save_source/other_names", (
+        *(_keep(f"Mast {name}", f"What the {name} says of the mast.", kind=name,
+                url=f"https://masts.invalid/{name}" if kind.requires_url else None) for name, kind in _NAMES),
+        _keep("Mast letter of the winter", "The mast is of fir.", kind="letter", domain="finance"), _read("Mast letter of the winter"),
+        _keep("Mast letter in capitals", "The mast is of pine.", kind="Letter"), _search("mast"),
     )),
     Case("save_source/plain", (
         _keep("Tar sale note", "Tar is sold by the barrel."), _read("Tar sale note"), _search("tar barrel"),
@@ -132,8 +142,10 @@ CASES: tuple[Case, ...] = (
         _keep("Barrel health", "A sore back.", sensitivity=["health"]),
         _keep("Barrel address", "At the quay.", url="https://[::1]/quay"),
     ), python=_PYTHONS),
+    Case("save_source/unchosen_kind", (  # Python saves the text and asks for its kind
+        _keep("Barrel hoop", "Ten hoops.", kind=None), _keep("Barrel stave", "Eleven staves.", kind="other"),
+    ), python=_PYTHONS),
     Case("save_source/refused", (
-        _keep("Barrel count", "Nine.", "SOURCE_KIND_REQUIRED", kind=None), _keep("Barrel count", "Nine.", "SOURCE_KIND_REQUIRED", kind="other"),
         _keep("Barrel count", "Nine.", "INVALID_SOURCE", kind="article"), _keep("Barrel count", " \n", "INVALID_SOURCE"),
     ), python=_REFUSED),
     Case("save_source/governed", (  # an access policy decides for each page what the answer says of it

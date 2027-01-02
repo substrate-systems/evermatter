@@ -227,8 +227,9 @@ def saves(file: Path) -> list[Case]:
     """The cases of a private JSONL file, for a run on a copy of a real store.
 
     A line is `{"id": "<command>/<name>", "steps": [{"tool", "arguments", "expect", "external"}]}`, where an argument
-    `{"$reply": [<step>, "<field>", ...]}` stands for a field of an earlier reply, and `{"$entry": [<step>, "<name>"]}`
-    for the place of the newest page of this name in the list of the bin that this earlier step read.
+    `{"$reply": [<step>, "<field>", ...]}` stands for a field of an earlier reply, `{"$entry": [<step>, "<name>"]}` for the
+    place of the newest page of this name in the list of the bin that this earlier step read, and
+    `{"$upload": ["<lane>", "<name>", "<text>"]}` for the handle of a file with this text, which the step uploads first.
     """
     cases = []
     for number, line in enumerate(file.read_text(encoding="utf-8").splitlines(), 1):
@@ -261,6 +262,12 @@ def _filled(value: Any, replies: Replies) -> Any:
     if value.keys() == {"$entry"}:
         step, name = value["$entry"]
         return entry(replies[step], name, -1)
+    if value.keys() == {"$upload"}:
+        from .cases_source_files import _held
+
+        lane, name, text = value["$upload"]
+        kind = "text/csv" if name.endswith(".csv") else "text/plain"
+        return _held(name, text.encode(), "a drawn file", kind, lane=lane)
     if value.keys() == {"$reply"}:
         step, *path = value["$reply"]
         return reduce(getitem, path, replies[step])
@@ -441,6 +448,17 @@ CASES: tuple[Case, ...] = (
         _edit(_ROSTER, "replace_section", heading="Handover", new_text="Hand over at dawn — 港口.", create_missing=True),
         _read(_ROSTER),
     )),
+    # New words in a section that has a deeper one inside and another one below it, and in the last one of the page.
+    Case("edit_note/sections", (
+        _create("Slip rota", "The slip is steep.\n\n## Dawn\nOil the winch.\n\n### Tools\nA brush.\n\n## Dusk\nLock the gate.\n\n"
+                "## Observations\n- [finding] The winch is loud #harbor"),
+        _edit("Slip rota", "replace_section", heading="## dawn", new_text=f"Then read [[{_TIDE}]]."),
+        _edit("Slip rota", "replace_section", heading="Tools", new_text="First a rag.", position="prepend"),
+        _edit("Slip rota", "replace_section", heading="Dusk", new_text="\nLock both gates — 港口.\n", position="replace"),
+        _edit("Slip rota", "replace_section", heading="Dawn", new_text="Rest.\n", position="replace"),
+        _edit("Slip rota", "replace_section", heading="Dusk", new_text="Then go home.", create_missing=True),
+        _read("Slip rota"), _read("Slip rota", "units"), _read("Slip rota", "history"),
+    )),
     Case("edit_note/replace_body", (
         _read("Dockside memo"),
         _edit(_reply(-1, "id"), "replace_body", body="A rewritten memo.\n\n## Observations\n- [finding] Memo is rewritten #harbor\n",
@@ -453,11 +471,30 @@ CASES: tuple[Case, ...] = (
         _read(_TIDE),
     )),
     Case("edit_note/set_tags", (_edit(_TIDE, "set_tags", tags=["harbor", "tides", "gezeiten"]), _read(_TIDE))),
+    Case("edit_note/set_tags_spelled", (  # two spellings of one tag, and then none
+        _edit(_TIDE, "set_tags", tags=["Harbor Log", " harbor_log", "Größe"]), _read(_TIDE),
+        _edit(_TIDE, "set_tags", tags=[]), _read(_TIDE),
+    )),
     Case("edit_note/set_fields", (_edit(_TIDE, "set_fields", fields={"severity": "low"}), _read(_TIDE))),
     Case("edit_note/edit_observation", (
         _read(_ROSTER, "units"),
         _edit(_ROSTER, "edit_observation", observation=_unit(0), text="The keeper rota was set for summer"),
         _read(_ROSTER, "units"), _search("rota summer"),
+    )),
+    # One line with everything that a call can name, another one that gets only a category, and a unit under a heading.
+    Case("edit_note/edit_each_form", (
+        _create("Hoist log", "It is checked at noon.\n\n## Observations\n- [finding] The hoist jammed #harbor (at noon)\n"
+                "- [finding] The hook was bent #quay ^hook\n\n## Hypothesis\n- category: finding\n- id: salt\n"
+                "- verdict: confirmed\n- as_of: 2026-01-02\n\nSalt got into the hoist."),
+        _read("Hoist log", "units"),
+        _edit("Hoist log", "edit_observation", observation=_unit(0), text="The hoist ran", category=["Rule", "finding"],
+              tags=["Tides"], context="by day"),
+        _read("Hoist log", "units"),
+        _edit("Hoist log", "edit_observation", observation=_unit(1), text="The hook was bent", category="rule"),
+        _read("Hoist log", "units"),
+        _edit("Hoist log", "edit_observation", observation=_unit(2), text="Salt got into the gear.", verdict="",
+              as_of="2026-02-03"),
+        _read("Hoist log"), _read("Hoist log", "units"), _search("salt gear hoist"),
     )),
     Case("edit_note/remove_observation", (
         _observe(_UNICODE, "Der Kaffee war um sieben fertig"),
@@ -477,6 +514,17 @@ CASES: tuple[Case, ...] = (
         _edit("Crane rota", "supersede_observation", span="The hook was bent (winter)", text="The hook was straight"),
         _edit("Crane rota", "supersede_observation", span="chain was oiled", text="The chain was dry"),
         _read("Crane rota"), _read("Crane rota", "units"),
+    )),
+    # A claim under a heading by its name, with everything that a call can name, and one of a line by the id of a read.
+    Case("edit_note/supersede_by_name", (
+        _create("Winch log", "It is checked at noon.\n\n## Observations\n- [finding] The winch jammed #harbor (at noon)\n\n"
+                "## Hypothesis\n- category: finding\n- id: salt\n\nSalt got into the winch."),
+        _edit("Winch log", "supersede_observation", unit="salt", text="Sand got into the winch", category="rule",
+              kind="finding", tags=["Tides"], context="by day", as_of="2026-02-03",
+              links=[{"relation": "supports", "page": _TIDE}]),
+        _read("Winch log", "units"),
+        _edit("Winch log", "supersede_observation", unit=_unit(0), text="The winch ran"),
+        _read("Winch log"), _read("Winch log", "units"), _read(_TIDE),
     )),
     # A page says in its header and in lines of its prose what it relates to. The answer to an edit of it, and to one of a
     # page at the other end, has every one of these, although the save changes none. Another hand wrote relations that a save
@@ -756,7 +804,7 @@ CASES: tuple[Case, ...] = (
         Step("save_source", {"title": "Keeper's letter", "source_kind": "letter",
                              "content": "Dear harbor,\r\n\tthe lamp is lit — 港口.\n\n\nYours  \n"}, SAVED),
         _read("Keeper's letter"),
-    ), python=_PYTHONS),
+    )),
     Case("save_evidence/original", (
         Step("save_evidence", {"scope": "harbor", "category": "logs", "name": KEPT_ORIGINAL, "text": "watch,bells\r\n1,8\r\n"},
              SAVED),
@@ -967,6 +1015,14 @@ CASES += _HAND_WRITTEN
 from .cases_claimed import CASES as _CLAIMED  # noqa: E402 - as above
 
 CASES += _CLAIMED
+
+from .cases_unit_links import CASES as _UNIT_LINKS  # noqa: E402 - as above
+
+CASES += _UNIT_LINKS
+
+from .cases_accept import CASES as _SUGGESTED  # noqa: E402 - as above
+
+CASES += _SUGGESTED
 CASES += _OWN_TYPES
 #: What these leave behind, no later case can begin with.
 CASES += (_LAST_CLASSIFIED, _LAST_OF_THE_BIN)

@@ -142,6 +142,10 @@ class _Doctored(asked.Asked):
     def _relations_of(self, revision: int | None) -> list[tuple[str, str, str]]:
         return super()._relations_of(revision) if self.fault.relations is None else self.fault.relations
 
+    def _held_by(self, path: str | None, name: str, revision: int | None) -> Any:
+        found, earlier = super()._held_by(path, name, revision)
+        return found if self.fault.relations is None else [*self.fault.relations], earlier
+
     def _stored_row(self, save: save_audit_saves.Save) -> Any:
         if self.fault.stood:
             return _Standing(self._conn, self._names, self._rows._manifest).read(save.leaf.get("audit_correlation"))

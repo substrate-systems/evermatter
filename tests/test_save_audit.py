@@ -706,13 +706,19 @@ def test_an_audit_process_that_fails_tells_the_place_and_no_text():
         import sys
         from evermatter import save_audit_child as child
         def broken(order):
-            raise ValueError("Sigma tide table")
+            try:
+                raise ValueError("Sigma tide table")
+            except ValueError:
+                child.logging.getLogger("evermatter.any").warning("tide", exc_info=True)
+                raise
         child.audit, child.connection.store_path, child.layout.bind = broken, lambda root: child.Path(""), lambda root: None
         sys.exit(child.main())
     """
     ended = subprocess.run([sys.executable, "-c", program], input=json.dumps(vars(order)) + "\n", text=True, capture_output=True)
     assert ended.returncode == 1 and "tide" not in ended.stderr
-    assert ended.stderr.strip().splitlines()[-1].startswith("ValueError at ")
+    warned, failed = ended.stderr.strip().splitlines()[-2:]
+    assert warned.startswith("WARNING evermatter.any:") and "ValueError at " in warned
+    assert failed.startswith("ValueError at ")
 
 
 def test_an_audit_that_must_end_says_why_and_counts_what_it_did_not_reach(stored, monkeypatch):  # noqa: F811
@@ -827,6 +833,9 @@ def test_what_no_rule_settled_is_named_by_command_and_reason():
             audits[-1], differing, unsettled, [], None, None, None)
 
 
+SWAP, TAGS = "edit_note replace_text", "edit_note set_tags"
+
+
 @pytest.mark.parametrize(("judged", "unjudged", "state"), [
     (0, 2, save_audit.REQUESTS_UNJUDGED), (1, 2, save_audit.REQUESTS_UNJUDGED), (2, 2, save_audit.EQUAL), (0, 0, save_audit.EQUAL)])
 def test_an_audit_that_judged_few_requests_of_a_command_does_not_call_it_equal(judged, unjudged, state):
@@ -834,13 +843,14 @@ def test_an_audit_that_judged_few_requests_of_a_command_does_not_call_it_equal(j
     report = save_audit.Report(0, 1)
     for line in ({"saves": {"edit_note": 2}, "unread": {}}, {"chain": "proved", "seq": 1, "head": "h"},
                  {"rows": "edit_note", "token": "t", "page": "p", "classes": []},
-                 *({"asked": "edit_note", "token": "t", "page": "p", "classes": []} for _ in range(judged)),
-                 *({"asked": "edit_note", "token": "t", "page": "p", "unchecked": "no_rule_for_set_tags"} for _ in range(unjudged)),
+                 *({"asked": "edit_note", "operation": SWAP, "token": "t", "page": "p", "classes": []} for _ in range(judged)),
+                 *({"asked": "edit_note", "operation": SWAP, "token": "t", "page": "p", "unchecked": "linked_text"}
+                   for _ in range(unjudged)),
                  {"kept_due": 0}, {"end": True}):
         report.take(line)
     made = report.record()
     assert (made["state"], made["judged_by_request"]) == (
-        state, {"edit_note": {"saves": judged + unjudged, "judged": judged, "partly": 0}})
+        state, {SWAP: {"saves": judged + unjudged, "judged": judged, "partly": 0, "different": 0}} if judged + unjudged else {})
 
 
 @pytest.mark.parametrize(("partly", "is_named"), [(0, False), (2, False), (3, True)])
@@ -848,43 +858,78 @@ def test_a_command_whose_saves_are_all_judged_in_part_only_is_named(partly, is_n
     """Catches a count of judged saves that hides that every one of them has a part that nobody judged."""
     report = save_audit.Report(0, 1)
     for number in range(3):
-        report.take({"asked": "edit_note", "token": "t", "page": "p", "classes": [], "unjudged": ["links", "header"] if number < partly else []})
+        report.take({"asked": "edit_note", "operation": SWAP, "token": "t", "page": "p", "classes": [],
+                     "unjudged": ["links", "header"] if number < partly else []})
     audit = {**_kept(Path(), 1000.0), **report.record(), "release": save_audit.__version__}
-    assert audit["judged_by_request"] == {"edit_note": {"saves": 3, "judged": 3, "partly": partly}}
-    shares = save_audit._shares([audit, audit])
-    assert shares == {"edit_note": {"saves": 6, "judged": 6, "partly": 2 * partly}}
+    assert audit["judged_by_request"] == {SWAP: {"saves": 3, "judged": 3, "partly": partly, "different": 0}}
+    releases = save_audit._by_release([audit, audit])
+    assert releases[save_audit.__version__] == {SWAP: {"saves": 6, "judged": 6, "partly": 2 * partly, "different": 0}}
     for differing in ({}, {"create_note": {"last_found": "2026-01-02T00:00:00", "classes": {}, "python_too": False}}):
-        said = save_audit._summary(audit, differing, save_audit._unsettled([audit]), [], None, None, None, shares)
-        assert ("Every judged save of edit_note has a part that no rule judged." in said) == is_named
+        said = save_audit._summary(audit, differing, save_audit._unsettled([audit]), [], None, None, None, releases)
+        assert (f"Every judged save of {SWAP} has a part that no rule judged." in said) == is_named
+
+
+def test_the_saves_of_each_operation_are_counted_apart():
+    """Catches fifty equal saves of one operation that are read as proof for another one, and a wrong save that is shown as equal
+    because its request was judged."""
+    report = save_audit.Report(0, 1)
+    for token, operation, more in (("a", SWAP, {"classes": []}), ("b", SWAP, {"classes": []}), ("c", TAGS, {"classes": []}),
+                                   ("d", TAGS, {"unchecked": "linked_text"})):
+        report.take({"asked": "edit_note", "operation": operation, "token": token, "page": "p", **more})
+    for check in ("text", "rows"):  # one save that two checks found wrong is one wrong save
+        report.take({check: "edit_note", "operation": TAGS, "token": "c", "page": "p", "classes": ["store_pages.body:value"]})
+    made = report.record()
+    assert made["judged_by_request"] == {SWAP: {"saves": 2, "judged": 2, "partly": 0, "different": 0},
+                                         TAGS: {"saves": 2, "judged": 1, "partly": 0, "different": 1}}
+    releases = save_audit._by_release([{**_kept(Path(), 1000.0), **made, "release": "0.9.1"}])
+    assert save_audit.said_of(releases) == (f"Of each operation, over the release 0.9.1: {SWAP} 2 equal, 0 different, 0 unjudged; "
+                                            f"{TAGS} 0 equal, 1 different, 1 unjudged.")
 
 
 def _shared(judged: int, unjudged: int, *, reason: str = "linked_text", release: str = save_audit.__version__) -> dict:
-    """A kept audit that judged so many saves of `edit_note` by their requests, and could not judge the others."""
+    """A kept audit that judged so many swaps of text by their requests, and could not judge the others. It judged all the saves
+    of another operation of the command."""
     audit = _kept(Path(), 1000.0) | {"release": release}
-    audit["commands"]["edit_note"]["asked"] = {
-        "checked": judged, "different": 0, "classes": {}, "unchecked": {reason: unjudged}, "unjudged": {}}
-    return audit
+    nothing = {"different": 0, "classes": {}, "unjudged": {}}
+    return audit | {"requests": {SWAP: {**nothing, "checked": judged, "unchecked": {reason: unjudged}},
+                                 TAGS: {**nothing, "checked": 90, "unchecked": {}}}}
 
 
 @pytest.mark.parametrize(("audits", "stopped"), [
-    ([_shared(4, 6)], ["edit_note"]),
+    ([_shared(4, 6)], [SWAP]),
     ([_shared(5, 5)], []),
     ([_shared(0, 9)], []),
-    ([_shared(2, 3), _shared(1, 4)], ["edit_note"]),
+    ([_shared(2, 3), _shared(1, 4)], [SWAP]),
     ([_shared(4, 6), _shared(9, 0)], []),
     ([_shared(4, 60, release="0.0.1")], []),
     ([_shared(4, 60, reason=save_audit.ANOTHER_RELEASE)], []),
 ], ids=["most of them", "half of them", "too few to tell", "over two audits", "judged since", "in an earlier release",
         "saves of an earlier release"])
-def test_a_command_that_the_audits_mostly_cannot_judge_goes_back_to_python(stored, audits, stopped):  # noqa: F811
-    """Catches a command that the core goes on with although most of its saves were judged by nobody, and one that is taken
-    from it for saves that say nothing about this release."""
+def test_an_operation_that_the_audits_mostly_cannot_judge_goes_back_to_python(stored, audits, stopped):  # noqa: F811
+    """Catches an operation that the core goes on with although most of its saves were judged by nobody, one that the many judged
+    saves of another operation hide, and one that is taken from it for saves that say nothing about this release."""
     store = private_state.store(stored, save_audit.STORE_DIRNAME)
     assert save_audit.mostly_unjudged(stored) == frozenset()
     private_state.write_record(store, save_audit.RECORD_STEM, {"schema": save_audit.SCHEMA, "audits": audits}, temp_suffix=".tmp")
     block = save_audit.status(stored)
     assert (sorted(save_audit.mostly_unjudged(stored)), block["mostly_unjudged"]) == (stopped, stopped)
-    assert ("makes the saves of edit_note itself" in block["summary"]) == bool(stopped)
+    assert (f"makes the saves of {SWAP} itself" in block["summary"]) == bool(stopped)
+
+
+def test_the_saves_that_the_audits_of_several_releases_judged_add_up(stored):  # noqa: F811
+    """Catches a proof that no operation ever reaches, because each release begins to count again, and a sum that hides which
+    releases are in it, so that nobody can leave out those before a repair."""
+    store = private_state.store(stored, save_audit.STORE_DIRNAME)
+    early, late = _shared(4, 6, release="0.0.1") | {"is_whole": True}, _shared(5, 0) | {"is_whole": True}
+    audits = [early, early, _shared(1, 0, release="0.0.2") | {"is_whole": False}, late]
+    private_state.write_record(store, save_audit.RECORD_STEM, {"schema": save_audit.SCHEMA, "audits": audits}, temp_suffix=".tmp")
+    told = save_audit.status(stored)
+    assert told["judged_by_request"][SWAP] == {"saves": 26, "judged": 14, "partly": 0, "different": 0}
+    assert {release: shares[SWAP]["judged"] for release, shares in told["judged_by_release"].items()} == {
+        "0.0.1": 8, "0.0.2": 1, save_audit.__version__: 5}
+    assert told["complete_audits"] == {"0.0.1": 2, save_audit.__version__: 1}
+    assert f"over the releases 0.0.1, 0.0.2, {save_audit.__version__}: " in told["summary"]
+    assert told["mostly_unjudged"] == []  # of the running release alone, which could judge each of its saves
 
 
 def test_a_save_of_another_release_is_not_judged_by_the_writers_of_this_one(stored, writer, monkeypatch):  # noqa: F811

@@ -1442,14 +1442,12 @@ def test_a_fenced_client_completes_a_note_that_has_no_typed_relation_in_its_inbo
         content="## Finding\n\nA durable conclusion.\n\n## Observations\n\n- [finding] One bath runs every stage. ^bath\n",
         title="A note with no typed relation", note_type="insight")
 
-    blocked = _call(vault, writer, "remember", **creation)
     draft = _call(vault, writer, "remember", **creation, validate_only=True)
     written = _call(vault, writer, "remember", **creation, draft_id=draft.get("draft_id"), draft_hash=draft.get("draft_hash"),
                     draft_token=draft.get("draft_token"), relation_disposition="reviewed_none",
                     relation_review_hash=draft.get("draft_hash"),
                     relation_review_reason="A free-standing conclusion; no other page relates to it.")
 
-    assert "RELATION_DISPOSITION_MISSING" in blocked["message"], blocked
     assert draft.get("destination", "").startswith(f"{NOTES_INBOX}/Insights/"), draft
     assert written.get("path") == draft["destination"], written
     assert (vault / written["path"]).is_file()

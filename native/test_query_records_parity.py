@@ -595,7 +595,7 @@ def test_a_row_is_found_by_its_id_and_shows_what_stands_beside_every_row_where_i
             ["item_version", "ambiguous", "note", "inferred", "record_id", "collection_id"],
         ):
             shown = await asker.compare({"collection": CID, "columns": columns, "sort_by": "vessel"}, str(columns))
-            assert list(shown["rows"][0])[:len(set(columns))] == list(dict.fromkeys(columns)), "control"
+            assert list(shown["rows"][0])[:len(set(columns)) + 1] == ["id", *dict.fromkeys(columns)], "control"
         for args in (
             {"columns": ["vessel", "parent_record_id"]}, {"sort_by": "record_id"},
             {"filters": [{"column": "item_version", "value": rows[0]["item_version"]}]},
@@ -823,7 +823,7 @@ def test_a_child_row_shows_the_columns_that_its_table_declares_and_no_other_cell
             "Dawn": ["voyage", "tons", "rig", "cargo", "stops"], "Ebb": ["voyage", "rig", "cargo", "stops"],
         }.items():
             row = next(row for row in shown if row["voyage"] == name)
-            assert list(row)[:len(fields)] == fields and [] in (row["cargo"], row["stops"]), row
+            assert list(row)[:len(fields) + 1] == ["id", *fields] and [] in (row["cargo"], row["stops"]), row
         sloop = {"column": "rig", "value": "sloop"}
         for args in (
             {"columns": ["stops"]}, {"columns": ["tons", "cargo", "record_id", "voyage", "stops"]}, {"limit": 2},
@@ -1695,8 +1695,16 @@ def test_a_title_finds_rows_of_every_format_that_a_store_may_hold(ask, vault_roo
 
         await older(client, "typed-v1", PILOTS, LINKS, [{"pilot": "Quay"}])
         await read_names(vault_root)
-        found = await asker.left({"title": "Quay"}, "title_names")
-        assert found["coverage"] == "complete" and len(found["matches"]) == 4, found
+        # The index of names finds an older row whether or not a projection of its collection stands ready.
+        for state in ("ready", "building", "failed", None):
+            with contextlib.closing(sqlite3.connect(connection.store_path(vault_root), timeout=20)) as store, store:
+                [(older_id,)] = store.execute("SELECT collection_id FROM collections WHERE manifest_path=?", (PILOTS,))
+                if state is None:
+                    store.execute("DELETE FROM query_projection_mappings WHERE collection_id=?", (older_id,))
+                else:
+                    store.execute("UPDATE query_projection_mappings SET state=? WHERE collection_id=?", (state, older_id))
+            found = await asker.left({"title": "Quay"}, "title_names")
+            assert found["coverage"] == "complete" and len(found["matches"]) == 4, (state, found)
 
     ask(scenario)
 
@@ -2304,8 +2312,11 @@ def test_a_frame_without_the_governance_that_it_was_read_under_is_refused(ask):
         for change, reason in (
             ({"released": False}, "governance"), ({"store_mode": False}, "file_mode"),
             ({"admitted": []}, "store_closed"), ({"file_titles": ["pilots"]}, "name_unresolved"),
+            ({"file_titles": None}, "name_unresolved"),  # nobody looked for the collections that are kept in files
         ):
             assert await asker.agree(pilots, change=lambda state, change=change: {**state, **change}) == reason
+        by_path = {**pilots, "collection": PILOTS}
+        assert await asker.agree(by_path, change=lambda state: {**state, "file_titles": None}) is None
         _, served = await asker.both(pilots, change=lambda state: {**state, "flat": False})
         assert (served.status, served.reason) == ("error", "bad_frame"), "a frame for REST, asked for over MCP"
 

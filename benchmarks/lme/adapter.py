@@ -32,7 +32,6 @@ def lme_profile() -> Profile:
             "EVERMATTER_DISABLE_FILE_WATCHER": "1",
             "EVERMATTER_DISABLE_MODE_WATCH": "1",
             "EVERMATTER_DISABLE_CORPUS_CACHE": "1",
-            "EVERMATTER_VEC_BACKEND": "numpy",
             "EVERMATTER_LEXICAL_BACKEND": "python",
             "EVERMATTER_MODE": "normal",
             "EVERMATTER_DEVICE": "cpu",

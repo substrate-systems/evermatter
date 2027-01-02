@@ -92,13 +92,13 @@ def validate(value: object) -> str:
 def set_value(vault_root: Path, value: object) -> None:
     chosen = validate(value)
     try:
-        owner_state_files.write(_path(vault_root, create=True), json.dumps({"schema": 1, SETTING: chosen}))
+        owner_state_files.keep_value(_path(vault_root, create=True), SETTING, chosen, is_compact=False)
     except OSError as error:
         raise OpError("PREFERENCE_STATE_UNAVAILABLE", "The reporting detail setting could not be changed.") from error
 
 
 def reset(vault_root: Path) -> None:
     try:
-        _path(vault_root).unlink(missing_ok=True)
+        owner_state_files.keep_value(_path(vault_root), SETTING, None, is_compact=False)
     except OSError as error:
         raise OpError("PREFERENCE_STATE_UNAVAILABLE", "The reporting detail setting could not be reset.") from error

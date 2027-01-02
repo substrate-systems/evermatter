@@ -4,7 +4,11 @@
 # description and no behaviour, and it changes no lifecycle, standing or rank. `labels` maps a
 # language tag to the label in that language. Parsing accepts the key or any label, after NFKC
 # normalisation and casefolding, and stores the key.
+# `no_verdict_yet` lists words that say that nobody has settled the claim, by language. A new line sent with one
+# is saved without a verdict.
 schema_version: 1
+no_verdict_yet:
+  en: [none, not yet, open, pending, tbd, undecided, unconfirmed, unknown, unresolved, unsettled, untested, unverified]
 verdicts:
   abandoned: {labels: {en: Abandoned}, description: The work behind the claim was dropped before it could be settled.}
   confirmed: {labels: {en: Confirmed}, description: The evidence supports the claim.}

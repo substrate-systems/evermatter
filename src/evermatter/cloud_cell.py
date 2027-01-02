@@ -23,6 +23,7 @@ CLOUD_MODE_ENV = "EVERMATTER_CLOUD_CELL"
 CLOUD_READ_ONLY_ENV = "EVERMATTER_CLOUD_READ_ONLY"
 RESOURCE_POLICY_ENV = "EVERMATTER_CLOUD_RESOURCE_POLICY"
 CLOUD_HEALTH_PORT_ENV = "EVERMATTER_CLOUD_HEALTH_PORT"
+READ_ENGINE_ENV = "EVERMATTER_CLOUD_READ_ENGINE"
 # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 CLOUD_CELL_ISSUER = "exomem-cloud-cell"
 #: The canonical shape of a cell ID: sixteen base32 characters. Shape only;
@@ -173,6 +174,12 @@ def cloud_mode_enabled(env: Mapping[str, str] | None = None) -> bool:
     values = os.environ if env is None else env
     raw = str(values.get(CLOUD_MODE_ENV, "")).strip().lower()
     return raw in _TRUE
+
+
+def read_engine_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """Only a serving cell can opt into native reads. Unknown settings keep Python serving."""
+    values = os.environ if env is None else env
+    return cloud_mode_enabled(values) and values.get(READ_ENGINE_ENV) == "on"
 
 
 def hosted_mode_enabled(env: Mapping[str, str] | None = None) -> bool:

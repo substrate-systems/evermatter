@@ -39,6 +39,7 @@ item_schema:
 ---
 ```
 
+A vault that keeps its pages in the store takes `strategy: sqlite` in place of `markdown-items`, and its rows then share one summary page.
 Inspect the actual manifest before writing. Its natural key defines identity; reuse the incident reference for later corrections and checks.
 Use only actual returned source, target, receipt, and verification references.
 Missing links remain missing evidence, not successful checks.

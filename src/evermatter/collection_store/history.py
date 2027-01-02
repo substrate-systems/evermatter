@@ -1201,6 +1201,18 @@ class QueueSweep:
         return self.interval_index == len(self.intervals)
 
 
+@dataclass(frozen=True, slots=True)
+class Compared:
+    """Where a collection's history stood when a start began to compare its pages with their render.
+
+    ``queued`` holds that place for each reader signature, in the form in which a finished sweep keeps its own. Once
+    ``done``, each page up to there has a row and holds its render or is queued, so a sweep goes on from there."""
+
+    key: tuple[str, str]
+    queued: tuple[tuple[tuple, tuple[int, int, int]], ...]
+    done: bool = False
+
+
 def _sweep_key(context):
     digest = hashlib.sha256(json.dumps((context.epoch, context.policy.fingerprint)).encode()).hexdigest()
     return context.manifest.collection_id, digest
@@ -1222,30 +1234,58 @@ def _intervals(ranges):
     return tuple(merged)
 
 
+def start_comparison(context):
+    """The place from which a sweep may go on once every page of this history is compared, or None.
+
+    None leaves the next sweep to reach every page. That holds where a page that the history fills has no row, where
+    an event still waits for its row's classes, and where the pages have more reader signatures than a handle keeps.
+    A history that fills no numbered page has none to spare."""
+    cid = context.manifest.collection_id
+    through, raw = context.conn.execute(
+        "SELECT COALESCE(MAX(txn_id),0),COUNT(*) FROM txns WHERE collection_id=?", (cid,)).fetchone()
+    if not _last_page(raw):
+        return None
+    written = {path for (path,) in context.conn.execute(
+        "SELECT path FROM projection_state WHERE collection_id=? AND kind='history'", (cid,))}
+    main = main_path(context.manifest)
+    windows = {context.readers(main): context.window(main)}
+    for number in range(1, _last_page(raw) + 1):
+        path = page_path(context.manifest, number)
+        readers = context.readers(path)
+        if readers not in windows:
+            if len(windows) == MAX_READER_WINDOWS:
+                return None
+            windows[readers] = context._window(readers)
+        if path not in written and windows[readers].released_count > MAIN_ENTRIES + (number - 1) * PAGE_ENTRIES:
+            return None
+    if any(window.unresolved for window in windows.values()):
+        return None
+    return Compared(_sweep_key(context), tuple((readers, (through, window.released_count, raw))
+                                               for readers, window in windows.items()))
+
+
 def _start_sweep(context):
     cid, cache = context.manifest.collection_id, context.cache
     through = context.conn.execute("SELECT COALESCE(MAX(txn_id),0) FROM txns WHERE collection_id=?", (cid,)).fetchone()[0]
+    main = context.readers(main_path(context.manifest))
     head = context.window(main_path(context.manifest))
-    same = [(key, window) for key, window in cache.history_windows.items()
-            if key[:3] == (cid, context.epoch, context.policy.fingerprint)]
-    queued = head.queued
-    cold = queued is None or not same or any(window.queued is None for _, window in same)
-    raw = context.conn.execute("SELECT COUNT(*) FROM txns WHERE collection_id=? AND txn_id>? AND txn_id<=?",
-                               (cid, 0 if cold else queued[0], through)).fetchone()[0]
-    raw += 0 if cold else queued[2]
-    counts, ranges = [(context.readers(main_path(context.manifest)), head.released_count)], []
-    if cold:
-        ranges.append((1, _last_page(raw)))
-    else:
-        ranges.append((_last_page(queued[2]) + 1, _last_page(raw)))
-        for key, previous in same:
-            current = context._window(key[3])
-            count = current.released_count
-            if key[3] != counts[0][0]:
-                counts.append((key[3], count))
-            if count != previous.queued[1]:
-                older = max(0, previous.queued[1] - MAIN_ENTRIES)
-                ranges.append((older // PAGE_ENTRIES + 1, _last_page(count)))
+    queued = {key[3]: window.queued for key, window in cache.history_windows.items()
+              if key[:3] == (cid, context.epoch, context.policy.fingerprint)}
+    if not queued or None in (head.queued, *queued.values()):
+        compared = cache.history_compared.get(cid)
+        # Without a place to go on from, the sweep reaches every page.
+        queued = dict(compared.queued) if compared and compared.done and compared.key == _sweep_key(context) else {}
+    before, _, raw_before = queued.get(main, (0, 0, 0))
+    raw = raw_before + context.conn.execute("SELECT COUNT(*) FROM txns WHERE collection_id=? AND txn_id>? AND txn_id<=?",
+                                            (cid, before, through)).fetchone()[0]
+    counts, ranges = [(main, head.released_count)], [(_last_page(raw_before) + 1, _last_page(raw))]
+    for readers, (_, counted, _) in queued.items():
+        count = context._window(readers).released_count
+        if readers != main:
+            counts.append((readers, count))
+        if count != counted:
+            older = max(0, counted - MAIN_ENTRIES)
+            ranges.append((older // PAGE_ENTRIES + 1, _last_page(count)))
     intervals = _intervals(ranges)
     return QueueSweep(_sweep_key(context), through, raw, intervals,
                       next_number=intervals[0][0] if intervals else 1, counts=tuple(counts),
@@ -1308,6 +1348,8 @@ def queue_pages(writer, manifest, *, stopped, limit, pause=None):
                 cache.stage_history_queue((manifest.collection_id, context.epoch, context.policy.fingerprint, readers),
                                           (sweep.through, count, sweep.raw_count))
         cache.stage_history_sweep(None)
+        # From here on the windows say where the next sweep goes on. An older place could miss a change in between.
+        cache.remember_compared(manifest.collection_id, None)
     else:
         cache.stage_history_sweep(sweep)
     return sweep.done

@@ -257,6 +257,10 @@ The release that adds the switches of the save core can also rebuild the derived
 that the core wrote. An older release cannot: it does not know that the core
 saved anything, so what the core may have stored wrongly beside a page stays.
 
+A new local vault brings its own lease, which the processes of one computer share.
+Python makes every save of such a vault, whatever the switches say, so this floor
+does not apply to it.
+
 Before you downgrade the service below this release:
 
 1. Run `evermatter status --vault <your vault>`. When no line begins with
@@ -607,7 +611,12 @@ and run the step alone:
 "$python" -I -m evermatter.read_engine_install
 ```
 
-The engine runs only once the service's owner has switched it on. That takes two things, once:
+A local managed service on Linux that may use at least 7 GiB of memory answers page reads and records queries from the
+engine by itself, when its owner has set none of the four settings `EVERMATTER_READ_ENGINE`,
+`EVERMATTER_READ_ENGINE_MEMORY_MB`, `EVERMATTER_READ_DOOR_READ_MEMORY` and `EVERMATTER_READ_DOOR_RECORD_MEMORY`.
+`EVERMATTER_READ_ENGINE=off` and a restart of the service leave every read to Python. Everything else runs only once the
+service's owner has switched it on, and so does the engine for an owner who has set one of the four. That takes two
+things, once:
 
 - **The launcher's version.** The launcher starts the engine and the door, and an upgrade with a handoff replaces only
   the worker. `<launcher-python> -m evermatter --version` must name 0.259.0 or later for `shadow`, and 0.260.0 or
@@ -634,7 +643,7 @@ The engine runs only once the service's owner has switched it on. That takes two
   ```
 
   The last seven are for page reads, records queries, searches and recalls, and then for recalls, searches and records
-  queries over REST. A command without its line is off, and `ASK_MEMORY` does not switch the searches over REST. The
+  queries over REST. Once one of the four is set, a command without its line is off, and `ASK_MEMORY` does not switch the searches over REST. The
   launcher and the worker must both be of a release that has the command's setting.
 
   Over REST the door answers only the searches that the hook of a coding agent sends to `/api/search_memory`. Of
@@ -722,12 +731,15 @@ reply is proven wrong.
    `blocks_a_switch` for that release is empty, its warnings included, and no difference in what a caller may see is still undecided, or once you
    post the name (step 3). Until then the status names the command, the release that gave it back and what still forbids it.
 
+   The same call for a command in the shadow stops its comparison, for example when the comparison slows the service.
+   Its name alone starts it again, and so does the next release.
+
    A 503 means that the service did not keep this: a door that starts again would serve the command. The running door
    has stopped serving it, and the status names the command under `withdrawn_unkept` as long as that lasts. A door that
    still starts serves nothing yet, and its status names no command. Repeat the call until it succeeds.
 3. *On again.* Post the name alone: `-d 'read_memory'`. Do it when the difference is explained and
    repaired in the release that your service runs.
-4. *Off for good.* Set the command to `shadow` or `off`, or remove `EVERMATTER_READ_ENGINE`, and restart the service.
+4. *Off for good.* Set the command to `shadow` or `off`, or `EVERMATTER_READ_ENGINE` to `off`, and restart the service.
 5. *Delete what the comparison kept.* `.read-door-shadow.sqlite` in the vault's state folder holds the requests whose
    replies differed, without what looks like a credential. Of a turn, a conversation and the people and speakers of a
    search it holds only the length. Once every command is `off` and the service has restarted, delete it with its `-wal`

@@ -255,11 +255,13 @@ def plan_memory(
         # surface drops the rest of `details` but must not drop that, nor the wait
         # after which a retry can succeed.
         wait = error.details.get("retry_after_ms")
+        # A row that a differing add found names itself, so that the refusal can show it (`row_refusal`).
+        found = {name: error.details[name] for name in ("current_id", "differing_fields") if name in error.details}
         raise OpError(
             code,
             _public_error_message(error, code),
             collection_remediation(error),
-            details={"retry_after_ms": wait} if wait else None,
+            details={**found, **({"retry_after_ms": wait} if wait else {})} or None,
         ) from error
 
 

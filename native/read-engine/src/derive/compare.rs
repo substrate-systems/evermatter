@@ -228,6 +228,11 @@ const TABLES: [Table; 30] = [
     },
 ];
 
+/// Every path that rows may be of, as the tables above ask for it. A collection's own page is no row of `store_pages`, and
+/// Python derives its rows from the manifest. They are not compared here, and they are no rows without a page.
+const PAGES: &str = "(SELECT path FROM store_pages)";
+const PAGES_AND_COLLECTIONS: &str = "(SELECT path FROM store_pages UNION ALL SELECT manifest_path FROM collections)";
+
 /// The column of `pages` that is counted apart and is no difference. The projector restamps the stored page after it
 /// has written the file, so the time a page row holds is the one its commit gave it, which nothing in the store still
 /// says.
@@ -360,7 +365,12 @@ fn compare(store: &Connection, inputs: &Inputs, options: &Options) -> rusqlite::
         }
     }
     for table in TABLES.iter().filter(|table| names.contains(table.name)) {
-        let orphans = store.query_row(table.orphans, [], |row| row.get::<_, i64>(0))? as u64;
+        let asked = if names.contains("collections") {
+            table.orphans.replace(PAGES, PAGES_AND_COLLECTIONS)
+        } else {
+            table.orphans.to_owned()
+        };
+        let orphans = store.query_row(&asked, [], |row| row.get::<_, i64>(0))? as u64;
         counts.entry(table.name).or_default().unequal("without a page", orphans);
     }
     report(total, unplaced, &refused, &counts, &mut times);

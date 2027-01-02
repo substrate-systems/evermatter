@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
-from . import bounded_yaml, capabilities, kbdir
+from . import bounded_yaml, capabilities, kbdir, word_match
 from .cli_ops import OpError
 from .vocabulary import registry
 
@@ -921,7 +921,20 @@ class Basis:
             shipped = shipped_registry()
             if alias := shipped.aliases.get(value.strip().casefold()):
                 return Resolution(shipped.types[alias])
+            if (meant := self._meant(value)) is not None:
+                return self.resolve(meant)
         return resolution
+
+    def _meant(self, value: str) -> str | None:
+        """The type that `value` names in another spelling, or can only be a slip of, which the reply then tells."""
+        shipped = shipped_registry()
+        spellings = word_match.known(self.keys(lambda _type: True), shipped.aliases)
+        if (same := word_match.same_word(value, spellings, word_match.known(shipped.types, shipped.aliases))) is not None:
+            return same
+        if (near := word_match.meant_word(value, spellings, shipped.types)) is None:
+            return None
+        word_match.note(f"Its type is {near}, read from {value!r}")
+        return near
 
     def selects(self, value: object, predicate: Predicate) -> bool:
         return self.resolve(value).selects(predicate)
@@ -943,6 +956,12 @@ class Basis:
         An overlay that cannot be admitted leaves the shipped areas only, as `keys` does.
         """
         return name in (self._extension() or shipped_registry()).held
+
+    def filed_by(self, partition: str) -> tuple[NoteType, ...]:
+        """Every type, shipped or the vault's own, whose folder `partition` splits."""
+        own = self._extension()
+        known = {**{kind.key: kind for kind in shipped()}, **(dict(own.types) if own is not None else {})}
+        return tuple(kind for kind in known.values() if kind.partition == partition and kind.folder)
 
     def keys(self, predicate: Predicate) -> tuple[str, ...]:
         """Every type key the predicate selects, for a query over stored type keys.
@@ -992,6 +1011,28 @@ class Basis:
             and not self._snapshot.findings
             and dependency == self.dependency
         )
+
+
+def meant_status(definition: NoteType, status: str) -> str:
+    """The status of `definition` that `status` names in another spelling or as a slip, else `status` as it was sent."""
+    spellings = word_match.known(definition.statuses)
+    shipped = shipped_registry().types.get(definition.key)
+    shipped_statuses = shipped.statuses if shipped is not None else ()
+    if (same := word_match.same_word(status, spellings, shipped_statuses)) is not None:
+        return same
+    if (near := word_match.meant_word(status, spellings, shipped_statuses)) is None:
+        return status
+    word_match.note(f"Its status is {near}, read from {status!r}")
+    return near
+
+
+def new_note_status(definition: NoteType, status: str | None) -> str:
+    """The status a new note of `definition` gets: the one sent, else the first that the type lists.
+
+    A word that is no status of the type comes back as it was sent, and the writer refuses it with the list: `finished`
+    must not become `active`.
+    """
+    return definition.statuses[0] if status is None else meant_status(definition, status)
 
 
 def write_refusal(basis: Basis, value: object, definition: NoteType | None) -> str | None:

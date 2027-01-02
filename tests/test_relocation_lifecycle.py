@@ -171,7 +171,7 @@ def test_the_undo_of_a_rehome_of_two_pages_that_link_to_each_other_restores_ever
     The undo restores the links before it moves the pages back, so by the time it moves the first
     page back, the second page's relation names the first page's old path again. Judged against
     the vault as it is, that relation still named the path the inverse move vacates, so the undo
-    refused at proposal as RELATION_DISPOSITION_MISSING.
+    was judged to cut the page's last link.
     """
     first, first_id = _note(
         vault, "Mutual first", "Retries stay bounded under load.",

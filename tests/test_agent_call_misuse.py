@@ -169,6 +169,9 @@ def test_a_record_key_is_refused_before_queueing_while_the_store_is_busy(served,
 
     async def run():
         async with Client(server_module.build_server(require_auth=False)) as client:
+            # The count changes after the row was added, so that its key cannot guard another edit of it.
+            first = await _tool(client, "edit_record", {**edit_record, "record": ROW, "changes": {"count": 2}})
+            assert first["outcome"] == "committed", first
             with _store_thread_held_with_intake_on(service, monkeypatch):
                 return {
                     "record key": await _tool(client, "edit_record", {**edit_record, "record": ROW}),
@@ -183,16 +186,14 @@ def test_a_record_key_is_refused_before_queueing_while_the_store_is_busy(served,
     finally:
         write_intake.stop(service.root)
 
-    for case, reply_names, query_name in (
-        ("record key", ("add_record", "edit_record"), "query_records"),
-        ("plan item key", ("add_plan_item", "edit_plan_item"), "query_plan_items"),
-    ):
+    for case in ("record key", "plan item key"):
         error = replies[case]["error"]
-        assert error["code"] == "INVALID_ARGUMENT", (case, error)
-        assert all(name in error["message"] for name in (*reply_names, query_name, "`id`", "`row_id`")), (case, error)
-        assert "nothing was saved" in error["message"], (case, error)
-        assert ROW not in error["message"], "the caller's value is not echoed"
+        assert error["code"] == "ITEM_ID_IS_KEY", (case, error)
+        assert error["message"].startswith("Not saved:") or "Nothing was saved" in error["message"], (case, error)
         assert "queued_write" not in replies[case], case
+    # The row is there, so its id is named. No plan has the other key, so that refusal says where a row id is.
+    assert "The row now has id " in replies["record key"]["error"]["message"], replies["record key"]
+    assert all(name in replies["plan item key"]["error"]["message"] for name in ("`id`", "`row_id`"))
     for case, code in (("well-formed", "ITEM_NOT_FOUND"), ("json text", "STALE_ITEM")):
         error = replies[case]["error"]
         assert error["code"] == code, (case, error)

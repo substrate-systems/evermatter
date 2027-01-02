@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import pickle
@@ -17,7 +18,14 @@ from typing import Any
 
 import pytest
 from read_conformance.fixtures import LAYOUTS, NESTED, ROOT
-from write_conformance import between, cli, compare, drawn, report
+from write_conformance import (
+    between,
+    cases_source_files,
+    cli,
+    compare,
+    drawn,
+    report,
+)
 from write_conformance import score as scoring
 from write_conformance.cases import CASES, OF_A_FILE, SAVED, Case, CaseError, Edit, saves
 from write_conformance.change_capture import (
@@ -33,10 +41,10 @@ from write_conformance.declared import entries
 from write_conformance.image import NOTED, STORE, Address, Camera, Whole, taken_apart
 from write_conformance.parts import new_bytes, told
 from write_conformance.score import READS, Run, idle, misdeclared, score
-from write_conformance.served import advise_as_the_engine
+from write_conformance.served import advise_as_the_engine, stored_ids
 from write_conformance.served import made as made_so_far
 
-from evermatter import save_audit, stored_rows
+from evermatter import public_tools, save_audit, save_route, stored_rows
 from evermatter.collection_store import preview
 from evermatter.vault_store import media, projector
 
@@ -46,6 +54,9 @@ COLUMNS = {
     (STORE, "store_audit"): ("seq", "path", "sha256", "revision", "from_path", "operation"),
     (STORE, "store_meta"): ("key", "value"),
     (STORE, "held_candidates"): ("held_id", "view_path"),
+    (STORE, "store_relationships"): ("id", "source_unit_id"),
+    (STORE, "store_relationship_history"): ("relationship_id", "revision", "action"),
+    (STORE, "store_unit_ids"): ("id", "parent_path"),
 }
 OLD, NEW = b"# Tide log\n- it was high\n", b"# Tide log\n- it was low\n"
 TOKEN = Address(STORE, "store_meta", ("revision_token",))
@@ -201,9 +212,9 @@ def test_the_first_save_of_a_second_command_counts_as_the_cores() -> None:
 
     # The run learns who made a save from what the total gained. A total that kept one command's count would miss it.
     metrics.reset()
-    metrics.inc_counter(save_route.SAVES_METRIC, {"command": "save_episode", "by": "core"}, 2)
+    metrics.inc_counter(save_route.SAVES_METRIC, {"command": "save_episode", "operation": "save_episode", "by": "core"}, 2)
     before = made_so_far()
-    metrics.inc_counter(save_route.SAVES_METRIC, {"command": "add_observation", "by": "core"})
+    metrics.inc_counter(save_route.SAVES_METRIC, {"command": "add_observation", "operation": "add_observation", "by": "core"})
     assert made_so_far() - before == {"core": 1}
     metrics.reset()
 
@@ -399,6 +410,18 @@ def test_the_same_save_has_no_difference_though_the_revision_token_is_random() -
     assert _judged({**SAVE, TOKEN: ("revision_token", "c")}) == {}
 
 
+@pytest.mark.parametrize(("after", "last"), [("one", ["ab" * 16]), ("another", [])], ids=["a kept page", "a changed page"])
+def test_the_engine_gets_the_id_that_only_the_reply_names(after: str, last: list[str]) -> None:
+    """Catches a page that keeps its text while its relations change, whose token differs by an id that no row holds. The id
+    of a changed page stands in its history entry, so one that is missing there stays a difference."""
+    said = {"transition_id": "-".join(("ab" * 4, *["ab" * 2] * 3, "ab" * 6)), "before_hash": "one", "after_hash": after}
+    token = base64.urlsafe_b64encode(json.dumps(said).encode()).decode().rstrip("=")
+    step = {"mints": [("relationships.add", "cd" * 16)], "changed": {
+        Address(STORE, "store_relationship_history", (1,)): ("cd" * 12,),
+        Address(STORE, "store_meta", ("invented.reply",)): (pickle.dumps({"transition_token": token}),)}}
+    assert stored_ids(step) == ["cd" * 16, *last]
+
+
 def test_a_random_identity_is_not_opened_as_a_pickled_reply() -> None:
     # The run would end without a result, once in many, at an identity that begins as a pickle does.
     identity = b"\x80:" + bytes(14)
@@ -499,6 +522,21 @@ def test_a_repeat_is_proved_only_by_a_page_that_the_store_holds() -> None:
     assert "the reply says saved" in _judged({}, {"path": "Insights/Gone page.md", "idempotent": True})["unproved"]
 
 
+def test_a_link_that_leaves_the_page_alone_is_proved_by_the_page_that_has_it() -> None:
+    link = {Address(STORE, "store_relationships", ("a",)): ("a", "unit"),
+            Address(STORE, "store_unit_ids", ("unit",)): ("unit", PAGE),
+            Address(STORE, "store_relationship_history", ("a", 2, "add")): ("a", 2, "add")}
+    for reply, proved in (({"path": PAGE}, True), ({"path": "Insights/Other page.md"}, False)):
+        assert ("the reply says saved" not in _judged(link, reply).get("unproved", "")) is proved
+    unsaid = {address: row for address, row in link.items() if address.table != "store_relationship_history"}
+    assert "the reply says saved" in _judged(unsaid)["unproved"]
+
+
+def test_a_reply_that_names_its_page_by_the_title_is_proved_by_that_page_only() -> None:
+    for reply, proved in (({"title": "Tide log"}, True), ({"title": "Other page"}, False), ({"kind": "log"}, False)):
+        assert ("the reply says saved" not in _judged(SAVE, reply).get("unproved", "")) is proved
+
+
 def test_a_discarded_row_is_proved_only_by_the_refusal_that_is_gone() -> None:
     # The history says nothing of it, because it was never part of the collection.
     row, page = Address(STORE, "held_candidates", ("a",)), "Records/Tide log/Held/a.md"
@@ -509,6 +547,13 @@ def test_a_discarded_row_is_proved_only_by_the_refusal_that_is_gone() -> None:
 
 def test_a_changed_page_without_its_audit_row_is_unproved() -> None:
     assert "no store_audit row" in _judged(_without(_audit(PAGE, NEW, 2)[0]))["unproved"]
+
+
+def test_a_page_that_has_its_text_and_revision_still_needs_no_audit_row() -> None:
+    """The page that a link led to gets a new time when the link is withdrawn."""
+    for body, revision, proved in ((OLD, 1, True), (OLD, 2, False), (NEW, 1, False)):
+        found = _judged({**_without(PAGE_AT, _audit(PAGE, NEW, 2)[0]), **dict([_page(PAGE, body, revision)])})
+        assert ("no store_audit row" not in found.get("unproved", "")) is proved
 
 
 def test_a_page_that_is_gone_needs_an_audit_row_that_deletes_it() -> None:
@@ -702,6 +747,31 @@ def test_a_row_whose_owner_gets_another_name_is_read_though_nothing_touched_it(
         assert seen == whole.look()
         assert (seen[Address(STORE, "cells", ("c/k2", "f"))], seen[Address(STORE, "cells", ("c/k9", "f"))]) == (
             None, ("c/k9", "f", "two"))
+        assert (checked.add(seen, captured.before)[1], checked.end()) == ([], [])
+
+
+def test_a_text_that_stands_while_its_entry_changes_is_read_under_the_new_name(
+    copy: tuple[Path, Path, Path], tmp_path: Path,
+) -> None:
+    """A full-text row is named by all of its entry's columns where the entry has no key, and one of them is the page's hash.
+    A core that writes only what differs leaves the text alone, and the capture once kept it under the old name."""
+    vault, state, store = copy
+    with closing(sqlite3.connect(store)) as conn:
+        conn.executescript("""CREATE TABLE semantic_units(parent_path TEXT, hash TEXT);
+            CREATE VIRTUAL TABLE unit_fts USING fts5(stemmed);
+            INSERT INTO semantic_units VALUES ('a.md', 'one'), ('b.md', 'one');
+            INSERT INTO unit_fts(rowid, stemmed) VALUES (1, 'tide'), (2, 'pier');""")
+    keep, watch, places = tmp_path / "kept", Watch(), {"vault": vault, "state": state}
+    Undo([vault, state], store, keep)
+    with closing(_writer(store, watch)) as conn:
+        whole, checked = Whole(Camera(places, store)), Recorded(Camera(places, store))
+        captured = Captured(Camera(places, store), store, watch, kept_copy(keep, [vault, state]))
+        captured.ready()
+        conn.execute("UPDATE semantic_units SET hash = 'two' WHERE parent_path = 'a.md'")
+        seen = captured.look()
+        assert seen == whole.look()
+        texts = {address.key: row for address, row in seen.items() if address.table == "unit_fts"}
+        assert texts == {("a.md", "one"): None, ("a.md", "two"): ("tide",)}
         assert (checked.add(seen, captured.before)[1], checked.end()) == ([], [])
 
 
@@ -1116,6 +1186,60 @@ def test_the_draws_have_values_that_a_document_and_a_cell_keep_otherwise() -> No
         '{"zone": {"y": -0.0, "x": [1, null]}, "Zone": 1.5, "anchors": {}}')
     instants = {draw._value({"type": "datetime"}, number)[10:] for number in range(9)}  # noqa: SLF001
     assert len(instants) == 3 and all(text.endswith(("Z", ":00")) for text in instants)
+
+
+def test_a_round_of_draws_makes_every_edit_that_the_core_gets(tmp_path: Path) -> None:
+    """Catches a run on a large vault that is read as proof for an edit that it never made there."""
+    store = tmp_path / "store.sqlite"
+    text = "---\ntitle: Knot\n---\nThe long rope was bent twice.\n\n## Observations\n\n- [finding] The short rope held all day\n"
+    with closing(sqlite3.connect(store)) as conn:
+        conn.execute("CREATE TABLE store_pages(path TEXT, body BLOB)")
+        conn.executemany("INSERT INTO store_pages VALUES (?, ?)", [("Notes/Knot.md", text.encode()), ("Notes/Bare.md", b"")])
+        conn.commit()
+    draw = object.__new__(drawn._Draw)  # noqa: SLF001
+    draw._store, draw._chance, draw._edits = store, random.Random(1), 0  # noqa: SLF001
+    draw._pages = ["Notes/Knot.md", "Notes/Bare.md"]  # noqa: SLF001
+    asked = [draw.note_change(number)[-1]["arguments"] for number in range(drawn._ROUND[drawn._Draw.note_change])]  # noqa: SLF001
+    [judged] = [save_audit.JUDGED["edit_note"].operations]
+    assert {save_audit.edit_operation(each) for each in asked} == set(judged)
+    assert any(each.get("heading") == "Observations" for each in asked)
+    assert {each["note"] for each in asked if each["action"] != "replace_section"} == {"Notes/Knot.md"}
+
+
+def test_the_draws_save_and_restore_a_registry() -> None:
+    """Catches an operation of the vocabulary that no run on a copy can prove, and a call that the public tools refuse."""
+    draw = object.__new__(drawn._Draw)  # noqa: SLF001
+    kinds = (drawn._Draw.registry, drawn._Draw.registry_restored)  # noqa: SLF001
+    assert {*kinds} <= {*drawn._ROUND} and {*kinds} <= {*drawn._LAST}  # noqa: SLF001
+    steps = [kind(draw, number)[-1] for kind in kinds for number in range(6)]
+    assert {step["arguments"]["operation"] for step in steps} == {"schema.save", "schema.restore"}
+    assert {step["arguments"]["arguments"]["subject"] for step in steps} == {"document-forms", "sync-providers"}
+
+
+def test_the_draws_keep_texts_and_files_for_each_operation_of_a_source_and_of_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Catches an operation that no run on a copy can prove, because no draw asks for it, and a file that the run never uploads."""
+    draw = object.__new__(drawn._Draw)  # noqa: SLF001
+    draw._chance, draw._pages = random.Random(1), ["Notes/Knot.md"]  # noqa: SLF001
+    kinds = (drawn._Draw.source, drawn._Draw.source_file, drawn._Draw.evidence, drawn._Draw.evidence_file)  # noqa: SLF001
+    assert {*kinds} <= {*drawn._ROUND}  # noqa: SLF001
+    [*steps] = (step for kind in kinds for number in (1, 2) for step in kind(draw, number))
+    counted = {save_audit.operation_of(step["tool"], step["arguments"]) for step in steps}
+    assert counted == {f"{command} {name}" for command in ("save_source", "save_evidence")
+                       for name in save_route._ACCEPTED[command]}  # noqa: SLF001
+    for step in steps:
+        files = {"files": [{"file_id": "x", "download_url": "https://example.org/x"}]} if "files" in step["arguments"] else {}
+        public_tools.TOOLS[step["tool"]].model.model_validate({**step["arguments"], **files})
+
+    sent: list[tuple[str, str, bytes]] = []
+    monkeypatch.setattr(cases_source_files, "_held", lambda name, content, *_, lane: sent.append((lane, name, content)) or {"file_id": name})
+    file = tmp_path / "saves.jsonl"
+    file.write_text("".join(json.dumps({"id": f"x/{at}", "steps": [step]}) + "\n" for at, step in enumerate(steps)), encoding="utf-8")
+    asked = [case.steps[0].arguments([]) for case in saves(file)]
+    assert [each["files"] for each in asked if "files" in each] == [[{"file_id": name}] for _, name, _ in sent]
+    assert [lane for lane, _, _ in sent] == ["source", "source", "evidence", "evidence"]
+    assert all(content.startswith((b"An invented list", b"rope,fathoms")) for _, _, content in sent)
 
 
 def test_the_draws_fill_the_rows_of_a_child_table() -> None:

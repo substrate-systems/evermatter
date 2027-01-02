@@ -15,10 +15,10 @@ from test_cell_store import CELL, CELL_RELEASED, FIRST, LEASE_VARIABLES, SECOND,
 from evermatter import __main__ as cli
 from evermatter import (
     cell_init,
-    cell_lease,
     cell_store,
     cloud_import,
     cloud_import_job,
+    embedded_lease,
     server_runtime,
 )
 from evermatter.collection_store import capability, connection
@@ -40,14 +40,14 @@ def volume(tmp_path, monkeypatch):
     monkeypatch.setenv(cell_store.CREATE_ENV, "1")
     monkeypatch.setattr(cell_init, "account_home", lambda: host)
     monkeypatch.setattr(cell_init, "TERMINATION_LOG", tmp_path / "termination-log")
-    monkeypatch.setattr(cell_lease, "_EMBEDDED", None)
+    monkeypatch.setattr(embedded_lease, "_EMBEDDED", None)
     monkeypatch.setattr(capability, "RELEASED", CELL_RELEASED)
     return data / "vault"
 
 
 def start(root: Path, monkeypatch, capsys) -> tuple[int, dict]:
     """One cell-init run through the CLI entry, with its own embedded coordinator; its exit code and JSON line."""
-    monkeypatch.setattr(cell_lease, "_EMBEDDED", None)
+    monkeypatch.setattr(embedded_lease, "_EMBEDDED", None)
     for name in LEASE_VARIABLES:
         monkeypatch.delenv(name, raising=False)
     capsys.readouterr()
@@ -64,7 +64,7 @@ def created(root: Path, monkeypatch, capsys) -> None:
 def serve(root: Path, monkeypatch) -> None:
     """The serving process's own start, up to a loaded runtime."""
     monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(root))
-    monkeypatch.setattr(cell_lease, "_EMBEDDED", None)
+    monkeypatch.setattr(embedded_lease, "_EMBEDDED", None)
     server_runtime.initialize_runtime(load_dotenv_func=lambda **_kwargs: None)
 
 

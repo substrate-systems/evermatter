@@ -171,7 +171,7 @@ def test_record_memory_rejects_invalid_saved_view_before_create(tmp_path: Path) 
         ({"action": "create", "manifest_path": "a", "manifest_text": "x", "why": "because", "scaffold": False, "limit": 1}, "INVALID_RECORD_ARGUMENTS"),
         ({"action": "query", "collection": "x", "view": "recent", "descending": False}, "INVALID_RECORD_ARGUMENTS"),
         ({"action": "append", "collection": "x", "item": {}, "why": "because", "sort_by": "date"}, "INVALID_RECORD_ARGUMENTS"),
-        ({"action": "update", "collection": "x", "item_key": "id", "changes": {}, "expected_container_hash": "a", "expected_item_version": "b", "why": "because", "body": "no"}, "INVALID_RECORD_ARGUMENTS"),
+        ({"action": "update", "collection": "x", "item_key": "id", "changes": {}, "expected_container_hash": "a", "expected_item_version": "b", "why": "because", "delivery": {}}, "INVALID_RECORD_ARGUMENTS"),
         ({"action": "unknown"}, "INVALID_RECORD_ARGUMENTS"),
     ],
 )

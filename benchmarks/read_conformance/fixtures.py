@@ -169,6 +169,7 @@ def _charts(at: Folders) -> Sequence[Step]:
         _chart("second", "Breakwater chart", depth=0.2),
         _chart("third", "Inner basin chart", checked="2026-02-11", depth=0.3),
         _chart("fourth", "Outer shoal chart"),
+        _chart("fifth", "\u13a0"),
     )
 
 

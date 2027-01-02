@@ -175,30 +175,6 @@ def _percentile(sorted_vals: list[float], pct: float) -> float:
     return sorted_vals[idx]
 
 
-# Vector-lane backend passes (--vec-backend). "binary" = sqlite-vec + binary
-# quantization (EVERMATTER_VEC_QUANT=binary). "numpy" is the reference pass: when
-# present it runs first and the other backends report top-10 overlap against it.
-# numpy is ALSO the product default now (vec0 is opt-in) — there is no `auto`
-# value — so this harness always sets EVERMATTER_VEC_BACKEND explicitly for each pass
-# and must name both `numpy` and `sqlite-vec` to keep a published comparison honest.
-VEC_BACKENDS = ("numpy", "sqlite-vec", "binary")
-
-
-def _apply_vec_backend(name: str) -> None:
-    """Point the vector lane at one backend via the env seam `search()` reads.
-
-    Always sets EVERMATTER_VEC_BACKEND to an explicit value (`numpy` or `sqlite-vec`);
-    the harness never relies on the product default, so the pass measures exactly
-    the named backend regardless of what production defaults to.
-    """
-    if name == "binary":
-        os.environ["EVERMATTER_VEC_BACKEND"] = "sqlite-vec"
-        os.environ["EVERMATTER_VEC_QUANT"] = "binary"
-    else:
-        os.environ["EVERMATTER_VEC_BACKEND"] = name
-        os.environ.pop("EVERMATTER_VEC_QUANT", None)
-
-
 # Lexical-lane backend passes (--lexical-backend): fts5 = the .lexical.sqlite
 # sidecar (product default); python = the in-process rank-bm25 + substring
 # scan (kill-switch shape, the before-side of the FTS5 change's evidence).
@@ -500,25 +476,23 @@ def measure_size(
     limit: int,
     embeddings_on: bool,
     rerank: bool,
-    vec_backends: list[str] | None = None,
     lexical_backends: list[str] | None = None,
     corpus_cache: Path | None = None,
 ) -> dict:
-    """Measure an n-note vault; per-lane + total latency, per vector backend.
+    """Measure an n-note vault; per-lane + total latency, one pass per lexical backend.
 
-    Returns `{"n", "chunks", "backends": {backend: {"lanes", "total",
-    "overlap10", "rss_mb"}}}`. Model-free mode uses the single pseudo-backend
-    `"off"`. `overlap10` is the mean top-10 overlap vs the `numpy` pass (None
-    for the reference itself and when numpy wasn't requested).
+    Returns `{"n", "chunks", "backends": {key: {"lanes", "total",
+    "overlap10", "rss_mb"}}}`. The key is the vector scan (`"numpy"`, or `"off"`
+    in model-free mode), plus `+<lexical>` when more than one lexical backend
+    runs. `overlap10` is the mean top-10 overlap vs the first pass (None for
+    that pass itself).
 
     With `corpus_cache`, the generated vault (and its embedding sidecar) persists
     under `corpus_cache/n<k>-l<links>-s7/` and is reused on the next run — the
     embed-once/measure-many contract that makes 100k-note tiers re-runnable.
     Without it, the corpus lives in a throwaway temp dir, as before.
     """
-    backends = list(vec_backends or ["numpy"]) if embeddings_on else ["off"]
-    if "numpy" in backends:  # reference pass first
-        backends.sort(key=lambda b: b != "numpy")
+    backend = "numpy" if embeddings_on else "off"
 
     if corpus_cache is not None:
         root = corpus_cache / f"n{n}-l{links_per_note}-s7"
@@ -554,39 +528,35 @@ def measure_size(
         reference_top10: list[list[str]] | None = None
         for lex in lex_backends:
             _apply_lexical_backend(lex)
-            for backend in backends:
-                if backend != "off":
-                    _apply_vec_backend(backend)
-                    from evermatter import embeddings as embeddings_module
-                    embeddings_module.clear_embedding_indexes()
-                find_module.clear_cache()
-                # AFTER the cache clear (clear_cache wipes the freshness
-                # registry): the seed is the production shape — a live watcher
-                # keeps these triples event-maintained. Seeding before the
-                # clear silently measured every lane registry-COLD, adding a
-                # per-query O(N) full-vault stat walk that landed in whichever
-                # lane derived its triple first (the historical 2k/10k/50k
-                # graph "wall" of 226ms/1.1s/7.8s was exactly this walk).
-                _seed_freshness_live(vault)
-                lanes, total, top10s = _measure_pass(
-                    vault, queries=queries, repeat=repeat, limit=limit, rerank=rerank
-                )
-                key = backend if len(lex_backends) == 1 else f"{backend}+{lex}"
-                overlap = None
-                if reference_top10 is None:
-                    reference_top10 = top10s
-                else:
-                    overlap = _overlap_at_10(reference_top10, top10s)
-                results[key] = {
-                    "lanes": lanes,
-                    "total": total,
-                    "overlap10": overlap,
-                    "rss_mb": _rss_mb(),
-                }
+            if embeddings_on:
+                from evermatter import embeddings as embeddings_module
+                embeddings_module.clear_embedding_indexes()
+            find_module.clear_cache()
+            # AFTER the cache clear (clear_cache wipes the freshness
+            # registry): the seed is the production shape — a live watcher
+            # keeps these triples event-maintained. Seeding before the
+            # clear silently measured every lane registry-COLD, adding a
+            # per-query O(N) full-vault stat walk that landed in whichever
+            # lane derived its triple first (the historical 2k/10k/50k
+            # graph "wall" of 226ms/1.1s/7.8s was exactly this walk).
+            _seed_freshness_live(vault)
+            lanes, total, top10s = _measure_pass(
+                vault, queries=queries, repeat=repeat, limit=limit, rerank=rerank
+            )
+            key = backend if len(lex_backends) == 1 else f"{backend}+{lex}"
+            overlap = None
+            if reference_top10 is None:
+                reference_top10 = top10s
+            else:
+                overlap = _overlap_at_10(reference_top10, top10s)
+            results[key] = {
+                "lanes": lanes,
+                "total": total,
+                "overlap10": overlap,
+                "rss_mb": _rss_mb(),
+            }
         return {"n": n, "chunks": chunks, "backends": results}
     finally:
-        os.environ.pop("EVERMATTER_VEC_BACKEND", None)
-        os.environ.pop("EVERMATTER_VEC_QUANT", None)
         os.environ.pop("EVERMATTER_LEXICAL_BACKEND", None)
         find_module.clear_cache()
         freshness.clear()
@@ -604,9 +574,9 @@ def _fmt_cell(agg: dict | None) -> str:
 def render_markdown(results: list[dict], *, embeddings_on: bool, rerank: bool) -> str:
     """Render the per-lane latency-vs-size curve as markdown tables (ms, median / p90).
 
-    One per-lane table per vector backend, plus (when more than one backend ran) a
-    vector-lane summary table comparing backends side by side with top-10 overlap
-    vs the numpy reference and process RSS after each pass.
+    One per-lane table per pass, plus (when more than one pass ran) a
+    vector-lane summary table comparing them side by side with top-10 overlap
+    vs the first pass and process RSS after each one.
     """
     lines: list[str] = []
     mode = "hybrid + embeddings" if embeddings_on else "model-free (BM25/keyword/graph/fusion)"
@@ -634,7 +604,7 @@ def render_markdown(results: list[dict], *, embeddings_on: bool, rerank: bool) -
         lines.append("")
 
     if len(backends) > 1:
-        lines.append("Vector lane by backend (ms, median / p90; overlap@10 vs numpy; RSS MB)")
+        lines.append("Vector lane by pass (ms, median / p90; overlap@10 vs the first pass; RSS MB)")
         lines.append("")
         header = ["Notes", "chunks"]
         for backend in backends:
@@ -679,12 +649,6 @@ def main() -> int:
         help="skip sizes above this when --embeddings (sidecar build is expensive); default 2000",
     )
     ap.add_argument(
-        "--vec-backend", type=str, default="numpy",
-        help="comma-separated vector backends to measure per size: "
-             "numpy,sqlite-vec,binary (binary = sqlite-vec + EVERMATTER_VEC_QUANT=binary). "
-             "Only meaningful with --embeddings; numpy runs first as the overlap reference.",
-    )
-    ap.add_argument(
         "--lexical-backend", type=str, default="fts5",
         help="comma-separated lexical backends to measure per size: fts5,python "
              "(python = the in-process rank-bm25 + substring scan, the FTS5 "
@@ -710,20 +674,10 @@ def main() -> int:
     )
     args = ap.parse_args()
 
-    vec_backends = [b.strip() for b in args.vec_backend.split(",") if b.strip()]
-    bad = [b for b in vec_backends if b not in VEC_BACKENDS]
-    if bad:
-        print(f"unknown --vec-backend value(s): {bad} (choose from {VEC_BACKENDS})",
-              file=sys.stderr)
-        return 1
     lexical_backends = [b.strip() for b in args.lexical_backend.split(",") if b.strip()]
     bad = [b for b in lexical_backends if b not in LEX_BACKENDS]
     if bad:
         print(f"unknown --lexical-backend value(s): {bad} (choose from {LEX_BACKENDS})",
-              file=sys.stderr)
-        return 1
-    if not args.embeddings and vec_backends != ["numpy"]:
-        print("--vec-backend requires --embeddings (the vector lane is off without it)",
               file=sys.stderr)
         return 1
     corpus_cache = Path(args.corpus_cache) if args.corpus_cache else None
@@ -775,7 +729,6 @@ def main() -> int:
         f"latency curve: sizes={sizes} repeat={args.repeat} "
         f"links/note={args.links_per_note} queries={len(DEFAULT_QUERIES)} "
         f"embeddings={'on' if args.embeddings else 'off'} rerank={'on' if args.rerank else 'off'} "
-        f"vec-backends={vec_backends if args.embeddings else 'n/a'} "
         f"lexical-backends={lexical_backends} "
         f"corpus-cache={corpus_cache or 'off'}",
         file=sys.stderr,
@@ -791,7 +744,6 @@ def main() -> int:
             limit=args.limit,
             embeddings_on=args.embeddings,
             rerank=args.rerank or args.embeddings,
-            vec_backends=vec_backends,
             lexical_backends=lexical_backends,
             corpus_cache=corpus_cache,
         )

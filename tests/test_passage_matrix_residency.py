@@ -23,7 +23,6 @@ def resident(tmp_path, monkeypatch):
     (tmp_path / "Knowledge Base").mkdir()
     monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
-    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "numpy")
     monkeypatch.setenv("EVERMATTER_PASSAGE_MATRIX_BYTES", str(1024 * 1024))
     monkeypatch.setattr(runtime_resources, "available_memory", lambda: 1024 * 1024 * 1024)
     monkeypatch.setattr(runtime_resources, "cgroup_memory_headroom", lambda: None)

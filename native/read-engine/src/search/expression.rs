@@ -1,5 +1,5 @@
 //! The filters that a caller writes as an expression (`structured_filters.compile_filter`): tests on the words that a page
-//! states of itself, joined by `$and`, `$or` and `$not`. Python answers an expression with any other test: one on a date,
+//! states of itself and on whole-day ranges, joined by `$and`, `$or` and `$not`. Python answers other tests: one on a precise date,
 //! a number, a null, a statement of the page or a field of the caller's own, and one that Python refuses.
 
 use std::collections::HashSet;
@@ -10,6 +10,8 @@ use serde_json::Value;
 use crate::protocol::Reason;
 
 use super::query::space;
+
+mod days;
 
 /// How `structured_filters._canonicalize_string` spells a value of a field.
 #[derive(Clone, Copy)]
@@ -99,12 +101,13 @@ impl Expression {
     /// The tests of one field (`structured_filters._axis_test`, `lexstore._axis_test_sql`). Each is true or false of a page
     /// that states nothing, so that `NOT` keeps the page.
     fn field(&mut self, name: &str, tests: &Value, must: Must) -> Result<String, Reason> {
-        let (_, one, all, spelled) = *FIELDS.iter().find(|(field, ..)| *field == name).ok_or(UNPORTED)?;
         let tests = tests.as_object().filter(|tests| !tests.is_empty()).ok_or(UNPORTED)?;
         self.tests += 1;
         if self.tests > TESTS || (name == FILE_TYPE && must == Must::OfEqualTests) {
             return Err(UNPORTED);
         }
+        if let Some(column) = days::column(name) { return self.day_range(column, tests); }
+        let (_, one, all, spelled) = *FIELDS.iter().find(|(field, ..)| *field == name).ok_or(UNPORTED)?;
         let from = self.values.len();
         let mut parts = Vec::new();
         for (operator, operand) in tests {
@@ -215,7 +218,7 @@ mod tests {
             json!([]), json!({"status": {"$eq": "active"}}), json!({"page.type": "insight"}), json!({"page.type": {}}),
             json!({"page.type": {"$eq": null}}), json!({"page.type": {"$all": ["insight"]}}), json!({"page.tags": {"$eq": "kelp"}}),
             json!({"page.tags": {"$in": []}}), json!({"page.tags": {"$in": vec!["a"; 65]}}), json!({"page.tags": {"$all": vec!["a"; 65]}}),
-            json!({"page.tags": {"$all": []}}), json!({"page.updated": {"$gte": "2025-01-01"}}), json!({"page.type": {"$gt": "a"}}),
+            json!({"page.tags": {"$all": []}}), json!({"page.updated": {"$gte": "2025-01-01T00:00:00Z"}}), json!({"page.type": {"$gt": "a"}}),
             json!({"page.type": {"$eq": "stra\u{df}e"}}), json!({"page.domain": {"$eq": "a\u{0}"}}), json!({"$and": []}),
             json!({"$or": [{}]}), json!({"$and": [{"page.type": {"$eq": "a"}}], "page.type": {"$eq": "a"}}),
             json!({"page.domain": {"$eq": "a".repeat(VALUE + 1)}}), json!({"page.frontmatter:/kind": {"$eq": "a"}}),

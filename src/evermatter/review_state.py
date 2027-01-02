@@ -11,10 +11,13 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import context_refs, memory_refs, page_ids
 from .kbdir import managed_join
+
+if TYPE_CHECKING:
+    from .mutation_lock import VaultMutationCoordinator
 
 log = logging.getLogger(__name__)
 
@@ -588,15 +591,16 @@ class ReviewStateStore:
         self.vault_root = Path(vault_root)
         self.path = state_path(vault_root)
 
+    def coordinator(self) -> VaultMutationCoordinator:
+        """The lock of every writer of this state."""
+        from . import mutation_lock, state_paths
+
+        return mutation_lock.VaultMutationCoordinator(state_paths.state_store_root(), review_lock_identity(self.path))
+
     @contextmanager
     def locked(self, *, timeout_seconds: float = 5.0) -> Iterator[None]:
         """Serialize whole-file updates across processes with the existing coordinator."""
-        from . import mutation_lock, state_paths
-
-        coordinator = mutation_lock.VaultMutationCoordinator(
-            state_paths.state_store_root(), review_lock_identity(self.path),
-        )
-        with coordinator.hold(
+        with self.coordinator().hold(
             timeout_seconds=timeout_seconds, operation="review-state", holder_kind="reserved-state",
             publish_holder_metadata=False,
         ), _LOCK:
@@ -627,6 +631,23 @@ class ReviewStateStore:
             _SHARED[key] = (token, payload)
         return payload
 
+    def _content(self, read_limit: int | None = None) -> bytes | None:
+        """The bytes of the store, or None when the file is absent."""
+        from . import reserved_paths
+
+        try:
+            with reserved_paths._subsystem_authority_scope("review_state"):
+                return reserved_paths._read_owner_bytes(
+                    self.vault_root,
+                    self.path,
+                    "review-state",
+                    limit=_STATE_READ_LIMIT if read_limit is None else int(read_limit),
+                )
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise ValueError(f"REVIEW_STATE_INVALID: cannot read {self.path}: {exc}") from exc
+
     def load(self, *, read_limit: int | None = None) -> dict[str, Any]:
         """The store, or an empty one when the file is absent.
 
@@ -636,20 +657,16 @@ class ReviewStateStore:
         dismissal in the vault. `read_limit` raises the ceiling for the one
         recovery path allowed past it (see `recovery_read_limit`).
         """
-        from . import reserved_paths
+        return self._load(read_limit)[0]
 
+    def _load(self, read_limit: int | None = None) -> tuple[dict[str, Any], bytes | None]:
+        """What `load` returns, and the bytes that it comes from."""
+        content = self._content(read_limit)
+        if content is None:
+            return empty_state(), None
         try:
-            with reserved_paths._subsystem_authority_scope("review_state"):
-                raw = reserved_paths._read_owner_bytes(
-                    self.vault_root,
-                    self.path,
-                    "review-state",
-                    limit=_STATE_READ_LIMIT if read_limit is None else int(read_limit),
-                )
-            payload = json.loads(raw.decode("utf-8"))
-        except FileNotFoundError:
-            return empty_state()
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            payload = json.loads(content.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise ValueError(f"REVIEW_STATE_INVALID: cannot read {self.path}: {exc}") from exc
         if not isinstance(payload, dict) or payload.get("version") not in _READABLE_SCHEMA_VERSIONS:
             raise ValueError(
@@ -658,7 +675,7 @@ class ReviewStateStore:
         records = payload.get("records")
         if not isinstance(records, dict):
             raise ValueError(f"REVIEW_STATE_INVALID: records must be an object in {self.path}")
-        return _migrated(payload)
+        return _migrated(payload), content
 
     def decision(
         self,
@@ -823,58 +840,36 @@ class ReviewStateStore:
                 f"leading token of `why`, one of {sorted(set(REASON_CODES) - {DEFAULT_REASON})}"
             )
         moment = (now or dt.datetime.now(dt.UTC)).astimezone(dt.UTC)
-        timestamp = _stamp(moment)
-        with self.locked():
-            payload = self.load()
-            dispositions = payload["dispositions"]
-            from .vocabulary_notifications import PROJECTION_FAMILIES
+        is_normal = disposition == "normal"
+        # The owner's `normal` must outlive a shipped default that it overrides.
+        is_kept = not is_normal or family in DEFAULT_DISPOSITIONS
+        chosen = {"disposition": disposition, "reason": reason, "why": verbatim, "origin": origin if origin in ORIGINS else MANUAL}
 
-            vocabulary_families = (
-                (family,) if family in PROJECTION_FAMILIES else ()
-            )
-            if disposition == "normal":
-                record = dispositions.pop(family, None)
-                stored: dict[str, Any] = {
-                    "family": family,
-                    "disposition": "normal",
-                    "reason": reason,
-                    "why": verbatim,
-                    "updated_at": timestamp,
-                    "origin": origin if origin in ORIGINS else MANUAL,
-                }
-                stored["cleared"] = record is not None
-                if family in DEFAULT_DISPOSITIONS:
-                    # The owner's `normal` must outlive the shipped default it overrides.
-                    dispositions[family] = {key: value for key, value in stored.items() if key != "cleared"}
-                # An explicit normal decision begins a new adaptation epoch
-                # without erasing the durable review history.
-                payload["adaptation_resets"][family] = timestamp
-                _compact_if_due(payload, now=moment, path=self.path)
-                self._write(
-                    payload, vocabulary_refs=(), vocabulary_families=vocabulary_families
-                )
-                return stored
+        def choose(payload: dict[str, Any]) -> dict[str, Any]:
+            dispositions = payload["dispositions"]
+            previous = dispositions.pop(family, None)
             stored = {
-                "family": family,
-                "disposition": disposition,
-                "reason": reason,
-                "why": verbatim,
-                "updated_at": timestamp,
-                "origin": origin if origin in ORIGINS else MANUAL,
+                "family": family, "disposition": disposition, "reason": reason, "why": verbatim, "updated_at": _stamp(moment),
+                "origin": chosen["origin"],
             }
             # The quiet offer is made ONCE and is cleared only by an explicit
-            # reset to `normal`, which clears the whole slate above. Accepting
+            # reset to `normal`, which clears the whole slate. Accepting
             # the offer must not re-arm it, so a quiet/off write carries the
             # marker forward instead of replacing the row wholesale.
-            previous = dispositions.get(family)
-            if isinstance(previous, dict) and previous.get("quiet_offered_at"):
+            if not is_normal and isinstance(previous, dict) and previous.get("quiet_offered_at"):
                 stored["quiet_offered_at"] = previous["quiet_offered_at"]
                 if isinstance(previous.get("_quiet_offer_carrier"), dict):
                     stored["_quiet_offer_carrier"] = previous["_quiet_offer_carrier"]
-            dispositions[family] = stored
-            _compact_if_due(payload, now=moment, path=self.path)
-            self._write(payload, vocabulary_refs=(), vocabulary_families=vocabulary_families)
-        return {key: value for key, value in stored.items() if key != "_quiet_offer_carrier"}
+            if is_kept:
+                dispositions[family] = stored
+            if not is_normal:
+                return stored
+            # An explicit normal decision begins a new adaptation epoch
+            # without erasing the durable review history.
+            payload["adaptation_resets"][family] = _stamp(moment)
+            return {**stored, "cleared": previous is not None}
+
+        return self._change_choice(family, moment, {**chosen, "clears": is_normal, "is_kept": is_kept}, choose)
 
     def remove_disposition(
         self,
@@ -891,17 +886,83 @@ class ReviewStateStore:
         `normal`. No reason is required because no decision is being recorded.
         """
         moment = (now or dt.datetime.now(dt.UTC)).astimezone(dt.UTC)
-        with self.locked():
-            payload = self.load()
-            record = payload["dispositions"].pop(family, None)
-            if record is None:
-                return None
-            from .vocabulary_notifications import PROJECTION_FAMILIES
+        return self._change_choice(family, moment, None, lambda payload: payload["dispositions"].pop(family, None))
 
-            vocabulary_families = (family,) if family in PROJECTION_FAMILIES else ()
-            _compact_if_due(payload, now=moment, path=self.path)
-            self._write(payload, vocabulary_refs=(), vocabulary_families=vocabulary_families)
-        return {key: value for key, value in record.items() if key != "_quiet_offer_carrier"}
+    def _change_choice(
+        self, family: str, moment: dt.datetime, chosen: dict[str, Any] | None,
+        change: Callable[[dict[str, Any]], dict[str, Any] | None],
+    ) -> dict[str, Any] | None:
+        """Save what ``change`` makes of the state, unless it returns None, and return the record that it returns.
+
+        The Rust core makes the change first where it is asked to (`save_settings`). ``chosen`` tells it the choice.
+        """
+        from . import save_settings
+        from .vocabulary_notifications import PROJECTION_FAMILIES
+
+        families = (family,) if family in PROJECTION_FAMILIES else ()
+
+        def changed() -> tuple[dict[str, Any], dict[str, Any] | None, bytes | None]:
+            payload, content = self._load()
+            if (record := change(payload)) is not None:
+                _compact_if_due(payload, now=moment, path=self.path)
+            return payload, record, content
+
+        def write(payload: dict[str, Any]) -> None:
+            self._write(payload, vocabulary_refs=(), vocabulary_families=families)
+
+        record = None
+        if save_settings.is_served():
+            payload, record, content = changed()
+            asked = {
+                "kind": "notice", "place": save_settings.review_place(self), "rules": save_settings.review_rules(),
+                "expected": save_settings.digest(content),
+                "asked": {"family": family, "now": moment.isoformat(), "choice": chosen},
+            }
+            if record is not None and not self._is_made(asked, save_settings.ask(asked), payload, families, write):
+                record = None
+        if record is None:
+            with self.locked():
+                payload, record, _ = changed()
+                if record is not None:
+                    write(payload)
+        return None if record is None else {key: value for key, value in record.items() if key != "_quiet_offer_carrier"}
+
+    def _is_made(
+        self, asked: dict[str, Any], answer: dict[str, Any] | None, payload: dict[str, Any], families: tuple[str, ...],
+        write: Callable[[dict[str, Any]], None],
+    ) -> bool:
+        """Whether the state holds the change that the core was ``asked`` for, which makes ``payload`` of it here.
+
+        This brings the vocabulary index up to the core's change. Once another writer came after it, the index is made
+        anew, because a mark that comes after that writer's would leave the index warming for good.
+        """
+        import sqlite3
+
+        from . import save_settings, vocabulary_review_index
+
+        wanted, before, after = _encoded(payload), None, None
+        with self.locked():
+            content, mark = self._content(), vocabulary_review_index._signature(self.path)
+            # Without an answer, the core may still have made the change.
+            is_made = content == wanted
+            if answer is not None:
+                before, after = save_settings.marks(answer)
+                is_made = save_settings.found(asked, answer, wanted, (content, mark)) != save_settings.DIFFERENT
+                if not is_made and save_settings.is_own(answer, mark):
+                    write(payload)
+                    is_made = True
+            if not is_made:
+                return False
+            try:
+                if content == wanted and mark == after:
+                    vocabulary_review_index.publish_delta(
+                        self.vault_root, payload, before_signature=before, after_signature=after, vocabulary_refs=(),
+                        vocabulary_families=families)
+                else:
+                    vocabulary_review_index.rebuild(self.vault_root, review_state_path=self.path, payload=self.load())
+            except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+                log.debug("vocabulary review projection publication deferred: %s", exc)
+        return True
 
     def arm_quiet_offer(
         self,
@@ -1016,9 +1077,7 @@ class ReviewStateStore:
 
         from . import reserved_paths, vocabulary_review_index
 
-        encoded = (
-            json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
-        ).encode("utf-8")
+        encoded = _encoded(payload)
         before_signature = vocabulary_review_index._signature(self.path)
         with reserved_paths._subsystem_authority_scope("review_state"):
             reserved_paths._publish_owner_bytes(
@@ -1047,6 +1106,11 @@ class ReviewStateStore:
 # --------------------------------------------------------------------------
 # schema: the sectioned store, and the forward migration into it
 # --------------------------------------------------------------------------
+
+
+def _encoded(payload: dict[str, Any]) -> bytes:
+    """The bytes of the store, as every writer spells them."""
+    return (json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8")
 
 
 def empty_state() -> dict[str, Any]:

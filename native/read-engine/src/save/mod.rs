@@ -17,6 +17,7 @@ mod lineage;
 pub mod moved;
 mod names;
 mod original;
+mod parts;
 mod permission;
 pub mod plan;
 #[cfg(test)]
@@ -135,6 +136,40 @@ fn decider(command: Command) -> Option<Decide> {
     }
 }
 
+impl Command {
+    /// Whether the command files a Source, or an original that one can rest on. A store that names removed Sources takes
+    /// such a save from Python alone, which knows each of them by its keys.
+    pub fn files_a_source(self) -> bool {
+        match self {
+            Command::SaveSource
+            | Command::SaveEvidence
+            | Command::ReserveSourceCapture
+            | Command::SettleSourceCapture
+            | Command::ManageMemoryFile
+            | Command::ManagePacks => true,
+            Command::AddObservation
+            | Command::EditNote
+            | Command::SaveEpisode
+            | Command::CreateNote
+            | Command::SupersedeNote
+            | Command::AddRecord
+            | Command::EditRecord
+            | Command::AddPlanItem
+            | Command::EditPlanItem
+            | Command::ChangeRecords
+            | Command::DecideReviewItem
+            | Command::DismissSaves
+            | Command::MemorySettings
+            | Command::ConfigureMemory
+            | Command::ConnectMemory
+            | Command::SchemaMemory
+            | Command::CreateGuardedNote
+            | Command::SupersedeGuardedNote
+            | Command::SetGuardedNoteStatus => false,
+        }
+    }
+}
+
 pub enum Decision {
     /// Commit this plan, then give the terminal that it stored.
     Commit(Box<Plan>),
@@ -185,11 +220,13 @@ pub enum Refusal {
     NotFollowed,
     /// The worker's SQLite, or the core's own, has the WAL-reset bug.
     SqliteUnfixed,
-    /// The save needs the place of paths that the state does not hold, and the reply names them. The worker asks again
-    /// with their places.
+    /// The save needs the place of paths that the state does not hold, or the pages without a row that a link of a row may
+    /// name. The reply names the paths or the link, and the worker asks again with what it lacked.
     Unplaced,
     /// A page is not what the command read.
     Conflict,
+    /// A writer committed after the worker had looked at the files beside the store. It looks and asks again.
+    LookedBefore,
     /// The entry takes the log past its bound, and the plan has no archive for the entries that go. Python rotates it.
     LogRotation,
     /// An edit of a page's text would lose or tidy up other text.
@@ -201,6 +238,9 @@ pub enum Refusal {
     /// The side file of a page in the bin says more than a delete of this release writes. Another change has taken a
     /// statement out of the page, and whether such a page may come back is not decided.
     StatementRemoved,
+    /// The save files a Source or an original, and the store names a Source that its owner removed for good
+    /// (`txn::removed`). Whether it is this one, Python decides.
+    SourcesRemoved,
     /// The private journal could not keep the request and the old bytes, or no folder can take the record of a pointer
     /// write.
     Journal,
@@ -256,11 +296,13 @@ impl Refusal {
             Refusal::SqliteUnfixed => "sqlite_unfixed",
             Refusal::Unplaced => "unplaced",
             Refusal::Conflict => "conflict",
+            Refusal::LookedBefore => "looked_before",
             Refusal::LogRotation => "log_rotation",
             Refusal::EdgeCheck => "edge_check",
             Refusal::BytesUnkept => "bytes_unkept",
             Refusal::SideFile => "side_file",
             Refusal::StatementRemoved => "statement_removed",
+            Refusal::SourcesRemoved => "sources_removed",
             Refusal::Journal => "journal",
             Refusal::StoreDiverged => "store_diverged",
             Refusal::NoIds => "no_ids",
@@ -356,11 +398,14 @@ pub struct Request {
     /// Settings that the door resolved for this vault, as a read request carries them.
     pub state: Map<String, Value>,
     pub given: Given,
+    /// The commit generation at which the worker looked at the files beside the store. None: it looks when it confirms.
+    #[serde(default)]
+    pub looked_at: Option<u64>,
     /// The first plan can use the inputs already decoded at the door.
     #[serde(skip)]
     prepared_inputs: RefCell<Option<Inputs>>,
     #[serde(skip)]
-    unplaced: Unplaced,
+    pub(crate) unplaced: Unplaced,
     /// See `Reply::skew`.
     #[serde(skip)]
     skew: OnceLock<String>,
@@ -594,8 +639,14 @@ impl Saves {
         let deadline = received + Duration::from_millis(request.budget_ms);
         let (planned_at, decision) = {
             let mut window = store.begin_save(&request.store, deadline)?;
+            let control = window.control();
             let store = window.read(Path::new(STORE_FILE))?;
-            (txn::Point::of(store)?, decide(request, store)?)
+            // A statement that this window stopped fails as any other does: the refusal names why it was stopped.
+            let named = |refusal| match refusal {
+                Refusal::Engine(Reason::StoreError) => control.stop_reason().map_or(refusal, Refusal::from),
+                other => other,
+            };
+            (txn::Point::of(store)?, decide(request, store).map_err(named)?)
         };
         if !request.unplaced.is_empty() {
             return Err(Refusal::Unplaced);
@@ -618,12 +669,17 @@ impl Saves {
                     leases: &self.leases,
                     turn_ns: request.given.turn_ns,
                     planned_at,
+                    looked_at: request.looked_at,
                     again: &again,
                     governance: request.digests.governance.as_deref(),
                     ask,
                 };
                 let admitted = permission::Admitted::ask(&order, *plan, deadline)?;
                 let _turn = self.turn();
+                // The saves of this process wait for each other here without a limit of their own.
+                if Instant::now() >= deadline {
+                    return Err(Reason::Deadline.into());
+                }
                 let saved = txn::commit(&order, admitted, &mut reply.timings)?;
                 reply.status = Status::Saved;
                 (reply.terminal, reply.intents, reply.revision) = (saved.terminal, saved.intents, Some(saved.revision));

@@ -71,6 +71,8 @@ def heard(monkeypatch):
     monkeypatch.setattr(write_intake, "unverified_acceptance", lambda: False)
     monkeypatch.setattr(save_findings, "_told", {})
     monkeypatch.setenv("EVERMATTER_BASE_URL", "https://capture.example")
+    monkeypatch.setenv("EVERMATTER_GITHUB_USER_ID", "123456")
+    monkeypatch.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", "github:123456")
 
 
 def _changed(root, writer) -> tuple[str, str, str]:  # noqa: F811
@@ -233,7 +235,7 @@ def test_a_save_closed_in_another_process_stays_closed(stored, writer, monkeypat
                 other.stdin.write("\n")
                 other.stdin.close()
                 with contextlib.suppress(subprocess.TimeoutExpired):  # it waits for this one to end, as it should
-                    other.wait(5)
+                    other.wait(1)
             return before
 
         # Only the closing reads what is closed after it knows what is open, so the other one comes between its read and its write.
@@ -248,6 +250,18 @@ def test_a_save_closed_in_another_process_stays_closed(stored, writer, monkeypat
         other.wait()
         other.stdout.close()
     assert save_findings._open(stored) == {}
+
+
+def test_a_holder_that_never_ends_costs_a_closing_and_a_check_a_moment_only(stored, writer, monkeypatch):  # noqa: F811
+    """Catches a stuck process that keeps the store, and every save of the service behind it, for as long as it lives."""
+    token, _path = edited(stored, writer, lines=(FIRST, HEMP))
+    found = checked(stored)["differences"]
+    monkeypatch.setattr(save_findings, "HELD_SECONDS", 0.1)
+    with save_findings._closing(stored):
+        with pytest.raises(TimeoutError):
+            save_findings.close(stored, [token])
+        save_findings.hold(stored, [{"token": token, **each} for each in found])  # the check goes on and tries again at its next turn
+    assert {*save_findings._open(stored)} == {token} and save_findings.is_held(stored, token)
 
 
 def test_a_check_that_runs_during_a_closing_keeps_no_text_for_it(stored, writer):  # noqa: F811
@@ -516,6 +530,22 @@ def test_a_finding_that_comes_after_the_owner_closed_the_save_is_told(stored, wr
     assert save_check.status(stored)["differences"] == [{**other, "classes": ["page_scope_set.sha256:value"]}]
 
 
+def test_a_page_leads_to_the_saves_that_replaced_it(stored, writer, monkeypatch, capsys):  # noqa: F811
+    """Catches a person who misses a line of a page and is not told which save to ask for the earlier text, and one unreadable
+    journal that hides the saves of every other one."""
+    first, page = edited(stored, writer)
+    other, _page = edited(stored, writer, 1)
+    monkeypatch.setattr(vault_module, "resolve_local_vault", lambda: Path(stored))
+    (save_audit.journals_of(stored) / f"{'0' * 32}.jsonl").write_text("{", "utf-8")
+    capsys.readouterr()
+    assert save_route.main(["saves", page]) == 0
+    named = capsys.readouterr()
+    assert [line.split()[0] for line in named.out.splitlines()] == [first] and "1 journals could not be read" in named.err
+    assert page in save_findings.request(stored, first)["earlier_text"]
+    assert save_route.main(["saves", "Knowledge Base/No such page.md"]) == 1 and other not in capsys.readouterr().out
+    assert save_route.main(["saves"]) == 2
+
+
 @WRONG
 def test_the_owner_closes_a_finding_and_reads_its_request(stored, writer, monkeypatch, capsys, wrong):  # noqa: F811
     """Catches a false alarm that the owner cannot clear, and a request that only the journal's own file shows."""
@@ -535,14 +565,15 @@ def test_the_owner_closes_a_finding_and_reads_its_request(stored, writer, monkey
     assert told["differences"] == [] and token not in told["summary"] and save_findings.said(stored, WHO) == ((), ())
 
 
-@pytest.mark.parametrize("missing", [None, "the confirmation", "the public address"])
+@pytest.mark.parametrize("missing", [None, "the confirmation", "the public address", "the owner's sign-in"])
 def test_a_long_request_is_read_with_the_tool_of_the_assistant_first(stored, writer, monkeypatch, missing):  # noqa: F811
     """Catches a person without the machine of the service who is sent to its command line for a long request, and a notice or a
     status that promises a link where the assistant gets a command or nothing."""
     from evermatter import save_findings_review, write_intake_kept
 
-    if missing == "the public address":
-        monkeypatch.delenv("EVERMATTER_BASE_URL")
+    unset = {"the public address": "EVERMATTER_BASE_URL", "the owner's sign-in": "EVERMATTER_OWNER_OAUTH_SUBJECT"}
+    if missing in unset:
+        monkeypatch.delenv(unset[missing])
     monkeypatch.setattr(write_intake_kept, "person_parts_on", lambda: missing != "the confirmation")
     monkeypatch.setattr(save_findings, "SAID_REQUEST_CHARS", 5)
     token, _path = edited(stored, writer, lines=(FIRST, HEMP))

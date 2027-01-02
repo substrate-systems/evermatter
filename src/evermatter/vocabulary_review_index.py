@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import secrets
 import sqlite3
 import time
@@ -49,9 +50,13 @@ class PublicContinuationError(ValueError):
 
 def _signature(path: Path) -> tuple[int, int, int, int, int] | None:
     try:
-        stat = path.lstat()
+        return signature(path.lstat())
     except FileNotFoundError:
         return None
+
+
+def signature(stat: os.stat_result) -> tuple[int, int, int, int, int]:
+    """Which file it is, and when it last changed."""
     return (
         freshness.stored_file_number(stat.st_dev),
         freshness.stored_file_number(stat.st_ino),

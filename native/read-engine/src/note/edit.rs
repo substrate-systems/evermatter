@@ -15,7 +15,7 @@ use super::page::{is_skill, own_type, Side};
 use super::relations::Others;
 use super::review::{self, Previewed};
 use super::rules::Rules;
-use super::stated::{gained, rows};
+use super::stated::{gained_or_accepted, rows};
 use super::terminal::{object, texts, Note};
 use super::{back, clock, links, logged, require, tags, units, Vault};
 use crate::derive::inputs::Inputs;
@@ -117,7 +117,7 @@ pub(super) struct Pair {
     pub(super) replace_all: Option<bool>,
 }
 
-struct Call {
+pub(super) struct Call {
     note: String,
     why: String,
     change: Change,
@@ -128,12 +128,45 @@ struct Call {
     retired: Option<Vec<String>>,
 }
 
-enum Change {
+pub(super) enum Change {
     Text(Pair),
     Batch(Vec<Pair>),
     Section { heading: String, position: Position, is_made: bool, text: String },
     Body(String),
     Tags(Vec<String>),
+}
+
+/// What a command that chose the edit itself asks of it.
+pub(super) struct Chosen<'a> {
+    /// How the audit rows name the save.
+    pub(super) command: &'static str,
+    /// The relation that the caller accepted, and the path of the page that it leads to.
+    pub(super) edge: Option<(&'a str, &'a str)>,
+    /// Refuses another page than the one of the choice: by its path, and by the hash and the body of its text.
+    pub(super) fits: &'a dyn Fn(&str, &str, &str) -> Result<(), Refusal>,
+    /// The answer of the command around that of the edit.
+    pub(super) answer: &'a dyn Fn(J) -> J,
+}
+
+impl Call {
+    /// The edit alone. Refuses words that this engine does not write as Python does.
+    pub(super) fn of(note: String, why: String, change: Change, rules: &Rules) -> Result<Self, Refusal> {
+        let given: Vec<&String> = match &change {
+            Change::Text(pair) => vec![&pair.new_text],
+            Change::Batch(pairs) => pairs.iter().map(|pair| &pair.new_text).collect(),
+            Change::Section { heading, text, .. } => vec![heading, text],
+            Change::Body(text) => vec![text],
+            Change::Tags(_) => Vec::new(),
+        };
+        for text in given.into_iter().chain([&why]) {
+            require(is_plain(text, rules) && has_plain_lines(text), ArgsUnported)?;
+        }
+        // The log writes a link in another way, and quotes each line of what it is told.
+        let is_line = |text: &str| !text.contains("[[") && !text.contains(is_line_end);
+        let is_told = !matches!(&change, Change::Section { heading, .. } if !is_line(heading));
+        require(is_told && is_line(strip(&why)) && !strip(&why).is_empty(), ArgsUnported)?;
+        Ok(Call { note, why, change, reason: None, review: None, retired: None })
+    }
 }
 
 fn read(args: &Value, rules: &Rules) -> Result<Call, Refusal> {
@@ -164,23 +197,9 @@ fn read(args: &Value, rules: &Rules) -> Result<Call, Refusal> {
         }
         _ => return Err(back(ArgsUnported)),
     };
-    let given: Vec<&String> = match &change {
-        Change::Text(pair) => vec![&pair.new_text],
-        Change::Batch(pairs) => pairs.iter().map(|pair| &pair.new_text).collect(),
-        Change::Section { heading, text, .. } => vec![heading, text],
-        Change::Body(text) => vec![text],
-        Change::Tags(_) => Vec::new(),
-    };
-    for text in given.into_iter().chain([&wire.why]) {
-        require(is_plain(text, rules) && has_plain_lines(text), ArgsUnported)?;
-    }
-    // The log writes a link in another way, and quotes each line of what it is told.
-    let is_line = |text: &str| !text.contains("[[") && !text.contains(is_line_end);
-    let is_told = !matches!(&change, Change::Section { heading, .. } if !is_line(heading));
-    require(is_told && is_line(strip(&wire.why)) && !strip(&wire.why).is_empty(), ArgsUnported)?;
+    let call = Call::of(wire.note, wire.why, change, rules)?;
     let review = wire.review.map(Previewed::read).transpose()?;
-    let (reason, retired) = (reason(wire.unlinked_reason)?, wire.retire_units);
-    Ok(Call { note: wire.note, why: wire.why, change, reason, review, retired })
+    Ok(Call { reason: reason(wire.unlinked_reason)?, review, retired: wire.retire_units, ..call })
 }
 
 /// What the caller's words become on the page, and what the caller sees of the page.
@@ -262,8 +281,19 @@ impl Writer<'_, '_> {
 
 pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     let vault = Vault::of(request, store)?;
+    let call = read(&request.args, &vault.rules)?;
+    made(request, store, &vault, call, None)
+}
+
+/// The edit, as `edit_memory` or as the command that chose it.
+pub(super) fn made(
+    request: &Request,
+    store: &Connection,
+    vault: &Vault,
+    call: Call,
+    chosen: Option<Chosen>,
+) -> Result<Plan, Refusal> {
     let (inputs, rules) = (&*vault.inputs, &vault.rules);
-    let call = read(&request.args, rules)?;
     settled(store, inputs, rules)?;
     // Python brings the index pages up to date on every edit.
     rules.listing.as_ref().ok_or_else(|| back(VaultLayout))?.check(store)?;
@@ -320,8 +350,11 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         require(!links::may_name_a_unit(store, &inputs.layout, rules, &held.path)?, PageUnported)?;
     }
 
-    let page = |text| if tagged.is_none() { held.edited_page(store, &vault, text) } else { held.page(store, &vault, text) };
+    let page = |text| if tagged.is_none() { held.edited_page(store, vault, text) } else { held.page(store, vault, text) };
     let (before, after) = (page(&held.text)?, page(&new.text)?);
+    if let Some(chosen) = &chosen {
+        (chosen.fits)(&held.path, &before.source_hash, edited::body(&held.text.stored))?;
+    }
     let (note, units) = (Side::of(&after, rules)?, units(&after)?);
     // Python keeps no note without a unit. The page of an Entity or of a skill may have none.
     require(!units.is_empty() || !own_type(&after, rules)?.1.is_compiled, PageUnported)?;
@@ -332,13 +365,15 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     // A relation of a skill counts for nothing, and what Python says of one is not ported.
     require(!is_skill(&after) || told.iter().all(Vec::is_empty), PageUnported)?;
     let was = Side::of(&before, rules)?;
-    let gained = gained(Some((told[0].as_slice(), &was)), (told[1].as_slice(), note.side), names.names(), &mut others)?;
+    let sides = (Some((told[0].as_slice(), &was)), (told[1].as_slice(), note.side));
+    let accepted = chosen.as_ref().and_then(|chosen| chosen.edge);
+    let gained = gained_or_accepted(sides.0, sides.1, names.names(), &mut others, accepted)?;
     let told = ([&*told[0], &told[1]], gained);
     let record = logged::edited(&held, &after, rules, (op, &call.why), &times, told)?;
     let told = format!("> Edit via evermatter. {} Changed: {changed}.{record}", strip(&call.why));
-    let (vault, held, before, after) = (&vault, &held, &before, &after);
+    let (held, before, after) = (&held, &before, &after);
     let edit = Edit {
-        command: COMMAND,
+        command: chosen.as_ref().map_or(COMMAND, |chosen| chosen.command),
         operation: OPERATION,
         logged: (op, second, told),
         stamp: second,
@@ -359,7 +394,11 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
             leaf.push(("edits_applied", J::Int(pairs.len() as i64)));
         }
         leaf.extend([("warnings", texts(warnings)), ("semantic", semantic)]);
-        Ok(object(leaf))
+        let leaf = object(leaf);
+        Ok(match &chosen {
+            Some(chosen) => (chosen.answer)(leaf),
+            None => leaf,
+        })
     };
     sides.plan(names.names(), edit, new.body.clone(), others, request.given.ids(), leaf)
 }

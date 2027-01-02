@@ -103,6 +103,8 @@ DISK_FLOOR_BYTES = 64 << 20
 REACH_MS = save_settle.FRESH_MS + 600_000
 #: How many wrong saves the summary shows, and how many places of damage in the store's chain the record names.
 SHOWN_FOUND, KEPT_DAMAGED = 5, 50
+#: Of how many earlier releases the record keeps what the checks found of their requests.
+KEPT_RELEASES = 30
 #: A save at which every check ends is given up after at least this many tries of its own, the last one at least this long after
 #: the first: as a wrong one where the check's own error ended so many, and else without a verdict.
 TRIES, TRIED_MS, CHECK_FAILED, CHECK_RAN_OUT = 5, 3_600_000, "check_failed", "check_ran_out"
@@ -165,6 +167,10 @@ class _Record(TypedDict):
     release: str
     since_ms: int
     commands: dict[str, dict[str, dict[str, int]]]
+    #: What it found of the requests of each operation (`save_audit.Report.requests`), and ``different``: its wrong saves.
+    requests: dict[str, dict[str, int]]
+    #: The same of each earlier release that had any, the oldest first, and at most `KEPT_RELEASES` of them.
+    earlier: dict[str, dict[str, dict[str, int]]]
     #: Every save up to this time is accounted for, and so are the ``judged`` ones after it.
     through_ms: int
     judged: list[_Token]
@@ -277,12 +283,19 @@ def _begun(vault: Path, now_ms: int) -> dict[str, Any]:
 
 
 def _record(vault: Path, now_ms: int) -> dict[str, Any]:
-    """The record of this release. What the checks found right speaks for one release. What an earlier one left wrong, unjudged
-    or waiting stays, and the pass of this release makes the scope set of each page that waits for one."""
+    """The record of this release. What the checks of a release found of its requests is kept under its name, for the proof of an
+    operation (design D10). What an earlier one left wrong, unjudged or waiting stays, and the pass of this release makes the
+    scope set of each page that waits for one."""
     kept = _read(vault)
     record = kept or _begun(vault, now_ms)
     if record["release"] != __version__:
-        record |= {"release": __version__, "since_ms": now_ms, "commands": {}}
+        if record["requests"]:
+            before = record["earlier"].pop(record["release"], {})
+            record["earlier"][record["release"]] = {
+                name: dict(Counter(before.get(name, {})) + Counter(record["requests"].get(name, {})))
+                for name in {**before, **record["requests"]}}
+            record["earlier"] = dict([*record["earlier"].items()][-KEPT_RELEASES:])
+        record |= {"release": __version__, "since_ms": now_ms, "commands": {}, "requests": {}}
     if kept is None:
         # No check of this release can say what the writers of an older one should have made.
         _leave(record, save_audit.ANOTHER_RELEASE, _tokens(vault, 0, min(record["through_ms"], now_ms - REACH_MS)))
@@ -374,6 +387,8 @@ def holds(vault: Path) -> bool:
     try:
         record = _read(vault) or _begun(vault, now_ms)
         _let_go(vault, record)  # at once, and not at the next turn of the thread
+        if record["owed"]:  # a command found wrong, whose switch could not be turned off yet, so none is trusted
+            return True
         waiting = _unproven(record, _unchecked(vault, record, now_ms))
     except Exception:  # noqa: BLE001 - what cannot be asked cannot say that a check stands behind the next save
         log.warning("whether the checks of the saves are behind could not be read, so Python saves", exc_info=True)
@@ -395,7 +410,7 @@ def check_now(vault: Path, *, stop: threading.Event) -> float | None:
     again, or None when nothing is left to do."""
     from . import save_route
     from .collection_store import connection
-    from .save_audit_saves import command_of, made_ms
+    from .save_audit_saves import command_of, made_ms, operation
 
     now_ms = _now_ms()
     record = _record(vault, now_ms)
@@ -467,7 +482,8 @@ def check_now(vault: Path, *, stop: threading.Event) -> float | None:
         left = []
         if reason == CHECK_FAILED:  # nothing vouches for this save, so it counts as a wrong one of its command
             _leave(record, reason, [token])
-            report.take({"text": command_of(order, token), "token": token, "page": None, "classes": [reason]})
+            report.take({"text": command_of(order, token), "token": token, "page": None, "classes": [reason],
+                         "operation": operation(order, token)})
         else:
             _give_up(record, reason, command_of(order, token), token)
     record["pages"] = [page for page in record["pages"] if page not in pages]
@@ -617,6 +633,11 @@ def _keep(
     record["unread"] = dict(Counter(record["unread"]) + report.unread)
     record["damaged_at"] = sorted({*record["damaged_at"], *report.damaged})[-KEPT_DAMAGED:]
     at, known = _now(), save_findings.known(vault, record["found"])
+    # Two turns can each find something else wrong in one save. `_tell` keeps names of saves that are not wrong.
+    before = {token for token, _page, cls in known if cls not in (CHECKS_HOLD, SCOPE_UNMADE, CHECK_RAN_OUT)}
+    for name in {*report.requests, *report.wrong}:
+        figures = report.requests.get(name, Counter()) + Counter({"different": len(report.wrong.get(name, set()) - before)})
+        record["requests"][name] = dict(Counter(record["requests"].get(name, {})) + figures)
     found = [{"at": at, "release": __version__, **each, "classes": news} for each in report.examples
              if (news := [cls for cls in each["classes"] if (each["token"], each["page"], cls) not in known])]
     record["found"] = [*record["found"], *found]  # every one: the owner closes them, and the withdrawal ends their number
@@ -693,7 +714,10 @@ def _status(vault_root: Path | None) -> dict[str, Any]:
                               if vault_root is not None and _record_path(Path(vault_root)).exists() else "")}
     commands = {command: {check: save_audit._figures(Counter(count)) for check, count in checks.items()}
                 for command, checks in sorted(record["commands"].items())}
-    shares = {command: save_audit._by_request(checks, save_audit.ANOTHER_RELEASE) for command, checks in commands.items()}
+    shares, *before = ({name: save_audit._by_request(save_audit._figures(Counter(count)), save_audit.ANOTHER_RELEASE)
+                        for name, count in sorted(requests.items())} for requests in (record["requests"], *record["earlier"].values()))
+    releases = dict(zip(record["earlier"], before, strict=True))
+    releases[record["release"]] = save_audit.in_sum({"now": shares, "before": releases.pop(record["release"], {})})  # it can come back
     now_ms = _now_ms()
     try:
         tokens = _unchecked(Path(vault_root), record, now_ms)
@@ -719,9 +743,10 @@ def _status(vault_root: Path | None) -> dict[str, Any]:
                   else save_audit.INCOMPLETE if waiting != 0 or any(
                       record[name] for name in ("unread", "left", "damaged_at", "dropped", "pages"))
                   else save_audit.EQUAL if judged else save_audit.INCOMPLETE if shares else save_audit.NO_SAVES),
-        "summary": _summary(record, commands, shares, waiting, is_held, beside),
-        "release": record["release"], "since": _day(record["since_ms"]), "commands": commands, "judged_by_request": shares,
-        "mostly_unjudged": _mostly_unjudged(shares), "saves_unread": record["unread"], "waiting": waiting,
+        "summary": _summary(record, commands, shares, releases, waiting, is_held, beside),
+        "release": record["release"], "since": _day(record["since_ms"]), "commands": commands,
+        "judged_by_request": save_audit.in_sum(releases), "judged_by_release": releases,
+        "mostly_unjudged": save_audit._few_judged(shares), "saves_unread": record["unread"], "waiting": waiting,
         "scope_sets_waiting": len(record["pages"]), "scope_sets_wait_for": record["pages"],
         "waits_because": cause, "python_saves_until_checked": is_held, "python_saves_until_seen": _holding(record),
         "ended_at_these_saves": [*record["stuck"]], "never_judged": record["left"], "history_damaged_at": record["damaged_at"],
@@ -813,11 +838,6 @@ def _day(at_ms: int) -> str:
     return dt.datetime.fromtimestamp(at_ms / 1000, dt.UTC).date().isoformat()
 
 
-def _mostly_unjudged(shares: dict[str, dict[str, int]]) -> list[str]:
-    return [command for command, share in shares.items()
-            if share["saves"] >= save_audit.TELLING_SAVES and share["judged"] < share["saves"] * save_audit.JUDGED_SHARE]
-
-
 def _not_judged(checks: dict[str, Any]) -> dict[str, int]:
     """Why requests of a command were not judged, and how often a rule failed, whatever it was about."""
     counts = dict((checks.get("asked") or {}).get("unchecked") or {})
@@ -826,8 +846,8 @@ def _not_judged(checks: dict[str, Any]) -> dict[str, int]:
 
 
 def _summary(
-    record: dict[str, Any], commands: dict[str, dict[str, Any]], shares: dict[str, dict[str, int]], waiting: int | None,
-    is_held: bool, beside: _LookedUp,
+    record: dict[str, Any], commands: dict[str, dict[str, Any]], shares: dict[str, dict[str, int]],
+    releases: dict[str, dict[str, dict[str, int]]], waiting: int | None, is_held: bool, beside: _LookedUp,
 ) -> str:
     """What the owner reads."""
     from .save_audit_saves import EARLIER_UNKEPT
@@ -861,12 +881,13 @@ def _summary(
         f"Since {_day(record['since_ms'])}, {saves} saves of the save core were checked right after their commit, and {judged} of "
         "them were judged by what their requests asked for.",
         judged and not any(each["check"] for each in record["found"]) and "No difference was found in these.",
+        save_audit.said_of(releases),
         reasons and "Not judged: " + "; ".join(
             f"{command} ({', '.join(f'{reason} {count}' for reason, count in counts.items())})" for command, counts in reasons.items()) + ".",
         any("changed_since" in counts for counts in reasons.values())
         and "A later save had already replaced what the saves under changed_since wrote, and this check does not come back to them. The daily audit still "
             "looks at each of them, with the requests of all saves of its day.",
-        (few := _mostly_unjudged(shares)) and f"Fewer than half of the saves of {', '.join(few)} could be judged, so these checks do not "
+        (few := save_audit._few_judged(shares)) and f"Fewer than half of the saves of {', '.join(few)} could be judged, so these checks do not "
                                               "speak for them.",
         unread and f"{unread} saves could not be read whole.",
         record["damaged_at"] and "The history of the store was already damaged before some saves, at entry "

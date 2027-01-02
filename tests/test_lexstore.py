@@ -301,7 +301,7 @@ def test_backend_env_reader_defaults(monkeypatch):
     monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "fts5")
     assert lexstore.backend() == "fts5"
     # A typo must not silently disable the kill switch someone reached for,
-    # nor hard-fail search — unrecognized values mean `auto` (vecstore idiom).
+    # nor hard-fail search — unrecognized values mean `auto`.
     monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "bogus")
     assert lexstore.backend() == "auto"
 

@@ -909,8 +909,6 @@ requires-dist = [
     { name = "snowballstemmer", specifier = "==3.1.0" },
     { name = "speechbrain", marker = "extra == 'diarization'", specifier = ">=1.1" },
     { name = "sqlalchemy", specifier = ">=2.1.4,<3" },
-    { name = "sqlite-vec", marker = "extra == 'embeddings'", specifier = ">=0.1.6" },
-    { name = "sqlite-vec", marker = "extra == 'embeddings-onnx'", specifier = ">=0.1.6" },
     { name = "sse-starlette", specifier = ">=3.4,<4" },
     { name = "striprtf", marker = "extra == 'media-cpu'", specifier = ">=0.0.33" },
     { name = "textual", marker = "extra == 'tui'", specifier = ">=6.0" },

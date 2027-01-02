@@ -14,7 +14,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::Save;
-use crate::derive::inputs::{is_markdown, Layout};
+use crate::derive::inputs::{is_markdown, Layout, Unplaced};
 use crate::derive::resolve::{Found, Names};
 use crate::derive::unicode::{require_assigned, strip, Version};
 use crate::edge::text::fields::claim;
@@ -84,8 +84,9 @@ pub struct Rules {
     layout: Layout,
     /// The page that every save adds a line to.
     log: String,
-    /// The pages that a link may name and that have no row, each with its title.
-    loose: BTreeMap<String, String>,
+    /// The pages that a link may name and that have no row, each with its title. Null where nobody looked for them, which
+    /// takes a walk of the vault: the row that needs them asks.
+    loose: Option<BTreeMap<String, String>>,
     /// Whether a removed page may still be there, which no caller sees.
     has_tombstones: bool,
     /// The most notes of one kind in a reply, and the most pages that a warning names.
@@ -116,6 +117,8 @@ pub struct Links {
     pub rules: Rules,
     vault: PathBuf,
     version: Version,
+    /// The text for which the state lacks the loose pages.
+    unplaced: Unplaced,
     /// What each title or path was found to name.
     asked: Vec<(String, Named)>,
     /// The warning of each field and value that was stored as written.
@@ -127,10 +130,11 @@ pub struct Links {
 }
 
 impl Links {
-    pub fn new(rules: Rules, vault: PathBuf, unicode: &str) -> Result<Links, Refusal> {
+    pub fn new(rules: Rules, vault: PathBuf, unicode: &str, unplaced: Unplaced) -> Result<Links, Refusal> {
         let version = Version::try_from(unicode.to_owned()).map_err(|_| back(RegistrySkew))?;
         Ok(Links {
-            rules, vault, version, asked: Vec::new(), warned: Vec::new(), without_page: Vec::new(), changed: Vec::new(),
+            rules, vault, version, unplaced, asked: Vec::new(), warned: Vec::new(), without_page: Vec::new(),
+            changed: Vec::new(),
         })
     }
 
@@ -216,15 +220,19 @@ impl Links {
         let paths = [format!("{key}.md"), format!("{}.md", layout.join(key))];
 
         self.settled(store)?;
+        let Some(loose) = &self.rules.loose else {
+            self.unplaced.add(text);
+            return Err(Refusal::Unplaced);
+        };
         let mut names = Names::over(store)?;
-        for (path, title) in &self.rules.loose {
+        for (path, title) in loose {
             names.add(path, title, layout);
         }
         let found = match names.find(name, layout)? {
             Found::Pages(_, pages) => pages,
             Found::Nothing(_) => Vec::new(),
         };
-        require(!found.iter().chain(&paths).any(|path| self.rules.loose.contains_key(path)), NameUnresolved)?;
+        require(!found.iter().chain(&paths).any(|path| loose.contains_key(path)), NameUnresolved)?;
         let mut held = None;
         for path in &paths {
             if held.is_none() && is_stored(store, path)? {
@@ -402,12 +410,34 @@ mod tests {
     const ID: &str = "0e4a3b56-1f0c-4a55-8c53-0a55d5d1a001";
 
     fn links() -> Links {
+        links_beside(serde_json::json!({}), Unplaced::default())
+    }
+
+    fn links_beside(loose: Value, unplaced: Unplaced) -> Links {
         let rules = serde_json::from_value(serde_json::json!({
             "layout": {"prefix": "Knowledge Base/", "outside": [], "curated": []}, "log": "Knowledge Base/log.md",
-            "loose": {}, "has_tombstones": false, "most_notes": 2, "most_candidates": 3, "classes": [],
+            "loose": loose, "has_tombstones": false, "most_notes": 2, "most_candidates": 3, "classes": [],
             "kept_classes": [], "disclosure": null, "roles": [],
         }));
-        Links::new(rules.unwrap(), PathBuf::new(), "16.0.0").ok().unwrap()
+        Links::new(rules.unwrap(), PathBuf::new(), "16.0.0", unplaced).ok().unwrap()
+    }
+
+    #[test]
+    fn a_title_asks_for_the_loose_pages_and_no_reference_does() {
+        let store = Connection::open_in_memory().unwrap();
+        let empty = "CREATE TABLE store_derivation_queue(path,claim); CREATE TABLE projection_state(path);\
+                     CREATE TABLE pages(path,in_vault); CREATE TABLE store_pages(path,body);\
+                     CREATE TABLE wikilink_keys(path,title_key);";
+        store.execute_batch(empty).unwrap();
+        let unplaced = Unplaced::default();
+        let mut links = links_beside(Value::Null, unplaced.clone());
+        assert!(links.spelled(&store, "home", &J::Str(format!("exomem://memory/{ID}"))).is_ok());
+        // What is Python's in any case takes no walk.
+        assert!(links.spelled(&store, "home", &J::str("[[Quay#Berths]]")).is_err());
+        assert!(unplaced.is_empty());
+        let asked = links.spelled(&store, "home", &J::str("[[Quay]]"));
+        assert!(matches!(asked, Err(Refusal::Unplaced)));
+        assert_eq!(unplaced.list(), ["[[Quay]]"]);
     }
 
     #[test]

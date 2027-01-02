@@ -378,10 +378,23 @@ fn ends<'e>(
 /// (`relation_barrier.evaluate`), as does one that replaces what it names.
 pub fn gained(
     before: Option<(&[Row], &Side)>,
-    (own, note): (&[Row], &Side),
+    after: (&[Row], &Side),
     names: &Names,
     others: &mut Others,
 ) -> Result<Vec<J>, Refusal> {
+    gained_or_accepted(before, after, names, others, None)
+}
+
+/// The same where the caller accepted one relation, by its name and the path of the page that it leads to, which needs
+/// no other review (`relation_barrier._accepted`).
+pub fn gained_or_accepted(
+    before: Option<(&[Row], &Side)>,
+    (own, note): (&[Row], &Side),
+    names: &Names,
+    others: &mut Others,
+    accepted: Option<(&str, &str)>,
+) -> Result<Vec<J>, Refusal> {
+    let bare = |path: &str| path.strip_suffix(".md").unwrap_or(path).to_owned();
     let (inputs, rules) = (others.inputs, others.rules);
     let compared = |(rows, by): (&[Row], &Side)| {
         let mut rows: Vec<Row> = rows.iter().filter(|row| row.is_compared()).cloned().collect();
@@ -403,16 +416,27 @@ pub fn gained(
             *held.entry(edge(row, by, names, others)?.0).or_default() += 1;
         }
     }
+    // Python keeps a relation between two Entities as a promotion, also one that an edit adds, and of these only a new
+    // Entity's are ported (`hub::promoted`).
+    let is_edited_entity = before.is_some() && note.kind.is_entity();
     let (mut gained, mut seen) = (Vec::new(), HashMap::new());
     for row in &new {
         let canonical = &row.meaning(inputs, rules)?.canonical;
         let relation = rules.relations.get(canonical).ok_or_else(|| back(PageUnported))?;
-        require(relation.is_addable && !rules.replacement.relations.contains(canonical), ArgsUnported)?;
+        let is_open = |to: Option<&str>| {
+            let is_same = |path: &str| to.is_none_or(|to| bare(to) == bare(path));
+            relation.is_addable || accepted.is_some_and(|(name, path)| name == canonical && is_same(path))
+        };
+        require(is_open(None) && !rules.replacement.relations.contains(canonical), ArgsUnported)?;
         // Nothing proves that a unit without a name is the same one after a later save.
         if !row.has_lasting_ends() {
+            require(relation.is_addable, ArgsUnported)?;
+            require(!is_edited_entity, PageUnported)?;
             continue;
         }
         let (key, from, path, class) = edge(row, note, names, others)?;
+        require(is_open(Some(path.as_str())), ArgsUnported)?;
+        require(!is_edited_entity || class != Some("entity_to_entity"), PageUnported)?;
         if let Some(count) = held.get_mut(&key).filter(|count| **count > 0) {
             *count -= 1;
             continue;

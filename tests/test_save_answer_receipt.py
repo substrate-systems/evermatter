@@ -70,10 +70,10 @@ def _hold_the_append(monkeypatch: pytest.MonkeyPatch, *, then=None) -> threading
     return release
 
 
-def _slow_save(root: Path, key: str):
+def _slow_save(root: Path, key: str, save: dict = _APPEND):
     token = request_budget.set_current(request_budget.RequestBudget(seconds=request_budget.DELIVERY_RESERVE_SECONDS + 4.0))
     try:
-        return call(root, "record_memory", idempotency_key=key, **_APPEND)
+        return call(root, "record_memory", idempotency_key=key, **save)
     finally:
         request_budget.reset_current(token)
 

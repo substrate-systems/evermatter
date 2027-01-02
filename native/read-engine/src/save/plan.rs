@@ -55,6 +55,9 @@ pub enum Write {
     Create { page: PageRef, plain: Option<PageRef>, body: Body },
     /// New bytes for a stored page. The plan must also hold the history entry `kept_by`, made from the bytes of `base`.
     Replace { page: PageRef, base: Base, body: Body, kept_by: HistoryId },
+    /// A stored page that keeps every byte, while the plan's relations change what is known of it. The commit checks that it
+    /// still says what the command read, and the door follows it as it follows every page of a save.
+    Kept { page: PageRef, base: Base },
     /// The entry that a `Replace` names.
     History(HistoryEntry),
     /// One declared field of the page's header, and no other byte of it (`pointer::prove`). The `record` holds the text
@@ -128,6 +131,7 @@ impl Write {
             Write::History(entry) => entry.page(),
             Write::Create { page, .. }
             | Write::Replace { page, .. }
+            | Write::Kept { page, .. }
             | Write::Pointed { page, .. }
             | Write::Shared { page, .. }
             | Write::Anchors { page, .. }
@@ -169,6 +173,7 @@ impl Write {
         match self {
             Write::Moved { base, .. } => Some(base),
             Write::Replace { base, .. }
+            | Write::Kept { base, .. }
             | Write::Pointed { base, .. }
             | Write::Anchors { base, .. }
             | Write::Superseded { base, .. }

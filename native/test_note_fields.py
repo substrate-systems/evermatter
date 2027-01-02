@@ -33,8 +33,8 @@ GIVEN_BACK: dict[str, dict[int, str]] = {
     "fields_old_words": dict.fromkeys([1, 7, 8, 9, 10, 11, 12, 13, 15], "args_unported"),
     "fields_same_twice": {1: "args_unported"},  # Python keeps no history of it, and the engine's plan always does
     # A project key, for which Python also writes the registry of the projects; with a reason for no relation, a page
-    # that is or becomes no current one; and a page that becomes one whose relations are reviewed.
-    "fields_places": {**dict.fromkeys([2, 3, 5, 6, 8], "args_unported"), 7: "page_unported"},
+    # that is or becomes no current one; a page that becomes one whose relations are reviewed; and a status in capitals.
+    "fields_places": {**dict.fromkeys([2, 3, 5, 6, 8, 9], "args_unported"), 7: "page_unported"},
     "fields_python_keeps": dict.fromkeys([1, 2, *range(4, 16)], "args_unported"),
     # A name that another page has, a field that is only spelled like that of the names, and names that the page has.
     "fields_names": dict.fromkeys([5, 6, 7, 8], "args_unported"),
@@ -125,7 +125,7 @@ def test_the_names_of_one_call_are_not_kept_for_the_next(tmp_path: Path, monkeyp
     class Kept:
         root = tmp_path
 
-        def state(self, _owners: object, _asked: object) -> dict:
+        def state(self, *_given: object) -> dict:
             return kept
 
     monkeypatch.setattr(save_state_fields_note.entity_candidates, "claimed_names", lambda _root, names: dict.fromkeys(names, ("a.md",)))

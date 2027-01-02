@@ -13,15 +13,16 @@ added to a leaf needs no change here.
 
 from __future__ import annotations
 
+import functools
 import json
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from difflib import get_close_matches
 from pathlib import Path
-from typing import Annotated, Any, Literal, get_args
+from types import UnionType
+from typing import Annotated, Any, Literal, Union, get_args, get_origin
 
 from pydantic import (
-    AfterValidator,
     BaseModel,
     BeforeValidator,
     ConfigDict,
@@ -40,6 +41,7 @@ from . import (
     sensitivity_classes,
     serving_vault,
     vault_skills,
+    word_match,
 )
 from .context_refs import parse_ref
 from .episode_capture import MAX_ABOUT_ENTRIES, MAX_DECIDED, MAX_SUBJECT_CHARS, recap_items
@@ -52,10 +54,37 @@ from .source_taxonomy import MAX_DOMAIN_CHARS
 from .speech_tracks import MAX_TRACKS
 
 
+@functools.cache
+def _closed_words(model: type[BaseModel]) -> Mapping[str, Mapping[str, str]]:
+    """The spellings of each field of a wire model that takes one word of a closed list."""
+
+    def listed(annotation: Any) -> tuple[str, ...]:
+        if get_origin(annotation) is Literal:
+            return tuple(word for word in get_args(annotation) if isinstance(word, str))
+        return tuple(word for part in get_args(annotation) for word in listed(part)
+                     if get_origin(annotation) in (Union, UnionType, Annotated))
+
+    return {name: word_match.known(words) for name, item in model.model_fields.items()
+            if (words := listed(item.annotation))}
+
+
 class Wire(BaseModel):
     """Base of every wire model: unknown fields and loose types are refused, as the server does."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _spell_closed_words(cls, sent: Any) -> Any:
+        """Each word of a closed list as the list spells it, so `Replace Text` is `replace_text`.
+
+        Such a word chooses what the call does, so only another spelling of it counts and never a near word.
+        """
+        if not isinstance(sent, Mapping):
+            return sent
+        words = _closed_words(cls)
+        meant = {name: word_match.same_word(sent[name], listed) for name, listed in words.items() if name in sent}
+        return {**sent, **{name: word for name, word in meant.items() if word is not None}}
 
 
 Detail = Literal["compact", "full"]
@@ -311,29 +340,6 @@ def _spelled_links(links: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
 
 
 # --- Shared field types ---------------------------------------------------------------------
-
-
-def _not_a_record_key(written_by: str, queried_by: str) -> AfterValidator:
-    """Refuse a bare record key as a row id, before the call translates or queues.
-
-    A key names no version of its row, so no stale-edit check can guard an edit by it. The row id that
-    `written_by` returns, or that `queried_by` returns per row, carries the version the caller saw.
-    The check reads the value's shape only and no page; any other string is left to the commit.
-    """
-
-    def check(value: str) -> str:
-        # Deferred: collection_refs reads the whole Records stack.
-        from .collection_refs import ID_SLOT_RULE, is_record_key
-
-        if is_record_key(value):
-            raise PydanticCustomError(
-                "record_key",
-                "this looks like a record key or another memory id; pass the row `id` from the "
-                f"{written_by} reply, or the row's {ID_SLOT_RULE} from {queried_by}; nothing was saved",
-            )
-        return value
-
-    return AfterValidator(check)
 
 
 def _row_id_text(written_by: str, queried_by: str) -> BeforeValidator:
@@ -1529,12 +1535,28 @@ class AddRecord(Wire):
 
 
 def _row_item(wire: dict[str, Any]) -> dict[str, Any]:
-    """The row's fields. A `sensitivity` argument joins the item's own classes in its `sensitivity` field."""
+    """The row's fields. A `sensitivity` argument joins the item's own classes in its `sensitivity` field.
+
+    A value of the item that is no list joins as it is, so the row's checks judge it and it is never lost.
+    """
     item = wire["item"]
     if wire.get("sensitivity") is None:
         return item
-    held = item.get("sensitivity")
-    return {**item, "sensitivity": [*(held if isinstance(held, list) else []), *wire["sensitivity"]]}
+    own = item.get("sensitivity")
+    kept = own if isinstance(own, list) else [] if own is None else [own]
+    return {**item, "sensitivity": [*kept, *wire["sensitivity"]]}
+
+
+def _declares_label(call: dict[str, Any]) -> dict[str, Any]:
+    """`call` with the row's `sensitivity` field among its `new_fields`, for a call that uses the tool's own argument.
+
+    The argument is the tool's, so the collection need not know it: the save adds the field to a collection that
+    lacks it, and a field that the collection declares adds nothing. A malformed `new_fields` stays for its refusal.
+    """
+    names = call.get("new_fields")
+    if names is not None and not isinstance(names, list) or "sensitivity" in (names or ()):
+        return call
+    return {**call, "new_fields": [*(names or ()), "sensitivity"]}
 
 
 def _add_record(wire: dict[str, Any], ctx: Context) -> Translated:
@@ -1544,13 +1566,14 @@ def _add_record(wire: dict[str, Any], ctx: Context) -> Translated:
         "new_collection": wire.get("new_collection"), "effective_at": wire.get("effective_at"),
         "response_detail": wire.get("detail"),
     }
-    return "record_memory", _leaf_call(wire, "options", ctx, "record_memory", "add_record", leaf)
+    labelled = wire.get("sensitivity") is not None
+    call = _leaf_call(wire, "options", ctx, "record_memory", "add_record", leaf)
+    return "record_memory", _declares_label(call) if labelled else call
 
 
 class EditRecord(Wire):
     collection: str
-    record: Annotated[str, _row_id_text("add_record or edit_record", "query_records"),
-                      _not_a_record_key("add_record or edit_record", "query_records")] = Field(
+    record: Annotated[str, _row_id_text("add_record or edit_record", "query_records")] = Field(
         description="The row id from query_records, or the row's own id when the collection has an id column.")
     changes: dict[str, Any] = Field(description="Columns to change, by name.")
     why: str
@@ -1564,6 +1587,28 @@ class EditRecord(Wire):
         default=None, description="Rare settings: new_fields, references (new field: collection title or ref); "
                                   "delete_fields; corrects, the transition id in the reply of a write to correct.")
     detail: Detail | None = _DETAIL
+
+    @model_validator(mode="before")
+    @classmethod
+    def _delete_fields_in_options(cls, call: Any) -> Any:
+        """Read a `delete_fields` that a caller wrote beside `options` as the option that it is.
+
+        The schema does not show this place. A call that gives both, with different lists, is refused.
+        """
+        if not isinstance(call, Mapping) or "delete_fields" not in call:
+            return call
+        options = call.get("options")
+        if options is not None and not isinstance(options, Mapping):
+            return call
+        beside = call["delete_fields"]
+        inside = (options or {}).get("delete_fields")
+        if beside is not None and inside is not None and beside != inside:
+            raise PydanticCustomError(
+                "delete_fields_twice",
+                "`delete_fields` is given twice with different values; send it once, inside `options`",
+            )
+        rest = {key: value for key, value in call.items() if key != "delete_fields"}
+        return rest if beside is None else {**rest, "options": {**(options or {}), "delete_fields": beside}}
 
 
 def _edit_record(wire: dict[str, Any], ctx: Context) -> Translated:
@@ -1637,7 +1682,6 @@ class EditPlanItem(Wire):
     plan_item: Annotated[
         str,
         _row_id_text("add_plan_item or edit_plan_item", "query_plan_items"),
-        _not_a_record_key("add_plan_item or edit_plan_item", "query_plan_items"),
     ] = Field(description="The item id that query_plan_items returned.")
     why: str
     changes: dict[str, Any] | None = Field(
@@ -1850,7 +1894,7 @@ _NOTE_INVERSE = {"validate_only": "preview", "response_detail": "detail", "trans
 # The closed field spellings shared by existing-unit edits and their previews.
 _OBSERVATION_EDIT_INVERSE = {
     "path": "note", "unit": "observation", "unit_ref": "observation",
-    "content": "text", "reason": "why", **_NOTE_INVERSE,
+    "content": "text", "relations": "links", "reason": "why", **_NOTE_INVERSE,
 }
 
 TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict -- the closed set of typed tool names the surface lists.
@@ -1878,7 +1922,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           [Route("read_public_page")], idempotent=True,
           claims=(("read_public_page", "read"),)),
     _tool("create_note", "Create note",
-          "Save a conclusion as a note, or a method assistants should follow as type skill. Use add_record for tracked items, save_source for originals and save_evidence for proof. Link a related page, or say in unlinked_reason why none fits.",
+          "Save a conclusion as a note, or a method assistants should follow as type skill. Use add_record for tracked items, save_source for originals and save_evidence for proof. Link a related page the text names; a note saves without one.",
           CreateNote, "write", _create_note,
           # The wire `domain` names the page's topic; the leaf's own `domain` is an experiment's, which the bag carries.
           [Route("remember", inverse={"note_type": "type", "suggestions": "suggest_links", **_NOTE_INVERSE},

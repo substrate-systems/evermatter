@@ -74,6 +74,14 @@ CASES: tuple[Case, ...] = (
         _full(), _observe(_ROSTER, "The marks were read by two keepers"),
         _full(20, (_LONG_ENTRY,)), _observe(_UNICODE, "Die Marke wurde gelesen — 印"), _read(_UNICODE, "history"),
     )),
+    # The rows of a long log stand from the save before, and no other writer comes between, until the log rotates.
+    Case("add_observation/long_log", (
+        _full(300, _SHORT), _observe(_ROSTER, "The marks were painted at dawn"), _observe(_UNICODE, "Die Marke ist trocken — 印"),
+        _create("Mark drying method", "The marks dry in the sun.\n\n## Observations\n- [finding] A mark was dried #harbor\n"),
+        _words("Mark drying method", "sun", "wind"), _observe(_ROSTER, "The marks were painted at dusk"),
+        _search("Invented tide marks"),
+        _full(), _observe(_ROSTER, "The marks were painted at noon"), _observe(_ROSTER, "The marks were painted at night"),
+    )),
     Case("edit_note/full_log", (
         _create("Mark ledger", "The marks are dry.\n\n## Observations\n- [finding] A mark was read #harbor\n" + _LINES),
         _full(), _words("Mark ledger", "dry", "wet"),

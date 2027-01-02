@@ -33,6 +33,8 @@ from evermatter.cli_ops import OpError
 from evermatter.governance.principal import request_scope
 
 service = test_collection_store_service.service
+#: The key of a row that the test itself adds, so its store keeps the version that added it.
+ADDED = "55555555-5555-4555-8555-555555555555"
 
 
 def _command(name: str):
@@ -96,6 +98,27 @@ def test_an_unknown_field_beside_a_save_in_flight_is_refused_at_once_and_kept(
     kept_items = [row["arguments"]["item"] for row in _kept_rows(root)]
     assert kept_items == [{"title": "Mood", "colour": "red"}]
     assert titles(root, CID) == ["Canonical"]
+
+
+@pytest.mark.parametrize("labelled_before", [False, True], ids=["without the field", "with the field"])
+def test_a_label_does_not_hide_an_unknown_field_beside_a_save_in_flight(service, monkeypatch, labelled_before):
+    """`add_record` names the label in `new_fields`, and such a save was not checked as the plain one that it is."""
+    root = service.root
+    labelled = {"action": "append", "collection": CID, "new_fields": ["sensitivity"], "why": "record the mood"}
+    if labelled_before:
+        call(root, "record_memory", **labelled, item={"title": "Before", "sensitivity": ["health"]})
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch), _save_in_flight(
+                "record_memory", action="append", collection=CID, item={"title": "Another row"},
+                why="record another row"):
+            with pytest.raises(OpError) as refused:
+                _busy_save(root, "record_memory", **labelled,
+                           item={"title": "Mood", "colour": "red", "sensitivity": ["health"]})
+            assert _queued(root) == []
+    finally:
+        write_intake.stop(root)
+
+    assert refused.value.code == "SCHEMA_UNKNOWN_FIELD" and refused.value.details["field"] == "colour"
 
 
 def test_a_missing_required_field_beside_a_save_in_flight_gets_the_commit_refusal_at_once(
@@ -283,6 +306,30 @@ def test_a_stale_id_whose_row_moved_only_in_other_fields_queues_behind_a_busy_st
         write_intake.stop(root)
 
     assert receipt["state"] == "queued"
+
+
+@pytest.mark.parametrize("moved", [False, True], ids=["unchanged", "moved"])
+def test_a_busy_edit_by_key_takes_the_same_check_as_the_commit(service, monkeypatch, moved):
+    """A busy edit that names its row by key queues while nothing that it writes changed since the row was added."""
+    root = service.root
+    call(root, "record_memory", action="append", collection=CID, item={"title": "Panels", "count": 1},
+         item_key=ADDED, why="record the delivery")
+    arguments = {"action": "update", "collection": CID, "item_id": ADDED, "changes": {"count": 3}, "why": "count it"}
+    if moved:
+        call(root, "record_memory", **{**arguments, "changes": {"count": 2}})
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch), _save_in_flight(
+                "record_memory", action="append", collection=CID, item={"title": "Another row"},
+                item_key=OTHER, why="record another row"):
+            if moved:
+                with pytest.raises(OpError) as busy:
+                    _busy_save(root, "record_memory", **arguments)
+                assert busy.value.code == "ITEM_ID_IS_KEY" and busy.value.details["moved_fields"] == ["count"]
+                assert _queued(root) == []
+            else:
+                assert _busy_save(root, "record_memory", **arguments)["state"] == "queued"
+    finally:
+        write_intake.stop(root)
 
 
 @pytest.mark.parametrize("resumed", [False, True], ids=["plain", "held"])

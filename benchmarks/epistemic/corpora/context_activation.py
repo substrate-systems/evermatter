@@ -1402,18 +1402,10 @@ def _compiled_note(
         "today": _CORPUS_DATE,
     }
     validation = note.note(validate_only=True, **arguments)
-    reviewed: dict[str, object] = {}
-    if getattr(validation.creation_validation, "reviewed_none_required", False):
-        reviewed = {
-            "relation_disposition": "reviewed_none",
-            "relation_review_hash": validation.draft_hash,
-            "relation_review_reason": "No honest relation exists in the synthetic fixture corpus.",
-        }
     result = note.note(
         draft_id=validation.draft_id,
         draft_hash=validation.draft_hash,
         draft_token=validation.draft_token,
-        **reviewed,
         **arguments,
     )
     return result.path
@@ -1437,18 +1429,10 @@ def _replace_note(root: Path, *, old_path: str, title: str, slug: str, observati
         "tags": ["onboarding"],
     }
     validation = replace.replace(validate_only=True, **arguments)
-    reviewed = {}
-    if getattr(validation.creation_validation, "reviewed_none_required", False):
-        reviewed = {
-            "relation_disposition": "reviewed_none",
-            "relation_review_hash": validation.draft_hash,
-            "relation_review_reason": "The supersession is the fixture's truthful relation.",
-        }
     result = replace.replace(
         draft_id=validation.draft_id,
         draft_hash=validation.draft_hash,
         draft_token=validation.draft_token,
-        **reviewed,
         **arguments,
     )
     return result.new_path

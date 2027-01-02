@@ -678,6 +678,14 @@ def test_a_move_is_planned_again_in_the_turn_when_another_writer_came_first(move
         assert move.old in move.places(), case
 
 
+@pytest.mark.parametrize("name", PLANS)
+def test_a_move_that_waited_behind_another_save_gives_its_turn_back(moves: dict[str, Any], name: str) -> None:
+    """Catches a move onto a file that came after the service looked, and a refused one that leaves a row or a journal."""
+    move = moves[name]
+    move.gives_its_turn_back()
+    assert move.trail() == [(move.old, None), (move.new, move.old)]  # once, after the second look
+
+
 # --- Beside the running service ------------------------------------------------------------------------------------------
 
 
@@ -756,7 +764,10 @@ def test_a_page_that_the_core_moved_is_read_edited_found_and_moved_back(services
     page = said("read_page", page="Harbor tide log")
     assert new in page and "Kelp was counted" in page
     found = said("search_memory", query="kelp counted along the breakwater")
-    assert new in found and f'"{old}"' not in found
+    hit = next(hit for hit in json.loads(found)["hits"] if hit["title"] == "Harbor tide log")
+    # A reply has the path of a page only until the file of the page stands there. From then on its id names the page.
+    where = hit["path"] if "path" in hit else said("read_page", page=hit["id"])
+    assert new in where and f'"{old}"' not in found
     assert _kept(running, new) == 1, "the history from before the move"
     observe("Barnacles were counted on the pier.")
     assert _kept(running, new) == 2

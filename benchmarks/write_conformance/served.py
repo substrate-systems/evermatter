@@ -74,13 +74,17 @@ def stored_ids(step: Mapping[str, Any]) -> list[str]:
     # The transition of a row is the first 24 digits of an id.
     stored = [(site, value) for site, value in step["mints"] if len(value) == 32 and not site.startswith(_OUTSIDE)
             and not any(other in site for other in _OTHERS) and (value[:24].encode() in rows or dashed(value).encode() in rows)]
-    if stored and stored[0][0].startswith("pointer_write."):
-        # A save draws the id of its transition first. A captured page has no history entry, so only its reply names it.
-        token = _TOKEN.search(new_bytes(step["changed"].values()))
-        if token is not None:
-            said = json.loads(base64.urlsafe_b64decode(token[1] + b"=" * (-len(token[1]) % 4)))
-            return [said["transition_id"].replace("-", ""), *(value for _site, value in stored)]
-    return [value for _site, value in stored]
+    values = [value for _site, value in stored]
+    # Only the reply names the id of the transition where the page gets no history entry. A capture draws it first. A page
+    # that keeps its text while its relations change draws it after theirs.
+    if (token := _TOKEN.search(new_bytes(step["changed"].values()))) is not None:
+        said = json.loads(base64.urlsafe_b64decode(token[1] + b"=" * (-len(token[1]) % 4)))
+        drawn = said["transition_id"].replace("-", "")
+        if stored and stored[0][0].startswith("pointer_write."):
+            return [drawn, *values]
+        if said.get("before_hash", "") == said.get("after_hash") and drawn not in values:
+            return [*values, drawn]
+    return values
 
 
 def _is_stored(store: Path, value: str) -> bool:
@@ -352,9 +356,11 @@ class Served(Python):
                     core._boundary, generation=writer_lease._commit_generation_path(manager.config.state_dir, vault))
                 return core.grant(manager)
 
-            def state(self, owners: tuple[str, ...], asked: Iterable[str] = ()) -> dict[str, dict[str, Any]]:
+            def state(
+                self, owners: tuple[str, ...], asked: Iterable[str] = (), files: object = None,
+            ) -> dict[str, dict[str, Any]]:
                 """What the route states. A part that it kept too long is a fault of this run."""
-                held = super().state(owners, asked)
+                held = super().state(owners, asked, files)
                 if next(asks) % RECHECK_EVERY:
                     return held
                 paths = held["inputs"]["places"]["paths"]

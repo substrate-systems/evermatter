@@ -33,6 +33,8 @@ import pytest  # noqa: E402
 from write_conformance import between, cli  # noqa: E402
 from write_conformance.cases import OPEN, READ, SAVED, TIDE, Case, Replies, Step  # noqa: E402
 
+pytestmark = pytest.mark.timeout(900)  # without a named test binary, cargo makes one first
+
 if __name__ != "__main__":  # a process of the longer run serves its own vault
     from test_record_save_calls import (  # noqa: F401
         LEDGER,

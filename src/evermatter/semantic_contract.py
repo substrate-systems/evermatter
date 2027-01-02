@@ -16,13 +16,13 @@ import stat
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Container, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from dataclasses import fields as dataclass_fields
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 
 from . import (
     access,
@@ -56,7 +56,7 @@ from . import (
     vault_skills,
 )
 from . import find as find_module
-from .cli_ops import OpError, relation_review_stable_id_remediation
+from .cli_ops import OpError
 from .kbdir import (
     Layout,
     is_in_managed_root,
@@ -376,6 +376,41 @@ def _is_plain_page_path(path: object) -> bool:
     return not (parts[-1].startswith(".") or "" in parts or "." in parts or ".." in parts)
 
 
+_Row = TypeVar("_Row")
+#: The order of a census's entries, and of a corpus's `relation_facts` with each bucket of `outbound` and `inbound`.
+_BY_PATH, _BY_IDENTITY = operator.attrgetter("path"), operator.attrgetter("identity")
+
+
+def _position(rows: Sequence[_Row], value: str, key: Callable[[_Row], str]) -> int | None:
+    """Where the row with this key stands in `rows`, which are in the order of `key`, or None."""
+    at = bisect.bisect_left(rows, value, key=key)
+    return at if at < len(rows) and key(rows[at]) == value else None
+
+
+def _moved_rows(
+    rows: Sequence[_Row], gone: Iterable[int], arriving: Iterable[_Row], key: Callable[[_Row], str]
+) -> tuple[_Row, ...]:
+    """`rows`, in the order of `key`, without those at the positions `gone` and with `arriving`.
+
+    It reads only the rows that move and copies the others in runs, once each however many move.
+    """
+    kept: list[_Row] = []
+    start = 0
+    for at in sorted(gone):
+        kept += rows[start:at]
+        start = at + 1
+    kept += rows[start:]
+    moved: list[_Row] = []
+    start = 0
+    for row in sorted(arriving, key=key):
+        at = bisect.bisect_left(kept, key(row), lo=start, key=key)
+        moved += kept[start:at]
+        moved.append(row)
+        start = at
+    moved += kept[start:]
+    return tuple(moved)
+
+
 @dataclass(frozen=True, slots=True)
 class StableIdentityEntry:
     path: str
@@ -438,15 +473,6 @@ class StableIdentityCensus:
         for entry in entries:
             if entry.page_identity is not None:
                 grouped.setdefault(entry.page_identity, []).append(entry.path)
-        object.__setattr__(self, "entries", entries)
-        object.__setattr__(self, "reference_only_entries", reference_only)
-        object.__setattr__(
-            self,
-            "paths_by_identity",
-            MappingProxyType(
-                {identity: tuple(sorted(values)) for identity, values in sorted(grouped.items())}
-            ),
-        )
         reference_entries = tuple(
             entry for entry in entries if not vault.in_excluded_scan_dir(entry.path)
         )
@@ -463,32 +489,93 @@ class StableIdentityCensus:
             )
             for entry in reference_entries
         }
-        object.__setattr__(
-            self,
-            "_reference_paths",
-            frozenset(entry.path for entry in reference_entries),
-        )
         resolving_owners = {
             identity: list(owners) for identity, owners in reference_owners.items()
         }
         for entry in reference_only:
             if entry.page_identity is not None:
                 resolving_owners.setdefault(entry.page_identity, []).append(entry.path)
-        object.__setattr__(
-            self,
-            "_reference_owners",
-            MappingProxyType(
-                {
-                    identity: tuple(sorted(owners))
-                    for identity, owners in resolving_owners.items()
-                }
-            ),
+        self._hold(
+            entries=entries,
+            reference_only_entries=reference_only,
+            paths_by_identity={identity: tuple(sorted(values)) for identity, values in grouped.items()},
+            _reference_paths=frozenset(entry.path for entry in reference_entries),
+            _reference_owners={
+                identity: tuple(sorted(owners)) for identity, owners in resolving_owners.items()
+            },
+            _canonical_refs_by_path=canonical_refs,
         )
-        object.__setattr__(
-            self,
-            "_canonical_refs_by_path",
-            MappingProxyType(canonical_refs),
+
+    def _hold(self, **values: Any) -> None:
+        """Set every field. The full build and `moved` both end here, so neither can leave one out."""
+        for name in (item.name for item in dataclass_fields(self)):
+            value = values.pop(name)
+            object.__setattr__(self, name, MappingProxyType(value) if type(value) is dict else value)
+        if values:
+            raise TypeError(f"not a field of the census: {sorted(values)}")
+
+    def moved(self, changes: Mapping[str, StableIdentityEntry | None]) -> StableIdentityCensus:
+        """This census once each path in `changes` holds its entry, or is gone where it is None.
+
+        It equals the full build over the same entries, and derives again only the identities that these paths
+        held or hold. That reaches the other pages with such an identity: a page has a canonical reference only
+        while no second page shares its identity. Each map is a copy, since other threads read this census.
+        """
+        arriving = {entry.path: entry for entry in changes.values() if entry is not None}
+        gone = {*changes, *arriving}
+        leaving: dict[str, StableIdentityEntry] = {}
+        moved_tables = []
+        for table, apart in ((self.entries, False), (self.reference_only_entries, True)):
+            held = {at for path in gone if (at := _position(table, path, _BY_PATH)) is not None}
+            leaving |= {table[at].path: table[at] for at in held}
+            coming = [entry for path, entry in arriving.items() if _is_reference_only_path(path) is apart]
+            moved_tables.append(_moved_rows(table, held, coming, _BY_PATH) if held or coming else table)
+        if leaving == arriving:
+            return self
+
+        # The paths that each identity gains: as a page, and as an owner that a reference resolves to.
+        pages: dict[str, list[str]] = {}
+        owners: dict[str, list[str]] = {}
+        read_by_scan: set[str] = set()
+        for path, entry in arriving.items():
+            apart = _is_reference_only_path(path)
+            scanned = not apart and not vault.in_excluded_scan_dir(path)
+            if scanned:
+                read_by_scan.add(path)
+            if entry.page_identity is not None:
+                if not apart:
+                    pages.setdefault(entry.page_identity, []).append(path)
+                if apart or scanned:
+                    owners.setdefault(entry.page_identity, []).append(path)
+
+        came_or_went = (gone & self._reference_paths) ^ read_by_scan
+        paths_by_identity = self.paths_by_identity.copy()
+        reference_owners = self._reference_owners.copy()
+        canonical_refs = self._canonical_refs_by_path.copy()
+        for path in gone:
+            canonical_refs.pop(path, None)
+        canonical_refs.update(dict.fromkeys(read_by_scan))
+        for identity in {entry.page_identity for entry in (*leaving.values(), *arriving.values())} - {None}:
+            for held, gained in ((paths_by_identity, pages), (reference_owners, owners)):
+                kept = [path for path in held.get(identity, ()) if path not in gone]
+                if holders := sorted([*kept, *gained.get(identity, ())]):
+                    held[identity] = tuple(holders)
+                else:
+                    held.pop(identity, None)
+            sharing = [path for path in paths_by_identity.get(identity, ()) if path in canonical_refs]
+            canonical_refs.update(
+                dict.fromkeys(sharing, memory_refs.memory_ref(identity) if len(sharing) == 1 else None)
+            )
+        census = object.__new__(StableIdentityCensus)
+        census._hold(
+            entries=moved_tables[0],
+            reference_only_entries=moved_tables[1],
+            paths_by_identity=paths_by_identity,
+            _reference_paths=self._reference_paths ^ came_or_went if came_or_went else self._reference_paths,
+            _reference_owners=reference_owners,
+            _canonical_refs_by_path=canonical_refs,
         )
+        return census
 
     def with_page(
         self, page: SemanticPageState, *, casefold_paths: bool = False
@@ -500,23 +587,7 @@ class StableIdentityCensus:
         may address the same physical file differently, so dropping only the
         byte-equal entry would manufacture a phantom second owner in memory.
         """
-        def other(entry: StableIdentityEntry) -> bool:
-            if casefold_paths:
-                return entry.path.casefold() != page.path.casefold()
-            return entry.path != page.path
-
-        replacement = StableIdentityEntry(
-            page.path,
-            page.identity if page.identity_kind == "exomem_id" else None,
-        )
-        if _is_reference_only_path(page.path):
-            return StableIdentityCensus(
-                self.entries,
-                (*filter(other, self.reference_only_entries), replacement),
-            )
-        return StableIdentityCensus(
-            (*filter(other, self.entries), replacement), self.reference_only_entries
-        )
+        return self.with_pages({page.path: page}, casefold_paths=casefold_paths)
 
     def with_pages(
         self,
@@ -524,27 +595,21 @@ class StableIdentityCensus:
         *,
         casefold_paths: bool = False,
     ) -> StableIdentityCensus:
-        """`with_page` for each page in `pages` at once, dropping the entry where it is None.
-
-        One census for the batch: a census per page re-sorts every entry once per page.
-        """
-        def key(path: str) -> str:
-            return path.casefold() if casefold_paths else path
-
-        replaced = {key(path) for path in pages}
-        entries = [entry for entry in self.entries if key(entry.path) not in replaced]
-        reference_only = [
-            entry for entry in self.reference_only_entries if key(entry.path) not in replaced
-        ]
-        for page in pages.values():
-            if page is None:
-                continue
-            replacement = StableIdentityEntry(
-                page.path,
-                page.identity if page.identity_kind == "exomem_id" else None,
+        """`with_page` for each page in `pages` at once, dropping the entry where it is None."""
+        changes: dict[str, StableIdentityEntry | None] = dict.fromkeys(pages)
+        if casefold_paths:
+            # One file may stand here under another spelling, which leaves with it.
+            folded = {path.casefold() for path in pages}
+            changes.update(
+                (entry.path, None) for entry in (*self.entries, *self.reference_only_entries)
+                if entry.path.casefold() in folded
             )
-            (reference_only if _is_reference_only_path(page.path) else entries).append(replacement)
-        return StableIdentityCensus(tuple(entries), tuple(reference_only))
+        for page in pages.values():
+            if page is not None:
+                changes[page.path] = StableIdentityEntry(
+                    page.path, page.identity if page.identity_kind == "exomem_id" else None
+                )
+        return self.moved(changes)
 
     @classmethod
     def from_states(
@@ -565,7 +630,7 @@ class StableIdentityCensus:
                 {"path": entry.path, "page_identity": entry.page_identity} for entry in self.entries
             ],
             "paths_by_identity": {
-                identity: list(paths) for identity, paths in self.paths_by_identity.items()
+                identity: list(paths) for identity, paths in sorted(self.paths_by_identity.items())
             },
         }
 
@@ -910,6 +975,11 @@ class SemanticContractResult:
     rich_unit_count: int = 0
     category_feedback: tuple[CategoryFeedback, ...] = ()
     category_feedback_omitted: int = 0
+    #: Whether this write leaves the page with no link and it was not so before: a create, an activation, or an
+    #: edit that takes the last link. A later edit of the page does not say it again.
+    not_linked_yet: bool = False
+    #: Whether this write takes the page's last connection to another page.
+    lost_connection: bool = False
 
     def __post_init__(self) -> None:
         for name in (
@@ -946,6 +1016,7 @@ class SemanticContractResult:
             "actions": list(self.actions),
             "category_feedback": [entry.as_dict() for entry in self.category_feedback],
             "category_feedback_omitted": self.category_feedback_omitted,
+            **({"not_linked_yet": True} if self.not_linked_yet else {}),
         }
 
 
@@ -4288,12 +4359,7 @@ def _reconcile_markdown_delta(
     raw_changes = {}
     request_budget.checkpoint()
     states = dict(context.pages)
-    previous_identities = {entry.path: entry for entry in context.identity_census.entries}
-    identities = dict(previous_identities)
-    previous_reference_only = {
-        entry.path: entry for entry in context.identity_census.reference_only_entries
-    }
-    reference_only = dict(previous_reference_only)
+    identity_entries: dict[str, StableIdentityEntry | None] = dict.fromkeys(changed_paths)
     split = managed_splitter()
     owned = _store_census_owns(root)
     stored = tuple(rel for rel in changed_paths if owned is not None and owned(rel))
@@ -4320,10 +4386,8 @@ def _reconcile_markdown_delta(
                 if rel_path in stored
                 else memory_refs.read_reference_owner(root, root / rel_path)
             )
-            if owner is None:
-                reference_only.pop(rel_path, None)
-            else:
-                reference_only[rel_path] = StableIdentityEntry(rel_path, owner)
+            if owner is not None:
+                identity_entries[rel_path] = StableIdentityEntry(rel_path, owner)
         source_path = root / rel_path
         in_kb = is_in_managed_root(rel_path)
         if rel_path in stored:
@@ -4339,14 +4403,15 @@ def _reconcile_markdown_delta(
             if unparsed is not None and body is not None and included and not identity_member:
                 unparsed[rel_path] = vault.display_title_from_bytes(body, rel_path)
         else:
-            identity_member = in_kb and not reference_only_path
+            identity_member = _stored_identity_member(split, rel_path)
             # The walk's own rule (`vault.walk_vault_md_admits`), as the cold build gets its paths from the
             # walk: a hard link, an alias, a conflict copy or a path in a skipped folder is no page of the corpus.
             included = vault.walk_vault_md_admits(root, source_path, walk_listings)
-            if in_kb:
+            if identity_member:
                 source = _identity_guarded_delta_source(root, rel_path)
             elif included:
-                source = _read_loose_page(root, rel_path, source_path)
+                # Under the managed root the walk also yields the pages of `trash/`, which are no pages of the corpus.
+                source = None if in_kb else _read_loose_page(root, rel_path, source_path)
                 if source is None and unparsed is not None:
                     # The cold build indexes such a path with the title that it can read, and no page state.
                     unparsed[rel_path] = vault.WikilinkResolver.read_title(source_path)
@@ -4357,7 +4422,6 @@ def _reconcile_markdown_delta(
                                      if source is not None else None)
         if source is None:
             states.pop(rel_path, None)
-            identities.pop(rel_path, None)
             continue
 
         state = _parse_page_state(
@@ -4377,17 +4441,21 @@ def _reconcile_markdown_delta(
             # The reference census admits every canonical Markdown path while
             # treating missing or malformed IDs as path-fallback identities,
             # exactly like ``memory_refs.ReferenceIndex``.
-            identities[rel_path] = StableIdentityCensus.from_states((state,)).entries[0]
-        else:
-            identities.pop(rel_path, None)
+            identity_entries[rel_path] = StableIdentityEntry(state.path, read_identity(state.frontmatter).id)
 
+    inventory = context.capture_inventory
+    if inventory is not None:
+        inventory = inventory.with_delta(raw_changes)
+        if inventory.store_identity is not None:
+            inventory = _inventory_at_store_snapshot(root, inventory)
+    # Given to the builder, not set on its result: each new context freezes every map again.
+    beside = {
+        "capture_inventory": inventory,
+        "unparsed_titles": None if unparsed is None else MappingProxyType(unparsed),
+    }
     # A governed commit or a watcher batch touches a few pages. Re-derive those
     # and the pages whose links reach them, not the corpus.
-    identity_census = (
-        context.identity_census
-        if identities == previous_identities and reference_only == previous_reference_only
-        else StableIdentityCensus(tuple(identities.values()), tuple(reference_only.values()))
-    )
+    identity_census = context.identity_census.moved(identity_entries)
     candidate = _context_with_page_delta(
         context,
         states,
@@ -4395,27 +4463,17 @@ def _reconcile_markdown_delta(
         registry=_copy_registry(relation_definitions),
         identity_census=identity_census,
         writer_visibility=context.writer_visibility,
+        **beside,
     )
-    if candidate is None:
-        if patch_only:
-            return None
+    if candidate is None and not patch_only:
         candidate = _context_from_state_map(
-        root,
-        states,
-        _copy_registry(relation_definitions),
-        identity_census,
-    )
-
-    inventory = context.capture_inventory
-    if inventory is not None:
-        inventory = inventory.with_delta(raw_changes)
-        if inventory.store_identity is not None:
-            inventory = _inventory_at_store_snapshot(root, inventory)
-    return replace(
-        candidate,
-        capture_inventory=inventory,
-        unparsed_titles=None if unparsed is None else MappingProxyType(unparsed),
-    )
+            root,
+            states,
+            _copy_registry(relation_definitions),
+            identity_census,
+            **beside,
+        )
+    return candidate
 
 
 def _inventory_at_store_snapshot(root: Path, inventory):
@@ -7167,6 +7225,8 @@ def _context_with_page_delta(
     activation_census: activation_manifest.ActivationCensus | None = None,
     prior_claims: Any = None,
     withheld: frozenset[str] = frozenset(),
+    capture_inventory: Any = None,
+    unparsed_titles: Any = None,
 ) -> SemanticCorpusContext | None:
     """The corpus of `pages` from `base` by re-deriving only what `delta` reaches.
 
@@ -7269,26 +7329,24 @@ def _context_with_page_delta(
             prior.removesuffix(".md") + ".md": ""
             for prior in claims_module.changed_priors(before, prior_claims, delta)
         })
-    dependent = {
-        identity
-        for key in keys
-        for identity in base.raw_target_dependencies.get(key, ())
-    }
-    delta_set = set(delta)
-    affected = {path for path in delta if path in pages}
-    removed = delta_set - affected
-    stale_authors = removed | affected
-    for fact in base.relation_facts:
-        if fact.identity in dependent or (
-            fact.resolved_target_path is not None
-            and fact.resolved_target_path.split("#", 1)[0] in delta_set
-        ):
-            stale_authors.add(fact.authored_path)
-    affected |= {path for path in stale_authors if path in pages}
+    # The pages that the delta reaches: by a key of a link that they hold, or by a link that resolves to a page
+    # of it, such as one that names a path which that page left. A link resolves only to a page that `base` holds,
+    # so the maps of `base` name each such link. An unresolved link stands in the maps by the path that it writes,
+    # and has the basename key of a page that comes to that path or leaves it.
+    stale_authors = set(delta)
+    for identity in {identity for key in keys for identity in base.raw_target_dependencies.get(key, ())}:
+        if (at := _position(base.relation_facts, identity, _BY_IDENTITY)) is None:
+            log.debug("page delta declined: the base's link keys name a fact that it does not hold")
+            return None
+        stale_authors.add(base.relation_facts[at].authored_path)
+    for path in delta:
+        for held in (base.outbound, base.inbound):
+            stale_authors.update(fact.authored_path for fact in held.get(path, ()))
+    affected = {path for path in stale_authors if path in pages}
     # Fact identities count occurrences per authored id across the corpus, so
     # every holder of an id that one re-derived page carries is re-derived with
     # it, in sorted order, as a full build would. A holder carries that same id,
-    # so the set of ids to follow is known before the scan.
+    # so the set of ids to follow is known before the scan of the pages.
     shared_ids = {
         page.identity
         for path in (*delta, *affected)
@@ -7310,8 +7368,12 @@ def _context_with_page_delta(
         registry,
         target_states=pages,
     )
-    retained = (fact for fact in base.relation_facts if fact.authored_path not in stale_authors)
-    facts = tuple(sorted((*retained, *candidate_facts), key=lambda item: item.identity))
+    replaced = [fact for path in stale_authors for fact in _facts_authored_by(base, path)]
+    gone = {_position(base.relation_facts, fact.identity, _BY_IDENTITY) for fact in replaced}
+    if None in gone or len(gone) != len(replaced):
+        log.debug("page delta declined: the base's facts are not those of its link maps, one for each identity")
+        return None
+    facts = _moved_rows(base.relation_facts, gone, candidate_facts, _BY_IDENTITY)
 
     census = activation_census
     if census is None:
@@ -7333,9 +7395,80 @@ def _context_with_page_delta(
         entries=entries,
         resolver=resolver,
         facts=facts,
+        link_maps=_moved_link_maps(base, pages, replaced, candidate_facts),
         writer_visibility=writer_visibility,
         validated_census=census,
         prior_claims=prior_claims,
+        capture_inventory=capture_inventory,
+        unparsed_titles=unparsed_titles,
+    )
+
+
+def _facts_authored_by(corpus: SemanticCorpusContext, path: str) -> list[RelationFact]:
+    """The facts that the page at `path` states. A relation that reads in reverse has its author as its target."""
+    return [
+        *(fact for fact in corpus.outbound.get(path, ()) if fact.authored_path == path),
+        *(fact for fact in corpus.inbound.get(path, ())
+          if fact.authored_path == path and fact.logical_source_path != path),
+    ]
+
+
+class _LinkMaps(NamedTuple):
+    """The facts of a corpus under the keys by which its `raw_target_dependencies`, `outbound` and `inbound` hold them."""
+
+    dependencies: Mapping[str, Sequence[str]]
+    outbound: Mapping[str, Sequence[RelationFact]]
+    inbound: Mapping[str, Sequence[RelationFact]]
+
+
+def _link_maps(facts: Iterable[RelationFact], pages: Container[str]) -> _LinkMaps:
+    maps = _LinkMaps({}, {}, {})
+    # A vault repeats few link targets over many facts, so the keys of each are read once.
+    keys_by_target: dict[str, tuple[str, ...]] = {}
+    for fact in foreground_priority.yielding_in_bulk(facts):
+        if (keys := keys_by_target.get(fact.raw_target)) is None:
+            keys = keys_by_target[fact.raw_target] = _dependency_keys(fact.raw_target)
+        for key in keys:
+            maps.dependencies.setdefault(key, []).append(fact.identity)
+        if fact.logical_source_path in pages:
+            maps.outbound.setdefault(fact.logical_source_path, []).append(fact)
+        if fact.logical_target_path in pages:
+            maps.inbound.setdefault(fact.logical_target_path, []).append(fact)
+    for identities in maps.dependencies.values():
+        identities.sort()
+    for bucket in (*maps.outbound.values(), *maps.inbound.values()):
+        bucket.sort(key=_BY_IDENTITY)
+    return maps
+
+
+def _moved_link_maps(
+    base: SemanticCorpusContext,
+    pages: Container[str],
+    dropped: Sequence[RelationFact],
+    added: Sequence[RelationFact],
+) -> _LinkMaps:
+    """The link maps of `base` without its facts in `dropped` and with those in `added`, over `pages`.
+
+    Only the buckets that these facts stand in are made again. Facts of one identity have authors of one
+    identity, which a delta derives together, so an identity in `dropped` is gone from every bucket.
+    """
+    gone = {fact.identity for fact in dropped}
+    leaving, arriving = _link_maps(dropped, base.pages), _link_maps(added, pages)
+
+    def moved(held: Mapping[str, Sequence[Any]], less: Mapping, more: Mapping, identity: Callable) -> Mapping:
+        buckets = held.copy()
+        for key in less.keys() | more.keys():
+            bucket = [item for item in held.get(key, ()) if identity(item) not in gone]
+            if bucket := sorted([*bucket, *more.get(key, ())], key=identity):
+                buckets[key] = tuple(bucket)
+            else:
+                buckets.pop(key, None)
+        return buckets
+
+    return _LinkMaps(
+        moved(base.raw_target_dependencies, leaving.dependencies, arriving.dependencies, str),
+        moved(base.outbound, leaving.outbound, arriving.outbound, _BY_IDENTITY),
+        moved(base.inbound, leaving.inbound, arriving.inbound, _BY_IDENTITY),
     )
 
 
@@ -7348,26 +7481,15 @@ def _context_from_resolved_state(
     entries: tuple[tuple[str, str], ...],
     resolver: vault.WikilinkResolver,
     facts: tuple[RelationFact, ...],
+    link_maps: _LinkMaps | None = None,
     writer_visibility: Any = _DECIDE,
     validated_census: activation_manifest.ActivationCensus | None = None,
     prior_claims: Any = None,
     capture_inventory: Any = None,
     unparsed_titles: Any = None,
 ) -> SemanticCorpusContext:
-    inbound: dict[str, list[RelationFact]] = {}
-    outbound: dict[str, list[RelationFact]] = {}
-    dependencies: dict[str, list[str]] = {}
-    # A vault repeats few link targets over many facts, so the keys of each are read once.
-    keys_by_target: dict[str, tuple[str, ...]] = {}
-    for fact in foreground_priority.yielding_in_bulk(facts):
-        if (keys := keys_by_target.get(fact.raw_target)) is None:
-            keys = keys_by_target[fact.raw_target] = _dependency_keys(fact.raw_target)
-        for key in keys:
-            dependencies.setdefault(key, []).append(fact.identity)
-        if fact.logical_source_path in ordered_pages:
-            outbound.setdefault(fact.logical_source_path, []).append(fact)
-        if fact.logical_target_path in ordered_pages:
-            inbound.setdefault(fact.logical_target_path, []).append(fact)
+    if link_maps is None:
+        link_maps = _link_maps(facts, ordered_pages)
     # The census is structural and records raw labels unclassified, so it is the
     # same for every caller and may live in the shared cache.
     census = validated_census
@@ -7387,7 +7509,7 @@ def _context_from_resolved_state(
         resolver_titles=resolver.titles,
         resolver_candidates_by_key=resolver.candidates_by_key,
         resolver_link_index=resolver.link_index,
-        raw_target_dependencies={key: sorted(values) for key, values in dependencies.items()},
+        raw_target_dependencies=link_maps.dependencies,
         relation_facts=facts,
         eligible_governed_paths=frozenset(
             state.path for state in ordered_pages.values() if state.eligible_governed
@@ -7398,8 +7520,8 @@ def _context_from_resolved_state(
         connectable_target_paths=frozenset(
             state.path for state in ordered_pages.values() if state.connectable_target
         ),
-        inbound={key: sorted(values, key=lambda item: item.identity) for key, values in inbound.items()},
-        outbound={key: sorted(values, key=lambda item: item.identity) for key, values in outbound.items()},
+        inbound=link_maps.inbound,
+        outbound=link_maps.outbound,
         activation_census=census,
         identity_census=identity_census,
         registry=registry,
@@ -8261,7 +8383,7 @@ def writer_authored_facts(
         fact for fact in _stored_facts_in_view(corpus, visible) if fact.authored_path == page.path
     )
     if visible is None or not visible(page.path):
-        authored = tuple(fact for fact in corpus.relation_facts if fact.authored_path == page.path)
+        authored = sorted(_facts_authored_by(corpus, page.path), key=_BY_IDENTITY)
         return (*authored, *stored)
     authored = _derive_relation_facts(
         corpus.vault_root,
@@ -8984,6 +9106,8 @@ def _page_rule_findings(
 
 # The rule that owns a page's relation disposition; a review answers its findings.
 RELATION_DISPOSITION_RULE: tuple[str, str, str] = ("relations", "*", "disposition")
+#: True for a page without a link, for a link to an absent or hidden page, and for an unknown relation kind.
+UNLINKED_DETAIL = "No link of this page reaches a page that counts as a connection yet"
 
 
 def spells_unlinked_reason() -> bool:
@@ -9002,47 +9126,38 @@ def spells_unlinked_reason() -> bool:
 _REMEDIATION_RELATIONS = 3
 
 
+def has_outbound_link(document: SemanticUnitDocument, body: str) -> bool:
+    """Whether the page's text holds any relation or link, whatever it reaches: the `unlinked` queue holds the rest."""
+    return bool(
+        document.note_relations
+        or any(unit.relations for unit in document.rich_units)
+        or next(iter(vault.find_body_wikilinks(body)), None) is not None
+    )
+
+
 def _disposition_finding(
     page: SemanticPageState,
     disposition: RelationDisposition,
     corpus: SemanticCorpusContext,
-    *,
-    existing: bool = True,
 ) -> ContractFinding | None:
+    """Warn that a page links to no other page; it never blocks, because the page waits in the `unlinked` queue."""
     if disposition.satisfied or not page.eligible_compiled:
         return None
-    # The relations that settle the finding when they name a page that exists, so one corrected retry lands.
     named = relation_options.named_relations(corpus.registry_for(page.path))
-    decision_arguments = (
-        "unlinked_reason explaining your bounded review decision"
-        if spells_unlinked_reason()
-        else 'relation_disposition="reviewed_none" and relation_review_reason'
-    )
     return ContractFinding(
         code=(
             "RELATION_DISPOSITION_STALE"
             if disposition.kind == "stale"
             else "RELATION_DISPOSITION_MISSING"
         ),
-        severity="error",
+        severity="warning",
         path=page.path,
         span=None,
-        detail=_disposition_detail(page, disposition),
-        # Both routes resolve the finding, and neither names a validate call: a
-        # reviewed-none decision binds the page until it gains or loses a connection,
-        # so sending it with its reason commits in one call on every route. Findings
-        # share a bounded response budget, so this stays short; the size guard in
-        # test_legacy_edit_reports_identity_backfill_before_review_replay is the
-        # ceiling to respect when editing it.
+        detail=UNLINKED_DETAIL,
+        # The page is saved, so the advice is an edit of it: a second create would store the note twice.
         remediation=(
-            ("Add a qualifying typed relation. " + relation_review_stable_id_remediation())
-            if existing and page.identity_kind == "path"
-            else (
-                "Link a related page by a prose link or a specific relation that the evidence states"
-                f"{relation_options.such_as(named[:_REMEDIATION_RELATIONS])}, or re-issue the same "
-                f"{'edit' if existing else 'creation'} with "
-                f"{decision_arguments}."
-            )
+            "Optional. When the text names a related page, edit the saved page: add a prose link to that page, or "
+            f"a specific relation that the evidence states{relation_options.such_as(named[:_REMEDIATION_RELATIONS])}."
         ),
         governed_element_identity=("relations", "disposition"),
         resolved_rule=RELATION_DISPOSITION_RULE,
@@ -9150,17 +9265,6 @@ def _typed_edge_finding(
     if disposition.qualifying_signal != "connectivity":
         return None
     return _typed_edge_absent(page)
-
-
-def _disposition_detail(page: SemanticPageState, disposition: RelationDisposition) -> str:
-    if disposition.kind == "stale":
-        return "the saved non-edge relation disposition is no longer current"
-    if page.document.canonical_section_present and page.document.canonical_bullet_count == 0:
-        return (
-            "the empty canonical Relations section requires a current "
-            "reviewed or bootstrap disposition"
-        )
-    return "the compiled page needs a qualifying relation or explicit current review"
 
 
 def _finding_sort_key(finding: ContractFinding) -> tuple[Any, ...]:
@@ -9423,12 +9527,7 @@ def _raw_findings(
     findings.extend(_registry_findings(page, corpus))
     findings.extend(_page_rule_findings(page, contracts, corpus))
     if disposition is not None:
-        disposition_finding = _disposition_finding(
-            page,
-            disposition,
-            corpus,
-            existing=before is not None or mode == "posthoc",
-        )
+        disposition_finding = _disposition_finding(page, disposition, corpus)
         if disposition_finding is not None:
             findings.append(disposition_finding)
         typed_edge_finding = _authored_generic_finding(page, disposition, corpus)
@@ -9565,13 +9664,6 @@ def evaluate(
             normalized.append(_migration_warning(finding))
         else:
             normalized.append(finding)
-    invalidated_disposition = bool(
-        use_subset_exception
-        and before_disposition is not None
-        and disposition is not None
-        and before_disposition.satisfied
-        and not disposition.satisfied
-    )
     new_error_keys = raw_after_error_keys - raw_before_error_keys
     errors = tuple(
         sorted(
@@ -9587,17 +9679,13 @@ def evaluate(
     )
     findings = tuple(sorted((*errors, *warnings), key=_finding_sort_key))
     subset_allowed = use_subset_exception and raw_after_error_keys <= raw_before_error_keys
-    blocking = () if subset_allowed and not invalidated_disposition else errors
+    blocking = () if subset_allowed else errors
     if new_error_keys and use_subset_exception:
         blocking = tuple(item for item in errors if item.key in new_error_keys)
-    if invalidated_disposition:
-        disposition_errors = tuple(
-            item for item in errors if item.resolved_rule == RELATION_DISPOSITION_RULE
-        )
-        blocking = tuple(sorted({*blocking, *disposition_errors}, key=_finding_sort_key))
     if mode == "posthoc":
         blocking = ()
     should_block = bool(blocking) and mode == "precommit"
+    disconnected = mode == "precommit" and any(item.resolved_rule == RELATION_DISPOSITION_RULE for item in warnings)
     kind_counts = tuple(sorted(Counter(unit.kind for unit in after.document.units).items()))
     category_counts = tuple(sorted(Counter(
         category for unit in after.document.units for category in unit.resolved_categories
@@ -9624,4 +9712,12 @@ def evaluate(
         rich_unit_count=rich_unit_count,
         category_feedback=category_feedback,
         category_feedback_omitted=category_feedback_omitted,
+        not_linked_yet=bool(
+            disconnected
+            and not has_outbound_link(after.document, after.body)
+            and (before is None or not before.eligible_compiled or has_outbound_link(before.document, before.body))
+        ),
+        lost_connection=(
+            disconnected and before_disposition is not None and before_disposition.kind == "qualifying_relation"
+        ),
     )

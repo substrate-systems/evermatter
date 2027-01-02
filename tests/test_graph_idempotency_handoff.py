@@ -335,6 +335,9 @@ def test_receipt_recovery_preserves_public_terminal_schemas_without_leaf_leakage
 
     monkeypatch.setattr(manager.idempotency, "_persist_canonically_committed", fail_once)
 
+    # The claim cannot keep the reply either, so the receipt is all that is left.
+    monkeypatch.setattr(manager.idempotency, "keep_reply", lambda *_args: None)
+
     def leaf(root: Path) -> dict[str, object]:
         nonlocal calls
         calls += 1

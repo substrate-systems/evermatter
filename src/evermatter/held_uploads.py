@@ -914,7 +914,9 @@ def redeem(
             raise HeldUploadError(
                 "HELD_UPLOAD_CHANGED", "the held bytes no longer match what was held"
             )
-        claimed = batch_path or store / f"{key}.claimed-{secrets.token_hex(8)}"
+        # The name keeps the status too: it is all that is left of the hold for whoever settles the save of a dead process.
+        status = f"-{record['status']}" if record.get("status") else ""
+        claimed = batch_path or store / f"{key}.claimed-{secrets.token_hex(8)}{status}"
         try:
             if payload != claimed:
                 os.rename(payload, claimed)  # exactly one redemption wins
@@ -942,6 +944,18 @@ def of_batch(
     """The hold of a file that an earlier attempt of the batch stored. Its bytes and its record may be gone already."""
     store, key = _store(vault_root), _key(_reference_secret(reference))
     return Redeemed(_batch_path(store, key, batch_part), size, sha256, content_type, filename, key, batch=True)
+
+
+def taken(vault_root: Path, reference: str) -> tuple[Path, str | None] | None:
+    """The bytes that a dead process took for its save, with the name of their status. None once they are gone.
+
+    One redemption wins a hold and removes its record, so these are the bytes of the last call that named the hold.
+    """
+    for claimed in _store(vault_root).glob(f"{_key(_reference_secret(reference))}.claimed-*"):
+        number, _, status = claimed.name.partition(".claimed-")[2].partition("-")
+        if number != "batch":
+            return claimed, status or None
+    return None
 
 
 def restore(vault_root: Path, redeemed: Redeemed) -> bool:

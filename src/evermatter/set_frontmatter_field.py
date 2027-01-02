@@ -226,13 +226,10 @@ def set_frontmatter_field(
             life_dates.check_forms({field: value}, page_fields.life_date_fields(vault_root))
         except life_dates.LifeDateError as error:
             raise SetFrontmatterError(life_dates.INVALID_LIFE_DATE, str(error)) from error
-    fm_text = _remove_yaml_key(fm_text, field)
-    if not drop:
-        fm_text = fm_text.rstrip() + "\n" + _format_yaml_line(field, value)
-
-    # Always bump updated:
-    fm_text = _remove_yaml_key(fm_text, "updated")
-    fm_text = fm_text.rstrip() + f"\nupdated: {date_iso}"
+    if drop:
+        fm_text = _stamped(_remove_yaml_key(fm_text, field), date_iso)
+    else:
+        fm_text = with_field(fm_text, field, value, date_iso)
 
     new_text = render_frontmatter_document(
         fm_text, body, newline=document_newline(text)
@@ -766,23 +763,21 @@ def plan_field_project_keys(
 ) -> tuple[PlannedWrite, ...]:
     """If the patched field carries project keys (page-field registry), validate via the registry.
 
-    Mirrors note.py's behaviour: slug-shaped new keys auto-register,
-    Levenshtein-close keys raise as PROJECT_KEY_TYPO so the agent self-
-    corrects. Other fields are unaffected.
+    Mirrors note.py's behaviour: slug-shaped new keys auto-register. Other fields are unaffected.
     """
     carrying = page_fields.fields_carrying(vault_root, page_fields.CARRIES_PROJECT_KEY)
     candidates = [key for field, value in changes.items() if field in carrying for key in page_fields.carried_keys(value)]
     if not candidates:
         return ()
 
+    # A word that is no key ends the plan below without a question, so each word is asked about first.
+    _meant_projects(vault_root, next(iter(carrying)), candidates)
     try:
         plan = project_keys.plan_project_keys(
             vault_root, candidates, folders=dict(folders) if folders else None
         )
     except project_keys.ProjectKeyTypoError as error:
-        raise SetFrontmatterError(
-            code="PROJECT_KEY_TYPO", reason=str(error)
-        ) from error
+        raise SetFrontmatterError("PROJECT_KEY_TYPO", str(error)) from error
     except ValueError:
         # Preserve the legacy escape hatch: invalid values land and are later
         # surfaced by audit rather than mutating the registry.
@@ -815,6 +810,25 @@ class PreparedField:
             self.topic_plan.record_promotions(root)
 
 
+def _meant_projects(root: Path, field: str, value: Any) -> Any:
+    """`value` with its project keys as the vault spells them, when `field` carries project keys."""
+    if field not in page_fields.fields_carrying(root, page_fields.CARRIES_PROJECT_KEY):
+        return value
+    try:
+        if isinstance(value, str) and value:
+            return project_keys.meant_keys(root, [value])[0]
+        if isinstance(value, list):
+            # An entry that is no word stays as it is, and the words beside it are still read and asked about.
+            words = [key for key in value if isinstance(key, str) and key]
+            read = dict(zip(words, project_keys.meant_keys(root, words), strict=True))
+            if len(words) == len(value):
+                return list(dict.fromkeys(read.values()))
+            return [read.get(key, key) if isinstance(key, str) else key for key in value]
+    except project_keys.ProjectKeyTypoError as error:
+        raise SetFrontmatterError("PROJECT_KEY_TYPO", str(error)) from error
+    return value
+
+
 def prepare_field_value(root: Path, path: str, front: dict[str, Any], field: str, value: Any) -> PreparedField:
     """Apply the existing-page value policy before a governed write of the page."""
     require_writable_field(field)
@@ -825,6 +839,11 @@ def prepare_field_value(root: Path, path: str, front: dict[str, Any], field: str
     except (kind_move.KindMoveError, sensitivity_classes.SensitivityError) as error:
         raise SetFrontmatterError(error.code, error.reason) from error
     value = governed_value(field, value, page_type=front.get("type"), page=(root, path, front))
+    value = _meant_projects(root, field, value)
+    if field == "status" and isinstance(value, str):
+        definition = note_types.Basis(root).resolve(front.get("type")).note_type
+        if definition is not None and definition.statuses:
+            value = note_types.meant_status(definition, value)
     from .query_engine import sql_views
 
     value = sql_views.kept_field(root, path, front, field, value)
@@ -874,6 +893,16 @@ def _read_yaml_field(fm_text: str, field: str) -> Any:
     except yaml.YAMLError:
         return None
     return None
+
+
+def with_field(fm_text: str, field: str, value: Any, moment: str) -> str:
+    """The header with ``value`` at ``field``, set at ``moment``: both stand at its end."""
+    fm_text = _remove_yaml_key(fm_text, field)
+    return _stamped(f"{fm_text.rstrip()}\n{_format_yaml_line(field, value)}", moment)
+
+
+def _stamped(fm_text: str, moment: str) -> str:
+    return f"{_remove_yaml_key(fm_text, 'updated').rstrip()}\nupdated: {moment}"
 
 
 def _remove_yaml_key(fm_text: str, key: str) -> str:

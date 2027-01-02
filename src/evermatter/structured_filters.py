@@ -26,6 +26,7 @@ from . import (
     semantic_language_registry,
     semantic_units,
     temporal,
+    word_match,
 )
 from .vocabulary.registry import PUBLIC_INSTANCE
 
@@ -1961,6 +1962,7 @@ def _parse_predicate(
     parsed: list[tuple[str, TypedScalar | tuple[TypedScalar, ...] | bool]] = []
     for operator, operand in operators.items():
         operator_path = f"{field_path}.{operator}"
+        operator = word_match.same_word(operator, word_match.known(_OPERATORS)) or operator
         if operator not in _OPERATORS:
             raise _error(
                 "INVALID_FILTER_OPERATOR",

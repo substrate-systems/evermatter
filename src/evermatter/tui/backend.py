@@ -51,24 +51,6 @@ class BackendError(Exception):
         )
 
 
-class RelationReviewRequired(BackendError):
-    """The governed relation review needs an explicit user decision.
-
-    Raised by `remember_note` when the validated draft has no qualifying typed
-    relation: committing it demands a real reviewed-none decision, so the UI
-    must ask the user before `commit_unlinked_note` runs. Never auto-commit
-    this — fabricating a review the user did not make is a governance defect.
-    """
-
-    def __init__(self, draft: dict):
-        super().__init__(
-            "RELATION_REVIEW_REQUIRED",
-            "no qualifying typed relation connects this note yet",
-            "confirm saving it unlinked, or connect it first",
-        )
-        self.draft = draft
-
-
 @dataclass(frozen=True)
 class VaultState:
     """Where this session points and whether it is a usable vault yet."""
@@ -294,12 +276,9 @@ class EvermatterBackend:
     ) -> dict:
         """Validate-first governed note write.
 
-        Mirrors the adoption-proposal precedent: validate to obtain the
-        immutable draft, branch on `committable_without_review`, and let every
-        non-review blocker propagate as its own structured finding. When the
-        contract requires a relation disposition, this RAISES
-        `RelationReviewRequired` — the UI must put the question to the user;
-        `commit_unlinked_note` then records that explicit decision.
+        Validate to obtain the immutable draft, and let every blocker
+        propagate as its own structured finding. A note without a link saves
+        too; the reply then holds `not_linked_yet`.
         """
         raw = {
             "content": ensure_semantic_unit(content, title),
@@ -319,36 +298,7 @@ class EvermatterBackend:
         }
         if draft.get("has_non_review_blockers"):
             raise _blocking_error(draft)
-        if draft.get("committable_without_review"):
-            return self._call("remember", {**raw, **tokens})
-        if not draft.get("committable_after_review"):
-            raise _blocking_error(draft)
-        draft["_raw_args"] = raw
-        raise RelationReviewRequired(draft)
-
-    def commit_unlinked_note(self, draft: dict) -> dict:
-        """Commit a validated draft as explicitly unlinked (reviewed none).
-
-        Only called after the UI asked the user and they chose to save without
-        a relation — the recorded reason states exactly that.
-        """
-        raw = dict(draft.get("_raw_args") or {})
-        review_hash = draft.get("relation_review_hash") or draft.get("draft_hash")
-        return self._call(
-            "remember",
-            {
-                **raw,
-                "draft_id": draft["draft_id"],
-                "draft_hash": draft["draft_hash"],
-                "draft_token": draft["draft_token"],
-                "relation_disposition": "reviewed_none",
-                "relation_review_hash": review_hash,
-                "relation_review_reason": (
-                    "tui write-back: the dialog stated no typed relation connects this "
-                    "note and the user explicitly chose to save it unlinked"
-                ),
-            },
-        )
+        return self._call("remember", {**raw, **tokens})
 
     def attention(self, *, limit: int = 25, state: str = "open", categories: list[str] | None = None,
                   continuation: str | None = None) -> dict:
@@ -640,10 +590,22 @@ class EvermatterBackend:
             raise BackendError(
                 "KB_NOT_INITIALIZED", "choose or create a vault before selecting packs"
             )
+        from .. import product_invoke
+        from ..command_surface import Command
+        from ..governance.principal import owner_principal
+        from ..vault_store import mode as store_mode
+
+        def write(root: Path) -> dict:
+            return knowledge_packs.write_selected_packs(root, list(pack_ids), source="tui")
+
         try:
-            return knowledge_packs.write_selected_packs(
-                self._vault, list(pack_ids), source="tui"
-            )
+            if not store_mode.store_mode_active(self._vault):
+                return write(self._vault)
+            # A store takes a write only from a request, so the choice goes the way of every other save here.
+            command = Command(name="select_packs", leaf=write, params=(), surfaces=frozenset(), cli_writes=True,
+                              response_detail="legacy")
+            return product_invoke.invoke_prepared(
+                command, {}, vault_root=self._vault, principal=owner_principal(surface="library"))
         except (ValueError, RuntimeError, OSError) as exc:
             raise BackendError.from_exception(exc) from exc
 
@@ -697,9 +659,12 @@ class EvermatterBackend:
 
     def init_vault(self, folder: Path | str) -> dict:
         from .. import init as init_module
+        from ..governance.principal import library_scope
 
         try:
-            return init_module.init_vault(Path(folder))
+            # The person at this terminal owns the new vault, as with `evermatter init`; the move to the store asks.
+            with library_scope():
+                return init_module.init_vault(Path(folder), own_coordinator=True)
         except FileExistsError as exc:
             # Never leak API language ("force=True") into the UI: name the
             # state and the real next steps.
@@ -709,7 +674,7 @@ class EvermatterBackend:
                 "choose 'Use an existing vault' to connect to it, pick an empty "
                 "folder, or overlay an incomplete scaffold with `evermatter init --force`",
             ) from exc
-        except (OSError, ValueError, cli_ops.OpError) as exc:
+        except (OSError, ValueError, RuntimeError, cli_ops.OpError) as exc:
             raise BackendError.from_exception(exc) from exc
 
     def install_hooks(self) -> dict:
