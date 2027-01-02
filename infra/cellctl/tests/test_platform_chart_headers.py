@@ -2230,6 +2230,16 @@ def test_the_upload_route_posts_to_the_gateway_without_buffering_and_traefik_wai
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_page_of_a_link_and_its_status_read_reach_the_gateway_by_get_alone() -> None:
+    routes = _find(_helm_template(*UPLOAD_ARGS), "IngressRoute", "exomem-cloud-gateway")["spec"]["routes"]
+    (page,) = [route for route in routes if "/upload/send" in route["match"]]
+    assert page["match"] == (
+        "Host(`mcp.example.test`) && (Path(`/upload/send`) || Path(`/upload/send/status`)) && Method(`GET`)")
+    assert page["middlewares"] == [{"name": "exomem-cloud-trusted-ingress"}]
+    assert page["services"] == [CLOUD_GATEWAY_SERVICE]
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 def test_the_download_route_reaches_the_gateway_for_selected_cells() -> None:
     routes = _find(_helm_template(*UPLOAD_ARGS), "IngressRoute", "exomem-cloud-gateway")["spec"]["routes"]
     (download,) = [route for route in routes if "/download" in route["match"]]
@@ -2261,7 +2271,7 @@ EVERY_ROUTE_ARGS = (
 
 def _cloud_route_matches(documents: list[dict[str, Any]]) -> list[str]:
     routes = _find(documents, "IngressRoute", "exomem-cloud-gateway")["spec"]["routes"]
-    assert len(routes) == 9, "the test must cover every route the chart can render"
+    assert len(routes) == 10, "the test must cover every route the chart can render"
     return [route["match"] for route in routes]
 
 
@@ -2379,6 +2389,48 @@ def test_uploads_refuse_a_traefik_read_timeout_that_would_cut_the_body(timeout: 
     result = _helm_template_result("--set-json", f"cloudGateway.uploadCellIds={json.dumps(list(UPLOAD_CELLS))}", *timeout_args)
     assert result.returncode != 0, timeout
     assert "respondingTimeouts.readTimeout of at least 900s" in result.stderr, result.stderr
+
+
+def _page_pass_args(value: object, timeout: str) -> tuple[str, ...]:
+    return ("--set-json", f"cloudGateway.uploadCellIds={json.dumps(list(UPLOAD_CELLS))}",
+            "--set-json", f"cloudGateway.uploadPagePass={json.dumps(value)}",
+            "--set-string", f"traefik.ports.websecure.transport.respondingTimeouts.readTimeout={timeout}")
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+@pytest.mark.parametrize(("value", "read"), [
+    ("all", "all"), ([UPLOAD_CELLS[0]], f'["{UPLOAD_CELLS[0]}"]'), (list(UPLOAD_CELLS), f'["{UPLOAD_CELLS[0]}","{UPLOAD_CELLS[1]}"]')])
+def test_the_page_pass_reaches_the_gateway_alone(value: object, read: str) -> None:
+    off, on = _helm_template(*UPLOAD_ARGS), _helm_template(*_page_pass_args(value, "3720s"))
+
+    name = "EVERMATTER_CLOUD_UPLOAD_PAGE_PASS"
+    assert name not in _container_env(off, "exomem-cloud-gateway")
+    assert _container_env(on, "exomem-cloud-gateway")[name]["value"] == read
+    assert _container_env(on, "cellctl") == _container_env(off, "cellctl")
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+@pytest.mark.parametrize("timeout", ["900s", "3719", "61m"])
+def test_the_page_pass_refuses_a_read_timeout_that_would_cut_an_hours_send(timeout: str) -> None:
+    result = _helm_template_result(*_page_pass_args("all", timeout))
+    assert result.returncode != 0, timeout
+    assert "cloudGateway.uploadPagePass requires" in result.stderr and "3720s" in result.stderr, result.stderr
+    _helm_template(*_page_pass_args("off", timeout))
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+@pytest.mark.parametrize("value", ["", "on", False, UPLOAD_CELLS[0], [], ["all"], ["aaaa"], [UPLOAD_CELLS[0]] * 2])
+def test_the_page_pass_refuses_what_the_gateway_does_not_read(value: object) -> None:
+    result = _helm_template_result(*_page_pass_args(value, "3720s"))
+    assert result.returncode != 0, value
+    assert "/cloudGateway/uploadPagePass" in result.stderr, result.stderr
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_page_pass_refuses_a_platform_without_upload_cells() -> None:
+    result = _helm_template_result("--set-string", "cloudGateway.uploadPagePass=all")
+    assert result.returncode != 0
+    assert "cloudGateway.uploadPagePass requires cloudGateway.uploadCellIds" in result.stderr, result.stderr
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")

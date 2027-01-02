@@ -12,10 +12,11 @@ MCP calls use the typed tools shown by discovery; each takes its own fields.
 `inspect_memory` (reads) and `manage_memory` (writes) take `operation`, named
 `<area>.<action>`, and `arguments`. Call `read_instructions(topic=<tool or operation>)`
 for the arguments and one example. REST and CLI calls keep their grouped command
-selectors. Keep file attachments in the top-level `files` field. Keep a proof file the user
+selectors. Attachments go in the top-level `files` field. Keep a proof file the user
 shares (a label, receipt, invoice or warranty) as Evidence in the turn it arrives: the file
-itself, never only a transcription. With no file handle, this
-plugin cannot send the file: [upload block](references/upload-block.md) says how it is kept.
+itself, never only a transcription. With no file handle, call
+`save_evidence(scope=..., category=..., upload={})` and give the user its `page` link. Where the reply has
+none, [upload block](references/upload-block.md) says how the file is kept.
 
 Evermatter is the connector/MCP; the managed root is the governed layer of a
 markdown vault (Obsidian optional). Paths in this skill and its references are relative
@@ -57,7 +58,6 @@ Load only the tools needed for the current intent. With deferred discovery,
 Claude Code can use `ToolSearch("select:search_memory")` for a lookup, then discover
 `read_page` after selecting a hit. Other harnesses use their own tool discovery
 or directly call already exposed tools; `select:` is not a portable requirement.
-Do not preload the mutation/media catalogue for recall.
 
 Use `read_instructions(profile="session", skill_contract=<metadata.skill_contract>)` once
 when this session lacks the current `engagement` (including `envelope`) or active
@@ -77,7 +77,7 @@ the canonical MCP discovery fingerprint describes a different, full surface.
 Name the row that matches the current intent and read that row's procedure **before doing the
 corresponding work**, once per session unless it changes. When no row fits, answer without the table. For large reference manuals, read the relevant
 operation or page-type section, not the entire catalogue. Paths are relative to this skill package: use the
-harness's filesystem or bundled-resource reader. Do not bulk-load references.
+harness's filesystem or bundled-resource reader.
 If a required reference cannot be read, do not improvise a mutation whose rules remain unavailable.
 
 | Current intent | Tools to discover as needed | Required procedure |
@@ -85,7 +85,7 @@ If a required reference cannot be read, do not improvise a mutation whose rules 
 | Ordinary recall | `recall_context` for a turn with no prior context, then `search_memory` and `read_page`; `inspect_memory` for structure | The short recall loop below suffices |
 | Filtered/unit/media recall, unresolved identities, dataset rows, or retrieval diagnostics | `search_memory`, `read_page` (`part="units"` lists unit ids), `inspect_memory` (`connections.*`, `media.*`, `dataset.query`) | [recall](references/recall.md) |
 | Capture/compile/edit a conclusion or entity, connect or supersede knowledge | `create_note`, `add_observation`, `edit_note`, `supersede_note`, `save_source`, `inspect_memory` and `manage_memory` (`connections.*`) | [writing](references/writing.md); [mutation results](references/mutation-results.md) before any mutation |
-| Preserve or retrieve original files, process media | `save_source`, `save_evidence`, `observe_transfer`, `download_files`, `inspect_memory` and `manage_memory` (`media.*`) | [tools](references/tools.md); [upload block](references/upload-block.md) for a file with no file handle; [mutation results](references/mutation-results.md) before any mutation |
+| Preserve or retrieve original files, process media | `save_source`, `save_evidence`, `observe_transfer`, `cancel_uploads`, `download_files`, `inspect_memory` and `manage_memory` (`media.*`) | [tools](references/tools.md); [upload block](references/upload-block.md) for a file with no file handle; [mutation results](references/mutation-results.md) before any mutation |
 | Save intent or observed events; interpret an ambiguous action | `query_plan_items`, `add_plan_item`, `edit_plan_item`, `query_records`, `add_record`, `edit_record`, `inspect_memory` | [Planning and Records](references/planning-records.md); [mutation results](references/mutation-results.md) before any mutation |
 | Record what a conversation worked on, decided and left open | `save_episode`, `inspect_memory` (`episodes.*`) | [engagement](references/engagement.md); [mutation results](references/mutation-results.md) before any mutation |
 | Learn from a context miss or source-backed feedback | Existing recall and governed write tools | [context learning](references/context-learning.md) |

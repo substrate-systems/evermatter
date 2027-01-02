@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from pathlib import Path
 
 import pytest
 from test_agent_upload_handoff import (  # noqa: F401 - fixture
@@ -54,7 +55,11 @@ def _way_on(reply: dict) -> dict:
     """The step that stands right after the send step, which is where the send step sends such an app."""
     steps = reply["next"]
     [at] = [index for index, step in enumerate(steps) if step["step"] == "send"]
-    assert "take the next step instead" in steps[at]["text"], steps[at]
+    assert "the next step instead" in steps[at]["text"], steps[at]
+    # Defect: one step told an app without the skill how to send the file, and the next that it cannot send it.
+    described = "a web request of its own" in steps[at]["text"]
+    assert ("no Evermatter skill here" in steps[at + 1]["text"]) is not described, steps[at + 1]
+    assert ("nor its own web request" in steps[at + 1]["text"]) is described, steps[at + 1]
     return steps[at + 1]
 
 
@@ -136,19 +141,24 @@ def test_every_personal_upload_reply_says_what_works_without_the_block(
     assert "home_url" not in step and "Home" not in step["text"], step
     assert not _command_findings(reply), _command_findings(reply)
     pages = [ticket["page"] for ticket in reply.get("tickets", [reply]) if "page" in ticket]
-    assert bool(pages) is (call in ("evidence-with-a-destination", "batch-with-a-destination")), reply
+    # A file that is saved as it arrives can come by a link: the person sends it, and the save's arguments are stored.
+    assert bool(pages) is (call in ("source-bound", "evidence-bound", "evidence-with-a-destination",
+                                    "batch-with-a-destination")), reply
     if pages:
         assert step["step"] == "page" and "not kept yet" in step["text"], step
-        assert "kept as Evidence only when" in step["text"] and "reads `saved`" in step["text"], step
+        assert "in this answer" in step["text"].lower(), step
+        kept_as = "a Source" if call == "source-bound" else "Evidence"
+        assert f"kept as {kept_as} only when the `status` step reads `saved`" in step["text"], step
+        assert reply["next"][-1]["step"] == "status", reply["next"]
         return
     assert step["step"] == "no_send" and "this app cannot send the file" in step["text"], step
     assert "is not kept" in step["text"] and "in `files`" in step["text"], step
     assert ("`text` of save_evidence" if "evidence" in call else "`content` of save_source") in step["text"], step
     # A file that goes in parts is too large for the page, so the reply does not offer one.
     assert ("`page` link" in step["text"]) is ("in-parts" not in call), step
-    # That page keeps the file as proof, which an app that asked for a Source must tell the person.
-    assert ("kept as proof, not as a Source" in step["text"]) is ("`page` link" in step["text"] and "source" in call
-                                                                  or call == "batch"), step
+    # The link comes from the save that the app asked for, so a Source is not kept as proof.
+    save = "save_evidence" if "evidence" in call else "save_source"
+    assert (f"{save} with an empty `upload`" in step["text"]) is ("in-parts" not in call), step
 
 
 def test_the_call_that_a_personal_reply_names_gives_the_person_a_page(upload_env, monkeypatch, tmp_path):  # noqa: F811
@@ -170,6 +180,7 @@ def test_a_batch_with_one_file_in_parts_says_which_file_has_no_page(upload_env, 
     small, large = reply["tickets"]
     assert "page" in small and "page" not in large, reply
     assert "A ticket without a `page`" in _way_on(reply)["text"]
+    assert [step["step"] for step in reply["next"]][-1] == "status"
     assert _way_on(large)["step"] == "no_send"
 
 
@@ -205,7 +216,7 @@ def test_read_instructions_answers_for_the_block_on_a_personal_server(upload_env
     for answer in answers:
         assert answer["topic"] == "upload-block" and "home_url" not in answer, answer
         assert "`page` link" in answer["guide"] and "Home" not in answer["guide"], answer
-        assert "kept as proof" in answer["guide"], answer
+        assert "save_source with an empty `upload`" in answer["guide"] and "for proof" in answer["guide"], answer
         assert not _command_findings(answer), answer
     assert "INVALID_OPERATION" in unknown["text"], unknown
 
@@ -221,8 +232,56 @@ def test_the_plugin_without_a_block_and_the_replies_use_the_same_words():
 
 def test_the_way_on_stays_short():
     """A reply carries this step for every client, also the one that can send, so it stays within a few sentences."""
-    steps = [file_routes.no_send_step(lane, home=home, picture=True)
-             for lane in ("source", "evidence", "import") for home in (None, HOME_URL)]
-    steps += [file_routes.page_step(), file_routes.batch_page_step()]
+    steps = [file_routes.no_send_step(lane, home=home, picture=True, described=described)
+             for lane in ("source", "evidence", "import") for home in (None, HOME_URL) for described in (False, True)]
+    steps += [file_routes.page_step(lane, picture=True, from_path=from_path)
+              for lane in ("source", "evidence") for from_path in (True, False)]
+    steps += [file_routes.batch_page_step(described=described, home=home)
+              for described in (False, True) for home in (None, HOME_URL)]
 
-    assert max(len(step["text"]) for step in steps) <= 630
+    assert max(len(step["text"]) for step in steps) <= 640
+    # Two steps say one thing more: that no link takes this file, or what takes one that the link does not.
+    large = [file_routes.no_send_step(lane, home=home, picture=True, too_large=True)
+             for lane in ("source", "evidence") for home in (None, HOME_URL)]
+    assert all("too large for a link" in step["text"] for step in large), large
+    large += [file_routes.page_step(lane, home=HOME_URL, picture=True) for lane in ("source", "evidence")]
+    assert max(len(step["text"]) for step in large) <= 660
+
+
+@pytest.mark.parametrize("described", [False, True])
+@pytest.mark.parametrize("lane", ["source", "evidence"])
+def test_an_app_that_cannot_send_hands_the_link_over_in_the_same_answer(lane, described):
+    """Defect: an app without a connection offered a link and gave none, so the file stayed unsent."""
+    held = file_routes.page_step(lane)["text"]
+    named = file_routes.no_send_step(lane, home=None, described=described)["text"]
+
+    # The reply holds the link, or the step names the one call that returns it for this same lane.
+    assert "in this answer, give the person the `page` link" in held
+    assert _in_order(named, f"call save_{lane} with an empty `upload` now", "in the same answer give them its `page` link")
+    assert "In this answer, give the person the `page` link of each ticket" in (
+        file_routes.batch_page_step(described=described)["text"])
+    guide = file_routes.guide(home=None)["guide"]
+    assert _in_order(guide, f"save_{lane} with an empty `upload`", "In the same answer, give the person the reply's `page`")
+
+
+def test_the_skill_gives_the_link_when_the_block_finds_no_connection():
+    """Defect: the block's exit 3 meant only "try again later", although the reply already held the person's link."""
+    references = Path(file_routes.__file__).parent / "_scaffold/_Schema/references"
+    [row] = [line for line in (references / "upload-block.md").read_text(encoding="utf-8").splitlines()
+             if line.startswith("| 3 |") and "`page` link" in line]
+
+    assert "in the same answer" in row and "`home_url`" in row, row
+    assert "in the same answer give the person the reply's `page` link" in " ".join(
+        (references / "tools.md").read_text(encoding="utf-8").split())
+
+
+def test_a_file_too_large_for_the_link_goes_to_home_and_no_text_gives_home_a_limit():
+    """Failure caught: the page sent the person to the assistant for a larger file, and no text told it what takes one."""
+    texts = [file_routes.page_step("source", home=HOME_URL), file_routes.batch_page_step(described=False, home=HOME_URL),
+             file_routes.no_send_step("source", home=HOME_URL, too_large=True),
+             file_routes.guide(home=HOME_URL, linked=True)]
+
+    for step in texts:
+        text = step.get("text") or step["guide"]
+        assert step["home_url"] == HOME_URL and "too large for" in text.lower() and "`home_url`" in text, step
+        assert not [unit for unit in ("MB", "MiB", "GB", "GiB", "bytes") if unit in text], text

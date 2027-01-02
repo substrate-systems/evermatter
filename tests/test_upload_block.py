@@ -837,8 +837,8 @@ def test_a_picture_save_reply_says_what_a_client_that_cannot_send_does(upload_en
         reply = _ask(upload_env, monkeypatch, tmp_path, "save_source", {
             "title": "Chat", "source_kind": "session", "upload": {"path": str(file)}})
 
-    send, other = reply["next"]
-    assert send["step"] == "send", send
+    send, other, status = reply["next"]
+    assert [send["step"], other["step"], status["step"]] == ["send", "page", "status"], reply["next"]
     assert "Save what the picture means" in other["text"] and "is not kept" in other["text"], other
 
 

@@ -198,7 +198,7 @@ def _redeem(vault_root: Path, nonce: str) -> held_uploads.Redeemed:
             raise ImportUploadError(error.code, error.reason) from None
         raise ImportUploadError(
             "IMPORT_UPLOAD_UNAVAILABLE",
-            "no archive is held for this upload: it was not sent, it was sent by another session, it expired "
+            "no archive is held for this upload: it was not sent, it was sent by another login, it expired "
             "(a held upload lasts an hour) or an earlier call refused it. Call upload_files with lane import "
             "and send the archive again",
         ) from None

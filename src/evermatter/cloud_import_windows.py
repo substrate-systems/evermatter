@@ -283,9 +283,9 @@ class Reading:
                       | ({self.bounds_why} if self.bounds is None else set()))
 
 
-def _bounded(reason: object) -> str | None:
-    """A cell's reason, stripped and of bounded length, or None when it gives none."""
-    return (reason.strip()[:400] or None) if isinstance(reason, str) else None
+def _reason(value: object) -> str | None:
+    """A cell's reason, stripped and whole, because its way out stands at its end; None when it gives none."""
+    return (value.strip() or None) if isinstance(value, str) else None
 
 
 @dataclass(frozen=True)
@@ -309,7 +309,7 @@ class FilingReply:
 
     @classmethod
     def refused(cls, code: str | None, reason: object) -> FilingReply:
-        return cls(CALL_ERROR, None, (), "", code, _bounded(reason), frozenset())
+        return cls(CALL_ERROR, None, (), "", code, _reason(reason), frozenset())
 
     @classmethod
     def of(cls, reply: dict) -> FilingReply:
@@ -329,7 +329,7 @@ class FilingReply:
         stop = stop if isinstance(stop, dict) else {}
         person = reply.get("person") if isinstance(reply.get("person"), list) else []
         return cls(reply["filing"], reply.get("continuation") if isinstance(reply.get("continuation"), str) else None,
-                   *mark, safe_code(stop.get("code")), _bounded(stop.get("reason")),
+                   *mark, safe_code(stop.get("code")), _reason(stop.get("reason")),
                    frozenset(item["need"] for item in person if isinstance(item, dict) and isinstance(item.get("need"), str)))
 
 

@@ -2699,7 +2699,8 @@ A deployment behind Cloudflare Access must let `HEAD`, `PATCH`, `GET` and
 `DELETE` requests to `/upload/sessions/*` through without an Access login.
 These requests carry only the session secret. The requests that carry their own
 upload credential — `POST /upload` and `POST /upload/sessions` — also pass
-without an Access login. A line that an earlier release issued also needs
+without an Access login. So that a page link works on a device with no Access login, let `GET /upload/send` and
+`GET /upload/send/status` through too: the page holds no secret, and the status read carries the link's own token. A line that an earlier release issued also needs
 `GET /upload/sessions/sender` to pass without an Access login on a personal server: it fetches the sender
 script from this route, which carries no secret. This release keeps the route and its digest pin for those
 lines, and no reply points to them. A follow-up change removes them after every cell runs this release.

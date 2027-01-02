@@ -181,7 +181,8 @@ def test_every_personal_upload_reply_and_the_tool_text_hold_values_and_no_comman
                 {"lane": lane, "expected_sha256": "not a digest"}, {"lane": lane, "size_bytes": 10**9, "filename": "a.bin"})]
             goals = [await _reply(client, "read_instructions", {"topic": topic})
                      for topic in ("upload_files", "save_source", "save_evidence", "download_files", "imports.file", "imports.scan",
-                                       "imports.status", "uploads.status", "inspect_memory", "manage_memory")]
+                                       "imports.status", "uploads.status", "uploads.request", "inspect_memory",
+                                       "manage_memory")]
             return tools, prepared, saved, refused, goals
 
     tools, prepared, saved, refused, goals = asyncio.run(calls())

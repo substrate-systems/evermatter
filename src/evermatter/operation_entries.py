@@ -1004,8 +1004,8 @@ _TOOL_HELP = {
     "repair_memory": ("write", "Repair memory", "Apply admitted maintenance repairs with their current guards. Curation proposals persist workflow state."),
     "read_import": ("read", "Read import", "Scan material without importing it, inspect import runs or read a work item. Stage a folder outside the vault first, with the skill's import steps (Cloud has its own), then file the path they print with import_memory file. Without a shell, ask the person to stage it with those steps; never upload files yourself. A personal server also takes a folder sent as one archive: read_instructions upload_files. Status without run_id reports windows, budgets, the file limit (`unknown` is not zero) and unfiled members; keep the source while `keep_source.keep` is true."),
     "import_memory": ("write", "Import memory", "Import selected originals and optional draft notes without changing original files. Staged folder: repeat file with its continuation until filing is not working; an uploaded archive is filed with its upload token in place of a path. Other kinds are the step path: select folder rules with adopt_as, note_type, project and domain; carry continuations through plan and apply; finish records coverage."),
-    "read_upload": ("read", "Read uploads", "Read the state a destination upload ticket's reply named, or deliver a stored original. uploads.status serves only the session the ticket binds."),
-    "upload_memory": ("write", "Transfer files", "Prepare a session-bound upload handoff, or cancel held uploads this session still owns."),
+    "read_upload": ("read", "Read uploads", "Read the state a destination upload ticket's reply named, or deliver a stored original. uploads.status serves only the login that asked for the ticket."),
+    "upload_memory": ("write", "Transfer files", "Prepare an upload handoff bound to this login, or cancel held uploads this login still owns."),
 }
 
 

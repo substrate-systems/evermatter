@@ -32,8 +32,9 @@ MCP tool arguments, including user turns sent to `recall_context`, reach the aut
   that your client attaches to a save. It goes because you ask, or, while silent saving is on in your Evermatter
   settings, without being asked: a receipt that you share, for example, or a report that it writes for you.
 - **Does not send:** a file that your client cannot attach. The assistant tells you that the file is not kept yet, and
-  gives you the link to your Evermatter Home page, where you add it yourself. The tools below that open an upload serve
-  other Evermatter editions. One of those, on the project's GitHub page, can send such a file itself.
+  gives you a link to a page where you pick the file and send it yourself, or the link to your Evermatter Home page,
+  where you add it. `upload_files` in the list below serves other Evermatter editions. One of those, on the project's
+  GitHub page, can send such a file itself.
 - **Writes:** nothing on your machine by itself. The assistant can keep working notes in your client's own files.
 
 ## What the tools do
@@ -49,7 +50,7 @@ Most Evermatter tools only read your memory. These tools change something in you
 - `save_episode` (Save episode): Save a recap of this session: what was worked on, decided, left open or said.
 - `upload_files` (Upload files): Send files, or an archive to import, into your memory; can send data to or fetch data from outside your memory.
 - `download_files` (Download files): Get the original files of pages back out of memory.
-- `cancel_uploads` (Cancel waiting uploads): Delete waiting files you sent in this session that were never saved; can overwrite, supersede or delete content.
+- `cancel_uploads` (Cancel waiting uploads): Delete waiting files you sent in this session, or end an unused upload and its link; can overwrite, supersede or delete content.
 - `add_record` (Add record): Add a row to a Records collection: something that happened or is tracked, such as a purchase.
 - `edit_record` (Edit record): Change fields of one Records row; can overwrite, supersede or delete content.
 - `add_plan_item` (Add plan item): Add to a plan.
@@ -69,7 +70,7 @@ The skills carry the operating rules. This public directory package contains ski
 
 ## Release notes
 
-Ships skills and the remote MCP connection for Claude Chat, Cowork and Claude Code, without scripts or hooks. A file that the client cannot attach goes to your Evermatter Home page, where you add it yourself. Connect an existing Evermatter account through OAuth.
+Ships skills and the remote MCP connection for Claude Chat, Cowork and Claude Code, without scripts or hooks. A file that the client cannot attach you send yourself, by a link or on your Evermatter Home page. Connect an existing Evermatter account through OAuth.
 
 Publisher: Substrate Systems OÜ.
 

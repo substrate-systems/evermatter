@@ -94,14 +94,14 @@ Issuance SHALL NOT commit a Source. Upload SHALL revalidate authority before rec
 
 - **WHEN** an authenticated HTTP MCP client prepares a Source upload and consumes it with `exomem attach --handoff-file`
 - **THEN** the CLI sends the file bytes through that capability without reading another credential
-- **AND** the response supplies a held file handle redeemable by the originating authorization binding
+- **AND** the response supplies a held file handle redeemable by the login that asked for the handoff
 - **AND** `save_source` preserves the original bytes through the existing artifact writer
 
 #### Scenario: An upload capability cannot expand authority
 
 - **WHEN** a capability expires, is replayed, has revoked authority, or names another lane
 - **THEN** the service refuses it before admitting uploaded bytes
-- **AND** another session cannot redeem the resulting held handle
+- **AND** another login cannot redeem the resulting held handle
 
 ### Requirement: Source capture verifies the caller's intended bytes
 

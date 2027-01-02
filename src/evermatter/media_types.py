@@ -6,6 +6,8 @@ it stays free of heavy imports.
 
 from __future__ import annotations
 
+import hashlib
+import re
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -70,6 +72,38 @@ KINDS = frozenset(_KIND_BY_EXT.values())
 VISUAL_KINDS = frozenset({"image", "video"})  # nosemgrep: ep-word-set -- a subset of the closed KINDS above, not a vocabulary
 #: The kinds whose extracted text is a transcript of speech.
 SPEECH_KINDS = frozenset({"audio", "video"})  # nosemgrep: ep-word-set -- a subset of the closed KINDS above, not a vocabulary
+
+
+#: The bytes of a file name that was too long, once it is cut: room stays for what a store adds to a name.
+CUT_NAME_BYTES = 200
+
+#: What a save says when it kept a file under a cut name.
+CUT_NAME_NOTE = "The file's name was too long, so it was shortened."
+
+#: The end that `cut_name` writes, and the number that a store adds to a second file of one name.
+_CUT_ENDING = re.compile(r"-[0-9a-f]{12}(?:-\d+)?(?:\.[^.]{1,31})?\Z")
+
+
+def cut_name(name: str) -> str:
+    """A shorter name that keeps the start and the extension of `name`, with part of the whole name's digest.
+
+    The digest keeps two long names apart that differ only after the cut.
+    """
+    extension = Path(name).suffix
+    if len(extension.encode("utf-8", "replace")) > 32:
+        extension = ""
+    ending = f"-{hashlib.sha256(name.encode('utf-8', 'replace')).hexdigest()[:12]}{extension}"
+    start = name.removesuffix(extension).encode("utf-8", "replace")[: CUT_NAME_BYTES - len(ending.encode("utf-8", "replace"))]
+    return start.decode("utf-8", "ignore").rstrip() + ending
+
+
+def is_cut_name(name: str) -> bool:
+    """Whether `name` has the length and the end that `cut_name` gives.
+
+    An upload cuts the name as it arrives, so the save that reports it never sees the whole name.
+    """
+    # The cut can fall inside a character or behind a space, which leaves a few bytes less.
+    return len(name.encode("utf-8", "replace")) >= CUT_NAME_BYTES - 8 and _CUT_ENDING.search(name) is not None
 
 
 def media_type_for(path: str | Path) -> str | None:

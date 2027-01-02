@@ -387,4 +387,6 @@ def test_an_attached_file_whose_address_did_not_come_names_the_upload(cell, seen
 
     refused, offered = (answer["result"]["content"][0]["text"] for answer in _run(app, go))
     assert "the app sent no web address for this file" in refused and "upload={path}" in refused
+    # An assistant with no shell hands the same file to the person, by a link.
+    assert "upload={}" in refused and "give the person the link" in refused
     assert json.loads(offered)["send"]["ticket"]

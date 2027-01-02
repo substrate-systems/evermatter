@@ -80,7 +80,7 @@ def _install() -> None:
     from evermatter import client_artifacts, held_uploads, media_processing
     from evermatter.vault_store import derivation
 
-    held_uploads._bindings = lambda: ("conformance",)
+    held_uploads.caller_bindings = lambda _who: ("conformance",)
     release = client_artifacts._release_one
 
     def let_go(root: Path, artifact: Any, receipt: Any) -> None:

@@ -1019,14 +1019,21 @@ def add(
     supersede_writes = _supersede_writes(
         vault_root, supersede_targets, new_path=source_path, stamp_iso=stamp_iso
     )
+    transcript_pieces: list[str] = []
     if transcript and artifact is not None:
+        from . import extraction_parts
         from .preserve import SIDECAR_PRESERVED_NOTES_SENTINEL, render_sidecar_extraction
 
         # The page takes the shape media reconciliation gives it: the transcript owns `## Extracted text`
         # and the capture text follows the sentinel. A provider description that holds that heading or the
         # sentinel is then notes, never the boundary of the transcript. This runs before raw protection
         # and the preview stamp, which describe the finished page.
-        source_md = render_sidecar_extraction(source_md, text=transcript, engine="client-transcription")
+        # A transcript longer than one page continues on part pages, as an Evidence page's text does.
+        transcript_pieces = extraction_parts.split(transcript)
+        source_md = render_sidecar_extraction(
+            source_md, text=transcript_pieces[0], engine="client-transcription",
+            parts=extraction_parts.layout(source_path, transcript_pieces),
+        )
         source_md = (
             source_md.rstrip("\n")
             + f"\n\n{SIDECAR_PRESERVED_NOTES_SENTINEL}\n## Preserved notes\n\n{capture_content.strip()}\n"
@@ -1060,7 +1067,7 @@ def add(
 
     try:
         # The check that `create_note` makes.
-        parse_frontmatter(source_md, strict=True)
+        source_fields = parse_frontmatter(source_md, strict=True)[0]
     except FrontmatterError as error:
         raise AddError(error.code, [], f"draft frontmatter is invalid: {error.reason}; nothing was stored") from error
 
@@ -1109,6 +1116,11 @@ def add(
     warnings.extend(
         _vocabulary_warnings(kind, domain_resolution, taxonomy_plan, project_plan)
     )
+    if artifact is not None:
+        from . import media_types
+
+        if media_types.is_cut_name(safe_name):
+            warnings.append(media_types.CUT_NAME_NOTE)
     if form_plan.introduced:
         warnings.append(
             f"NEW_DOCUMENT_FORM: registered {form_plan.key!r}. Edit _Schema/document-forms.yaml to relabel it."
@@ -1156,6 +1168,12 @@ def add(
     container_stack = contextlib.ExitStack()
     container_metadata = None
     core_paths = {source_path, artifact_path} - {None}
+    if len(transcript_pieces) > 1:
+        part_writes = extraction_parts.plan(
+            vault_root, source_path, transcript_pieces, inherited=source_fields, date_iso=stamp_iso,
+        ).writes
+        writes.extend(part_writes)
+        core_paths.update(write.path for write in part_writes)
     publish_original = None
     try:
         if pooled_artifact:

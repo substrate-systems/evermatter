@@ -14,6 +14,7 @@ import json
 import os
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -377,6 +378,18 @@ def test_listing_identity_agrees_across_both_plugin_surfaces() -> None:
     assert manifest["homepage"] == cloud["homepage"]
     assert manifest["repository"] == cloud["repository"]
     assert manifest["license"] == cloud["license"]
+
+
+def test_an_older_installed_package_does_not_set_the_plugins_version(tmp_path, monkeypatch) -> None:
+    # Failure caught: an environment that was installed at an earlier release wrote that release into the manifest,
+    # and a marketplace then offers no update.
+    monkeypatch.setattr(package_module.install_info, "installed_version", lambda: "0.0.1")
+
+    written = package_module.sync_plugin(tmp_path / "plugin")
+
+    manifest = json.loads((tmp_path / "plugin" / _MANIFEST).read_text(encoding="utf-8"))
+    project = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    assert manifest["version"] == written["version"] == project["version"]
 
 
 def test_plugin_version_matches_the_selected_release() -> None:

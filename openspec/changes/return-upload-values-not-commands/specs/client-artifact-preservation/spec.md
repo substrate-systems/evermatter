@@ -560,7 +560,7 @@ On a server that serves upload sessions, `transfer_artifact(operation="upload")`
 #### Scenario: Import bytes keep their own rules
 
 - **WHEN** an import archive is held
-- **THEN** only `imports.file` redeems it, for the session that holds it, and it charges no media allowance
+- **THEN** only `imports.file` redeems it, for the login that holds it, and it charges no media allowance
 - **AND** the bearer upload routes and `exomem attach` do not accept the lane
 - **AND** the held upload keeps the held-upload cap, count and one-hour life
 

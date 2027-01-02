@@ -3,7 +3,7 @@
 ### Requirement: Upload handoffs state their limits and completion
 
 A handoff SHALL return `token`, `upload_url`, `ttl_seconds`, `hold=true`, `lane`, `expected_sha256`, `max_bytes`, `handoff_status=handoff_prepared` and `committed=false`.
-Its lifetime SHALL NOT exceed 900 seconds. A one-request handoff's upload cap SHALL NOT exceed 100 MiB; a resumable handoff's cap SHALL be the declared file size, within the session maximum. A smaller deployment cap SHALL apply.
+A ticket SHALL live at most 900 seconds. A one-request handoff's upload cap SHALL NOT exceed 100 MiB; a resumable handoff's cap SHALL be the declared file size, within the session maximum. A smaller deployment cap SHALL apply.
 The upload SHALL enforce the byte cap while receiving, including requests without Content-Length.
 
 #### Scenario: Uploading bytes does not claim Source custody

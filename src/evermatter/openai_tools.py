@@ -27,6 +27,7 @@ from . import (
 from .envelope import RANGES
 from .openai_added_tools import NEVER as _NEVER
 from .openai_added_tools import NOT_KEPT as _NOT_KEPT
+from .public_surface import SEVERAL_FILES_GUIDE as _SEVERAL_FILES_GUIDE
 from .public_surface import ListHelp
 from .public_tools import TOOLS as TYPED_TOOLS
 from .public_tools import FileHandle, Wire, WireTool
@@ -242,9 +243,11 @@ def _shorter(name: str, description: str, texts: Mapping[str, str | None] | None
 
 _REVIEW = "From the preview that a profile page or a weak relation needs."
 _FILES = "At most eight."
-#: ChatGPT fills in the address when the model names an attachment. An upload ticket needs a shell, which a chat app lacks.
+#: ChatGPT fills in the address when the model names an attachment. A send by path needs a shell, which a chat app lacks.
 _ATTACHED = "Files attached to the chat, at most eight. Put the path or name you see in file_id and download_url: the app adds the address. If the answer says that none came, use upload. Handles from upload_files go back unchanged."
-_UPLOAD = "One file on a computer where you run shell commands, or an attached one whose address did not come. The server measures it. Send it with the skill's upload block and the reply's send values."
+_UPLOAD = (
+    "One file on a computer where you run shell commands, by its path: send it with the skill's upload block and the "
+    "reply's send values. Else {}: the person sends the file, so give them the link in the reply.")
 _UPLOAD_PATH = "Absolute."
 
 _TYPED: tuple[WireTool, ...] = (
@@ -363,12 +366,12 @@ _TYPED: tuple[WireTool, ...] = (
         "Send several files from a computer where you run shell commands. A file attached to the chat goes in files of "
         "save_source or save_evidence instead. Give filename, size_bytes and expected_sha256, then send each with the "
         "skill's upload block and the reply's send values. What save_source never keeps is never sent. Evidence with "
-        "scope and category saves on arrival. For one file use save_source or save_evidence with upload.",
-        {"lane": "source for originals, evidence for proof.", "expected_sha256": None, "size_bytes": None,
+        "scope and category saves on arrival; never give one without the other, or either with source. For one file use save_source or save_evidence with upload.",
+        {"lane": "Required: source for originals, evidence for proof.", "expected_sha256": None, "size_bytes": None,
          "filename": None, "import_identity": "Id of a file sent earlier.", "hold": "Wait for a later save.",
          "files": _FILES, "files[].diarize": "Label the speakers.", "files[].tracks": "Separate microphones.",
-         "uploads": "Several files at once, at most eight, in place of the three fields above."},
-        lane=(Literal["source", "evidence"], ...), files=Annotated[list[_File], Field(max_length=8)],
+         "uploads": "Several files at once, at most eight, in place of the three fields above. Lane, scope, category and description apply to all."},
+        lane=Literal["source", "evidence"], files=Annotated[list[_File], Field(max_length=8)],
     ),
     _shorter(
         "download_files",
@@ -378,8 +381,8 @@ _TYPED: tuple[WireTool, ...] = (
     ),
     _shorter(
         "cancel_uploads",
-        "Drop files that you sent in this session and that were never saved.",
-        {"uploads": "Values that upload_files returned."},
+        "Drop files that you sent in this session and that were never saved, or end an unused upload and its link.",
+        {"uploads": "Values that upload_files returned, or an upload's status name."},
     ),
     _shorter(
         "query_records",
@@ -508,8 +511,10 @@ _FILES_GUIDE = (
     "tools. Then send it with the skill's upload block: give the block the reply's send.url and send.ticket and the "
     "file's path. The file is saved when it arrives, and the block prints the server's answer: repeat its outcome to the "
     "person. For several files call upload_files with the filename, size_bytes and expected_sha256 of each and the lane "
-    "source or evidence. Send each in the same way, then call save_source or save_evidence with the returned file "
-    "handles in files. A folder goes through the skill's import steps. If your client blocks the shell, say: 'I couldn't "
+    "source or evidence. " + _SEVERAL_FILES_GUIDE + "Send each in the same way, then call save_source or save_evidence with the returned file "
+    "handles in files. A folder goes through the skill's import steps. For a file that only the person has, and "
+    "wherever you run no shell commands, send upload={} and give the person the page link or the home_url of the reply "
+    "in the same answer. If your client blocks the shell, say: 'I couldn't "
     "save the file because this client blocked the upload.' Name no step, send neither the file nor its text in another way, "
     "and add that the person can add it on their own Home page. If the outcome is unknown, read check_progress "
     "of upload before you answer. The ticket is a secret: never show it to the person. "

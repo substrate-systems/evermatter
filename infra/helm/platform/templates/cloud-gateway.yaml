@@ -13,6 +13,8 @@
 {{- if not .Values.cellctl.enabled }}
 {{- fail "cloudGateway.uploadCellIds or cloudGateway.uploadAllCells requires cellctl.enabled, which gives the selected cells their public key" }}
 {{- end }}
+{{- else if ne (include "exomem.uploadPagePass" .) "off" }}
+{{- fail "cloudGateway.uploadPagePass requires cloudGateway.uploadCellIds or cloudGateway.uploadAllCells, because only an upload cell gives a link" }}
 {{- end }}
 {{- if .Values.cloudGateway.enabled }}
 apiVersion: v1
@@ -106,6 +108,11 @@ spec:
             # Every cell is selected for uploads; the gateway ignores the list above.
             - name: {{ include "exomem.settingPrefix" $ }}CLOUD_UPLOAD_ALL_CELLS
               value: "true"
+            {{- end }}
+            {{- if ne (include "exomem.uploadPagePass" .) "off" }}
+            # The cells whose replies may hold a link for a person's browser.
+            - name: {{ include "exomem.settingPrefix" $ }}CLOUD_UPLOAD_PAGE_PASS
+              value: {{ include "exomem.uploadPagePass" . | quote }}
             {{- end }}
             {{- if and .Values.cloudGateway.uploadSessions .Values.cloudGateway.uploadSessions.cellIds }}
             # add-cloud-upload-sessions: the gateway serves /upload/sessions

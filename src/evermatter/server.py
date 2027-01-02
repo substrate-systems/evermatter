@@ -574,6 +574,7 @@ class EvermatterFastMCP(FastMCP):
         import fastmcp
 
         from .governance.authorization_transport import AuthorizationCarrierMiddleware
+        from .request_size import ClearOversizeMiddleware
 
         middleware = list(kwargs.pop("middleware", None) or [])
         transport = kwargs.get("transport", "http")
@@ -603,6 +604,7 @@ class EvermatterFastMCP(FastMCP):
                 mcp_path=str(carrier_path).rstrip("/") or "/",
             )
         )
+        middleware.insert(0, ASGIMiddleware(ClearOversizeMiddleware, mcp_path=str(carrier_path)))
         traffic = getattr(self, "_evermatter_cell_traffic", None)
         if traffic is not None:
             # A Cloud cell counts each request to its MCP path (automate-cloud-releases D4).

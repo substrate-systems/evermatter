@@ -9,8 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import shutil
-import subprocess
 
 import httpx
 import pytest
@@ -25,6 +23,7 @@ from evermatter import (
     server_auth,
     server_transfer,
     upload_handoff,
+    upload_page,
 )
 from evermatter.cli_ops import OpError
 from evermatter.governance import capture_redaction, principal
@@ -137,7 +136,7 @@ def test_an_upload_ticket_with_a_destination_saves_the_file_on_arrival_and_leave
     assert receipt["cite"].startswith("[[") and receipt["cite"].endswith("|label.png]]")
     assert (vault / receipt["stored_path"]).read_bytes() == LABEL
     with principal.request_scope(who):
-        assert held_uploads._usage(held_uploads._store(vault), held_uploads._binding())[0] == 0
+        assert held_uploads._usage(held_uploads._store(vault), held_uploads._bindings())[0] == 0
 
     # Failure caught: a spent ticket accepted a second file.
     assert _send(app, ticket["token"]).status_code == 401
@@ -168,7 +167,7 @@ def test_destination_tickets_are_evidence_only_and_need_both_segments(upload_env
 
 
 def test_the_send_page_is_one_static_page_that_never_holds_a_ticket(upload_env):
-    # Failure caught: a ticket rendered into a page, its URL or its logs.
+    # Failure caught: a token rendered into a page, its URL or its logs, or the agent's own ticket in the person's link.
     vault, who, app = upload_env
     with principal.request_scope(who):
         ticket = commands.op_transfer_artifact(
@@ -176,11 +175,11 @@ def test_the_send_page_is_one_static_page_that_never_holds_a_ticket(upload_env):
         )
     page_url = ticket["page"]
     path, _, fragment = page_url.removeprefix("https://capture.example").partition("#")
-    assert fragment == ticket["token"]
+    assert upload_page.parse_token(fragment) not in (None, ticket["token"].split(":", 1)[1])
 
     page = _get(app, path)
     assert page.status_code == 200
-    assert ticket["token"].split(":", 1)[1] not in page.text
+    assert upload_page.TOKEN_PREFIX not in page.text and fragment.split(":", 1)[1] not in page.text
     assert "script-src 'sha256-" in page.headers["content-security-policy"]
     assert page.headers["referrer-policy"] == "no-referrer"
     assert page.headers["cache-control"] == "no-store"
@@ -429,33 +428,6 @@ def test_a_file_name_that_would_break_a_wikilink_gets_no_cite_and_says_why(uploa
     assert any("No cite" in warning for warning in receipt["warnings"])
 
 
-@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to parse the page script")
-def test_the_send_page_script_parses_as_javascript(tmp_path):
-    # Failure caught: a Python escape turned a JS string into a syntax error, so the page did nothing.
-    script = tmp_path / "send.js"
-    script.write_text(server_transfer._SEND_PAGE_SCRIPT, encoding="utf-8")
-    checked = subprocess.run(["node", "--check", str(script)], capture_output=True, text=True)
-    assert checked.returncode == 0, checked.stderr
-
-
-#: Runs the send page's own script in node against a stubbed page, with the server's reply as the fetch answer.
-_PAGE_RUN = r"""
-const fs = require("node:fs");
-const vm = require("node:vm");
-// `node -e` puts its arguments right after the node binary.
-const [script, reply, ticket] = process.argv.slice(1);
-const out = {textContent: ""};
-const form = {hidden: false, elements: {file: {files: [{name: "label.png"}]}}};
-vm.runInNewContext(fs.readFileSync(script, "utf8"), {
-  location: {hash: "#" + encodeURIComponent(ticket), pathname: "/send"},
-  history: {replaceState() {}},
-  document: {getElementById: (id) => ({out, f: form})[id]},
-  FormData: class { append() {} },
-  fetch: async () => ({json: async () => JSON.parse(fs.readFileSync(reply, "utf8"))}),
-});
-form.onsubmit({preventDefault() {}}).then(() => process.stdout.write(out.textContent));
-"""
-
 _ARRIVAL_INVOKE = server_transfer._arrival_invoke
 
 
@@ -474,14 +446,10 @@ def _refused(*_args, **_kwargs):
     raise OpError("PRESERVE_REFUSED", "the save refused the file")
 
 
-@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the page script")
-@pytest.mark.parametrize(("arrival", "shown"), [
-    (_ARRIVAL_INVOKE, "Saved: Knowledge Base/Evidence/northwind-hp7/warranty/label.png (SHA-256 {hash})"),
-    (_committed_then_refused, "Saved (SHA-256 {hash}). Where it was filed is not known yet. Tell the assistant."),
-    (_unsettled, "Sent. Whether it was saved is not known yet. Tell the assistant."),
-    (_refused, "Not saved: the save refused the file. Tell the assistant."),
-])
-def test_the_send_page_tells_the_person_how_the_save_ended(upload_env, monkeypatch, tmp_path, arrival, shown):
+@pytest.mark.parametrize(("arrival", "state"), [
+    (_ARRIVAL_INVOKE, "saved"), (_committed_then_refused, "saved"), (_unsettled, "unknown"), (_refused, "held"),
+], ids=["saved", "committed-and-withheld", "unsettled", "refused-and-held"])
+def test_the_send_page_tells_the_person_how_the_save_ended(upload_env, monkeypatch, arrival, state):
     # Failure caught: the page read a committed save whose reply was withheld as "Not saved".
     vault, who, app = upload_env
     with principal.request_scope(who):
@@ -489,15 +457,16 @@ def test_the_send_page_tells_the_person_how_the_save_ended(upload_env, monkeypat
             vault, operation="upload", lane="evidence", scope="northwind-hp7", category="warranty",
         )
     monkeypatch.setattr(server_transfer, "_arrival_invoke", arrival)
-    reply = _send(app, ticket["token"])
-    (tmp_path / "send.js").write_text(server_transfer._SEND_PAGE_SCRIPT, encoding="utf-8")
-    (tmp_path / "reply.json").write_text(reply.text, encoding="utf-8")
-    page = subprocess.run(
-        ["node", "-e", _PAGE_RUN, str(tmp_path / "send.js"), str(tmp_path / "reply.json"), ticket["token"]],
-        capture_output=True, text=True, timeout=60,
-    )
-    assert page.returncode == 0, page.stderr
-    assert page.stdout == shown.format(hash=hashlib.sha256(LABEL).hexdigest()), reply.text
+    token = ticket["page"].partition("#")[2]
+
+    async def send():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://capture.example") as client:
+            return await client.post("/upload", headers={"Authorization": "Bearer " + token},
+                                     files={"file": ("label.png", LABEL, "image/png")}, data={"filename": "label.png"})
+    reply = asyncio.run(send())
+
+    # The sentence comes from the page's contract: no stored path, digest or refusal text of the save.
+    assert reply.json() == upload_page.answer(state, on="send").body(), reply.text
 
 
 def test_a_card_followed_by_its_security_code_is_removed_with_the_code():

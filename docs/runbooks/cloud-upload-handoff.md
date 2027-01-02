@@ -14,6 +14,11 @@ authorize a live rollout.
   A download returns the descriptor and a `next_step` command, never a link or blob.
 - It serves one private `POST /upload` route. The route requires the cell bearer,
   then a gateway proof bound to the exact ticket, before it claims the ticket.
+- It serves one private `GET /upload/send/status` route for the page that lets a person send one file by a link. The
+  route requires a gateway proof with the purpose `upload-page-status`, bound to the page token. A send by the page
+  uses `POST /upload` with the `upload` proof. A cell gives a link only when the gateway sends a pass in the
+  `Evermatter-Upload-Page` header of the MCP request. `infra/contracts/upload-page-v1.json` holds the routes, the
+  header, the proofs and every answer.
 - It refuses the route with status 503 and `VAULT_READ_ONLY` while the cell
   serves read-only, and leaves the ticket unspent. Either
   `EVERMATTER_VAULT_READ_ONLY` or `EVERMATTER_CLOUD_READ_ONLY` turns the mode on.
@@ -49,7 +54,7 @@ list into both consumers, so the two lists cannot differ:
 | cellctl | `CELLCTL_UPLOAD_CELL_IDS` with the same list. `CELLCTL_UPLOAD_PUBLIC_KEY` from the public-key Secret, whenever the gateway holds the signing key: `cloudGateway.artifactTransportEnabled` is true or the list is not empty. |
 | Selected cell | `EVERMATTER_CLOUD_UPLOAD_PUBLIC_KEY`: the PEM public half of the gateway's Ed25519 artifact signing pair. cellctl sets it only on listed cells, and it is the switch that registers the upload and download routes. |
 | Every cell | `EVERMATTER_CLOUD_PROOF_PUBLIC_KEY`: the same PEM public key. cellctl sets it on every cell whenever it holds `CELLCTL_UPLOAD_PUBLIC_KEY`. The cell verifies the gateway's request proofs with it, and registers no route for it. |
-| Ingress | One route for `POST /upload` and one for `GET /download` on the gateway host. Each adds only the trusted-ingress header and sets no body limit or buffering, so the Traefik edge stays a pass-through for large bodies. |
+| Ingress | One route for `POST /upload`, one for `GET /download`, and one for the page of a link, `GET /upload/send` and `GET /upload/send/status`, on the gateway host. The page's route is live before a gateway sends its first pass, or a link opens nothing. Each adds only the trusted-ingress header and sets no body limit or buffering, so the Traefik edge stays a pass-through for large bodies. |
 
 The cell reads the public half from `artifactBroker.publicKeySecretName` /
 `publicKeySecretKey`, the Secret that the artifact broker also uses. The private
@@ -85,13 +90,27 @@ The chart refuses to render a non-empty list, or `uploadAllCells`, unless these 
   body, and its default is `60s`. The setting covers every route on the edge
   because Traefik has no timeout for one route. Changing it restarts the Traefik
   pod, which causes a short edge outage.
+- `cloudGateway.uploadPagePass` is `off`, or that read timeout is at least `3720s` and at least one cell is selected
+  for uploads.
+
+`cloudGateway.uploadPagePass` names the cells whose replies hold a link for a person's browser: `off` (the default),
+`all`, or a list of cell IDs. Name one test cell first, and only after the gateway serves the page. One named cell is
+enough to need the longer read timeout, which then holds for every route of the edge (see "Accepted risk" below).
+
+To undo it, set `"off"` with the quotes: a bare `off` is a boolean in YAML, and the chart refuses it. The gateway gives no new link, and the links that it gave keep working until they end. Leave the
+read timeout at `3720s` for 140 minutes after that: a shorter one cuts a long send by an earlier link. `off` does not
+stop a link that was given. To stop every upload of a cell at once, take the cell out of `cloudGateway.uploadCellIds`.
+With `uploadAllCells` on, that list is ignored: turn it off and list the cells that stay, in the same upgrade. When no
+upload cell stays, set `uploadPagePass` to `"off"` in the same upgrade, or the chart refuses the empty list. Take the
+cell out of `cloudGateway.uploadSessions.cellIds` too, in the same upgrade, or cellctl does not start.
 
 The read-timeout check runs only when `cloudIngress.enabled` is true. With any
 other ingress, set the same timeout there: the chart cannot check it.
 
 This chart does not set the gateway's own body limit or request timeout. The
 gateway release must accept a body of at least 101 MiB and allow 900 s for one
-request, or a large upload fails at the gateway behind a correct edge.
+request, or 3600 s for a send by a link when `uploadPagePass` is on. Otherwise a
+large upload fails at the gateway behind a correct edge.
 
 The edge rule for `GET /download` sets no timeout. The gateway bounds each
 download stream with an idle bound (default 60 seconds) and a total cap (default 900 seconds).
@@ -165,7 +184,9 @@ The 900 s read timeout applies to the whole `websecure` entrypoint, not to
 `POST /upload`. Traefik maps it to the Go server `ReadTimeout` and sets no
 `ReadHeaderTimeout`. So a client that sends request headers slowly probably can
 hold an edge connection for up to 900 s on any route, not only on the upload
-route. We have not measured this. We accept the availability risk for now.
+route. With `cloudGateway.uploadPagePass` the value is 3720 s, so such a client
+can hold it for about an hour. We have not measured this. We accept the
+availability risk for now.
 
 The exit is a dedicated upload entrypoint with its own timeout. That needs a
 gateway change, because the gateway must build `upload_url` on another origin.

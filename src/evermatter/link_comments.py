@@ -529,7 +529,9 @@ class _Job:
             raise _End(_failed("the name of the comments file is taken, and no page under it records these comments",
                                code="ARTIFACT_EXISTS"))
         if stored.get("state") == "failed":
-            raise _End(_failed("the store did not keep the file of the comments", file=str(stored.get("error") or stored)[:300]))
+            # The store's own refusal stays whole: its way on stands at its end. A row without one is only shown in part.
+            said = str(stored["error"]) if stored.get("error") else str(stored)[:300]
+            raise _End(_failed("the store did not keep the file of the comments", file=said))
         page = stored.get("page") or (stored.get("caption") or {}).get("page")
         return page if isinstance(page, str) and page.endswith(".md") else None
 

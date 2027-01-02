@@ -1081,11 +1081,8 @@
                 "type": "string"
               }
             },
-            "required": [
-              "path"
-            ],
             "type": "object",
-            "description": "One file on a computer where you run shell commands, or an attached one whose address did not come. The server measures it. Send it with the skill's upload block and the reply's send values. Not with files or content."
+            "description": "One file on a computer where you run shell commands, by its path: send it with the skill's upload block and the reply's send values. Else {}: the person sends the file, so give them the link in the reply. Not with files or content."
           },
           "domain": {
             "type": "string"
@@ -1318,11 +1315,8 @@
                 "type": "string"
               }
             },
-            "required": [
-              "path"
-            ],
             "type": "object",
-            "description": "One file on a computer where you run shell commands, or an attached one whose address did not come. The server measures it. Send it with the skill's upload block and the reply's send values. Not with files or text."
+            "description": "One file on a computer where you run shell commands, by its path: send it with the skill's upload block and the reply's send values. Else {}: the person sends the file, so give them the link in the reply. Not with files or text."
           },
           "description": {
             "type": "string"
@@ -1481,7 +1475,7 @@
     },
     "upload_files": {
       "title": "Upload files",
-      "description": "Send several files from a computer where you run shell commands. A file attached to the chat goes in files of save_source or save_evidence instead. Give filename, size_bytes and expected_sha256, then send each with the skill's upload block and the reply's send values. What save_source never keeps is never sent. Evidence with scope and category saves on arrival. For one file use save_source or save_evidence with upload.",
+      "description": "Send several files from a computer where you run shell commands. A file attached to the chat goes in files of save_source or save_evidence instead. Give filename, size_bytes and expected_sha256, then send each with the skill's upload block and the reply's send values. What save_source never keeps is never sent. Evidence with scope and category saves on arrival; never give one without the other, or either with source. For one file use save_source or save_evidence with upload.",
       "inputSchema": {
         "properties": {
           "lane": {
@@ -1490,7 +1484,7 @@
               "evidence"
             ],
             "type": "string",
-            "description": "source for originals, evidence for proof."
+            "description": "Required: source for originals, evidence for proof."
           },
           "expected_sha256": {
             "type": "string"
@@ -1602,7 +1596,7 @@
             },
             "maxItems": 8,
             "type": "array",
-            "description": "Several files at once, at most eight, in place of the three fields above."
+            "description": "Several files at once, at most eight, in place of the three fields above. Lane, scope, category and description apply to all."
           },
           "detail": {
             "enum": [
@@ -1612,9 +1606,6 @@
             "type": "string"
           }
         },
-        "required": [
-          "lane"
-        ],
         "type": "object"
       },
       "annotations": {
@@ -1660,7 +1651,7 @@
     },
     "cancel_uploads": {
       "title": "Cancel waiting uploads",
-      "description": "Drop files that you sent in this session and that were never saved.",
+      "description": "Drop files that you sent in this session and that were never saved, or end an unused upload and its link.",
       "inputSchema": {
         "properties": {
           "uploads": {
@@ -1670,7 +1661,7 @@
             "maxItems": 16,
             "minItems": 1,
             "type": "array",
-            "description": "Values that upload_files returned."
+            "description": "Values that upload_files returned, or an upload's status name."
           },
           "detail": {
             "enum": [

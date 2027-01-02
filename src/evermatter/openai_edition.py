@@ -89,9 +89,11 @@ def _whole(words: str, new: str = "") -> tuple[str, str, bool]:
 #: paragraph, list item or table row around the words, and `## Heading` on its section.
 _PASSAGES: dict[str, tuple[tuple[str, str] | tuple[str, str, bool], ...]] = {  # nosemgrep: ep-word-dict -- passages of this package's own scaffold files.
     "SKILL.md": (
-        ("With no file handle, call\n`upload_files(lane=\"evidence\", scope=..., category=...)` and give the user its `page` link.",
+        ("With no file handle, call\n`save_evidence(scope=..., category=..., upload={path})` for a file on a disk you reach, and send\n"
+         "it. Only for a file the user alone has, use `upload={}` and give them its `page` link.",
          "A file attached to the chat\ngoes in `files` of `save_evidence` or `save_source`, by the path or name you see. For a file on a computer where you run\n"
-         "shell commands, or an attached one whose address did not come, use `upload={path}` of the same two tools."),
+         "shell commands, or an attached one whose address did not come, use `upload={path}` of the same two tools. For a file\n"
+         "that only the person has, use `upload={}` and give them its `page` link."),
         ("Use `inspect_memory(operation=\"connections.suggest_links\", arguments={\"path\": \"<page path>\"})` (or "
          "`\"draft_title\"` and `\"draft_body\"` for an unsaved draft) when useful",
          "Use `find_linked_pages(show=\"related\", page=\"<page path>\")` on a saved page when useful"),
@@ -370,7 +372,8 @@ _PASSAGES: dict[str, tuple[tuple[str, str] | tuple[str, str, bool], ...]] = {  #
          "`create_plan` and\n  `change_collection` change structure."),
     ),
     "tools.md": (
-        ("When the client hands you a file handle, pass it in `files` of `save_source` or `save_evidence` and skip this section.",
+        ("When the client hands you a file handle, such as a chat attachment, pass it in `files` of `save_source` or "
+         "`save_evidence` and skip this section.",
          "Put a file attached to the chat in `files` of `save_source` or `save_evidence`, by the path or name you see, and skip\n"
          "this section unless the answer says that no address came."),
         ("Before the first use of a tool or operation, `read_instructions(topic=\"<tool or operation>\")` lists its fields and "
@@ -483,9 +486,11 @@ _PASSAGES: dict[str, tuple[tuple[str, str] | tuple[str, str, bool], ...]] = {  #
          "an episode is what the previous session decided and left open."),
     ),
     "evermatter-capture/SKILL.md": (
-        (", or `upload_files(lane=\"evidence\", ...)` when you hold no file handle,",
+        (", or with no file handle `upload={path}` for a file on a disk that you reach and `upload={}` for one that only the "
+         "user has ([tools](references/tools.md#keep-a-file-that-has-no-file-handle)),",
          " for everything attached to the chat, or `save_evidence(upload={path}, ...)` for a file on a computer where you "
-         "run shell commands, or an attached one whose address did not come,"),
+         "run shell commands, or an attached one whose address did not come, or `upload={}` for a file that only the person "
+         "has ([tools](references/tools.md#keep-a-file-that-has-no-file-handle)),"),
         ("Keep identity, health and financial documents in full and name their classes in `sensitivity`; keep an authenticator "
          "(a payment card number, a security code, a password, a secret key or token, or a login code) only when the person asks "
          "to keep it",
@@ -494,9 +499,12 @@ _PASSAGES: dict[str, tuple[tuple[str, str] | tuple[str, str, bool], ...]] = {  #
         ("([page types](references/page-types.md#sensitivity));", "[page types](references/page-types.md#sensitivity);"),
     ),
     "evermatter-ingest/SKILL.md": (
-        ("With no file handle, `upload_files(lane=\"source\", ...)` sends the bytes and saves them on arrival.",
+        ("With no file handle, use `upload={path}` for a file on a disk that you reach, or `upload={}` for one that only the "
+         "user has, on the same save "
+         "([tools](references/tools.md#keep-a-file-that-has-no-file-handle)).",
          "A file attached to the chat goes in `files`, by the path or name you see. A file on a computer where you run "
-         "shell commands, or an attached one whose address did not come, goes in `upload={path}`."),
+         "shell commands, or an attached one whose address did not come, goes in `upload={path}`. A file that only the person "
+         "has gets a link with `upload={}` ([tools](references/tools.md#keep-a-file-that-has-no-file-handle))."),
         ("repeated with its `continuation` until", "repeated with the reply's `continuation` in `more` until"),
         ("For a video link, first follow [Save a video by its address](references/tools.md#save-a-video-by-its-address): "
          "`save_source`", "For a video link, `save_source`"),
@@ -514,9 +522,12 @@ _PASSAGES: dict[str, tuple[tuple[str, str] | tuple[str, str, bool], ...]] = {  #
          "claims."),
     ),
     "evermatter-media/SKILL.md": (
-        ("`upload_files` when you hold no file handle.",
-         "`upload={path}` of the same two tools for a file on a computer where you run shell commands. A file attached to the "
-         "chat goes in `files` first."),
+        ("With no file handle, use `upload={path}` for a file on a disk that you reach, or `upload={}` for one that only the "
+         "user has, in place of `files` "
+         "([tools](references/tools.md#keep-a-file-that-has-no-file-handle)).",
+         "A file attached to the chat goes in `files` first. Use `upload={path}` of the same two tools for a file on a "
+         "computer where you run shell commands, and `upload={}` for one that only the person has "
+         "([tools](references/tools.md#keep-a-file-that-has-no-file-handle))."),
         ("Declare one on the first processing with `manage_memory(operation=\"media.process\", arguments={\"path\": ..., "
          "\"language\": <code>})`.",
          "Declare one on the first processing with `transcribe_recording(recording=..., run=\"first\", "

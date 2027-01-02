@@ -36,13 +36,16 @@ from yt_dlp.extractor.common import InfoExtractor  # noqa: E402
 from yt_dlp.globals import extractors  # noqa: E402
 
 from evermatter import (  # noqa: E402
+    extraction_parts,
     held_uploads,
     link_providers,
     link_resolver,
     link_save,
+    preserve,
     state_paths,
     upload_sessions,
 )
+from evermatter import find as find_module  # noqa: E402
 from evermatter.__main__ import _save_main  # noqa: E402
 from evermatter.governance import raw_protection  # noqa: E402
 from evermatter.vault import parse_frontmatter  # noqa: E402
@@ -276,6 +279,102 @@ def test_saving_a_signed_in_post_keeps_the_original_its_link_and_the_publisher_c
     served = site.media_requests
     code, out, _ = _save(site, service, capsys, "--browser", "firefox")
     assert code == 0 and out.startswith("Already saved:") and site.media_requests == served
+
+
+def test_the_captions_of_a_long_video_are_saved_whole_and_a_search_finds_their_last_line(
+    site, service, capsys, monkeypatch
+):
+    """Captions over 100,000 characters were left out whole, so a long video had no text until it was transcribed."""
+    vault = service[0]
+    cues = [
+        f"{n // 900:02d}:{n // 15 % 60:02d}:{4 * n % 60:02d}.000 --> {n // 900:02d}:{n // 15 % 60:02d}:{4 * n % 60 + 3:02d}.000\n"
+        f"Caption {n}: the orchard plan keeps row {n} for pears.\n"
+        for n in range(2_200)
+    ]
+    last = "03:00:00.000 --> 03:00:03.000\nWe close with the zorblax quillfeather.\n"
+    monkeypatch.setitem(globals(), "CAPTIONS", "WEBVTT\n\n" + "\n".join([*cues, last]))
+    monkeypatch.setattr(preserve, "_MAX_EXTRACT_BYTES", 50_000)
+    index(vault)
+
+    code, out, err = _save(site, service, capsys)
+
+    assert code == 0 and "its transcript" in out.splitlines()[0] and "captions:" not in out, err
+    page = vault / _source_path(out)
+    content = page.read_text(encoding="utf-8")
+    text = extraction_parts.whole_text(vault, page, content)
+    assert len(text) > 100_000 and text.endswith("We close with the zorblax quillfeather.")
+    assert parse_frontmatter(content)[0]["extraction_parts"] > 2
+    [hit] = find_module.find(vault, query="zorblax quillfeather")
+    assert hit.path == page.relative_to(vault).as_posix()
+
+
+def _assert_saved_without_captions(vault, out, over):
+    """The video is kept, the first line promises no transcript, and one sentence says what became of the captions."""
+    assert out.startswith("Saved:") and "a transcript that follows" in out.splitlines()[0]
+    [said] = [line for line in out.splitlines() if "captions:" in line]
+    length = int(said.split("does not take ")[1].split(" characters of captions")[0].replace(",", ""))
+    assert length > over and "the service transcribes it" in said, said
+    page = vault / _source_path(out)
+    assert parse_frontmatter(page.read_text(encoding="utf-8"))[0]["extracted_by"] == "pending"
+    assert [p for p in page.parent.iterdir() if p.suffix == ".mp4"]
+
+
+def _captions(characters_per_line, lines, letter):
+    return "WEBVTT\n\n" + "\n".join(
+        f"{n // 60:02d}:{n % 60:02d}.000 --> {n // 60:02d}:{n % 60:02d}.900\n{letter * characters_per_line}\n"
+        for n in range(lines)
+    )
+
+
+def test_a_service_of_an_earlier_release_gets_the_video_without_its_long_captions(
+    site, service, capsys, monkeypatch
+):
+    """That service refuses the whole save for a text over its limit, so the video would be lost for its captions."""
+    from evermatter import command_surface
+
+    current, refused = command_surface._type_errors, []
+
+    def earlier(command, values, **how):
+        for item in values.get("transcriptions") or ():
+            if len(item["text"]) > 100_000:
+                refused.append(len(item["text"]))
+                return ["transcriptions.0.text: String should have at most 100000 characters"]
+        return current(command, values, **how)
+
+    monkeypatch.setattr(command_surface, "_type_errors", earlier)
+    monkeypatch.setitem(globals(), "CAPTIONS", _captions(1_000, 110, "a"))
+
+    code, out, err = _save(site, service, capsys)
+
+    assert code == 0 and len(refused) == 1, err
+    _assert_saved_without_captions(service[0], out, 100_000)
+
+
+def test_captions_over_the_size_of_one_request_leave_the_video_to_be_saved_without_them(
+    site, service, capsys, monkeypatch
+):
+    """A script of three bytes a letter meets the limit of one request before the limit in characters."""
+    # The command counts the bytes of the captions against the limit for the file too, which the fixture keeps small.
+    monkeypatch.setenv(upload_sessions.MAX_BYTES_ENV, str(16 * 1024**2))
+    monkeypatch.setitem(globals(), "CAPTIONS", _captions(1_000, 1_500, "\u6797"))
+
+    code, out, err = _save(site, service, capsys)
+
+    assert code == 0, err
+    _assert_saved_without_captions(service[0], out, 1_500_000)
+
+
+def test_a_refusal_about_something_else_is_still_the_one_the_person_reads(site, service, capsys, monkeypatch):
+    """The save without captions must not hide why the service refused both, nor the way on at the refusal's end."""
+    from evermatter import command_surface
+
+    current = command_surface._type_errors
+    monkeypatch.setattr(command_surface, "_type_errors", lambda command, values, **how: (
+        ["title: a synthetic reason. " + "One more rule. " * 60 + "Give it a name"] if command.name == "capture_source" else current(command, values, **how)))
+
+    code, _out, err = _save(site, service, capsys)
+
+    assert code == 1 and "a synthetic reason" in err and "Give it a name" in err, err
 
 
 def test_a_failed_download_and_its_retry_never_show_the_signed_address_or_the_login(
@@ -599,6 +698,17 @@ def test_a_read_only_vault_names_the_vault_that_takes_the_save_instead(site, ser
     assert "Home vault at https://home.example/mcp takes saves instead" in err + out
 
 
+def test_a_long_refusal_of_the_service_keeps_its_way_on():
+    """Defect this prevents: the refusal was cut at 400 characters, and the way on stands at its end."""
+    way_on = "Save it with save_evidence and a scope."
+    long = "This place takes no such file. " + "One more rule. " * 60 + way_on
+
+    for refusal in ({"code": "INVALID_PRESERVE", "message": long}, long):
+        assert way_on.rstrip(".") in str(link_save._Refused("the save", refusal))
+    # A text without a structured refusal can be a fault's, so it keeps its bound.
+    assert len(link_save._Refused("the save", text=long).reason) <= 400
+
+
 def test_a_refusal_prints_one_line_with_no_terminal_control():
     """Defect this prevents: a reply from another service cleared the screen or printed a fake second line."""
     refusal = {
@@ -684,6 +794,14 @@ def test_zero_width_characters_go_and_the_joiners_stay():
         ("02.000", "04.000", "\u200b\ufeff"),
         ("04.000", "06.000", f"the sea {joined}"),
     ) == f"[0:00] The moon pulls\n[0:04] the sea {joined}"
+
+
+def test_captions_over_the_limit_name_the_figure_and_who_writes_the_text():
+    """Nothing of a track above the limit is kept, so its line says how long it was and where the text comes from."""
+    text, left_out = link_resolver.transcript_from_bytes(CAPTIONS.encode(), max_chars=20)
+
+    assert text is None and "at most 20 can be saved" in left_out
+    assert left_out.endswith("the service transcribes the recording itself")
 
 
 def test_a_track_with_no_cue_holds_no_text_and_a_file_that_is_not_a_track_is_still_refused():

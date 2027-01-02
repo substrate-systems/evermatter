@@ -1119,7 +1119,7 @@ def test_a_pending_batch_claim_settles_parts_before_reopening(
 
 
 def test_batch_custody_remains_with_the_same_call_after_pending(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(held_uploads, "_bindings", lambda: ("invented owner",))
+    monkeypatch.setattr(held_uploads, "caller_bindings", lambda who: ("invented owner",))
     files = [held_uploads.hold(tmp_path, io.BytesIO(name.encode()), lane="evidence", filename=name,
                               content_type="text/plain", max_bytes=1024)["file"]
              for name in ("winch.txt", "anchor.txt")]
@@ -1141,7 +1141,7 @@ def test_batch_custody_remains_with_the_same_call_after_pending(tmp_path: Path, 
 
 
 def test_refused_batch_uploads_can_be_kept_by_intake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(held_uploads, "_bindings", lambda: ("invented owner",))
+    monkeypatch.setattr(held_uploads, "caller_bindings", lambda who: ("invented owner",))
     file = held_uploads.hold(tmp_path, io.BytesIO(b"winch"), lane="source", filename="winch.txt",
                             content_type="text/plain", max_bytes=1024)["file"]
     with write_intake_pins.deferral():
@@ -1231,7 +1231,7 @@ class _Batch:
 
 @pytest.fixture
 def batch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..., _Batch]:
-    monkeypatch.setattr(held_uploads, "_bindings", lambda: ("invented owner",))
+    monkeypatch.setattr(held_uploads, "caller_bindings", lambda who: ("invented owner",))
     monkeypatch.setattr(save_state_files, "_follow_evidence_part", lambda *_arguments: None)
     landed: dict[str, dict[str, object]] = {}
     monkeypatch.setattr(save_settle, "settle",

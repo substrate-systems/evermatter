@@ -54,7 +54,7 @@ from typing import Any
 
 from filelock import FileLock, Timeout
 
-from . import media_capacity, private_state
+from . import held_uploads, media_capacity, private_state
 
 log = logging.getLogger(__name__)
 
@@ -139,6 +139,8 @@ FAILED = "failed"
 RETRYABLE = "retryable"
 SOURCE_RECEIPT_PENDING = "SOURCE_RECEIPT_PENDING"
 _LIVE = (RECEIVING, VERIFYING, COMMITTING, RETRYABLE)
+#: What the status of an upload says that its sender or its login ended.
+_CANCELLED_REASON = "the upload was cancelled before it finished, so nothing was kept"
 #: States a commit starts or resumes from.
 _COMMITTABLE = (VERIFYING, COMMITTING, RETRYABLE)
 
@@ -397,7 +399,7 @@ def _finish(store: Path, record: dict, vault_root: Path | None) -> None:
 def _retire(store: Path, record: dict, vault_root: Path | None) -> None:
     delegated = delegated_source(record["id"])
     if record.get("arrival"):
-        from . import held_uploads, upload_handoff
+        from . import upload_handoff
 
         part = store / f"{record['id']}.part"
         now = _now()
@@ -834,8 +836,8 @@ def create(
     `target` is what the commit needs (destination, filename, flags); the route
     has validated it. With `supersede`, the open first retires every older session
     that `supersedes` matches, so its slot and room come back before they are counted.
-    The Cloud route that supersedes fenced the commit's room before it spent the ticket,
-    counting those sessions as free; when one of them stays, the open fences it again.
+    The Cloud route fenced the commit's room before it spent the ticket, counting those
+    sessions as free; when one of them stays, the open fences it again, on either route.
     `kind_missing` says that the sender named no kind. It is for the receipt alone, so it stays out of
     `target`, which decides what an open supersedes and which save a commit repeats.
     """
@@ -845,6 +847,8 @@ def create(
         raise SessionError("TOO_LARGE", f"a session holds at most {max_bytes:,} bytes", 413)
     if not _SHA256.fullmatch(sha256):
         raise SessionError("INVALID_UPLOAD", "`sha256` must be 64 lowercase hex digits", 400)
+    # A ticket's session also carries the login that its issue recorded.
+    owner = held_uploads.owner_fields({**(source_handoff or {}), "binding": binding})
     store = _store(vault_root)
     # The limit and the reservation count the sessions on disk, so creation is
     # serialised: two creates between the count and the write would both pass.
@@ -854,17 +858,20 @@ def create(
                 store = _store(vault_root, delegated=True)
                 private_state.sync_directory(store.parent)
             # Inside the create lock, so no other open counts the slots and room in between.
-            if supersede and not _retire_superseded(vault_root, supersedes(binding, sha256, target)):
+            if supersede and not _retire_superseded(vault_root, supersedes(
+                    held_uploads.owners(owner), sha256, target)):
                 # An older session stayed with the room that the precheck counted as free. This refusal comes
                 # before any record, so the route gives the ticket back.
                 require_commit_room(vault_root, length, target)
-            return _create_locked(vault_root, store, binding, length, sha256, target, source_handoff, recover_open, kind_missing)
+            return _create_locked(vault_root, store, owner, length, sha256, target, source_handoff, recover_open, kind_missing)
     except Timeout as exc:
         raise SessionError("UPLOAD_SESSION_BUSY", "another upload session is being opened", 409) from exc
 
 
-def supersedes(binding: str, sha256: str, target: dict[str, Any], *, forecast: bool = False) -> Callable[[dict], bool]:
-    """Match the older sessions that a new session for this binding, digest and target retires.
+def supersedes(
+    bindings: tuple[str, ...], sha256: str, target: dict[str, Any], *, forecast: bool = False,
+) -> Callable[[dict], bool]:
+    """Match the older sessions that a new session for this owner, digest and target retires.
 
     The same login sending the same file to the same place again has given up its older send, which a sandbox
     reset or a lost session file leaves holding its declared length and a slot until it expires. Only a session
@@ -876,7 +883,7 @@ def supersedes(binding: str, sha256: str, target: dict[str, Any], *, forecast: b
 
     def matches(record: dict) -> bool:
         held = record.get("target")
-        if (record.get("state") != RECEIVING or record.get("binding") != binding
+        if (record.get("state") != RECEIVING or not held_uploads.owned_by(record, bindings)
                 or record.get("sha256") != sha256 or not isinstance(held, dict)):
             return False
         if forecast:
@@ -887,10 +894,35 @@ def supersedes(binding: str, sha256: str, target: dict[str, Any], *, forecast: b
 
 
 def _retire_superseded(vault_root: Path, replaces: Callable[[dict], bool]) -> bool:
-    """Retire every live session that `replaces` matches, with its bytes, slot and commit credit.
+    """Retire every live session that `replaces` matches; whether every match was retired."""
+    return not _retire_receiving(
+        vault_root, replaces, code="UPLOAD_SESSION_SUPERSEDED",
+        reason="a newer upload of the same file to the same place replaced this one, so nothing was kept from it")[1]
 
-    Whether every match was retired. One that a part holds, that a part completed since the scan, or whose
-    cleanup fails, stays.
+
+def withdraw_receiving(vault_root: Path, name: str, bindings: tuple[str, ...]) -> int | None:
+    """End this login's own upload in parts that still waits for bytes; the bytes it had, or None when there is none.
+
+    Only a session in state `receiving` ends, and under its own lock. An upload whose bytes all came is being saved,
+    and a part that is being written now keeps its session: both read `HELD_UPLOAD_BUSY`.
+    """
+    ended, stayed = _retire_receiving(
+        vault_root, lambda record: (record.get("state") == RECEIVING and held_uploads.owned_by(record, bindings)
+                                    and _ticket_status_name(record) == name),
+        code="UPLOAD_CANCELLED", reason=_CANCELLED_REASON)
+    if stayed:
+        raise held_uploads.HeldUploadError(
+            "HELD_UPLOAD_BUSY", "A part of this file is arriving now, so the upload cannot be ended yet. Try again shortly.")
+    return sum(int(record.get("durable_offset", 0)) for record in ended) if ended else None
+
+
+def _retire_receiving(
+    vault_root: Path, matches: Callable[[dict], bool], *, code: str, reason: str,
+) -> tuple[list[dict], bool]:
+    """Retire every live session that `matches`, with its bytes, slot and commit credit, and settle its status.
+
+    The retired records, and whether a match stayed: one that a part holds, that a part completed since the scan, or
+    whose cleanup fails.
     """
     from .cli_ops import OpError
 
@@ -899,13 +931,13 @@ def _retire_superseded(vault_root: Path, replaces: Callable[[dict], bool]) -> bo
     for existing_store in _existing_stores(vault_root):
         for meta in existing_store.glob("*.json"):
             record = _read_record_at(existing_store, meta.stem)
-            if not record or _expired(record, _now()) or not replaces(record):
+            if not record or _expired(record, _now()) or not matches(record):
                 continue
             try:
                 with _session_lock(existing_store, record["id"]):
                     # Re-read under the lock: a part may have completed it since the scan.
                     current = _read_record_at(existing_store, record["id"])
-                    if current is not None and not _expired(current, _now()) and replaces(current):
+                    if current is not None and not _expired(current, _now()) and matches(current):
                         _drop(existing_store, current["id"], vault_root)
                         retired.append(current)
                         continue
@@ -913,26 +945,25 @@ def _retire_superseded(vault_root: Path, replaces: Callable[[dict], bool]) -> bo
                 # A part is being written to it now, so its sender is still there: that session stays.
                 pass
             except (OpError, OSError, sqlite3.Error):
-                # The new open goes on and counts what remains; expiry retires the older session as before.
-                log.warning("a superseded upload session could not be retired", exc_info=True)
-            # Matched when the open's precheck counted its room as free, and not retired now.
+                # An open goes on and counts what remains; expiry retires the session as before.
+                log.warning("an upload session could not be retired", exc_info=True)
+            # Matched in the scan, when an open's precheck counted its room as free, and not retired now.
             stayed = True
     for record in retired:
-        _end_ticket_arrival(record, vault_root, state="failed", code="UPLOAD_SESSION_SUPERSEDED",
-                            reason="a newer upload of the same file to the same place replaced this one, "
-                                   "so nothing was kept from it")
-    return not stayed
+        _end_ticket_arrival(record, vault_root, state="failed", code=code, reason=reason)
+    return retired, stayed
 
 
 def _open_sessions(
-    vault_root: Path, now: float, *, binding: str | None = None, replaces: Callable[[dict], bool] | None = None,
+    vault_root: Path, now: float, *, bindings: tuple[str, ...] = (), replaces: Callable[[dict], bool] | None = None,
     arrivals: bool = False,
 ) -> tuple[int, int, int]:
-    """Count `binding`'s live sessions, sum the bytes every receiving session has still to send, and the reclaimable.
+    """Count one owner's live sessions, sum the bytes every receiving session has still to send, and the reclaimable.
 
-    Those unsent bytes are already promised to the vault's volume, so every room check subtracts them. A session
-    that `replaces` matches is one the new open will retire: it takes no slot and promises no bytes, and the bytes
-    it has received come back as free bytes, which the last figure sums.
+    `bindings` are the owner's values (`held_uploads.owners`); without them no session counts as the owner's. Those
+    unsent bytes are already promised to the vault's volume, so every room check subtracts them. A session that
+    `replaces` matches is one the new open will retire: it takes no slot and promises no bytes, and the bytes it has
+    received come back as free bytes, which the last figure sums.
     """
     live = 0
     unsent = 0
@@ -948,7 +979,7 @@ def _open_sessions(
             if replaces is not None and replaces(record):
                 reclaimed += _part_size(existing.part)
                 continue
-            if binding is not None and record.get("binding") == binding and bool(record.get("arrival")) == arrivals:
+            if held_uploads.owned_by(record, bindings) and bool(record.get("arrival")) == arrivals:
                 live += 1
             if record.get("state") == RECEIVING:
                 unsent += max(int(record.get("length") or 0) - existing.offset(), 0)
@@ -960,11 +991,11 @@ def _bound_session_id(ticket_sha256: str) -> str:
 
 
 def _create_locked(
-    vault_root: Path, store: Path, binding: str, length: int, sha256: str, target: dict[str, Any],
+    vault_root: Path, store: Path, owner: dict[str, str], length: int, sha256: str, target: dict[str, Any],
     source_handoff: dict[str, Any] | None, recover_open: bool, kind_missing: bool,
 ) -> tuple[Session, str]:
     now = _now()
-    live, reserved, _ = _open_sessions(vault_root, now, binding=binding)
+    live, reserved, _ = _open_sessions(vault_root, now, bindings=held_uploads.owners(owner))
     if live >= MAX_LIVE_PER_BINDING:
         raise SessionError(
             "UPLOAD_SESSION_QUOTA",
@@ -985,7 +1016,7 @@ def _create_locked(
     secret = secrets.token_urlsafe(32)
     record = {
         "id": session_id,
-        "binding": binding,
+        **owner,
         "secret_sha256": _secret_hash(secret),
         "length": length,
         "sha256": sha256,
@@ -1032,14 +1063,14 @@ def arrival_record(root: Path, name: str) -> dict | None:
 
 def admit_arrival(root: Path, held: dict, ticket: dict, committer: Committer) -> dict | None:
     """Publish a complete session before the first save. Only an unadmitted send takes the ordinary path."""
-    from . import held_uploads, upload_handoff
+    from . import upload_handoff
 
     handoff = ticket["source_handoff"]
-    name, binding = handoff["status"], handoff["binding"]
+    name, owner = handoff["status"], held_uploads.owner_fields(handoff)
     sid, length = arrival_id(name), held["size"]
     now = _now()
     record = {
-        "id": sid, "binding": binding, "source_handoff": handoff, "arrival": True,
+        "id": sid, **owner, "source_handoff": handoff, "arrival": True,
         "length": length, "durable_offset": length, "sha256": held["hash"],
         "target": {"hold": True, "lane": held["lane"], "save": ticket["save"],
                    "hold_secret": held_uploads._reference_secret(held["file"]["download_url"]),
@@ -1057,7 +1088,8 @@ def admit_arrival(root: Path, held: dict, ticket: dict, committer: Committer) ->
         linked = False
         try:
             with FileLock(_store(root) / ".create.lock", timeout=_LOCK_WAIT_SECONDS):
-                count, reserved, _ = _open_sessions(root, now, binding=binding, arrivals=True)
+                count, reserved, _ = _open_sessions(
+                    root, now, bindings=held_uploads.owners(owner), arrivals=True)
                 if (count >= MAX_ARRIVALS_PER_BINDING or reserved + 2 * length >= shutil.disk_usage(store).free
                         or _read_record(store, sid, strict=True)):
                     return None
@@ -1094,16 +1126,14 @@ def admit_arrival(root: Path, held: dict, ticket: dict, committer: Committer) ->
 
 
 def cancel_arrival(root: Path, name: str, bindings: tuple[str, ...]) -> int:
-    from . import held_uploads
-
     try:
         record = arrival_record(root, name)
-        if not record or record["binding"] not in bindings:
+        if not held_uploads.owned_by(record, bindings):
             raise held_uploads._unavailable()
         store = _store(root, delegated=True)
         with _session_lock(store, arrival_id(name)):
             record = arrival_record(root, name)
-            if not record or record["binding"] not in bindings or record["state"] not in _LIVE:
+            if not held_uploads.owned_by(record, bindings) or record["state"] not in _LIVE:
                 raise held_uploads._unavailable()
             _fail(store, record, "UPLOAD_CANCELLED", "The waiting copy was cancelled.", root)
             return record["length"]
@@ -1213,7 +1243,7 @@ def delete(session: Session) -> None:
     except Timeout as exc:
         raise committing from exc
     _end_ticket_arrival(current or session.record, session.vault_root, state="failed", code="UPLOAD_CANCELLED",
-                        reason="the upload was cancelled before it finished, so nothing was kept")
+                        reason=_CANCELLED_REASON)
 
 
 @contextmanager
@@ -1446,7 +1476,7 @@ def _ticket_status_name(record: dict) -> str | None:
 
 def keep_status(vault_root: Path, record: dict) -> None:
     """Keep a bound ticket's status through an open session and the hold its commit makes."""
-    from . import held_uploads, upload_handoff
+    from . import upload_handoff
 
     if record.get("state") in _LIVE and upload_handoff.bound_to_save(record["target"]):
         if (name := _ticket_status_name(record)) is not None:

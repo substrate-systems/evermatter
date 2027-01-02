@@ -1,7 +1,7 @@
 # The upload block
 
 Use this block for every file that Evermatter asks you to send: a reply from `save_source` or `save_evidence` with
-`upload`, or `upload_files`. Each such reply holds a `send` object with
+a `path` in `upload`, or from `upload_files`. Each such reply holds a `send` object with
 two values, `url` and `ticket`. The upload reply names a file by its path on this machine. The block moves the file
 in one request, or in parts when it is large, and prints the server's answer.
 
@@ -9,7 +9,8 @@ The same block fetches a saved file from Evermatter Cloud, when a `download_file
 "Fetch a saved file" below.
 
 Evermatter returns values, never commands. This text is the only place that holds the two commands.
-A reply with no `send.ticket` comes from a server that needs an update. Say so to the person and run nothing.
+A reply with no `send` is for the person: run nothing and do its `next` step, which holds their link.
+A `send` with no `ticket` comes from a server that needs an update. Say so to the person and run nothing.
 A skill that looks for `send.shell` is out of date: the plugin needs an update.
 
 ## Set up once
@@ -69,7 +70,7 @@ repeat that sentence.
 | 0 | The server took the file. Read the `outcome`: a request that answers 202 holds or keeps the file without saving it. |
 | 1 | The file is not kept, or the server refused it, or whether it was saved is not known yet. |
 | 2 | The block stopped before any byte moved: a value, the file, the private folder or a tool failed its check. |
-| 3 | `curl` could not reach Evermatter. Say so and try again later. |
+| 3 | `curl` could not reach Evermatter. Say so, and in the same answer give the person the reply's `page` link, or its `home_url`, to add the file themselves. With neither, try again later. |
 | 4 | The server refused every route this upload has. Tell the person that this server cannot take a file this large yet. |
 | 5 | The run command found that the block differs from this text. Copy it again, once. |
 

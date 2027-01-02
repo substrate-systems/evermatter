@@ -95,11 +95,13 @@ This plugin cannot send a file from a disk. It has no upload block and runs no c
 `upload={path}`, and never call `upload_files`. [The upload-block reference](upload-block.md) says what to do instead:
 
 - Send a text file or your own report as text, whole and unchanged.
-- For any other file, say that it is not kept yet and give the person their Home link. They add it there.
+- For any other file, call `save_source` or `save_evidence` with an empty `upload`. In the same answer, give the person
+  the reply's `page` link and say that the file is not kept yet. They pick the file there.
+- When the reply holds no `page` link, give the person their Home link. They add the file there.
 - When a reply carries `send` values, nothing was kept.
 
 A chat app often sends a re-encoded copy of a photo without its camera metadata. When the capture time or place
-matters, ask the person to add the original file on their Home page.
+matters, give the person a link for the original file.
 
 ## Save a page, document or audio file by its address
 

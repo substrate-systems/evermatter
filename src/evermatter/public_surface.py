@@ -334,6 +334,9 @@ class PublicSurface:
                     refused = OpError(refusal.code, f"{name}: {refusal.message}",
                                       details={"candidates": list(refusal.candidates)} if refusal.candidates else None)
                     refused.missing_fields = refusal.missing
+                    if refusal.missing:
+                        # As in `wire_refusal`: the code's default remediation sends the caller to a command line.
+                        refused.remediation = None
                     raise refused from None
                 command = resolve_command(command_name, commands)
                 if command is None:
@@ -847,7 +850,9 @@ _FILE_GUIDE = (
     "with `upload={path}`, the file's absolute path, and the save's usual arguments, then send the file with the "
     "skill's upload block, giving it the reply's `send.url` and `send.ticket` and the file's path. The block sends the file, "
     "in parts when it is large, and the file is saved on arrival with the call's arguments. It prints the server's answer: "
-    "repeat that answer's `outcome` to the person. A skill that expects a command in the reply is out of date: the plugin needs an update. "
+    "repeat that answer's `outcome` to the person. "
+    "For a file that only the person has, make the same call with an empty `upload` and, in the same answer, give them the reply's `page` link. "
+    "A skill that expects a command in the reply is out of date: the plugin needs an update. "
     "With no shell or no such skill, read_instructions topic `upload-block` says what keeps the file instead. "
     "If your client blocks the shell before the block runs, say: 'I couldn't save the file because this client blocked the upload.' "
     "That send was refused, so send neither the file nor its text in another way yourself. Add only that the person can add it on their "
@@ -865,8 +870,14 @@ _FILE_GUIDE = (
     "The save's receipt proves the file is kept: check its `hash` against the file's digest before you tell "
     "the person it is saved. "
 )
+#: What the fields beside `uploads` mean, for both tool lists.
+SEVERAL_FILES_GUIDE = (
+    "With several files in `uploads`, the lane, `scope`, `category` and `description` beside them count for every file, "
+    "and a file's own `description` wins. Lane evidence takes `scope` and `category` together or neither; no other "
+    "lane takes them. "
+)
 #: Teaching that read_instructions adds to a topic whose use takes more than its arguments show.
-_GUIDES = {"upload_files": f"{_FILE_GUIDE}{_IMPORT_GUIDE}", "imports.file": _IMPORT_GUIDE}
+_GUIDES = {"upload_files": f"{_FILE_GUIDE}{SEVERAL_FILES_GUIDE}{_IMPORT_GUIDE}", "imports.file": _IMPORT_GUIDE}
 
 
 def _curation_examples() -> list[dict[str, Any]]:
@@ -1065,9 +1076,15 @@ def help_for(topic: str | None, commands: Sequence[Any], *, vault_root: Path | N
         return {"operation": topic, "note": surface.without_a_tool(topic)}
     if file_routes.asks_about_sending(topic):
         # An upload reply names the block, so an app without the skill asks here for it.
-        from . import cloud_cell
+        from . import cloud_cell, cloud_origin
 
-        return file_routes.guide(home=file_routes.home_url() if cloud_cell.cloud_mode_enabled() else None)
+        # The guide promises a link only where a save would give one; else Home is the way.
+        return (file_routes.guide(home=file_routes.home_url(), linked=cloud_origin.gives_link())
+                if cloud_cell.cloud_mode_enabled() else file_routes.guide(home=None))
+    from . import upload_handoff
+
+    if topic == upload_handoff.SEND_TOPIC and "upload_files" in listed:
+        return upload_handoff.send_request_help()
     names = sorted({*listed, *(op.name for door in DOORS.values()
                                for op in surface.door_operations(door, commands, listed=True))})
     raise OpError("INVALID_OPERATION", f"{topic!r} is not a tool or an operation of this server.",

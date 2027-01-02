@@ -6,6 +6,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import re
 import time
 from contextlib import contextmanager
 from dataclasses import replace
@@ -1527,6 +1528,107 @@ def test_an_operator_can_finish_cancellations_without_a_launcher_deadline(upload
     assert state_migration.HELD_UPLOAD_CANCELLATION_COMPATIBILITY_ID not in state_migration.recorded_descriptor_ids(vault)
 
 
+@pytest.mark.parametrize("tool, arguments, held", [
+    ("save_source", {"title": "Trip photo", "source_kind": "image"}, None),
+    ("save_evidence", {"scope": "Trip", "category": "Photos"}, None),
+    ("upload_files", {"lane": "evidence", "scope": "Trip", "category": "Photos"}, False),
+    ("upload_files", {"lane": "source"}, True),
+])
+def test_the_described_upload_request_is_the_one_that_each_ticket_takes(
+        upload_env, tmp_path, monkeypatch, tool, arguments, held):
+    """Defect: the reply sent such a client to the skill's upload block, so its picture was never kept."""
+    from fastmcp import Client
+
+    from evermatter import server
+    _, who, *_, receiver = upload_env
+    monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
+    monkeypatch.setattr(principal, "resolve_mcp_principal", lambda: who)
+    picture = tmp_path / "harbour.jpg"
+    picture.write_bytes(b"\xff\xd8\xff\xe0 invented picture")
+    digest = hashlib.sha256(picture.read_bytes()).hexdigest()
+    after_upload_files = held is not None
+    arguments = {**arguments, **({"expected_sha256": digest} if after_upload_files else {"upload": {"path": str(picture)}})}
+
+    async def run():
+        async with Client(server.build_server(require_auth=False)) as client:
+            reply = (await client.call_tool(tool, arguments)).structured_content
+            assert "next" in reply, reply
+            [send] = [step for step in reply["next"] if step["step"] == "send"]
+            topic = re.search(r"read_instructions\(topic='([^']+)'\)", send["text"]).group(1)
+            described = (await client.call_tool("read_instructions", {"topic": topic})).structured_content["request"]
+            assert described["method"] == "POST" and list(described["headers"]) == ["Authorization"]
+            values = {"lane": arguments.get("lane"), "hold": "1"}
+            fields = {name: values[name] for name in described["fields"] if name in values} if after_upload_files else {}
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=receiver)) as http:
+                return await http.post(
+                    reply["send"]["url"], headers={"Authorization": "Bearer " + reply["send"]["ticket"]},
+                    data=fields, files={"file": (picture.name, picture.read_bytes(), "image/jpeg")})
+
+    sent = asyncio.run(run())
+    answer = sent.json()
+    assert sent.status_code == 201, sent.text
+    if held is None:
+        assert "saved" in answer["outcome"].lower() and "not" not in answer["outcome"].lower(), answer
+    else:
+        assert bool(answer.get("file")) is held and bool(answer.get("stored_path")) is not held, answer
+
+
+def test_what_the_upload_description_says_of_an_answer_is_true(upload_env):
+    """Defect: it sent an agent to `reason`, so a used ticket whose file was saved read as a failure."""
+    from evermatter import upload_handoff
+
+    answers = upload_handoff.send_request_help()["answer"]
+    data = b"tide table\n"
+    saving = _prepare(upload_env, data, lane="evidence", destination={"scope": "harbour", "category": "tables"})
+    first = _post(upload_env, saving, data, filename="tides.txt", lane="evidence")
+    assert first.status_code == 201 and first.json()["stored_path"], first.text
+    again = _post(upload_env, saving, data, filename="tides.txt", lane="evidence")
+    assert again.status_code == 401 and "may have been saved" in again.json()["outcome"], again.text
+    assert "already used" in answers["unclear"] and "uploads.status" in answers["unclear"]
+
+    # A form header written by hand has no boundary. The file is small, and the ticket still works.
+    held = _prepare(upload_env)
+
+    async def without_boundary():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=upload_env[-1]), base_url="https://capture.example") as http:
+            return await http.post("/upload", content=b"exact original\n", headers={
+                "Authorization": "Bearer " + held["token"], "Content-Type": "multipart/form-data"})
+
+    broken = asyncio.run(without_boundary())
+    assert broken.status_code == 413 and broken.json()["code"] == "TOO_LARGE" and broken.json()["outcome"], broken.text
+    assert "TOO_LARGE" in answers["too_large"] and "boundary" in answers["too_large"]
+    sent = _post(upload_env, held)
+    assert sent.status_code == 201 and sent.json()["file"], sent.text
+
+
+def test_an_upload_that_one_request_cannot_take_does_not_name_the_described_request(upload_env):
+    from evermatter import upload_handoff, upload_sessions
+
+    large = _prepare(upload_env, size_bytes=upload_sessions.ticket_request_max_bytes() + 1)
+    assert large["resumable"] and upload_handoff.SEND_TOPIC not in json.dumps(large)
+    assert upload_handoff.SEND_TOPIC not in json.dumps(_prepare(upload_env, lane="import"))
+    assert upload_handoff.SEND_TOPIC in json.dumps(_prepare(upload_env))
+    # A send that someone refused never goes out by this description either.
+    assert "stays refused" in upload_handoff.send_request_help()["if_the_client_or_person_refuses"]
+
+
+def test_the_described_status_read_is_one_that_the_app_has(monkeypatch):
+    """Defect: after a lost answer the text sent an app without the general reads to one of them."""
+    from evermatter import capabilities, upload_handoff
+
+    assert "inspect_memory" in upload_handoff.send_request_help()["answer"]["unclear"]
+    monkeypatch.setattr(capabilities, "has_doors", lambda: False)
+    unclear = upload_handoff.send_request_help()["answer"]["unclear"]
+    assert "check_progress of `upload`" in unclear and "inspect_memory" not in unclear
+
+
+def test_an_app_whose_request_reaches_nothing_is_led_to_the_next_step():
+    """Defect: after a refused connection an assistant stopped, and the person got no way to send the file."""
+    from evermatter import upload_handoff
+
+    assert "next step" in upload_handoff.send_request_help()["answer"]["no_connection"]
+
+
 def test_a_source_reply_names_the_send_that_holds_the_file(upload_env, tmp_path, monkeypatch):
     # An agent that ran a send without the ticket's form fields got a 400 and lost the ticket.
     from fastmcp import Client
@@ -1545,8 +1647,8 @@ def test_a_source_reply_names_the_send_that_holds_the_file(upload_env, tmp_path,
                 "upload_files", {"lane": "source", "expected_sha256": digest})).structured_content
             attachments, send, without_block, save = reply["next"]
             assert "files" in attachments["text"] and "save_source" in attachments["text"]
-            # A client without the Evermatter skill has no upload block: a text file still gets in, as `content`.
-            assert "no Evermatter skill" in without_block["text"]
+            # An app that can send neither with the skill nor by itself still gets a text file in, as `content`.
+            assert "neither the skill nor" in without_block["text"]
             assert "`content` of save_source" in without_block["text"]
             url, request = send_request(reply["send"], original, lane=reply["lane"])
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=receiver)) as http:
@@ -2094,12 +2196,12 @@ def test_an_expired_status_gets_the_not_found_answer(upload_env):
 
 def test_an_unused_ticket_reads_expired_once_its_link_is_dead(upload_env, monkeypatch):
     """A person who opens the link late must not be told "not yet" about a ticket the server now refuses."""
-    from evermatter import upload_handoff, upload_tokens
+    from evermatter import upload_handoff, upload_page
 
     _, who, *_ = upload_env
     ticket = _destination_ticket(upload_env)
     issued = upload_handoff._now()
-    monkeypatch.setattr(upload_handoff, "_now", lambda: issued + upload_tokens.DEFAULT_TTL + 1)
+    monkeypatch.setattr(upload_handoff, "_now", lambda: issued + upload_page.SEND_SECONDS + 1)
     assert _status(upload_env, who, ticket["status"]) == {
         "outcome": "Not kept: this upload expired before a file arrived.", "status": ticket["status"],
         "state": "expired"}
@@ -2114,12 +2216,17 @@ def test_the_upload_sweep_removes_expired_statuses_outside_ticket_issue(upload_e
     expired = store / f"{first['status']}.json"
     record = json.loads(expired.read_text(encoding="utf-8"))
     private_state.write_record(store, first["status"], {**record, "expires": 0}, temp_suffix=".part")
+    # The link of the same upload has a record of its own beside the status.
+    [link] = store.glob("page-*.json")
+    private_state.write_record(
+        store, link.stem, {**json.loads(link.read_text(encoding="utf-8")), "expires": 0}, temp_suffix=".part")
     second = _destination_ticket(upload_env, data=b"another original\n")
 
-    assert expired.exists()
+    assert expired.exists() and link.exists()
     upload_sessions.sweep(vault)
 
-    assert sorted(path.stem for path in store.glob("*.json")) == [second["status"]]
+    left = sorted(path.stem for path in store.glob("*.json"))
+    assert len(left) == 2 and left[1] == second["status"] and left[0].startswith("page-") and left[0] != link.stem
 
 
 def test_a_refused_send_that_keeps_the_ticket_names_its_code(upload_env):
@@ -2612,6 +2719,39 @@ def test_four_files_get_four_tickets_and_one_send_step_in_one_call(upload_env, m
                for ticket in reply["tickets"])
     [send] = [step for step in reply["next"] if step["step"] == "send"]
     assert set(send) == {"step", "text"} and "4 files" in send["text"]
+
+
+def test_each_ticket_of_several_files_takes_the_described_request(upload_env, monkeypatch, tmp_path):
+    """Defect: the reply for two files sent a client without the skill back to one more call for each file."""
+    from evermatter import upload_handoff, upload_sessions
+
+    files = _files(2)
+    reply = _upload_files(upload_env, monkeypatch, tmp_path, _batch_call(files))
+    [send] = [step for step in reply["next"] if step["step"] == "send"]
+    described = upload_handoff.send_request_help()["request"]
+
+    assert f"topic='{upload_handoff.SEND_TOPIC}'" in send["text"] and "`tickets`" in described["address"]
+    values = {"lane": "source", "hold": "1"}
+
+    async def post(ticket, name, data):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=upload_env[-1])) as http:
+            return await http.post(
+                ticket["send"]["url"], headers={"Authorization": "Bearer " + ticket["send"]["ticket"]},
+                data={key: values.get(key, name) for key in described["fields"] if key != "file"},
+                files={"file": (name, data, "text/plain")})
+
+    for ticket, (name, data) in zip(reply["tickets"], files, strict=True):
+        sent = asyncio.run(post(ticket, name, data))
+        assert sent.status_code == 201 and sent.json()["file"]["file_name"] == name, sent.text
+
+    large = _batch_call(_files(2))
+    large["uploads"][1]["size_bytes"] = upload_sessions.ticket_request_max_bytes() + 1
+    in_parts = _upload_files(upload_env, monkeypatch, tmp_path, large)
+    small, in_part = in_parts["tickets"]
+    assert "resumable" in in_part and "resumable" not in small, in_parts["text"]
+    # The step for all files leads to the skill's block; only the ticket of the file that fits one request names the topic.
+    assert upload_handoff.SEND_TOPIC not in json.dumps([in_parts["next"], in_part])
+    assert upload_handoff.SEND_TOPIC in json.dumps(small)
 
 
 def test_a_terminal_status_write_waits_for_a_busy_lock(upload_env, monkeypatch):

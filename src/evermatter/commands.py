@@ -747,7 +747,8 @@ _OptionalClientArtifactFiles = Annotated[
 
 class ClientTranscription(TypedDict):
     file_id: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)]
-    text: Annotated[str, StringConstraints(min_length=1, max_length=100_000)]
+    # Its limit is `client_artifacts.MAX_TRANSCRIPTION_CHARS`. The save refuses a longer text itself, with the way on.
+    text: Annotated[str, StringConstraints(min_length=1)]
 
 
 #: Optional like `_OptionalClientArtifactFiles`, and for the same reason not
@@ -11941,26 +11942,32 @@ def validate_fetched_source_admission(arguments: Mapping[str, Any]) -> None:
 
 #: The stand-in the `upload` declaration validates against; the save's own checks see a declared file.
 _DECLARED_UPLOAD_FILE: dict[str, str] = {"file_id": "declared-upload"}
+#: The name that the checks at issue read for a file that the person still has to pick; its own name is stored.
+_UNNAMED_UPLOAD = "file"
 
 
 def _upload_declaration(upload: object) -> dict:
-    """The `{path[, filename]}` declaration a save's `upload` field takes, checked at issue.
+    """The `{path, filename}` declaration a save's `upload` field takes, checked at issue; either one may be left out.
 
     The upload block runs in the caller's shell, which the server cannot see, so only an absolute path names one
-    file there: `~`, `$` and a relative path would resolve against whatever that shell holds.
+    file there: `~`, `$` and a relative path would resolve against whatever that shell holds. Without a `path` only
+    the person can reach the file, and they send it by a link.
     """
     from . import held_uploads
 
-    if not isinstance(upload, dict) or not isinstance(upload.get("path"), str) or not upload["path"].strip():
-        raise ValueError("INVALID_UPLOAD: `upload` needs `path`, the file's absolute path")
+    if not isinstance(upload, dict):
+        raise ValueError("INVALID_UPLOAD: `upload` is an object: give it the file's absolute `path`, or leave it empty "
+                         "for a file that only the person has")
     stray = sorted(set(upload) - {"path", "filename"})
     if stray:
         raise ValueError(f"INVALID_UPLOAD: `upload` takes no `{stray[0]}`; give `path` and, if needed, `filename`")
-    path = upload["path"]
-    if not path.startswith("/"):
+    path = upload.get("path")
+    if path is None and upload.get("filename") is None:
+        return {"path": None, "filename": None}
+    if path is not None and (not isinstance(path, str) or not path.startswith("/")):
         raise ValueError("INVALID_UPLOAD: `upload.path` must be absolute, starting with /. Expand ~ or $ "
-                         "yourself and pass the absolute path")
-    if path.splitlines() != [path] or "\0" in path:
+                         "yourself and pass the absolute path, or leave `path` out when only the person has the file")
+    if path is not None and (path.splitlines() != [path] or "\0" in path):
         raise ValueError("INVALID_UPLOAD: `upload.path` must be one line")
     given = upload.get("filename")
     if given is not None and not isinstance(given, str):
@@ -11985,7 +11992,7 @@ def _refuse_upload_extras(sent: Mapping[str, Any], *inputs: str) -> None:
     for field in (*inputs, *held_uploads.UPLOAD_EXCLUDED_FIELDS):
         # An empty list or tuple is a parameter's default, not a field sent.
         if sent.get(field) not in (None, (), []):
-            raise ValueError(f"INVALID_UPLOAD: `upload` keeps one file on your disk and takes no `{field}`; remove it")
+            raise ValueError(f"INVALID_UPLOAD: `upload` keeps one file and takes no `{field}`; remove it")
 
 
 def _bind_source_correction(vault_root: Path, *_injected: object, **arguments: Any) -> dict[str, Any]:
@@ -12075,8 +12082,9 @@ def op_capture_source(
             files it. The Source records it as its `discussion` pointer.
         derivative: With one attached image, copy the derivative that an image view returned for a region or tile.
         transcriptions: With files, {file_id, text} for a file whose text you already hold.
-        upload: Keep one file on your disk in one call: {path[, filename]}, path absolute. The reply's `send` values
-            go to the skill's upload block, which moves it once; the file is saved with these arguments as it arrives. Excludes files, content,
+        upload: Keep one file in one call, saved with these arguments as it arrives. {path[, filename]}, path
+            absolute, for a file on your disk: the reply's `send` values go to the skill's upload block. {} for a
+            file that only the person has: they send it by the reply's `page` link. Excludes files, content,
             passages, adoption and transcriptions.
         fetch_link: Derived: url with no content, files or options. Evermatter fetches the link and saves what it finds.
     """
@@ -12219,7 +12227,7 @@ def op_capture_source(
         from . import document_forms, upload_handoff
 
         try:
-            safe_name = add_module.source_artifact_name(upload["filename"])
+            safe_name = add_module.source_artifact_name(upload["filename"] or _UNNAMED_UPLOAD)
             if import_key is not None:
                 source_imports.require_single_original(safe_name)
             # Arrival generates a body from the file. The validated name satisfies the nonempty body check at issue.
@@ -12956,8 +12964,9 @@ def op_preserve_artifacts(
         archive: Keep a held zip as members; path is an import source_ref.
         description: One caption for every file, kept on each new original's page.
         sensitivity: Sensitivity classes for every file, kept on each new original's page; the bytes stay whole.
-        upload: Keep one file on your disk in one call: {path[, filename]}, path absolute. The reply's `send` values
-            go to the skill's upload block, which moves it once; the file is saved with these arguments as it arrives. Excludes files, adoption,
+        upload: Keep one file in one call, saved with these arguments as it arrives. {path[, filename]}, path
+            absolute, for a file on your disk: the reply's `send` values go to the skill's upload block. {} for a
+            file that only the person has: they send it by the reply's `page` link. Excludes files, adoption,
             archive and transcriptions.
         title: The page title for a one-file call, one line of at most <MAX_TITLE_CHARS> characters; else the first
             sentence of the description. Several files keep their file names.
@@ -12969,7 +12978,7 @@ def op_preserve_artifacts(
     if upload is None and not files and adoption is None and not transcriptions and archive is None:
         raise ValueError(
             "INVALID_PRESERVE: name `files` or `upload` — `files` for a file already in hand, `upload` "
-            "for a file still on your disk")
+            "for a file still on your disk, or an empty `upload` for one that only the person has")
     if upload is not None:
         _refuse_upload_extras(locals(), "files")
         declaration = _upload_declaration(upload)
@@ -12997,7 +13006,8 @@ def op_preserve_artifacts(
             raise ValueError("INVALID_PRESERVE: raw_protection must be true or false")
         try:
             artifact, _ = preserve_module.evidence_artifact(
-                vault_root, scope=scope, category=category, filename=declaration["filename"], raw_protection=raw_protection,
+                vault_root, scope=scope, category=category, filename=declaration["filename"] or _UNNAMED_UPLOAD,
+                raw_protection=raw_protection,
             )
             preserve_module.admit_destination(vault_root, artifact)
         except preserve_module.PreserveError as e:
@@ -13107,7 +13117,7 @@ def _download_outcome(handoffs: list[dict]) -> str:
 
 
 def op_transfer_artifact(
-    vault_root: Path, operation: str = "upload", lane: str = "evidence",
+    vault_root: Path, operation: str = "upload", lane: str | None = None,
     artifact: str | None = None, expected_sha256: str | None = None,
     hold: bool = False, artifacts: list[str] | None = None,
     uploads: list[str] | None = None,
@@ -13124,28 +13134,30 @@ def op_transfer_artifact(
 
     Upload: hold=true, expected_sha256; send the file with the skill's upload block.
     Capture its handle. Download: supply artifact or artifacts; use MCP or HTTPS delivery.
-    Cancel: supply uploads, with each held reference from the same authenticated session.
-    Status: supply the upload- name a destination ticket's reply carried; only the session the
-    ticket binds gets its state back.
+    Cancel: supply uploads, with each held reference, or the upload- name of a file that has not come, from the same
+    login.
+    Status: supply the upload- name a destination ticket's reply carried; only the login that
+    asked for the ticket gets its state back.
 
     Args:
         artifact: Vault-relative stored original or its custody page for download.
         artifacts: Download only: up to 8 pages, each by title, id or path, replacing `artifact`.
             Each gets its own handoff or its own refusal in the reply.
         expected_sha256: Intended original SHA-256.
-        hold: One-use upload bound to this session; requires expected_sha256.
+        hold: One-use upload bound to this login; requires expected_sha256.
         import_identity: Durable external ID for a held Source upload.
         size_bytes: Exact file size for admission; give the filename too.
         filename: Name of the file to upload with the declared size.
-        lane: Upload target: source (raw) or evidence (proof); token-bound.
+        lane: Upload target: source (raw) or evidence (proof, the default); token-bound.
             Ignored for downloads.
-        uploads: Cancellation only: held-upload references owned by this authenticated session.
+        uploads: Cancellation only: held-upload references or `upload-` names owned by this login.
         scope: Evidence upload only: with category, the send saves the file there on arrival.
         category: Evidence upload only: with scope, the send saves the file there on arrival.
         description: One caption. Evidence with scope and category saves it with the file; other uploads keep none.
         status: Status read only: the `upload-` name a destination ticket's reply carried.
         batch: Upload only: up to 8 files, each {filename, size_bytes, expected_sha256, description}, one ticket
-            each. Lane, scope and category are shared; give no top-level filename, size_bytes or digest with it.
+            each. Lane, scope, category and description are shared, and a file's own description wins; give no
+            top-level filename, size_bytes or digest with it.
     """
     from . import cloud_cell
     from .cli_ops import OpError
@@ -13168,19 +13180,22 @@ def op_transfer_artifact(
 
     if status is not None:
         raise ValueError(f"INVALID_MODE: `status` belongs to uploads.status; remove it for {operation}")
+    lane_given = lane is not None
+    if lane is None:
+        lane = "evidence"
 
     if batch is not None:
         stray = next(
             (name for name, value in (
                 ("artifact", artifact), ("artifacts", artifacts), ("uploads", uploads),
                 ("expected_sha256", expected_sha256), ("import_identity", import_identity),
-                ("size_bytes", size_bytes), ("filename", filename), ("description", description),
+                ("size_bytes", size_bytes), ("filename", filename),
             ) if value is not None),
             None,
         )
         if operation != "upload" or stray is not None:
             raise ValueError(
-                "INVALID_MODE: `batch` takes only an upload's lane, scope and category"
+                "INVALID_MODE: `batch` takes only an upload's lane, scope, category and description"
                 + ("" if stray is None else f"; remove `{stray}` and give it inside each item of `batch`")
             )
 
@@ -13191,19 +13206,20 @@ def op_transfer_artifact(
         raise ValueError("INVALID_IMPORT_IDENTITY: use a held Source upload with expected_sha256")
 
     if (size_bytes is not None or filename is not None) and (
-        operation != "upload" or (expected_sha256 is None and scope is None)
+        operation != "upload" or (expected_sha256 is None and scope is None and category is None)
         or artifact is not None or artifacts is not None or uploads is not None
     ):
         raise ValueError("INVALID_MODE: declare the file on a held upload or an Evidence upload with scope and category")
     held_only = hold
     destination = None
     if scope is not None or category is not None:
-        given = next(name for name, value in (("scope", scope), ("category", category)) if value is not None)
-        if operation != "upload" or lane != "evidence" or scope is None or category is None:
-            raise ValueError(
-                f"INVALID_MODE: `{given}` belongs to an evidence upload that saves on arrival; "
-                "remove it, or pass both scope and category with lane evidence"
-            )
+        from . import upload_handoff
+
+        place = [name for name, value in (("scope", scope), ("category", category)) if value is not None]
+        if operation != "upload":
+            raise ValueError(f"INVALID_MODE: `{place[0]}` belongs to an upload; remove it for {operation}")
+        if (refusal := upload_handoff.place_refusal(lane, place)) is not None:
+            raise ValueError(f"INVALID_MODE: {refusal}")
         for name, value in (("artifact", artifact), ("artifacts", artifacts), ("uploads", uploads),
                             ("import_identity", import_identity)):
             if value is not None:
@@ -13218,10 +13234,11 @@ def op_transfer_artifact(
     if batch is not None:
         from . import upload_handoff
 
-        return upload_handoff.prepare_batch(
-            vault_root, batch, lane=lane, scope=scope, category=category, held_only=hold)
+        reply = upload_handoff.prepare_batch(
+            vault_root, batch, lane=lane, scope=scope, category=category, description=description, held_only=hold)
+        return upload_handoff.say_evidence_by_place(reply) if destination is not None and not lane_given else reply
     if operation == "cancel":
-        from . import held_uploads
+        from . import held_uploads, upload_handoff
 
         if (artifact is not None or artifacts is not None or expected_sha256 is not None or hold
                 or not isinstance(uploads, list) or not 1 <= len(uploads) <= held_uploads.HOLD_MAX_COUNT
@@ -13235,11 +13252,19 @@ def op_transfer_artifact(
             # Checked before any cancellation, so a rejected batch changes nothing and fetches nothing.
             raise ValueError(
                 f"INVALID_MODE: uploads[{malformed[0]}] is not a held-upload handle; submit the "
-                f"{held_uploads.HELD_SCHEME} reference that the held upload returned, not a URL or file id"
+                f"{held_uploads.HELD_SCHEME} reference that the held upload returned or the upload's status name, "
+                "not a URL or file id"
             )
         outcomes = []
+        ended = 0
         for index, reference in enumerate(uploads):
             try:
+                freed = (None if held_uploads.is_held_reference(reference)
+                         else upload_handoff.withdraw(vault_root, reference))
+                if freed is not None:
+                    ended += 1
+                    outcomes.append({"index": index, "state": "cancelled", "released_bytes": freed, "received": False})
+                    continue
                 released = held_uploads.cancel(vault_root, reference)
                 outcomes.append({"index": index, "state": "cancelled", "released_bytes": released})
             except held_uploads.HeldUploadError as error:
@@ -13251,8 +13276,15 @@ def op_transfer_artifact(
         cancelled = sum(outcome["state"] == "cancelled" for outcome in outcomes)
         unavailable = sum(outcome["state"] == "unavailable" for outcome in outcomes)
         failed = sum(outcome["state"] == "failed" for outcome in outcomes)
+        said = []
+        if ended:
+            # No whole file had arrived, so the person hears what ended, not about a deleted file.
+            said.append(("Ended 1 upload before a file arrived; it takes" if ended == 1 else
+                         f"Ended {ended} uploads before a file arrived; they take") + " no file now, by a link or otherwise.")
+        if ended < len(outcomes):
+            said.append(f"Cancelled {cancelled - ended} waiting uploads; {unavailable} unavailable and {failed} failed.")
         return {
-            "user_summary": f"Cancelled {cancelled} waiting uploads; {unavailable} unavailable and {failed} failed.",
+            "user_summary": " ".join(said),
             "cancelled": cancelled, "unavailable": unavailable, "failed": failed, "uploads": outcomes,
         }
     if uploads is not None:
@@ -13305,10 +13337,11 @@ def op_transfer_artifact(
         from . import upload_handoff
 
         # A ticket that saves on arrival is the held route with its destination fixed now; the digest is optional.
-        return upload_handoff.prepare_upload(
+        reply = upload_handoff.prepare_upload(
             vault_root, lane=lane, expected_sha256=expected_sha256, destination=destination,
             size_bytes=size_bytes, filename=filename,
         )
+        return reply if lane_given else upload_handoff.say_evidence_by_place(reply)
     if cloud_cell.cloud_mode_enabled() and not hold:
         # A Cloud cell has the gateway's held-upload receiver and its proved exact-original download: no credential route.
         if operation != "download" or not artifact:

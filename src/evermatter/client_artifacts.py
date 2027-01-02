@@ -613,11 +613,12 @@ def _release_staged(
         release()
 
 
-def _hold_of(artifact: StagedArtifact) -> str | None:
-    """The binding of the hold that an artifact was claimed from, if it was claimed from one."""
+def _hold_of(artifact: StagedArtifact) -> Mapping[str, str] | None:
+    """The ownership fields of the hold that an artifact was claimed from, if it was claimed from one."""
+    from . import held_uploads
+
     record = artifact.held.record if artifact.held is not None else None
-    binding = record.get("binding") if isinstance(record, Mapping) else None
-    return binding if isinstance(binding, str) else None
+    return (held_uploads.owner_fields(record) or None) if isinstance(record, Mapping) else None
 
 
 def _release_one(vault_root: Path, artifact: StagedArtifact, receipt: dict[str, object] | None) -> None:
@@ -692,8 +693,8 @@ def _stage_pinned(
 
 _NO_ADDRESS = (
     "the app sent no web address for this file, so its bytes did not arrive. If you run shell commands on the computer that "
-    "holds it, send the save again with upload={path} in place of files. Else say that the file is not kept, and that the "
-    "person can add it themselves on Evermatter's own page"
+    "holds it, save again with upload={path} in place of files. Else save again with upload={}, and in the same answer say "
+    "that the file is not kept yet and give the person the link"
 )
 _KEPT_FILE_UNAVAILABLE = "this kept file is no longer kept: attach the file again"
 
@@ -1009,7 +1010,8 @@ def stage_direct_artifact(
 
 
 def _failed(file_id: str, error: SafeFetchError | PreserveError) -> dict[str, str]:
-    reason = "artifact already exists" if error.code == "ARTIFACT_EXISTS" else error.reason[:300]
+    # Whole: these reasons are our own texts, and the way out stands at their end.
+    reason = "artifact already exists" if error.code == "ARTIFACT_EXISTS" else error.reason
     return {"file_id": file_id, "outcome": "failed", "code": error.code, "reason": reason}
 
 
@@ -3191,17 +3193,15 @@ def _preserve_members(
     return {"file_id": artifact.file_id, **receipt}
 
 
-#: A transcription is a page of text, not a document dump.
-MAX_TRANSCRIPTION_CHARS = 100_000
+#: More than a day of unbroken speech, so it stops a runaway and no real recording. It also keeps a transcription of one
+#: byte per character inside the 4 MiB that one request may hold. A text longer than a page goes on part pages.
+MAX_TRANSCRIPTION_CHARS = 2_000_000
 
 
-def _refuse_transcriptions(reason: str) -> None:
-    raise OpError(
-        "INVALID_PRESERVE",
-        reason,
-        "Name each transcription by the `file_id` of one supplied file.",
-        details={"field": "transcriptions", "reason": reason},
-    )
+def _refuse_transcriptions(
+    reason: str, remediation: str = "Name each transcription by the `file_id` of one supplied file.",
+) -> None:
+    raise OpError("INVALID_PRESERVE", reason, remediation, details={"field": "transcriptions", "reason": reason})
 
 
 def _transcriptions_by_file(
@@ -3236,11 +3236,12 @@ def _transcriptions_by_file(
             or not isinstance(file_id, str)
             or not isinstance(text, str)
             or not text.strip()
-            or len(text) > MAX_TRANSCRIPTION_CHARS
         ):
+            _refuse_transcriptions("each transcription is {file_id, text} with non-empty text")
+        if len(text) > MAX_TRANSCRIPTION_CHARS:
             _refuse_transcriptions(
-                "each transcription is {file_id, text} with non-empty text of at most "
-                f"{MAX_TRANSCRIPTION_CHARS:,} characters"
+                f"a transcription has {len(text):,} characters, and one may have at most {MAX_TRANSCRIPTION_CHARS:,}",
+                "Save the file without this transcription, and save the text as a file of its own.",
             )
         file_id = file_id.strip()
         if file_id not in supplied:

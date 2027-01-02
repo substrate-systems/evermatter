@@ -12,5 +12,5 @@
 
 #### Scenario: Another unknown topic
 
-- **WHEN** an app asks for a topic that names no tool, no operation and not the upload block
+- **WHEN** an app asks for a topic that names no tool, no operation and no other topic that this server describes, such as the upload block
 - **THEN** the call is refused with `INVALID_OPERATION` as before
