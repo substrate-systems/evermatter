@@ -466,17 +466,18 @@ def test_a_leads_own_method_is_never_cut_while_its_link_is_served(vault: Path, m
             assert not (lead.get("links") and not task["methods"]["items"]), max_chars
 
 
-def test_the_default_recall_budget_is_six_thousand_with_a_half_turn_slice(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A default request reports a 6,000-char limit; with map and task context populated the slice holds back half."""
+def test_the_default_recall_budget_is_twenty_thousand_with_a_half_turn_slice(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A default request reports a 20,000-char limit; its lists are chosen for 6,000, of which the slice holds back half."""
     _page(vault, "alignment-visit", body=LEAD_BODY)
     monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "on")
     _built(vault).close()
     lexstore.ensure_fresh(vault)
     packet = _activate(vault, turn=TURN)
-    assert packet["budget"]["limit_chars"] == 6000
+    assert packet["budget"]["limit_chars"] == working_set.DEFAULT_BUDGET_CHARS == 20_000
     assert packet["map"]["items"] and packet["task_context"]["candidates"]
-    assert context_views._slice_reserve(6000) == int(6000 * context_views.TURN_SLICE_SHARE) == 3000
+    lists = working_set.LISTS_BUDGET_CHARS
+    assert context_views._slice_reserve(lists) == int(lists * context_views.TURN_SLICE_SHARE) == 3000
 
 
 def test_an_inbound_reason_withholds_the_authoring_pages_origin_carrier(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
