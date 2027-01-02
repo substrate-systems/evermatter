@@ -27,12 +27,14 @@
 
 The recording is one SQLite file in WAL mode, `.call-recording.sqlite`, in the vault's state folder, with mode 0600. The service manager names the folder in the front's start order.
 
-- The **front** writes calls and bodies, keyed by the request id that it takes from the call or mints.
-- The **engine** writes the candidates and reasons of a recall under the same request id, after its answer has left. It already knows the state folder.
+- The **front** writes calls and bodies. It always mints the id of a record, because an id that a client chooses can repeat and would merge two calls. Only the front creates or changes tables. The file carries a version, since the front outlives an engine of another release; a process that does not know the version writes nothing and counts a gap.
+- The **engine** writes the candidates and reasons of a recall under that id, after its answer has left. It already knows the state folder. The id reaches it through the worker, which passes it on only for the owner's own call, only for the call whose answer is sent, and only while the recording is on. Without the id the engine collects nothing. So a guest's recall and a copy that only compares the two programs leave no reasons.
+
+The page shows reasons only when the record says that the core's reply was sent.
 
 Tables: `state` (on since, ends at, length), `calls`, `bodies`, `candidates` and `gaps` (time, process, cause, count). If the engine's part is missing, the page says "reasons not recorded". No message between the processes carries a reason, so none can delay an answer.
 
-`secure_delete` is on, `auto_vacuum` is incremental, and each deletion ends with a truncating checkpoint, so deleted words leave the main file and the write-ahead log.
+`secure_delete` is on, `auto_vacuum` is incremental, and each deletion ends with a truncating checkpoint, so deleted words leave the main file and the write-ahead log. That checkpoint fails while the other process reads or writes, so it is repeated until it succeeds, and the page says "deleting" until then.
 
 *Rejected: sending reasons through the worker to the front.* It would need a new message format between three processes and a rule for each way in which it is lost. *Rejected: the process log.* It is rotated, shared with support and read by more people than the owner. *Rejected: new columns in `served_context`.* Its rows live 30 days for everybody, and other code depends on them.
 
@@ -42,8 +44,10 @@ While the recording is off, each place below reads one atomic flag and goes on. 
 
 1. **At arrival**, before the body passes, the front decides whether the call is recorded (`trace::wants`). It then keeps the parts of the body up to 2 MiB and counts the rest. The parts are shared, not copied. The keeping for the recording is separate from the front's own, which drops a body that is too large.
 2. **Before the reply**, the same answer decides that the reply's parts are kept, up to 2 MiB.
-3. **At every end** of a call the front hands over what it has: after a complete reply, after a broken one, and at each early return (queue full, body too slow, too large, no worker, client gone). A guard value that is created at arrival does this when it is dropped, so a new early return cannot forget it.
+3. **At every end** of a call the front hands over what it has: after a complete reply, after a broken one, and at each early return (refused at the door, queue full, body too slow, too large, no worker, client gone). A guard value that is created as soon as a request has its head, before any refusal, does this when it is dropped, so a new early return cannot forget it. An early return gives the guard the refusal that it sends. The guard is owned by the part that sends the reply and is dropped with it, so it hands over only after the last byte or after the connection broke.
 4. The hand-over is a `try_send` into a queue with room for 1,000 calls and 64 MiB. A full queue drops the call and counts it. One thread masks and writes up to 50 calls in one transaction.
+
+The file notes a clean stop. If that note is missing at the next start, the page shows a gap of unknown size at the end of the earlier run.
 
 A panic in the writing thread is caught at its top. The thread logs the place in the code and not the message, adds a gap and starts again, at most once a minute. The types that hold bodies have no `Debug` or `Display`.
 
@@ -57,13 +61,13 @@ The worker answers the front's question about the caller with the principal that
 | Another person | Time, tool, status, size |
 | Not established | Time, tool, status, size, and the words "caller not established" |
 
-A call that no worker saw has no verified caller. It is kept with its words only when it came in at the local listener with the owner's own key, which the front can compare; otherwise without them. The worker's half of the question is a precondition and is built with the front.
+A call that no worker saw has no fresh answer, and those are the failed calls that matter. So the front remembers, in memory only, a keyed hash of each credential that the worker has confirmed as the owner's, for ten minutes after the confirmation. The key of that hash is random for each run of the front. A failed call with a remembered credential is kept with its words. Any other failed call is kept as "caller not established". The worker's half of the question is a precondition and is built with the front.
 
 ### D4. The switch and the page are addresses of the front, not tools
 
 The front serves the page `/studio/recording` and a few addresses below `/api/recording/`. They are in no tool list, no command registry and no generated description for clients.
 
-Each request there is checked by the worker. It accepts the owner's own key and the owner's browser sign-in. It refuses a token that was issued to a connected client and one that was derived from the owner's key for a purpose. Today the check for `/api` accepts such a derived token like the key itself, so the kind of credential from D3 is needed here. A request that changes something must come from the same origin, as the Studio's do.
+Each request there is checked by the worker. It accepts the owner's own key. It refuses a token that was issued to a connected client, one that was derived from the owner's key for a purpose, and a Cloudflare Access sign-in: that proves who somebody is, not that they are the owner, and Access can admit other people. If an Access identity is ever bound to the vault's owner, that one can be accepted too. Today the check for `/api` accepts such a derived token like the key itself, so the kind of credential from D3 is needed here. A request that changes something must come from the same origin, as the Studio's do.
 
 Switching on takes two requests. The first returns the warning for the chosen length and a random number, valid once and for five minutes. The second returns that number. Nothing is stored about a warning that was not confirmed.
 
@@ -99,7 +103,7 @@ The collector keeps 2,000 candidates, those nearest to the reply first, and coun
 
 The core gets a function that returns the places of what `capture_redaction.redact` would remove: card numbers by issuer, length and check digit, and every form of the credential patterns. It masks these places and nothing else. One shared file of examples runs through Python and through the core, and both must remove the same. A new Python form without one in the core fails that test.
 
-It works on the decoded strings of the JSON. A reply's text is one long string, so masking a whole value would hide the whole reply.
+It works on the decoded strings of the JSON. A reply's text is one long string, so masking a whole value would hide the whole reply. Where a reply is an event stream, its frames are read first. A body that was cut or broke off is no valid JSON; there the same places are searched in the raw text, and a value that the cut left unfinished is dropped with a mark, since a key could begin in it.
 
 Kept headers: the client's name and version, the protocol version, the session id, the content type and length. All others are left out by not being in this list. Addresses for sign-in and tokens are not recorded at all.
 

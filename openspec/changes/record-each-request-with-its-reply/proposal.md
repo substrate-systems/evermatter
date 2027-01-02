@@ -29,7 +29,7 @@ None. The call ledger still holds no words, and the served-context record keeps 
 ## Impact
 
 - `native/read-engine`: a `trace` module in the front, and a collector in recall.
-- Python, small parts only: the service manager names the recording's folder when it starts the front; the worker tells the front who called and with what kind of credential; `evermatter recording` starts the core's own command; the new file's name is registered as state that no backup takes.
+- Python, small parts only: the service manager names the recording's folder when it starts the front; the worker tells the front who called and with what kind of credential, and passes the record's id on to the engine; `evermatter recording` starts the core's own command; the new file's name is registered as state that no backup takes.
 - The Studio: one page.
 - Depends on the front of the Rust core (`move-the-evermatter-core-to-rust`). The reasons depend on recall in that core.
 

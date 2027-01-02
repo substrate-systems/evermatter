@@ -25,7 +25,7 @@ The recording SHALL be off until the vault's owner switches it on in the owner p
 
 ### Requirement: A connected client can neither switch nor read nor delete the recording
 
-No tool that a connected client can call SHALL switch, read, list or delete the recording. A token that was issued to a connected client, or that was derived from the owner's key for one purpose, SHALL NOT be accepted for it. A process that runs as the owner on the owner's machine can do all of this, and the warning SHALL say so.
+No tool that a connected client can call SHALL switch, read, list or delete the recording. A token that was issued to a connected client or derived from the owner's key for one purpose, and a sign-in that is not bound to the vault's owner, SHALL NOT be accepted for it. A process that runs as the owner on the owner's machine can do all of this, and the warning SHALL say so.
 
 #### Scenario: A connected agent tries
 
@@ -92,11 +92,11 @@ For each call of a tool or a command, the recording SHALL keep the request's bod
 
 ### Requirement: A call that failed is recorded too
 
-A call that was refused, timed out, found no program to answer it, or was left by its client SHALL have a record with its request as far as it came, its outcome and the reply, if one was sent. These are the calls that an owner most often looks for.
+A call that was refused, timed out, found no program to answer it, or was left by its client SHALL have a record with its outcome and, for the owner's call, its request as far as it came and the reply, if one was sent. These are the calls that an owner most often looks for.
 
 #### Scenario: No program answers
 
-- **WHEN** a call arrives while the program that answers is gone
+- **WHEN** the owner's client, whose sign-in was confirmed a minute ago, calls while the program that answers is gone
 - **THEN** its record holds the request and the reply that says so
 
 #### Scenario: The client left
@@ -127,7 +127,7 @@ The recording SHALL keep no sign-in traffic and no header outside a closed list.
 
 ### Requirement: A call of another person is recorded without its words
 
-Where a vault serves people other than its owner, the recording SHALL keep for their calls only the time, the tool, the status and the size. The same SHALL hold for a call whose caller the program could not establish, and the page SHALL say which of the two it was.
+Where a vault serves people other than its owner, the recording SHALL keep for their calls only the time, the tool, the status and the size. The same SHALL hold for a call whose caller the program could not establish, and the page SHALL say which of the two it was. A failed call that no program answered SHALL count as the owner's when its credential was confirmed as the owner's within the last ten minutes.
 
 #### Scenario: A guest's question
 
