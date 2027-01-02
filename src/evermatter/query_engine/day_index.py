@@ -91,8 +91,10 @@ def narrow(admitted: AdmittedCollection, query: LegacyQuery, predicates: list[di
     """What the scan must still decide for a page sorted or bounded by one indexed date column, or None."""
     field = query.sort_by or (predicates[0]["column"] if predicates else None)
     session = admitted.session
-    if (field is None or query.aggregate or admitted.membership_sql != "1" or field in session._projected_fields):
+    if field is None or query.aggregate or admitted.membership_sql != "1" or field in session._projected_fields:
         return None
+    if session._field_plans[admitted.collection_id].manifest.view_mode != governance.SUMMARY:
+        return None  # Only a summary collection stores native rows, and its input order is the item key alone.
     lower, upper = [], []
     for predicate in predicates:
         side = lower if predicate.get("op") in _FROM else upper if predicate.get("op") in _TO else None
@@ -124,7 +126,6 @@ def narrow(admitted: AdmittedCollection, query: LegacyQuery, predicates: list[di
     tag, key = plan.key_columns(field)
     rank, band = plan.rank_column(field), plan.band_column(field)
     dated = f"p.{rank}=0 AND p.{tag}={DATETIME_TAG if keys.instant else DATE_TAG} AND p.{band}=0"
-    order = governance.input_order_sql(session._field_plans[admitted.collection_id].manifest)
     row_ids: list[int] = []
 
     def between(start, end):
@@ -156,7 +157,7 @@ def narrow(admitted: AdmittedCollection, query: LegacyQuery, predicates: list[di
             where, params = between(*sure)
             page = [row_id for row_id, in conn.execute(
                 f"SELECT i.row_id FROM {relation} CROSS JOIN main.items i ON i.row_id=p.row_id "  # noqa: S608
-                f"WHERE {where} ORDER BY {order} LIMIT ?", (*params, need))]
+                f"WHERE {where} ORDER BY i.item_key LIMIT ?", (*params, need))]
             row_ids.extend(page)
             matched = count(*sure) - len(page)
         else:
@@ -194,7 +195,7 @@ def narrow(admitted: AdmittedCollection, query: LegacyQuery, predicates: list[di
     if len(row_ids) > most:
         return None
     leading = () if not lead else tuple(row_id for row_id, in conn.execute(
-        f"SELECT i.row_id FROM main.items i WHERE i.collection_id=? ORDER BY {order} LIMIT ?",  # noqa: S608
+        f"SELECT i.row_id FROM main.items i WHERE i.collection_id=? ORDER BY i.item_key LIMIT ?",  # noqa: S608
         (admitted.collection_id, lead)))
     if admitted.visible_count is None or session.queued_records:
         # The scan charges the rows it reads; the others stay as dear as they are to the whole scan.

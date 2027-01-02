@@ -20,7 +20,7 @@ from test_records_bulk_upsert import _evidence
 
 from evermatter.query_engine import day_index, legacy, runtime, sqlite
 
-INDEXES = "indexes:\n  by_day: {keys: [{field: day}]}\n  by_at: {keys: [{field: at, direction: desc}]}\n"
+INDEXES = "indexes:\n  by_day: {keys: [{field: date}]}\n  by_at: {keys: [{field: at, direction: desc}]}\n"
 FIRST = dt.datetime(2026, 3, 1)
 OFFSETS = ("Z", "+00:00", "+14:00", "-12:00", "+23:59", "-23:59", "+05:30")
 
@@ -30,7 +30,7 @@ def row(number: int, chance: random.Random) -> dict:
     when = FIRST + (dt.timedelta(days=50) if number % 8 == 0 else dt.timedelta(minutes=chance.randrange(172_800)))
     found = {"title": f"Row {number:03d}", "count": number % 5}
     if number % 9:
-        found["day"] = when.date().isoformat() if number % 10 else None
+        found["date"] = when.date().isoformat() if number % 10 else None
     if number % 11:
         text = when.isoformat(sep=chance.choice("T ")) + chance.choice(("", ".5", ",250000"))
         found["at"] = text + ("Z" if number % 16 == 0 else chance.choice(OFFSETS)) if number % 12 else None
@@ -38,7 +38,7 @@ def row(number: int, chance: random.Random) -> dict:
 
 
 def make(store, *, summary=True, count=480, last=()):
-    fields = "    count: {type: integer}\n    day: {type: date}\n    at: {type: datetime}\n"
+    fields = "    count: {type: integer}\n    date: {type: date}\n    at: {type: datetime}\n"
     text = manifest_text().replace("    count: {type: integer}\n", fields).replace("item_schema:", INDEXES + "item_schema:")
     store.create_collection(manifest_path(), summary_text(text) if summary else text, why="create", scaffold=False)
     _evidence(store.root)
@@ -51,11 +51,11 @@ def questions(count: int):
 
     def bound(field):
         day = (FIRST + dt.timedelta(days=chance.randrange(-5, 125))).date().isoformat()
-        return day if field == "day" or chance.random() < 0.6 else day + chance.choice(
+        return day if field == "date" or chance.random() < 0.6 else day + chance.choice(
             ("T12:00:00Z", " 06:30:00+14:00", "T00:00:00", "T23", "x"))
 
     for _ in range(count):
-        field = chance.choice(("day", "at"))
+        field = chance.choice(("date", "at"))
         asked = {"limit": chance.choice((1, 3, 20)), "offset": chance.choice((0, 0, 2, 45)), "date_column": field}
         if chance.random() < 0.7:
             asked |= {"sort_by": field, "descending": chance.random() < 0.5}
@@ -94,9 +94,8 @@ def selections(store, asked, *, decline=False):
     return found, sum(made)
 
 
-@pytest.mark.parametrize("summary", [True, False], ids=["summary", "items"])
-def test_the_index_answers_generated_questions_as_the_whole_scan_does(store, summary):
-    make(store, summary=summary)
+def test_the_index_answers_generated_questions_as_the_whole_scan_does(store):
+    make(store)
     asked = list(questions(400))
     expected, _ = selections(store, asked, decline=True)
     actual, narrowed = selections(store, asked)
@@ -107,28 +106,28 @@ def test_the_index_answers_generated_questions_as_the_whole_scan_does(store, sum
 
 def test_a_whole_reply_and_its_next_pages_are_the_same(store):
     make(store)
-    for asked in ({"sort_by": "at", "descending": True, "limit": 3}, {"sort_by": "day", "limit": 3},
-                  {"sort_by": "at", "columns": ["title", "at"], "limit": 3, "date_from": "2026-04-02"},
-                  {"date_column": "day", "date_from": "2026-04-18", "date_to": "2026-04-22", "limit": 3},
-                  {"sort_by": "day", "descending": True, "columns": ["title"], "limit": 3}):
+    for asked in ({"sort_by": "at", "descending": True, "limit": 3}, {"sort_by": "date", "limit": 3},
+                  {"sort_by": "at", "columns": ["title", "at"], "limit": 3, "date_column": "at", "date_from": "2026-04-02"},
+                  {"date_from": "2026-05-01", "date_to": "2026-05-09", "limit": 3},
+                  {"sort_by": "date", "descending": True, "columns": ["title"], "limit": 3}):
         following = {}
         for _ in range(3):
             with narrowings(decline=True):
                 expected = query(store, **asked, **following)
             with narrowings() as made:
                 actual = query(store, **asked, **following)
-            assert made == [True]
-            assert answer(actual) == answer(expected)
+            assert made == [True], (asked, following)
+            assert actual.continuation and answer(actual) == answer(expected)
             following = {"continuation": actual.continuation}
 
 
 @pytest.mark.parametrize("asked", [
-    {"sort_by": "day", "aggregate": "count"}, {"sort_by": "count"}, {"limit": 3},
-    {"sort_by": "day", "filters": [{"column": "count", "op": "gte", "value": 1}]},
-    {"sort_by": "day", "filters": [{"column": "day", "op": "missing"}]},
-    {"sort_by": "day", "date_column": "day", "date_from": "20260401"},
-    {"sort_by": "day", "date_column": "day", "date_from": "2026"},
-    {"sort_by": "day", "date_column": "at", "date_from": "2026-04-01"},
+    {"sort_by": "date", "aggregate": "count"}, {"sort_by": "count"}, {"limit": 3},
+    {"sort_by": "date", "filters": [{"column": "count", "op": "gte", "value": 1}]},
+    {"sort_by": "date", "filters": [{"column": "date", "op": "missing"}]},
+    {"sort_by": "date", "date_column": "date", "date_from": "20260401"},
+    {"sort_by": "date", "date_column": "date", "date_from": "2026"},
+    {"sort_by": "date", "date_column": "at", "date_from": "2026-04-01"},
 ])
 def test_a_question_the_index_cannot_decide_takes_the_whole_scan(store, asked):
     make(store, count=60)
@@ -137,7 +136,14 @@ def test_a_question_the_index_cannot_decide_takes_the_whole_scan(store, asked):
 
 def test_a_date_kept_in_another_spelling_keeps_the_whole_scan(store):
     """The scan reads 20260501 as a number and sorts it before every date; the index knows only its day."""
-    make(store, count=60, last=[{"title": "Compact", "day": "20260501"}])
-    asked = [{"sort_by": "day", "limit": 3}]
+    make(store, count=60, last=[{"title": "Compact", "date": "20260501"}])
+    asked = [{"sort_by": "date", "limit": 3}]
     assert selections(store, asked) == selections(store, asked, decline=True)
     assert selections(store, [{"sort_by": "at", "limit": 3}])[1] == 1
+
+
+def test_a_collection_shown_as_one_page_per_row_keeps_the_whole_scan(store):
+    """Its rows are stored as JSON, which has no native index, and come in the order of their pages."""
+    make(store, summary=False, count=60)
+    asked = list(questions(20))
+    assert selections(store, asked) == (selections(store, asked, decline=True)[0], 0)
