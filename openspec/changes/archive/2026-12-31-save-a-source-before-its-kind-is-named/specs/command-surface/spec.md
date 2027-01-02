@@ -93,9 +93,7 @@ Every capture surface SHALL save a source that names no source kind, in the firs
 
 ### Requirement: A vault whose source kinds give privacy labels asks for the kind
 
-Where a kind of the vault gives its sources a privacy label, a call that names no kind and states no sensitivity SHALL be refused with `SOURCE_KIND_REQUIRED` before any byte is fetched or written, so that no source stands without the label that its kind gives. The refusal SHALL say what to send. Every other vault SHALL save a source without a kind at once.
-
-An upload without a kind, and a text that a person types in the terminal screens, SHALL be stored in such a vault too. A correction that names no kind SHALL keep the kind of the source that it corrects. An empty sensitivity counts as stated.
+Where a kind of the vault gives its sources a privacy label, a call that names no kind and states no sensitivity SHALL be refused with `SOURCE_KIND_REQUIRED` before anything is written, and the refusal SHALL say what to send. An empty sensitivity counts as stated. An upload, a text that a person types in the terminal screens and a correction SHALL be saved without a kind.
 
 #### Scenario: A kind of the vault gives a privacy label
 
