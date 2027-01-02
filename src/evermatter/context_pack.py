@@ -261,21 +261,21 @@ def _outline(lines: list[str]) -> list[str]:
     return out
 
 
-def _noted_lede(text: str, corrections: Sequence[page_preview.Correction], limit: int, *, whole: bool) -> str:
-    """The lede with the page's later correction beside it (`page_preview`).
+def _noted_lede(
+    text: str, corrections: Sequence[page_preview.Correction], limit: int, *, whole: bool, paragraph: str = "",
+) -> str:
+    """The lede with the page's later correction beside it (`page_preview`), judged on the `paragraph` it is cut from.
 
     `whole` withholds a value that would be cut, as `_cap` does. A lede that states a corrected claim is then
     withheld too where its notice does not fit. Any other lede stands without the count that does not fit.
     """
-    mark = page_preview.notice(corrections, text)
-    if not mark:
-        return _cap(text, limit, whole=whole)
-    if whole:
-        full = f"{text} {mark}"
-        if "…" not in mark and len(full) <= limit:
-            return full
-        return "" if page_preview.states_a_replaced_text(corrections, text) else _cap(text, limit, whole=True)
-    return page_preview.noted(text, mark, limit)
+    if not whole:
+        return page_preview.noted(text, corrections, limit, said=paragraph) or _cap(text, limit)
+    mark = page_preview.notice(corrections, text, limit - len(text) - 1)
+    full = f"{text} {mark}"
+    if mark and "…" not in mark and len(full) <= limit:
+        return full
+    return "" if page_preview.states_a_replaced_text(corrections, text) else _cap(text, limit, whole=True)
 
 
 def _extract_claims(
@@ -757,7 +757,7 @@ def _neighborhood(
             lede = _noted_lede(
                 paragraph if whole else _first_sentence(paragraph),
                 page_preview.of_page(vault_root, page.rel_path, page.frontmatter, page.body) if paragraph else (),
-                _NEIGHBOR_LEDE_CHARS, whole=whole,
+                _NEIGHBOR_LEDE_CHARS, whole=whole, paragraph=paragraph,
             )
         out.append(
             {

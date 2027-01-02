@@ -7,7 +7,7 @@ A reply shows a page in a few words: its authored summary, or its first paragrap
 ## What Changes
 
 - A preview that states a claim that its page corrected keeps its own words and adds a notice: "Later correction:" and the text that holds now.
-- Any other preview of such a page only says how many of its lines were corrected, without a value. The reason of a connection quotes one line, so it answers for that line alone.
+- Any other preview of such a page only says how many of its lines were corrected, without a value. This includes a preview that states the corrected claim in other words: it keeps the old value, and the count is its only sign. The reason of a connection quotes one line, so it answers for that line alone.
 - This applies to the descriptions in the map and the turn slice, the reasons of connections, the identity line, the summary in the recent context, the ledes of a context pack and of a timeline, and the note lines of a topic brief.
 - What counts as a correction is the recorded replacement: a unit that names another unit of the same page and replaces it, written on the page or held by the store as a relation.
 - A catalogue from before this change is folded once in the background. Its rows keep serving, marked stale.
@@ -15,6 +15,7 @@ A reply shows a page in a few words: its authored summary, or its first paragrap
 ## Not in this change
 
 - **A correction that the page does not record as one.** A later paragraph or observation that names nothing it replaces is an addition, and no preview calls it a correction. See the open decision in the design.
+- **A corrected claim in other words.** Nothing compares meanings. A summary that repeats the old value in its own words keeps it, beside the count, until somebody writes the summary again. The reason of a connection then has no sign at all.
 - **The excerpt of a search hit.** It quotes the passage that matched, which can be the old one.
 - **A replaced page.** That is a relation between pages, which the lifecycle state already shows.
 

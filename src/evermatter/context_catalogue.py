@@ -2005,13 +2005,13 @@ def _title(*candidates: object) -> str:
 
 
 def _plain_lede(body: str, rel: str) -> str:
-    """The page's first paragraph on one line, without carriers or links."""
+    """The page's whole first paragraph, without carriers or links."""
     from . import provenance
     from .governance import egress
 
     # Read withheld, as the activation signature does: an origin carrier is never a lede.
     prose = egress.without_wikilinks(provenance.withheld_prose(body, owner_path=rel)) if body else ""
-    return " ".join(working_set_index.lede(prose).split())
+    return working_set_index.lede(prose, None)
 
 
 def _describe(
@@ -2033,12 +2033,12 @@ def _describe(
     if isinstance(summary, str):
         summary = " ".join(egress.without_wikilinks(summary).split())
         if summary:
-            mark = page_preview.notice(corrections, summary)
-            return (page_preview.noted(summary, mark, limit) if mark else summary[:limit]), ORIGIN_AUTHORED
+            return page_preview.noted(summary, corrections, limit) or summary[:limit], ORIGIN_AUTHORED
     lede = _plain_lede(body, rel)
     if not lede:
         return "", ORIGIN_NONE
-    return page_preview.noted(lede, page_preview.notice(corrections, lede), limit), ORIGIN_LEDE
+    plain = " ".join(lede[:working_set_index.LEDE_MAX_CHARS].split())
+    return page_preview.noted(" ".join(lede.split()), corrections, limit) or plain, ORIGIN_LEDE
 
 
 def _collections(vault_root: Path, token: tuple[int, int, int]) -> dict[str, tuple[Any, str]]:

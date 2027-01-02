@@ -385,10 +385,18 @@ def replaced(old, new, until=""):
 
 
 OLD_LIFT, NEW_LIFT = "The winch lifts 400 kg.", "The winch lifts 250 kg after the frame test."
+LONG_LIFT = "The winch lifts 400 kg when " + "one hand runs it from the north quay and " * 6 + "the frame holds."
+LATE_LIFT = "After the frame test, with the quay's own weights on the drum for a day, the winch lifts 250 kg."
 #: name -> (the pages, what the reason of the connection says, what no part of the reply says)
 CORRECTED_WINCH = {
     "the opening line is corrected": (
         quay(OLD_LIFT + replaced(OLD_LIFT, NEW_LIFT)), f"{OLD_LIFT} Later correction: {NEW_LIFT}", "corrected line",
+    ),
+    "the opening claim is longer than the preview": (
+        quay(LONG_LIFT + replaced(LONG_LIFT, NEW_LIFT)), f"\u2026 Later correction: {NEW_LIFT}", "corrected line",
+    ),
+    "the correction is longer than the reason": (
+        quay(OLD_LIFT + replaced(OLD_LIFT, LATE_LIFT)), f"{OLD_LIFT} Later correction: After the frame test,", "corrected line",
     ),
     "something else is corrected": (
         quay("A winch for the quay." + replaced("The winch is red.", "The winch is blue.")),

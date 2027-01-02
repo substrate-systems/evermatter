@@ -94,7 +94,6 @@ def _links(root: Path) -> dict[str, Any]:
         "separator": working_set._CONNECTION_WHY_SEPARATOR,
         "correction": {
             "lead_in": page_preview.LEAD_IN,
-            "most": page_preview.NOTICE_MAX_CHARS,
             "one": page_preview.ONE_LINE,
             "more": page_preview.MORE_LINES,
         },

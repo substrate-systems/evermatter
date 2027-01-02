@@ -34,7 +34,7 @@ A correction SHALL be a unit of the page whose relation has the registry behavio
 
 ### Requirement: The notice of a correction
 
-A preview whose words state a replaced text SHALL keep them and add a notice: a fixed lead-in and the text that holds now, the newest correction first, with a count of the corrections that it does not show. Words state a text when they hold it whole, apart from letter case, spaces, links and a full stop at its end, and not as a part of a longer word or number.
+A preview whose words state a replaced text SHALL keep them and add a notice: a fixed lead-in and the text that holds now, the newest correction first, with a count of the corrections that it leaves out. Words state a text when they hold it whole, apart from letter case, spaces, links and a full stop at its end, and not as a part of a longer word or number.
 
 #### Scenario: Two claims were corrected
 - **WHEN** a page corrected two claims and its description states one of them
@@ -44,13 +44,25 @@ A preview whose words state a replaced text SHALL keep them and add a notice: a 
 - **WHEN** a page corrected "Room 1" and its first paragraph says "room 12"
 - **THEN** no preview calls that paragraph corrected
 
-### Requirement: Words that nobody corrected
+### Requirement: Words that state no replaced text
 
-A preview that stands for the whole page and states none of its replaced texts SHALL add only the number of the corrected lines of the page, with no value and nothing about which is later. It SHALL leave out a correction whose current text it states. A connection's reason SHALL be judged on the line that it quotes, and where that line states no replaced text it SHALL be what it is without the correction. A skill's description SHALL carry neither a notice nor a count.
+A preview that stands for the whole page and states none of its replaced texts SHALL add only the number of the corrected lines of the page, with no value and nothing about which is later. That number SHALL count each replaced text once, also where one correction replaced several. It SHALL leave out a correction whose current text the preview states. A claim in other words SHALL count as not stated, so such a preview keeps the older value beside the number. A skill's description SHALL carry neither a notice nor a count.
 
 #### Scenario: The summary was written again after the correction
 - **WHEN** a page corrected 400 kg to 250 kg and its summary was later changed to say 300 kg
 - **THEN** the description is the summary and "(1 corrected line on this page)", and it states neither of the other two values
+
+#### Scenario: The summary states the corrected claim in other words
+- **WHEN** a page corrected "The winch lifts 400 kg." and its summary says "a 400 kg winch"
+- **THEN** the description is the summary and "(1 corrected line on this page)"
+
+#### Scenario: One correction replaced two lines
+- **WHEN** one observation replaces two others of its page, and the summary states none of them
+- **THEN** the description is the summary and "(2 corrected lines on this page)"
+
+### Requirement: A reason answers for its line
+
+A connection's reason SHALL be judged on the line or the first paragraph that it quotes. Where that states no replaced text, the reason SHALL be what it is without the correction.
 
 #### Scenario: A connection quotes another line
 - **WHEN** the line that links two pages states no corrected text, and another line of its page was corrected
@@ -66,11 +78,19 @@ Where the text that holds now has a link, or has an end date, a preview SHALL co
 
 ### Requirement: A notice keeps the preview's limit
 
-A preview with a notice SHALL stay within the limit that its field has without one. Where the words and the notice do not both fit, the preview's own words SHALL give way first, down to a third of the room. What the words state SHALL be judged before that cut.
+A preview with a notice SHALL stay within the limit that its field has without one. Where the words and the notice do not both fit, the preview's own words SHALL give way first, down to a third of the limit, and only then the quoted text. The notice SHALL have no smaller limit of its own. What the words state SHALL be judged on the whole summary, paragraph or line that the preview is cut from.
 
 #### Scenario: The words and the notice do not both fit
 - **WHEN** a first paragraph fills the whole description and the page corrected a claim
 - **THEN** the paragraph is cut after a whole word, the notice follows it, and the description keeps its limit
+
+#### Scenario: The corrected claim is longer than the preview
+- **WHEN** the first paragraph of a page is a corrected claim of more than 240 characters
+- **THEN** the map, the turn slice, the identity line and the reason of a connection that quotes it all give the text that holds now
+
+#### Scenario: The correction is long
+- **WHEN** a short description states a replaced text, and the text that holds now has 110 characters
+- **THEN** the description gives that text whole
 
 #### Scenario: The cut falls inside the corrected claim
 - **WHEN** a summary is longer than the description, and the corrected claim stands where the cut falls

@@ -4,7 +4,8 @@ A preview stands for a page in a few words: its authored `summary`, or its first
 is added further down and the corrected text stays, so a preview built from the top of the page alone keeps
 stating the old claim. A preview that states a corrected claim therefore gives the text that holds now beside
 its own words. A preview that stands for the whole page and states none of the page's corrected claims only
-counts them, because nothing says that its words are older than the correction, or wrong.
+counts them: the page does not say when its summary was written, so the words can be newer than the
+correction. They can also state the old claim in other words, which nothing here sees.
 
 What counts as a correction is only what the page or the store records: a unit whose relation has the
 registry behaviour `replaces` and names another unit of the same page
@@ -31,8 +32,6 @@ log = logging.getLogger(__name__)
 
 #: What stands between a preview's own words and the text that holds now.
 LEAD_IN = "Later correction: "
-#: The most characters of corrected text one preview carries.
-NOTICE_MAX_CHARS = 100
 #: What a preview says of corrections that it does not quote.
 ONE_LINE = "(1 corrected line on this page)"
 MORE_LINES = "({} corrected lines on this page)"
@@ -52,7 +51,7 @@ class Correction:
 
     @classmethod
     def of(cls, replaced: str, current: str, *, quotable: bool = True) -> Correction:
-        return cls(_folded(replaced), _folded(current), cut(current, NOTICE_MAX_CHARS) if quotable else "")
+        return cls(_folded(replaced), _folded(current), current if quotable else "")
 
 
 def of_document(
@@ -138,37 +137,42 @@ def _one_view(root: Path) -> Iterator[None]:
         yield
 
 
-def notice(corrections: Iterable[Correction], quoted: str, *, whole_page: bool = True) -> str:
+def notice(corrections: Sequence[Correction], quoted: str, room: int, *, whole_page: bool = True) -> str:
     """What the words `quoted` owe their reader, or empty. The native engine has the same rule (`links.rs`).
 
-    Where they state a replaced text, it is the lead-in and the text that holds now, the newest first. Otherwise a
-    preview that stands for the whole page counts the page's corrections, without the ones whose text it already
-    states. A quoted line (`whole_page=False`) stands for itself, so it owes nothing for the rest of its page.
+    Where they state a replaced text, it is the lead-in and the text that holds now, the newest first, cut to `room`
+    characters with the number of the corrections that it leaves out. Otherwise a preview that stands for the whole
+    page counts the lines that were corrected, without the ones whose current text it already states. A quoted line
+    (`whole_page=False`) stands for itself, so it owes nothing for the rest of its page.
     """
     from .governance import egress
 
-    said = _folded(egress.without_wikilinks(quoted))
+    said = _folded(egress.without_wikilinks(quoted)) if corrections else ""
     if not said:
         return ""
+    owed: list[Correction] = []
     stated: dict[str, str] = {}
-    others: dict[str, str] = {}
-    for correction in reversed(tuple(corrections)):
+    for correction in reversed(corrections):
         if _states(said, correction):
             stated.setdefault(correction.current, correction.shown)
-        elif whole_page and (correction.replaced == correction.current or not _stands(said, correction.current)):
-            others.setdefault(correction.current, correction.shown)
-    count = len(stated | others)
+        elif not whole_page or (correction.replaced != correction.current and _stands(said, correction.current)):
+            continue
+        owed.append(correction)
     texts = [shown for shown in stated.values() if shown]
     if not texts:
-        return "" if not count else ONE_LINE if count == 1 else MORE_LINES.format(count)
-    quote = texts[0]
-    named = 1
+        lines = len({correction.replaced for correction in owed})
+        return "" if not lines else ONE_LINE if lines == 1 else MORE_LINES.format(lines)
+    count = len({correction.current for correction in owed})
+
+    def mark(quote: str, named: int) -> str:
+        return f"{LEAD_IN}{quote} (+{count - named} more)" if count > named else LEAD_IN + quote
+
+    quote, named = texts[0], 1
     for text in texts[1:]:
-        if len(quote) + len(text) + 2 > NOTICE_MAX_CHARS:
+        if len(mark(f"{quote}; {text}", named + 1)) > room:
             break
-        quote = f"{quote}; {text}"
-        named += 1
-    return f"{LEAD_IN}{quote} (+{count - named} more)" if count > named else LEAD_IN + quote
+        quote, named = f"{quote}; {text}", named + 1
+    return mark(cut(quote, room - len(mark("", named))), named)
 
 
 def states_a_replaced_text(corrections: Iterable[Correction], quoted: str) -> bool:
@@ -189,21 +193,18 @@ def from_row(text: str) -> tuple[Correction, ...]:
     return tuple(Correction(*row) for row in json.loads(text)) if text else ()
 
 
-def noted(text: str, mark: str, limit: int) -> str:
-    """`text` with the notice `mark` after it, in at most `limit` characters.
+def noted(text: str, corrections: Sequence[Correction], limit: int, *, said: str = "", whole_page: bool = True) -> str:
+    """`text` with its notice after it, in at most `limit` characters, or empty where it owes none.
 
-    Where both do not fit, the text gives way down to a third of the room, and then the notice. Without a
-    notice the text comes back as it is. The native engine has the same rule (`links.rs`).
+    `said` is the text as the page writes it, where `text` is a part of it or shows its links by name: a claim that
+    the preview cuts short is still stated. Where both do not fit, the text gives way down to a third of the room,
+    and then the quoted correction. The native engine has the same rule (`links.rs`).
     """
-    if not mark:
-        return text
-    if not text:
-        return cut(mark, limit)
-    room = limit - len(mark) - 1
-    if len(text) > room:
-        text = cut(text, max(room, min(len(text), limit // 3)))
-        mark = cut(mark, limit - len(text) - 1)
-    return f"{text} {mark}"
+    room = limit - len(cut(text, limit // 3)) - 1
+    if not corrections or not text or room < 1:
+        return ""
+    mark = cut(notice(corrections, said or text, room, whole_page=whole_page), room)
+    return f"{cut(text, limit - len(mark) - 1)} {mark}" if mark else ""
 
 
 def cut(text: str, limit: int) -> str:

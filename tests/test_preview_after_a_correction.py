@@ -26,6 +26,7 @@ from evermatter import (
     context_catalogue,
     context_pack,
     epistemic_graph,
+    evolution,
     lexstore,
     memory_refs,
     page_preview,
@@ -50,6 +51,9 @@ LIMIT = 240
 OLD = "The winch lifts 400 kg."
 NEW = "The winch lifts 250 kg after the frame test."
 NEWEST = "The winch lifts 300 kg with the new drum."
+#: A claim that is longer than every preview, and a correction that gives its value at the end.
+LONG = "The winch lifts 400 kg when " + "one hand runs it from the north quay and " * 6 + "the frame holds."
+LATE = "After the frame test of the second week, with the quay's own weights on the drum for a day, it lifts 250 kg."
 
 
 def _winch(body: str, *, summary: str = "") -> str:
@@ -92,6 +96,19 @@ CORRECTED = {
         _winch(
             f"{OLD} " + "One hand runs it from the north quay. " * 12 + "\n"
             + _claim("load", OLD) + _claim("load-2", NEW, replaces="load")
+        ),
+        NEW,
+    ),
+    "the opening claim is longer than the preview": (
+        _winch(f"- [fact] {LONG} ^load\n"),
+        _winch(f"- [fact] {LONG} ^load\n" + _claim("load-2", NEW, replaces="load")),
+        NEW,
+    ),
+    "the opening claim has two sentences": (
+        _winch(f"{OLD} One hand runs it.\n" + _claim("load", f"{OLD} One hand runs it.")),
+        _winch(
+            f"{OLD} One hand runs it.\n" + _claim("load", f"{OLD} One hand runs it.")
+            + _claim("load-2", NEW, replaces="load")
         ),
         NEW,
     ),
@@ -211,11 +228,45 @@ def test_a_correction_saved_through_the_tool_reaches_the_previews(vault: Path) -
     assert _stale(_previews(vault), NEW) == {}
 
 
-def test_every_description_keeps_the_size_limit(vault: Path) -> None:
-    _before, corrected, _now = CORRECTED["the opening paragraph fills the whole preview"]
+#: The most characters of each preview. The reason of a connection also holds its relation.
+LIMITS = {"catalogue": LIMIT, "turn_slice": LIMIT, "map": LIMIT, "identity": LIMIT, "connection": 140, "pack": 280, "neighbour": 160}
+
+
+@pytest.mark.parametrize("form", ["the opening paragraph fills the whole preview", "the opening claim is longer than the preview"])
+def test_every_preview_keeps_its_size_limit(vault: Path, form: str) -> None:
+    _before, corrected, _now = CORRECTED[form]
     _seed(vault, corrected)
     previews = _previews(vault)
-    assert {field: len(previews[field]) for field in ("catalogue", "identity", "turn_slice") if len(previews[field]) > LIMIT} == {}
+    assert {field: len(text) for field, text in previews.items() if len(text) > LIMITS[field]} == {}
+
+
+def test_a_long_correction_takes_the_room_that_the_preview_has(vault: Path) -> None:
+    """The value stands at its end. Only a limit that the words and the correction do not both fit cuts it."""
+    _seed(vault, _winch(f"{OLD}\n" + _claim("load", OLD) + _claim("load-2", LATE, replaces="load")))
+    previews = _previews(vault)
+    reason = previews.pop("connection")
+    assert {field: text for field, text in previews.items() if text != f"{OLD} Later correction: {LATE}"} == {}
+    assert reason.startswith(f"depends_on (outbound): {OLD} Later correction: After the frame test") and reason.endswith("…")
+
+
+def test_a_timeline_does_not_state_a_corrected_claim_alone(vault: Path) -> None:
+    """One page replaced another, and the newer one corrected a claim of its own."""
+    older = f"{KB}/Notes/Insights/winch-notes.md"
+    newer = f"{KB}/Notes/Insights/winch-notes-v2.md"
+    _write(vault, older, (
+        f'---\ntype: insight\nstatus: superseded\nsuperseded_by: "[[{newer.removesuffix(".md")}]]"\nupdated: 2026-09-01\n---\n\n'
+        "# Winch notes\n\nA quay winch.\n"
+    ))
+    _write(vault, newer, (
+        f'---\ntype: insight\nstatus: active\nsupersedes: "[[{older.removesuffix(".md")}]]"\nupdated: 2026-09-02\n---\n\n'
+        f"# Winch notes (v2)\n\n{OLD}\n" + _claim("load", OLD) + _claim("load-2", NEW, replaces="load")
+    ))
+    find_module.clear_cache()
+    with request_scope(owner_principal(surface="library")):
+        (timeline,) = evolution.evolution_for_path(vault, path=newer)["timelines"]
+    assert [version["claims"]["lede"] for version in timeline["versions"]] == [
+        "A quay winch.", f"{OLD} Later correction: {NEW}",
+    ]
 
 
 def test_a_claim_that_the_cut_shortens_still_gets_its_correction(vault: Path) -> None:
@@ -405,6 +456,13 @@ NEUTRAL = {
             "connection": "depends_on (outbound): A quay winch.",
         },
     ),
+    "the summary states the corrected claim in other words": (
+        _winch(
+            "A quay winch.\n" + _claim("load", OLD) + _claim("load-2", NEW, replaces="load"),
+            summary="A 400 kg winch for the north quay.",
+        ),
+        {"catalogue": f"A 400 kg winch for the north quay. {ONE}", "recent": f"summary: A 400 kg winch for the north quay. {ONE}"},
+    ),
     "the correction is about something else": (
         _winch(f"A quay winch. {NEWEST}\n" + _claim("colour", "It is red.") + _claim("colour-2", "It is blue.", replaces="colour")),
         {
@@ -422,6 +480,20 @@ NEUTRAL = {
             "catalogue": "A quay winch. (2 corrected lines on this page)",
             "connection": "depends_on (outbound): A quay winch.",
         },
+    ),
+    "one line was corrected twice": (
+        _winch(
+            "A quay winch.\n" + _claim("load", OLD) + _claim("load-2", NEW, replaces="load")
+            + _claim("load-3", NEWEST, replaces="load-2")
+        ),
+        {"catalogue": "A quay winch. (2 corrected lines on this page)", "connection": "depends_on (outbound): A quay winch."},
+    ),
+    "one correction replaced two lines": (
+        _winch(
+            "A quay winch.\n" + _claim("load", OLD) + _claim("reach", "The winch reaches 9 m.")
+            + _claim("both", "The winch was taken down.", replaces="load").replace("[[#load]]", "[[#load]], [[#reach]]")
+        ),
+        {"catalogue": "A quay winch. (2 corrected lines on this page)"},
     ),
     "the corrected number is a part of the number that the page opens with": (
         _winch("The winch stands in room 12.\n" + _claim("room", "Room 1.") + _claim("room-2", "Room 7.", replaces="room")),
@@ -441,8 +513,11 @@ NEUTRAL = {
 
 
 @pytest.mark.parametrize("form", NEUTRAL)
-def test_words_that_nobody_corrected_are_not_called_corrected(vault: Path, form: str) -> None:
-    """The count says that the page holds a correction. It names no value, and no time before or after."""
+def test_words_that_state_no_replaced_text_are_not_called_corrected(vault: Path, form: str) -> None:
+    """The count says that the page holds a correction. It names no value, and no time before or after.
+
+    Nothing compares meanings, so a claim in other words is counted too, and its preview keeps the old value.
+    """
     page, expected = NEUTRAL[form]
     _seed(vault, page)
     previews = _previews(vault)
@@ -500,37 +575,42 @@ def _noted(*rows: tuple[str, str] | tuple[str, str, bool]) -> tuple[page_preview
 #: The native engine holds the same cases of a quoted line (`native/read-engine/src/recall/work/links.rs`).
 LINE = _noted(
     ("It lifts 400 kg.", "It lifts 250 kg."), ("Room 1.", "Room 1 and 2."), ("run by", "now run by", False),
-    ("\u00d5u is open.", "\u00d5u is shut.", False),
+    ("\u00d5u is open.", "\u00d5u is shut.", False), ("Six hands.", "No hands."), ("Six men.", "No hands."),
+    ("One bell.", "No bell.", False), ("One horn.", "No bell.", False),
 )
 
 
-@pytest.mark.parametrize(("quoted", "mark"), [
-    ("- [fact] It  LIFTS 400 kg. ^load", "Later correction: It lifts 250 kg."),
-    ("A winch for the quay.", ""),
-    ("It lifts 250 kg.", ""),
-    ("It lifts 400 kgm.", ""),
-    ("It stands in room 1.", "Later correction: Room 1 and 2."),
-    ("It stands in room 12.", ""),
-    ("It stands in room 1 and 2.", ""),
-    ("Run by [[Quay Crew]].", ONE),
-    ("Now run by [[Dock Crew]].", ""),
-    ("Run by [[Quay Crew]]. The \u00d5u is open.", "(2 corrected lines on this page)"),
-    ("It lifts 400 kg. It stands in room 1.", "Later correction: Room 1 and 2.; It lifts 250 kg."),
-    ("Run by us. It lifts 400 kg.", "Later correction: It lifts 250 kg. (+1 more)"),
+@pytest.mark.parametrize(("quoted", "room", "mark"), [
+    ("- [fact] It  LIFTS 400 kg. ^load", 60, "Later correction: It lifts 250 kg."),
+    ("A winch for the quay.", 60, ""),
+    ("It lifts 250 kg.", 60, ""),
+    ("It lifts 400 kgm.", 60, ""),
+    ("It stands in room 1.", 60, "Later correction: Room 1 and 2."),
+    ("It stands in room 12.", 60, ""),
+    ("It stands in room 1 and 2.", 60, ""),
+    ("Run by [[Quay Crew]].", 60, ONE),
+    ("Now run by [[Dock Crew]].", 60, ""),
+    ("Run by [[Quay Crew]]. The \u00d5u is open.", 60, "(2 corrected lines on this page)"),
+    ("One bell. One horn.", 60, "(2 corrected lines on this page)"),
+    ("Six hands. Six men.", 60, "Later correction: No hands."),
+    ("It lifts 400 kg. It stands in room 1.", 60, "Later correction: Room 1 and 2.; It lifts 250 kg."),
+    ("It lifts 400 kg. It stands in room 1.", 48, "Later correction: Room 1 and 2. (+1 more)"),
+    ("It lifts 400 kg. It stands in room 1.", 38, "Later correction: Room 1\u2026 (+1 more)"),
+    ("Run by us. It lifts 400 kg.", 60, "Later correction: It lifts 250 kg. (+1 more)"),
 ])
-def test_a_quoted_line_owes_only_the_correction_of_what_it_states(quoted: str, mark: str) -> None:
-    assert page_preview.notice(LINE, quoted, whole_page=False) == mark
-    assert page_preview.notice(page_preview.from_row(page_preview.to_row(LINE)), quoted, whole_page=False) == mark
+def test_a_quoted_line_owes_only_the_correction_of_what_it_states(quoted: str, room: int, mark: str) -> None:
+    assert page_preview.notice(LINE, quoted, room, whole_page=False) == mark
+    assert page_preview.notice(page_preview.from_row(page_preview.to_row(LINE)), quoted, room, whole_page=False) == mark
 
 
 def test_a_notice_of_a_page_counts_the_corrections_that_it_does_not_quote() -> None:
     corrections = _noted((OLD, NEW), ("It is red.", "It is blue."))
-    assert page_preview.notice(corrections, OLD) == f"Later correction: {NEW} (+1 more)"
-    assert page_preview.notice(corrections, "It is red.") == "Later correction: It is blue. (+1 more)"
-    assert page_preview.notice(corrections, f"{OLD} It is red.") == f"Later correction: It is blue.; {NEW}"
-    assert page_preview.notice(corrections, "A winch.") == page_preview.MORE_LINES.format(2)
-    assert page_preview.notice(corrections, f"{NEW} It is blue.") == ""
-    assert page_preview.notice((), OLD) == page_preview.notice(corrections, "") == ""
+    assert page_preview.notice(corrections, OLD, LIMIT) == f"Later correction: {NEW} (+1 more)"
+    assert page_preview.notice(corrections, "It is red.", LIMIT) == "Later correction: It is blue. (+1 more)"
+    assert page_preview.notice(corrections, f"{OLD} It is red.", LIMIT) == f"Later correction: It is blue.; {NEW}"
+    assert page_preview.notice(corrections, "A winch.", LIMIT) == page_preview.MORE_LINES.format(2)
+    assert page_preview.notice(corrections, f"{NEW} It is blue.", LIMIT) == ""
+    assert page_preview.notice((), OLD, LIMIT) == page_preview.notice(corrections, "", LIMIT) == ""
 
 
 def test_a_lede_that_is_served_whole_or_not_at_all_goes_only_when_it_states_the_corrected_claim() -> None:
@@ -543,13 +623,19 @@ def test_a_lede_that_is_served_whole_or_not_at_all_goes_only_when_it_states_the_
     assert context_pack._noted_lede("A quay winch.", corrections, 12, whole=True) == ""
 
 
-@pytest.mark.parametrize(("text", "mark", "limit", "shown"), [
-    ("one two", "Later: three", 40, "one two Later: three"),
-    ("one two three four", "Later: five", 24, "one two\u2026 Later: five"),
-    ("one two three four", "Later: five six seven", 24, "one\u2026 Later: five six\u2026"),
-    ("\u00f5" * 9, "Later: \u00f5", 14, "\u00f5" * 4 + "\u2026 Later: \u00f5"),
+WEIGHED = _noted(("It lifts 400 kg.", "It lifts 250 kg after the frame test."))
+
+
+@pytest.mark.parametrize(("text", "said", "limit", "shown"), [
+    ("It lifts 400 kg.", "", 80, "It lifts 400 kg. Later correction: It lifts 250 kg after the frame test."),
+    ("It lifts 400 kg.", "", 68, "It lifts 400 kg. Later correction: It lifts 250 kg after the frame\u2026"),
+    ("The winch has one drum. It lifts 400 kg.", "", 84, "The winch has one drum. It\u2026 Later correction: It lifts 250 kg after the frame test."),
+    ("On the quay it", "On the quay it lifts 400 kg.", 80, "On the quay it Later correction: It lifts 250 kg after the frame test."),
+    ("\u00d5htul it lifts 400 kg.", "", 78, "\u00d5htul it lifts 400 kg. Later correction: It lifts 250 kg after the frame test."),
+    ("It is red.", "", 80, ""),
+    ("It lifts 400 kg.", "", 0, ""),
 ])
-def test_words_and_notice_share_the_room(text: str, mark: str, limit: int, shown: str) -> None:
+def test_words_and_notice_share_the_room(text: str, said: str, limit: int, shown: str) -> None:
     """The native engine holds the same cases (`native/read-engine/src/recall/work/links.rs`)."""
-    assert page_preview.noted(text, mark, limit) == shown
+    assert page_preview.noted(text, WEIGHED, limit, said=said, whole_page=False) == shown
     assert len(shown) <= limit

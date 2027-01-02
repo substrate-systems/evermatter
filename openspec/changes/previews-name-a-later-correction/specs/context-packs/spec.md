@@ -2,7 +2,7 @@
 
 ### Requirement: A lede names a later correction
 
-Where a page holds a unit that another unit of the same page replaces, the `lede` of its `claims` and its `lede` as a neighbour SHALL carry, beside their own words, the notice or the count that the context-activation requirements "The notice of a correction" and "Words that nobody corrected" describe, within the limit of that lede. A neighbour's lede is then its one sentence and that notice or count.
+Where a page holds a unit that another unit of the same page replaces, the `lede` of its `claims` and its `lede` as a neighbour SHALL carry, beside their own words, the notice or the count that the context-activation requirements "The notice of a correction" and "Words that state no replaced text" describe, within the limit of that lede. A neighbour's lede is then its one sentence and that notice or count, judged on the paragraph that the sentence opens.
 
 #### Scenario: A pack does not serve the old claim alone
 - **WHEN** the first paragraph of a packed page states a claim that a later observation of the page replaces

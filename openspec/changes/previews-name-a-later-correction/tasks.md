@@ -10,6 +10,7 @@
 - [x] 2.4 The native engine reads the new column and has the same rule for a connection's reason.
 - [x] 2.5 A correction is quoted only beside words that state the replaced text; any other preview of the page counts it.
 - [x] 2.6 An older catalogue is folded when it is first read, and a replacement that is a relation alone reaches the row and leaves it.
+- [x] 2.7 The words are compared before they are cut, a long correction takes the room that is free, and the count is of replaced lines.
 
 ## 3. Proof
 

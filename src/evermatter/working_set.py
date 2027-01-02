@@ -2095,7 +2095,7 @@ def _connection_why(
     Both bodies arrive as the caller's prose, each egressed under the page it was read from,
     so a line inside an origin carrier is never a quoted line and the lede holds no carrier.
     Words that state a claim which their page corrected say so (`context_catalogue.Entry.corrections`). They are
-    compared as the page writes them, before a link is shown by its name.
+    compared as the page writes them, before they are cut and before a link is shown by its name.
     """
     from . import markdown_relations, page_preview
     from .governance import egress
@@ -2131,7 +2131,8 @@ def _connection_why(
                     quoted = line[marker:]
     if not context and lede_body:
         corrections = lede_corrections
-        context = quoted = working_set_index.lede(lede_body)
+        quoted = working_set_index.lede(lede_body, None)
+        context = quoted[:working_set_index.LEDE_MAX_CHARS]
         # A lede link is shown by its display name only when it names a page the caller sees;
         # otherwise the bare relation stands, so no path or withheld name reaches the reason.
         # The wikilink opener is a fixed syntax token: the display pass renders only the links the
@@ -2149,9 +2150,9 @@ def _connection_why(
     # The release guard uses this protocol separator to recognize quoted reasons.
     prefix = f"{relation} ({direction}){_CONNECTION_WHY_SEPARATOR}"
     room = CONNECTION_WHY_MAX_CHARS - len(prefix)
-    mark = page_preview.notice(page_preview.from_row(corrections), quoted, whole_page=False) if corrections else ""
-    if mark:
-        return prefix + page_preview.noted(context, mark, room)
+    noted = page_preview.noted(context, page_preview.from_row(corrections), room, said=quoted, whole_page=False)
+    if noted:
+        return prefix + noted
     if len(context) > room:
         cut = context[: room + 1].rpartition(" ")[0]
         context = cut or context[:room]
@@ -3344,11 +3345,12 @@ def _entity_lane(
         if page is None:
             continue
         frontmatter = page.frontmatter if isinstance(page.frontmatter, dict) else {}
-        lede = working_set_index.lede(egress.prose_for_caller(vault_root, page.body, owner_path=rel))
+        lede = working_set_index.lede(egress.prose_for_caller(vault_root, page.body, owner_path=rel), None)
         if not lede:
             continue
-        mark = page_preview.notice(page_preview.of_page(Path(vault_root), rel, frontmatter, page.body), lede)
-        lede = page_preview.noted(lede, mark, working_set_index.LEDE_MAX_CHARS)
+        limit = working_set_index.LEDE_MAX_CHARS
+        corrections = page_preview.of_page(Path(vault_root), rel, frontmatter, page.body)
+        lede = page_preview.noted(lede, corrections, limit) or lede[:limit]
         out.append(
             LaneItem(
                 role=role.id,
@@ -7517,10 +7519,8 @@ def _summary_statement(vault_root: Path, page: Any, statement: str) -> str:
     from . import page_preview
 
     corrections = page_preview.of_page(Path(vault_root), page.rel_path, page.frontmatter, page.body)
-    mark = page_preview.notice(corrections, statement)
-    if mark:
-        statement = page_preview.noted(" ".join(statement.split()), mark, working_set_state.STATEMENT_MAX_CHARS)
-    return working_set_state.bounded_statement(statement)
+    noted = page_preview.noted(" ".join(statement.split()), corrections, working_set_state.STATEMENT_MAX_CHARS)
+    return working_set_state.bounded_statement(noted or statement)
 
 
 def _recent_frontmatter_statement(
